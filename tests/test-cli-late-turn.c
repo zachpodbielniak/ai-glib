@@ -23,8 +23,12 @@
  *   plain    one answer, one result, no background work
  *   awaited  a foreground sub-agent (awaited) that never reports back,
  *            then one answer -- must end exactly like plain
- *   stuck    task_started, an interim answer and its result, then the
- *            work never reports back and the CLI never exits
+ *   stuck    starts two jobs of its own -- one in its process group, one
+ *            in a session of its own that ignores SIGTERM, the way Claude
+ *            Code starts every Bash command -- then task_started, the
+ *            tool_result naming the job's output file, an interim answer
+ *            and its result; the work never reports back and the CLI
+ *            never exits
  *
  * Every mode records its pid, so a test can check the child is gone.
  *
@@ -37,6 +41,7 @@
 
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <errno.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/types.h>
@@ -63,7 +68,12 @@
     "  plain)   say ONLY; result ONLY ;;\n"                                    \
     "  awaited) started t-fg 'Look it up' ',\"awaited\":true'\n"               \
     "           say ONLY; result ONLY ;;\n"                                    \
-    "  stuck)   started t-bg 'Review the bump' ''\n"                           \
+    "  stuck)   sleep 60 >/dev/null 2>&1 &\n"                                  \
+    "           echo $! > \"$d/job\"\n"                                         \
+    "           setsid sh -c 'trap \"\" TERM; echo $$ > \"$1/detached\"; exec sleep 60' sh \"$d\" >/dev/null 2>&1 &\n" \
+    "           while [ ! -s \"$d/detached\" ]; do sleep 0.02; done\n"          \
+    "           started t-bg 'Review the bump' ''\n"                           \
+    "           printf '{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"Command running in background with ID: t-bg. Output is being written to: %%s/t-bg.output. You will be notified when it completes.\"}]}}\\n' \"$d\"\n" \
     "           say INTERIM; result INTERIM\n"                                 \
     "           exec sleep 60 ;;\n"                                            \
     "esac\n"
@@ -147,7 +157,8 @@ fixture_setup(Fixture *fx, const gchar *mode, gboolean steerable)
 static void
 fixture_teardown(Fixture *fx)
 {
-    const gchar *names[] = { "claude", "mode", "pid", NULL };
+    const gchar *names[] = { "claude", "mode", "pid", "job", "detached",
+                             NULL };
     guint i;
 
     for (i = 0; names[i] != NULL; i++)
@@ -250,6 +261,39 @@ fixture_child_gone(Fixture *fx)
         g_usleep(20000);
     }
 
+    return FALSE;
+}
+
+/*
+ * Whether the job whose pid the fake wrote to @name is gone within
+ * @seconds of now.  A job still alive then is killed here, so a failing
+ * run does not leave a sleeper behind, and reported.
+ */
+static gboolean
+fixture_job_gone_within(Fixture *fx, const gchar *name, gint seconds)
+{
+    g_autofree gchar *path = fixture_path(fx, name);
+    g_autofree gchar *contents = NULL;
+    gint64 deadline;
+    gint64 pid;
+
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    pid = g_ascii_strtoll(contents, NULL, 10);
+    g_assert_cmpint(pid, >, 1);
+
+    deadline = g_get_monotonic_time() + seconds * G_USEC_PER_SEC;
+
+    while (g_get_monotonic_time() < deadline)
+    {
+        if (kill((pid_t)pid, 0) != 0 && errno == ESRCH)
+            return TRUE;
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(20000);
+    }
+
+    g_test_message("job %s (pid %" G_GINT64_FORMAT ") outlived the run by "
+                   "%d s", name, pid, seconds);
+    kill((pid_t)pid, SIGKILL);
     return FALSE;
 }
 
@@ -360,14 +404,14 @@ test_background_wait_trips(void)
     gint64 elapsed;
 
     fixture_setup(&fx, "stuck", TRUE);
-    ai_cli_client_set_background_wait_ms(AI_CLI_CLIENT(fx.client), 500);
+    ai_cli_client_set_background_wait_ms(AI_CLI_CLIENT(fx.client), 200);
 
     started = g_get_monotonic_time();
     text = fixture_run(&fx);
     elapsed = g_get_monotonic_time() - started;
 
     /* Well short of the fake's 60 s and the 20 s process deadline. */
-    g_assert_cmpint(elapsed, >=, 500 * 1000);
+    g_assert_cmpint(elapsed, >=, 200 * 1000);
     g_assert_cmpint(elapsed, <, 10 * G_USEC_PER_SEC);
 
     g_assert_true(g_str_has_prefix(text, "INTERIM\n\n[ai-glib] "));
@@ -380,6 +424,19 @@ test_background_wait_trips(void)
     g_assert_cmpuint(fx.stream_ends, ==, 1);
 
     g_assert_true(fixture_child_gone(&fx));
+
+    /*
+     * Everything the CLI started goes with it: SIGTERM, then SIGKILL five
+     * seconds on.  Failed before the fix: only the CLI was killed, and
+     * both jobs slept on with nobody to read them.
+     */
+    g_assert_true(fixture_job_gone_within(&fx, "job", 6));
+    g_assert_true(fixture_job_gone_within(&fx, "detached", 6));
+
+    /* The note says where the lost job was writing, so it can be read. */
+    g_assert_nonnull(strstr(text, "/t-bg.output"));
+    g_assert_nonnull(strstr(fx.abandoned_text, "/t-bg.output"));
+
     fixture_teardown(&fx);
 }
 
@@ -449,6 +506,10 @@ test_cancel_while_waiting(void)
     g_assert_null(fx.response);
     g_assert_nonnull(fx.error);
     g_assert_true(fixture_child_gone(&fx));
+
+    /* A cancelled run leaves nothing it started behind either. */
+    g_assert_true(fixture_job_gone_within(&fx, "job", 6));
+    g_assert_true(fixture_job_gone_within(&fx, "detached", 6));
 
     /* Past the wait: the destroyed source must not fire. */
     id = g_timeout_add(2500, on_deadline, &settled);

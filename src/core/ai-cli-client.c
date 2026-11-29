@@ -1725,6 +1725,13 @@ ai_cli_client_create_launcher(
     priv = ai_cli_client_get_instance_private(self);
     launcher = g_subprocess_launcher_new(flags);
 
+    /*
+     * A group of its own, so a run that ends the CLI can end everything
+     * it started with it: ai_subprocess_kill_tree().
+     */
+    g_subprocess_launcher_set_child_setup(launcher,
+        ai_subprocess_child_setup_own_group, NULL, NULL);
+
     cwd = priv->working_directory;
     if (cwd != NULL && cwd[0] != '\0')
     {
@@ -2677,7 +2684,7 @@ stream_run_finish_once(
     if (error != NULL)
     {
         g_cancellable_cancel(run->io_cancellable);
-        g_subprocess_force_exit(run->subprocess);
+        ai_subprocess_kill_tree(run->subprocess, AI_SUBPROCESS_TREE_GRACE_MS);
     }
 
     if (error != NULL)
@@ -2698,8 +2705,8 @@ stream_run_finish_once(
  *
  * The synchronous path has always enforced "process-timeout-ms"; the three
  * streaming readers never did, so a CLI blocked on a half-open connection
- * would hold the stream open indefinitely. The child is killed so it cannot
- * outlive the task that was waiting on it.
+ * would hold the stream open indefinitely. The child, and everything it
+ * started, is killed so it cannot outlive the task that was waiting on it.
  */
 static gboolean
 on_stream_timeout(gpointer user_data)
@@ -2717,7 +2724,7 @@ on_stream_timeout(gpointer user_data)
                         "CLI process exceeded its %d ms deadline",
                         ai_cli_client_get_process_timeout_ms(run->client));
 
-    g_subprocess_force_exit(run->subprocess);
+    /* Failing the run stops the CLI and everything it started. */
     stream_run_finish_once(run, NULL, error);
 
     return G_SOURCE_REMOVE;
@@ -2894,12 +2901,15 @@ ai_cli_stream_append_turn_text(
  * The CLI ended a turn with background work open, and it has run for
  * #AiCliClient:background-wait-ms without reporting back.
  *
- * The run stops waiting.  The child is killed -- it is only alive to run
- * the turn that work would have started, and nothing is reading for that
- * any more -- and the run ends *successfully* with what it has, plus a
- * note naming the work.  Failing it instead would throw away the turn
- * that did finish, which is the only answer there is; leaving it to run
- * is the bug this exists to bound.  The note and the event are what tell
+ * The run stops waiting.  The child is killed, and with it the work it
+ * left running -- the CLI is only alive to run the turn that work would
+ * have started, nothing is reading for that any more, and the work left
+ * to itself would keep whatever it holds, a test lock for one, with
+ * nobody to read its result -- and the run ends *successfully* with what
+ * it has, plus a note naming the work and where it was writing.
+ * Failing it instead would throw away the turn that did finish, which is
+ * the only answer there is; leaving it to run is the bug this exists to
+ * bound.  The note and the event are what tell
  * the caller the answer is incomplete.
  */
 static gboolean
@@ -2919,8 +2929,8 @@ on_stream_background_timeout(gpointer user_data)
 
     note = g_strdup_printf(
         "[ai-glib] This turn ended with %u background task%s still "
-        "running: %s. Waited %d %s for %s to finish, then stopped the CLI; "
-        "%s result%s never delivered.",
+        "running: %s. Waited %d %s for %s to finish, then stopped the CLI "
+        "and everything it started; %s result%s never delivered.",
         run->background_open, run->background_open == 1 ? "" : "s",
         run->background_what != NULL ? run->background_what : "(unnamed)",
         wait_ms >= 1000 ? wait_ms / 1000 : wait_ms,
@@ -2937,7 +2947,7 @@ on_stream_background_timeout(gpointer user_data)
     stream_run_dispatch_event(run, event);
 
     g_cancellable_cancel(run->io_cancellable);
-    g_subprocess_force_exit(run->subprocess);
+    ai_subprocess_kill_tree(run->subprocess, AI_SUBPROCESS_TREE_GRACE_MS);
 
     stream_run_complete(run);
 

@@ -1618,6 +1618,9 @@ cc_note_session_limit(AiClaudeCodeClient *self, JsonObject *msg_obj)
  *                later turn has arrived yet
  * @open_tasks:   task_id -> description, background work started and
  *                not yet reported back
+ * @task_tools:   task_id -> the tool_use_id that started it
+ * @tool_outputs: tool_use_id -> the file a background command writes to,
+ *                as its tool_result names it
  * @finished:     what reported back since the last boundary, for the
  *                reason a later turn gives
  * @steered:      a steer was echoed since the last boundary
@@ -1627,6 +1630,8 @@ typedef struct
     guint       results;
     gboolean    after_result;
     GHashTable *open_tasks;
+    GHashTable *task_tools;
+    GHashTable *tool_outputs;
     GString    *finished;
     gboolean    steered;
 } CcRunState;
@@ -1637,6 +1642,8 @@ cc_run_state_free(gpointer data)
     CcRunState *state = data;
 
     g_hash_table_unref(state->open_tasks);
+    g_hash_table_unref(state->task_tools);
+    g_hash_table_unref(state->tool_outputs);
     g_string_free(state->finished, TRUE);
     g_free(state);
 }
@@ -1657,6 +1664,10 @@ cc_run_state(AiResponse *response)
         state = g_new0(CcRunState, 1);
         state->open_tasks = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                   g_free, g_free);
+        state->task_tools = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                  g_free, g_free);
+        state->tool_outputs = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                    g_free, g_free);
         state->finished = g_string_new(NULL);
         g_object_set_qdata_full(G_OBJECT(response), quark, state,
                                 cc_run_state_free);
@@ -1673,7 +1684,9 @@ cc_compare_strings(gconstpointer a, gconstpointer b)
 
 /*
  * "id (description), id (description)", sorted so the note reads the same
- * every time.
+ * every time.  A task whose output file is known says where it is:
+ * "id (description) [output: PATH]", so whoever reads the note can still
+ * read what the work wrote.
  */
 static gchar *
 cc_describe_open_tasks(CcRunState *state)
@@ -1688,13 +1701,18 @@ cc_describe_open_tasks(CcRunState *state)
     while (g_hash_table_iter_next(&iter, &key, &value))
     {
         const gchar *description = value;
+        const gchar *tool = g_hash_table_lookup(state->task_tools, key);
+        const gchar *output = tool != NULL
+            ? g_hash_table_lookup(state->tool_outputs, tool) : NULL;
+        GString *part = g_string_new(key);
 
         if (description != NULL && description[0] != '\0')
-            g_ptr_array_add(parts, g_strdup_printf("%s (%s)",
-                                                   (const gchar *)key,
-                                                   description));
-        else
-            g_ptr_array_add(parts, g_strdup(key));
+            g_string_append_printf(part, " (%s)", description);
+
+        if (output != NULL)
+            g_string_append_printf(part, " [output: %s]", output);
+
+        g_ptr_array_add(parts, g_string_free(part, FALSE));
     }
 
     g_ptr_array_sort(parts, cc_compare_strings);
@@ -1729,6 +1747,7 @@ cc_note_task_line(
     if (g_strcmp0(subtype, "task_started") == 0)
     {
         const gchar *description = ai_json_get_string(obj, "description", NULL);
+        const gchar *tool_use_id = ai_json_get_string(obj, "tool_use_id", NULL);
 
         if (ai_json_get_boolean(obj, "awaited", FALSE))
             return;
@@ -1739,6 +1758,10 @@ cc_note_task_line(
 
         g_hash_table_replace(state->open_tasks, g_strdup(task_id),
                              g_strdup(description != NULL ? description : ""));
+
+        if (tool_use_id != NULL && tool_use_id[0] != '\0')
+            g_hash_table_replace(state->task_tools, g_strdup(task_id),
+                                 g_strdup(tool_use_id));
         return;
     }
 
@@ -1761,6 +1784,83 @@ cc_note_task_line(
         /* Nothing left open: the run is no longer waiting on anything. */
         if (g_hash_table_size(state->open_tasks) == 0)
             ai_cli_stream_await_background(0, NULL);
+    }
+}
+
+/*
+ * Where a background command writes.
+ *
+ * Claude Code answers a Bash command it runs in the background, or moves
+ * there at its timeout, with a tool_result that names the file:
+ * "... Output is being written to: PATH. You will be notified ...".  The
+ * path runs to the next space; the sentence's full stop is not part of it.
+ */
+static void
+cc_note_tool_outputs(
+    JsonObject *msg_obj,
+    AiResponse *response
+){
+    static const gchar marker[] = "Output is being written to: ";
+    JsonArray *content;
+    guint n;
+    guint i;
+
+    if (response == NULL)
+        return;
+
+    content = ai_json_get_array(msg_obj, "content");
+    if (content == NULL)
+        return;
+
+    n = json_array_get_length(content);
+
+    for (i = 0; i < n; i++)
+    {
+        JsonObject *block = ai_json_array_get_object(content, i);
+        const gchar *id;
+        const gchar *text = NULL;
+        const gchar *start;
+        const gchar *end;
+        JsonNode *node;
+
+        if (block == NULL ||
+            g_strcmp0(ai_json_get_string(block, "type", NULL),
+                      "tool_result") != 0)
+            continue;
+
+        id = ai_json_get_string(block, "tool_use_id", NULL);
+        node = ai_json_get_node(block, "content");
+
+        if (id == NULL || node == NULL)
+            continue;
+
+        if (JSON_NODE_HOLDS_VALUE(node) &&
+            json_node_get_value_type(node) == G_TYPE_STRING)
+        {
+            text = json_node_get_string(node);
+        }
+        else if (JSON_NODE_HOLDS_ARRAY(node) &&
+                 json_array_get_length(json_node_get_array(node)) > 0)
+        {
+            text = ai_json_get_string(
+                ai_json_array_get_object(json_node_get_array(node), 0),
+                "text", NULL);
+        }
+
+        if (text == NULL || (start = strstr(text, marker)) == NULL)
+            continue;
+
+        start += sizeof(marker) - 1;
+        end = start;
+        while (*end != '\0' && !g_ascii_isspace(*end))
+            end++;
+        if (end > start && end[-1] == '.')
+            end--;
+
+        if (end > start)
+            g_hash_table_replace(cc_run_state(response)->tool_outputs,
+                                 g_strdup(id),
+                                 g_strndup(start, (gsize)(end - start)));
     }
 }
 
@@ -2008,6 +2108,7 @@ ai_claude_code_client_parse_stream_events(
         if (msg_obj != NULL)
         {
             cc_note_turn_line(response, out_events);
+            cc_note_tool_outputs(msg_obj, response);
             cc_emit_message_content(msg_obj, out_events);
         }
     }

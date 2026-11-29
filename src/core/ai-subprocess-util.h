@@ -18,6 +18,9 @@
  *
  * ai_subprocess_communicate_utf8_bounded() is the drop-in cure used
  * by every synchronous CLI call path in ai-glib.
+ *
+ * ai_subprocess_kill_tree() ends a CLI and everything it started, which
+ * g_subprocess_force_exit() does not: see there.
  */
 
 #pragma once
@@ -51,6 +54,20 @@ ai_subprocess_communicate_utf8_bounded(
     gchar       **stdout_data,
     gchar       **stderr_data,
     GError      **error
+);
+
+/*
+ * How long a killed tree has between SIGTERM and SIGKILL.
+ */
+#define AI_SUBPROCESS_TREE_GRACE_MS 5000
+
+void
+ai_subprocess_child_setup_own_group(gpointer user_data);
+
+void
+ai_subprocess_kill_tree(
+    GSubprocess *subprocess,
+    guint        grace_ms
 );
 
 G_END_DECLS
