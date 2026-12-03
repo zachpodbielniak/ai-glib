@@ -517,6 +517,13 @@ check-headers:
 tests: check-headers $(TEST_BINARIES) $(BIN_BINARIES)
 	@:
 
+# Linked as a program that also links jansson: the static library, then
+# jansson ahead of json-glib. The linker binds any json_object_iter_next in
+# the archive to jansson's, the first library that defines the name. The
+# shared library is not exposed, since json-glib versions its symbols.
+$(OUTDIR)/tests/test-cursor-jansson: $(TESTDIR)/test-cursor-jansson.c $(TEST_HEADERS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< -o $@ $(LIB_STATIC) -ljansson $(LDFLAGS)
+
 # Compiled with the model sources rather than through the generic test
 # rule, which only knows about one translation unit.
 $(OUTDIR)/tests/test-ai-gui-session: $(TESTDIR)/test-ai-gui-session.c $(GUI_MODEL_SOURCES) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
