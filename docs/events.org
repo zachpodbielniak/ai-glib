@@ -74,8 +74,8 @@ Three things that table is really saying:
   by itself when it finishes; =claude-code= emits
   =AI_EVENT_TURN_CONTINUED= when that later turn begins, and
   =AI_EVENT_BACKGROUND_ABANDONED= if the run stops waiting for the work
-  at =AiCliClient:background-wait-ms=. The response carries every turn's
-  text. See [[file:providers/claude-code.org][Background work and late turns]].
+  at =AiCliClient:background-wait-ms= and stops the CLI and the jobs it
+  started. The response carries every turn's text. See [[file:providers/claude-code.org][Background work and late turns]].
 - *The other CLI wrappers do not emit STATUS for chatter either.*
   =cursor=, =grok-build=, =opencode= and =antigravity= ignore system /
   unknown progress lines. =codex-cli= drops unknown =item.*= kinds rather

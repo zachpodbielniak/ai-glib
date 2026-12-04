@@ -405,8 +405,13 @@ the group of each of those, which reaches what they started in turn.
 Five seconds later it reads the tree again and sends SIGKILL to whatever
 of it is left, then force-exits the CLI. The second signal comes from a
 thread of its own, so it arrives whether or not the caller still
-iterates its main context; the run itself does not wait for it. The
-caller's own process group is never signalled.
+iterates its main context; the run itself does not wait for it. A
+process that exits during those five seconds has already sent SIGTERM
+and does not send the SIGKILL. The caller's own process group is never
+signalled. The second signal includes a group only when its leader is
+still the process that led it (the same start time) or a process
+recorded the first time is still in it, so a pid the kernel has reused
+is left alone.
 
 **** Showing the old behaviour
 =tests/test-cli-late-turn.c= drives a fake =claude= through all of the

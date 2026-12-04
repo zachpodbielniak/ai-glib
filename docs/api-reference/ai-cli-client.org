@@ -37,7 +37,7 @@ streaming mode.
 | =session-persistence= | boolean | TRUE    | Whether to capture and resume sessions at all                   |
 | =effort-level=        | string  | "medium" | Reasoning effort; spelled differently by each CLI (see below)   |
 | =process-timeout-ms=  | int     | 0       | Bounds synchronous and shared streaming calls. 0 disables the bound             |
-| =background-wait-ms=  | int     | 1800000 | How long a streamed run waits for background work the CLI left open at the end of a turn (since 0.16.1). 0 waits as long as the CLI runs |
+| =background-wait-ms=  | int     | 1800000 | How long a streamed run waits for background work the CLI left open at the end of a turn (since 0.16.1). On expiry that work is stopped with the CLI. 0 waits as long as the CLI runs |
 
 *** Accounts: a separate config directory
 =ai_cli_client_set_config_dir(client, dir, &error)= runs the CLI under another account by pointing the variables it reads for its login and settings at =dir=. Each class declares its variables in =AiCliClientClass.config_dir_env=:

@@ -508,6 +508,36 @@ Tests drive `tests/fixtures/fake-acp-agent.bash` (ShellCheck-clean, same
 script player as the codex fake plus `stderr`, `cwd.log`). It has never run
 against a real agent here.
 
+## Stopping a CLI and the jobs it started
+
+`ai_subprocess_kill_tree()` (`src/core/ai-subprocess-util.c`) is how a
+streamed run ends a CLI at `background-wait-ms`, at `process-timeout-ms`,
+on cancellation and on a read error. `g_subprocess_force_exit()` kills one
+pid. Claude Code starts every Bash command in a session of its own, so the
+jobs survive that and keep whatever they hold.
+
+The launcher puts each CLI in a process group of its own unless one of its
+stdin, stdout or stderr is a terminal (the check is in the child setup,
+after GLib has installed the child's descriptors). The kill sends SIGTERM
+to that group, to every descendant read from `/proc`, and to each of their
+groups, then five seconds later SIGKILL from its own thread. The run does
+not wait for the thread. A process that exits in that window does not
+deliver the SIGKILL.
+
+Two rules, both with a test in `tests/test-cli-late-turn.c`:
+
+- **Never the caller's process group.** A CLI that shares the terminal
+  stays in it, so Ctrl-C still reaches both and SIGTTIN does not stop the
+  CLI. The tree walk still finds what that CLI started.
+- **A recycled pid is not a target.** Members are matched by pid and
+  start time. A group is signalled again only when its leader is still
+  that process, or a recorded member is still in it. Collecting by
+  process-group id alone adopts whoever has reused the pid.
+
+The detached job in the test ignores SIGTERM in the shell that stays
+alive. `exec sleep` drops the trap, and a test written that way passes
+without the SIGKILL pass ever mattering.
+
 ## CLI binary (`ai`)
 
 `bin/ai.c` builds a small `ai` front-end (provider/model/system/stream/

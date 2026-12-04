@@ -24,8 +24,9 @@
  *   awaited  a foreground sub-agent (awaited) that never reports back,
  *            then one answer -- must end exactly like plain
  *   stuck    starts two jobs of its own -- one in its process group, one
- *            in a session of its own that ignores SIGTERM, the way Claude
- *            Code starts every Bash command -- then task_started, the
+ *            in a session of its own whose shell ignores SIGTERM (exec
+ *            would drop the trap), the way Claude Code's Bash survives a
+ *            signal the command itself does not -- then task_started, the
  *            tool_result naming the job's output file, an interim answer
  *            and its result; the work never reports back and the CLI
  *            never exits
@@ -45,6 +46,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include "ai-glib.h"
 
@@ -70,7 +72,7 @@
     "           say ONLY; result ONLY ;;\n"                                    \
     "  stuck)   sleep 60 >/dev/null 2>&1 &\n"                                  \
     "           echo $! > \"$d/job\"\n"                                         \
-    "           setsid sh -c 'trap \"\" TERM; echo $$ > \"$1/detached\"; exec sleep 60' sh \"$d\" >/dev/null 2>&1 &\n" \
+    "           setsid sh -c 'trap \"\" TERM; echo $$ > \"$1/detached\"; while :; do sleep 30; done' sh \"$d\" >/dev/null 2>&1 &\n" \
     "           while [ ! -s \"$d/detached\" ]; do sleep 0.02; done\n"          \
     "           started t-bg 'Review the bump' ''\n"                           \
     "           printf '{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"Command running in background with ID: t-bg. Output is being written to: %%s/t-bg.output. You will be notified when it completes.\"}]}}\\n' \"$d\"\n" \
@@ -297,6 +299,36 @@ fixture_job_gone_within(Fixture *fx, const gchar *name, gint seconds)
     return FALSE;
 }
 
+/* Whether any process is still in the session @leader started. */
+static gboolean
+fixture_pgrp_busy(pid_t leader)
+{
+    GDir *dir = g_dir_open("/proc", 0, NULL);
+    const gchar *name;
+    gboolean busy = FALSE;
+
+    if (dir == NULL)
+        return FALSE;
+
+    while ((name = g_dir_read_name(dir)) != NULL)
+    {
+        gchar *end = NULL;
+        guint64 pid = g_ascii_strtoull(name, &end, 10);
+
+        if (end == NULL || *end != '\0' || pid <= 1)
+            continue;
+
+        if (getpgid((pid_t)pid) == leader)
+        {
+            busy = TRUE;
+            break;
+        }
+    }
+
+    g_dir_close(dir);
+    return busy;
+}
+
 /*
  * The case that lost the report.  The later turn's text reaches whoever is
  * waiting on the run, after the earlier one, as one answer.
@@ -426,12 +458,39 @@ test_background_wait_trips(void)
     g_assert_true(fixture_child_gone(&fx));
 
     /*
-     * Everything the CLI started goes with it: SIGTERM, then SIGKILL five
-     * seconds on.  Failed before the fix: only the CLI was killed, and
-     * both jobs slept on with nobody to read them.
+     * Everything the CLI started goes with it.  The in-group sleep dies
+     * on SIGTERM.  The detached shell ignores SIGTERM -- an exec'd sleep
+     * would not, and the test would pass without the SIGKILL pass ever
+     * mattering -- and is still there a second later.  SIGKILL at five
+     * seconds takes the shell and the session it leads.  Failed before
+     * the fix: only the CLI was killed, and both jobs slept on.
      */
-    g_assert_true(fixture_job_gone_within(&fx, "job", 6));
-    g_assert_true(fixture_job_gone_within(&fx, "detached", 6));
+    {
+        g_autofree gchar *detached_path = fixture_path(&fx, "detached");
+        g_autofree gchar *detached_text = NULL;
+        gint64 detached_pid;
+        gint64 group_deadline;
+
+        g_assert_true(g_file_get_contents(detached_path, &detached_text,
+                                          NULL, NULL));
+        detached_pid = g_ascii_strtoll(detached_text, NULL, 10);
+        g_assert_cmpint(detached_pid, >, 1);
+
+        g_usleep(G_USEC_PER_SEC);
+        if (kill((pid_t)detached_pid, 0) != 0)
+            g_test_message("detached job pid %" G_GINT64_FORMAT
+                           " died on SIGTERM", detached_pid);
+        g_assert_cmpint(kill((pid_t)detached_pid, 0), ==, 0);
+
+        g_assert_true(fixture_job_gone_within(&fx, "job", 2));
+        g_assert_true(fixture_job_gone_within(&fx, "detached", 6));
+
+        group_deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+        while (fixture_pgrp_busy((pid_t)detached_pid) &&
+               g_get_monotonic_time() < group_deadline)
+            g_usleep(20000);
+        g_assert_false(fixture_pgrp_busy((pid_t)detached_pid));
+    }
 
     /* The note says where the lost job was writing, so it can be read. */
     g_assert_nonnull(strstr(text, "/t-bg.output"));

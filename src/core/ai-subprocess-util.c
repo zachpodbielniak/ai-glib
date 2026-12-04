@@ -319,7 +319,10 @@ ai_subprocess_communicate_bounded(
  * control already treats the two as one.  ai_subprocess_kill_tree()
  * still finds whatever it started by walking the process tree.
  *
- * Runs between fork and exec: setpgid() and isatty() only.
+ * The check is here, not in the parent.  GLib runs a child setup after
+ * the child's descriptors are in place, so a caller whose own stdin is
+ * a terminal still puts a piped CLI in its own group.  isatty() is an
+ * ioctl; setpgid() is async-signal-safe.  Both run between fork and exec.
  */
 void
 ai_subprocess_child_setup_own_group(gpointer user_data)
@@ -428,17 +431,21 @@ proc_table_read(void)
     return table;
 }
 
-static gboolean
-pid_list_has(GArray *pids, pid_t pid)
+/*
+ * A process group as it was when the tree was first read.
+ *
+ * @leader_known / @leader_start: the process whose pid was @pgid then.
+ * The kernel does not reuse that pid while the group still has a member,
+ * and does reuse it once the group is empty.  The second signal trusts
+ * the group only when that leader is still the same process, or a member
+ * recorded the first time is still in it.
+ */
+typedef struct
 {
-    guint i;
-
-    for (i = 0; i < pids->len; i++)
-        if (g_array_index(pids, pid_t, i) == pid)
-            return TRUE;
-
-    return FALSE;
-}
+    pid_t    pgid;
+    guint64  leader_start;
+    gboolean leader_known;
+} GroupEntry;
 
 /*
  * What a kill reaches.
@@ -446,12 +453,17 @@ pid_list_has(GArray *pids, pid_t pid)
  * @groups: process groups, never the caller's own
  * @members: processes by pid and start time, so a pid the kernel has
  *           since handed to somebody else is left alone
+ * @leader_*: the CLI itself, for the same reason, on the final
+ *            force-exit
  */
 typedef struct
 {
     GSubprocess *subprocess;
-    GArray      *groups;    /* pid_t */
+    GArray      *groups;    /* GroupEntry */
     GArray      *members;   /* ProcEntry */
+    pid_t        leader_pid;
+    guint64      leader_start;
+    gboolean     leader_known;
     guint        grace_ms;
 } KillTree;
 
@@ -464,14 +476,30 @@ kill_tree_free(KillTree *tree)
     g_free(tree);
 }
 
-static gboolean
-kill_tree_is_member(KillTree *tree, const ProcEntry *entry)
+static const ProcEntry *
+proc_table_find(GArray *table, pid_t pid)
 {
     guint i;
 
-    for (i = 0; i < tree->members->len; i++)
+    for (i = 0; i < table->len; i++)
     {
-        const ProcEntry *m = &g_array_index(tree->members, ProcEntry, i);
+        const ProcEntry *entry = &g_array_index(table, ProcEntry, i);
+
+        if (entry->pid == pid)
+            return entry;
+    }
+
+    return NULL;
+}
+
+static gboolean
+proc_list_has(GArray *list, const ProcEntry *entry)
+{
+    guint i;
+
+    for (i = 0; i < list->len; i++)
+    {
+        const ProcEntry *m = &g_array_index(list, ProcEntry, i);
 
         if (m->pid == entry->pid && m->start == entry->start)
             return TRUE;
@@ -480,14 +508,94 @@ kill_tree_is_member(KillTree *tree, const ProcEntry *entry)
     return FALSE;
 }
 
+static gboolean
+kill_tree_is_member(KillTree *tree, const ProcEntry *entry)
+{
+    return proc_list_has(tree->members, entry);
+}
+
+/*
+ * Remember @pgrp, with the start time of whoever leads it in @table.
+ * The caller's group is never remembered: signalling it would reach the
+ * caller.
+ */
+static void
+kill_tree_add_group(KillTree *tree, GArray *table, pid_t pgrp)
+{
+    GroupEntry group;
+    const ProcEntry *leader;
+    guint i;
+
+    if (pgrp <= 1 || pgrp == getpgrp())
+        return;
+
+    for (i = 0; i < tree->groups->len; i++)
+        if (g_array_index(tree->groups, GroupEntry, i).pgid == pgrp)
+            return;
+
+    memset(&group, 0, sizeof(group));
+    group.pgid = pgrp;
+
+    leader = proc_table_find(table, pgrp);
+    if (leader != NULL)
+    {
+        group.leader_known = TRUE;
+        group.leader_start = leader->start;
+    }
+
+    g_array_append_val(tree->groups, group);
+}
+
+/*
+ * Whether @group is still the group that was recorded.
+ *
+ * A leader that is still the same process (its start time matches) owns
+ * it, new children included.  A leader that has exited leaves the group
+ * in place until its last member exits; a recorded member still in it is
+ * that proof.  A leader pid with a different start time has been reused
+ * and is somebody else's group.
+ */
+static gboolean
+group_still_ours(const GroupEntry *group, GArray *table, GArray *verified)
+{
+    const ProcEntry *leader;
+    guint i;
+
+    if (group->pgid <= 1 || group->pgid == getpgrp())
+        return FALSE;
+
+    if (group->leader_known)
+    {
+        leader = proc_table_find(table, group->pgid);
+
+        if (leader != NULL && leader->start == group->leader_start)
+            return TRUE;
+
+        if (leader != NULL)
+            return FALSE;
+    }
+
+    for (i = 0; i < verified->len; i++)
+    {
+        const ProcEntry *recorded = &g_array_index(verified, ProcEntry, i);
+        const ProcEntry *now = proc_table_find(table, recorded->pid);
+
+        if (now != NULL && now->start == recorded->start &&
+            now->pgrp == group->pgid)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
 /*
  * Add to @tree everything in @table that descends from a member, and the
- * group of each, until nothing new turns up.
+ * group of each, until nothing new turns up.  The snapshot is current:
+ * a parent pid in it has not been reused yet.
  */
 static void
 kill_tree_collect(KillTree *tree, GArray *table)
 {
-    pid_t own_group = getpgrp();
     gboolean grew = TRUE;
     guint i;
 
@@ -498,13 +606,16 @@ kill_tree_collect(KillTree *tree, GArray *table)
         for (i = 0; i < table->len; i++)
         {
             const ProcEntry *entry = &g_array_index(table, ProcEntry, i);
-            gboolean wanted;
+            gboolean wanted = FALSE;
             guint j;
 
             if (entry->pid == getpid() || kill_tree_is_member(tree, entry))
                 continue;
 
-            wanted = pid_list_has(tree->groups, entry->pgrp);
+            for (j = 0; !wanted && j < tree->groups->len; j++)
+                if (g_array_index(tree->groups, GroupEntry, j).pgid ==
+                    entry->pgrp)
+                    wanted = TRUE;
 
             for (j = 0; !wanted && j < tree->members->len; j++)
                 if (g_array_index(tree->members, ProcEntry, j).pid ==
@@ -515,11 +626,8 @@ kill_tree_collect(KillTree *tree, GArray *table)
                 continue;
 
             g_array_append_val(tree->members, *entry);
+            kill_tree_add_group(tree, table, entry->pgrp);
             grew = TRUE;
-
-            if (entry->pgrp > 1 && entry->pgrp != own_group &&
-                !pid_list_has(tree->groups, entry->pgrp))
-                g_array_append_val(tree->groups, entry->pgrp);
         }
     }
 }
@@ -530,39 +638,127 @@ kill_tree_signal(KillTree *tree, gint signum)
     guint i;
 
     for (i = 0; i < tree->groups->len; i++)
-        (void)killpg(g_array_index(tree->groups, pid_t, i), signum);
+        (void)killpg(g_array_index(tree->groups, GroupEntry, i).pgid, signum);
 
     for (i = 0; i < tree->members->len; i++)
         (void)kill(g_array_index(tree->members, ProcEntry, i).pid, signum);
 }
 
 /*
- * The second signal.  The tree is read again first: a job may have
- * started something in the grace period, and a member that has exited
- * may have had its pid reused, which the start time catches.
+ * The second signal.  The tree is read again first.
+ *
+ * A job may have started something during the grace period: a child of
+ * a process that is still the one first recorded, or a process still in
+ * a group that is still that group.  A member that has exited may have
+ * had its pid reused.  That pid is not signalled, and neither is a group
+ * whose leader pid now belongs to a different process -- collecting by
+ * process-group id alone would adopt the new group and kill it.
  */
 static void
 kill_tree_finish(KillTree *tree)
 {
     g_autoptr(GArray) table = proc_table_read();
-    g_autoptr(GArray) alive = g_array_new(FALSE, FALSE, sizeof(ProcEntry));
+    g_autoptr(GArray) verified = g_array_new(FALSE, FALSE, sizeof(ProcEntry));
+    g_autoptr(GArray) killset = g_array_new(FALSE, FALSE, sizeof(ProcEntry));
+    gboolean grew = TRUE;
     guint i;
 
-    kill_tree_collect(tree, table);
-
-    for (i = 0; i < table->len; i++)
+    for (i = 0; i < tree->members->len; i++)
     {
-        const ProcEntry *entry = &g_array_index(table, ProcEntry, i);
+        const ProcEntry *recorded = &g_array_index(tree->members, ProcEntry, i);
+        const ProcEntry *now = proc_table_find(table, recorded->pid);
 
-        if (kill_tree_is_member(tree, entry))
-            g_array_append_val(alive, *entry);
+        if (now != NULL && now->start == recorded->start)
+            g_array_append_val(verified, *now);
     }
 
-    g_array_set_size(tree->members, 0);
-    g_array_append_vals(tree->members, alive->data, alive->len);
+    g_array_append_vals(killset, verified->data, verified->len);
 
-    kill_tree_signal(tree, SIGKILL);
-    g_subprocess_force_exit(tree->subprocess);
+    while (grew)
+    {
+        grew = FALSE;
+
+        for (i = 0; i < table->len; i++)
+        {
+            const ProcEntry *entry = &g_array_index(table, ProcEntry, i);
+            gboolean wanted = FALSE;
+            guint j;
+
+            if (entry->pid == getpid() || proc_list_has(killset, entry))
+                continue;
+
+            for (j = 0; !wanted && j < killset->len; j++)
+                if (g_array_index(killset, ProcEntry, j).pid == entry->ppid)
+                    wanted = TRUE;
+
+            for (j = 0; !wanted && j < tree->groups->len; j++)
+            {
+                const GroupEntry *group =
+                    &g_array_index(tree->groups, GroupEntry, j);
+
+                if (entry->pgrp == group->pgid &&
+                    group_still_ours(group, table, verified))
+                    wanted = TRUE;
+            }
+
+            if (!wanted)
+                continue;
+
+            g_array_append_val(killset, *entry);
+            grew = TRUE;
+        }
+    }
+
+    for (i = 0; i < tree->groups->len; i++)
+    {
+        const GroupEntry *group = &g_array_index(tree->groups, GroupEntry, i);
+
+        if (group_still_ours(group, table, verified))
+            (void)killpg(group->pgid, SIGKILL);
+    }
+
+    /*
+     * A session created during the grace period.  Its leader was read
+     * in this snapshot and is already in the kill set, so the group is
+     * not one the process merely joined.
+     */
+    for (i = 0; i < killset->len; i++)
+    {
+        const ProcEntry *entry = &g_array_index(killset, ProcEntry, i);
+        const ProcEntry *leader;
+        gboolean known = FALSE;
+        guint j;
+
+        if (entry->pgrp <= 1 || entry->pgrp == getpgrp())
+            continue;
+
+        for (j = 0; j < tree->groups->len; j++)
+            if (g_array_index(tree->groups, GroupEntry, j).pgid == entry->pgrp)
+                known = TRUE;
+
+        if (known)
+            continue;
+
+        leader = proc_table_find(table, entry->pgrp);
+        if (leader != NULL && proc_list_has(killset, leader))
+            (void)killpg(entry->pgrp, SIGKILL);
+    }
+
+    for (i = 0; i < killset->len; i++)
+        (void)kill(g_array_index(killset, ProcEntry, i).pid, SIGKILL);
+
+    if (!tree->leader_known)
+    {
+        g_subprocess_force_exit(tree->subprocess);
+        return;
+    }
+
+    {
+        const ProcEntry *now = proc_table_find(table, tree->leader_pid);
+
+        if (now != NULL && now->start == tree->leader_start)
+            g_subprocess_force_exit(tree->subprocess);
+    }
 }
 
 static gpointer
@@ -602,7 +798,12 @@ kill_tree_thread(gpointer data)
  *
  * Never signals the caller's own process group.  Where there is no
  * /proc only the CLI's group is signalled.  A child that has exited is
- * left alone: what it started can no longer be found.
+ * left alone: what it started can no longer be found.  On the second
+ * signal a process group is included only when its leader is still the
+ * process that led it, or a member recorded the first time is still in
+ * it; a recycled pid is left alone.  The thread that sends that signal
+ * runs only while this process does: a caller that exits during the
+ * grace has already sent SIGTERM and does not send SIGKILL.
  */
 void
 ai_subprocess_kill_tree(
@@ -627,19 +828,34 @@ ai_subprocess_kill_tree(
 
     tree = g_new0(KillTree, 1);
     tree->subprocess = g_object_ref(subprocess);
-    tree->groups = g_array_new(FALSE, FALSE, sizeof(pid_t));
+    tree->groups = g_array_new(FALSE, FALSE, sizeof(GroupEntry));
     tree->members = g_array_new(FALSE, FALSE, sizeof(ProcEntry));
     tree->grace_ms = grace_ms;
-
-    if (getpgid(pid) == pid)
-        g_array_append_val(tree->groups, pid);
 
     memset(&leader, 0, sizeof(leader));
     if (proc_entry_read(pid, &leader))
     {
+        tree->leader_known = TRUE;
+        tree->leader_pid = leader.pid;
+        tree->leader_start = leader.start;
         g_array_append_val(tree->members, leader);
         table = proc_table_read();
+
+        /* The CLI's own group, when it leads one. */
+        if (leader.pgrp == leader.pid)
+            kill_tree_add_group(tree, table, leader.pgrp);
+
         kill_tree_collect(tree, table);
+    }
+    else if (getpgid(pid) == pid)
+    {
+        GroupEntry group;
+
+        memset(&group, 0, sizeof(group));
+        group.pgid = pid;
+
+        if (pid != getpgrp())
+            g_array_append_val(tree->groups, group);
     }
 
     if (grace_ms == 0)
@@ -656,5 +872,22 @@ ai_subprocess_kill_tree(
     if (tree->members->len == 0)
         (void)kill(pid, SIGTERM);
 
-    g_thread_unref(g_thread_new("ai-kill-tree", kill_tree_thread, tree));
+    {
+        GError *thread_error = NULL;
+        GThread *thread = g_thread_try_new("ai-kill-tree", kill_tree_thread,
+                                           tree, &thread_error);
+
+        if (thread == NULL)
+        {
+            g_message("ai-cli: could not schedule the SIGKILL pass: %s",
+                      thread_error->message);
+            g_clear_error(&thread_error);
+            kill_tree_signal(tree, SIGKILL);
+            g_subprocess_force_exit(subprocess);
+            kill_tree_free(tree);
+            return;
+        }
+
+        g_thread_unref(thread);
+    }
 }
