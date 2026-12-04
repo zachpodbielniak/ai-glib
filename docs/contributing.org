@@ -9,6 +9,7 @@ Thank you for your interest in contributing to ai-glib!
 - json-glib >= 1.6
 - GObject Introspection (optional, for bindings --- built with =make GIR=1=)
 - PyGObject (=python3-gobject= / =python3-gi=) --- optional, used only by =make test-gi= (the binding smoke test skips cleanly if absent)
+- jansson (=jansson-devel=) --- optional, used only by =tests/test-cursor-jansson.c= (skipped with a note if absent, or with =make HAVE_JANSSON=0=)
 
 *** Fedora
 #+begin_src sh

@@ -7,7 +7,7 @@
 PROJECT_NAME = ai-glib
 VERSION_MAJOR = 0
 VERSION_MINOR = 16
-VERSION_MICRO = 2
+VERSION_MICRO = 3
 VERSION = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 PACKAGE_BUGREPORT = https://gitlab.com/zachpodbielniak/ai-glib/-/issues
 
@@ -93,6 +93,18 @@ HAVE_ONNXRUNTIME ?= $(shell $(PKG_CONFIG) --exists $(ONNXRUNTIME_DEPS) && echo 1
 ifeq ($(HAVE_ONNXRUNTIME),1)
 PKG_CFLAGS += $(shell $(PKG_CONFIG) --cflags $(ONNXRUNTIME_DEPS)) -DAI_HAVE_ONNXRUNTIME
 PKG_LIBS   += $(shell $(PKG_CONFIG) --libs $(ONNXRUNTIME_DEPS))
+endif
+
+# jansson, used only by tests/test-cursor-jansson.c: it links ai-glib next
+# to jansson to prove the two libraries' shared names do not clash.
+#
+# Optional: without it that one test is skipped. HAVE_JANSSON=0 skips it
+# even where jansson is installed.
+JANSSON_DEPS = jansson
+HAVE_JANSSON ?= $(shell $(PKG_CONFIG) --exists $(JANSSON_DEPS) && echo 1 || echo 0)
+
+ifeq ($(HAVE_JANSSON),1)
+JANSSON_LIBS := $(shell $(PKG_CONFIG) --libs $(JANSSON_DEPS))
 endif
 
 MCP_GLIB_DIR = deps/mcp-glib

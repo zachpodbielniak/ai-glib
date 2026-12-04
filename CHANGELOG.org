@@ -4,6 +4,12 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.16.3 - 2026-12-04
+
+** Fixed
+- A streamed CLI stopped at =background-wait-ms=, =process-timeout-ms=, cancellation or a read error now stops the jobs it started, not only its own pid. Claude Code runs each Bash command in a session of its own, so killing the CLI's process group does not reach them; the launcher puts every non-terminal CLI in a group of its own, and =ai_subprocess_kill_tree()= sends SIGTERM to that group, to every descendant and to their groups, then SIGKILL five seconds later. Members are matched by pid and start time, and a group is signalled again only while its leader is still that process or a recorded member is still in it, so a reused pid is left alone. The caller's own process group is never signalled. The abandon note names each job's output file when the CLI's =tool_result= did (=Output is being written to: PATH=). (#27, #26, #25)
+- Cursor's =tool_call= walk uses json-glib's ordered iterator. =json_object_iter_next= is also a jansson symbol; a program that links the static library with jansson ahead of json-glib bound the call to jansson, walked nothing, and dropped the tool event. =tests/test-cursor-jansson.c= links that way and is skipped unless =jansson-devel= is installed (=make HAVE_JANSSON=0= skips it anyway).
+
 * 0.16.2 - 2026-11-28
 
 ** Fixed

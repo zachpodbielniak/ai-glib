@@ -363,11 +363,17 @@ good. =AiCliClient:background-wait-ms= (default
 first =result= that left work open, and is not extended by later ones.
 When it expires:
 
-- the CLI is killed (=g_subprocess_force_exit()=);
+- the CLI is stopped, and so is everything it started (see "Stopping the
+  CLI and its jobs" below);
 - the run ends *successfully* with the turn it has, plus a note appended
   to the text: =[ai-glib] This turn ended with N background task(s) still
-  running: <id> (<description>), .... Waited <n> s for it to finish, then
-  stopped the CLI; its result was never delivered.=;
+  running: <id> (<description>) [output: <file>], .... Waited <n> s for it
+  to finish, then stopped the CLI and everything it started; its result
+  was never delivered.= The =[output: ...]= part is there when the CLI's
+  =tool_result= for the job named its file (="Output is being written to:
+  <file>"=, which is what Claude Code says for a background or
+  moved-to-background Bash command), so the caller can still read what
+  the job wrote, or say what to run again;
 - =AI_EVENT_BACKGROUND_ABANDONED= is emitted with the same note, and
   logged with =g_message()=.
 
@@ -380,6 +386,32 @@ a finished run.
 Only the streamed path does this. =chat_sync= and the one-shot JSON path
 parse a single =result=; they are unchanged. Other CLI backends never arm
 the wait.
+
+**** Stopping the CLI and its jobs
+Killing only the CLI's pid left its background jobs running with no
+parent: their output reached nobody, and a job holding a shared lock (a
+test-suite =flock=, say) kept it after the run had ended. Claude Code
+starts every Bash command in a session of its own, so the CLI's process
+group alone does not reach them either.
+
+So the launcher (=ai_cli_client_create_launcher()=) starts every CLI in a
+process group of its own, unless one of its stdin, stdout or stderr is a
+terminal: then it stays in its caller's group, so the user's Ctrl-C still
+reaches it and reading the terminal does not stop it. When a run ends
+the CLI -- at =background-wait-ms=, at =process-timeout-ms=, on
+cancellation or on a read error -- it sends SIGTERM to the CLI's group,
+to every process descending from the CLI (found through =/proc=), and to
+the group of each of those, which reaches what they started in turn.
+Five seconds later it reads the tree again and sends SIGKILL to whatever
+of it is left, then force-exits the CLI. The second signal comes from a
+thread of its own, so it arrives whether or not the caller still
+iterates its main context; the run itself does not wait for it. A
+process that exits during those five seconds has already sent SIGTERM
+and does not send the SIGKILL. The caller's own process group is never
+signalled. The second signal includes a group only when its leader is
+still the process that led it (the same start time) or a process
+recorded the first time is still in it, so a pid the kernel has reused
+is left alone.
 
 **** Showing the old behaviour
 =tests/test-cli-late-turn.c= drives a fake =claude= through all of the

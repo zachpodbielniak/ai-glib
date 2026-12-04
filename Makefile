@@ -378,6 +378,12 @@ else
 TEST_SOURCES := $(filter-out $(TESTDIR)/test-ai-tui-panel.c $(TESTDIR)/test-tui-images.c,$(TEST_SOURCES))
 endif
 
+# test-cursor-jansson links jansson; without it, skip that one test.
+ifneq ($(HAVE_JANSSON),1)
+TEST_SOURCES := $(filter-out $(TESTDIR)/test-cursor-jansson.c,$(TEST_SOURCES))
+$(info Note: jansson not found, skipping test-cursor-jansson. Install jansson-devel to build it.)
+endif
+
 # Include common rules
 include rules.mk
 
@@ -516,6 +522,13 @@ check-headers:
 .PHONY: tests
 tests: check-headers $(TEST_BINARIES) $(BIN_BINARIES)
 	@:
+
+# Linked as a program that also links jansson: the static library, then
+# jansson ahead of json-glib. The linker binds any json_object_iter_next in
+# the archive to jansson's, the first library that defines the name. The
+# shared library is not exposed, since json-glib versions its symbols.
+$(OUTDIR)/tests/test-cursor-jansson: $(TESTDIR)/test-cursor-jansson.c $(TEST_HEADERS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< -o $@ $(LIB_STATIC) $(JANSSON_LIBS) $(LDFLAGS)
 
 # Compiled with the model sources rather than through the generic test
 # rule, which only knows about one translation unit.

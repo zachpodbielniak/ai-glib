@@ -1002,8 +1002,8 @@ cursor_emit_tool_started(JsonObject *obj, GPtrArray *out_events)
 		const gchar *key;
 		JsonNode *value;
 
-		json_object_iter_init(&iter, tool_call);
-		while (json_object_iter_next(&iter, &key, &value))
+		json_object_iter_init_ordered(&iter, tool_call);
+		while (json_object_iter_next_ordered(&iter, &key, &value))
 		{
 			JsonObject *call;
 
@@ -1063,8 +1063,8 @@ cursor_emit_tool_finished(JsonObject *obj, GPtrArray *out_events)
 		const gchar *key;
 		JsonNode *value;
 
-		json_object_iter_init(&iter, tool_call);
-		while (json_object_iter_next(&iter, &key, &value))
+		json_object_iter_init_ordered(&iter, tool_call);
+		while (json_object_iter_next_ordered(&iter, &key, &value))
 		{
 			JsonObject *call;
 			JsonObject *res;
