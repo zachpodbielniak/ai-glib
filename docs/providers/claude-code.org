@@ -536,7 +536,7 @@ without a flag per knob.
 | Property                     | Flag                          | Notes                                             |
 |------------------------------+-------------------------------+---------------------------------------------------|
 | =continue-session=           | =--continue=                  | Pick up the directory's most recent conversation when no session id is known. An explicit id wins; persistence off suppresses it |
-| =fork-session=               | =--fork-session=              | Branch a resumed conversation. Emitted alongside =--resume= or =--continue=, the only places claude accepts it |
+| =fork-session=               | =--fork-session=              | Branch a resumed conversation (=AiCliClient:fork-session=, one-shot, since 0.17.0 on the base class). Emitted right after =--resume <id>= or =--continue=, the only places claude accepts it. See [[file:../api-reference/ai-cli-client.org][Forking a resumed session]] |
 | =include-partial-messages=   | =--include-partial-messages=  | Streaming only; gated on the output format because claude rejects it elsewhere |
 | =include-hook-events=        | =--include-hook-events=       | Streaming only                                     |
 | =forward-subagent-text=      | =--forward-subagent-text=     | Streaming only                                     |

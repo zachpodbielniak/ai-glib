@@ -19,7 +19,7 @@ Every applicable headless =run= option is available as a GObject property. Scala
 | =command= | =--command= | Named command; last user message is passed as literal command arguments |
 | =session-id= | =--session= | Explicit native session; takes precedence over continue |
 | =continue-session= | =--continue= | Continue the most recent session when no explicit ID is set |
-| =fork-session= | =--fork= | Only emitted with an explicit session or continue |
+| =fork-session= | =--fork= | Only emitted with an explicit session or continue. =AiCliClient:fork-session=, one-shot, since 0.17.0 on the base class; see [[file:../api-reference/ai-cli-client.org][Forking a resumed session]] |
 | =share= | =--share= | Requests session sharing; false by default |
 | =title= | =--title= | Nonempty session title; otherwise OpenCode derives one |
 | =files= | =--file= | Legacy comma-separated paths; trims whitespace and ignores empty entries |

@@ -61,6 +61,33 @@ G_BEGIN_DECLS
  */
 #define AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS (30 * 60 * 1000)
 
+/**
+ * AiCliForkSupport:
+ * @AI_CLI_FORK_SUPPORT_NONE: the CLI cannot branch a session it resumes;
+ *   #AiCliClient:fork-session is refused and no fork flag is ever passed
+ * @AI_CLI_FORK_SUPPORT_AT_END: the CLI can resume a session as a copy --
+ *   a new session holding the whole of the original, continued from its
+ *   end -- leaving the original untouched
+ *
+ * Whether, and how, a CLI forks a session it resumes.  A class datum
+ * (#AiCliClientClass.fork_support), read through
+ * ai_cli_client_supports_fork().
+ *
+ * Only forking at the end exists today.  Forking at an earlier turn is
+ * not offered by any CLI ai-glib wraps; it would be a further value, not
+ * a change to these.
+ *
+ * Since: 0.17.0
+ */
+typedef enum
+{
+    AI_CLI_FORK_SUPPORT_NONE = 0,
+    AI_CLI_FORK_SUPPORT_AT_END = 1
+} AiCliForkSupport;
+
+GType ai_cli_fork_support_get_type(void);
+#define AI_TYPE_CLI_FORK_SUPPORT (ai_cli_fork_support_get_type())
+
 #define AI_TYPE_CLI_CLIENT (ai_cli_client_get_type())
 
 G_DECLARE_DERIVABLE_TYPE(AiCliClient, ai_cli_client, AI, CLI_CLIENT, GObject)
@@ -86,6 +113,13 @@ G_DECLARE_DERIVABLE_TYPE(AiCliClient, ai_cli_client, AI, CLI_CLIENT, GObject)
  *   loading every tool's schema up front
  * @config_dir_env: the variables a config directory sets, or %NULL when this
  *   CLI cannot run under a separate account
+ * @fork_support: whether this CLI can resume a session as a copy, which
+ *   decides whether #AiCliClient:fork-session is accepted.  The classes that
+ *   set %AI_CLI_FORK_SUPPORT_AT_END, and the CLI version whose `--help` it
+ *   was checked against: #AiClaudeCodeClient (`--fork-session` with
+ *   `--resume` or `--continue`; Claude Code 2.1.337) and #AiOpenCodeClient
+ *   (`--fork` with `--session` or `--continue`; opencode 1.19.6).  Every
+ *   other class is %AI_CLI_FORK_SUPPORT_NONE.  Since: 0.17.0
  *
  * Class structure for #AiCliClient.
  * Subclasses should override the virtual methods to implement CLI-specific
@@ -196,6 +230,17 @@ struct _AiCliClientClass
      * last reserved pointer, so the class size is unchanged.
      */
     const gchar * const *config_dir_env;
+
+    /*
+     * Whether this CLI can resume a session as a copy of it.  NONE
+     * unless a class sets it; a NONE class refuses fork-session.  There
+     * was no padding or reserved slot left -- searches_tools took the
+     * last padding and config_dir_env the last reserved pointer -- so
+     * this is appended and the class grows by one word on LP64.  A
+     * subclass built outside ai-glib against an older header must be
+     * rebuilt (0.17.0 is a minor bump for that reason).
+     */
+    AiCliForkSupport fork_support;
 };
 
 AiConfig *
@@ -280,6 +325,18 @@ ai_cli_client_supports_config_dir(AiCliClient *self);
 
 gboolean
 ai_cli_client_searches_tools(AiCliClient *self);
+
+gboolean
+ai_cli_client_supports_fork(AiCliClient *self);
+
+gboolean
+ai_cli_client_get_fork_session(AiCliClient *self);
+
+void
+ai_cli_client_set_fork_session(
+    AiCliClient *self,
+    gboolean     fork_session
+);
 
 const gchar *
 ai_cli_client_get_executable_path(AiCliClient *self);

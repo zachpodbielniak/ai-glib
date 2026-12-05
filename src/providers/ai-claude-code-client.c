@@ -92,7 +92,6 @@ struct _AiClaudeCodeClient
     gdouble  max_budget_usd;          /* 0 means "unset" */
     gboolean strict_mcp_config;
     gboolean disable_slash_commands;
-    gboolean fork_session;
     gboolean include_partial_messages;
     gboolean include_hook_events;
     gboolean forward_subagent_text;
@@ -174,7 +173,6 @@ enum
     PROP_MAX_BUDGET_USD,
     PROP_STRICT_MCP_CONFIG,
     PROP_DISABLE_SLASH_COMMANDS,
-    PROP_FORK_SESSION,
     PROP_INCLUDE_PARTIAL_MESSAGES,
     PROP_INCLUDE_HOOK_EVENTS,
     PROP_FORWARD_SUBAGENT_TEXT,
@@ -285,9 +283,6 @@ ai_claude_code_client_get_property(
             break;
         case PROP_DISABLE_SLASH_COMMANDS:
             g_value_set_boolean(value, self->disable_slash_commands);
-            break;
-        case PROP_FORK_SESSION:
-            g_value_set_boolean(value, self->fork_session);
             break;
         case PROP_INCLUDE_PARTIAL_MESSAGES:
             g_value_set_boolean(value, self->include_partial_messages);
@@ -425,9 +420,6 @@ ai_claude_code_client_set_property(
             break;
         case PROP_DISABLE_SLASH_COMMANDS:
             self->disable_slash_commands = g_value_get_boolean(value);
-            break;
-        case PROP_FORK_SESSION:
-            self->fork_session = g_value_get_boolean(value);
             break;
         case PROP_INCLUDE_PARTIAL_MESSAGES:
             self->include_partial_messages = g_value_get_boolean(value);
@@ -997,9 +989,11 @@ ai_claude_code_client_build_argv(
 
         /*
          * Branch the resumed conversation instead of extending it. Only
-         * valid alongside --resume, which is why it lives here.
+         * valid alongside --resume or --continue, which is why it lives
+         * here.  #AiCliClient:fork-session is one-shot: the base clears
+         * it once this turn succeeds.
          */
-        if (self->fork_session)
+        if (ai_cli_client_get_fork_session(client))
             g_ptr_array_add(args, g_strdup("--fork-session"));
     }
     else if (persist && self->continue_session)
@@ -1012,7 +1006,7 @@ ai_claude_code_client_build_argv(
          */
         g_ptr_array_add(args, g_strdup("--continue"));
 
-        if (self->fork_session)
+        if (ai_cli_client_get_fork_session(client))
             g_ptr_array_add(args, g_strdup("--fork-session"));
     }
     else
@@ -2418,6 +2412,13 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     cli_class->config_dir_env = claude_code_config_dir_env;
     /* Claude Code defers MCP tools behind its own tool search. */
     cli_class->searches_tools = TRUE;
+    /*
+     * --fork-session, with --resume or --continue (Claude Code 2.1.337's
+     * --help: "When resuming, create a new session ID instead of reusing
+     * the original").  The forked run reports the new id on its init and
+     * result lines, which the parsers already record.
+     */
+    cli_class->fork_support = AI_CLI_FORK_SUPPORT_AT_END;
     cli_class->build_argv = ai_claude_code_client_build_argv;
     cli_class->build_stdin = ai_claude_code_client_build_stdin;
     cli_class->parse_json_output = ai_claude_code_client_parse_json_output;
@@ -2753,20 +2754,6 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     /**
-     * AiClaudeCodeClient:fork-session:
-     *
-     * Whether to pass `--fork-session`, branching a resumed conversation
-     * into a new session id instead of extending the original. Only
-     * emitted alongside `--resume`, which is the only place claude accepts
-     * it.
-     */
-    properties[PROP_FORK_SESSION] =
-        g_param_spec_boolean("fork-session", "Fork Session",
-                             "Branch a resumed session (--fork-session)",
-                             FALSE,
-                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
-
-    /**
      * AiClaudeCodeClient:include-partial-messages:
      *
      * Whether to pass `--include-partial-messages` when streaming, making
@@ -2878,7 +2865,7 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
      * when #AiCliClient:session-persistence is off, which asks for a fresh
      * conversation every time.
      *
-     * #AiClaudeCodeClient:fork-session applies here as well as to
+     * #AiCliClient:fork-session applies here as well as to
      * `--resume`.
      */
     properties[PROP_CONTINUE_SESSION] =
@@ -2979,6 +2966,7 @@ typedef struct
     GTask              *task;
     GSubprocess        *subprocess;
     gchar              *stdin_data;
+    AiCliForkTurn      *fork_turn;   /* NULL unless this turn forks */
 } ChatAsyncData;
 
 static void
@@ -2993,7 +2981,13 @@ chat_async_data_free(ChatAsyncData *data)
      *
      * Safe against the retry hand-off, which sets data->task to NULL before
      * freeing precisely so the task survives into the second attempt.
+     *
+     * A fork still held here was never settled as a success, so every
+     * failure path settles it as a failure just by freeing.
      */
+    if (data->fork_turn != NULL)
+        ai_cli_client_fork_turn_end(AI_CLI_CLIENT(data->client),
+                                    g_steal_pointer(&data->fork_turn), NULL);
     g_clear_object(&data->task);
     g_clear_object(&data->client);
     g_clear_object(&data->subprocess);
@@ -3176,6 +3170,20 @@ attempt_text_retry(
     return TRUE;
 }
 
+/*
+ * A failed turn settles its fork -- the original session id back, the
+ * fork still asked for -- before the task is answered, so the caller's
+ * callback, which can run inside g_task_return_*(), sees what the turn
+ * left.  Freeing the data would settle it too, but only afterwards.
+ */
+static void
+fork_turn_failed(ChatAsyncData *data)
+{
+    if (data->fork_turn != NULL)
+        ai_cli_client_fork_turn_end(AI_CLI_CLIENT(data->client),
+                                    g_steal_pointer(&data->fork_turn), NULL);
+}
+
 static void
 on_chat_communicate_complete(
     GObject      *source,
@@ -3194,6 +3202,7 @@ on_chat_communicate_complete(
     {
 		/* Cancelling communication closes pipes but does not terminate the child. */
 		g_subprocess_force_exit(G_SUBPROCESS(source));
+        fork_turn_failed(data);
         g_task_return_error(data->task, g_steal_pointer(&error));
         chat_async_data_free(data);
         return;
@@ -3234,6 +3243,7 @@ on_chat_communicate_complete(
              * "no reset" because the sentence reads "resets at 18:50"
              * and the time parser expects a clock after "resets".
              */
+            fork_turn_failed(data);
             g_task_return_new_error(data->task, AI_ERROR,
                                     AI_ERROR_SESSION_LIMIT, "%s %s",
                                     why, notice);
@@ -3252,6 +3262,7 @@ on_chat_communicate_complete(
             error_code = AI_ERROR_CONTEXT_LENGTH_EXCEEDED;
         }
 
+        fork_turn_failed(data);
         g_task_return_new_error(data->task, AI_ERROR, error_code,
                                 "CLI exited with status %d: %s",
                                 exit_status,
@@ -3263,6 +3274,7 @@ on_chat_communicate_complete(
     /* Parse output */
     if (stdout_data == NULL || stdout_data[0] == '\0')
     {
+        fork_turn_failed(data);
         g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_CLI_PARSE_ERROR,
                                 "CLI produced no output");
         chat_async_data_free(data);
@@ -3274,10 +3286,19 @@ on_chat_communicate_complete(
 
     if (response == NULL)
     {
+        fork_turn_failed(data);
         g_task_return_error(data->task, g_steal_pointer(&error));
         chat_async_data_free(data);
         return;
     }
+
+    /*
+     * The turn itself is over, and the fork with it.  Settled before any
+     * summary retry: that resumes the copy's id, which is already the
+     * client's session id, and never forks again.
+     */
+    ai_cli_client_fork_turn_end(AI_CLI_CLIENT(data->client),
+                                g_steal_pointer(&data->fork_turn), response);
 
     /*
      * If the AI only made tool calls without synthesizing text, attempt
@@ -3401,6 +3422,7 @@ ai_claude_code_client_chat_async(
     data->task = task;
     data->subprocess = g_object_ref(subprocess);
     data->stdin_data = stdin_data;  /* ownership transferred */
+    data->fork_turn = ai_cli_client_fork_turn_begin(AI_CLI_CLIENT(self));
 
     /* Start async communication — pipe prompt via stdin */
     g_subprocess_communicate_utf8_async(subprocess, data->stdin_data,

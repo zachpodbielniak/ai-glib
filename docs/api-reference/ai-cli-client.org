@@ -38,6 +38,7 @@ streaming mode.
 | =effort-level=        | string  | "medium" | Reasoning effort; spelled differently by each CLI (see below)   |
 | =process-timeout-ms=  | int     | 0       | Bounds synchronous and shared streaming calls. 0 disables the bound             |
 | =background-wait-ms=  | int     | 1800000 | How long a streamed run waits for background work the CLI left open at the end of a turn (since 0.16.1). On expiry that work is stopped with the CLI. 0 waits as long as the CLI runs |
+| =fork-session=        | boolean | FALSE   | The next turn resumes the session as a copy instead of extending it; one-shot (since 0.17.0, see below). Refused on a CLI that cannot fork |
 
 *** Accounts: a separate config directory
 =ai_cli_client_set_config_dir(client, dir, &error)= runs the CLI under another account by pointing the variables it reads for its login and settings at =dir=. Each class declares its variables in =AiCliClientClass.config_dir_env=:
@@ -104,6 +105,38 @@ message instead of duplicating the portable seed already stored by the CLI.
 The conversation also pushes its working directory and tool endpoint to the
 target, and disables local tools because a CLI runs tools in its own process.
 See [[file:../provider-switching.org][Provider switching]].
+
+*** Forking a resumed session
+=fork-session= asks the next turn to resume =session-id= (or, where the CLI has it, =continue-session=) as a *copy*: the CLI starts a new session holding the whole of the original and continues that, and the original is left as it was. It is how a caller branches a conversation without disturbing the one it came from.
+
+Whether a CLI can do it is a class datum, =AiCliClientClass.fork_support=, an =AiCliForkSupport=:
+
+| Value                        | Meaning                                                           |
+|------------------------------+-------------------------------------------------------------------|
+| =AI_CLI_FORK_SUPPORT_NONE=   | The CLI cannot fork. =fork-session= is refused; no fork flag is ever passed |
+| =AI_CLI_FORK_SUPPORT_AT_END= | The CLI can resume a session as a copy, continued from its end    |
+
+=ai_cli_client_supports_fork()= reads it; a probe client that is never run answers for its whole class. Forking at an earlier turn is not offered by any CLI ai-glib wraps; it would be a further value.
+
+| CLI         | Support | Flag                                                     | Checked against      |
+|-------------+---------+----------------------------------------------------------+----------------------|
+| claude-code | AT_END  | =--fork-session=, only right after =--resume <id>= or =--continue= | Claude Code 2.1.337 =--help= |
+| opencode    | AT_END  | =--fork=, only with =--session <id>= or =--continue=     | opencode 1.19.6 =run --help= |
+| claude-tmux | NONE    | --                                                       | see below            |
+| codex-cli, cursor, grok-build, antigravity, acp | NONE | -- | not installed where this was built; not claimed |
+
+claude-tmux runs the same binary as claude-code, and claude 2.1.337 does accept =--resume OLD --fork-session --session-id NEW=. But the forked transcript starts with a copy of the original's prompts and replies, and the tmux client reads its turn out of the transcript -- from the start, for an id it has not seen. It would take the copied history for this turn's accepted prompt and its answer, so it stays NONE until that reader skips the copy.
+
+The rules:
+
+- *One-shot.* A turn that succeeds clears =fork-session= (emitting =notify::fork-session=). By then =session-id= is the copy's id, as the CLI reported it, so the turn after continues the copy rather than copying it again.
+- *A failed turn changes neither.* =session-id= goes back to the original and =fork-session= stays set, so the same fork can be tried again. A streamed run learns the copy's id from the CLI's first line, long before it knows whether the turn will succeed; without the rollback a failed fork would leave the client pointed at a half-made copy. A response whose stop reason is =AI_STOP_REASON_ERROR= counts as a failure (claude-code reports a turn it could not run that way).
+- *Only the next turn.* A turn that started with =fork-session= off does not consume one set while it ran.
+- *Nothing to fork.* With no session to resume no flag is passed; the turn starts a new session, which is what a fork would have given, and success clears =fork-session= all the same.
+- *Refusal.* Setting it =TRUE= on a NONE class logs one warning naming the class and leaves it =FALSE=. =FALSE= is always accepted silently, so generic code (=ai_conversation_fork()=, the GUI's new-conversation options) can clear it on any client.
+- *Where it is applied.* The base handles =ai_cli_client_chat_sync()= (including a subclass's =chat_sync=) and the shared streamed run. A subclass with its own =chat_async= brackets the turn with the private =ai_cli_client_fork_turn_begin()= / =ai_cli_client_fork_turn_end()=, as claude-code and opencode do; their summary re-prompt after a tool-only turn runs after the fork is settled and never forks again.
+
+Before 0.17.0 =fork-session= was a property of =AiClaudeCodeClient= and =AiOpenCodeClient= each. It moved here; =g_object_set(client, "fork-session", TRUE, NULL)= on either works as before.
 
 ** Signals
 | Signal         | Arguments      | When                                |
@@ -180,6 +213,7 @@ surface.
 | =ai_cli_client_chat_sync()=             | Run one turn to completion                         |
 | =ai_cli_client_resolve_executable()=    | Resolve the binary without running it — what =--dry-run= uses |
 | =ai_cli_client_format_exit_error()=     | Build the "exited with status N" message; prefers stderr, falls back to stdout |
+| =ai_cli_client_supports_fork()=         | Whether the class can resume a session as a copy (=AiCliClientClass.fork_support=) |
 | Property accessors                      | =ai_cli_client_get/set_*= for each property above   |
 
 ** Implementing a CLI provider

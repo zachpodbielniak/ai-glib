@@ -255,6 +255,7 @@ typedef struct
     gboolean  session_persistence;
     gboolean  splits_text_at_tool_use;
     gboolean  portable_context;
+    gboolean  fork_session;    /* the next turn resumes as a copy */
     gchar    *config_dir;      /* the account's directory, or NULL */
 } AiCliClientPrivate;
 
@@ -333,6 +334,7 @@ enum
     PROP_ENVIRONMENT,
     PROP_TOOL_ENDPOINT,
     PROP_BACKGROUND_WAIT_MS,
+    PROP_FORK_SESSION,
     N_PROPS
 };
 
@@ -440,6 +442,9 @@ ai_cli_client_get_property(
         case PROP_BACKGROUND_WAIT_MS:
             g_value_set_int(value, priv->background_wait_ms);
             break;
+        case PROP_FORK_SESSION:
+            g_value_set_boolean(value, priv->fork_session);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
@@ -501,6 +506,11 @@ ai_cli_client_set_property(
             break;
         case PROP_BACKGROUND_WAIT_MS:
             priv->background_wait_ms = g_value_get_int(value);
+            break;
+        case PROP_FORK_SESSION:
+            /* The setter, so a NONE class refuses the same way here. */
+            ai_cli_client_set_fork_session(AI_CLI_CLIENT(object),
+                                           g_value_get_boolean(value));
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -748,6 +758,38 @@ ai_cli_client_class_init(AiCliClientClass *klass)
                          0, G_MAXINT,
                          AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS,
                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiCliClient:fork-session:
+     *
+     * Whether the next turn resumes the session as a copy -- a new
+     * session holding all of the original -- instead of extending it.
+     *
+     * One-shot: a turn that succeeds clears it (and notifies), and by
+     * then #AiCliClient:session-id is the new session's id, as the CLI
+     * reported it.  A turn that fails leaves both as they were, so the
+     * same fork can be tried again.  It is only honoured when the turn
+     * has a session to resume; a fresh turn with it set starts a new
+     * session, which is what a fork would have given, and clears it too.
+     *
+     * Refused on a class whose #AiCliClientClass.fork_support is
+     * %AI_CLI_FORK_SUPPORT_NONE: setting it %TRUE there logs a warning
+     * and it stays %FALSE.  See ai_cli_client_supports_fork().
+     *
+     * #AiClaudeCodeClient and #AiOpenCodeClient each had a property of
+     * this name before 0.17.0; it moved here, and setting it by name
+     * works as it did.
+     *
+     * Since: 0.17.0
+     */
+    properties[PROP_FORK_SESSION] =
+        g_param_spec_boolean("fork-session",
+                             "Fork Session",
+                             "Resume the session as a copy on the next "
+                             "turn, once",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+                             G_PARAM_EXPLICIT_NOTIFY);
 
     g_object_class_install_properties(object_class, N_PROPS, properties);
 
@@ -1674,11 +1716,15 @@ ai_cli_client_chat_sync(
 ){
     GError *local_error = NULL;
     AiResponse *response;
+    AiCliForkTurn *fork_turn;
 
     g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
 
+    /* Covers the default pipeline and a subclass's chat_sync alike. */
+    fork_turn = ai_cli_client_fork_turn_begin(self);
     response = cli_client_chat_sync_run(self, messages, cancellable,
                                         &local_error);
+    ai_cli_client_fork_turn_end(self, fork_turn, response);
 
     /* A usage limit, a 429 or a lapsed login, told apart from any other
      * failed run by the CLI's own words (ai-cli-limit-private.h). */
@@ -2005,6 +2051,200 @@ ai_cli_client_searches_tools(AiCliClient *self)
     g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
 
     return AI_CLI_CLIENT_GET_CLASS(self)->searches_tools;
+}
+
+/*
+ * GType registration for AiCliForkSupport.
+ */
+GType
+ai_cli_fork_support_get_type(void)
+{
+    static GType fork_support_type = 0;
+
+    if (g_once_init_enter(&fork_support_type))
+    {
+        static const GEnumValue values[] = {
+            { AI_CLI_FORK_SUPPORT_NONE,
+              "AI_CLI_FORK_SUPPORT_NONE", "none" },
+            { AI_CLI_FORK_SUPPORT_AT_END,
+              "AI_CLI_FORK_SUPPORT_AT_END", "at-end" },
+            { 0, NULL, NULL }
+        };
+        GType type;
+
+        type = g_enum_register_static("AiCliForkSupport", values);
+        g_once_init_leave(&fork_support_type, type);
+    }
+
+    return fork_support_type;
+}
+
+/**
+ * ai_cli_client_supports_fork:
+ * @self: an #AiCliClient
+ *
+ * Whether this CLI can resume a session as a copy, so that
+ * #AiCliClient:fork-session is accepted.
+ *
+ * A class datum (#AiCliClientClass.fork_support), so a probe client built
+ * only to ask answers for every client of its class.
+ *
+ * Returns: %TRUE unless the class is %AI_CLI_FORK_SUPPORT_NONE
+ *
+ * Since: 0.17.0
+ */
+gboolean
+ai_cli_client_supports_fork(AiCliClient *self)
+{
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+
+    return AI_CLI_CLIENT_GET_CLASS(self)->fork_support !=
+           AI_CLI_FORK_SUPPORT_NONE;
+}
+
+/**
+ * ai_cli_client_get_fork_session:
+ * @self: an #AiCliClient
+ *
+ * Gets #AiCliClient:fork-session.
+ *
+ * Returns: %TRUE when the next turn resumes the session as a copy
+ *
+ * Since: 0.17.0
+ */
+gboolean
+ai_cli_client_get_fork_session(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->fork_session;
+}
+
+/**
+ * ai_cli_client_set_fork_session:
+ * @self: an #AiCliClient
+ * @fork_session: whether the next turn resumes the session as a copy
+ *
+ * Sets #AiCliClient:fork-session.  On a class that cannot fork
+ * (ai_cli_client_supports_fork() is %FALSE) a %TRUE is refused with a
+ * warning and the property stays %FALSE: accepting it would let a caller
+ * believe the original session is safe from the next turn when it is not.
+ *
+ * Since: 0.17.0
+ */
+void
+ai_cli_client_set_fork_session(
+    AiCliClient *self,
+    gboolean     fork_session
+){
+    AiCliClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    priv = ai_cli_client_get_instance_private(self);
+    fork_session = fork_session ? TRUE : FALSE;
+
+    if (fork_session && !ai_cli_client_supports_fork(self))
+    {
+        g_warning("%s cannot fork a session; fork-session stays FALSE",
+                  G_OBJECT_TYPE_NAME(self));
+        return;
+    }
+
+    if (priv->fork_session == fork_session)
+    {
+        return;
+    }
+
+    priv->fork_session = fork_session;
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_FORK_SESSION]);
+}
+
+/*
+ * The one-shot fork.
+ *
+ * fork-session describes the next turn only.  Whatever runs a turn takes
+ * a snapshot when it starts -- was the fork on, and which session would
+ * it copy -- and hands it back with the turn's response when it ends:
+ *
+ *   - success: the CLI has created the copy and the parser has already
+ *     recorded its id (they capture the id as they read it, mid-turn,
+ *     so a run cut short can still be resumed).  fork-session is
+ *     cleared, so the turn after continues the copy rather than copying
+ *     it again.
+ *
+ *   - failure: the session id goes back to the original.  A streamed
+ *     run learns the copy's id from the CLI's first line, long before it
+ *     knows whether the turn will succeed, so without this a failed fork
+ *     would leave the client pointed at a half-made copy and
+ *     fork-session still set -- and the retry would fork the copy.
+ *
+ * A response whose stop reason is AI_STOP_REASON_ERROR counts as a
+ * failure: claude-code reports a turn it could not run (no login, an API
+ * refusal) that way, with a successful exit.
+ *
+ * Kept per turn rather than on the client so that a turn which started
+ * without the fork does not consume one set while it was running.
+ */
+struct _AiCliForkTurn
+{
+    gchar *original_session_id;
+};
+
+AiCliForkTurn *
+ai_cli_client_fork_turn_begin(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+    AiCliForkTurn *turn;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+
+    priv = ai_cli_client_get_instance_private(self);
+    if (!priv->fork_session)
+    {
+        return NULL;
+    }
+
+    turn = g_new0(AiCliForkTurn, 1);
+    turn->original_session_id = g_strdup(priv->session_id);
+    return turn;
+}
+
+void
+ai_cli_client_fork_turn_end(
+    AiCliClient   *self,
+    AiCliForkTurn *turn,
+    AiResponse    *response
+){
+    AiCliClientPrivate *priv;
+    gboolean succeeded;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    if (turn == NULL)
+    {
+        return;
+    }
+
+    priv = ai_cli_client_get_instance_private(self);
+    succeeded = response != NULL &&
+                ai_response_get_stop_reason(response) !=
+                    AI_STOP_REASON_ERROR;
+
+    if (succeeded)
+    {
+        ai_cli_client_set_fork_session(self, FALSE);
+    }
+    else if (g_strcmp0(priv->session_id, turn->original_session_id) != 0)
+    {
+        ai_cli_client_set_session_id(self, turn->original_session_id);
+    }
+
+    g_free(turn->original_session_id);
+    g_free(turn);
 }
 
 /**
@@ -2531,6 +2771,9 @@ typedef struct
     GSource          *background_source;   /* owned; NULL when none is armed */
     gchar            *background_what;
     guint             background_open;
+
+    /* The fork this run made, if fork-session was on when it started. */
+    AiCliForkTurn    *fork_turn;
 } StreamRun;
 
 /*
@@ -2614,6 +2857,9 @@ stream_run_free(StreamRun *run)
     g_clear_object(&run->io_cancellable);
     if (run->stderr_text != NULL) g_string_free(run->stderr_text, TRUE);
     g_clear_object(&run->task);
+    /* Never answered is not a success: put the original session back. */
+    if (run->fork_turn != NULL)
+        ai_cli_client_fork_turn_end(run->client, g_steal_pointer(&run->fork_turn), NULL);
     g_clear_object(&run->client);
     g_clear_object(&run->subprocess);
     g_clear_object(&run->data_stream);
@@ -2686,6 +2932,14 @@ stream_run_finish_once(
         g_cancellable_cancel(run->io_cancellable);
         ai_subprocess_kill_tree(run->subprocess, AI_SUBPROCESS_TREE_GRACE_MS);
     }
+
+    /*
+     * Settled before the task is answered, so the caller's callback
+     * already sees the session id and fork-session the turn left.
+     */
+    ai_cli_client_fork_turn_end(run->client, run->fork_turn,
+                                error == NULL ? response : NULL);
+    run->fork_turn = NULL;
 
     if (error != NULL)
     {
@@ -3447,6 +3701,7 @@ ai_cli_client_stream_run_async(
     run->stdin_data = stdin_data;   /* ownership transferred */
     run->stdin_length = stdin_data != NULL ? strlen(stdin_data) : 0;
     run->steerable = stdin_data != NULL && ai_cli_steer_wants_open_input(self);
+    run->fork_turn = ai_cli_client_fork_turn_begin(self);
 
     stream_run_start(run);
 }

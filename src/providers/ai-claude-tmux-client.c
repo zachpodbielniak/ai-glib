@@ -1870,6 +1870,18 @@ ai_claude_tmux_client_class_init(AiClaudeTmuxClientClass *klass)
     cli_class->config_dir_env = claude_tmux_config_dir_env;
     /* The same claude binary as claude-code, so the same tool search. */
     cli_class->searches_tools = TRUE;
+    /*
+     * Not the same answer as claude-code, though it is the same binary.
+     * claude 2.1.337 does accept `--resume OLD --fork-session --session-id
+     * NEW`, so the command line could carry a fork.  But a fork writes a
+     * new transcript that starts with a copy of the old one, and this
+     * client reads its turn out of that transcript: from offset 0 for an
+     * id it has not seen, so the copied prompts and replies would be
+     * taken for this turn's accepted prompt and its answer.  Forking here
+     * needs that reader to skip the copied history first, and when the
+     * TUI writes the copy has not been seen without a login.
+     */
+    cli_class->fork_support = AI_CLI_FORK_SUPPORT_NONE;
 
     properties[PROP_TMUX_PATH] = g_param_spec_string(
         "tmux-path", "Tmux Path",

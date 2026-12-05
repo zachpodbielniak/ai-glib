@@ -46,7 +46,6 @@ struct _AiOpenCodeClient
 	gchar **file_paths;
     gint     port;           /* 0 means "unset" */
     gboolean share;
-    gboolean fork_session;
     gboolean continue_session;
     gboolean thinking;
     gboolean pure;
@@ -74,7 +73,6 @@ enum
     PROP_LOG_LEVEL,
     PROP_PORT,
     PROP_SHARE,
-    PROP_FORK_SESSION,
     PROP_CONTINUE_SESSION,
     PROP_THINKING,
     PROP_PURE,
@@ -140,9 +138,6 @@ ai_opencode_client_get_property(
             break;
         case PROP_SHARE:
             g_value_set_boolean(value, self->share);
-            break;
-        case PROP_FORK_SESSION:
-            g_value_set_boolean(value, self->fork_session);
             break;
         case PROP_CONTINUE_SESSION:
             g_value_set_boolean(value, self->continue_session);
@@ -221,9 +216,6 @@ ai_opencode_client_set_property(
             break;
         case PROP_SHARE:
             self->share = g_value_get_boolean(value);
-            break;
-        case PROP_FORK_SESSION:
-            self->fork_session = g_value_get_boolean(value);
             break;
         case PROP_CONTINUE_SESSION:
             self->continue_session = g_value_get_boolean(value);
@@ -548,8 +540,12 @@ ai_opencode_client_build_argv(
         g_ptr_array_add(args, g_strdup("--continue"));
     }
 
-    /* Fork the session being continued rather than appending to it. */
-    if (self->fork_session &&
+    /*
+     * Fork the session being continued rather than appending to it.
+     * #AiCliClient:fork-session is one-shot: the base clears it once this
+     * turn succeeds.
+     */
+    if (ai_cli_client_get_fork_session(client) &&
         ((session_id != NULL && session_id[0] != '\0') ||
          self->continue_session))
     {
@@ -1300,6 +1296,12 @@ ai_opencode_client_class_init(AiOpenCodeClientClass *klass)
     cli_class->endpoint_applied = ai_opencode_client_endpoint_applied;
     cli_class->endpoint_kinds = opencode_endpoint_kinds;
     cli_class->config_dir_env = opencode_config_dir_env;
+    /*
+     * --fork, with --session or --continue (opencode 1.19.6's `run
+     * --help`: "fork the session before continuing").  The forked run's
+     * events carry the new sessionID, which the parsers already record.
+     */
+    cli_class->fork_support = AI_CLI_FORK_SUPPORT_AT_END;
     cli_class->build_argv = ai_opencode_client_build_argv;
     cli_class->build_stdin = ai_opencode_client_build_stdin;
     cli_class->parse_json_output = ai_opencode_client_parse_json_output;
@@ -1425,19 +1427,6 @@ ai_opencode_client_class_init(AiOpenCodeClientClass *klass)
         g_param_spec_boolean("share",
                              "Share",
                              "Whether to share the session (--share)",
-                             FALSE,
-                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
-
-    /**
-     * AiOpenCodeClient:fork-session:
-     *
-     * Whether to pass `--fork`, branching the continued session instead of
-     * appending to it. Only emitted when there is a session to fork.
-     */
-    oc_properties[PROP_FORK_SESSION] =
-        g_param_spec_boolean("fork-session",
-                             "Fork Session",
-                             "Whether to fork the continued session (--fork)",
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
@@ -1680,6 +1669,7 @@ typedef struct
     GTask            *task;
     GSubprocess      *subprocess;
 	OcIo io;
+	AiCliForkTurn *fork_turn;	/* NULL unless this turn forks */
 } ChatAsyncData;
 
 static void
@@ -1697,7 +1687,13 @@ chat_async_data_free(ChatAsyncData *data)
      *
      * Safe against the retry hand-off, which sets data->task to NULL before
      * freeing precisely so the task survives into the second attempt.
+     *
+     * A fork still held here was never settled as a success, so every
+     * failure path settles it as a failure just by freeing.
      */
+	if (data->fork_turn != NULL)
+		ai_cli_client_fork_turn_end(AI_CLI_CLIENT(data->client),
+			g_steal_pointer(&data->fork_turn), NULL);
     g_clear_object(&data->task);
     g_clear_object(&data->client);
     g_clear_object(&data->subprocess);
@@ -1890,6 +1886,20 @@ attempt_text_retry(
     return TRUE;
 }
 
+/*
+ * A failed turn settles its fork -- the original session id back, the
+ * fork still asked for -- before the task is answered, so the caller's
+ * callback, which can run inside g_task_return_*(), sees what the turn
+ * left.  Freeing the data would settle it too, but only afterwards.
+ */
+static void
+fork_turn_failed(ChatAsyncData *data)
+{
+    if (data->fork_turn != NULL)
+        ai_cli_client_fork_turn_end(AI_CLI_CLIENT(data->client),
+                                    g_steal_pointer(&data->fork_turn), NULL);
+}
+
 static void
 on_chat_communicate_complete(
     GObject      *source,
@@ -1906,6 +1916,7 @@ on_chat_communicate_complete(
 	(void)source;
     if (!oc_io_finish(&data->io, result, &stdout_data, &stderr_data, &error))
     {
+        fork_turn_failed(data);
         g_task_return_error(data->task, g_steal_pointer(&error));
         chat_async_data_free(data);
         return;
@@ -1933,6 +1944,7 @@ on_chat_communicate_complete(
 
         if (response == NULL)
         {
+            fork_turn_failed(data);
             g_task_return_error(data->task, g_steal_pointer(&error));
             chat_async_data_free(data);
             return;
@@ -1943,10 +1955,12 @@ on_chat_communicate_complete(
         if (!g_subprocess_get_successful(data->subprocess))
         {
 			oc_exit_error(data->subprocess, stdout_data, stderr_data, &error);
+			fork_turn_failed(data);
 			g_task_return_error(data->task, g_steal_pointer(&error));
         }
         else
         {
+            fork_turn_failed(data);
             g_task_return_new_error(data->task, AI_ERROR,
                                     AI_ERROR_CLI_PARSE_ERROR,
                                     "CLI produced no output");
@@ -1961,10 +1975,19 @@ on_chat_communicate_complete(
 	{
 		g_object_unref(response);
 		oc_exit_error(data->subprocess, stdout_data, stderr_data, &error);
+		fork_turn_failed(data);
 		g_task_return_error(data->task, g_steal_pointer(&error));
 		chat_async_data_free(data);
 		return;
 	}
+
+	/*
+	 * The turn itself is over, and the fork with it.  Settled before any
+	 * summary retry: that continues the copy's id, which is already the
+	 * client's session id, and never passes --fork.
+	 */
+	ai_cli_client_fork_turn_end(AI_CLI_CLIENT(data->client),
+		g_steal_pointer(&data->fork_turn), response);
 
     /*
      * If the AI only made tool calls without synthesizing text, attempt
@@ -2073,6 +2096,7 @@ ai_opencode_client_chat_async(
     data->client = g_object_ref(self);
     data->task = task;
     data->subprocess = g_object_ref(subprocess);
+	data->fork_turn = ai_cli_client_fork_turn_begin(AI_CLI_CLIENT(self));
 	oc_io_start(&data->io, AI_CLI_CLIENT(self), subprocess, task);
 
     /* Start async communication — stdin_buf is the prompt piped to opencode */

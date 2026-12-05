@@ -55,6 +55,24 @@ ai_cli_stream_append_turn_text(
     const gchar *text
 );
 
+/*
+ * One turn run with #AiCliClient:fork-session on.  Begun by whatever
+ * runs a turn -- the base's synchronous and streamed paths, and a
+ * subclass's own chat_async -- and ended exactly once with what the turn
+ * produced.  See ai-cli-client.c ("The one-shot fork").
+ */
+typedef struct _AiCliForkTurn AiCliForkTurn;
+
+AiCliForkTurn *
+ai_cli_client_fork_turn_begin(AiCliClient *self);
+
+void
+ai_cli_client_fork_turn_end(
+    AiCliClient   *self,
+    AiCliForkTurn *turn,
+    AiResponse    *response
+);
+
 AiResponse *
 ai_cli_client_chat_sync_pipeline(
     AiCliClient   *self,

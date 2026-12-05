@@ -4,6 +4,16 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.17.0 - unreleased
+
+** Added
+- =AiCliClient:fork-session= on the base class (=ai_cli_client_get_fork_session()=, =ai_cli_client_set_fork_session()=): the next turn resumes the session as a copy instead of extending it. One-shot: a turn that succeeds clears it, and =session-id= is then the copy's id as the CLI reported it; a turn that fails leaves both as they were, rolling =session-id= back if the CLI had already reported the copy's id. A response with =AI_STOP_REASON_ERROR= counts as failed. (#154)
+- =AiCliForkSupport= (=AI_CLI_FORK_SUPPORT_NONE=, =AI_CLI_FORK_SUPPORT_AT_END=, GType =AI_TYPE_CLI_FORK_SUPPORT=), the class datum =AiCliClientClass.fork_support= and =ai_cli_client_supports_fork()=. claude-code (=--fork-session= with =--resume= or =--continue=, checked against Claude Code 2.1.337) and opencode (=--fork= with =--session= or =--continue=, opencode 1.19.6) are =AT_END=; every other class is =NONE=, and setting =fork-session= there warns and leaves it =FALSE=. claude-tmux stays =NONE=: a forked transcript starts with a copy of the original's history, which its transcript reader would take for the turn. See =docs/api-reference/ai-cli-client.org=, "Forking a resumed session".
+
+** Changed
+- =fork-session= is no longer a property of =AiClaudeCodeClient= and =AiOpenCodeClient= themselves; it is inherited from =AiCliClient=. Setting and reading it by name works as before, and the command lines are unchanged.
+- =AiCliClientClass= grew by one field (=fork_support=, appended; there was no padding or reserved slot left), so a subclass built outside ai-glib against 0.16 headers must be rebuilt.
+
 * 0.16.3 - 2026-12-04
 
 ** Fixed
