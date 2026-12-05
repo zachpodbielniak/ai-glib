@@ -4,7 +4,7 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
-* 0.17.0 - unreleased
+* 0.17.0 - 2026-12-05
 
 ** Added
 - =AiCliClient:fork-session= on the base class (=ai_cli_client_get_fork_session()=, =ai_cli_client_set_fork_session()=): the next turn resumes the session as a copy instead of extending it. One-shot: a turn that succeeds clears it, and =session-id= is then the copy's id as the CLI reported it; a turn that fails leaves both as they were, rolling =session-id= back if the CLI had already reported the copy's id. A response with =AI_STOP_REASON_ERROR= counts as failed. (#154)
