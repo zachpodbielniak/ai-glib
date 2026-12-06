@@ -1,0 +1,9 @@
+{"type":"system","subtype":"init","session_id":"s-stop-hook"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Yellow."}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\nStop gate: reply with just the word ok to confirm."}]}}
+{"type":"system","subtype":"notification"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"ok","stop_reason":"end_turn","num_turns":2,"session_id":"s-stop-hook","usage":{"input_tokens":1,"output_tokens":1}}

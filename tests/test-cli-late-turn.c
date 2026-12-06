@@ -68,6 +68,7 @@
     "           notified t-bg\n"                                               \
     "           say 'FINAL REPORT'; result 'FINAL REPORT' ;;\n"                \
     "  plain)   say ONLY; result ONLY ;;\n"                                    \
+    "  replay)  cat \"$d/replay\" ;;\n"                                         \
     "  awaited) started t-fg 'Look it up' ',\"awaited\":true'\n"               \
     "           say ONLY; result ONLY ;;\n"                                    \
     "  stuck)   sleep 60 >/dev/null 2>&1 &\n"                                  \
@@ -160,7 +161,7 @@ static void
 fixture_teardown(Fixture *fx)
 {
     const gchar *names[] = { "claude", "mode", "pid", "job", "detached",
-                             NULL };
+                             "replay", NULL };
     guint i;
 
     for (i = 0; names[i] != NULL; i++)
@@ -376,6 +377,66 @@ test_late_turn_reaches_the_caller_steerable(void)
     run_late_turn(TRUE);
 }
 
+/*
+ * A turn a Stop hook blocked (clawtilla VENTURE #231), replayed from a
+ * recording of Claude Code: the model answers, the hook blocks, the CLI
+ * goes on with "Stop hook feedback: ...", the model says "ok", and the
+ * result line's "result" is "ok" alone.  The reply is the answer and
+ * then the acknowledgement, in one block -- not "ok" by itself.
+ */
+static void
+test_stop_hook_keeps_the_answer(void)
+{
+    Fixture fx;
+    g_autofree gchar *recorded = NULL;
+    g_autofree gchar *replay = NULL;
+    g_autofree gchar *text = NULL;
+    g_autoptr(GError) error = NULL;
+
+    g_assert_true(g_file_get_contents(
+        "tests/fixtures/claude-code-stop-hook-block.jsonl", &recorded, NULL,
+        &error));
+    g_assert_no_error(error);
+
+    fixture_setup(&fx, "replay", FALSE);
+    replay = fixture_path(&fx, "replay");
+    g_assert_true(g_file_set_contents(replay, recorded, -1, NULL));
+
+    text = fixture_run(&fx);
+    g_assert_cmpstr(text, ==, "Yellow.\n\nok");
+    g_assert_cmpuint(ai_response_get_content_blocks(fx.response) != NULL
+                     ? g_list_length(ai_response_get_content_blocks(
+                           fx.response)) : 0, ==, 1);
+    fixture_teardown(&fx);
+}
+
+/* With no hook the reply is "result" exactly, once. */
+static void
+test_no_stop_hook_is_result_alone(void)
+{
+    Fixture fx;
+    g_autofree gchar *replay = NULL;
+    g_autofree gchar *text = NULL;
+
+    fixture_setup(&fx, "replay", FALSE);
+    replay = fixture_path(&fx, "replay");
+    g_assert_true(g_file_set_contents(replay,
+        "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\n"
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\","
+        "\"text\":\"Looking.\"}]}}\n"
+        "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\","
+        "\"tool_use_id\":\"t1\",\"content\":\"done\"}]}}\n"
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\","
+        "\"text\":\"Yellow.\"}]}}\n"
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+        "\"result\":\"Yellow.\",\"session_id\":\"s\",\"usage\":"
+        "{\"input_tokens\":1,\"output_tokens\":1}}\n", -1, NULL));
+
+    text = fixture_run(&fx);
+    g_assert_cmpstr(text, ==, "Yellow.");
+    fixture_teardown(&fx);
+}
+
 #ifdef AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS
 
 /* No background work: exactly the turn there always was. */
@@ -586,6 +647,10 @@ main(int argc, char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
 
+    g_test_add_func("/ai-glib/cli-late-turn/stop-hook-keeps-the-answer",
+                    test_stop_hook_keeps_the_answer);
+    g_test_add_func("/ai-glib/cli-late-turn/no-stop-hook-is-result-alone",
+                    test_no_stop_hook_is_result_alone);
     g_test_add_func("/ai-glib/cli-late-turn/reaches-the-caller",
                     test_late_turn_reaches_the_caller);
     g_test_add_func("/ai-glib/cli-late-turn/reaches-the-caller-steerable",

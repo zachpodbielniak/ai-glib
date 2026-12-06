@@ -356,6 +356,32 @@ delivers each block as its own message (libreclaw does) would deliver the
 two turns as two replies, and a consumer that settles a task on a reply
 (clawtilla) would settle it on the interim and drop the report.
 
+**** A turn a =Stop= hook blocked (since 0.18.2)
+A =Stop= hook that blocks (exit 2, or ={"decision":"block"}=) does not end
+the run: Claude Code goes on with the *same* turn, handing the model the
+hook's reason, and the model's next words -- usually a short
+acknowledgement -- are all the =result= line's ="result"= holds.  Recorded
+from Claude Code 2.x (=tests/fixtures/claude-code-stop-hook-block.jsonl=):
+
+| Line                                                     | What it carries                       |
+|----------------------------------------------------------+---------------------------------------|
+| =assistant=                                              | the answer                            |
+| =user=, one text block beginning =Stop hook feedback:=   | the hook's reason                     |
+| =system= / =notification=, =thinking_tokens=             | nothing the reply needs               |
+| =assistant=                                              | the acknowledgement ("ok")            |
+| =result=                                                 | ="result": "ok"=, =num_turns: 2=      |
+
+Until 0.18.2 the reply was ="ok"= alone: a person in Matrix saw "ok", and a
+clawtilla task settled with "ok" as its result (clawtilla VENTURE #231).
+Now the parser keeps the text of the assistant messages since the last
+=user= line, and on =Stop hook feedback:= sets it aside; the first
+=result= of a run that was continued that way is that text, a blank line,
+then ="result"= (unless the two are the same) -- *one* block, so a
+consumer settling on a reply's last part settles on the answer, not the
+acknowledgement.  A turn no hook blocked is ="result"= exactly, as before;
+tool results end a stretch of text without setting it aside.  A later
+turn's =result= (above) is appended as it always was.
+
 **** The bound: =background-wait-ms=
 A background task that never reports back must not hold the session for
 good. =AiCliClient:background-wait-ms= (default

@@ -1617,6 +1617,11 @@ cc_note_session_limit(AiClaudeCodeClient *self, JsonObject *msg_obj)
  * @finished:     what reported back since the last boundary, for the
  *                reason a later turn gives
  * @steered:      a steer was echoed since the last boundary
+ * @said:         the text of the assistant messages since the last user
+ *                message of this turn -- what "result" would be if the
+ *                turn ended now
+ * @before_hook:  what the turn had said each time a Stop hook blocked it
+ *                and the CLI went on, in order
  */
 typedef struct
 {
@@ -1627,6 +1632,8 @@ typedef struct
     GHashTable *tool_outputs;
     GString    *finished;
     gboolean    steered;
+    GString    *said;
+    GString    *before_hook;
 } CcRunState;
 
 static void
@@ -1638,6 +1645,8 @@ cc_run_state_free(gpointer data)
     g_hash_table_unref(state->task_tools);
     g_hash_table_unref(state->tool_outputs);
     g_string_free(state->finished, TRUE);
+    g_string_free(state->said, TRUE);
+    g_string_free(state->before_hook, TRUE);
     g_free(state);
 }
 
@@ -1662,11 +1671,89 @@ cc_run_state(AiResponse *response)
         state->tool_outputs = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                     g_free, g_free);
         state->finished = g_string_new(NULL);
+        state->said = g_string_new(NULL);
+        state->before_hook = g_string_new(NULL);
         g_object_set_qdata_full(G_OBJECT(response), quark, state,
                                 cc_run_state_free);
     }
 
     return state;
+}
+
+/*
+ * The text blocks of an assistant message, in order: what Claude Code's
+ * "result" would hold if this message were the turn's last.
+ */
+static void
+cc_note_said(CcRunState *state, JsonObject *msg_obj)
+{
+    JsonArray *content = ai_json_get_array(msg_obj, "content");
+    guint i;
+
+    if (content == NULL)
+        return;
+
+    for (i = 0; i < json_array_get_length(content); i++)
+    {
+        JsonNode *node = json_array_get_element(content, i);
+        JsonObject *block;
+        const gchar *text;
+
+        if (!JSON_NODE_HOLDS_OBJECT(node))
+            continue;
+        block = json_node_get_object(node);
+        if (g_strcmp0(ai_json_get_string(block, "type", NULL), "text") != 0)
+            continue;
+        text = ai_json_get_string(block, "text", NULL);
+        if (text == NULL || text[0] == '\0')
+            continue;
+        if (state->said->len > 0)
+            g_string_append(state->said, "\n\n");
+        g_string_append(state->said, text);
+    }
+}
+
+/*
+ * Whether a user line is a Stop hook's feedback: Claude Code going on
+ * with a turn the model had ended, because a Stop hook blocked it.  The
+ * recorded shape (Claude Code 2.x, tests/fixtures/claude-code-stop-hook-
+ * block.jsonl) is a user message whose one text block begins
+ * "Stop hook feedback:".
+ */
+static gboolean
+cc_is_stop_hook_feedback(JsonObject *msg_obj)
+{
+    JsonNode *content = json_object_get_member(msg_obj, "content");
+    const gchar *text = NULL;
+
+    if (content == NULL)
+        return FALSE;
+
+    if (JSON_NODE_HOLDS_VALUE(content) &&
+        json_node_get_value_type(content) == G_TYPE_STRING)
+    {
+        text = json_node_get_string(content);
+    }
+    else if (JSON_NODE_HOLDS_ARRAY(content))
+    {
+        JsonArray *blocks = json_node_get_array(content);
+        guint i;
+
+        for (i = 0; text == NULL && i < json_array_get_length(blocks); i++)
+        {
+            JsonNode *node = json_array_get_element(blocks, i);
+            JsonObject *block;
+
+            if (!JSON_NODE_HOLDS_OBJECT(node))
+                continue;
+            block = json_node_get_object(node);
+            if (g_strcmp0(ai_json_get_string(block, "type", NULL),
+                          "text") == 0)
+                text = ai_json_get_string(block, "text", NULL);
+        }
+    }
+
+    return text != NULL && g_str_has_prefix(text, "Stop hook feedback:");
 }
 
 static gint
@@ -2060,6 +2147,9 @@ ai_claude_code_client_parse_stream_events(
 
         cc_note_session_limit(self, msg_obj);
 
+        if (response != NULL)
+            cc_note_said(cc_run_state(response), msg_obj);
+
         msg_type = ai_json_get_string(msg_obj, "type", NULL);
 
         if (g_strcmp0(msg_type, "text") == 0)
@@ -2100,6 +2190,28 @@ ai_claude_code_client_parse_stream_events(
 
         if (msg_obj != NULL)
         {
+            /*
+             * A Stop hook that blocked: the CLI goes on with the turn the
+             * model had ended, and what it says next -- often "ok" --
+             * becomes the whole of "result".  What the model had said
+             * before the block is kept, so it is not lost to that
+             * acknowledgement (clawtilla VENTURE #231).  Any other user
+             * line (tool results) starts a new stretch of the turn.
+             */
+            if (response != NULL)
+            {
+                CcRunState *state = cc_run_state(response);
+
+                if (cc_is_stop_hook_feedback(msg_obj) && state->said->len > 0)
+                {
+                    if (state->before_hook->len > 0)
+                        g_string_append(state->before_hook, "\n\n");
+                    g_string_append_len(state->before_hook, state->said->str,
+                                        (gssize)state->said->len);
+                }
+                g_string_truncate(state->said, 0);
+            }
+
             cc_note_turn_line(response, out_events);
             cc_note_tool_outputs(msg_obj, response);
             cc_emit_message_content(msg_obj, out_events);
@@ -2199,6 +2311,29 @@ ai_claude_code_client_parse_stream_events(
         {
             ai_cli_stream_append_turn_text(response, result_text);
         }
+        else if (state->before_hook->len > 0 &&
+                 ai_response_get_content_blocks(response) == NULL)
+        {
+            /*
+             * The turn a Stop hook continued: "result" is only what was
+             * said after the block.  The reply is the answer from before
+             * it, then that, in one block, so a caller settling on the
+             * reply's last part does not settle on the acknowledgement
+             * alone (clawtilla VENTURE #231).
+             */
+            g_autoptr(GString) joined = g_string_new(state->before_hook->str);
+            g_autoptr(AiTextContent) content = NULL;
+
+            if (result_text != NULL && result_text[0] != '\0' &&
+                g_strcmp0(result_text, state->before_hook->str) != 0)
+            {
+                g_string_append(joined, "\n\n");
+                g_string_append(joined, result_text);
+            }
+            content = ai_text_content_new(joined->str);
+            ai_response_add_content_block(response,
+                (AiContentBlock *)g_steal_pointer(&content));
+        }
         else if (result_text != NULL && result_text[0] != '\0' &&
                  ai_response_get_content_blocks(response) == NULL)
         {
@@ -2215,6 +2350,8 @@ ai_claude_code_client_parse_stream_events(
         state->after_result = TRUE;
         state->steered = FALSE;
         g_string_truncate(state->finished, 0);
+        g_string_truncate(state->said, 0);
+        g_string_truncate(state->before_hook, 0);
 
         if (g_hash_table_size(state->open_tasks) > 0)
         {

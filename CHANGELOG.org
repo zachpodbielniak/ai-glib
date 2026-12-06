@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.18.2 - 2026-12-06
+
+** Fixed
+- Claude Code: a turn a =Stop= hook blocked keeps its answer.  The CLI goes on with the same turn after a blocking hook, and ="result"= holds only what the model said after the block (usually "ok"), so that was the whole reply.  The stream parser now sets aside what the turn had said when a =user= line beginning =Stop hook feedback:= arrives, and the run's first result is that, a blank line, then ="result"=, in one block; with no hook the reply is ="result"= exactly.  Recorded fixture =tests/fixtures/claude-code-stop-hook-block.jsonl=; tests =/ai-glib/cli-late-turn/stop-hook-keeps-the-answer= and =.../no-stop-hook-is-result-alone=.  See =docs/providers/claude-code.org=, "A turn a Stop hook blocked".  (clawtilla #231)
+
 * 0.18.1 - 2026-12-06
 
 ** Changed
