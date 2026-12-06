@@ -2095,6 +2095,19 @@ ai_claude_tmux_client_init(AiClaudeTmuxClient *self)
 gchar *
 ai_claude_tmux_client_build_prompt(GList *messages)
 {
+    return ai_claude_tmux_client_build_prompt_for(NULL, messages);
+}
+
+/*
+ * As ai_claude_tmux_client_build_prompt(), but ending with CLIENT's
+ * turn suffix (AiCliClient:turn-suffix) instead of always the default.
+ * CLIENT may be NULL, which means the default suffix.
+ */
+gchar *
+ai_claude_tmux_client_build_prompt_for(
+    AiCliClient *client,
+    GList       *messages
+){
     GString *out;
     GList   *l;
 
@@ -2115,10 +2128,9 @@ ai_claude_tmux_client_build_prompt(GList *messages)
         g_string_append(out, projected);
     }
 
-    g_string_append(out,
-        "\n\nIMPORTANT: Always include a plain text response. "
-        "Tool use is fine, but you MUST provide a text summary of "
-        "your work when finished. Never end your turn on tool calls alone.");
+    /* The turn suffix: the default instruction unless the host
+     * set AiCliClient:turn-suffix (see ai-cli-client.h). */
+    ai_cli_client_append_turn_suffix(client, out);
 
     return g_string_free(out, FALSE);
 }
@@ -2708,7 +2720,8 @@ ai_claude_tmux_client_chat_sync_real(
 
     /* ---------- write prompt file ---------- */
     messages = ai_cli_client_messages_for_prompt(AI_CLI_CLIENT(self), messages);
-    prompt_text = ai_claude_tmux_client_build_prompt(messages);
+    prompt_text = ai_claude_tmux_client_build_prompt_for(AI_CLI_CLIENT(self),
+                                                         messages);
     if (!resuming_existing_session
         && system_prompt != NULL
         && system_prompt[0] != '\0')

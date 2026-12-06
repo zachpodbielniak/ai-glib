@@ -655,10 +655,9 @@ ai_opencode_client_build_stdin(
     }
 
     /* Instruct the AI to always produce a plain text response */
-    g_string_append(prompt,
-        "\n\nIMPORTANT: Always include a plain text response. "
-        "Tool use is fine, but you MUST provide a text summary of "
-        "your work when finished. Never end your turn on tool calls alone.");
+    /* The turn suffix: the default instruction unless the host
+     * set AiCliClient:turn-suffix (see ai-cli-client.h). */
+    ai_cli_client_append_turn_suffix(client, prompt);
 
     return g_string_free(prompt, FALSE);
 }

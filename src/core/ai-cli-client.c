@@ -241,6 +241,7 @@ typedef struct
     gchar    *session_id;
     gchar    *working_directory;
     gchar    *effort_level;
+    gchar    *turn_suffix;     /* NULL: the default; "": none */
     /*
      * Two tables, not one.  Caller env and endpoint env stay separate so
      * that revoking an endpoint cannot strip a variable the caller set;
@@ -335,6 +336,7 @@ enum
     PROP_TOOL_ENDPOINT,
     PROP_BACKGROUND_WAIT_MS,
     PROP_FORK_SESSION,
+    PROP_TURN_SUFFIX,
     N_PROPS
 };
 
@@ -384,6 +386,7 @@ ai_cli_client_finalize(GObject *object)
     g_clear_pointer(&priv->session_id, g_free);
     g_clear_pointer(&priv->working_directory, g_free);
     g_clear_pointer(&priv->effort_level, g_free);
+    g_clear_pointer(&priv->turn_suffix, g_free);
     g_clear_pointer(&priv->environment, g_hash_table_destroy);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     g_clear_pointer(&priv->config_dir, g_free);
@@ -444,6 +447,9 @@ ai_cli_client_get_property(
             break;
         case PROP_FORK_SESSION:
             g_value_set_boolean(value, priv->fork_session);
+            break;
+        case PROP_TURN_SUFFIX:
+            g_value_set_string(value, priv->turn_suffix);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -511,6 +517,10 @@ ai_cli_client_set_property(
             /* The setter, so a NONE class refuses the same way here. */
             ai_cli_client_set_fork_session(AI_CLI_CLIENT(object),
                                            g_value_get_boolean(value));
+            break;
+        case PROP_TURN_SUFFIX:
+            ai_cli_client_set_turn_suffix(AI_CLI_CLIENT(object),
+                                          g_value_get_string(value));
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -790,6 +800,29 @@ ai_cli_client_class_init(AiCliClientClass *klass)
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
                              G_PARAM_EXPLICIT_NOTIFY);
+
+    /**
+     * AiCliClient:turn-suffix:
+     *
+     * The text appended to every turn's prompt.  %NULL (the default)
+     * means %AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX, so a caller that never
+     * sets it sends exactly what earlier versions sent.  An empty
+     * string appends nothing.  Any other string is appended in place of
+     * the default, verbatim: include the leading newlines yourself.
+     *
+     * A host sets this per turn, for example to tell the model that a
+     * reply of only an emoji is fine in a chat that shows reactions.
+     *
+     * Since: 0.17.1
+     */
+    properties[PROP_TURN_SUFFIX] =
+        g_param_spec_string("turn-suffix",
+                            "Turn Suffix",
+                            "Text appended to each turn's prompt "
+                            "(NULL: the default instruction; empty: none)",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+                            G_PARAM_EXPLICIT_NOTIFY);
 
     g_object_class_install_properties(object_class, N_PROPS, properties);
 
@@ -1324,6 +1357,117 @@ ai_cli_client_set_effort_level(
     priv->effort_level = g_strdup(effort_level != NULL ? effort_level : "medium");
 
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_EFFORT_LEVEL]);
+}
+
+/**
+ * ai_cli_client_get_turn_suffix:
+ * @self: an #AiCliClient
+ *
+ * Gets the turn suffix as set.  %NULL means none was set, so the
+ * default (%AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX) applies; use
+ * ai_cli_client_get_effective_turn_suffix() for the text that is sent.
+ *
+ * Returns: (transfer none) (nullable): the suffix set, or %NULL
+ *
+ * Since: 0.17.1
+ */
+const gchar *
+ai_cli_client_get_turn_suffix(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->turn_suffix;
+}
+
+/**
+ * ai_cli_client_set_turn_suffix:
+ * @self: an #AiCliClient
+ * @turn_suffix: (nullable): the text to append to each turn's prompt,
+ *   "" for none, or %NULL for %AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX
+ *
+ * Sets the text appended to every turn's prompt from the next turn on.
+ * The text is appended verbatim, so a replacement that should stand
+ * apart from the user's text starts with its own newlines.
+ *
+ * Since: 0.17.1
+ */
+void
+ai_cli_client_set_turn_suffix(
+    AiCliClient *self,
+    const gchar *turn_suffix
+)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    priv = ai_cli_client_get_instance_private(self);
+
+    /* Unchanged: no notify, as G_PARAM_EXPLICIT_NOTIFY promises. */
+    if (g_strcmp0(priv->turn_suffix, turn_suffix) == 0)
+    {
+        return;
+    }
+
+    g_clear_pointer(&priv->turn_suffix, g_free);
+    priv->turn_suffix = g_strdup(turn_suffix);
+
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_TURN_SUFFIX]);
+}
+
+/**
+ * ai_cli_client_get_effective_turn_suffix:
+ * @self: (nullable): an #AiCliClient, or %NULL for the default
+ *
+ * Gets the text a turn's prompt ends with: the #AiCliClient:turn-suffix
+ * when set, otherwise %AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX.  It is "" when
+ * the suffix was set empty.
+ *
+ * Returns: (transfer none) (not nullable): the suffix to append
+ *
+ * Since: 0.17.1
+ */
+const gchar *
+ai_cli_client_get_effective_turn_suffix(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    /* No client (a static prompt builder): the default text. */
+    if (self == NULL)
+    {
+        return AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX;
+    }
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self),
+                         AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX);
+
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->turn_suffix != NULL ? priv->turn_suffix
+                                     : AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX;
+}
+
+/**
+ * ai_cli_client_append_turn_suffix:
+ * @self: (nullable): an #AiCliClient, or %NULL for the default
+ * @prompt: the prompt being built
+ *
+ * Appends the effective turn suffix to @prompt.  Every CLI provider
+ * ends its prompt with this call, so one property governs all of them.
+ *
+ * Since: 0.17.1
+ */
+void
+ai_cli_client_append_turn_suffix(
+    AiCliClient *self,
+    GString     *prompt
+)
+{
+    g_return_if_fail(prompt != NULL);
+
+    g_string_append(prompt, ai_cli_client_get_effective_turn_suffix(self));
 }
 
 /**

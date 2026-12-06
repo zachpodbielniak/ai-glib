@@ -4,11 +4,24 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.18.1 - 2026-12-06
+
+** Changed
+- Brings 0.17.1 (=AiCliClient:turn-suffix=, released on master while 0.18.0 was being made) together with 0.18.0's =AiAcestepClient=; nothing else changes.
+
 * 0.18.0 - 2026-12-06
 
 ** Added
 - =AiAcestepClient=: local music generation on [[https://github.com/ServeurpersoCom/acestep.cpp][acestep.cpp]]'s =ace-server= (ACE-Step 1.5; default =http://127.0.0.1:8080=, a trailing =/v1= dropped) as an =AiMediaGenerator=. The request's =operation= parameter picks =/lm= (the model's language model writes the song out: caption, lyrics, tempo, key and its audio codes) or =/synth= (render to audio); every other parameter is the JSON body. Job ids are =lm:N= / =synth:N=; a finished job has a named result =plan= or =audio=; a synth result's multipart body yields its first part (the audio). Cancel is =POST /job?id=N&cancel=1=; the estimate is 0. =ai_acestep_client_compose_async()= and =ai_acestep_client_render_async()= run the two steps on the one polling loop, cancelling the server's job when the =GCancellable= fires or the per-job deadline (=timeout-seconds=, 900) passes; =ai_acestep_client_probe_async()= checks =/props=. An optional bearer key (=api-key=, write-only) is sent only to the base URL and never appears in errors or logs. See =docs/providers/acestep.org=.
 - =AiMediaRequest= getters: =ai_media_request_get_param_string()=, =ai_media_request_get_param_int()= and =ai_media_request_dup_param_names()=.
+* 0.17.1 - 2026-12-06
+
+** Added
+- =AiCliClient:turn-suffix= (=ai_cli_client_get_turn_suffix()=, =ai_cli_client_set_turn_suffix()=, =ai_cli_client_get_effective_turn_suffix()=, =ai_cli_client_append_turn_suffix()=): the text appended to every turn's prompt. Unset (=NULL=) it is the instruction every CLI provider has always sent, now one definition, =AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX=, instead of six copies; an empty string sends none; any other text replaces it verbatim. claude-tmux gains =ai_claude_tmux_client_build_prompt_for()= (internal), which takes the client's suffix. See =docs/api-reference/ai-cli-client.org=, "Turn suffix". (clawtilla #200)
+
+** Changed
+- Nothing for existing callers: with no =turn-suffix= set, every provider's prompt is byte-identical to 0.17.0's (=tests/test-cli-context.c= checks all six, claude-code in both its text and stream-json forms).
+
 * 0.17.0 - 2026-12-05
 
 ** Added
