@@ -18,7 +18,10 @@
 
 #include "config.h"
 
+#include <math.h>
+
 #include "model/ai-media-request.h"
+#include "core/ai-json-util.h"
 
 struct _AiMediaRequest
 {
@@ -418,6 +421,112 @@ ai_media_request_set_param_json(
 	g_return_if_fail(value != NULL);
 
 	json_object_set_member(self->params, name, json_node_copy(value));
+}
+
+/**
+ * ai_media_request_get_param_string:
+ * @self: an #AiMediaRequest
+ * @name: the parameter name
+ *
+ * Reads a string parameter back, such as a field of a plan a service
+ * returned and a client turned into a request.
+ *
+ * Returns: (transfer none) (nullable): the value, or %NULL when @name is
+ *   absent or is not a string
+ */
+const gchar *
+ai_media_request_get_param_string(
+	AiMediaRequest *self,
+	const gchar    *name
+){
+	g_return_val_if_fail(AI_IS_MEDIA_REQUEST(self), NULL);
+	g_return_val_if_fail(name != NULL, NULL);
+
+	return ai_json_get_string(self->params, name, NULL);
+}
+
+/**
+ * ai_media_request_get_param_int:
+ * @self: an #AiMediaRequest
+ * @name: the parameter name
+ * @default_value: what to return when @name is not an integer
+ *
+ * Reads an integer parameter back.  A JSON integer is returned as is; a
+ * double is accepted only when it is integral and fits in a #gint64 (a
+ * JavaScript encoder writes 120 as 120.0), so 92.5 is not silently
+ * truncated.  Anything else -- absent, a string, a boolean, an object --
+ * gives @default_value.
+ *
+ * Returns: the value, or @default_value
+ */
+gint64
+ai_media_request_get_param_int(
+	AiMediaRequest *self,
+	const gchar    *name,
+	gint64          default_value
+){
+	JsonNode *node;
+	GType value_type;
+	gdouble value;
+
+	g_return_val_if_fail(AI_IS_MEDIA_REQUEST(self), default_value);
+	g_return_val_if_fail(name != NULL, default_value);
+
+	node = ai_json_get_node(self->params, name);
+	if (node == NULL || !JSON_NODE_HOLDS_VALUE(node))
+	{
+		return default_value;
+	}
+
+	value_type = json_node_get_value_type(node);
+	if (value_type == G_TYPE_INT64 || value_type == G_TYPE_INT)
+	{
+		return json_node_get_int(node);
+	}
+	if (value_type != G_TYPE_DOUBLE)
+	{
+		return default_value;
+	}
+
+	/* Integral and in range, or it is not an integer parameter. */
+	value = json_node_get_double(node);
+	if (!isfinite(value) || floor(value) != value ||
+	    value < -9223372036854775808.0 || value >= 9223372036854775808.0)
+	{
+		return default_value;
+	}
+	return (gint64)value;
+}
+
+/**
+ * ai_media_request_dup_param_names:
+ * @self: an #AiMediaRequest
+ *
+ * Lists the parameters that are set, in the order they were first set.
+ * The prompt and model are not parameters and are not listed.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the names; free
+ *   with g_strfreev()
+ */
+gchar **
+ai_media_request_dup_param_names(AiMediaRequest *self)
+{
+	GPtrArray *names;
+	GList *members;
+	GList *iter;
+
+	g_return_val_if_fail(AI_IS_MEDIA_REQUEST(self), NULL);
+
+	names = g_ptr_array_new();
+	members = json_object_get_members(self->params);
+	for (iter = members; iter != NULL; iter = iter->next)
+	{
+		g_ptr_array_add(names, g_strdup((const gchar *)iter->data));
+	}
+	g_list_free(members);
+	g_ptr_array_add(names, NULL);
+
+	return (gchar **)g_ptr_array_free(names, FALSE);
 }
 
 /**

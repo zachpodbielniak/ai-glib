@@ -38,6 +38,9 @@ A final =GObject=: a model, an optional prompt, and an open JSON object of param
 | =set_param_string= / =_int= / =_double= / =_boolean= | one field |
 | =set_param_json(name, node)= | arrays and objects (copied) |
 | =has_param= / =remove_param= | |
+| =get_param_string(name)= | the value, or =NULL= when absent or not a string (transfer none) |
+| =get_param_int(name, default)= | a JSON integer, or an integral double that fits (=180.0=); anything else gives =default= |
+| =dup_param_names()= | the parameter names in the order first set, =NULL=-terminated; free with =g_strfreev()= |
 | =to_json()= | the body: parameters plus =prompt= |
 | =get_idempotency_key= / =set_idempotency_key= | |
 | =ensure_idempotency_key()= | generates a UUID once and keeps it |
@@ -80,7 +83,7 @@ A snapshot, not a live handle: each poll produces a new one.
 
 A 3D model comes with its thumbnail and texture maps; a sprite comes in eight directions. A position in a list cannot say which file is which, so an implementation may record each output under a name with =ai_media_job_add_named_result(job, name, url)=, and a caller asks =ai_media_job_get_result_url(job, "glb")=. =ai_media_job_get_result_names()= lists the names in the order they were first added. A named result is also appended to the plain list, so code that only reads =get_result_urls()= sees every file, and an implementation that only lists URLs (Higgsfield, ComfyUI) is unchanged. Names are unique: adding one again points it at the new URL, while the plain list keeps both.
 
-The names are each provider's vocabulary, documented on its page: [[file:../providers/meshy.org][Meshy]] (=glb=, =thumbnail=, =texture:base_color=, =rig:fbx=, =anim:walking=, ...) and [[file:../providers/pixellab.org][PixelLab]] (=image=, =frame:0=, =south=, =spritesheet=, =sheet=, ...).
+The names are each provider's vocabulary, documented on its page: [[file:../providers/meshy.org][Meshy]] (=glb=, =thumbnail=, =texture:base_color=, =rig:fbx=, =anim:walking=, ...) and [[file:../providers/pixellab.org][PixelLab]] (=image=, =frame:0=, =south=, =spritesheet=, =sheet=, ...) and [[file:../providers/acestep.org][ACE-Step]] (=plan=, =audio=).
 
 A result URL may be a =data:= URL when the service sent the bytes inline (PixelLab's synchronous endpoints); =download= decodes it without a request.
 
@@ -129,6 +132,7 @@ on_done(GObject *source, GAsyncResult *result, gpointer user_data)
 
 - [[file:../providers/higgsfield.org][Higgsfield]] -- the hosted implementation, with the API facts and terms
 - [[file:../providers/comfyui.org][ComfyUI]] -- the self-hosted implementation: your own workflow, placeholders, cost 0
+- [[file:../providers/acestep.org][ACE-Step]] -- local music on acestep.cpp's ace-server: compose a plan, render it to MP3; cost 0, cancel, named results
 - [[file:../providers/meshy.org][Meshy]] -- 3D models, retexturing, remeshing, rigging and animation; credits, named results
 - [[file:../providers/pixellab.org][PixelLab]] -- pixel art: images, eight-direction characters and animations, tilesets; jobs answered at once and in the background
 - [[file:ai-video-generator.org][AiVideoGenerator]], [[file:ai-image-generator.org][AiImageGenerator]]

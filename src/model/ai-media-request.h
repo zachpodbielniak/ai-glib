@@ -91,6 +91,24 @@ ai_media_request_set_param_json(
 	JsonNode       *value
 );
 
+const gchar *
+ai_media_request_get_param_string(
+	AiMediaRequest *self,
+	const gchar    *name
+);
+
+gint64
+ai_media_request_get_param_int(
+	AiMediaRequest *self,
+	const gchar    *name,
+	gint64          default_value
+);
+
+gchar **
+ai_media_request_dup_param_names(
+	AiMediaRequest *self
+);
+
 gboolean
 ai_media_request_has_param(
 	AiMediaRequest *self,

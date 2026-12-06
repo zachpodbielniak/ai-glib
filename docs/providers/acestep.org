@@ -1,0 +1,190 @@
+#+title: ACE-Step (acestep.cpp ace-server)
+#+description: AiAcestepClient: local music generation on acestep.cpp's ace-server as an AiMediaGenerator, with compose, render and probe
+#+authors: ai-glib contributors
+#+categories: providers media music audio self-hosted
+#+created: 2026-12-06T00:00:00-05:00
+#+updated: 2026-12-06T00:00:00-05:00
+#+version: 1
+
+* Overview
+
+=AiAcestepClient= generates music on your own machine through [[https://github.com/ServeurpersoCom/acestep.cpp][acestep.cpp]] (MIT), a C++/GGML port of the ACE-Step 1.5 music model, and its =ace-server=: a small HTTP queue in front of the model. Like [[file:comfyui.org][AiComfyuiClient]] it is a plain =GObject= implementing [[file:../api-reference/ai-media-generator.org][AiMediaGenerator]], not an =AiClient= and not an =AiProviderType=, and it charges nothing.
+
+A song is made in two steps, each a queued job on the server:
+
+1. *Compose* (=POST /lm=): ACE-Step's language model plans the song from a caption -- it writes (or keeps) the lyrics and picks the tempo, key and duration, and emits the =audio_codes= the synthesiser renders.
+2. *Render* (=POST /synth=): the diffusion model and VAE turn that plan into audio (MP3).
+
+An instrumental-only model has no planning stage; render then takes a bare caption and duration.
+
+| | |
+|---+---|
+| Type | =AiAcestepClient= (final, =GObject=) |
+| Interface | =AiMediaGenerator= (submit, poll, download, estimate, cancel) |
+| Extra | =ai_acestep_client_compose_async()=, =ai_acestep_client_render_async()=, =ai_acestep_client_probe_async()= |
+| Base URL | =http://127.0.0.1:8080= (=AI_ACESTEP_DEFAULT_BASE_URL=); a trailing =/v1= is dropped; any path prefix allowed |
+| Auth | none of its own; an optional bearer key (for a proxy, or an engine manager that issues one) |
+| Cost | always 0 micro-USD: local, no charge |
+| Header | =<ai-glib.h>= (=src/providers/ai-acestep-client.h=) |
+
+* Setup
+
+** 1. Build acestep.cpp
+
+#+begin_src sh
+git clone --recurse-submodules https://github.com/ServeurpersoCom/acestep.cpp.git
+cd acestep.cpp
+./buildvulkan.sh     # AMD / Intel; ./buildcuda.sh for NVIDIA, ./buildcpu.sh for CPU only
+#+end_src
+
+It needs a C++17 compiler and CMake, plus the GPU backend's SDK. On Fedora: =gcc-c++ cmake git= and, for Vulkan, =vulkan-headers vulkan-loader-devel glslc= (=glslang= for older ggml); for CUDA, NVIDIA's toolkit. Nothing extra on the ai-glib side: libsoup 3 and json-glib are already required.
+
+** 2. Download the models
+
+The GGUF files are on Hugging Face ([[https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF][Serveurperso/ACE-Step-1.5-GGUF]]); =./models.sh= in the repository fetches them. A working set is one file of each kind in =models/=: a planning LM (=acestep-5Hz-lm-*.gguf=, 0.6B to 4B), the text encoder (=Qwen3-Embedding-0.6B-*.gguf=), a DiT (=acestep-v15-turbo-*.gguf=) and the VAE (=vae-BF16.gguf=).
+
+** 3. Start ace-server
+
+#+begin_src sh
+./build/ace-server --models ./models            # listens on 127.0.0.1:8080
+./build/ace-server --models ./models --keep-loaded --port 8080
+#+end_src
+
+Models load on the first request, so the first job is slower; =--keep-loaded= keeps them in VRAM between jobs. =--host 0.0.0.0= exposes it to the network -- ace-server has no authentication of its own, so put an authenticating proxy in front and give the client its key.
+
+** 4. Point the client at it
+
+#+begin_src C
+g_autoptr(AiAcestepClient) client = ai_acestep_client_new();      /* 127.0.0.1:8080 */
+/* or */
+client = ai_acestep_client_new_with_url("http://gpu-box:8080/v1"); /* "/v1" is dropped */
+ai_acestep_client_set_api_key(client, key);                       /* only if something wants one */
+#+end_src
+
+Nothing is read from the environment.
+
+* Making a song: compose, then render
+
+#+begin_src C
+static void
+on_rendered(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *content_type = NULL;
+	g_autoptr(GBytes) audio = ai_acestep_client_render_finish(AI_ACESTEP_CLIENT(source), result,
+	                                                          &content_type, &error);
+
+	if (audio == NULL)
+	{
+		g_printerr("render failed: %s\n", error->message);
+		return;
+	}
+	/* content_type is "audio/mpeg" */
+	g_file_set_contents("song.mp3", g_bytes_get_data(audio, NULL),
+	                    (gssize)g_bytes_get_size(audio), NULL);
+}
+
+static void
+on_composed(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	AiAcestepClient *client = AI_ACESTEP_CLIENT(source);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiMediaRequest) plan = ai_acestep_client_compose_finish(client, result, &error);
+
+	if (plan == NULL)
+	{
+		g_printerr("compose failed: %s\n", error->message);
+		return;
+	}
+	g_print("%" G_GINT64_FORMAT " bpm, %s\n%s\n",
+	        ai_media_request_get_param_int(plan, "bpm", 0),
+	        ai_media_request_get_param_string(plan, "keyscale"),
+	        ai_media_request_get_param_string(plan, "lyrics"));
+
+	/* The plan goes back exactly as the model wrote it. */
+	ai_acestep_client_render_async(client, plan, NULL, on_rendered, NULL);
+}
+
+g_autoptr(AiMediaRequest) request = ai_media_request_new(NULL, "melancholic synthwave, female vocals");
+
+ai_media_request_set_param_string(request, "lyrics", "");            /* "" -- the model writes them */
+ai_media_request_set_param_int(request, "duration", 180);
+ai_media_request_set_param_string(request, "vocal_language", "en");
+ai_acestep_client_compose_async(client, request, cancellable, on_composed, NULL);
+#+end_src
+
+Instrumental: pass =lyrics= ="[Instrumental]"=. An instrumental-only model: skip compose and render a request holding =caption= (or a prompt) and =duration=.
+
+** What compose and render do
+
+Both are built on the interface itself -- =ai_media_generator_submit_async()=, =ai_media_generator_wait_async()= (the library's one polling loop: immediate first poll, then 2 s backing off to 10 s, transient failures retried) and =ai_media_generator_download_async()= -- so a caller who wants the job id, to store it or to show progress, can drive those directly and get the same behaviour.
+
+- The caller's request is never changed; compose sends a copy with =operation= ="lm"=, render with ="synth"=.
+- =compose_finish= returns a *new* =AiMediaRequest= whose parameters are the plan's fields, every one, untouched: =caption=, =lyrics=, =bpm=, =keyscale=, =duration=, =audio_codes=, and anything the server adds that this library does not know. =operation= is set to ="synth"=. The prompt and model are unset.
+- =render_finish= returns the first part of the server's multipart result (the first track's audio) and its =Content-Type= (=audio/mpeg=).
+- *Deadline.* =AiAcestepClient:timeout-seconds= (default 900, 0 for none) bounds each job, queueing included.
+- *Cancelling.* If the =GCancellable= fires, or the deadline passes, after the server accepted the job, the job is cancelled on the server (=POST /job?id=N&cancel=1=) *before* the error is returned, so the GPU does not keep rendering a song nobody will collect.
+- *Errors.* A job the server reports =failed= is =AI_ERROR_SERVER_ERROR= with the server's reason; one it reports =cancelled= is =AI_ERROR_CANCELLED=; the caller's own cancellation is =G_IO_ERROR_CANCELLED=; the deadline is =AI_ERROR_TIMEOUT=; an unreachable server is =AI_ERROR_NETWORK_ERROR= with "is ace-server running at <base URL>?".
+
+** Probe
+
+=ai_acestep_client_probe_async()= / =_finish()= send =GET /props= and return TRUE when the server answers 2xx; otherwise FALSE with the error (network, or what the status maps to).
+
+* The wire protocol
+
+As implemented by =ace-server= and used by a working client (flowtunes, =src/flow.cpp=, and the fake server in its tests); the endpoint list is also in acestep.cpp's =docs/ARCHITECTURE.md=.
+
+| Request | Answer |
+|---+---|
+| =POST /lm= JSON ={"caption", "lyrics", "duration", "vocal_language", ...}= | ={"id": "N"}= at once |
+| =POST /synth= JSON: a plan from =/lm= as is, or ={"caption", "duration"}= | ={"id": "N"}= |
+| =GET /job?id=N= | ={"status": "..."}=: =running=, =done=, =failed= or =cancelled= |
+| =GET /job?id=N&result=1= (lm) | =application/json=: an array whose first element is the plan |
+| =GET /job?id=N&result=1= (synth) | =multipart/mixed=: per track an audio part (=audio/mpeg=) and a latent part |
+| =POST /job?id=N&cancel=1= | 2xx |
+| =GET /props= | config, models, defaults (JSON) |
+
+Errors are ={"error": "message"}= with 4xx/5xx. Every request may carry =Authorization: Bearer <key>=.
+
+* How the client maps it onto AiMediaGenerator
+
+*Submit.* The request's =operation= parameter -- ="lm"= or ="synth"=, default ="synth"= -- picks the endpoint and is removed; anything else is =AI_ERROR_INVALID_REQUEST= before a byte is sent. Every other parameter is the JSON body, unchanged. The request's prompt, when set, becomes =caption= unless a =caption= parameter is set too; =prompt= itself is never sent. The model is not sent (ace-server picks its models from =synth_model= / =lm_model= body fields, which you can set as parameters). The job id is =<operation>:<N>= (=lm:3=, =synth:4=), so a poll in this process or another knows which result a finished job has.
+
+*Poll.* =GET /job?id=N=. States: =done=, =completed=, =finished= -> =DONE=; =failed=, =error= -> =FAILED= (with the body's =error= as the message, key redacted); =cancelled= -> =CANCELLED=; =queued=, =pending=, =waiting= -> =QUEUED=; any other word -> =RUNNING=, kept as the provider status. The last rule is deliberate and differs from the interface's general advice: ace-server documents only =running= for unfinished jobs, and flowtunes treats every word but the three endings as "keep waiting", so an intermediate stage a newer server adds does not fail a song. A body with no =status= is =AI_ERROR_INVALID_RESPONSE=.
+
+*Results.* A =DONE= job carries one named result, also in the plain URL list: =plan= for an =lm= job, =audio= for a =synth= job (=AI_ACESTEP_RESULT_PLAN=, =AI_ACESTEP_RESULT_AUDIO=), both =<base-url>/job?id=N&result=1=.
+
+*Download.* Only URLs under the base URL (scheme, host, port, path prefix; no userinfo, no dot segments, plain or encoded) -- the same rule as ComfyUI, because the request carries the key. A multipart answer gives its first part's body. The boundary comes from the =Content-Type= parameter, or, when the header does not name one (or is not multipart at all), from the body's first line, which is how flowtunes reads it. The part ends at the full =CRLF--<boundary>=, so audio holding =--= or CRLF of its own is not cut short, and a body with no closing delimiter is refused rather than returned as a truncated song. Anything else (the plan's JSON) is returned as it came.
+
+*Cancel.* =POST /job?id=N&cancel=1= with ={}=; =ai_media_generator_can_cancel()= is TRUE.
+
+*Estimate and cost.* Always 0 micro-USD -- "no charge", not =AI_MEDIA_COST_UNKNOWN=. The estimate still builds the body, so it refuses what a submit would.
+
+* Behaviour worth knowing
+
+- *The key* is set with =ai_acestep_client_set_api_key()= or the write-only =api-key= property; there is no getter. It is sent only to the base URL, never logged, redacted from every error (a proxy that quotes the refused header in its 401 shows =[REDACTED]=), wiped from memory when replaced, and a key with a line break is refused.
+- *No redirects.* Every request is declared as carrying a credential (the body is the song), so a 3xx is an error telling you to point the base URL at where ace-server really answers.
+- *Bounded reads.* Responses are read in 64 KiB chunks against a ceiling: 16 MiB for JSON (a plan carries the audio codes), 512 MiB for a download.
+- *Per-request I/O timeout* is 60 s; the job deadline is =timeout-seconds=.
+- *Contexts.* Every operation completes on the thread-default context of the thread that started it; the HTTP session is cached for that context only.
+
+* Troubleshooting
+
+| Symptom | Cause and remedy |
+|---+---|
+| "Connection refused (is ace-server running at ...?)" | Start =ace-server=, or fix the base URL (host, port, =--host 0.0.0.0= for remote use). |
+| HTTP 401 | A proxy wants a key: =ai_acestep_client_set_api_key()=. |
+| HTTP 404 on submit | The base URL points somewhere other than ace-server's root (a stray path, or not stripped =/v1/...=). |
+| "job ... failed: ..." | The server's own reason; out of memory is the usual one -- try a smaller LM or a quantised DiT, or =--vae-chunk=. |
+| "did not finish within ... ms" | The first job also loads the models; raise =timeout-seconds= or use =--keep-loaded=. |
+| "result was cut off" | The connection dropped mid-download; render again. |
+
+* Tests
+
+=tests/test-acestep-client.c= runs against =tests/media-mock.h='s loopback server on its own thread, imitating ace-server as flowtunes' fake server does: compose (prompt sent as caption, =operation= and =prompt= not on the wire, the caller's request untouched, every plan field back including an unknown nested one, =duration= =180.0= read as 180); render returning exactly the binary MP3 bytes and =audio/mpeg= from a multipart body, with the boundary from the header and from the first line; failed and server-cancelled jobs as errors; a cancelled =GCancellable= and a passed deadline each POSTing =cancel=1= to the server before returning; the interface (job ids, named results, a running poll, bad ids, unknown operation); downloads refused off the base URL and out of its path prefix; the 0 estimate; probe; an unreachable server named in the error; the key sent as a bearer and absent from a proxy's echoing 401 and from every log line. =tests/test-media-request.c= covers =ai_media_request_get_param_string()=, =_get_param_int()= and =_dup_param_names()=. No network, no GPU.
+
+* See also
+
+- [[file:../api-reference/ai-media-generator.org][AiMediaGenerator]] -- the interface, =AiMediaRequest= and =AiMediaJob=
+- [[file:comfyui.org][ComfyUI]] -- the other self-hosted implementation
+- [[https://github.com/ServeurpersoCom/acestep.cpp][acestep.cpp]] -- the server
