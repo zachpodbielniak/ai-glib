@@ -911,6 +911,25 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   submit. Write PixelLab code from its OpenAPI document only: its Python
   client has no licence. See `docs/providers/meshy.org`,
   `docs/providers/pixellab.org`.
+- **`AiAcestepClient` (`src/providers/ai-acestep-client.{h,c}`) is local
+  music on acestep.cpp's `ace-server`.** `operation` (`lm` or `synth`,
+  default `synth`) picks `POST /lm` or `/synth` and is stripped; every
+  other parameter is the body untouched (the prompt becomes `caption`
+  unless one is set). Job ids are `<operation>:<N>`; a finished job has
+  the named result `plan` or `audio` at `<base>/job?id=N&result=1`.
+  Download takes the first part of a multipart answer, boundary from the
+  `Content-Type` or else the body's first line, ending only at the full
+  `CRLF--<boundary>` (the MP3 is binary). `compose`/`render` are built on
+  submit, `ai_media_generator_wait_async()` and download -- never a second
+  polling loop -- and cancel the server job (`POST /job?id=N&cancel=1`)
+  before returning when the `GCancellable` fires or `timeout-seconds`
+  passes. Unknown status words are RUNNING on purpose (ace-server
+  documents only `running` for unfinished jobs; flowtunes waits on
+  anything but the three endings). The key is a write-only property plus
+  `ai_acestep_client_set_api_key()`, redacted like ComfyUI's token; a
+  trailing `/v1` on the base URL is dropped. Reading a plan back uses
+  `ai_media_request_get_param_string()` / `_get_param_int()` /
+  `_dup_param_names()`. See `docs/providers/acestep.org`.
 - **Every media client builds every message and session through
   `ai-http-redirect-private.h`.** v0.14.0 shipped `AiHiggsfieldClient` with
   four bare libsoup constructors, so `make test` failed at

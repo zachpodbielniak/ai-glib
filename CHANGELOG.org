@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.18.0 - 2026-12-06
+
+** Added
+- =AiAcestepClient=: local music generation on [[https://github.com/ServeurpersoCom/acestep.cpp][acestep.cpp]]'s =ace-server= (ACE-Step 1.5; default =http://127.0.0.1:8080=, a trailing =/v1= dropped) as an =AiMediaGenerator=. The request's =operation= parameter picks =/lm= (the model's language model writes the song out: caption, lyrics, tempo, key and its audio codes) or =/synth= (render to audio); every other parameter is the JSON body. Job ids are =lm:N= / =synth:N=; a finished job has a named result =plan= or =audio=; a synth result's multipart body yields its first part (the audio). Cancel is =POST /job?id=N&cancel=1=; the estimate is 0. =ai_acestep_client_compose_async()= and =ai_acestep_client_render_async()= run the two steps on the one polling loop, cancelling the server's job when the =GCancellable= fires or the per-job deadline (=timeout-seconds=, 900) passes; =ai_acestep_client_probe_async()= checks =/props=. An optional bearer key (=api-key=, write-only) is sent only to the base URL and never appears in errors or logs. See =docs/providers/acestep.org=.
+- =AiMediaRequest= getters: =ai_media_request_get_param_string()=, =ai_media_request_get_param_int()= and =ai_media_request_dup_param_names()=.
 * 0.17.0 - 2026-12-05
 
 ** Added
