@@ -410,6 +410,39 @@ ai_cli_client_set_effort_level(
     const gchar *effort_level
 );
 
+/**
+ * AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX:
+ *
+ * The text every CLI provider appends to a turn's prompt when no
+ * #AiCliClient:turn-suffix is set: an instruction to always end the
+ * turn with a plain text response.  It starts with two newlines so it
+ * stands apart from the user's text.
+ *
+ * Since: 0.17.1
+ */
+#define AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX \
+	"\n\nIMPORTANT: Always include a plain text response. " \
+	"Tool use is fine, but you MUST provide a text summary of " \
+	"your work when finished. Never end your turn on tool calls alone."
+
+const gchar *
+ai_cli_client_get_turn_suffix(AiCliClient *self);
+
+void
+ai_cli_client_set_turn_suffix(
+    AiCliClient *self,
+    const gchar *turn_suffix
+);
+
+const gchar *
+ai_cli_client_get_effective_turn_suffix(AiCliClient *self);
+
+void
+ai_cli_client_append_turn_suffix(
+    AiCliClient *self,
+    GString     *prompt
+);
+
 AiResponse *
 ai_cli_client_chat_sync(
     AiCliClient   *self,

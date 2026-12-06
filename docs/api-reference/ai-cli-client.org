@@ -80,6 +80,48 @@ One property, three spellings:
 | antigravity | =--effort=           | low, medium, high (=xhigh= and =max= fold onto =high=) |
 | cursor      | (none)               | Effort is baked into the model id; =model-params= holds bracket overrides |
 
+*** Turn suffix
+Every CLI provider (claude-code, claude-tmux, grok-build, opencode, antigravity, cursor) ends each turn's prompt with one instruction, =AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX=:
+
+#+begin_example
+
+
+IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+#+end_example
+
+(two newlines, then the sentence, with no trailing newline). It is there because a CLI turn that ends on a tool call leaves the caller with no text at all.
+
+=turn-suffix= (since 0.17.1) replaces it:
+
+| Value         | What the prompt ends with                         |
+|---------------+---------------------------------------------------|
+| =NULL= (default) | =AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX=, byte for byte what every version before 0.17.1 sent |
+| =""=          | nothing                                           |
+| any other text | that text, verbatim: start it with =
+
+= to keep it apart from the user's words |
+
+The setting takes effect from the next turn, so a host can change it per turn: libreclaw sets a version that says an emoji-only answer is fine in a chat that shows it as a reaction, and leaves the default everywhere else.
+
+#+begin_src C
+/* This turn is in a chat that shows reactions. */
+ai_cli_client_set_turn_suffix(AI_CLI_CLIENT(client),
+    "\n\nIMPORTANT: Always end with a reply. A reply of only an emoji "
+    "is shown as a reaction to the message you are answering.");
+
+/* Back to the default instruction. */
+ai_cli_client_set_turn_suffix(AI_CLI_CLIENT(client), NULL);
+#+end_src
+
+| Function | Does |
+|----------+------|
+| =ai_cli_client_get_turn_suffix()= | the value set, or =NULL= when none was |
+| =ai_cli_client_set_turn_suffix()= | sets it; =NULL= restores the default; notifies only on a change |
+| =ai_cli_client_get_effective_turn_suffix()= | the text actually sent (the default when unset; =""= when set empty); a =NULL= client gives the default |
+| =ai_cli_client_append_turn_suffix()= | appends that text to a =GString=; every provider's prompt builder ends with it |
+
+A provider written outside ai-glib should end its =build_stdin= with =ai_cli_client_append_turn_suffix(client, prompt)= so the property governs it too.
+
 *** Timeouts
 =process-timeout-ms= bounds =ai_cli_client_chat_sync()= and the shared streaming subprocess reader. Expiry kills the child and returns =AI_ERROR_TIMEOUT=. Zero disables this deadline; a =GCancellable= can still stop the run. Providers using their own orchestration, such as tmux, have separate timeout controls.
 

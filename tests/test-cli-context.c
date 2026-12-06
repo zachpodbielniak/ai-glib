@@ -180,6 +180,224 @@ test_opencode_uses_per_turn_system_prompt_once(void)
 	g_list_free(messages);
 }
 
+/*
+ * The suffix every CLI provider sent before 0.17.1, frozen here byte for
+ * byte.  It is deliberately a copy, not AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX:
+ * if the shared definition ever drifts, these tests fail.
+ */
+#define FROZEN_TURN_SUFFIX \
+	"\n\nIMPORTANT: Always include a plain text response. " \
+	"Tool use is fine, but you MUST provide a text summary of " \
+	"your work when finished. Never end your turn on tool calls alone."
+
+/*
+ * The prompt text inside a provider's stdin.  Text providers send the
+ * prompt as is; claude-code (stdin_json) and antigravity wrap it in a
+ * JSON event, so the string member that starts with the turn's text
+ * ("hello" in these tests) is taken to be the prompt.
+ */
+static void
+collect_prompt_string(
+	JsonNode  *node,
+	gchar    **found
+){
+	if (JSON_NODE_HOLDS_VALUE(node) &&
+	    json_node_get_value_type(node) == G_TYPE_STRING)
+	{
+		const gchar *str = json_node_get_string(node);
+
+		if (*found == NULL && g_str_has_prefix(str, "hello"))
+		{
+			g_free(*found);
+			*found = g_strdup(str);
+		}
+	}
+	else if (JSON_NODE_HOLDS_OBJECT(node))
+	{
+		JsonObject *obj = json_node_get_object(node);
+		GList *members = json_object_get_values(obj);
+		GList *l;
+
+		for (l = members; l != NULL; l = l->next)
+			collect_prompt_string(l->data, found);
+		g_list_free(members);
+	}
+	else if (JSON_NODE_HOLDS_ARRAY(node))
+	{
+		JsonArray *arr = json_node_get_array(node);
+		guint i;
+
+		for (i = 0; i < json_array_get_length(arr); i++)
+			collect_prompt_string(
+				json_array_get_element(arr, i), found);
+	}
+}
+
+static gchar *
+prompt_text_of(const gchar *stdin_text)
+{
+	g_autoptr(JsonParser) parser = NULL;
+	gchar *found = NULL;
+	gchar *line;
+	const gchar *nl;
+
+	if (stdin_text[0] != '{')
+		return g_strdup(stdin_text);
+
+	/* One JSON event per line: the prompt is in the first. */
+	nl = strchr(stdin_text, '\n');
+	line = nl != NULL ? g_strndup(stdin_text, (gsize)(nl - stdin_text))
+	                  : g_strdup(stdin_text);
+	parser = json_parser_new();
+	g_assert_true(json_parser_load_from_data(parser, line, -1, NULL));
+	g_free(line);
+	collect_prompt_string(json_parser_get_root(parser), &found);
+	g_assert_nonnull(found);
+	return found;
+}
+
+/* One of each subprocess CLI client, claude-code also in stdin-json form. */
+static void
+all_cli_clients(GPtrArray *clients)
+{
+	AiClaudeCodeClient *json_claude = ai_claude_code_client_new();
+
+	/* A streamed turn of a steerable client sends stream-json stdin. */
+	g_object_set(json_claude, "steerable", TRUE, NULL);
+	g_object_set_data(G_OBJECT(json_claude), "streamed-turn",
+	                  GINT_TO_POINTER(1));
+
+	g_ptr_array_add(clients, ai_claude_code_client_new());
+	g_ptr_array_add(clients, json_claude);
+	g_ptr_array_add(clients, ai_opencode_client_new());
+	g_ptr_array_add(clients, ai_grok_build_client_new());
+	g_ptr_array_add(clients, ai_antigravity_client_new());
+	g_ptr_array_add(clients, ai_cursor_client_new());
+	g_ptr_array_add(clients, ai_claude_tmux_client_new());
+}
+
+/* A client's prompt text for one "hello" turn, tmux through its builder. */
+static gchar *
+hello_prompt(AiCliClient *client)
+{
+	g_autoptr(AiMessage) message = ai_message_new_user("hello");
+	GList *messages = g_list_append(NULL, message);
+	g_autofree gchar *raw = NULL;
+
+	if (AI_IS_CLAUDE_TMUX_CLIENT(client))
+		raw = ai_claude_tmux_client_build_prompt_for(client, messages);
+	else
+	{
+		AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+
+		/* build_argv decides the stdin form (claude-code's stream-json). */
+		if (g_object_get_data(G_OBJECT(client), "streamed-turn") != NULL)
+		{
+			g_auto(GStrv) argv =
+				klass->build_argv(client, messages, NULL, 4096, TRUE);
+
+			g_assert_nonnull(argv);
+		}
+		raw = klass->build_stdin(client, messages);
+	}
+	g_list_free(messages);
+	return prompt_text_of(raw);
+}
+
+static void
+test_turn_suffix_default_is_unchanged(void)
+{
+	g_autoptr(GPtrArray) clients = g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+
+	/* The shared definition is today's text, byte for byte. */
+	g_assert_cmpstr(AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX, ==, FROZEN_TURN_SUFFIX);
+
+	all_cli_clients(clients);
+	for (i = 0; i < clients->len; i++)
+	{
+		AiCliClient *client = g_ptr_array_index(clients, i);
+		g_autofree gchar *prompt = hello_prompt(client);
+
+		/* Nothing set: the property reads NULL, the prompt is unchanged. */
+		g_assert_null(ai_cli_client_get_turn_suffix(client));
+		g_assert_cmpstr(ai_cli_client_get_effective_turn_suffix(client), ==,
+		                FROZEN_TURN_SUFFIX);
+		g_assert_cmpstr(prompt, ==, "hello" FROZEN_TURN_SUFFIX);
+	}
+
+	/* The static builder (no client) keeps the default too. */
+	{
+		g_autoptr(AiMessage) message = ai_message_new_user("hello");
+		GList *messages = g_list_append(NULL, message);
+		g_autofree gchar *prompt =
+			ai_claude_tmux_client_build_prompt(messages);
+
+		g_assert_cmpstr(prompt, ==, "hello" FROZEN_TURN_SUFFIX);
+		g_list_free(messages);
+	}
+}
+
+static void
+test_turn_suffix_override_and_empty(void)
+{
+	g_autoptr(GPtrArray) clients = g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+
+	all_cli_clients(clients);
+	for (i = 0; i < clients->len; i++)
+	{
+		AiCliClient *client = g_ptr_array_index(clients, i);
+		g_autofree gchar *replaced = NULL;
+		g_autofree gchar *bare = NULL;
+		g_autofree gchar *restored = NULL;
+		g_autofree gchar *by_property = NULL;
+
+		/* Any other string replaces the default, verbatim. */
+		ai_cli_client_set_turn_suffix(client, "\n\nA reaction is fine.");
+		replaced = hello_prompt(client);
+		g_assert_cmpstr(replaced, ==, "hello\n\nA reaction is fine.");
+
+		/* Empty: no suffix at all. */
+		ai_cli_client_set_turn_suffix(client, "");
+		bare = hello_prompt(client);
+		g_assert_cmpstr(bare, ==, "hello");
+
+		/* NULL: back to the default. */
+		ai_cli_client_set_turn_suffix(client, NULL);
+		restored = hello_prompt(client);
+		g_assert_cmpstr(restored, ==, "hello" FROZEN_TURN_SUFFIX);
+
+		/* The GObject property is the same setting. */
+		g_object_set(client, "turn-suffix", "!", NULL);
+		by_property = hello_prompt(client);
+		g_assert_cmpstr(by_property, ==, "hello!");
+		g_assert_cmpstr(ai_cli_client_get_turn_suffix(client), ==, "!");
+	}
+}
+
+/* Setting the same value twice notifies once (G_PARAM_EXPLICIT_NOTIFY). */
+static void
+count_notify(GObject *obj, GParamSpec *pspec, gpointer data)
+{
+	(*(guint *)data)++;
+}
+
+static void
+test_turn_suffix_notifies_on_change_only(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	guint notified = 0;
+
+	g_signal_connect(client, "notify::turn-suffix",
+	                 G_CALLBACK(count_notify), &notified);
+	ai_cli_client_set_turn_suffix(AI_CLI_CLIENT(client), "x");
+	ai_cli_client_set_turn_suffix(AI_CLI_CLIENT(client), "x");
+	g_assert_cmpuint(notified, ==, 1);
+	ai_cli_client_set_turn_suffix(AI_CLI_CLIENT(client), NULL);
+	g_assert_cmpuint(notified, ==, 2);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -195,6 +413,12 @@ main(int argc, char **argv)
 	                test_claude_tmux_uses_projection);
 	g_test_add_func("/ai-glib/cli-context/seed-once",
 	                test_switched_cli_seeds_once_then_sends_delta);
+	g_test_add_func("/ai-glib/cli-context/turn-suffix-default",
+	                test_turn_suffix_default_is_unchanged);
+	g_test_add_func("/ai-glib/cli-context/turn-suffix-override",
+	                test_turn_suffix_override_and_empty);
+	g_test_add_func("/ai-glib/cli-context/turn-suffix-notify",
+	                test_turn_suffix_notifies_on_change_only);
 	g_test_add_func("/ai-glib/cli-context/opencode-system",
 	                test_opencode_uses_per_turn_system_prompt_once);
 

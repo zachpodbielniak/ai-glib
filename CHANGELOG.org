@@ -4,6 +4,14 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.17.1 - 2026-12-06
+
+** Added
+- =AiCliClient:turn-suffix= (=ai_cli_client_get_turn_suffix()=, =ai_cli_client_set_turn_suffix()=, =ai_cli_client_get_effective_turn_suffix()=, =ai_cli_client_append_turn_suffix()=): the text appended to every turn's prompt. Unset (=NULL=) it is the instruction every CLI provider has always sent, now one definition, =AI_CLI_CLIENT_DEFAULT_TURN_SUFFIX=, instead of six copies; an empty string sends none; any other text replaces it verbatim. claude-tmux gains =ai_claude_tmux_client_build_prompt_for()= (internal), which takes the client's suffix. See =docs/api-reference/ai-cli-client.org=, "Turn suffix". (clawtilla #200)
+
+** Changed
+- Nothing for existing callers: with no =turn-suffix= set, every provider's prompt is byte-identical to 0.17.0's (=tests/test-cli-context.c= checks all six, claude-code in both its text and stream-json forms).
+
 * 0.17.0 - 2026-12-05
 
 ** Added

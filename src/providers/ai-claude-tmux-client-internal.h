@@ -131,6 +131,12 @@ ai_claude_tmux_client_build_paste_argv(
 gchar *
 ai_claude_tmux_client_build_prompt(GList *messages);
 
+gchar *
+ai_claude_tmux_client_build_prompt_for(
+    AiCliClient *client,
+    GList       *messages
+);
+
 /*
  * Whether @jsonl_slice contains a top-level `"type":"assistant"` entry
  * whose inner `message.stop_reason` is terminal --- anything other than
