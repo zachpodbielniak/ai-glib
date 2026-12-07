@@ -241,6 +241,16 @@ struct _AiCliClientClass
      * rebuilt (0.17.0 is a minor bump for that reason).
      */
     AiCliForkSupport fork_support;
+
+    /*
+     * Whether this CLI runs somewhere other than below this process, so
+     * nothing applied at spawn but the environment reaches it.
+     * ai_cli_client_set_cgroup() refuses such a class rather than let
+     * its CLI escape the group it was asked to run in.  It sits in the
+     * padding after fork_support on LP64 targets, so the class size is
+     * unchanged there.
+     */
+    gboolean cli_outside_tree;
 };
 
 AiConfig *
@@ -299,6 +309,13 @@ void
 ai_cli_client_set_environment(
     AiCliClient *self,
     GHashTable  *env
+);
+
+gboolean
+ai_cli_client_set_cgroup(
+    AiCliClient  *self,
+    const gchar  *cgroup_dir,
+    GError      **error
 );
 
 GSubprocessLauncher *

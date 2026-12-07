@@ -1882,6 +1882,11 @@ ai_claude_tmux_client_class_init(AiClaudeTmuxClientClass *klass)
      * TUI writes the copy has not been seen without a login.
      */
     cli_class->fork_support = AI_CLI_FORK_SUPPORT_NONE;
+    /*
+     * The launcher only asks a tmux server to open a window; the CLI is
+     * that server's child, so no cgroup set on the launcher reaches it.
+     */
+    cli_class->cli_outside_tree = TRUE;
 
     properties[PROP_TMUX_PATH] = g_param_spec_string(
         "tmux-path", "Tmux Path",
