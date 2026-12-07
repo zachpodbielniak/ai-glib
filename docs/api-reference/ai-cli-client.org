@@ -63,9 +63,10 @@ streaming mode.
 *** Running the CLI in a cgroup
 =ai_cli_client_set_cgroup(client, dir, &error)= starts every later CLI in the cgroup v2 directory =dir=. The child writes =0= to =dir/cgroup.procs= after it forks and before it runs the CLI, so the CLI and everything it starts, background jobs included, are in the cgroup from their first instruction. Whoever made the cgroup can then end all of it with =cgroup.kill=.
 
-- =cgroup.procs= is opened when the call is made, so a missing or unwritable cgroup is a =G_IO_ERROR= naming it then, not a failed spawn later.
+- =cgroup.procs= is opened when the call is made (=O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK=), and the fd has to be on a cgroup v2 filesystem. A missing or unwritable path is the =G_IO_ERROR= for that errno, naming the directory, not a failed spawn later. A fifo cannot block the caller (=G_IO_ERROR_NOT_REGULAR_FILE=). A regular file, or any other filesystem, is =G_IO_ERROR_NOT_DIRECTORY=. A symlink in the final component is =G_IO_ERROR_TOO_MANY_LINKS=. Any of these keeps the previous cgroup.
 - =NULL= goes back to starting the CLI in this process's own cgroup.
 - A launcher from =ai_cli_client_create_launcher()= keeps the cgroup it was built with, even if the client is changed or freed before the spawn.
+- The fd is closed on exec, so the CLI does not inherit a handle it could use to leave the cgroup.
 - A child that cannot join the cgroup writes =ai-glib: cannot join the CLI's cgroup= to stderr and exits with status 127 before the CLI runs. It never runs outside the cgroup.
 - The client's class must start the CLI below this process. claude-tmux does not, because its claude is a child of the shared tmux server, so it refuses any directory with =AI_ERROR_NOT_SUPPORTED= (=AiCliClientClass.cli_outside_tree=).
 - Moving a process needs write access to =cgroup.procs= of the lowest cgroup that holds both this process and =dir=. A cgroup that enables controllers in its own =cgroup.subtree_control= cannot hold processes, so =dir= must enable none.
