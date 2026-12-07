@@ -524,6 +524,19 @@ groups, then five seconds later SIGKILL from its own thread. The run does
 not wait for the thread. A process that exits in that window does not
 deliver the SIGKILL.
 
+`ai_cli_client_set_cgroup()` is how a caller that already owns a cgroup
+(clawtilla writes `cgroup.kill` when a task ends) puts the CLI in it.
+The call opens `dir/cgroup.procs` with `O_CLOEXEC | O_NOFOLLOW |
+O_NONBLOCK` and keeps the fd only when `fstatfs` says cgroup v2, so a
+regular file or a fifo of that name is an error at the call and cannot
+block it. The child writes `0` between fork and exec, after the
+process-group setup; a failed write exits 127 and does not run the CLI.
+`O_CLOEXEC` drops the fd at exec, so the CLI cannot move itself out.
+`NULL` clears it. A launcher keeps the fd it was built with. A class
+with `cli_outside_tree` (claude-tmux) refuses a directory, because its
+CLI is not this process's child and the cgroup would never contain it.
+Tests: `tests/test-cli-cgroup.c`.
+
 Two rules, both with a test in `tests/test-cli-late-turn.c`:
 
 - **Never the caller's process group.** A CLI that shares the terminal

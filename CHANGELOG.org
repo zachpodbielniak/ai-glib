@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.18.3 - 2026-12-07
+
+** Added
+- =ai_cli_client_set_cgroup()=: later CLIs start in a cgroup v2 directory, so one write to =cgroup.kill= ends the CLI and the jobs it started. The call opens =cgroup.procs= (=O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK=) and keeps the fd only when it is on a cgroup v2 filesystem; a missing path, a fifo, a symlink or a regular file is an error then and the previous cgroup stays. The child writes =0= after fork and before exec, and exits 127 without running the CLI if that write fails. The fd is not inherited. A launcher keeps the cgroup it was built with. claude-tmux refuses (=AiCliClientClass.cli_outside_tree=): its CLI is the tmux server's child. =NULL= returns to this process's own cgroup. See =docs/api-reference/ai-cli-client.org=. (#28)
+
 * 0.18.2 - 2026-12-06
 
 ** Fixed

@@ -22,6 +22,18 @@
 #include "model/ai-tool-use.h"
 #include "core/ai-json-util.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/statfs.h>
+#include <unistd.h>
+
+/* The kernel's cgroup2 superblock magic (linux/magic.h). A writable
+ * file named cgroup.procs is not a cgroup, and writing "0" to it must
+ * not be treated as having joined one. */
+#ifndef CGROUP2_SUPER_MAGIC
+#define CGROUP2_SUPER_MAGIC 0x63677270
+#endif
+
 /**
  * ai_cli_client_mcp_config_has_host:
  * @path: (nullable): scoped MCP configuration path
@@ -258,7 +270,20 @@ typedef struct
     gboolean  portable_context;
     gboolean  fork_session;    /* the next turn resumes as a copy */
     gchar    *config_dir;      /* the account's directory, or NULL */
+    gint     *cgroup_procs;
 } AiCliClientPrivate;
+
+static void
+cgroup_procs_clear(gpointer data)
+{
+    (void)close(*(gint *)data);
+}
+
+static void
+cgroup_procs_release(gpointer data)
+{
+    g_atomic_rc_box_release_full(data, cgroup_procs_clear);
+}
 
 /*
  * The event-source interface is implemented on the base rather than on each
@@ -390,6 +415,7 @@ ai_cli_client_finalize(GObject *object)
     g_clear_pointer(&priv->environment, g_hash_table_destroy);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     g_clear_pointer(&priv->config_dir, g_free);
+    g_clear_pointer(&priv->cgroup_procs, cgroup_procs_release);
 
     G_OBJECT_CLASS(ai_cli_client_parent_class)->finalize(object);
 }
@@ -906,6 +932,7 @@ ai_cli_client_init(AiCliClient *self)
     priv->session_persistence = TRUE;
     priv->working_directory = NULL;
     priv->effort_level = g_strdup("medium");
+    priv->cgroup_procs = NULL;
 }
 
 /**
@@ -1882,6 +1909,141 @@ ai_cli_client_chat_sync(
 }
 
 /**
+ * ai_cli_client_set_cgroup:
+ * @self: an #AiCliClient
+ * @cgroup_dir: (nullable): a cgroup v2 directory, or %NULL for none
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Runs every CLI spawned from now on in @cgroup_dir, so that whoever
+ * owns that group can end the CLI and everything it started with one
+ * write to its cgroup.kill, background jobs included.  A process group
+ * does not do that: anything that calls setsid() leaves it.
+ *
+ * The group's cgroup.procs is opened here (O_CLOEXEC | O_NOFOLLOW |
+ * O_NONBLOCK), so a group that cannot be joined is this call's error
+ * and not a CLI that never started, and a fifo of that name cannot
+ * block the caller.  The file must be on a cgroup v2 filesystem;
+ * anything else is %G_IO_ERROR_NOT_DIRECTORY.  The child writes itself
+ * into the fd after fork and before exec, so nothing the CLI starts is
+ * ever outside it, and O_CLOEXEC drops the fd at exec so the CLI cannot
+ * move itself out.  If that write fails after all -- the group was
+ * removed since this call -- the child prints why on its stderr and
+ * exits 127 without running the CLI.
+ *
+ * Refused with %AI_ERROR_NOT_SUPPORTED for a class whose CLI is not a
+ * child of this process (#AiCliClientClass.cli_outside_tree), which
+ * the group would never reach.  %NULL stops using a group.  On an
+ * error the previous setting is kept.
+ *
+ * Returns: %TRUE on success
+ *
+ * Since: 0.18.3
+ */
+gboolean
+ai_cli_client_set_cgroup(
+    AiCliClient  *self,
+    const gchar  *cgroup_dir,
+    GError      **error
+){
+    AiCliClientPrivate *priv;
+    g_autofree gchar *procs = NULL;
+    gint *held = NULL;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+    g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
+
+    priv = ai_cli_client_get_instance_private(self);
+
+    if (cgroup_dir != NULL)
+    {
+        if (AI_CLI_CLIENT_GET_CLASS(self)->cli_outside_tree)
+        {
+            g_set_error(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED,
+                        "%s cannot run its CLI in a cgroup: the CLI is not "
+                        "a child of this process",
+                        G_OBJECT_TYPE_NAME(self));
+            return FALSE;
+        }
+
+        procs = g_build_filename(cgroup_dir, "cgroup.procs", NULL);
+        held = g_atomic_rc_box_new(gint);
+        /* NONBLOCK so a fifo cannot park this call. NOFOLLOW so a
+         * symlink planted at the final component is not a cgroup.
+         * CLOEXEC so the CLI does not inherit a way out of the group. */
+        *held = open(procs, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (*held < 0)
+        {
+            gint saved = errno;
+
+            g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved),
+                        "cannot join cgroup %s: %s", cgroup_dir,
+                        g_strerror(saved));
+            g_atomic_rc_box_release(held);
+            return FALSE;
+        }
+
+        /* open() succeeding is not membership. A regular file named
+         * cgroup.procs takes the write and the CLI then runs outside
+         * any cgroup. */
+        {
+            struct statfs fs;
+
+            if (fstatfs(*held, &fs) < 0)
+            {
+                gint saved = errno;
+
+                g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved),
+                            "cannot join cgroup %s: %s", cgroup_dir,
+                            g_strerror(saved));
+                cgroup_procs_release(held);
+                return FALSE;
+            }
+            if (fs.f_type != (long)CGROUP2_SUPER_MAGIC)
+            {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY,
+                            "cannot join cgroup %s: cgroup.procs is not on "
+                            "a cgroup v2 filesystem",
+                            cgroup_dir);
+                cgroup_procs_release(held);
+                return FALSE;
+            }
+        }
+    }
+
+    g_clear_pointer(&priv->cgroup_procs, cgroup_procs_release);
+    priv->cgroup_procs = held;
+
+    return TRUE;
+}
+
+/*
+ * Between fork and exec: only async-signal-safe calls.  "0" in
+ * cgroup.procs is the writer itself.
+ */
+static void
+child_setup_in_cgroup(gpointer user_data)
+{
+    static const gchar refusal[] = "ai-glib: cannot join the CLI's cgroup\n";
+    const gint *cgroup_procs = user_data;
+
+    ssize_t wrote;
+
+    ai_subprocess_child_setup_own_group(NULL);
+
+    /* EINTR is the one failure that has not said the group is gone.
+     * Anything else means the CLI would start outside it. */
+    do
+        wrote = write(*cgroup_procs, "0", 1);
+    while (wrote < 0 && errno == EINTR);
+
+    if (wrote != 1)
+    {
+        (void)write(STDERR_FILENO, refusal, sizeof(refusal) - 1);
+        _exit(127);
+    }
+}
+
+/**
  * ai_cli_client_create_launcher:
  * @self: an #AiCliClient
  * @flags: the subprocess flags
@@ -1899,6 +2061,11 @@ ai_cli_client_chat_sync(
  * Endpoint variables are applied last, so a scoped credential wins over
  * a caller's general setting of the same name.
  *
+ * A cgroup from ai_cli_client_set_cgroup() is snapshotted here. The
+ * launcher holds its own reference to that cgroup.procs, so a later
+ * set, or freeing the client, does not retarget a launcher already
+ * built.
+ *
  * Returns: (transfer full): a launcher
  */
 GSubprocessLauncher *
@@ -1915,12 +2082,18 @@ ai_cli_client_create_launcher(
     priv = ai_cli_client_get_instance_private(self);
     launcher = g_subprocess_launcher_new(flags);
 
-    /*
-     * A group of its own, so a run that ends the CLI can end everything
-     * it started with it: ai_subprocess_kill_tree().
-     */
-    g_subprocess_launcher_set_child_setup(launcher,
-        ai_subprocess_child_setup_own_group, NULL, NULL);
+    if (priv->cgroup_procs != NULL)
+    {
+        g_subprocess_launcher_set_child_setup(launcher,
+            child_setup_in_cgroup,
+            g_atomic_rc_box_acquire(priv->cgroup_procs),
+            cgroup_procs_release);
+    }
+    else
+    {
+        g_subprocess_launcher_set_child_setup(launcher,
+            ai_subprocess_child_setup_own_group, NULL, NULL);
+    }
 
     cwd = priv->working_directory;
     if (cwd != NULL && cwd[0] != '\0')
