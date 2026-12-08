@@ -33,6 +33,25 @@ ai_cli_client_project_message(AiMessage *message);
 gchar *
 ai_cli_client_project_multimodal_message(AiMessage *message);
 
+/*
+ * ai_cli_client_set_line_error:
+ * @obj: a line the CLI wrote to say a run failed
+ * @reason: (nullable): a reason the caller already found on @obj
+ * @error: return location for the error
+ *
+ * Sets an %AI_ERROR_CLI_EXECUTION error that says why the run failed.
+ * The reason is @reason, else the entries of "errors" joined with "; ",
+ * else "result" (or "text" when there is no "result"), else "subtype".
+ * A line with none of these is quoted, cut to 512 bytes, after
+ * "Unknown error:", so the failure can still be diagnosed.
+ */
+void
+ai_cli_client_set_line_error(
+    JsonObject   *obj,
+    const gchar  *reason,
+    GError      **error
+);
+
 void
 ai_cli_client_mark_portable_context(AiCliClient *self);
 

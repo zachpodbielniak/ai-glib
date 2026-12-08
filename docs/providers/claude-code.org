@@ -499,6 +499,17 @@ if (error != NULL)
 }
 #+end_src
 
+A turn Claude Code could not finish still ends with a result line, and the
+CLI exits 1. The line has ="is_error": true=: a login that is gone, an API
+error, a run cut off at =--max-turns=. That line is an
+=AI_ERROR_CLI_EXECUTION= error on every path (=chat_sync=, =chat_async=,
+streamed), not a response. The message is =CLI error: = and the reason:
+the =errors= entries joined with =; =, else =result=, else =subtype=. A
+line with none of them reads =Unknown error:= and the line, cut to 512
+bytes. Claude Code 2.1.337 puts a =--max-turns= stop in =errors=, so it
+reads =CLI error: Reached maximum number of turns (1)=. A failed turn is
+not re-prompted for a summary; only a turn that succeeded with no text is.
+
 ** Tool access
 
 The client can grant the CLI its tools two ways.

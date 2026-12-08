@@ -633,96 +633,20 @@ grok_apply_usage(JsonObject *obj, AiResponse *response)
     ai_response_set_usage(response, usage);
 }
 
-#define GROK_ERROR_LINE_MAX 512
-
-/*
- * The string entries of @obj's "errors" array joined with "; ", or NULL
- * when there are none.
- */
-static gchar *
-grok_join_errors(JsonObject *obj)
-{
-    JsonArray *errors;
-    g_autoptr(GString) joined = NULL;
-    guint i;
-
-    errors = ai_json_get_array(obj, "errors");
-    if (errors == NULL)
-        return NULL;
-
-    joined = g_string_new(NULL);
-    for (i = 0; i < json_array_get_length(errors); i++)
-    {
-        const gchar *entry = ai_json_array_get_string(errors, i, NULL);
-
-        if (entry == NULL || entry[0] == '\0')
-            continue;
-        if (joined->len > 0)
-            g_string_append(joined, "; ");
-        g_string_append(joined, entry);
-    }
-
-    if (joined->len == 0)
-        return NULL;
-    return g_string_free(g_steal_pointer(&joined), FALSE);
-}
-
-/*
- * @obj serialized, cut to GROK_ERROR_LINE_MAX bytes on a character
- * boundary.
- */
-static gchar *
-grok_error_line(JsonObject *obj)
-{
-    g_autoptr(JsonNode) node = NULL;
-    gchar *line;
-    const gchar *end;
-
-    node = json_node_new(JSON_NODE_OBJECT);
-    json_node_set_object(node, obj);
-    line = json_to_string(node, FALSE);
-
-    if (strlen(line) <= GROK_ERROR_LINE_MAX)
-        return line;
-
-    g_utf8_validate(line, GROK_ERROR_LINE_MAX, &end);
-    line[end - line] = '\0';
-    return g_strconcat(line, "...", NULL);
-}
-
 /*
  * Turn an error-shaped object into a GError.
  *
  * Two shapes reach here: the standalone {"type":"error","message":...} grok
  * prints for a rejected argument, and a result line whose "is_error" is
  * true. grok puts that line's reason in "errors", and a turn that ended
- * early may give only its "subtype". A line with none of these is quoted,
- * so the failure can still be diagnosed.
+ * early may give only its "subtype".
  */
 static void
 grok_set_error_from_object(JsonObject *obj, GError **error)
 {
-    const gchar *message;
-    g_autofree gchar *errors = NULL;
-    g_autofree gchar *line = NULL;
-
-    message = grok_string_member(obj, "message", "error");
-    if (message == NULL || message[0] == '\0')
-        message = errors = grok_join_errors(obj);
-    if (message == NULL || message[0] == '\0')
-        message = grok_string_member(obj, "result", "text");
-    if (message == NULL || message[0] == '\0')
-        message = ai_json_get_string(obj, "subtype", NULL);
-    if (message != NULL && message[0] != '\0')
-    {
-        g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-                    "CLI error: %s", message);
-        return;
-    }
-
-    line = grok_error_line(obj);
-    g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-                "CLI error: Unknown error: %s", line);
+    ai_cli_client_set_line_error(obj,
+                                 grok_string_member(obj, "message", "error"),
+                                 error);
 }
 
 /*

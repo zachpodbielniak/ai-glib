@@ -1004,6 +1004,99 @@ ai_cli_client_format_exit_error(
                            exit_status, detail);
 }
 
+#define AI_CLI_ERROR_LINE_MAX 512
+
+/*
+ * The string entries of @obj's "errors" array joined with "; ", or NULL
+ * when there are none.
+ */
+static gchar *
+cli_join_errors(JsonObject *obj)
+{
+    JsonArray *errors;
+    g_autoptr(GString) joined = NULL;
+    guint i;
+
+    errors = ai_json_get_array(obj, "errors");
+    if (errors == NULL)
+        return NULL;
+
+    joined = g_string_new(NULL);
+    for (i = 0; i < json_array_get_length(errors); i++)
+    {
+        const gchar *entry = ai_json_array_get_string(errors, i, NULL);
+
+        if (entry == NULL || entry[0] == '\0')
+            continue;
+        if (joined->len > 0)
+            g_string_append(joined, "; ");
+        g_string_append(joined, entry);
+    }
+
+    if (joined->len == 0)
+        return NULL;
+    return g_string_free(g_steal_pointer(&joined), FALSE);
+}
+
+/*
+ * @obj serialized, cut to AI_CLI_ERROR_LINE_MAX bytes on a character
+ * boundary.
+ */
+static gchar *
+cli_error_line(JsonObject *obj)
+{
+    g_autoptr(JsonNode) node = NULL;
+    gchar *line;
+    const gchar *end;
+
+    node = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(node, obj);
+    line = json_to_string(node, FALSE);
+
+    if (strlen(line) <= AI_CLI_ERROR_LINE_MAX)
+        return line;
+
+    g_utf8_validate(line, AI_CLI_ERROR_LINE_MAX, &end);
+    line[end - line] = '\0';
+    return g_strconcat(line, "...", NULL);
+}
+
+/*
+ * ai_cli_client_set_line_error:
+ *
+ * See the private header for documentation.
+ */
+void
+ai_cli_client_set_line_error(
+    JsonObject   *obj,
+    const gchar  *reason,
+    GError      **error
+){
+    g_autofree gchar *errors = NULL;
+    g_autofree gchar *line = NULL;
+
+    if (reason == NULL || reason[0] == '\0')
+        reason = errors = cli_join_errors(obj);
+    if (reason == NULL || reason[0] == '\0')
+    {
+        reason = ai_json_get_string(obj, "result", NULL);
+        if (reason == NULL)
+            reason = ai_json_get_string(obj, "text", NULL);
+    }
+    if (reason == NULL || reason[0] == '\0')
+        reason = ai_json_get_string(obj, "subtype", NULL);
+    if (reason != NULL && reason[0] != '\0')
+    {
+        g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
+                    "CLI error: %s", reason);
+        return;
+    }
+
+    line = cli_error_line(obj);
+    g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
+                "CLI error: Unknown error: %s", line);
+}
+
 /**
  * ai_cli_client_get_config:
  * @self: an #AiCliClient

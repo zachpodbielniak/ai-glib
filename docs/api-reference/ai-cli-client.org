@@ -183,7 +183,7 @@ claude-tmux runs the same binary as claude-code, and claude 2.1.337 does accept 
 The rules:
 
 - *One-shot.* A turn that succeeds clears =fork-session= (emitting =notify::fork-session=). By then =session-id= is the copy's id, as the CLI reported it, so the turn after continues the copy rather than copying it again.
-- *A failed turn changes neither.* =session-id= goes back to the original and =fork-session= stays set, so the same fork can be tried again. A streamed run learns the copy's id from the CLI's first line, long before it knows whether the turn will succeed; without the rollback a failed fork would leave the client pointed at a half-made copy. A response whose stop reason is =AI_STOP_REASON_ERROR= counts as a failure (claude-code reports a turn it could not run that way).
+- *A failed turn changes neither.* =session-id= goes back to the original and =fork-session= stays set, so the same fork can be tried again. A streamed run learns the copy's id from the CLI's first line, long before it knows whether the turn will succeed; without the rollback a failed fork would leave the client pointed at a half-made copy. A response whose stop reason is =AI_STOP_REASON_ERROR= counts as a failure.
 - *Only the next turn.* A turn that started with =fork-session= off does not consume one set while it ran.
 - *Nothing to fork.* With no session to resume no flag is passed; the turn starts a new session, which is what a fork would have given, and success clears =fork-session= all the same.
 - *Refusal.* Setting it =TRUE= on a NONE class logs one warning naming the class and leaves it =FALSE=. =FALSE= is always accepted silently, so generic code (=ai_conversation_fork()=, the GUI's new-conversation options) can clear it on any client.

@@ -1141,23 +1141,6 @@ check_and_emit_compaction(
 }
 
 /*
- * How a result line ended the turn.
- *
- * "is_error": true is Claude Code saying the turn failed -- a login that
- * is gone, an API error, a run cut off at --max-turns -- even though it
- * still writes a result line, with the failure as its "result" text, and
- * exits 1. Reported as AI_STOP_REASON_ERROR so a caller can tell that
- * from an answer; the text is kept, since it is the only account of what
- * went wrong.
- */
-static AiStopReason
-cc_result_stop_reason(JsonObject *obj)
-{
-    return ai_json_get_boolean(obj, "is_error", FALSE)
-        ? AI_STOP_REASON_ERROR : AI_STOP_REASON_END_TURN;
-}
-
-/*
  * With --json-schema the CLI puts the constrained JSON in
  * "structured_output" and leaves "result" empty. That JSON is the
  * text the caller asked for. A schema may root an object, an array,
@@ -1284,10 +1267,22 @@ ai_claude_code_client_parse_json_output(
         return NULL;
     }
 
+    /*
+     * "is_error": true is Claude Code saying the turn failed: a login that
+     * is gone, an API error, a run cut off at --max-turns. It still writes
+     * a result line, with the reason in "errors" or "result", and exits 1.
+     * An empty "result" here is no answer to re-prompt for.
+     */
+    if (ai_json_get_boolean(obj, "is_error", FALSE))
+    {
+        ai_cli_client_set_line_error(obj, NULL, error);
+        return NULL;
+    }
+
     /* Create response */
     session_id = ai_json_get_string(obj, "session_id", "");
     response = ai_response_new(session_id, ai_cli_client_get_model(client));
-    ai_response_set_stop_reason(response, cc_result_stop_reason(obj));
+    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
 
     /* Store session ID for continuity - ONLY if persistence is enabled */
     if (session_id[0] != '\0' && ai_cli_client_get_session_persistence(client))
@@ -2296,8 +2291,16 @@ ai_claude_code_client_parse_stream_events(
         const gchar *session_id = ai_json_get_string(obj, "session_id", NULL);
         JsonObject *usage_obj;
         gdouble cost;
-        CcRunState *state = cc_run_state(response);
+        CcRunState *state;
 
+        /* A failed turn: see ai_claude_code_client_parse_json_output(). */
+        if (ai_json_get_boolean(obj, "is_error", FALSE))
+        {
+            ai_cli_client_set_line_error(obj, NULL, error);
+            return FALSE;
+        }
+
+        state = cc_run_state(response);
         state->results++;
 
         /* Store session ID - ONLY if persistence is enabled */
@@ -2418,7 +2421,7 @@ ai_claude_code_client_parse_stream_events(
             self->total_cost = cost;
         }
 
-        ai_response_set_stop_reason(response, cc_result_stop_reason(obj));
+        ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
 
         /*
          * The turn is over: close stdin so claude exits, unless a steer
@@ -3403,6 +3406,28 @@ on_chat_communicate_complete(
                                     why, notice);
             chat_async_data_free(data);
             return;
+        }
+
+        /*
+         * Claude Code says why a turn failed in its result line on stdout,
+         * with stderr empty. The parser's error is that reason.
+         */
+        if (stdout_data != NULL && stdout_data[0] != '\0')
+        {
+            g_autoptr(AiResponse) parsed = NULL;
+
+            klass = AI_CLI_CLIENT_GET_CLASS(data->client);
+            parsed = klass->parse_json_output(AI_CLI_CLIENT(data->client),
+                                              stdout_data, &error);
+            if (parsed == NULL &&
+                g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
+            {
+                fork_turn_failed(data);
+                g_task_return_error(data->task, g_steal_pointer(&error));
+                chat_async_data_free(data);
+                return;
+            }
+            g_clear_error(&error);
         }
 
         /* Check if this is a context-window-full error */
