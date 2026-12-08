@@ -749,20 +749,27 @@ on_delta(AiStreamable *s, const gchar *text, gpointer user_data)
 	fflush(stdout);
 }
 
+typedef struct
+{
+	GMainLoop *loop;
+	gboolean   ok;
+} StreamRun;
+
 static void
 on_stream_done(GObject *source, GAsyncResult *result, gpointer user_data)
 {
-	GMainLoop          *loop  = user_data;
+	StreamRun            *run  = user_data;
 	g_autoptr(AiResponse) resp = NULL;
 	g_autoptr(GError)     error = NULL;
 
 	resp = ai_streamable_chat_stream_finish(AI_STREAMABLE(source),
 	                                        result, &error);
 	fputc('\n', stdout);
-	if (error != NULL)
-		g_printerr("Error: %s\n", error->message);
+	run->ok = resp != NULL;
+	if (!run->ok)
+		g_printerr("Error: %s\n", error ? error->message : "request failed");
 
-	g_main_loop_quit(loop);
+	g_main_loop_quit(run->loop);
 }
 
 /*
@@ -773,18 +780,21 @@ static gboolean
 stream_chat(GObject *provider, GList *messages)
 {
 	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+	StreamRun run;
 	gulong delta_id;
 
+	run.loop = loop;
+	run.ok = FALSE;
 	delta_id = g_signal_connect(provider, "delta",
 	                            G_CALLBACK(on_delta), NULL);
 
 	ai_streamable_chat_stream_async(
 		AI_STREAMABLE(provider), messages, opt_system, opt_max_tokens,
-		NULL, NULL, on_stream_done, loop);
+		NULL, NULL, on_stream_done, &run);
 
 	g_main_loop_run(loop);
 	g_signal_handler_disconnect(provider, delta_id);
-	return TRUE;
+	return run.ok;
 }
 
 /* ---------------------------------------------------------------- */
@@ -1829,7 +1839,8 @@ main(int argc, char *argv[])
 	}
 	else if (opt_stream && AI_IS_STREAMABLE(provider))
 	{
-		stream_chat(provider, messages);
+		if (!stream_chat(provider, messages))
+			status = 1;
 	}
 	else
 	{
