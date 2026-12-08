@@ -1046,7 +1046,7 @@ static gchar *
 cli_error_line(JsonObject *obj)
 {
     g_autoptr(JsonNode) node = NULL;
-    gchar *line;
+    g_autofree gchar *line = NULL;
     const gchar *end;
 
     node = json_node_new(JSON_NODE_OBJECT);
@@ -1054,7 +1054,7 @@ cli_error_line(JsonObject *obj)
     line = json_to_string(node, FALSE);
 
     if (strlen(line) <= AI_CLI_ERROR_LINE_MAX)
-        return line;
+        return g_steal_pointer(&line);
 
     g_utf8_validate(line, AI_CLI_ERROR_LINE_MAX, &end);
     line[end - line] = '\0';
