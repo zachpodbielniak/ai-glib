@@ -1699,6 +1699,120 @@ test_grok_build_parse_stream_result_is_error(void)
 	                ==, AI_STOP_REASON_ERROR);
 }
 
+/*
+ * grok 1.0.106 ends a failed streaming-messages-json run with a result
+ * line that has no "result" text: the reason is in "errors". Captured
+ * from `grok --output-format streaming-messages-json
+ * --reasoning-effort bogus`.
+ */
+static void
+test_grok_build_parse_stream_result_errors(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(AiResponse) resp = ai_response_new("", "grok-4.6");
+	g_autofree gchar *delta = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(parse_stream(client,
+		"{\"type\":\"result\",\"subtype\":\"error_during_execution\","
+		"\"is_error\":true,\"duration_ms\":0,\"duration_api_ms\":0,"
+		"\"num_turns\":0,\"stop_reason\":null,\"total_cost_usd\":0.0,"
+		"\"usage\":{\"input_tokens\":0,\"output_tokens\":0,"
+		"\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,"
+		"\"server_tool_use\":{\"web_search_requests\":0}},"
+		"\"modelUsage\":{},\"errors\":[\"--effort/--reasoning-effort: "
+		"unknown effort level 'bogus'; use one of: xhigh, high, medium, "
+		"low\"],\"session_id\":\"01a254b7-c3c5-7bb2-a1e5-0208d3dda675\","
+		"\"uuid\":\"01e903ac-1150-45e7-b300-1798ccf8f039\"}",
+		resp, &delta, &error));
+
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(error->message, ==,
+		"CLI error: --effort/--reasoning-effort: unknown effort level "
+		"'bogus'; use one of: xhigh, high, medium, low");
+}
+
+/* Every entry of "errors" is kept, not only the first. */
+static void
+test_grok_build_parse_stream_result_errors_joined(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(AiResponse) resp = ai_response_new("", "grok-4.6");
+	g_autofree gchar *delta = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(parse_stream(client,
+		"{\"type\":\"result\",\"subtype\":\"error_max_turns\","
+		"\"is_error\":true,\"errors\":[\"Reached the maximum number of "
+		"turns\",\"cancelled\"],\"session_id\":\"s\"}",
+		resp, &delta, &error));
+
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(error->message, ==,
+		"CLI error: Reached the maximum number of turns; cancelled");
+}
+
+/*
+ * grok documents a --json-schema turn that ended early as an is_error
+ * object with "subtype" and neither "errors" nor result text. The
+ * subtype is then the only reason there is.
+ */
+static void
+test_grok_build_parse_result_subtype_only(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(GError) error = NULL;
+	AiResponse *resp;
+
+	resp = parse_json(client,
+		"{\"type\":\"result\",\"subtype\":\"error_max_turns\","
+		"\"is_error\":true,\"session_id\":\"s\"}",
+		&error);
+
+	g_assert_null(resp);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(error->message, ==, "CLI error: error_max_turns");
+}
+
+/* A line with no reason in any known field still names what it said. */
+static void
+test_grok_build_parse_error_unknown_shape(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(GError) error = NULL;
+	AiResponse *resp;
+
+	resp = parse_json(client,
+		"{\"type\":\"error\",\"error\":{\"code\":42}}", &error);
+
+	g_assert_null(resp);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(error->message, ==,
+		"CLI error: Unknown error: "
+		"{\"type\":\"error\",\"error\":{\"code\":42}}");
+}
+
+/* The raw line quoted in an unknown error is cut to a bounded length. */
+static void
+test_grok_build_parse_error_unknown_shape_long(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *padding = g_strnfill(10000, 'x');
+	g_autofree gchar *line = NULL;
+	AiResponse *resp;
+
+	line = g_strdup_printf("{\"type\":\"error\",\"detail\":\"%s\"}", padding);
+	resp = parse_json(client, line, &error);
+
+	g_assert_null(resp);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_true(g_str_has_prefix(error->message,
+		"CLI error: Unknown error: {\"type\":\"error\",\"detail\":\"xxx"));
+	g_assert_true(g_str_has_suffix(error->message, "..."));
+	g_assert_cmpuint(strlen(error->message), <, 600);
+}
+
 /* With persistence off, the streamed result must not store a session. */
 static void
 test_grok_build_parse_stream_result_no_persistence(void)
@@ -1956,6 +2070,16 @@ main(
 	                test_grok_build_parse_stream_successive_deltas);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/result-is-error",
 	                test_grok_build_parse_stream_result_is_error);
+	g_test_add_func("/ai-glib/grok-build-client/parse-stream/result-errors",
+	                test_grok_build_parse_stream_result_errors);
+	g_test_add_func("/ai-glib/grok-build-client/parse-stream/result-errors-joined",
+	                test_grok_build_parse_stream_result_errors_joined);
+	g_test_add_func("/ai-glib/grok-build-client/parse/result-subtype-only",
+	                test_grok_build_parse_result_subtype_only);
+	g_test_add_func("/ai-glib/grok-build-client/parse/error-unknown-shape",
+	                test_grok_build_parse_error_unknown_shape);
+	g_test_add_func("/ai-glib/grok-build-client/parse/error-unknown-shape-long",
+	                test_grok_build_parse_error_unknown_shape_long);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/result-no-persistence",
 	                test_grok_build_parse_stream_result_no_persistence);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/result-stop-reason",
