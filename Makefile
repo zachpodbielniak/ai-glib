@@ -600,7 +600,7 @@ test: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
-		$$test || exit 1; \
+		env -u CLAUDE_CONFIG_DIR $$test || exit 1; \
 	done
 	@$(MAKE) --no-print-directory test-gir-clean
 	@$(MAKE) --no-print-directory test-version
