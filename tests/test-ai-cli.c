@@ -899,6 +899,27 @@ test_cli_run_streaming(void)
 	stub_dir_free(dir, g_steal_pointer(&stub));
 }
 
+/* A streamed turn that fails must fail the CLI, as the sync path does. */
+static void
+test_cli_run_streaming_reports_error(void)
+{
+	const gchar *args[] = { "-p", "grok-build", "--stream", "hi", NULL };
+	g_autofree gchar *stub = NULL;
+	gchar *dir;
+	Run run = { NULL, NULL, 0 };
+
+	dir = stub_dir_new("{\"type\":\"error\",\"message\":\"not logged in\"}",
+	                   &stub);
+
+	run_ai(args, stub, &run);
+
+	g_assert_nonnull(strstr(run.stderr_data, "not logged in"));
+	g_assert_cmpint(run.exit_status, ==, 1);
+
+	run_clear(&run);
+	stub_dir_free(dir, g_steal_pointer(&stub));
+}
+
 /* A prompt on stdin reaches the provider just as a positional one does. */
 static void
 test_cli_run_prompt_from_stdin(void)
@@ -1439,6 +1460,8 @@ main(
 	                test_cli_run_reports_error);
 	g_test_add_func("/ai-glib/ai-cli/run/streaming",
 	                test_cli_run_streaming);
+	g_test_add_func("/ai-glib/ai-cli/run/streaming-reports-error",
+	                test_cli_run_streaming_reports_error);
 	g_test_add_func("/ai-glib/ai-cli/run/prompt-from-stdin",
 	                test_cli_run_prompt_from_stdin);
 	g_test_add_func("/ai-glib/ai-cli/run/missing-binary",
