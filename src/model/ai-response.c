@@ -24,6 +24,7 @@ struct _AiResponse
     AiStopReason  stop_reason;
     AiUsage      *usage;
     gint64        cost_micros;    /* -1 when the provider reported none */
+    gint64        session_cost_micros;
     GList        *content_blocks; /* List of AiContentBlock */
 };
 
@@ -170,6 +171,7 @@ ai_response_init(AiResponse *self)
     self->usage = NULL;
     /* -1 rather than 0: a turn nobody priced is unknown, not free. */
     self->cost_micros = -1;
+    self->session_cost_micros = -1;
     self->content_blocks = NULL;
 }
 
@@ -323,6 +325,24 @@ ai_response_set_cost_micros(
     g_return_if_fail(AI_IS_RESPONSE(self));
 
     self->cost_micros = cost_micros;
+}
+
+gint64
+ai_response_get_session_cost_micros(AiResponse *self)
+{
+    g_return_val_if_fail(AI_IS_RESPONSE(self), -1);
+
+    return self->session_cost_micros;
+}
+
+void
+ai_response_set_session_cost_micros(
+    AiResponse *self,
+    gint64      session_cost_micros
+){
+    g_return_if_fail(AI_IS_RESPONSE(self));
+
+    self->session_cost_micros = session_cost_micros;
 }
 
 /**

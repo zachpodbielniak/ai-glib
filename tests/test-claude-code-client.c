@@ -1325,17 +1325,8 @@ parse_one_line(AiClaudeCodeClient *client, const gchar *line,
 	g_ptr_array_unref(events);
 }
 
-/*
- * The CLI states what the turn cost; that figure reaches the response.
- *
- * It cannot be recomputed from the token counts beside it. Claude Code
- * bills cache reads, which appear in neither input_tokens nor
- * output_tokens -- the numbers below are a real shape, where 8 input
- * tokens accompany a bill of two cents. Anything pricing 8 and 1555
- * through a rate card lands nowhere near it.
- */
 static void
-test_result_cost_is_the_cli_figure(void)
+test_result_cost_is_the_session_total(void)
 {
 	AiClaudeCodeClient *client = ai_claude_code_client_new();
 	AiResponse *response = ai_response_new("id", "sonnet");
@@ -1347,7 +1338,31 @@ test_result_cost_is_the_cli_figure(void)
 
 	parse_one_line(client, line, response);
 
-	g_assert_cmpint(ai_response_get_cost_micros(response), ==, 20400);
+	g_assert_cmpint(ai_response_get_session_cost_micros(response), ==, 20400);
+	g_assert_cmpint(ai_response_get_cost_micros(response), ==, -1);
+
+	g_object_unref(response);
+	g_object_unref(client);
+}
+
+static void
+test_json_result_cost_is_the_session_total(void)
+{
+	AiClaudeCodeClient *client = ai_claude_code_client_new();
+	AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+	AiResponse *response;
+	GError *error = NULL;
+
+	response = klass->parse_json_output(AI_CLI_CLIENT(client),
+		"{\"type\":\"result\",\"result\":\"done\","
+		"\"session_id\":\"s1\",\"total_cost_usd\":1.5,"
+		"\"usage\":{\"input_tokens\":8,\"output_tokens\":12}}",
+		&error);
+	g_assert_no_error(error);
+	g_assert_nonnull(response);
+
+	g_assert_cmpint(ai_response_get_session_cost_micros(response), ==, 1500000);
+	g_assert_cmpint(ai_response_get_cost_micros(response), ==, -1);
 
 	g_object_unref(response);
 	g_object_unref(client);
@@ -1372,6 +1387,7 @@ test_result_without_cost_is_unknown(void)
 	parse_one_line(client, line, response);
 
 	g_assert_cmpint(ai_response_get_cost_micros(response), ==, -1);
+	g_assert_cmpint(ai_response_get_session_cost_micros(response), ==, -1);
 
 	g_object_unref(response);
 	g_object_unref(client);
@@ -1943,8 +1959,10 @@ main(
 	                test_claude_code_parse_stream_flat_text);
 	g_test_add_func("/ai-glib/claude-code-client/parse-stream-no-text-block",
 	                test_claude_code_parse_stream_no_text_block);
-	g_test_add_func("/ai-glib/claude-code-client/result-cost-is-the-cli-figure",
-	                test_result_cost_is_the_cli_figure);
+	g_test_add_func("/ai-glib/claude-code-client/result-cost-is-the-session-total",
+	                test_result_cost_is_the_session_total);
+	g_test_add_func("/ai-glib/claude-code-client/json-result-cost-is-the-session-total",
+	                test_json_result_cost_is_the_session_total);
 	g_test_add_func("/ai-glib/claude-code-client/result-without-cost-is-unknown",
 	                test_result_without_cost_is_unknown);
 	g_test_add_func("/ai-glib/claude-code-client/result-is-error-ends-the-turn-as-an-error",

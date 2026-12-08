@@ -86,6 +86,40 @@ ai_response_set_cost_micros(
     gint64      cost_micros
 );
 
+/**
+ * ai_response_get_session_cost_micros:
+ * @self: an #AiResponse
+ *
+ * What the provider reports the whole CLI session has cost so far, this
+ * turn included, in millionths of a US dollar, or -1 when it reported no
+ * such total.
+ *
+ * Claude Code's total_cost_usd is this figure: a resumed session states
+ * the running total, not the turn's own cost.  Adding it up once per
+ * turn counts every turn again on each later one.  A caller that wants
+ * the turn's cost subtracts the total it saw last for the same session.
+ *
+ * Returns: the session total in micro-dollars, or -1 if unknown
+ *
+ * Since: 0.18.4
+ */
+gint64
+ai_response_get_session_cost_micros(AiResponse *self);
+
+/**
+ * ai_response_set_session_cost_micros:
+ * @self: an #AiResponse
+ * @session_cost_micros: the session's running total in millionths of a
+ *   US dollar, or -1 for unknown
+ *
+ * Since: 0.18.4
+ */
+void
+ai_response_set_session_cost_micros(
+    AiResponse *self,
+    gint64      session_cost_micros
+);
+
 GList *
 ai_response_get_content_blocks(AiResponse *self);
 
