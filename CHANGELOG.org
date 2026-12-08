@@ -8,6 +8,10 @@ release may change the API.
 
 ** Fixed
 - Native usage/history reports (=ai_cli_client_query_report()=): the reader waits on the CLI's pipe and the cancellable with =g_poll()= instead of sleeping 5 ms between reads, and searches only newly read bytes for the end of a line. A large reply no longer runs out the process timeout because of those sleeps. (#287)
+** Added
+- =ai_response_get_session_cost_micros()= and =ai_response_set_session_cost_micros()=: what the provider reports the whole CLI session has cost so far. See =docs/api-reference/ai-response.org=.
+
+- Claude Code: =total_cost_usd= is the running total of the CLI session, and a resumed session reports every turn so far. The client gave it as the cost of the turn, in the response and in the usage event, so a consumer that added up turn costs counted each earlier turn again (clawtilla's ledger overstated spend about 40 times). The response now has it as the session total, and the turn cost and the usage event's cost are -1. Tests =/ai-glib/claude-code-client/result-cost-is-the-session-total=, =.../json-result-cost-is-the-session-total= and =/ai-glib/cli-events/cc/usage-without-turn-cost=. See =docs/providers/claude-code.org=, "Getting Cost Information".
 
 * 0.19.1 - 2026-12-10
 

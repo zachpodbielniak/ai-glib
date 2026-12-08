@@ -167,7 +167,22 @@ ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(client), 600000);
 #+end_src
 
 *** Getting Cost Information
-Claude Code provides cost information in its responses:
+Claude Code reports =total_cost_usd= in its result line. That figure is
+the running total of the whole CLI session: a resumed session reports
+what every turn so far has cost, not what this turn cost. The response
+therefore has it as the session total, and its turn cost is *-1*:
+
+#+begin_src C
+gint64 total = ai_response_get_session_cost_micros(response);
+gint64 turn  = ai_response_get_cost_micros(response);   /* -1 */
+#+end_src
+
+To get the cost of a turn, subtract the previous total of the same
+session id (=ai_cli_client_get_session_id()=). A total smaller than the
+previous one means the CLI started its count again; that total is then
+the cost since the new start.  Never add the totals together.
+
+The client also keeps the last total:
 
 #+begin_src C
 static void
@@ -176,7 +191,7 @@ on_chat_complete(GObject *source, GAsyncResult *result, gpointer user_data)
     g_autoptr(AiResponse) response = ai_provider_chat_finish(
         AI_PROVIDER(source), result, NULL);
 
-    /* Get the cost from the last request */
+    /* The session's running total, as of the last turn */
     gdouble cost = ai_claude_code_client_get_total_cost(
         AI_CLAUDE_CODE_CLIENT(source));
     g_print("Cost: $%.6f USD\n", cost);
@@ -464,14 +479,14 @@ The Claude Code CLI returns JSON in the following format:
 #+end_src
 
 ** Comparison with AiClaudeClient
-| Feature            | AiClaudeClient | AiClaudeCodeClient      |
-|--------------------+----------------+-------------------------|
-| Interface          | HTTP API       | CLI subprocess          |
-| Authentication     | API key        | CLI config              |
-| Session management | Manual         | Built-in                |
-| Cost tracking      | Via usage      | Direct =total_cost_usd= |
-| Tool use           | Full support   | Limited                 |
-| Streaming          | SSE            | NDJSON                  |
+| Feature            | AiClaudeClient | AiClaudeCodeClient       |
+|--------------------+----------------+--------------------------|
+| Interface          | HTTP API       | CLI subprocess           |
+| Authentication     | API key        | CLI config               |
+| Session management | Manual         | Built-in                 |
+| Cost tracking      | Via usage      | Session =total_cost_usd= |
+| Tool use           | Full support   | Limited                  |
+| Streaming          | SSE            | NDJSON                   |
 
 ** Error Handling
 #+begin_src C
@@ -616,7 +631,7 @@ directory the parent process was started in. It is applied now.
 - [[../api-reference/ai-cli-client.org][AiCliClient]] - Base class for CLI providers
 
 * Event coverage
-On [[file:../events.org][the event stream]] this provider reports text, thinking, tool start, tool arguments, tool results, usage and cost. Streamed tool names (=Read=, =Edit=, =Bash=, =Agent=, =ToolSearch=, =AskUserQuestion=, ...) are in the view-layer style table, so ai-tui groups them the same way as Codex rather than falling back to =Used N tools=.
+On [[file:../events.org][the event stream]] this provider reports text, thinking, tool start, tool arguments, tool results and usage. Its usage event has no cost (-1): =total_cost_usd= is the session's running total, which the response carries as =ai_response_get_session_cost_micros()=. Streamed tool names (=Read=, =Edit=, =Bash=, =Agent=, =ToolSearch=, =AskUserQuestion=, ...) are in the view-layer style table, so ai-tui groups them the same way as Codex rather than falling back to =Used N tools=.
 
 True token-level streaming needs =include-partial-messages=; without it the
 deltas arrive a whole content block at a time.

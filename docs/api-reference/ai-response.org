@@ -208,6 +208,47 @@ Sets the token usage information.
 - =self=: an AiResponse
 - =usage=: the usage info
 
+--------------
+
+*** ai_response_get_session_cost_micros
+#+begin_src C
+gint64
+ai_response_get_session_cost_micros(AiResponse *self);
+#+end_src
+
+Gets what the provider reports the whole CLI session has cost so far,
+this turn included, in micro-dollars. Claude Code's =total_cost_usd= is
+this figure: a resumed session reports the total of every turn, not the
+cost of this one. Never add these figures together across turns. The
+cost of a turn is the change from the previous total of the same
+session. =ai_response_get_cost_micros()= is the cost of this turn alone,
+and is *-1* for a provider that reports only the total.
+
+*Parameters:*
+
+- =self=: an AiResponse
+
+*Returns:* the session total in micro-dollars, or *-1* when the provider
+did not report one
+
+--------------
+
+*** ai_response_set_session_cost_micros
+#+begin_src C
+void
+ai_response_set_session_cost_micros(
+    AiResponse *self,
+    gint64      session_cost_micros
+);
+#+end_src
+
+Sets the session total. Providers call this; consumers read it.
+
+*Parameters:*
+
+- =self=: an AiResponse
+- =session_cost_micros=: the session total in micro-dollars, or *-1*
+
 ** Example
 #+begin_src C
 #include <ai-glib.h>

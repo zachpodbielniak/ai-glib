@@ -590,7 +590,7 @@ test_cc_session_persistence_off(void)
 }
 
 static void
-test_cc_result_usage_and_cost(void)
+test_cc_result_usage_without_turn_cost(void)
 {
 	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
 	Parsed *p = parse_line(AI_CLI_CLIENT(client),
@@ -602,7 +602,7 @@ test_cc_result_usage_and_cost(void)
 	g_assert_nonnull(e);
 	g_assert_cmpint(ai_usage_get_input_tokens(ai_event_get_usage(e)), ==, 120);
 	g_assert_cmpint(ai_usage_get_output_tokens(ai_event_get_usage(e)), ==, 45);
-	g_assert_cmpint(ai_event_get_cost_micros(e), ==, 3400);
+	g_assert_cmpint(ai_event_get_cost_micros(e), ==, -1);
 
 	parsed_free(p);
 }
@@ -1447,8 +1447,8 @@ main(int argc, char *argv[])
 	                test_cc_system_compact_and_shutdown_are_status);
 	g_test_add_func("/ai-glib/cli-events/cc/session-persistence-off",
 	                test_cc_session_persistence_off);
-	g_test_add_func("/ai-glib/cli-events/cc/usage-and-cost",
-	                test_cc_result_usage_and_cost);
+	g_test_add_func("/ai-glib/cli-events/cc/usage-without-turn-cost",
+	                test_cc_result_usage_without_turn_cost);
 	g_test_add_func("/ai-glib/cli-events/cc/unpriced",
 	                test_cc_result_without_cost_is_unpriced);
 	g_test_add_func("/ai-glib/cli-events/cc/partial-messages",

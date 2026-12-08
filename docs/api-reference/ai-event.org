@@ -118,6 +118,9 @@ Two of those are easy to misread:
   at all, so every one of its usage events carries -1. Codex exec is the same
   for unpriced models; =gpt-6-astra= is priced at $10/M input and $50/M
   output because the CLI never sends a USD total.
+  Claude Code's usage events carry -1 as well: its =total_cost_usd= is the
+  running total of the CLI session, not the cost of the turn, so the
+  response holds it as =ai_response_get_session_cost_micros()=.
 - =timestamp= is monotonic rather than wall-clock. The only thing anybody asks
   of it is how long a tool took, and a clock adjustment mid-run must not
   answer that with a negative number.

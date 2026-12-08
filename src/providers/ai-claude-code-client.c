@@ -1200,6 +1200,7 @@ ai_claude_code_client_parse_json_output(
     const gchar *type;
     const gchar *result_text;
     const gchar *session_id;
+    gdouble total_cost;
     g_autoptr(AiResponse) response = NULL;
 
     parser = json_parser_new();
@@ -1334,13 +1335,12 @@ ai_claude_code_client_parse_json_output(
         }
     }
 
-    /*
-     * Store total cost. Absent and present-but-not-a-number are the same
-     * answer -- the CLI did not price this turn -- so whatever was already
-     * recorded stands.
-     */
-    self->total_cost = ai_json_get_double(obj, "total_cost_usd",
-                                          self->total_cost);
+    total_cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
+    if (total_cost >= 0.0) {
+        self->total_cost = total_cost;
+        ai_response_set_session_cost_micros(response,
+                                            (gint64)(total_cost * 1000000.0));
+    }
 
     return (AiResponse *)g_steal_pointer(&response);
 }
@@ -2290,7 +2290,7 @@ ai_claude_code_client_parse_stream_events(
         const gchar *result_text = ai_json_get_string(obj, "result", NULL);
         const gchar *session_id = ai_json_get_string(obj, "session_id", NULL);
         JsonObject *usage_obj;
-        gdouble cost;
+        gdouble session_total;
         CcRunState *state;
 
         /* A failed turn: see ai_claude_code_client_parse_json_output(). */
@@ -2387,7 +2387,7 @@ ai_claude_code_client_parse_stream_events(
 
         /* Update usage and check for context compaction */
         usage_obj = ai_json_get_object(obj, "usage");
-        cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
+        session_total = ai_json_get_double(obj, "total_cost_usd", -1.0);
 
         if (usage_obj != NULL)
         {
@@ -2398,27 +2398,14 @@ ai_claude_code_client_parse_stream_events(
             ai_response_set_usage(response, usage);
             check_and_emit_compaction(self, input_tokens);
 
-            g_ptr_array_add(out_events,
-                ai_event_new_usage(usage,
-                    cost >= 0.0 ? (gint64)(cost * 1000000.0) : -1));
+            g_ptr_array_add(out_events, ai_event_new_usage(usage, -1));
         }
 
-        /*
-         * The CLI's own total, set whether or not it reported a usage
-         * object.  It is the only figure that accounts for cache reads,
-         * which dominate a Claude Code turn: recomputing from the two
-         * token counts above understates the bill several times over.
-         *
-         * Outside the usage branch on purpose -- a turn can report a
-         * cost with no usage object, and that cost is still the truth.
-         */
-        if (cost >= 0.0)
-            ai_response_set_cost_micros(response, (gint64)(cost * 1000000.0));
-
-        /* Store total cost */
-        if (cost >= 0.0)
+        if (session_total >= 0.0)
         {
-            self->total_cost = cost;
+            self->total_cost = session_total;
+            ai_response_set_session_cost_micros(response,
+                (gint64)(session_total * 1000000.0));
         }
 
         ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
