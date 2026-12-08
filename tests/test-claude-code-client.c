@@ -1422,8 +1422,7 @@ assert_structured_output_text(const gchar *line, const gchar *needle)
  * a normal end, so a consumer had nothing to tell a dead login from a
  * reply. These are the lines a real `claude -p --output-format
  * stream-json` wrote for a login that had reached its time limit (ids
- * and usage trimmed). The text stays the answer -- it is the only
- * account of what happened -- and the stop reason says it was an error.
+ * and usage trimmed). The result's text is the reason the turn failed.
  */
 #define LOGIN_ENDED_TEXT \
 	"Failed to authenticate: this login reached its time limit and " \
@@ -1446,38 +1445,315 @@ static const gchar *LOGIN_ENDED_RESULT =
 	"\"terminal_reason\":\"api_error\",\"api_error_status\":null,"
 	"\"result\":\"" LOGIN_ENDED_TEXT "\"}";
 
+/*
+ * Parse @line as a streamed line and as --output-format json, and
+ * return each path's error.  Both must refuse the line.
+ */
+static void
+parse_failed_result(AiClaudeCodeClient *client, const gchar *line,
+                    GError **stream_error, GError **json_error)
+{
+	AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+	g_autoptr(AiResponse) stream_response = ai_response_new("id", "sonnet");
+	g_autoptr(GPtrArray) events = g_ptr_array_new_with_free_func(
+		(GDestroyNotify)ai_event_unref);
+	AiResponse *json_response;
+
+	g_assert_false(klass->parse_stream_events(AI_CLI_CLIENT(client), line,
+	                                          stream_response, events,
+	                                          stream_error));
+
+	json_response = klass->parse_json_output(AI_CLI_CLIENT(client), line,
+	                                         json_error);
+	g_assert_null(json_response);
+}
+
 static void
 test_result_is_error_ends_the_turn_as_an_error(void)
 {
-	AiClaudeCodeClient *client = ai_claude_code_client_new();
-	AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
-	AiResponse *stream_response = ai_response_new("id", "sonnet");
-	AiResponse *json_response;
-	GError *error = NULL;
-	g_autofree gchar *stream_text = NULL;
-	g_autofree gchar *json_text = NULL;
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(AiResponse) stream_response = ai_response_new("id", "sonnet");
+	g_autoptr(GError) stream_error = NULL;
+	g_autoptr(GError) json_error = NULL;
 
-	/* streamed: the assistant line, then the result line */
+	/* streamed: the assistant line is still read as it arrives */
 	parse_one_line(client, LOGIN_ENDED_ASSISTANT, stream_response);
-	parse_one_line(client, LOGIN_ENDED_RESULT, stream_response);
-	g_assert_cmpint(ai_response_get_stop_reason(stream_response), ==,
-	                AI_STOP_REASON_ERROR);
-	stream_text = ai_response_get_text(stream_response);
-	g_assert_cmpstr(stream_text, ==, LOGIN_ENDED_TEXT);
 
-	/* --output-format json: the result line alone */
-	json_response = klass->parse_json_output(AI_CLI_CLIENT(client),
-	                                         LOGIN_ENDED_RESULT, &error);
+	parse_failed_result(client, LOGIN_ENDED_RESULT,
+	                    &stream_error, &json_error);
+	g_assert_error(stream_error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(stream_error->message, ==,
+	                "CLI error: " LOGIN_ENDED_TEXT);
+	g_assert_error(json_error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(json_error->message, ==,
+	                "CLI error: " LOGIN_ENDED_TEXT);
+}
+
+/*
+ * Claude Code 2.1.337 ends a run cut off by --max-turns with a result
+ * line that has no "result": the reason is in "errors".  Captured from
+ * `claude -p --output-format json --max-turns 1` on a prompt that asks
+ * for a tool call (usage and stats trimmed).
+ */
+#define MAX_TURNS_RESULT \
+	"{\"duration_api_ms\":1214,\"stop_reason\":\"tool_use\"," \
+	"\"session_id\":\"b8794a35-21b8-4dfa-8c30-5a22d3382a7e\"," \
+	"\"total_cost_usd\":0.0036157600000000004," \
+	"\"permission_denials\":[],\"terminal_reason\":\"max_turns\"," \
+	"\"is_error\":true,\"num_turns\":2,\"subtype\":\"error_max_turns\"," \
+	"\"errors\":[\"Reached maximum number of turns (1)\"]," \
+	"\"type\":\"result\",\"duration_ms\":3891," \
+	"\"uuid\":\"797e3fd9-f62e-472e-818d-00f406b6e47c\"}"
+
+static void
+test_result_errors_is_the_reason(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(GError) stream_error = NULL;
+	g_autoptr(GError) json_error = NULL;
+
+	parse_failed_result(client, MAX_TURNS_RESULT, &stream_error, &json_error);
+	g_assert_error(stream_error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(stream_error->message, ==,
+	                "CLI error: Reached maximum number of turns (1)");
+	g_assert_error(json_error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(json_error->message, ==,
+	                "CLI error: Reached maximum number of turns (1)");
+}
+
+/* "errors" comes before "result", and every entry is kept. */
+static void
+test_result_errors_win_over_result(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(GError) stream_error = NULL;
+	g_autoptr(GError) json_error = NULL;
+
+	parse_failed_result(client,
+		"{\"type\":\"result\",\"subtype\":\"error_during_execution\","
+		"\"is_error\":true,\"result\":\"partial\","
+		"\"errors\":[\"first\",\"\",\"second\"],\"session_id\":\"s1\"}",
+		&stream_error, &json_error);
+	g_assert_cmpstr(stream_error->message, ==, "CLI error: first; second");
+	g_assert_cmpstr(json_error->message, ==, "CLI error: first; second");
+}
+
+/* With neither "errors" nor "result", the subtype is the reason. */
+static void
+test_result_subtype_is_the_last_reason(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(GError) stream_error = NULL;
+	g_autoptr(GError) json_error = NULL;
+
+	parse_failed_result(client,
+		"{\"type\":\"result\",\"subtype\":\"error_during_execution\","
+		"\"is_error\":true,\"result\":\"\",\"errors\":[],"
+		"\"session_id\":\"s1\"}",
+		&stream_error, &json_error);
+	g_assert_cmpstr(stream_error->message, ==,
+	                "CLI error: error_during_execution");
+	g_assert_cmpstr(json_error->message, ==,
+	                "CLI error: error_during_execution");
+}
+
+/* A failed result that names no reason is quoted. */
+static void
+test_result_without_reason_is_quoted(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(GError) stream_error = NULL;
+	g_autoptr(GError) json_error = NULL;
+
+	parse_failed_result(client,
+		"{\"type\":\"result\",\"is_error\":true,\"session_id\":\"s1\"}",
+		&stream_error, &json_error);
+	g_assert_cmpstr(stream_error->message, ==,
+		"CLI error: Unknown error: "
+		"{\"type\":\"result\",\"is_error\":true,\"session_id\":\"s1\"}");
+	g_assert_cmpstr(json_error->message, ==, stream_error->message);
+}
+
+/*
+ * The whole turn, through a fake claude that prints a canned stdout and
+ * exits with a canned status.  Each run appends a line to "runs", so a
+ * test can tell whether the empty-result re-prompt ran a second claude.
+ */
+#define FAKE_CLAUDE                                                 \
+	"#!/bin/sh\n"                                                   \
+	"d='%s'\n"                                                      \
+	"echo run >> \"$d/runs\"\n"                                     \
+	"IFS= read -r first || true\n"                                  \
+	"cat \"$d/stdout\"\n"                                           \
+	"exit $(cat \"$d/exit\")\n"
+
+typedef enum
+{
+	TURN_SYNC,
+	TURN_CHAT,
+	TURN_STREAM
+} TurnMode;
+
+typedef struct
+{
+	gboolean    done;
+	AiResponse *response;
+	GError     *error;
+} TurnResult;
+
+static void
+on_turn_chat(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+	TurnResult *result = user_data;
+
+	result->response = ai_provider_chat_finish(AI_PROVIDER(source), res,
+	                                           &result->error);
+	result->done = TRUE;
+}
+
+static void
+on_turn_stream(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+	TurnResult *result = user_data;
+
+	result->response = ai_streamable_chat_stream_finish(
+		AI_STREAMABLE(source), res, &result->error);
+	result->done = TRUE;
+}
+
+static void
+write_turn_file(const gchar *dir, const gchar *name, const gchar *contents)
+{
+	g_autofree gchar *path = g_build_filename(dir, name, NULL);
+	g_autoptr(GError) error = NULL;
+
+	g_file_set_contents(path, contents, -1, &error);
 	g_assert_no_error(error);
-	g_assert_nonnull(json_response);
-	g_assert_cmpint(ai_response_get_stop_reason(json_response), ==,
-	                AI_STOP_REASON_ERROR);
-	json_text = ai_response_get_text(json_response);
-	g_assert_cmpstr(json_text, ==, LOGIN_ENDED_TEXT);
+}
 
-	g_object_unref(json_response);
-	g_object_unref(stream_response);
-	g_object_unref(client);
+/*
+ * Run one turn against the fake claude.  Returns how many times claude
+ * was started.
+ */
+static guint
+run_fake_turn(TurnMode mode, const gchar *stdout_text, gint exit_status,
+              TurnResult *result)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("ai-cc-turn-XXXXXX", NULL);
+	g_autofree gchar *cli = NULL;
+	g_autofree gchar *script = NULL;
+	g_autofree gchar *exit_text = NULL;
+	g_autofree gchar *runs_path = NULL;
+	g_autofree gchar *runs = NULL;
+	g_auto(GStrv) lines = NULL;
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(AiMessage) message = ai_message_new_user("hi");
+	GList messages = { message, NULL, NULL };
+	gint64 deadline;
+
+	g_assert_nonnull(dir);
+	cli = g_build_filename(dir, "claude", NULL);
+	script = g_strdup_printf(FAKE_CLAUDE, dir);
+	write_turn_file(dir, "claude", script);
+	g_assert_cmpint(g_chmod(cli, 0700), ==, 0);
+	write_turn_file(dir, "stdout", stdout_text);
+	exit_text = g_strdup_printf("%d\n", exit_status);
+	write_turn_file(dir, "exit", exit_text);
+
+	ai_cli_client_set_executable_path(AI_CLI_CLIENT(client), cli);
+	ai_cli_client_set_working_directory(AI_CLI_CLIENT(client), dir);
+	ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(client), 20000);
+	ai_cli_client_set_session_persistence(AI_CLI_CLIENT(client), TRUE);
+
+	switch (mode)
+	{
+		case TURN_SYNC:
+			result->response = ai_cli_client_chat_sync(
+				AI_CLI_CLIENT(client), &messages, NULL, &result->error);
+			result->done = TRUE;
+			break;
+		case TURN_CHAT:
+			ai_provider_chat_async(AI_PROVIDER(client), &messages, NULL, 64,
+			                       NULL, NULL, on_turn_chat, result);
+			break;
+		case TURN_STREAM:
+			ai_streamable_chat_stream_async(AI_STREAMABLE(client), &messages,
+			                                NULL, 64, NULL, NULL,
+			                                on_turn_stream, result);
+			break;
+	}
+
+	deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	while (!result->done && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(result->done);
+
+	runs_path = g_build_filename(dir, "runs", NULL);
+	g_assert_true(g_file_get_contents(runs_path, &runs, NULL, NULL));
+	lines = g_strsplit(runs, "\n", -1);
+	return g_strv_length(lines) - 1;
+}
+
+typedef struct
+{
+	const gchar *path;
+	TurnMode     mode;
+	gint         exit_status;
+} FailedTurn;
+
+static const FailedTurn failed_turns[] = {
+	{ "/ai-glib/claude-code-client/failed-turn/sync", TURN_SYNC, 1 },
+	{ "/ai-glib/claude-code-client/failed-turn/chat", TURN_CHAT, 1 },
+	{ "/ai-glib/claude-code-client/failed-turn/stream", TURN_STREAM, 1 },
+	/*
+	 * The result line alone says the turn failed.  With a clean exit its
+	 * empty "result" must not be taken for a tool-only answer and
+	 * re-prompted for a summary.
+	 */
+	{ "/ai-glib/claude-code-client/failed-turn/chat-exit-0", TURN_CHAT, 0 }
+};
+
+/* A failed turn reports Claude Code's reason, on every path. */
+static void
+test_failed_turn_reports_the_reason(gconstpointer data)
+{
+	const FailedTurn *turn = data;
+	TurnResult result = { FALSE, NULL, NULL };
+	guint runs;
+
+	runs = run_fake_turn(turn->mode, MAX_TURNS_RESULT "\n",
+	                     turn->exit_status, &result);
+
+	g_assert_null(result.response);
+	g_assert_error(result.error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(result.error->message, ==,
+	                "CLI error: Reached maximum number of turns (1)");
+	g_assert_cmpuint(runs, ==, 1);
+	g_clear_error(&result.error);
+}
+
+/*
+ * A turn that succeeded with no text is still re-prompted for a summary,
+ * and answered with the fallback when the re-prompt has none either.
+ */
+static void
+test_empty_result_is_reprompted(void)
+{
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autofree gchar *text = NULL;
+	guint runs;
+
+	runs = run_fake_turn(TURN_CHAT,
+		"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+		"\"result\":\"\",\"session_id\":\"s1\"}\n", 0, &result);
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	text = ai_response_get_text(result.response);
+	g_assert_cmpstr(text, ==,
+	                "(completed tool operations \xe2\x80\x94 no text summary was provided)");
+	g_assert_cmpuint(runs, ==, 2);
+	g_object_unref(result.response);
 }
 
 /* And a result that did not fail is still an ordinary end of turn. */
@@ -1675,6 +1951,23 @@ main(
 	                test_result_is_error_ends_the_turn_as_an_error);
 	g_test_add_func("/ai-glib/claude-code-client/result-without-is-error-ends-the-turn",
 	                test_result_without_is_error_ends_the_turn);
+	g_test_add_func("/ai-glib/claude-code-client/result-errors-is-the-reason",
+	                test_result_errors_is_the_reason);
+	g_test_add_func("/ai-glib/claude-code-client/result-errors-win-over-result",
+	                test_result_errors_win_over_result);
+	g_test_add_func("/ai-glib/claude-code-client/result-subtype-is-the-last-reason",
+	                test_result_subtype_is_the_last_reason);
+	g_test_add_func("/ai-glib/claude-code-client/result-without-reason-is-quoted",
+	                test_result_without_reason_is_quoted);
+	{
+		gsize i;
+
+		for (i = 0; i < G_N_ELEMENTS(failed_turns); i++)
+			g_test_add_data_func(failed_turns[i].path, &failed_turns[i],
+			                     test_failed_turn_reports_the_reason);
+	}
+	g_test_add_func("/ai-glib/claude-code-client/empty-result-is-reprompted",
+	                test_empty_result_is_reprompted);
 	g_test_add_func("/ai-glib/claude-code-client/result-structured-output-is-the-text",
 	                test_result_structured_output_is_the_text);
 	g_test_add_func("/ai-glib/claude-code-client/result-structured-output-array-is-the-text",
