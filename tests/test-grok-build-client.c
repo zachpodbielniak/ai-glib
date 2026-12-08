@@ -1813,6 +1813,33 @@ test_grok_build_parse_error_unknown_shape_long(void)
 	g_assert_cmpuint(strlen(error->message), <, 600);
 }
 
+static void
+test_grok_build_parse_error_unknown_shape_long_utf8(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GString) euros = g_string_new(NULL);
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *expected = NULL;
+	AiResponse *resp;
+	guint i;
+
+	for (i = 0; i < 300; i++)
+		g_string_append(euros, "\xe2\x82\xac");
+	line = g_strdup_printf("{\"type\":\"error\",\"detail\":\"x%s\"}",
+	                       euros->str);
+	g_string_truncate(euros, 161 * 3);
+	expected = g_strdup_printf(
+		"CLI error: Unknown error: {\"type\":\"error\",\"detail\":\"x%s...",
+		euros->str);
+
+	resp = parse_json(client, line, &error);
+
+	g_assert_null(resp);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(error->message, ==, expected);
+}
+
 /* With persistence off, the streamed result must not store a session. */
 static void
 test_grok_build_parse_stream_result_no_persistence(void)
@@ -2080,6 +2107,8 @@ main(
 	                test_grok_build_parse_error_unknown_shape);
 	g_test_add_func("/ai-glib/grok-build-client/parse/error-unknown-shape-long",
 	                test_grok_build_parse_error_unknown_shape_long);
+	g_test_add_func("/ai-glib/grok-build-client/parse/error-unknown-shape-long-utf8",
+	                test_grok_build_parse_error_unknown_shape_long_utf8);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/result-no-persistence",
 	                test_grok_build_parse_stream_result_no_persistence);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/result-stop-reason",
