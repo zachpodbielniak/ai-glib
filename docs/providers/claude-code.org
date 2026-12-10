@@ -706,3 +706,7 @@ The same merge is used on text-summary retries. Invalid policies, malformed
 sandbox objects and unreadable settings files fail instead of discarding the
 requested policy. Disabling only changes =enabled=; other settings survive.
 See [[file:../cli.org][CLI sandbox policies]] for provider differences and native sandbox scope.
+
+* Tools off (0.19.0)
+
+=ai_cli_client_set_tools_disabled(client, TRUE)= runs Claude Code with =--tools ""= and =--strict-mcp-config= (no built-in tool, no MCP server) and leaves the permission flags and the session's =--mcp-config= out. Claude Code is the one CLI wrapper whose =ai_cli_client_can_disable_tools()= is =TRUE=. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].

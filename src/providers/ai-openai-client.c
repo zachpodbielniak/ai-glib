@@ -65,6 +65,8 @@ ai_openai_client_build_request(
 ){
     g_autoptr(JsonBuilder) builder = json_builder_new();
     const gchar *model;
+    AiEffortLevel effort = AI_EFFORT_MEDIUM;
+    gboolean reasoning;
     GList *l;
 
     model = ai_client_get_model(client);
@@ -79,10 +81,25 @@ ai_openai_client_build_request(
     json_builder_set_member_name(builder, "model");
     json_builder_add_string_value(builder, model);
 
+    /*
+     * Reasoning effort.  A reasoning model (o1, o3, o4, gpt-5) takes
+     * reasoning_effort, and refuses both max_tokens (it wants
+     * max_completion_tokens) and a temperature other than the default, so
+     * those change with it.  Nothing is sent for a model that does not
+     * reason.
+     */
+    reasoning = ai_client_effort_for_request_internal(client, model, &effort);
+    if (reasoning)
+    {
+        json_builder_set_member_name(builder, "reasoning_effort");
+        json_builder_add_string_value(builder,
+            effort >= AI_EFFORT_HIGH ? "high" : ai_effort_level_to_string(effort));
+    }
+
     /* Max tokens */
     if (max_tokens > 0)
     {
-        json_builder_set_member_name(builder, "max_tokens");
+        json_builder_set_member_name(builder, reasoning ? "max_completion_tokens" : "max_tokens");
         json_builder_add_int_value(builder, max_tokens);
     }
 
@@ -111,10 +128,10 @@ ai_openai_client_build_request(
         json_builder_end_array(builder);
     }
 
-    /* Temperature */
+    /* Temperature (a reasoning model accepts only the default) */
     {
         gdouble temp = ai_client_get_temperature(client);
-        if (temp != 1.0)
+        if (temp != 1.0 && !reasoning)
         {
             json_builder_set_member_name(builder, "temperature");
             json_builder_add_double_value(builder, temp);

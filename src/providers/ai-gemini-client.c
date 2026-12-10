@@ -312,6 +312,30 @@ ai_gemini_client_build_request(
         }
     }
 
+    /*
+     * Reasoning effort, as a thinking budget, for the models that think
+     * (gemini-2.5 and later).  The model lives in the URL, not the body,
+     * so it is read back from the client here.
+     */
+    {
+        const gchar *effort_model = ai_client_get_model(client);
+        AiEffortLevel level;
+
+        if (effort_model == NULL)
+            effort_model = AI_GEMINI_DEFAULT_MODEL;
+        if (ai_client_effort_for_request_internal(client, effort_model, &level))
+        {
+            static const gint budgets[] = { 1024, 4096, 16384, 24576, 32768 };
+
+            json_builder_set_member_name(builder, "thinkingConfig");
+            json_builder_begin_object(builder);
+            json_builder_set_member_name(builder, "thinkingBudget");
+            json_builder_add_int_value(builder,
+                budgets[CLAMP((gint)level, 0, (gint)G_N_ELEMENTS(budgets) - 1)]);
+            json_builder_end_object(builder);
+        }
+    }
+
     json_builder_end_object(builder);
 
     json_builder_end_object(builder);

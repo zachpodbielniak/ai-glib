@@ -108,6 +108,69 @@ ai_claude_client_set_property(
 }
 
 /*
+ * claude_thinking_budget:
+ *
+ * The `thinking.budget_tokens` for an effort level.  The API's floor is
+ * 1024, and the budget counts against max_tokens, so the caller raises
+ * max_tokens above it (claude_effective_max_tokens()).
+ */
+static gint
+claude_thinking_budget(AiEffortLevel level)
+{
+    switch (level)
+    {
+        case AI_EFFORT_LOW:    return 1024;
+        case AI_EFFORT_MEDIUM: return 4096;
+        case AI_EFFORT_HIGH:   return 16000;
+        case AI_EFFORT_XHIGH:  return 32000;
+        case AI_EFFORT_MAX:    return 64000;
+        default:               return 4096;
+    }
+}
+
+/*
+ * claude_add_max_tokens_and_thinking:
+ *
+ * Writes max_tokens and, when an effort applies to @model, the thinking
+ * object.  With thinking on, max_tokens is the budget plus the answer the
+ * caller asked for, since the budget is spent out of max_tokens.  Returns
+ * whether thinking was enabled, because the API then refuses a
+ * temperature other than 1.
+ */
+static gboolean
+claude_add_max_tokens_and_thinking(
+    JsonBuilder *builder,
+    AiClient    *client,
+    const gchar *model,
+    gint         max_tokens
+){
+    AiEffortLevel level;
+    gint answer;
+    gint budget;
+
+    answer = max_tokens > 0 ? max_tokens : 4096;
+    if (!ai_client_effort_for_request_internal(client, model, &level))
+    {
+        json_builder_set_member_name(builder, "max_tokens");
+        json_builder_add_int_value(builder, answer);
+        return FALSE;
+    }
+
+    budget = claude_thinking_budget(level);
+    json_builder_set_member_name(builder, "max_tokens");
+    json_builder_add_int_value(builder, budget + answer);
+
+    json_builder_set_member_name(builder, "thinking");
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "type");
+    json_builder_add_string_value(builder, "enabled");
+    json_builder_set_member_name(builder, "budget_tokens");
+    json_builder_add_int_value(builder, budget);
+    json_builder_end_object(builder);
+    return TRUE;
+}
+
+/*
  * Build the JSON request body for Claude's Messages API.
  */
 static JsonNode *
@@ -121,6 +184,7 @@ ai_claude_client_build_request(
     AiClaudeClient *self = AI_CLAUDE_CLIENT(client);
     g_autoptr(JsonBuilder) builder = json_builder_new();
     const gchar *model;
+    gboolean thinking;
     GList *l;
 
     (void)self;
@@ -137,9 +201,8 @@ ai_claude_client_build_request(
     json_builder_set_member_name(builder, "model");
     json_builder_add_string_value(builder, model);
 
-    /* Max tokens */
-    json_builder_set_member_name(builder, "max_tokens");
-    json_builder_add_int_value(builder, max_tokens > 0 ? max_tokens : 4096);
+    /* Max tokens, and the thinking budget when an effort applies */
+    thinking = claude_add_max_tokens_and_thinking(builder, client, model, max_tokens);
 
     /* System prompt */
     if (system_prompt != NULL && system_prompt[0] != '\0')
@@ -179,10 +242,10 @@ ai_claude_client_build_request(
         json_builder_end_array(builder);
     }
 
-    /* Temperature */
+    /* Temperature (thinking requires the default of 1) */
     {
         gdouble temp = ai_client_get_temperature(client);
-        if (temp != 1.0)
+        if (temp != 1.0 && !thinking)
         {
             json_builder_set_member_name(builder, "temperature");
             json_builder_add_double_value(builder, temp);
@@ -1318,6 +1381,7 @@ ai_claude_client_build_stream_request(
     AiClaudeClient *self = AI_CLAUDE_CLIENT(client);
     g_autoptr(JsonBuilder) builder = json_builder_new();
     const gchar *model;
+    gboolean thinking;
     GList *l;
 
     (void)self;
@@ -1334,9 +1398,8 @@ ai_claude_client_build_stream_request(
     json_builder_set_member_name(builder, "model");
     json_builder_add_string_value(builder, model);
 
-    /* Max tokens */
-    json_builder_set_member_name(builder, "max_tokens");
-    json_builder_add_int_value(builder, max_tokens > 0 ? max_tokens : 4096);
+    /* Max tokens, and the thinking budget when an effort applies */
+    thinking = claude_add_max_tokens_and_thinking(builder, client, model, max_tokens);
 
     /* Enable streaming */
     json_builder_set_member_name(builder, "stream");
@@ -1380,10 +1443,10 @@ ai_claude_client_build_stream_request(
         json_builder_end_array(builder);
     }
 
-    /* Temperature */
+    /* Temperature (thinking requires the default of 1) */
     {
         gdouble temp = ai_client_get_temperature(client);
-        if (temp != 1.0)
+        if (temp != 1.0 && !thinking)
         {
             json_builder_set_member_name(builder, "temperature");
             json_builder_add_double_value(builder, temp);

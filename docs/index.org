@@ -55,6 +55,7 @@ see their provider pages.
 
 *** Providers
 - [[file:providers/index.org][Providers Overview]] - Common provider interface
+- [[file:effort-tools-local.org][Effort, tools-off agents, hermetic configs, local providers]] - What a host embedding ai-glib controls (0.19.0)
 - [[file:providers/claude.org][Claude]] - Anthropic Claude HTTP API
 - [[file:providers/openai.org][OpenAI]] - OpenAI GPT HTTP API
 - [[file:providers/gemini.org][Gemini]] - Google Gemini HTTP API

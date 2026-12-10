@@ -251,10 +251,31 @@ struct _AiCliClientClass
      * unchanged there.
      */
     gboolean cli_outside_tree;
+
+    /*
+     * Whether this CLI honours #AiCliClient:tools-disabled: it can be run
+     * with no built-in tool and no MCP server, guaranteed by its own
+     * flags.  FALSE unless a class sets it; a FALSE class refuses to run
+     * with tools-disabled set.  Appended, so the class grows by a word on
+     * LP64 (0.19.0 is a minor bump).  Since: 0.19.0
+     */
+    gboolean can_disable_tools;
 };
 
 AiConfig *
 ai_cli_client_get_config(AiCliClient *self);
+
+gboolean
+ai_cli_client_can_disable_tools(AiCliClient *self);
+
+gboolean
+ai_cli_client_get_tools_disabled(AiCliClient *self);
+
+void
+ai_cli_client_set_tools_disabled(
+    AiCliClient *self,
+    gboolean     disabled
+);
 
 const gchar *
 ai_cli_client_get_model(AiCliClient *self);

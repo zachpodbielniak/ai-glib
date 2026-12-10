@@ -287,3 +287,7 @@ All requests capture the caller's thread-default context. Owned timeout sources 
 
 ** Specification and limitations
 The exact official HTTP reference and model guides used for this implementation are downloaded under =docs/specs/= with source URLs, SHA-256 checksums and reconciliation notes in [[file:../specs/xai-imagine-provenance.org][Imagine specification provenance]]. The public video API covers generation, image animation, references and preset voices; video editing/extension, last-frame constraints, custom audio, uploaded file IDs and persistent storage configuration are not exposed. Output URLs are temporary: save the media promptly. Loopback tests verify wire behavior without paid live calls.
+
+* Reasoning effort (0.19.0)
+
+For =grok-3-mini=, =ai_client_set_effort_level()= sends =reasoning_effort= =low= or =high=; other models get nothing. See [[file:../effort-tools-local.org][effort-tools-local.org]].

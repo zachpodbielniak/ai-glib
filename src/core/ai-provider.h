@@ -117,4 +117,16 @@ ai_provider_list_models_finish(
     GError       **error
 );
 
+GArray *
+ai_provider_get_supported_efforts(
+    AiProvider  *self,
+    const gchar *model
+);
+
+gboolean
+ai_provider_is_local(AiProvider *self);
+
+gboolean
+ai_url_is_loopback(const gchar *url);
+
 G_END_DECLS

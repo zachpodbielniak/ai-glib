@@ -271,6 +271,7 @@ typedef struct
     gboolean  fork_session;    /* the next turn resumes as a copy */
     gchar    *config_dir;      /* the account's directory, or NULL */
     gint     *cgroup_procs;
+    gboolean  tools_disabled;  /* run with no tools, or refuse to run */
 } AiCliClientPrivate;
 
 static void
@@ -362,6 +363,7 @@ enum
     PROP_BACKGROUND_WAIT_MS,
     PROP_FORK_SESSION,
     PROP_TURN_SUFFIX,
+    PROP_TOOLS_DISABLED,
     N_PROPS
 };
 
@@ -477,6 +479,9 @@ ai_cli_client_get_property(
         case PROP_TURN_SUFFIX:
             g_value_set_string(value, priv->turn_suffix);
             break;
+        case PROP_TOOLS_DISABLED:
+            g_value_set_boolean(value, priv->tools_disabled);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
@@ -547,6 +552,10 @@ ai_cli_client_set_property(
         case PROP_TURN_SUFFIX:
             ai_cli_client_set_turn_suffix(AI_CLI_CLIENT(object),
                                           g_value_get_string(value));
+            break;
+        case PROP_TOOLS_DISABLED:
+            ai_cli_client_set_tools_disabled(AI_CLI_CLIENT(object),
+                                             g_value_get_boolean(value));
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -849,6 +858,29 @@ ai_cli_client_class_init(AiCliClientClass *klass)
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
                             G_PARAM_EXPLICIT_NOTIFY);
+
+    /**
+     * AiCliClient:tools-disabled:
+     *
+     * Run the agent with no tools at all: no shell, no file access, no MCP
+     * servers -- a plain text-in, text-out model.  A host that feeds the
+     * agent untrusted text (chat messages, web pages) sets this so a
+     * prompt injection cannot make the agent act on the machine.
+     *
+     * Only a class that can guarantee it honours this
+     * (ai_cli_client_can_disable_tools()) runs with it set; any other
+     * refuses to start the CLI at all, with %AI_ERROR_INVALID_REQUEST,
+     * rather than start it with its tools.
+     *
+     * Since: 0.19.0
+     */
+    properties[PROP_TOOLS_DISABLED] =
+        g_param_spec_boolean("tools-disabled",
+                             "Tools Disabled",
+                             "Run the CLI with no tools, or refuse to run it",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+                             G_PARAM_EXPLICIT_NOTIFY);
 
     g_object_class_install_properties(object_class, N_PROPS, properties);
 
@@ -1859,6 +1891,10 @@ cli_client_chat_sync_run(
      */
     if (klass->chat_sync != NULL)
     {
+        /* A full override may launch its CLI some other way, so the
+         * tools-disabled refusal is made here as well as at spawn. */
+        if (!ai_cli_client_check_tools_internal(self, error))
+            return NULL;
         return klass->chat_sync(self, messages, cancellable, error);
     }
 
@@ -2962,6 +2998,8 @@ ai_cli_client_spawn(
     g_return_val_if_fail(argv != NULL, NULL);
 
     if (!argv_fits_in_an_exec(argv, error))
+        return NULL;
+    if (!ai_cli_client_check_tools_internal(self, error))
         return NULL;
 
     klass = AI_CLI_CLIENT_GET_CLASS(self);
@@ -4132,4 +4170,101 @@ ai_cli_user_event(GList *messages, const gchar *text, const gchar *uuid)
 	root = json_builder_get_root(builder);
 	json = json_to_string(root, FALSE);
 	return g_strconcat(json, "\n", NULL);
+}
+
+/**
+ * ai_cli_client_can_disable_tools:
+ * @self: an #AiCliClient
+ *
+ * Whether this CLI can be run with every tool off
+ * (#AiCliClient:tools-disabled) in a way ai-glib can guarantee: no
+ * built-in tool, no MCP server, nothing the model can use to act on the
+ * machine.  A class datum (#AiCliClientClass.can_disable_tools).
+ *
+ * Today only Claude Code does (`--tools "" --strict-mcp-config`, checked
+ * against claude 2.1.x).  The others either have no switch that removes
+ * every tool or run tools the client is not asked about, so they answer
+ * %FALSE, and a host that needs tools off should not offer them.
+ *
+ * Returns: %TRUE when tools-disabled is honoured
+ *
+ * Since: 0.19.0
+ */
+gboolean
+ai_cli_client_can_disable_tools(AiCliClient *self)
+{
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+
+    return AI_CLI_CLIENT_GET_CLASS(self)->can_disable_tools;
+}
+
+/**
+ * ai_cli_client_get_tools_disabled:
+ * @self: an #AiCliClient
+ *
+ * Gets #AiCliClient:tools-disabled.
+ *
+ * Returns: %TRUE when the CLI is to run with no tools
+ *
+ * Since: 0.19.0
+ */
+gboolean
+ai_cli_client_get_tools_disabled(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->tools_disabled;
+}
+
+/**
+ * ai_cli_client_set_tools_disabled:
+ * @self: an #AiCliClient
+ * @disabled: whether to run with no tools
+ *
+ * Sets #AiCliClient:tools-disabled.  Setting it on a class that cannot
+ * honour it is allowed, and makes every later run fail before the CLI is
+ * started: the switch never silently does nothing.
+ *
+ * Since: 0.19.0
+ */
+void
+ai_cli_client_set_tools_disabled(
+    AiCliClient *self,
+    gboolean     disabled
+){
+    AiCliClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+    priv = ai_cli_client_get_instance_private(self);
+    disabled = disabled != FALSE;
+    if (priv->tools_disabled == disabled)
+        return;
+    priv->tools_disabled = disabled;
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_TOOLS_DISABLED]);
+}
+
+/*
+ * ai_cli_client_check_tools_internal:
+ *
+ * The fail-closed half of tools-disabled: refuses when it is set on a
+ * class that cannot honour it.  Called before every launch of a CLI,
+ * including the launches that do not go through ai_cli_client_spawn().
+ */
+gboolean
+ai_cli_client_check_tools_internal(
+    AiCliClient  *self,
+    GError      **error
+){
+    AiCliClientPrivate *priv;
+
+    priv = ai_cli_client_get_instance_private(self);
+    if (!priv->tools_disabled || AI_CLI_CLIENT_GET_CLASS(self)->can_disable_tools)
+        return TRUE;
+    g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                "%s cannot be run with its tools turned off, so it was not "
+                "started (tools-disabled is set)",
+                G_OBJECT_TYPE_NAME(self));
+    return FALSE;
 }

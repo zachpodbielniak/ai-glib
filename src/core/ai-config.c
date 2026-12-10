@@ -412,6 +412,16 @@ struct _AiConfig
 
 	gchar *voice_values[4];
 	gboolean voice_explicit[4];
+
+	/*
+	 * Set by ai_config_new_empty(): no file was read and no environment
+	 * variable is consulted, so every value is either the caller's or a
+	 * built-in default.  A host that owns its own configuration (and its
+	 * own secret store) uses this so an exported OPENAI_API_KEY or a
+	 * stray ~/.config/ai-glib/config.yaml cannot route its data somewhere
+	 * it did not choose.
+	 */
+	gboolean hermetic;
 };
 
 G_DEFINE_TYPE(AiConfig, ai_config, G_TYPE_OBJECT)
@@ -445,6 +455,27 @@ static const gchar *voice_defaults[] = {"ws://localhost:8001/stt/stream", "http:
 
 /* Singleton instance for get_default() */
 static AiConfig *default_config = NULL;
+
+/*
+ * config_env:
+ * @self: the config asking
+ * @name: the environment variable
+ *
+ * g_getenv(), except that a hermetic config (ai_config_new_empty()) sees an
+ * empty environment.  Every environment read in this file goes through here
+ * so the rule cannot be missed by one getter.
+ *
+ * Returns: (transfer none) (nullable): the value, or %NULL
+ */
+static const gchar *
+config_env(
+    AiConfig    *self,
+    const gchar *name
+){
+    if (self->hermetic)
+        return NULL;
+    return g_getenv(name);
+}
 
 /*
  * ai_config_finalize:
@@ -493,7 +524,7 @@ ai_config_get_property(
 
     if (prop_id >= PROP_VOICE_STT_URL && prop_id <= PROP_VOICE_IDENTITY_FILE) {
         guint i = prop_id - PROP_VOICE_STT_URL;
-        const gchar *env = g_getenv(voice_env[i]);
+        const gchar *env = config_env(self, voice_env[i]);
         g_value_set_string(value, self->voice_explicit[i] ? self->voice_values[i] :
                            env != NULL && *env != '\0' ? env :
                            self->voice_values[i] != NULL ? self->voice_values[i] : voice_defaults[i]);
@@ -738,6 +769,57 @@ ai_config_new(void)
 }
 
 /**
+ * ai_config_new_empty:
+ *
+ * Creates a hermetic #AiConfig: no configuration file is read, and no
+ * environment variable is ever consulted -- not for API keys, base URLs,
+ * the default provider or model, nor the voice endpoints.  Every value is
+ * the built-in default until the caller sets it.
+ *
+ * Use this when the host application owns the configuration, for example
+ * an application that keeps API keys in its own secret store and must not
+ * pick up an exported `OPENAI_API_KEY` or an `OLLAMA_HOST` pointing at
+ * another machine.
+ *
+ * |[<!-- language="C" -->
+ * g_autoptr(AiConfig) config = ai_config_new_empty();
+ *
+ * ai_config_set_base_url(config, AI_PROVIDER_OLLAMA, "http://localhost:11434");
+ * ]|
+ *
+ * Returns: (transfer full): a new hermetic #AiConfig
+ *
+ * Since: 0.19.0
+ */
+AiConfig *
+ai_config_new_empty(void)
+{
+    AiConfig *self;
+
+    self = g_object_new(AI_TYPE_CONFIG, NULL);
+    self->hermetic = TRUE;
+    return self;
+}
+
+/**
+ * ai_config_is_hermetic:
+ * @self: an #AiConfig
+ *
+ * Whether @self was made by ai_config_new_empty(), and so reads neither
+ * files nor the environment.
+ *
+ * Returns: %TRUE for a hermetic config
+ *
+ * Since: 0.19.0
+ */
+gboolean
+ai_config_is_hermetic(AiConfig *self)
+{
+    g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+    return self->hermetic;
+}
+
+/**
  * ai_config_get_default:
  *
  * Gets the default shared #AiConfig instance.
@@ -794,23 +876,23 @@ ai_config_get_api_key(
                 return key;
             }
             /* Check primary env var, then alternative */
-            env_key = g_getenv(ANTHROPIC_API_KEY_ENV);
+            env_key = config_env(self, ANTHROPIC_API_KEY_ENV);
             if (env_key != NULL && env_key[0] != '\0')
             {
                 return env_key;
             }
-            return g_getenv(CLAUDE_API_KEY_ENV);
+            return config_env(self, CLAUDE_API_KEY_ENV);
 
         case AI_PROVIDER_OPENAI_COMPATIBLE:
             return self->compatible_api_key != NULL ? self->compatible_api_key :
-                   g_getenv("OPENAI_COMPATIBLE_API_KEY");
+                   config_env(self, "OPENAI_COMPATIBLE_API_KEY");
         case AI_PROVIDER_OPENAI:
             key = self->openai_api_key;
             if (key != NULL && key[0] != '\0')
             {
                 return key;
             }
-            return g_getenv(OPENAI_API_KEY_ENV);
+            return config_env(self, OPENAI_API_KEY_ENV);
 
         case AI_PROVIDER_GEMINI:
             key = self->gemini_api_key;
@@ -818,7 +900,7 @@ ai_config_get_api_key(
             {
                 return key;
             }
-            return g_getenv(GEMINI_API_KEY_ENV);
+            return config_env(self, GEMINI_API_KEY_ENV);
 
         case AI_PROVIDER_GROK:
             key = self->grok_api_key;
@@ -827,12 +909,12 @@ ai_config_get_api_key(
                 return key;
             }
             /* Check primary env var, then alternative */
-            env_key = g_getenv(XAI_API_KEY_ENV);
+            env_key = config_env(self, XAI_API_KEY_ENV);
             if (env_key != NULL && env_key[0] != '\0')
             {
                 return env_key;
             }
-            return g_getenv(GROK_API_KEY_ENV);
+            return config_env(self, GROK_API_KEY_ENV);
 
         case AI_PROVIDER_OLLAMA:
             /* Ollama API key is optional but supported */
@@ -841,7 +923,7 @@ ai_config_get_api_key(
             {
                 return key;
             }
-            return g_getenv(OLLAMA_API_KEY_ENV);
+            return config_env(self, OLLAMA_API_KEY_ENV);
 
         default:
             return NULL;
@@ -924,7 +1006,7 @@ ai_config_get_base_url(
             {
                 return self->claude_base_url;
             }
-            url = g_getenv(CLAUDE_BASE_URL_ENV);
+            url = config_env(self, CLAUDE_BASE_URL_ENV);
             if (url != NULL && url[0] != '\0')
             {
                 return url;
@@ -933,7 +1015,7 @@ ai_config_get_base_url(
 
         case AI_PROVIDER_OPENAI_COMPATIBLE:
             return self->compatible_base_url != NULL ? self->compatible_base_url :
-                   g_getenv("OPENAI_COMPATIBLE_BASE_URL");
+                   config_env(self, "OPENAI_COMPATIBLE_BASE_URL");
         case AI_PROVIDER_OPENAI:
             /* Check explicit setting first */
             if (self->openai_base_url != NULL && self->openai_base_url[0] != '\0')
@@ -941,7 +1023,7 @@ ai_config_get_base_url(
                 return self->openai_base_url;
             }
             /* Check environment variable */
-            url = g_getenv(OPENAI_BASE_URL_ENV);
+            url = config_env(self, OPENAI_BASE_URL_ENV);
             if (url != NULL && url[0] != '\0')
             {
                 return url;
@@ -953,7 +1035,7 @@ ai_config_get_base_url(
             {
                 return self->gemini_base_url;
             }
-            url = g_getenv(GEMINI_BASE_URL_ENV);
+            url = config_env(self, GEMINI_BASE_URL_ENV);
             if (url != NULL && url[0] != '\0')
             {
                 return url;
@@ -965,7 +1047,7 @@ ai_config_get_base_url(
             {
                 return self->grok_base_url;
             }
-            url = g_getenv(GROK_BASE_URL_ENV);
+            url = config_env(self, GROK_BASE_URL_ENV);
             if (url != NULL && url[0] != '\0')
             {
                 return url;
@@ -979,7 +1061,7 @@ ai_config_get_base_url(
                 return self->ollama_base_url;
             }
             /* Check environment variable */
-            url = g_getenv(OLLAMA_HOST_ENV);
+            url = config_env(self, OLLAMA_HOST_ENV);
             if (url != NULL && url[0] != '\0')
             {
                 return url;
@@ -1548,7 +1630,7 @@ ai_config_get_default_provider(AiConfig *self)
     }
 
     /* 2. Environment variable overrides config file */
-    env_val = g_getenv(AI_GLIB_DEFAULT_PROVIDER_ENV);
+    env_val = config_env(self, AI_GLIB_DEFAULT_PROVIDER_ENV);
     if (env_val != NULL && env_val[0] != '\0')
     {
         return config_parse_provider(env_val);
@@ -1611,7 +1693,7 @@ ai_config_get_default_model(AiConfig *self)
     }
 
     /* 2. Environment variable overrides config file */
-    env_val = g_getenv(AI_GLIB_DEFAULT_MODEL_ENV);
+    env_val = config_env(self, AI_GLIB_DEFAULT_MODEL_ENV);
     if (env_val != NULL && env_val[0] != '\0')
     {
         return env_val;

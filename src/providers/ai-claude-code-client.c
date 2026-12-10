@@ -892,14 +892,31 @@ ai_claude_code_client_build_argv(
     /* Print mode (required for non-interactive use) */
     g_ptr_array_add(args, g_strdup("--print"));
 
-    /* Tool access: skip-permissions, or a permission mode and allow-lists. */
-    emit_permission_args(self, args);
-
-    /* Extra MCP servers for this session. */
-    if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
+    if (ai_cli_client_get_tools_disabled(client))
     {
-        g_ptr_array_add(args, g_strdup("--mcp-config"));
-        g_ptr_array_add(args, g_strdup(self->mcp_config_path));
+        /*
+         * No tools at all (#AiCliClient:tools-disabled): `--tools ""`
+         * removes every built-in tool (Bash, the file tools, WebFetch,
+         * Task, ...), and --strict-mcp-config with no --mcp-config loads
+         * no MCP server from any settings file or plugin.  The permission
+         * flags and the session's own MCP config are left out entirely,
+         * so nothing re-grants a tool.  Checked against claude 2.1.x.
+         */
+        g_ptr_array_add(args, g_strdup("--tools"));
+        g_ptr_array_add(args, g_strdup(""));
+        g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
+    }
+    else
+    {
+        /* Tool access: skip-permissions, or a permission mode and allow-lists. */
+        emit_permission_args(self, args);
+
+        /* Extra MCP servers for this session. */
+        if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
+        {
+            g_ptr_array_add(args, g_strdup("--mcp-config"));
+            g_ptr_array_add(args, g_strdup(self->mcp_config_path));
+        }
     }
 
     /*
@@ -2548,6 +2565,7 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     cli_class->config_dir_env = claude_code_config_dir_env;
     /* Claude Code defers MCP tools behind its own tool search. */
     cli_class->searches_tools = TRUE;
+    cli_class->can_disable_tools = TRUE;
     /*
      * --fork-session, with --resume or --continue (Claude Code 2.1.337's
      * --help: "When resuming, create a new session ID instead of reusing
