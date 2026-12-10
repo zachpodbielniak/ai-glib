@@ -129,4 +129,7 @@ ai_provider_is_local(AiProvider *self);
 gboolean
 ai_url_is_loopback(const gchar *url);
 
+gboolean
+ai_model_is_cloud(const gchar *model);
+
 G_END_DECLS

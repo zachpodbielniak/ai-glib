@@ -331,6 +331,17 @@ test_provider_is_local(void)
 
 	/* A CLI agent sends the conversation to its vendor. */
 	g_assert_false(ai_provider_is_local(AI_PROVIDER(code)));
+
+	/* An Ollama cloud model goes to ollama.com through the local server. */
+	ai_client_set_model(AI_CLIENT(local), "kimi-k3:cloud");
+	g_assert_false(ai_provider_is_local(AI_PROVIDER(local)));
+	ai_client_set_model(AI_CLIENT(local), "gemma4:31b-cloud");
+	g_assert_false(ai_provider_is_local(AI_PROVIDER(local)));
+	ai_client_set_model(AI_CLIENT(local), "gemma4:31b");
+	g_assert_true(ai_provider_is_local(AI_PROVIDER(local)));
+	g_assert_true(ai_model_is_cloud("GLM-5.2:Cloud"));
+	g_assert_false(ai_model_is_cloud("cloudy:7b"));
+	g_assert_false(ai_model_is_cloud(NULL));
 }
 
 /* ---- hermetic config -------------------------------------------------- */

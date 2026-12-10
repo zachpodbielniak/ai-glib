@@ -104,7 +104,7 @@ ai_config_set_api_key(config, AI_PROVIDER_CLAUDE, key_from_my_secret_store);
 
 * Local or remote
 
-=ai_provider_is_local()= is =TRUE= only for an Ollama or OpenAI-compatible provider whose base URL is a loopback address. Every hosted API is remote even when pointed at a loopback proxy (the proxy sends it on), and every CLI agent is remote (it sends the conversation to its vendor).
+=ai_provider_is_local()= is =TRUE= only for an Ollama or OpenAI-compatible provider whose base URL is a loopback address, and, for Ollama, not with one of its cloud models: =ai_model_is_cloud()= is =TRUE= for a name ending in =:cloud= or =-cloud= (=kimi-k3:cloud=, =gemma4:31b-cloud=), which the local server forwards to ollama.com (0.19.1). Every hosted API is remote even when pointed at a loopback proxy (the proxy sends it on), and every CLI agent is remote (it sends the conversation to its vendor).
 
 =ai_url_is_loopback()= accepts =localhost=, names under =.localhost=, =127.0.0.0/8= and =::1=. It never resolves a name, so =localhost.example.com= or =127.0.0.1.nip.io= is remote even if it resolves to 127.0.0.1: when it is wrong, it errs towards warning.
 

@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.19.1 - 2026-12-10
+
+** Fixed
+- =ai_provider_is_local()= answers =FALSE= for an Ollama cloud model (a name ending in =:cloud= or =-cloud=, such as =kimi-k3:cloud=): the local server forwards those to ollama.com, so they were wrongly reported as local. New =ai_model_is_cloud()=. See =docs/effort-tools-local.org=.
+
 * 0.19.0 - 2026-12-10
 
 ** Added

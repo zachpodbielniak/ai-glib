@@ -422,7 +422,9 @@ ai_url_is_loopback(const gchar *url)
  *
  * Whether a request from @self stays on this machine.  Only an Ollama or
  * OpenAI-compatible provider whose base URL is a loopback address (see
- * ai_url_is_loopback()) is local.  Every hosted API is remote, and so is
+ * ai_url_is_loopback()) is local, and for Ollama not with one of its cloud
+ * models (ai_model_is_cloud()), which the local server forwards to
+ * ollama.com.  Every hosted API is remote, and so is
  * every CLI agent, since the agent sends the conversation to its vendor.
  *
  * A host that warns before sending data off the machine asks this.
@@ -444,8 +446,39 @@ ai_provider_is_local(AiProvider *self)
         return FALSE;
     if (!AI_IS_CLIENT(self))
         return FALSE;
+    /*
+     * Ollama's cloud models ("kimi-k3:cloud", "gemma4:31b-cloud") are
+     * forwarded by the local server to ollama.com: remote, whatever the
+     * address.
+     */
+    if (type == AI_PROVIDER_OLLAMA && ai_model_is_cloud(ai_client_get_model(AI_CLIENT(self))))
+        return FALSE;
     config = ai_client_get_config(AI_CLIENT(self));
     if (config == NULL)
         return FALSE;
     return ai_url_is_loopback(ai_config_get_base_url(config, type));
+}
+
+/**
+ * ai_model_is_cloud:
+ * @model: (nullable): an Ollama model name
+ *
+ * Whether @model is one of Ollama's cloud models: a name ending in
+ * ":cloud" or "-cloud" ("kimi-k3:cloud", "gemma4:31b-cloud").  The local
+ * Ollama server sends their prompts on to ollama.com, so
+ * ai_provider_is_local() answers %FALSE for them.
+ *
+ * Returns: %TRUE for a cloud model
+ *
+ * Since: 0.19.1
+ */
+gboolean
+ai_model_is_cloud(const gchar *model)
+{
+    g_autofree gchar *lower = NULL;
+
+    if (model == NULL || model[0] == '\0')
+        return FALSE;
+    lower = g_ascii_strdown(model, -1);
+    return g_str_has_suffix(lower, ":cloud") || g_str_has_suffix(lower, "-cloud");
 }
