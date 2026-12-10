@@ -4,6 +4,15 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.19.0 - 2026-12-10
+
+** Added
+- =AiClient:effort-level= (=ai_client_get_effort_level()=, =ai_client_set_effort_level()=): reasoning effort for the HTTP providers. Ollama gets =think= (a level for =gpt-oss=, on/off for the other thinking models), Claude a =thinking.budget_tokens= of 1024 to 64000 (=max_tokens= grows by the budget, the temperature is left out), OpenAI's =o1=/=o3=/=o4=/=gpt-5= and =grok-3-mini= =reasoning_effort= (OpenAI also switches to =max_completion_tokens=), Gemini 2.5+ =thinkingConfig.thinkingBudget=. Nothing is sent to a model that does not reason; a level the model lacks is rounded up to the nearest it has. An unknown name is refused with a warning. See =docs/effort-tools-local.org=.
+- =ai_provider_get_supported_efforts()= (the levels a model takes, from its name) and =ai_effort_level_is_valid()=.
+- =AiCliClient:tools-disabled= and =ai_cli_client_can_disable_tools()=: run a CLI agent with no tools for untrusted input. Claude Code runs with =--tools ""= and =--strict-mcp-config= and without its permission flags or MCP config; every other CLI class cannot guarantee it and refuses to start with the property set (=AI_ERROR_INVALID_REQUEST=), at =ai_cli_client_spawn()= and before a class's own =chat_sync=. =AiCliClientClass= grows by one word (=can_disable_tools=).
+- =ai_config_new_empty()= and =ai_config_is_hermetic()=: a config that reads no file and no environment variable.
+- =ai_provider_is_local()= and =ai_url_is_loopback()=: only Ollama or an OpenAI-compatible server at a loopback address (=localhost=, =.localhost=, 127.0.0.0/8, =::1=; names are never resolved) is local.
+
 * 0.18.3 - 2026-12-07
 
 ** Added

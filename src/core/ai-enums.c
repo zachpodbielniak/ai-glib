@@ -570,6 +570,38 @@ ai_effort_level_from_string(const gchar *str)
     return AI_EFFORT_MEDIUM;
 }
 
+/**
+ * ai_effort_level_is_valid:
+ * @str: (nullable): an effort level name
+ *
+ * Whether @str names an effort level ai_effort_level_from_string()
+ * recognises.  ai_effort_level_from_string() answers %AI_EFFORT_MEDIUM for
+ * anything it does not know, so this is how a caller tells "medium" from a
+ * typo.
+ *
+ * Returns: %TRUE for a known name or alias
+ *
+ * Since: 0.19.0
+ */
+gboolean
+ai_effort_level_is_valid(const gchar *str)
+{
+    static const gchar *const names[] = {
+        "low", "min", "medium", "med", "high",
+        "xhigh", "x-high", "extra-high", "max", NULL
+    };
+    guint i;
+
+    if (str == NULL)
+        return FALSE;
+    for (i = 0; names[i] != NULL; i++)
+    {
+        if (g_ascii_strcasecmp(str, names[i]) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 /*
  * GType registration for AiImageSize.
  * Registers the enumeration values with the GLib type system for introspection.

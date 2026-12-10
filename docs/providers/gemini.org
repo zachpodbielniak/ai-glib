@@ -353,3 +353,7 @@ Gemini uses aspect ratios instead of pixel dimensions:
 
 * Event coverage
 On [[file:../events.org][the event stream]] this provider reports text and usage.
+
+* Reasoning effort (0.19.0)
+
+For =gemini-2.5= and later, =ai_client_set_effort_level()= sends =generationConfig.thinkingConfig.thinkingBudget= (1024 low to 32768 max). See [[file:../effort-tools-local.org][effort-tools-local.org]].

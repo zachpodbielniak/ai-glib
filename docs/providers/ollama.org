@@ -250,3 +250,7 @@ Model gotchas:
 
 * Event coverage
 On [[file:../events.org][the event stream]] this provider reports text and usage.
+
+* Reasoning effort (0.19.0)
+
+=ai_client_set_effort_level()= sends =think=: a level for =gpt-oss=, a boolean (low off, higher on) for the other thinking models, nothing for a model that does not think. =ai_provider_is_local()= is =TRUE= when the base URL is a loopback address. See [[file:../effort-tools-local.org][effort-tools-local.org]].

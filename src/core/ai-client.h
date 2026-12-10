@@ -111,6 +111,15 @@ ai_client_set_system_prompt(
 SoupSession *
 ai_client_get_soup_session(AiClient *self);
 
+const gchar *
+ai_client_get_effort_level(AiClient *self);
+
+void
+ai_client_set_effort_level(
+    AiClient    *self,
+    const gchar *effort_level
+);
+
 AiResponse *
 ai_client_chat_sync(
     AiClient      *self,

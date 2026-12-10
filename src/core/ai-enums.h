@@ -196,6 +196,9 @@ ai_effort_level_to_string(AiEffortLevel level);
 AiEffortLevel
 ai_effort_level_from_string(const gchar *str);
 
+gboolean
+ai_effort_level_is_valid(const gchar *str);
+
 /**
  * AiImageSize:
  * @AI_IMAGE_SIZE_AUTO: Let the provider choose (default)

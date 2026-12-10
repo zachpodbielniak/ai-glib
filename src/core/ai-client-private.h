@@ -27,4 +27,18 @@ G_BEGIN_DECLS
  */
 AiHttpCredentials ai_client_http_credentials(AiClient *self);
 
+/*
+ * Whether a reasoning effort was chosen for @self (#AiClient:effort-level),
+ * and which.  FALSE means send no effort field at all.
+ */
+gboolean ai_client_get_effort_internal(AiClient *self, AiEffortLevel *level);
+
+/*
+ * The effort a request to @model carries: the chosen level, moved to the
+ * nearest one @model accepts, rounding up.  FALSE: send no effort field.
+ */
+gboolean ai_client_effort_for_request_internal(AiClient      *self,
+                                               const gchar   *model,
+                                               AiEffortLevel *level);
+
 G_END_DECLS

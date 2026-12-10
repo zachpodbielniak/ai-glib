@@ -64,6 +64,12 @@ AiConfig *
 ai_config_new(void);
 
 AiConfig *
+ai_config_new_empty(void);
+
+gboolean
+ai_config_is_hermetic(AiConfig *self);
+
+AiConfig *
 ai_config_get_default(void);
 
 const gchar *

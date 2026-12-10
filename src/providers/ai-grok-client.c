@@ -59,6 +59,26 @@ G_DEFINE_TYPE_WITH_CODE(AiGrokClient, ai_grok_client, AI_TYPE_CLIENT,
                                               ai_grok_video_generator_init))
 
 /*
+ * grok_add_reasoning_effort:
+ *
+ * grok-3-mini takes reasoning_effort "low" or "high"; every other Grok
+ * model refuses the field, so it is sent only when the model accepts it.
+ */
+static void
+grok_add_reasoning_effort(
+    JsonBuilder *builder,
+    AiClient    *client,
+    const gchar *model
+){
+    AiEffortLevel level;
+
+    if (!ai_client_effort_for_request_internal(client, model, &level))
+        return;
+    json_builder_set_member_name(builder, "reasoning_effort");
+    json_builder_add_string_value(builder, level >= AI_EFFORT_HIGH ? "high" : "low");
+}
+
+/*
  * Build request uses OpenAI format.
  */
 static JsonNode *
@@ -121,6 +141,8 @@ ai_grok_client_build_request(
             json_builder_add_double_value(builder, temp);
         }
     }
+
+    grok_add_reasoning_effort(builder, client, model);
 
     json_builder_end_object(builder);
 
@@ -1138,6 +1160,8 @@ ai_grok_client_build_stream_request(
             json_builder_add_double_value(builder, temp);
         }
     }
+
+    grok_add_reasoning_effort(builder, client, model);
 
     json_builder_end_object(builder);
 

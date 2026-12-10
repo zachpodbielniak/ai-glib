@@ -197,3 +197,7 @@ Claude API has rate limits based on your plan tier. The library will return =AI_
 
 * Event coverage
 On [[file:../events.org][the event stream]] this provider reports text, thinking, tool start, tool arguments, usage.
+
+* Reasoning effort (0.19.0)
+
+=ai_client_set_effort_level()= turns on extended thinking for =claude-3-7= and later, with a =budget_tokens= of 1024 (low) to 64000 (max); =max_tokens= grows by the budget and the temperature is left out. See [[file:../effort-tools-local.org][effort-tools-local.org]].

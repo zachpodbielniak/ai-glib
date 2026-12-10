@@ -16,6 +16,10 @@
 G_BEGIN_DECLS
 
 gboolean ai_cli_messages_have_images(GList *messages);
+
+/* Refuses a launch when tools-disabled is set on a class that cannot
+ * honour it.  Every path that starts a CLI calls it. */
+gboolean ai_cli_client_check_tools_internal(AiCliClient *self, GError **error);
 GList *ai_cli_client_messages_for_images(AiCliClient *self, GList *messages);
 gchar *ai_cli_image_user_event(GList *messages, const gchar *text);
 gchar *ai_cli_user_event(GList *messages, const gchar *text, const gchar *uuid);

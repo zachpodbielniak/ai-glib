@@ -10,6 +10,9 @@
 #include "config.h"
 
 #include "providers/ai-ollama-client.h"
+#include "core/ai-client-private.h"
+
+#include <string.h>
 #include "core/ai-json-util.h"
 #include "providers/ai-openai-shared.h"
 #include "core/ai-error.h"
@@ -59,6 +62,35 @@ enum
     PROP_DECISION_MODEL = 1,
     PROP_DECISION_TIMEOUT_MS
 };
+
+/*
+ * ollama_add_think:
+ *
+ * Ollama's reasoning switch, `think`: gpt-oss takes a level ("low",
+ * "medium", "high"); the other thinking models take a boolean, where low
+ * means off and anything above means on.  Nothing is written unless an
+ * effort was chosen and the model thinks at all, because Ollama refuses
+ * `think` for a model that cannot.
+ */
+static void
+ollama_add_think(
+    JsonBuilder *builder,
+    AiClient    *client,
+    const gchar *model
+){
+    AiEffortLevel level;
+
+    if (!ai_client_effort_for_request_internal(client, model, &level))
+        return;
+
+    json_builder_set_member_name(builder, "think");
+    if (g_ascii_strncasecmp(model, "gpt-oss", 7) == 0 ||
+        (strrchr(model, '/') != NULL &&
+         g_ascii_strncasecmp(strrchr(model, '/') + 1, "gpt-oss", 7) == 0))
+        json_builder_add_string_value(builder, ai_effort_level_to_string(level));
+    else
+        json_builder_add_boolean_value(builder, level > AI_EFFORT_LOW);
+}
 
 /*
  * Build Ollama API request.
@@ -111,6 +143,8 @@ ai_ollama_client_build_request(
 
         json_builder_end_array(builder);
     }
+
+    ollama_add_think(builder, client, model);
 
     /* Disable streaming for sync requests */
     json_builder_set_member_name(builder, "stream");
@@ -1227,6 +1261,8 @@ ai_ollama_client_build_stream_request(
 
         json_builder_end_array(builder);
     }
+
+    ollama_add_think(builder, client, model);
 
     /* Enable streaming */
     json_builder_set_member_name(builder, "stream");

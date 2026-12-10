@@ -26,6 +26,7 @@ typedef struct
     gchar       *system_prompt;
     gint         max_tokens;
     gdouble      temperature;
+    gchar       *effort_level;  /* NULL: the provider's own default */
 } AiClientPrivate;
 
 /*
@@ -48,6 +49,7 @@ enum
     PROP_MAX_TOKENS,
     PROP_TEMPERATURE,
     PROP_SYSTEM_PROMPT,
+    PROP_EFFORT_LEVEL,
     N_PROPS
 };
 
@@ -63,6 +65,7 @@ ai_client_finalize(GObject *object)
     g_clear_object(&priv->session);
     g_clear_pointer(&priv->model, g_free);
     g_clear_pointer(&priv->system_prompt, g_free);
+    g_clear_pointer(&priv->effort_level, g_free);
 
     G_OBJECT_CLASS(ai_client_parent_class)->finalize(object);
 }
@@ -93,6 +96,9 @@ ai_client_get_property(
             break;
         case PROP_SYSTEM_PROMPT:
             g_value_set_string(value, priv->system_prompt);
+            break;
+        case PROP_EFFORT_LEVEL:
+            g_value_set_string(value, priv->effort_level);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -129,6 +135,9 @@ ai_client_set_property(
         case PROP_SYSTEM_PROMPT:
             g_clear_pointer(&priv->system_prompt, g_free);
             priv->system_prompt = g_value_dup_string(value);
+            break;
+        case PROP_EFFORT_LEVEL:
+            ai_client_set_effort_level(self, g_value_get_string(value));
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -234,6 +243,29 @@ ai_client_class_init(AiClientClass *klass)
                             "The default system prompt",
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiClient:effort-level:
+     *
+     * The reasoning effort to request: "low", "medium", "high", "xhigh",
+     * "max", or %NULL to send nothing and let the provider decide.
+     *
+     * Each provider maps the level onto what its API takes (Ollama
+     * `think`, Claude `thinking.budget_tokens`, OpenAI and Grok
+     * `reasoning_effort`, Gemini `thinkingConfig.thinkingBudget`).  A
+     * level is sent only for a model that
+     * ai_provider_get_supported_efforts() says accepts one, because some
+     * APIs refuse the field for a model that does not reason.
+     *
+     * Since: 0.19.0
+     */
+    properties[PROP_EFFORT_LEVEL] =
+        g_param_spec_string("effort-level",
+                            "Effort Level",
+                            "The reasoning effort to request, or NULL for the provider default",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY |
+                            G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPS, properties);
 }
@@ -622,4 +654,142 @@ ai_client_chat_sync(
     response_json = json_parser_get_root(parser);
 
     return klass->parse_response(self, response_json, error);
+}
+
+/**
+ * ai_client_get_effort_level:
+ * @self: an #AiClient
+ *
+ * Gets the reasoning effort set with ai_client_set_effort_level().
+ *
+ * Returns: (transfer none) (nullable): the level name, or %NULL when the
+ *   provider's default is used
+ *
+ * Since: 0.19.0
+ */
+const gchar *
+ai_client_get_effort_level(AiClient *self)
+{
+    AiClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLIENT(self), NULL);
+    priv = ai_client_get_instance_private(self);
+    return priv->effort_level;
+}
+
+/**
+ * ai_client_set_effort_level:
+ * @self: an #AiClient
+ * @effort_level: (nullable): "low", "medium", "high", "xhigh", "max", or
+ *   %NULL (or "" or "default") for the provider's default
+ *
+ * Sets the reasoning effort requests ask for.  A name that is not one of
+ * the levels is refused with a warning and leaves the setting unchanged,
+ * since silently falling back to "medium" would send something the caller
+ * did not choose.
+ *
+ * Since: 0.19.0
+ */
+void
+ai_client_set_effort_level(
+    AiClient    *self,
+    const gchar *effort_level
+){
+    AiClientPrivate *priv;
+    g_autofree gchar *canonical = NULL;
+
+    g_return_if_fail(AI_IS_CLIENT(self));
+    priv = ai_client_get_instance_private(self);
+
+    /* "", "default" and NULL all mean: send no effort at all. */
+    if (effort_level != NULL && effort_level[0] != '\0' &&
+        g_ascii_strcasecmp(effort_level, "default") != 0)
+    {
+        if (!ai_effort_level_is_valid(effort_level))
+        {
+            g_warning("ai_client_set_effort_level: unknown effort level '%s'",
+                      effort_level);
+            return;
+        }
+        canonical = g_strdup(ai_effort_level_to_string(
+            ai_effort_level_from_string(effort_level)));
+    }
+
+    if (g_strcmp0(priv->effort_level, canonical) == 0)
+        return;
+
+    g_free(priv->effort_level);
+    priv->effort_level = g_steal_pointer(&canonical);
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_EFFORT_LEVEL]);
+}
+
+/**
+ * ai_client_get_effort_internal:
+ * @self: an #AiClient
+ * @level: (out): the level, when one is set
+ *
+ * For providers' build_request: whether an effort was chosen, and which.
+ *
+ * Returns: %TRUE when a level is set
+ */
+gboolean
+ai_client_get_effort_internal(
+    AiClient      *self,
+    AiEffortLevel *level
+){
+    AiClientPrivate *priv;
+
+    priv = ai_client_get_instance_private(self);
+    if (priv->effort_level == NULL)
+        return FALSE;
+    *level = ai_effort_level_from_string(priv->effort_level);
+    return TRUE;
+}
+
+/**
+ * ai_client_effort_for_request_internal:
+ * @self: an #AiClient
+ * @model: the model the request goes to
+ * @level: (out): the level to send
+ *
+ * The effort a request to @model should carry: the chosen level when the
+ * model accepts it, otherwise the closest level it does accept, rounding
+ * up (the lowest one not below the choice, else its highest).  Rounding up
+ * is what makes "medium" turn thinking on for a model that only knows on
+ * (high) and off (low).  FALSE when no level was chosen or @model takes
+ * none, and the request must carry no effort field.
+ *
+ * Returns: %TRUE when @level is to be sent
+ */
+gboolean
+ai_client_effort_for_request_internal(
+    AiClient      *self,
+    const gchar   *model,
+    AiEffortLevel *level
+){
+    g_autoptr(GArray) levels = NULL;
+    AiEffortLevel chosen;
+    gboolean found = FALSE;
+    guint i;
+
+    if (!ai_client_get_effort_internal(self, &chosen))
+        return FALSE;
+    levels = ai_provider_get_supported_efforts(AI_PROVIDER(self), model);
+    if (levels->len == 0)
+        return FALSE;
+
+    /* The levels are sorted low to high: take the first not below. */
+    for (i = 0; i < levels->len && !found; i++)
+    {
+        AiEffortLevel candidate = g_array_index(levels, AiEffortLevel, i);
+
+        if (candidate >= chosen)
+        {
+            *level = candidate;
+            found = TRUE;
+        }
+    }
+    if (!found)
+        *level = g_array_index(levels, AiEffortLevel, levels->len - 1);
+    return TRUE;
 }

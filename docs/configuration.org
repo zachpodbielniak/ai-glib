@@ -8,6 +8,10 @@ The =AiConfig= object manages configuration for all providers:
 g_autoptr(AiConfig) config = ai_config_new();
 #+end_src
 
+** Hermetic configuration
+
+=ai_config_new_empty()= (0.19.0) makes a config that reads no file and never consults the environment; every value is a built-in default until set. Use it when the host owns the settings and the keys. See [[file:effort-tools-local.org::*Hermetic configuration][Hermetic configuration]].
+
 ** YAML Config Files
 =ai_config_new()= automatically loads YAML configuration files from a 3-path fallback chain (lowest to highest priority):
 
