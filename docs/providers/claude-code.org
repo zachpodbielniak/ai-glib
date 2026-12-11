@@ -382,17 +382,28 @@ accumulated were then never flushed.
 
 Now the parser assembles the turn's text itself, from the =assistant=
 lines, and the response has one text block per *stretch* of text, in
-order:
+order.  *The rule: a block closes only at a tool call.*  Everything else
+the model writes in the run -- after a =Stop= hook's feedback, after any
+other =user= line that is not a tool result, in a later self-run turn --
+joins the last block, a blank line apart:
 
-| Line                                         | Effect on the turn's text                                   |
-|----------------------------------------------+-------------------------------------------------------------|
-| =assistant=, a =text= block                  | appended to the open stretch (a blank line between two)     |
-| =assistant=, a =tool_use= block              | closes the stretch: the text before it is one block         |
-| =user= (tool results, =Stop hook feedback:=) | closes the stretch                                          |
-| =user= with =isReplay= (a steer's echo)      | nothing: our own words, not a boundary of the model's       |
-| =assistant= with =parent_tool_use_id= set    | nothing: a sub-agent's text (=forward-subagent-text=)        |
-| =result= (the first)                         | the closed stretches become the blocks; ="result"= only if there are none |
-| =result= (a later one)                       | that turn's stretches, joined, are appended to the last block (below) |
+| Line                                                 | Effect on the turn's text                                   |
+|------------------------------------------------------+-------------------------------------------------------------|
+| =assistant=, a =text= block                          | appended to the open stretch (a blank line between two)     |
+| =assistant=, a =tool_use= / =server_tool_use= block  | closes the stretch: the text before it is one block         |
+| =user= with a =tool_result= block                    | closes the stretch (already closed by its =tool_use=)       |
+| =user= without one (=Stop hook feedback:=, any other) | not a boundary: the next text joins the last block (it is reopened if a tool call had closed it) |
+| =user= with =isReplay= (a steer's echo)              | nothing: our own words, not a boundary of the model's       |
+| =assistant= with =parent_tool_use_id= set            | nothing: a sub-agent's text (=forward-subagent-text=)        |
+| =result= (the first)                                 | the closed stretches become the blocks; ="result"= only if there are none |
+| =result= (a later one)                               | that turn's stretches, joined, are appended to the last block (below) |
+
+So text, a tool call, text is two blocks; text, a =Stop= hook, "ok" is one
+block ="Yellow.\n\nok"=, as 0.18.2 made it; and text, a tool call, text,
+a =Stop= hook, "ok" is two blocks, ="Looking."= and ="Yellow.\n\nok"=.
+The reason the hook does not split (Zach, 2026-12-10): a consumer that
+settles on a reply's last part -- a clawtilla task, a Matrix bridge that
+shows the last message -- must settle on the answer, not on "ok".
 
 =structured_output= still wins over all of it.  The deltas
 (=AI_EVENT_TEXT_DELTA=, ::delta) are unchanged; because the parser has
@@ -457,11 +468,13 @@ from Claude Code 2.x (=tests/fixtures/claude-code-stop-hook-block.jsonl=):
 
 Until 0.18.2 the reply was ="ok"= alone: a person in Matrix saw "ok", and a
 clawtilla task settled with "ok" as its result (clawtilla VENTURE #231).
-0.18.2 joined the answer and the acknowledgement into one block.  Since
-ai-glib #23 the hook's =user= line is a boundary like any other (see "A
-turn's text" above): the reply is two blocks, the answer and then "ok",
-in that order.  A later turn's =result= (above) is appended as it always
-was.
+0.18.2 joined the answer and the acknowledgement into one block,
+="Yellow.\n\nok"=, and that is still the reply: the hook's =user= line is
+not a boundary (see "A turn's text" above), so the "ok" joins the
+answer's block and a consumer that settles on the last part settles on
+the answer.  If the turn called tools before answering, the text before
+the last tool call is a block of its own, as in any other turn.  A later
+turn's =result= (above) is appended as it always was.
 
 **** The bound: =background-wait-ms=
 A background task that never reports back must not hold the session for
@@ -745,6 +758,20 @@ one of them free of API cost and free of progress.
 
 It is now reported as ~AI_ERROR_SESSION_LIMIT~, and the message carries
 the reset time.
+
+The limit message is an =assistant= line, so it is seen wherever those
+lines are read.  The stream parser notes it as each line arrives.  Since
+ai-glib #23 the non-streaming paths read stream-json as well, and the
+transcript reader (~cc_transcript_read()~, on a worker thread for
+~chat_async~) notes it too; the client's flag is then set from the
+transcript on the caller's thread, per run (a run that was not limited
+clears it).  ~chat_async~ and ~chat_sync~ both return
+~AI_ERROR_SESSION_LIMIT~ for such a run, ahead of its failed =result=
+line and its exit status, and also when the run was cut off before its
+=result= line.  For ~chat_sync~ the base pipeline
+(~ai_cli_client_chat_sync_pipeline()~) passes a parser's
+~AI_ERROR_SESSION_LIMIT~ through on a failed exit, as it already passed
+~AI_ERROR_CLI_EXECUTION~.
 
 *** How it is recognised
 
