@@ -68,10 +68,13 @@ ai_cli_client_project_multimodal_message(AiMessage *message);
  * @error: return location for the error
  *
  * Sets an %AI_ERROR_CLI_EXECUTION error that says why the run failed.
- * The reason is @reason, else the entries of "errors" joined with "; ",
- * else "result" (or "text" when there is no "result"), else "subtype".
- * A line with none of these is quoted, cut to 512 bytes, after
- * "Unknown error:", so the failure can still be diagnosed.
+ * The reason is @reason, else the "message" of an "error" object, else
+ * the entries of "errors" joined with "; ", else "result" (or "text"
+ * when there is no "result"), else "subtype".  A "code" on the line, or
+ * on its "error" object, goes in front -- "permission-denied: <reason>"
+ * -- unless the reason already contains it.  A line with no reason is
+ * quoted, cut to 512 bytes, after "Unknown error:", so the failure can
+ * still be diagnosed.
  */
 void
 ai_cli_client_set_line_error(

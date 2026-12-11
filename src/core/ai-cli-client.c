@@ -1190,6 +1190,32 @@ cli_error_line(JsonObject *obj)
 }
 
 /*
+ * The code an error line names, as text -- "permission-denied", or "403"
+ * for a number -- from @obj's "code", else its "error" object's.  NULL
+ * when there is none.
+ */
+static gchar *
+cli_error_code(JsonObject *obj)
+{
+    JsonObject *nested;
+    JsonNode *node;
+
+    node = ai_json_member_of_type(obj, "code", JSON_NODE_VALUE);
+    nested = ai_json_get_object(obj, "error");
+    if (node == NULL && nested != NULL)
+        node = ai_json_member_of_type(nested, "code", JSON_NODE_VALUE);
+    if (node == NULL)
+        return NULL;
+
+    if (json_node_get_value_type(node) == G_TYPE_INT64)
+        return g_strdup_printf("%" G_GINT64_FORMAT, json_node_get_int(node));
+    if (json_node_get_value_type(node) == G_TYPE_STRING &&
+        json_node_get_string(node)[0] != '\0')
+        return g_strdup(json_node_get_string(node));
+    return NULL;
+}
+
+/*
  * ai_cli_client_set_line_error:
  *
  * See the private header for documentation.
@@ -1202,7 +1228,12 @@ ai_cli_client_set_line_error(
 ){
     g_autofree gchar *errors = NULL;
     g_autofree gchar *line = NULL;
+    g_autofree gchar *code = NULL;
 
+    /* An API envelope passed through: {"error": {"code", "message"}}. */
+    if (reason == NULL || reason[0] == '\0')
+        reason = ai_json_get_string(ai_json_get_object(obj, "error"),
+                                    "message", NULL);
     if (reason == NULL || reason[0] == '\0')
         reason = errors = cli_join_errors(obj);
     if (reason == NULL || reason[0] == '\0')
@@ -1215,6 +1246,15 @@ ai_cli_client_set_line_error(
         reason = ai_json_get_string(obj, "subtype", NULL);
     if (reason != NULL && reason[0] != '\0')
     {
+        /* A code goes in front, "permission-denied: ...", said once. */
+        code = cli_error_code(obj);
+        if (code != NULL && strstr(reason, code) == NULL)
+        {
+            g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
+                        "CLI error: %s: %s", code, reason);
+            return;
+        }
+
         g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
                     "CLI error: %s", reason);
         return;
