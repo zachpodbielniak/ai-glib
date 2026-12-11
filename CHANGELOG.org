@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.22.1 - 2026-12-10
+
+** Fixed
+- Claude Code: a turn whose login has ended is no longer reported as the session usage limit. 0.22.0 counted any =<synthetic>= zero-token assistant line as the limit, and Claude Code writes an ended login in that shape (="error":"authentication_failed"=), so a non-streamed turn came back as =AI_ERROR_SESSION_LIMIT= without the CLI's text and the streamed path set the session-limit flag. A line whose =error= is anything but =rate_limit=, =billing_error= or =unknown= is not a limit; a line with no =error= is still judged by its shape. Tests =/ai-glib/claude-code-client/login-ended/{sync,chat,stream}=, =.../login-ended-flag-clear= and =/session-limit/the-line-error-decides=.
+
 * 0.22.0 - 2026-12-10
 
 ** Fixed
