@@ -419,3 +419,7 @@ $ ai -p cursor --set model-params=context=1m,effort=high --dry-run "hi"
 ** See also
 - [[../cli.org][The =ai= CLI]] - =ai -p cursor=
 - [[../api-reference/ai-cli-client.org][AiCliClient]]
+
+* Tools off: not supported
+
+=ai_cli_client_can_disable_tools()= is =FALSE=, so with =tools-disabled= set every run is refused before cursor-agent starts. cursor-agent 2026.08.25 has no tools-off switch: its help says =--print= "Has access to all tools, including write and shell", and =--mode ask= / =--mode plan= are read-only, not tool-free. The tool list is chosen by Cursor's server over its own protocol, which cannot be checked against a local stub, and its permission settings are per-tool glob lists. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].

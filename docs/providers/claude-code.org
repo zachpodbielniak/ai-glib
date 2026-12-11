@@ -707,6 +707,15 @@ sandbox objects and unreadable settings files fail instead of discarding the
 requested policy. Disabling only changes =enabled=; other settings survive.
 See [[file:../cli.org][CLI sandbox policies]] for provider differences and native sandbox scope.
 
-* Tools off (0.19.0)
+* Tools off (0.19.0, hardened in 0.20.0)
 
-=ai_cli_client_set_tools_disabled(client, TRUE)= runs Claude Code with =--tools ""= and =--strict-mcp-config= (no built-in tool, no MCP server) and leaves the permission flags and the session's =--mcp-config= out. Claude Code is the one CLI wrapper whose =ai_cli_client_can_disable_tools()= is =TRUE=. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+=ai_cli_client_set_tools_disabled(client, TRUE)= runs Claude Code so it can only turn the prompt into text. =ai_cli_client_can_disable_tools()= is =TRUE=. The argv carries:
+
+| Argument | Why |
+|----------+-----|
+| =--tools ""= | removes every built-in tool (Bash, Read, Edit, Write, WebFetch, WebSearch, Agent, ...); claude's help: ="" to disable all= |
+| =--strict-mcp-config=, no =--mcp-config= | loads no MCP server from any settings file or plugin |
+| =--disable-slash-commands= | no slash command or skill (0.20.0) |
+| =--settings= with =permissions.deny= = =Read=, =Edit=, =Write=, =Bash=, =WebFetch=, =WebSearch= | merged into the caller's =settings= (JSON or file) and sandbox switch. =Read= is required: without it claude 2.1.345 expands an =@path= in the prompt into the file's contents, or a directory's listing, with no tool call, even under =--tools ""=. A deny rule beats every allow rule and =bypassPermissions= (0.20.0) |
+
+=--dangerously-skip-permissions=, =--permission-mode=, =--allowedTools= and the session's =--mcp-config= are not emitted. Checked against claude 2.1.345 with a loopback API stub: the request lists no tool, and an =@path= to a secret file no longer puts its contents in the request. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].

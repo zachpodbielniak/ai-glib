@@ -765,7 +765,23 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
 
     emit_value_flag(args, "--fallback-model", self->fallback_model);
     emit_value_flag(args, "--json-schema", self->json_schema);
-    if (self->sandbox != NULL)
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * Tools off: the caller's settings (and sandbox switch) with the
+         * tools-off deny rules merged in.  The Read rule is what stops an
+         * `@path` in the prompt from being expanded into the file.
+         */
+        g_autofree gchar *sandboxed = NULL;
+        g_autofree gchar *settings = NULL;
+
+        sandboxed = ai_claude_sandbox_settings(self->settings, self->sandbox, error);
+        if (sandboxed == NULL && error != NULL && *error != NULL) return FALSE;
+        settings = ai_claude_no_tools_settings(sandboxed, error);
+        if (settings == NULL) return FALSE;
+        emit_value_flag(args, "--settings", settings);
+    }
+    else if (self->sandbox != NULL)
     {
         g_autofree gchar *settings = ai_claude_sandbox_settings(self->settings, self->sandbox, error);
         if (settings == NULL) return FALSE;
@@ -797,7 +813,9 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
     if (self->strict_mcp_config)
         g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
 
-    if (self->disable_slash_commands)
+    /* Tools off also turns off every slash command and skill. */
+    if (self->disable_slash_commands ||
+        ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
         g_ptr_array_add(args, g_strdup("--disable-slash-commands"));
 
     if (self->exclude_dynamic_system_prompt_sections)
@@ -900,7 +918,11 @@ ai_claude_code_client_build_argv(
          * Task, ...), and --strict-mcp-config with no --mcp-config loads
          * no MCP server from any settings file or plugin.  The permission
          * flags and the session's own MCP config are left out entirely,
-         * so nothing re-grants a tool.  Checked against claude 2.1.x.
+         * so nothing re-grants a tool.  emit_session_args() adds the rest:
+         * --disable-slash-commands, and --settings carrying deny rules for
+         * Read and the other file, shell and web tools -- without the Read
+         * rule claude still reads a file named as `@path` in the prompt.
+         * Checked against claude 2.1.345 with a loopback API stub.
          */
         g_ptr_array_add(args, g_strdup("--tools"));
         g_ptr_array_add(args, g_strdup(""));

@@ -2272,6 +2272,15 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 
 	cli->get_executable_path = get_executable;
 	cli->build_argv = build_argv;
+	/*
+	 * can_disable_tools stays FALSE.  The client can advertise no fs or
+	 * terminal capability, refuse every session/request_permission and
+	 * pass no MCP server, but an ACP agent runs its own tools in its own
+	 * process: reading files, searching and fetching need no permission
+	 * request in the agents in use (claude-code-acp, gemini, opencode
+	 * acp, grok agent stdio), and the protocol has no way to ask an agent
+	 * for no tools.  See docs/effort-tools-local.org.
+	 */
 	cli->build_stdin = build_stdin;
 	cli->parse_json_output = parse_output;
 	cli->parse_stream_line = parse_line;

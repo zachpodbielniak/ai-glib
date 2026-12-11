@@ -1871,6 +1871,12 @@ ai_claude_tmux_client_class_init(AiClaudeTmuxClientClass *klass)
     /* The same claude binary as claude-code, so the same tool search. */
     cli_class->searches_tools = TRUE;
     /*
+     * Tools off is honoured: `--tools "" --strict-mcp-config
+     * --disable-slash-commands`, Read/Bash/... deny rules in --settings,
+     * and a guarded prompt.  See ai_claude_tmux_client_build_session_argv_full().
+     */
+    cli_class->can_disable_tools = TRUE;
+    /*
      * Not the same answer as claude-code, though it is the same binary.
      * claude 2.1.337 does accept `--resume OLD --fork-session --session-id
      * NEW`, so the command line could carry a fork.  But a fork writes a
@@ -2104,6 +2110,50 @@ ai_claude_tmux_client_build_prompt(GList *messages)
 }
 
 /*
+ * ai_claude_tmux_client_guard_prompt:
+ * @text: the prompt about to be pasted into the claude TUI
+ *
+ * The prompt as it is pasted when tools are turned off.  The TUI reads
+ * some input as its own commands rather than as a prompt, and those run
+ * with no tool and no permission check: a pasted "!cmd" runs cmd in a
+ * shell even with `--tools ""` and a Bash deny rule, and "/export <path>"
+ * writes a file (checked against claude 2.1.345).  So:
+ *
+ * - control characters other than newline and tab are dropped, so the
+ *   text cannot carry its own end-of-paste sequence or keystrokes;
+ * - when the first visible character is not a letter, digit or "<", a
+ *   fixed "Prompt:" line goes first, so the text begins neither "!" nor
+ *   "/" (claude strips leading white space before it looks for "/").
+ *
+ * Returns: (transfer full): the text to paste
+ */
+gchar *
+ai_claude_tmux_client_guard_prompt(const gchar *text)
+{
+    GString *out;
+    const gchar *p;
+
+    out = g_string_new(NULL);
+
+    /* Drop C0 controls and DEL except newline and tab. */
+    for (p = text != NULL ? text : ""; *p != '\0'; p++)
+    {
+        guchar c = (guchar)*p;
+
+        if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f)
+            continue;
+        g_string_append_c(out, (gchar)c);
+    }
+
+    /* The first visible character decides whether the header is needed. */
+    for (p = out->str; *p != '\0' && g_ascii_isspace(*p); p++)
+        ;
+    if (*p != '\0' && !g_ascii_isalnum(*p) && *p != '<')
+        g_string_prepend(out, "Prompt:\n");
+    return g_string_free(out, FALSE);
+}
+
+/*
  * As ai_claude_tmux_client_build_prompt(), but ending with CLIENT's
  * turn suffix (AiCliClient:turn-suffix) instead of always the default.
  * CLIENT may be NULL, which means the default suffix.
@@ -2329,6 +2379,38 @@ ai_claude_tmux_client_build_session_argv(
     const gchar *mcp_config_path,
     const gchar *permission_mode
 ){
+    return ai_claude_tmux_client_build_session_argv_full(
+        tmux_bin, socket_name, session_name, cwd, claude_exec_path,
+        resuming_existing_session, session_id, settings_path, model, effort,
+        skip_permissions, mcp_config_path, permission_mode, FALSE);
+}
+
+/*
+ * As ai_claude_tmux_client_build_session_argv(), and with
+ * @tools_disabled (#AiCliClient:tools-disabled) the session runs with no
+ * tools: `--tools ""`, `--strict-mcp-config` and
+ * `--disable-slash-commands`, and none of the permission or MCP flags.
+ * The deny rules go in the settings file (see
+ * ai_claude_no_tools_settings()) and the prompt through
+ * ai_claude_tmux_client_guard_prompt().
+ */
+GPtrArray *
+ai_claude_tmux_client_build_session_argv_full(
+    const gchar *tmux_bin,
+    const gchar *socket_name,
+    const gchar *session_name,
+    const gchar *cwd,
+    const gchar *claude_exec_path,
+    gboolean     resuming_existing_session,
+    const gchar *session_id,
+    const gchar *settings_path,
+    const gchar *model,
+    const gchar *effort,
+    gboolean     skip_permissions,
+    const gchar *mcp_config_path,
+    const gchar *permission_mode,
+    gboolean     tools_disabled
+){
     GPtrArray *argv = g_ptr_array_new_with_free_func(g_free);
     g_autofree gchar *program = NULL;
 
@@ -2391,6 +2473,25 @@ ai_claude_tmux_client_build_session_argv(
     {
         g_ptr_array_add(argv, g_strdup("--effort"));
         g_ptr_array_add(argv, g_strdup(effort));
+    }
+    if (tools_disabled)
+    {
+        /*
+         * No tools (#AiCliClient:tools-disabled), as the claude-code
+         * client: `--tools ""` removes every built-in tool,
+         * --strict-mcp-config with no --mcp-config loads no MCP server,
+         * and --disable-slash-commands turns off every slash command --
+         * which matters more here than in print mode, because the TUI
+         * runs a pasted "/export <path>" as a command.  No permission
+         * flag and no MCP config is emitted, so nothing re-grants a tool.
+         * Checked against claude 2.1.345 in tmux with a loopback API stub.
+         */
+        g_ptr_array_add(argv, g_strdup("--tools"));
+        g_ptr_array_add(argv, g_strdup(""));
+        g_ptr_array_add(argv, g_strdup("--strict-mcp-config"));
+        g_ptr_array_add(argv, g_strdup("--disable-slash-commands"));
+        g_ptr_array_add(argv, NULL);
+        return argv;
     }
     if (skip_permissions)
     {
@@ -2738,6 +2839,14 @@ ai_claude_tmux_client_chat_sync_real(
         g_free(g_steal_pointer(&prompt_text));
         prompt_text = with_system;
     }
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    {
+        /* Tools off: the pasted text must not drive the TUI itself. */
+        gchar *guarded = ai_claude_tmux_client_guard_prompt(prompt_text);
+
+        g_free(prompt_text);
+        prompt_text = guarded;
+    }
     if (!write_prompt_file_atomic(prompt_path, prompt_text, error))
     {
         return NULL;
@@ -2760,6 +2869,15 @@ ai_claude_tmux_client_chat_sync_real(
     if (self->sandbox != NULL)
     {
         gchar *merged = ai_claude_sandbox_settings(settings_json, self->sandbox, error);
+        if (merged == NULL) return NULL;
+        g_free(settings_json);
+        settings_json = merged;
+    }
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    {
+        /* Tools off: deny Read and the rest, so an `@path` in the prompt
+         * is not expanded into the file (see ai_claude_no_tools_settings). */
+        gchar *merged = ai_claude_no_tools_settings(settings_json, error);
         if (merged == NULL) return NULL;
         g_free(settings_json);
         settings_json = merged;
@@ -2826,7 +2944,7 @@ ai_claude_tmux_client_chat_sync_real(
         g_autoptr(GPtrArray) argv = NULL;
         gboolean ok;
 
-        argv = ai_claude_tmux_client_build_session_argv(
+        argv = ai_claude_tmux_client_build_session_argv_full(
             tmux_bin,
             socket_name,
             tmux_session_name,
@@ -2838,7 +2956,8 @@ ai_claude_tmux_client_chat_sync_real(
             ai_cli_client_get_model(AI_CLI_CLIENT(self)),
             ai_cli_client_get_effort_level(AI_CLI_CLIENT(self)),
             self->skip_permissions,
-            self->mcp_config_path, self->permission_mode);
+            self->mcp_config_path, self->permission_mode,
+            ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)));
         {
             const AiAgentEndpoint *endpoint =
                 ai_cli_client_get_tool_endpoint(AI_CLI_CLIENT(self));
@@ -3540,6 +3659,7 @@ tmux_steer_blocking(
     g_autoptr(GError) local_error = NULL;
     g_autofree gchar *prompt_path = NULL;
     g_autofree gchar *paste_id = NULL;
+    g_autofree gchar *guarded = NULL;
     AiSteerResult result = AI_STEER_INDETERMINATE;
     goffset watermark = 0;
     GStatBuf st;
@@ -3582,6 +3702,13 @@ tmux_steer_blocking(
         prompt_path = g_build_filename(live->runtime_dir, base, NULL);
     }
 
+    /* Tools off: a steer is pasted into the same TUI, so it is guarded
+     * the same way as the turn's prompt. */
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    {
+        guarded = ai_claude_tmux_client_guard_prompt(text);
+        text = guarded;
+    }
     if (!write_prompt_file_atomic(prompt_path, text, &local_error) ||
         !paste_prompt_into_tui(self, live->tmux_bin, live->socket_name,
                                live->session_name, paste_id, prompt_path,

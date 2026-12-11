@@ -1149,6 +1149,12 @@ ai_antigravity_client_class_init(AiAntigravityClientClass *klass)
 	cli_class->get_executable_path = ai_antigravity_client_get_executable_path;
 	ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "agy", agy_limit_patterns);
 	cli_class->build_argv          = ai_antigravity_client_build_argv;
+	/*
+	 * can_disable_tools stays FALSE: agy 1.2.1 has no tool list, deny
+	 * rule or no-MCP switch (--mode plan still reads files), and its
+	 * backend protocol cannot be checked against a local stub.  See
+	 * docs/effort-tools-local.org.
+	 */
 	cli_class->build_stdin         = ai_antigravity_client_build_stdin;
 	cli_class->parse_json_output   = ai_antigravity_client_parse_json_output;
 	cli_class->parse_stream_line   = ai_antigravity_client_parse_stream_line;

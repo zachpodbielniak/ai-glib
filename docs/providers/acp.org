@@ -119,3 +119,7 @@ The client accepts an =AI_ENDPOINT_KIND_MCP_CONFIG= endpoint (a Claude-schema =.
 
 ** Tests
 =tests/test-acp-client.c= drives the client against =tests/fixtures/fake-acp-agent.bash=, a ShellCheck-clean bash player that records every line the client writes and answers what each test scripts: the handshake and its requests, streamed text, thought, tool calls, plan and usage, permission answers under both settings, =session/cancel= honoured and ignored, cancellation before the prompt, an agent lingering after its answer, every stop reason, errors classified (429, usage limit, =-32000=, protocol version, malformed output, exit before answering), =fs/= reads, writes and confinement (=..= and a symlink), MCP passthrough, =session/load= with its replay and fallback, images, and the synchronous path.
+
+* Tools off: not supported
+
+=ai_cli_client_can_disable_tools()= is =FALSE=, so with =tools-disabled= set every run is refused before the agent starts. The client side could be made tool-free (no =fs= or =terminal= capability, every =session/request_permission= rejected, an empty =mcpServers=), but an ACP agent runs its own tools inside its own process, and reading a file usually needs no permission request (grok's =read_file= and claude's =Read= do not ask by default). The protocol has no way to ask an agent for no tools, so ai-glib cannot guarantee it from the client. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].

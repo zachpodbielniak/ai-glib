@@ -236,6 +236,128 @@ ai_opencode_client_set_property(
 }
 
 /*
+ * opencode_no_tools_config:
+ * @agent: the agent name from argv
+ *
+ * The OPENCODE_CONFIG_CONTENT of a tools-off run: @agent, a primary
+ * agent with `tools: {"*": false}` and `permission: {"*": "deny"}`, and
+ * the same two at the top level.  The agent's rules are what decide: an
+ * agent's permission rules are evaluated after the global ones, last
+ * match wins, and opencode then sends the model no tool at all (checked
+ * against opencode 1.18.30 with a loopback provider; a tool call the
+ * model makes anyway is answered "unavailable tool").  The top-level
+ * pair is belt and braces.
+ *
+ * Returns: (transfer full): the JSON
+ */
+static gchar *
+opencode_no_tools_config(const gchar *agent)
+{
+    g_autoptr(JsonBuilder) builder = json_builder_new();
+    g_autoptr(JsonNode) root = NULL;
+    gint pass;
+
+    json_builder_begin_object(builder);
+    for (pass = 0; pass < 2; pass++)
+    {
+        /* pass 0: the top level; pass 1: inside agent.<name>. */
+        if (pass == 1)
+        {
+            json_builder_set_member_name(builder, "agent");
+            json_builder_begin_object(builder);
+            json_builder_set_member_name(builder, agent);
+            json_builder_begin_object(builder);
+            json_builder_set_member_name(builder, "mode");
+            json_builder_add_string_value(builder, "primary");
+        }
+        json_builder_set_member_name(builder, "tools");
+        json_builder_begin_object(builder);
+        json_builder_set_member_name(builder, "*");
+        json_builder_add_boolean_value(builder, FALSE);
+        json_builder_end_object(builder);
+        json_builder_set_member_name(builder, "permission");
+        json_builder_begin_object(builder);
+        json_builder_set_member_name(builder, "*");
+        json_builder_add_string_value(builder, "deny");
+        json_builder_end_object(builder);
+        if (pass == 1)
+        {
+            json_builder_end_object(builder);
+            json_builder_end_object(builder);
+        }
+    }
+    json_builder_end_object(builder);
+    root = json_builder_get_root(builder);
+    return json_to_string(root, FALSE);
+}
+
+/*
+ * opencode_apply_no_tools:
+ * @self: an opencode client with #AiCliClient:tools-disabled set
+ * @argv: the command about to run
+ * @launcher: its launcher
+ * @error: return location for a #GError
+ *
+ * Makes a tools-off launch safe or refuses it.  A `run` must carry the
+ * fresh --agent emit_execution_args() wrote; opencode falls back to its
+ * default agent, with every tool, when the named one is missing, so the
+ * agent is defined here in OPENCODE_CONFIG_CONTENT (the config layer
+ * that is merged last), with OPENCODE_PERMISSION denying everything and
+ * OPENCODE_DISABLE_PROJECT_CONFIG keeping the working directory's
+ * opencode.json and .opencode/ out.  --attach is refused: a running
+ * server never reads this environment.  So is --command: a command
+ * template can run shell commands of its own.  Other subcommands
+ * (`models`) send no prompt and pass.
+ *
+ * Returns: %TRUE when the launch may go ahead
+ */
+static gboolean
+opencode_apply_no_tools(
+    AiOpenCodeClient     *self,
+    const gchar * const  *argv,
+    GSubprocessLauncher  *launcher,
+    GError              **error
+){
+    g_autofree gchar *config = NULL;
+    const gchar *agent = NULL;
+    guint i;
+
+    if (argv[0] == NULL || g_strcmp0(argv[1], "run") != 0)
+        return TRUE;
+    if (self->attach != NULL && self->attach[0] != '\0')
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+            "OpenCode --attach cannot be used with tools-disabled: the running server does not read this run's tools-off config");
+        return FALSE;
+    }
+    if (self->command != NULL && self->command[0] != '\0')
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+            "OpenCode --command cannot be used with tools-disabled: a command template can run shell commands");
+        return FALSE;
+    }
+
+    /* The last --agent wins in opencode; it must be ours. */
+    for (i = 1; argv[i] != NULL; i++)
+    {
+        if (g_strcmp0(argv[i], "--agent") == 0 && argv[i + 1] != NULL)
+            agent = argv[++i];
+    }
+    if (agent == NULL || !g_str_has_prefix(agent, AI_OPENCODE_NO_TOOLS_AGENT_PREFIX))
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+            "OpenCode run with tools-disabled lacks its tools-off agent, so it was not started");
+        return FALSE;
+    }
+
+    config = opencode_no_tools_config(agent);
+    g_subprocess_launcher_setenv(launcher, "OPENCODE_CONFIG_CONTENT", config, TRUE);
+    g_subprocess_launcher_setenv(launcher, "OPENCODE_PERMISSION", "{\"*\":\"deny\"}", TRUE);
+    g_subprocess_launcher_setenv(launcher, "OPENCODE_DISABLE_PROJECT_CONFIG", "1", TRUE);
+    return TRUE;
+}
+
+/*
  * Spawn an opencode subprocess.
  *
  * A launcher is used whenever either the working directory or the
@@ -278,6 +400,12 @@ ai_opencode_client_spawn(
      * business is the one variable that is opencode's own.
      */
     launcher = ai_cli_client_create_launcher(client, flags);
+    if (ai_cli_client_get_tools_disabled(client) &&
+        !opencode_apply_no_tools(self, argv, launcher, error))
+    {
+        return NULL;
+    }
+
 	/* OpenCode resolves local attachments against PWD before process.cwd().
 	 * A launcher chdir alone leaves the inherited shell's PWD stale. */
 	{
@@ -395,7 +523,26 @@ emit_execution_args(AiOpenCodeClient *self, GPtrArray *args)
 		g_ptr_array_add(args, g_strdup(effort));
 	}
 
-    if (self->agent != NULL && self->agent[0] != '\0')
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * Tools off: run as an agent of our own, defined by the spawn in
+         * OPENCODE_CONFIG_CONTENT with every tool off and every
+         * permission denied (see opencode_no_tools_config()).  The name
+         * is fresh each time, so no config file can already hold an
+         * agent of that name whose rules would be merged ahead of ours.
+         * The caller's agent is not used.
+         */
+        g_autofree gchar *uuid = g_uuid_string_random();
+        g_autofree gchar *hex = NULL;
+        gchar **parts = g_strsplit(uuid, "-", -1);
+
+        hex = g_strjoinv("", parts);
+        g_strfreev(parts);
+        g_ptr_array_add(args, g_strdup("--agent"));
+        g_ptr_array_add(args, g_strconcat(AI_OPENCODE_NO_TOOLS_AGENT_PREFIX, hex, NULL));
+    }
+    else if (self->agent != NULL && self->agent[0] != '\0')
     {
         g_ptr_array_add(args, g_strdup("--agent"));
         g_ptr_array_add(args, g_strdup(self->agent));
@@ -446,13 +593,15 @@ emit_execution_args(AiOpenCodeClient *self, GPtrArray *args)
      * --dangerously-skip-permissions: it auto-approves everything not
      * explicitly denied.
      */
-    if (self->skip_permissions)
+    if (self->skip_permissions &&
+        !ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
     {
         g_ptr_array_add(args, g_strdup("--auto"));
     }
 
-    /* Global opencode flags; accepted after the `run` subcommand. */
-    if (self->pure)
+    /* Global opencode flags; accepted after the `run` subcommand.  Tools
+     * off always runs --pure: no external plugin is loaded. */
+    if (self->pure || ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
     {
         g_ptr_array_add(args, g_strdup("--pure"));
     }
@@ -1313,6 +1462,12 @@ ai_opencode_client_class_init(AiOpenCodeClientClass *klass)
      */
     cli_class->spawn = ai_opencode_client_spawn;
 	cli_class->check_exit_status = TRUE;
+    /*
+     * Tools off is honoured: a fresh agent with every tool off and every
+     * permission denied, defined in OPENCODE_CONFIG_CONTENT, plus --pure.
+     * See opencode_apply_no_tools().
+     */
+    cli_class->can_disable_tools = TRUE;
 
     /**
      * AiOpenCodeClient:skip-permissions:

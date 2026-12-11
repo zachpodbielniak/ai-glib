@@ -328,6 +328,39 @@ emit_rule_flag(GPtrArray *args, const gchar *flag, const gchar *csv)
 static void
 emit_permission_args(AiGrokBuildClient *self, GPtrArray *args)
 {
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * No tools (#AiCliClient:tools-disabled).  Two layers, each enough
+         * on its own against grok 1.0.106 (checked with a loopback API
+         * stub that makes the model call tools anyway):
+         *
+         * - the tool list is emptied: `--tools todo_write` keeps one
+         *   built-in, and `--disallowed-tools` removes it and the two MCP
+         *   gateways (search_tool, use_tool) that --tools does not cover,
+         *   so the model is offered no tool and a call it makes anyway is
+         *   answered "Tool not found";
+         * - `--deny '*'` is a permission rule matching every tool, MCP
+         *   tools included; it beats --allow rules, --always-approve and
+         *   bypassPermissions, and it also stops grok expanding an
+         *   `@path` in the prompt into the file.
+         *
+         * The first layer alone fails open if todo_write is ever renamed
+         * (an unknown --tools name restricts nothing); the deny rule
+         * does not.  --no-subagents is belt and braces;
+         * emit_execution_args() adds --disable-web-search.  No permission
+         * mode, --always-approve or --allow is emitted.
+         */
+        g_ptr_array_add(args, g_strdup("--tools"));
+        g_ptr_array_add(args, g_strdup("todo_write"));
+        g_ptr_array_add(args, g_strdup("--disallowed-tools"));
+        g_ptr_array_add(args, g_strdup("todo_write,search_tool,use_tool"));
+        g_ptr_array_add(args, g_strdup("--deny"));
+        g_ptr_array_add(args, g_strdup("*"));
+        g_ptr_array_add(args, g_strdup("--no-subagents"));
+        return;
+    }
+
     if (self->skip_permissions)
     {
         if (self->permission_mode != NULL && self->permission_mode[0] != '\0' &&
@@ -400,7 +433,10 @@ emit_execution_args(AiGrokBuildClient *self, GPtrArray *args)
         g_ptr_array_add(args, g_strdup(self->rules));
     }
 
-    if (self->disable_web_search)
+    /* Tools off turns web search and fetch off as well; grok refuses a
+     * repeated flag, so it is emitted once for either reason. */
+    if (self->disable_web_search ||
+        ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
     {
         g_ptr_array_add(args, g_strdup("--disable-web-search"));
     }
@@ -1544,6 +1580,8 @@ ai_grok_build_client_class_init(AiGrokBuildClientClass *klass)
      * in grok 1.0.77), so it searches its catalogue itself.
      */
     cli_class->searches_tools = TRUE;
+    /* Tools off is honoured; see emit_permission_args(). */
+    cli_class->can_disable_tools = TRUE;
     cli_class->build_argv          = ai_grok_build_client_build_argv;
     cli_class->build_stdin         = ai_grok_build_client_build_stdin;
     cli_class->parse_json_output   = ai_grok_build_client_parse_json_output;
