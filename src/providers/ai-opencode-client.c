@@ -960,21 +960,10 @@ ai_opencode_client_parse_json_output(
                         }
                     }
                 }
-                if (err_msg == NULL)
-                {
-                    /* Last resort: serialise the object so logs are useful */
-                    g_autoptr(JsonGenerator) gen = json_generator_new();
-                    json_generator_set_root(gen, err_node);
-                    err_msg_tmp = json_generator_to_data(gen, NULL);
-                    err_msg = err_msg_tmp;
-                }
             }
 
-            if (err_msg == NULL)
-                err_msg = "Unknown error";
-
-            g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-                        "CLI error: %s", err_msg);
+            /* With no reason found, the helper quotes the line. */
+            ai_cli_client_set_line_error(obj, err_msg, error);
             g_strfreev(lines);
             return NULL;
         }

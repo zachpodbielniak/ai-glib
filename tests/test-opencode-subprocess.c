@@ -198,6 +198,46 @@ structured_failure(Fixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(error->message, "test failure"));
 }
 
+/*
+ * An error event's text reaches the caller, cut to a bounded length
+ * rather than copied whole (VENTURE #309).
+ */
+static void
+bounded_failure(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiResponse) response = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *filler = g_strnfill(2000, 'z');
+	g_autofree gchar *line = g_strdup_printf(
+		"{\"type\":\"error\",\"error\":{\"name\":\"APIError\",\"data\":"
+		"{\"message\":\"server said upstream broke %s\"}}}\n", filler);
+
+	stage(f, "stdout.1", line);
+	response = run(f, GPOINTER_TO_INT(data), "hi", NULL, &error);
+	g_assert_null(response);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_nonnull(strstr(error->message,
+		"CLI error: APIError: server said upstream broke"));
+	g_assert_nonnull(strstr(error->message, "zzz..."));
+	g_assert_cmpuint(strlen(error->message), <, 600);
+}
+
+/* Nothing on stdout, a reason on stderr, exit 3: both reach the caller. */
+static void
+exit_status_and_stderr(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiResponse) response = NULL;
+	g_autoptr(GError) error = NULL;
+
+	stage(f, "stderr", "upstream model overloaded\n");
+	stage(f, "exit", "3\n");
+	response = run(f, GPOINTER_TO_INT(data), "hi", NULL, &error);
+	g_assert_null(response);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_nonnull(strstr(error->message, "exit 3"));
+	g_assert_nonnull(strstr(error->message, "upstream model overloaded"));
+}
+
 /* A child signal must be an ordinary error, never a host GLib critical. */
 static void
 signaled(Fixture *f, gconstpointer data)
@@ -351,6 +391,12 @@ main(int argc, char **argv)
 		g_test_add(c, Fixture, GINT_TO_POINTER(mode), setup, structured_failure, teardown);
 		g_test_add(d, Fixture, GINT_TO_POINTER(mode), setup, timeout, teardown);
 		g_test_add(signal_path, Fixture, GINT_TO_POINTER(mode), setup, signaled, teardown);
+		{
+			g_autofree gchar *bounded = g_strconcat(base, "/bounded-failure", NULL);
+			g_autofree gchar *exit_3 = g_strconcat(base, "/exit-stderr", NULL);
+			g_test_add(bounded, Fixture, GINT_TO_POINTER(mode), setup, bounded_failure, teardown);
+			g_test_add(exit_3, Fixture, GINT_TO_POINTER(mode), setup, exit_status_and_stderr, teardown);
+		}
 		/* Sync uses its own private context, so cancellation is tested via
 		 * async/stream here and by the shared subprocess utility for sync. */
 		if (mode != 0)
