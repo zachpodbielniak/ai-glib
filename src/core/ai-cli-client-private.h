@@ -73,8 +73,9 @@ ai_cli_client_project_multimodal_message(AiMessage *message);
  * when there is no "result"), else "subtype".  A "code" on the line, or
  * on its "error" object, goes in front -- "permission-denied: <reason>"
  * -- unless the reason already contains it.  A line with no reason is
- * quoted, cut to 512 bytes, after "Unknown error:", so the failure can
- * still be diagnosed.
+ * quoted after "Unknown error:", so the failure can still be diagnosed.
+ * The reason, the code and the quoted line are each cut to 512 bytes on
+ * a character boundary, with "..." appended.
  */
 void
 ai_cli_client_set_line_error(

@@ -6,6 +6,7 @@
  */
 
 #include <glib.h>
+#include <string.h>
 
 #include "providers/ai-grok-build-client.h"
 #include "providers/ai-grok-build-client-internal.h"
@@ -2004,6 +2005,62 @@ test_grok_build_parse_error_code_and_message(void)
 	}
 }
 
+/*
+ * A failed result line whose reason is 100 KiB, in "result" and in
+ * "errors": the message keeps 512 bytes of it at most, cut on a
+ * character boundary.  The leading "a" puts byte 512 inside a two-byte
+ * character, so the cut has to fall back to 511.
+ */
+static void
+test_grok_build_parse_error_reason_is_bounded(void)
+{
+	static const gchar *shapes[] = {
+		"{\"type\":\"result\",\"is_error\":true,\"result\":\"%s\"}",
+		"{\"type\":\"result\",\"is_error\":true,\"errors\":[\"%s\",\"more\"]}"
+	};
+	g_autoptr(GString) reason = g_string_new("a");
+	g_autoptr(GString) expected = g_string_new("CLI error: a");
+	guint i;
+
+	while (reason->len < 100 * 1024)
+		g_string_append(reason, "\xc3\xa9" /* e acute */);
+	/* 1 + 255 * 2 = 511 bytes */
+	for (i = 0; i < 255; i++)
+		g_string_append(expected, "\xc3\xa9");
+	g_string_append(expected, "...");
+
+	for (i = 0; i < G_N_ELEMENTS(shapes); i++)
+	{
+		g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+		g_autoptr(GError) error = NULL;
+		g_auto(GStrv) parts = g_strsplit(shapes[i], "%s", 2);
+		g_autofree gchar *line = g_strconcat(parts[0], reason->str, parts[1], NULL);
+
+		g_assert_null(parse_json(client, line, &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+		g_assert_true(g_utf8_validate(error->message, -1, NULL));
+		g_assert_cmpuint(strlen(error->message), ==, expected->len);
+		g_assert_cmpstr(error->message, ==, expected->str);
+	}
+}
+
+/* A code is the CLI's text too, and is cut the same way. */
+static void
+test_grok_build_parse_error_code_is_bounded(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *code = g_strnfill(100 * 1024, 'c');
+	g_autofree gchar *line = g_strdup_printf(
+		"{\"type\":\"result\",\"is_error\":true,"
+		"\"code\":\"%s\",\"result\":\"no\"}", code);
+
+	g_assert_null(parse_json(client, line, &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	/* "CLI error: " + 512 + "..." + ": no" */
+	g_assert_cmpuint(strlen(error->message), ==, 11 + 512 + 3 + 4);
+}
+
 int
 main(
 	int   argc,
@@ -2212,6 +2269,10 @@ main(
 
 	g_test_add_func("/ai-glib/grok-build-client/parse/error-code-and-message",
 	                test_grok_build_parse_error_code_and_message);
+	g_test_add_func("/ai-glib/grok-build-client/parse/error-reason-is-bounded",
+	                test_grok_build_parse_error_reason_is_bounded);
+	g_test_add_func("/ai-glib/grok-build-client/parse/error-code-is-bounded",
+	                test_grok_build_parse_error_code_is_bounded);
 
 	return g_test_run();
 }

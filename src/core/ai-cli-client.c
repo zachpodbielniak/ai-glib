@@ -1167,26 +1167,37 @@ cli_join_errors(JsonObject *obj)
 }
 
 /*
- * @obj serialized, cut to AI_CLI_ERROR_LINE_MAX bytes on a character
- * boundary.
+ * A copy of @text, cut to AI_CLI_ERROR_LINE_MAX bytes on a character
+ * boundary and marked "..." when it was longer.
+ */
+static gchar *
+cli_error_cut(const gchar *text)
+{
+    g_autofree gchar *head = NULL;
+    const gchar *end;
+
+    if (strlen(text) <= AI_CLI_ERROR_LINE_MAX)
+        return g_strdup(text);
+
+    g_utf8_validate(text, AI_CLI_ERROR_LINE_MAX, &end);
+    head = g_strndup(text, end - text);
+    return g_strconcat(head, "...", NULL);
+}
+
+/*
+ * @obj serialized, cut by cli_error_cut().
  */
 static gchar *
 cli_error_line(JsonObject *obj)
 {
     g_autoptr(JsonNode) node = NULL;
     g_autofree gchar *line = NULL;
-    const gchar *end;
 
     node = json_node_new(JSON_NODE_OBJECT);
     json_node_set_object(node, obj);
     line = json_to_string(node, FALSE);
 
-    if (strlen(line) <= AI_CLI_ERROR_LINE_MAX)
-        return g_steal_pointer(&line);
-
-    g_utf8_validate(line, AI_CLI_ERROR_LINE_MAX, &end);
-    line[end - line] = '\0';
-    return g_strconcat(line, "...", NULL);
+    return cli_error_cut(line);
 }
 
 /*
@@ -1229,6 +1240,8 @@ ai_cli_client_set_line_error(
     g_autofree gchar *errors = NULL;
     g_autofree gchar *line = NULL;
     g_autofree gchar *code = NULL;
+    g_autofree gchar *short_reason = NULL;
+    g_autofree gchar *short_code = NULL;
 
     /* An API envelope passed through: {"error": {"code", "message"}}. */
     if (reason == NULL || reason[0] == '\0')
@@ -1246,17 +1259,24 @@ ai_cli_client_set_line_error(
         reason = ai_json_get_string(obj, "subtype", NULL);
     if (reason != NULL && reason[0] != '\0')
     {
+        /*
+         * Both are the CLI's text, and a failed result line can carry
+         * megabytes of model output: neither goes into the error whole.
+         */
+        short_reason = cli_error_cut(reason);
+
         /* A code goes in front, "permission-denied: ...", said once. */
         code = cli_error_code(obj);
-        if (code != NULL && strstr(reason, code) == NULL)
+        if (code != NULL && strstr(short_reason, code) == NULL)
         {
+            short_code = cli_error_cut(code);
             g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-                        "CLI error: %s: %s", code, reason);
+                        "CLI error: %s: %s", short_code, short_reason);
             return;
         }
 
         g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-                    "CLI error: %s", reason);
+                    "CLI error: %s", short_reason);
         return;
     }
 
