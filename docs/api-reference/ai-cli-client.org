@@ -358,6 +358,13 @@ See [[../contributing.org][Contributing]] for the full checklist. The convention
 - *Gate mode-specific flags on the mode*, rather than trusting the caller to
   remember that, say, =--include-partial-messages= is only valid with
   streaming output.
+- *Never write a file from =build_argv= or =build_stdin=.* Ask for it with
+  =ai_cli_client_spill()= (=core/ai-cli-client-private.h=), put the word it
+  returns where the path goes, and keep the path from the commit callback;
+  remove an old one with =ai_cli_client_retire_path()=.  On an asynchronous
+  launch the base writes the file on a worker before the spawn, so a large
+  file or a slow disk never stalls the caller's main loop.  See "Launch
+  preparation" below.
 - *Share the "how to run" flags* between =build_argv= and any re-prompt or
   retry path, so a follow-up runs with the same agent, directory and
   permission posture as the turn it follows.
@@ -389,10 +396,78 @@ my_client_chat_stream_async (AiStreamable *streamable, GList *messages,
 }
 #+end_src
 
-=ai_cli_client_stream_run_async()= resolves the executable, builds the argv,
-writes and closes stdin, reads stdout line by line, translates each line
+=ai_cli_client_stream_run_async()= builds the argv, resolves the executable
+and writes any file the argv names (both on a worker, see "Launch
+preparation"), writes and closes stdin, reads stdout line by line, translates each line
 through @parse_stream_events, publishes the results, enforces
 =process-timeout-ms=, and assembles the final =AiResponse=.
+
+** Launch preparation: no file I/O on the caller's thread (VENTURE #291)
+
+The asynchronous entry points --- =ai_cli_client_stream_run_async()= and
+every CLI provider's =chat_async= (claude-code, cursor, opencode,
+grok-build, antigravity; codex and acp go through the stream path) --- are
+called from a daemon's main loop in libreclaw and clawtilla.  A launch
+needs two things from the filesystem before the spawn: the executable
+(=g_file_test()= or a walk of =PATH=), and any file the argv names.
+Claude Code writes its system prompt to =--system-prompt-file= and
+=--append-system-prompt-file= (it can outgrow one argv word); Codex writes
+each image of the turn and passes it as =--image= or a =localImage= input.
+Those used to be written by =build_argv= on the calling thread, so a large
+prompt or a slow disk stalled every session the loop served.
+
+=build_argv= and =build_stdin= cannot simply run on a worker: they read the
+client's properties, which the caller may set from its own thread at any
+time without a lock, and several write the client (Claude Code's
+stdin-is-JSON flag, Codex's turn prompt and planned RPC, Antigravity's
+stash for =build_stdin=).  So a launch is prepared in three steps, by
+=ai_cli_client_prepare_launch_async()= (private):
+
+1. *Caller's thread.*  The executable's name or override is read, and
+   =build_argv= and =build_stdin= run with a spill plan installed for this
+   thread.  =ai_cli_client_spill()= records the file's contents and
+   returns a placeholder word (=@@ai-glib-spill-<uuid>-<n>@@=);
+   =ai_cli_client_retire_path()= records the previous turn's files instead
+   of unlinking them.  Nothing touches the filesystem.
+2. *Worker* (=g_task_run_in_thread()=).  The retired files are unlinked,
+   the executable is resolved, and every recorded file is written (mode
+   0600, =O_EXCL=, through =g_file_open_tmp()=).  It reads only the plan.
+3. *Caller's context* (the =GTask='s).  Each placeholder in argv becomes
+   its path, each file is handed to the subclass through its commit
+   callback, and the caller spawns and starts reading.
+
+The plan is found through a =GPrivate=, so a synchronous run of the same
+client on another thread at the same moment writes its files inline and
+never lands in it.
+
+*Cancellation.*  The worker checks the cancellable before each file and
+after the last; cancelled, or after a failed write, it removes every file
+it wrote before it returns, and the callback gets =G_IO_ERROR_CANCELLED=
+with no CLI started.  A cancel that arrives after the worker finished is
+still =G_IO_ERROR_CANCELLED=; the files, which no subclass has taken, are
+then unlinked on a worker.  A file a subclass took is its to remove ---
+at the next turn and at finalize, as before.
+
+*What changed for a caller.*  The public API, its callbacks and its
+cancellation contract are as they were.  The CLI is spawned on a later
+iteration of the caller's context rather than before
+=ai_cli_client_stream_run_async()= returns.  A steer that arrives in that
+window, for a client whose streamed turns are steerable, is refused with
+=AI_STEER_ERROR_NOT_STEERABLE= ("the turn is still starting"), as a steer
+sent before the turn was named always was --- not =NO_ACTIVE_TURN=, which
+a host may read as "start a turn".
+
+*What still runs inline.*  =ai_cli_client_chat_sync()= and every other
+blocking entry point (=chat_sync= overrides, =ai_cli_client_resolve_executable()=)
+are blocking by contract and write their files on the calling thread.
+The spawn itself (=fork=/=exec= on the spawner thread, which the caller
+waits for) stays on the caller; GIO has no asynchronous spawn.
+
+=tests/test-cli-spill.c= holds each write in a seam
+(=ai_cli_client_set_spill_hook()=, private) and checks that the caller's
+context keeps dispatching meanwhile, that the write is not on the thread
+that owns it, that the CLI finds the file under the path its argv names,
+and that a cancel during the write leaves no file.
 
 Before this existed, claude-code, opencode and grok-build each carried their
 own copy of that loop --- around 250 lines apiece --- and they had drifted.

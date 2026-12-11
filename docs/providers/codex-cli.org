@@ -236,9 +236,13 @@ the previous turn's successful completion.
 - The wrapper passes =--skip-git-repo-check=, permitting non-repository working
   directories. User Codex configuration and project instructions still apply.
 - =tools= arguments do not register local =AiTool= objects with Codex. Codex
-  executes its own native/configured tools. Image content in conversation
-  messages is projected to a textual marker; binary images are not attached
-  through =--image= by this provider.
+  executes its own native/configured tools.
+- Images in the turn's messages are written to private temporary files
+  (=ai-glib-codex-image-XXXXXX.png=, mode 0600) and passed as =--image=
+  (exec) or =localImage= inputs (app-server).  They are kept until the
+  next turn or finalize.  On the asynchronous paths they are written on a
+  worker thread before codex is spawned, never on the caller's main loop
+  (VENTURE #291).
 
 ** Verification coverage
 The tests use temporary executable stubs and captured argv/stdin, requiring

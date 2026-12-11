@@ -40,7 +40,7 @@ Every =AI_STEER_ERROR= code means the words were *not* delivered.
 | =AI_STEER_ERROR_NO_ACTIVE_TURN=  | no turn is running, or it ended before the words were sent   |
 | =AI_STEER_ERROR_TURN_MISMATCH=   | the turn id the caller held is not the one running           |
 | =AI_STEER_ERROR_AMBIGUOUS=       | no turn id was given and more than one turn is running       |
-| =AI_STEER_ERROR_NOT_STEERABLE=   | a turn is running but cannot take input now                  |
+| =AI_STEER_ERROR_NOT_STEERABLE=   | a turn is running but cannot take input now --- including a streamed turn still being prepared, before its CLI is spawned |
 | =AI_STEER_ERROR_SEND_FAILED=     | the words could not be sent at all                           |
 | =AI_STEER_ERROR_CANCELLED=       | the caller cancelled before anything was sent                |
 

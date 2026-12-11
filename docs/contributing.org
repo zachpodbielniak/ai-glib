@@ -175,6 +175,10 @@ Three conventions are worth copying rather than reinventing:
   program token at index 0 which the caller overwrites with the resolved
   path; the prompt goes through =build_stdin=. Putting a conversation in
   argv hits =ARG_MAX= and puts it in =ps= output.
+- *No file I/O in =build_argv= or =build_stdin=.* They run on the caller's
+  thread, a daemon's main loop.  A file the CLI must read goes through
+  =ai_cli_client_spill()=, which the base writes on a worker before the
+  spawn (VENTURE #291); see the API reference, "Launch preparation".
 - *Expose the argv builder through a private =-internal.h=* (guarded on
   =AI_GLIB_COMPILATION=, and *not* in =PUBLIC_HEADERS=) so tests and
   =ai --dry-run= can assert the exact command without spawning anything.

@@ -278,6 +278,14 @@ are removed at the start of the next turn and again when the client is
 finalized, so a client that has run a thousand turns holds two files
 rather than two thousand.
 
+On the asynchronous paths (=ai_provider_chat_async()=,
+=ai_streamable_chat_stream_async()= and the empty-turn re-prompt) the files
+are written, and the previous turn's removed, on a worker thread before
+=claude= is spawned, never on the caller's main loop (VENTURE #291): a
+large prompt or a slow disk could otherwise stall the daemon that started
+the turn.  =ai_cli_client_chat_sync()= writes them inline, being blocking
+already.  See [[file:../api-reference/ai-cli-client.org][AiCliClient]], "Launch preparation".
+
 Unconditionally, not above a size threshold.  A branch that only runs
 past 128KB is exercised by nobody until the day it breaks --- which is
 how the inline form survived as long as it did.  One path means an
