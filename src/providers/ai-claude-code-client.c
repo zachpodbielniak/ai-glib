@@ -1403,6 +1403,49 @@ cc_first_text(JsonObject *message)
 }
 
 /*
+ * The kinds of failure the CLI names in an assistant line's "error" that
+ * can be the account's session limit.  Claude Code marks every message
+ * it writes in place of an API answer -- a limit, a login that is gone,
+ * a refused request -- with the same synthetic model and zero tokens,
+ * and says which it was in the line's "error" ("authentication_failed",
+ * "invalid_request", "server_error", ...).  A limit is "rate_limit";
+ * "billing_error" and "unknown" are kept as a limit so that nothing that
+ * was one before is missed.
+ */
+static const gchar * const CC_LIMIT_LINE_ERRORS[] = {
+    "rate_limit", "billing_error", "unknown", NULL
+};
+
+/*
+ * Whether @line_obj, an assistant line, names a failure that is not a
+ * limit.  A line with no "error" (a transcript written to disk has none)
+ * rules nothing out: the synthetic shape alone decides, as it always
+ * did.  A non-string "error" rules nothing out either.
+ */
+static gboolean
+cc_line_error_is_not_a_limit(JsonObject *line_obj)
+{
+    JsonNode *node;
+    const gchar *kind;
+    guint i;
+
+    if (line_obj == NULL || !json_object_has_member(line_obj, "error"))
+        return FALSE;
+
+    node = json_object_get_member(line_obj, "error");
+    if (!JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING)
+        return FALSE;
+
+    kind = json_node_get_string(node);
+    for (i = 0; CC_LIMIT_LINE_ERRORS[i] != NULL; i++)
+        if (g_strcmp0(kind, CC_LIMIT_LINE_ERRORS[i]) == 0)
+            return FALSE;
+
+    return TRUE;
+}
+
+/*
  * Notices the account's session limit in an assistant message.
  *
  * The CLI answers a limit without reaching the API: it writes one
@@ -1415,10 +1458,20 @@ cc_first_text(JsonObject *message)
  * in hand.  ai-glib owns both halves so that the agent and the
  * supervisor above it read the same answer rather than each writing
  * their own matcher against a sentence somebody may reword.
+ *
+ * @line_obj is the whole line, for its "error": the CLI writes a login
+ * that is gone in the same synthetic shape, and that is a refusal of a
+ * different kind (cc_line_error_is_not_a_limit()).  Read as a limit it
+ * was reported as "the session usage limit is reached" with the CLI's
+ * own words dropped, once the non-streaming path read stream-json.
  */
 static gboolean
-cc_message_is_session_limit(JsonObject *msg_obj, gint64 now, gint64 *reset_out)
-{
+cc_message_is_session_limit(
+    JsonObject *line_obj,
+    JsonObject *msg_obj,
+    gint64      now,
+    gint64     *reset_out
+){
     JsonObject *usage_obj;
     const gchar *model;
     gint64 input_tokens = 0;
@@ -1442,6 +1495,9 @@ cc_message_is_session_limit(JsonObject *msg_obj, gint64 now, gint64 *reset_out)
 
     if (!ai_session_limit_looks_synthetic(model, input_tokens, output_tokens,
                                           cache_creation, cache_read))
+        return FALSE;
+
+    if (cc_line_error_is_not_a_limit(line_obj))
         return FALSE;
 
     /*
@@ -1492,7 +1548,7 @@ ai_claude_code_line_is_session_limit(
 
     msg_obj = ai_json_get_object(obj, "message");
 
-    return cc_message_is_session_limit(msg_obj, now, reset_out);
+    return cc_message_is_session_limit(obj, msg_obj, now, reset_out);
 }
 
 gboolean
@@ -1511,15 +1567,18 @@ ai_claude_code_client_get_session_limit(
 }
 
 static void
-cc_note_session_limit(AiClaudeCodeClient *self, JsonObject *msg_obj)
-{
+cc_note_session_limit(
+    AiClaudeCodeClient *self,
+    JsonObject         *line_obj,
+    JsonObject         *msg_obj
+){
     gint64 reset = 0;
 
     if (self == NULL || msg_obj == NULL)
         return;
 
     if (!cc_message_is_session_limit(
-            msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
+            line_obj, msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
         return;
 
     self->session_limited = TRUE;
@@ -1931,7 +1990,7 @@ cc_transcript_take_line(
          * (cc_transcript_apply_limit()).
          */
         if (cc_message_is_session_limit(
-                msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
+                obj, msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
         {
             transcript->session_limited = TRUE;
             transcript->session_limit_reset = reset;
@@ -2642,7 +2701,7 @@ ai_claude_code_client_parse_stream_events(
 
         cc_note_turn_line(response, out_events);
 
-        cc_note_session_limit(self, msg_obj);
+        cc_note_session_limit(self, obj, msg_obj);
 
         if (response != NULL)
             cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);

@@ -252,6 +252,46 @@ test_an_ordinary_turn_is_not_classified(void)
 }
 
 /*
+ * The line's "error" decides between failures that share the synthetic
+ * shape.  A login that is gone ("authentication_failed", the line a real
+ * `claude -p --output-format stream-json` wrote) is not the limit; the
+ * same shape naming "rate_limit" is.  A line with no "error" -- the
+ * transcript on disk above has none -- is judged on its shape alone.
+ */
+#define SYNTHETIC_LINE(error_member) \
+    "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\"," \
+    "\"model\":\"<synthetic>\",\"role\":\"assistant\"," \
+    "\"type\":\"message\",\"content\":[{\"type\":\"text\"," \
+    "\"text\":\"Failed to authenticate: this login reached its time " \
+    "limit and cannot be renewed.\"}]},\"session_id\":\"s1\"" \
+    error_member ",\"is_api_error_message\":true}"
+
+static void
+test_the_line_error_decides(void)
+{
+    gint64 reset = 777;
+
+    g_assert_false(ai_claude_code_line_is_session_limit(
+        SYNTHETIC_LINE(",\"error\":\"authentication_failed\""),
+        NOON_UTC, &reset));
+    g_assert_false(ai_claude_code_line_is_session_limit(
+        SYNTHETIC_LINE(",\"error\":\"invalid_request\""), NOON_UTC, &reset));
+    g_assert_false(ai_claude_code_line_is_session_limit(
+        SYNTHETIC_LINE(",\"error\":\"server_error\""), NOON_UTC, &reset));
+    g_assert_cmpint(reset, ==, 777);
+
+    g_assert_true(ai_claude_code_line_is_session_limit(
+        SYNTHETIC_LINE(",\"error\":\"rate_limit\""), NOON_UTC, &reset));
+    g_assert_true(ai_claude_code_line_is_session_limit(
+        SYNTHETIC_LINE(",\"error\":\"billing_error\""), NOON_UTC, &reset));
+    g_assert_true(ai_claude_code_line_is_session_limit(
+        SYNTHETIC_LINE(""), NOON_UTC, &reset));
+    /* Not a string: nothing is ruled out. */
+    g_assert_true(ai_claude_code_line_is_session_limit(
+        SYNTHETIC_LINE(",\"error\":true"), NOON_UTC, &reset));
+}
+
+/*
  * A limit whose message does not name a reset is still a limit, with an
  * unknown reset rather than none -- the two mean different things to
  * every layer above and must not collapse.
@@ -471,6 +511,8 @@ main(int argc, char *argv[])
                     test_a_real_transcript_line_is_classified);
     g_test_add_func("/session-limit/ordinary-turn-not-classified",
                     test_an_ordinary_turn_is_not_classified);
+    g_test_add_func("/session-limit/the-line-error-decides",
+                    test_the_line_error_decides);
     g_test_add_func("/session-limit/limit-without-a-reset",
                     test_a_limit_without_a_stated_reset);
 

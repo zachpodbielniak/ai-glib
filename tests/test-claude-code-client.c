@@ -2494,6 +2494,84 @@ test_session_limit_flag_is_per_run(void)
 	g_assert_cmpint(reset, ==, 0);
 }
 
+/*
+ * A login that is gone is not the session limit.  Claude Code writes it
+ * in the limit's shape -- a <synthetic> message, every token counter
+ * zero -- and says which failure it was only in the line's "error"
+ * ("authentication_failed").  Once the non-streaming paths read
+ * stream-json (ai-glib #23) they took it for the limit: the turn ended
+ * as AI_ERROR_SESSION_LIMIT, "the session usage limit is reached", with
+ * the CLI's own words dropped, so everything above parked the agent for
+ * a reset that was never coming instead of saying it was signed out.
+ * The real lines (LOGIN_ENDED_ASSISTANT/RESULT above), on every path.
+ */
+typedef struct
+{
+	const gchar *path;
+	TurnMode     mode;
+} LoginEndedTurn;
+
+static const LoginEndedTurn login_ended_turns[] = {
+	{ "/ai-glib/claude-code-client/login-ended/sync", TURN_SYNC },
+	{ "/ai-glib/claude-code-client/login-ended/chat", TURN_CHAT },
+	{ "/ai-glib/claude-code-client/login-ended/stream", TURN_STREAM }
+};
+
+static void
+test_login_ended_is_not_a_session_limit(gconstpointer data)
+{
+	const LoginEndedTurn *turn = data;
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autofree gchar *transcript = NULL;
+	guint runs;
+
+	transcript = g_strconcat(TURN_TEXT_INIT, LOGIN_ENDED_ASSISTANT, "\n",
+	                         LOGIN_ENDED_RESULT, "\n", NULL);
+	runs = run_fake_turn(turn->mode, transcript, 1, &result);
+
+	g_assert_null(result.response);
+	g_assert_error(result.error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_true(g_str_has_prefix(result.error->message,
+	                               "CLI error: " LOGIN_ENDED_TEXT));
+	g_assert_null(strstr(result.error->message, "session usage limit"));
+	g_assert_cmpuint(runs, ==, 1);
+	g_clear_error(&result.error);
+}
+
+/*
+ * The same, on the parsers alone: neither marks the client limited, so
+ * ai_claude_code_client_get_session_limit() does not report a limit a
+ * supervisor would wait out.
+ */
+static void
+test_login_ended_leaves_the_flag_clear(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+	g_autoptr(AiResponse) stream_response = ai_response_new("id", "sonnet");
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiResponse) response = NULL;
+	g_autofree gchar *transcript = NULL;
+	gint64 reset = -1;
+
+	/* streamed */
+	parse_one_line(client, LOGIN_ENDED_ASSISTANT, stream_response);
+	g_assert_false(ai_claude_code_client_get_session_limit(
+		AI_CLI_CLIENT(client), &reset));
+
+	/* the whole transcript, as the non-streaming paths read it */
+	transcript = g_strconcat(TURN_TEXT_INIT, LOGIN_ENDED_ASSISTANT, "\n",
+	                         LOGIN_ENDED_RESULT, "\n", NULL);
+	response = klass->parse_json_output(AI_CLI_CLIENT(client), transcript,
+	                                    &error);
+	g_assert_null(response);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(error->message, ==, "CLI error: " LOGIN_ENDED_TEXT);
+	g_assert_false(ai_claude_code_client_get_session_limit(
+		AI_CLI_CLIENT(client), &reset));
+	g_assert_cmpint(reset, ==, 0);
+}
+
 int
 main(
 	int   argc,
@@ -2641,6 +2719,16 @@ main(
 	}
 	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-is-per-run",
 	                test_session_limit_flag_is_per_run);
+	{
+		gsize i;
+
+		for (i = 0; i < G_N_ELEMENTS(login_ended_turns); i++)
+			g_test_add_data_func(login_ended_turns[i].path,
+			                     &login_ended_turns[i],
+			                     test_login_ended_is_not_a_session_limit);
+	}
+	g_test_add_func("/ai-glib/claude-code-client/login-ended-flag-clear",
+	                test_login_ended_leaves_the_flag_clear);
 
 	return g_test_run();
 }
