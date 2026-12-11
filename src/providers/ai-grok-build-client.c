@@ -651,6 +651,26 @@ grok_set_error_from_object(JsonObject *obj, GError **error)
 }
 
 /*
+ * Whether an object reports a failed turn without saying so in "type" or
+ * "is_error".  grok's --output-format json carries a failed prompt's
+ * reason (an API 403, say) as a top-level "error" -- a string, or an API
+ * envelope's object -- and exits 1; a successful run has no "error"
+ * member.  Read as a response it was an empty answer, which chat_async
+ * returned as a success or re-prompted for a summary (VENTURE #205).
+ */
+static gboolean
+grok_object_carries_error(JsonObject *obj)
+{
+    const gchar *text;
+
+    if (ai_json_get_object(obj, "error") != NULL)
+        return TRUE;
+
+    text = ai_json_get_string(obj, "error", NULL);
+    return text != NULL && text[0] != '\0';
+}
+
+/*
  * Load @candidate and return the JSON object it carries, or NULL.
  *
  * Three things make this less obvious than it looks:
@@ -813,7 +833,8 @@ ai_grok_build_client_parse_json_output(
      */
     type = ai_json_get_string(obj, "type", NULL);
     if (g_strcmp0(type, "error") == 0 ||
-        ai_json_get_boolean(obj, "is_error", FALSE))
+        ai_json_get_boolean(obj, "is_error", FALSE) ||
+        grok_object_carries_error(obj))
     {
         grok_set_error_from_object(obj, error);
         return NULL;
@@ -1178,7 +1199,9 @@ ai_grok_build_client_parse_stream_events(
         return FALSE;
     type = ai_json_get_string(obj, "type", NULL);
 
-    if (g_strcmp0(type, "error") == 0)
+    /* An untyped line with an "error" member: see grok_object_carries_error(). */
+    if (g_strcmp0(type, "error") == 0 ||
+        (type == NULL && grok_object_carries_error(obj)))
     {
         grok_set_error_from_object(obj, error);
         ai_response_set_stop_reason(response, AI_STOP_REASON_ERROR);
