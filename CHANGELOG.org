@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* Unreleased
+
+** Fixed
+- Native usage/history reports (=ai_cli_client_query_report()=): the reader waits on the CLI's pipe and the cancellable with =g_poll()= instead of sleeping 5 ms between reads, and searches only newly read bytes for the end of a line. A large reply no longer runs out the process timeout because of those sleeps. (#287)
+
 * 0.19.1 - 2026-12-10
 
 ** Fixed

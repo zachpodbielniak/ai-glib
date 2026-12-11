@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "config.h"
+#include <errno.h>
 #include <math.h>
 #include <string.h>
 #include <glib/gstdio.h>
+#include <gio/gunixinputstream.h>
 #include "core/ai-cli-report-private.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-error.h"
@@ -21,6 +23,7 @@ typedef struct {
 	GCancellable *cancel;
 	gint64 deadline;
 	gsize received;
+	gsize scanned; /* leading bytes of pending known to hold no newline */
 	guint id;
 } ReportRpc;
 
@@ -31,6 +34,37 @@ report_timeout(AiCliClient *client)
 	return configured > 0 ? MIN(configured, REPORT_TIMEOUT_MS) : REPORT_TIMEOUT_MS;
 }
 
+/* Blocks until the pipe is readable (or closed), the query is cancelled or
+ * the deadline passes. The caller's loop works out which one happened. */
+static gboolean
+rpc_wait(ReportRpc *rpc, GInputStream *stream, GError **error)
+{
+	GPollFD fds[2];
+	guint count = 1;
+	gboolean has_cancel_fd;
+	gint64 remaining = rpc->deadline - g_get_monotonic_time();
+	/* Round up so a sub-millisecond remainder does not spin. */
+	gint timeout = (gint)((MAX(remaining, 0) + 999) / 1000);
+	gint ready, saved_errno;
+	fds[0].fd = g_unix_input_stream_get_fd(G_UNIX_INPUT_STREAM(stream));
+	fds[0].events = G_IO_IN | G_IO_HUP | G_IO_ERR;
+	fds[0].revents = 0;
+	has_cancel_fd = g_cancellable_make_pollfd(rpc->cancel, &fds[1]);
+	if (has_cancel_fd) count++;
+	/* No descriptor to spare for the cancellable: wake to check it. */
+	else if (rpc->cancel != NULL) timeout = MIN(timeout, 100);
+	ready = g_poll(fds, count, timeout);
+	saved_errno = errno;
+	if (has_cancel_fd) g_cancellable_release_fd(rpc->cancel);
+	if (ready < 0 && saved_errno != EINTR)
+	{
+		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved_errno),
+			"Waiting for native report failed: %s", g_strerror(saved_errno));
+		return FALSE;
+	}
+	return TRUE;
+}
+
 /* Reads one bounded frame without blocking beyond cancellation or deadline. */
 static gchar *
 rpc_line(ReportRpc *rpc, GError **error)
@@ -38,7 +72,9 @@ rpc_line(ReportRpc *rpc, GError **error)
 	GInputStream *stream = g_subprocess_get_stdout_pipe(rpc->process);
 	while (TRUE)
 	{
-		gchar *newline = strchr(rpc->pending->str, '\n');
+		/* Only bytes appended since the last pass can hold the newline. */
+		gchar *newline = memchr(rpc->pending->str + rpc->scanned, '\n',
+			rpc->pending->len - rpc->scanned);
 		gchar buffer[4096];
 		gssize size;
 		g_autoptr(GError) read_error = NULL;
@@ -58,9 +94,11 @@ rpc_line(ReportRpc *rpc, GError **error)
 			gsize len = (gsize)(newline - rpc->pending->str);
 			gchar *line = g_strndup(rpc->pending->str, len);
 			g_string_erase(rpc->pending, 0, len + 1);
+			rpc->scanned = 0;
 			return line;
 		}
-		if (!G_IS_POLLABLE_INPUT_STREAM(stream))
+		rpc->scanned = rpc->pending->len;
+		if (!G_IS_POLLABLE_INPUT_STREAM(stream) || !G_IS_UNIX_INPUT_STREAM(stream))
 		{
 			g_set_error_literal(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED, "Reporting requires pollable subprocess pipes");
 			return NULL;
@@ -81,7 +119,10 @@ rpc_line(ReportRpc *rpc, GError **error)
 			g_set_error_literal(error, AI_ERROR, AI_ERROR_CLI_EXECUTION, "Native reporting process closed before replying");
 			return NULL;
 		}
-		else if (g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK)) g_usleep(5000);
+		else if (g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
+		{
+			if (!rpc_wait(rpc, stream, error)) return NULL;
+		}
 		else { g_propagate_error(error, g_steal_pointer(&read_error)); return NULL; }
 	}
 }
