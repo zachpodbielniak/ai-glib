@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -267,12 +268,17 @@ test_executor_glob (void)
 
     exec = ai_tool_executor_new ();
 
-    /* Create a known temp file ending in .tmp so glob can find it */
-    fd = g_file_open_tmp ("ai-glib-glob-test-XXXXXX.tmp", &tmp_path, &err);
+    /*
+     * Create a known file ending in .tmp in a directory of its own.  The
+     * walk stops after WALK_MAX_ENTRIES, so globbing the shared temporary
+     * directory fails on a host whose /tmp holds more than that.
+     */
+    tmp_dir = g_dir_make_tmp ("ai-glib-glob-test-XXXXXX", &err);
     g_assert_no_error (err);
+    tmp_path = g_build_filename (tmp_dir, "ai-glib-glob-test-file.tmp", NULL);
+    fd = g_open (tmp_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    g_assert_cmpint (fd, >=, 0);
     close (fd);
-
-    tmp_dir = g_path_get_dirname (tmp_path);
 
     json = g_strdup_printf (
         "{\"pattern\": \"ai-glib-glob-test-*.tmp\", \"path\": \"%s\"}",
@@ -284,7 +290,8 @@ test_executor_glob (void)
     g_assert_nonnull (result);
     g_assert_true (g_strstr_len (result, -1, ".tmp") != NULL);
 
-    g_unlink (tmp_path);
+    g_assert_cmpint (g_unlink (tmp_path), ==, 0);
+    g_assert_cmpint (g_rmdir (tmp_dir), ==, 0);
 }
 
 /* A search over a large tree has to stop when its turn is cancelled. A voice
