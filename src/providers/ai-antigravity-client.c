@@ -1421,7 +1421,7 @@ on_retry_communicate_complete(
 	AiCliClientClass *klass;
 	AiResponse *response = NULL;
 
-	if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result,
+	if (!ai_subprocess_communicate_tail_finish(G_SUBPROCESS(source), result,
 						   &stdout_data, &stderr_data,
 						   &error))
 	{
@@ -1528,7 +1528,7 @@ attempt_text_retry(
 	g_debug("antigravity: no text in response, re-prompting for summary "
 		"(conversation=%s)", sid);
 
-	g_subprocess_communicate_utf8_async(
+	ai_subprocess_communicate_tail_async(
 		rproc, retry_stdin, NULL, on_retry_communicate_complete, retry);
 
 	return TRUE;
@@ -1547,7 +1547,7 @@ on_chat_communicate_complete(
 	AiCliClientClass *klass;
 	AiResponse *response;
 
-	if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result,
+	if (!ai_subprocess_communicate_tail_finish(G_SUBPROCESS(source), result,
 						   &stdout_data, &stderr_data,
 						   &error))
 	{
@@ -1593,18 +1593,24 @@ on_chat_communicate_complete(
 			return;
 		}
 
+		/* The CLI's own words, then what the exit and stderr add. */
+		ai_cli_client_append_exit_detail(error, data->subprocess,
+						 stderr_data);
 		g_task_return_error(data->task, g_steal_pointer(&error));
 		chat_async_data_free(data);
 		return;
 	}
 
+	/*
+	 * Nothing on stdout: "CLI failed (exit N; stderr: <tail>)", or
+	 * "signal N" -- an exit status asked of a signal is a critical.
+	 */
 	if (!g_subprocess_get_successful(data->subprocess))
 	{
-		g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-					"CLI exited with status %d: %s",
-					g_subprocess_get_exit_status(data->subprocess),
-					(stderr_data != NULL && stderr_data[0] != '\0')
-					? stderr_data : "Unknown error");
+		g_task_return_error(data->task,
+			ai_cli_client_new_exit_error(data->subprocess,
+						     AI_ERROR_CLI_EXECUTION,
+						     stderr_data, NULL));
 	}
 	else
 	{
@@ -1686,7 +1692,7 @@ ai_antigravity_client_chat_async(
 	data->subprocess = g_object_ref(subprocess);
 	data->stdin_data = stdin_data;
 
-	g_subprocess_communicate_utf8_async(subprocess, data->stdin_data,
+	ai_subprocess_communicate_tail_async(subprocess, data->stdin_data,
 					    cancellable,
 					    on_chat_communicate_complete, data);
 }

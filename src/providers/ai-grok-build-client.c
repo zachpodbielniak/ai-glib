@@ -21,6 +21,7 @@
 #include "providers/ai-grok-home-overlay.h"
 #include "providers/ai-grok-build-client-internal.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-subprocess-util.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-json-util.h"
 #include "core/ai-error.h"
@@ -1878,7 +1879,7 @@ on_retry_communicate_complete(
     AiCliClientClass *klass;
     AiResponse *response = NULL;
 
-    if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result,
+    if (!ai_subprocess_communicate_tail_finish(G_SUBPROCESS(source), result,
                                                &stdout_data, &stderr_data,
                                                &error))
     {
@@ -1994,7 +1995,7 @@ attempt_text_retry(
     g_debug("grok-build: no text in response, re-prompting for summary "
               "(session=%s)", sid);
 
-    g_subprocess_communicate_utf8_async(
+    ai_subprocess_communicate_tail_async(
         rproc,
         "Provide a concise plain-text summary of what you just did. "
         "Do NOT use any tools.",
@@ -2016,7 +2017,7 @@ on_chat_communicate_complete(
     AiCliClientClass *klass;
     AiResponse *response;
 
-    if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result,
+    if (!ai_subprocess_communicate_tail_finish(G_SUBPROCESS(source), result,
                                                &stdout_data, &stderr_data,
                                                &error))
     {
@@ -2075,20 +2076,24 @@ on_chat_communicate_complete(
             return;
         }
 
-        /* Parsed as an error — report that, not the exit status. */
+        /*
+         * Parsed as an error — report that, not the exit status, and
+         * then what the exit and stderr add to it.
+         */
+        ai_cli_client_append_exit_detail(error, data->subprocess,
+                                         stderr_data);
         g_task_return_error(data->task, g_steal_pointer(&error));
         chat_async_data_free(data);
         return;
     }
 
-    /* Nothing on stdout: the exit status is all we have. */
+    /* Nothing on stdout: the exit status and stderr are all we have. */
     if (!g_subprocess_get_successful(data->subprocess))
     {
-        g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-                                "CLI exited with status %d: %s",
-                                g_subprocess_get_exit_status(data->subprocess),
-                                (stderr_data != NULL && stderr_data[0] != '\0')
-                                ? stderr_data : "Unknown error");
+        g_task_return_error(data->task,
+            ai_cli_client_new_exit_error(data->subprocess,
+                                         AI_ERROR_CLI_EXECUTION,
+                                         stderr_data, NULL));
     }
     else
     {
@@ -2181,7 +2186,7 @@ ai_grok_build_client_chat_async(
     data->stdin_data = stdin_data;  /* ownership transferred */
 
     /* Start async communication — pipe the prompt via stdin */
-    g_subprocess_communicate_utf8_async(subprocess, data->stdin_data,
+    ai_subprocess_communicate_tail_async(subprocess, data->stdin_data,
                                         cancellable,
                                         on_chat_communicate_complete, data);
 }

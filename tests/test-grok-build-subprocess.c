@@ -1205,6 +1205,226 @@ test_stream_error_line(void)
 	stub_free(stub);
 }
 
+/* ----------------------------------------------------------------
+ * The exit status and the tail of stderr (VENTURE #205)
+ * ---------------------------------------------------------------- */
+
+/*
+ * The failure every path must report: exit 3, a reason on stderr, and
+ * nothing on stdout.
+ */
+static void
+stage_exit_3(Stub *stub)
+{
+	stub_set(stub, "stderr", "grok: upstream model overloaded\n");
+	stub_set(stub, "exit", "3\n");
+}
+
+static void
+assert_exit_3(const GError *error)
+{
+	g_assert_nonnull(error);
+	g_assert_cmpint(error->domain, ==, AI_ERROR);
+	g_assert_nonnull(strstr(error->message, "exit 3"));
+	g_assert_nonnull(strstr(error->message, "upstream model overloaded"));
+}
+
+static void
+test_sync_exit_status_and_stderr(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(AiGrokBuildClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	g_autoptr(GError) error = NULL;
+	AiResponse *resp;
+
+	stage_exit_3(stub);
+	resp = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), messages,
+	                               NULL, &error);
+
+	g_assert_null(resp);
+	assert_exit_3(error);
+
+	g_list_free(messages);
+	stub_free(stub);
+}
+
+static void
+test_async_exit_status_and_stderr(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(AiGrokBuildClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	AsyncCtx ctx;
+
+	stage_exit_3(stub);
+	async_ctx_init(&ctx);
+	ai_provider_chat_async(AI_PROVIDER(client), messages, NULL, 4096,
+	                       NULL, NULL, on_chat_done, &ctx);
+	async_ctx_run(&ctx);
+
+	g_assert_null(ctx.response);
+	assert_exit_3(ctx.error);
+
+	async_ctx_clear(&ctx);
+	g_list_free(messages);
+	stub_free(stub);
+}
+
+static void
+test_stream_exit_status_and_stderr(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(AiGrokBuildClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	AsyncCtx ctx;
+
+	stage_exit_3(stub);
+	async_ctx_init(&ctx);
+	ai_streamable_chat_stream_async(AI_STREAMABLE(client), messages, NULL,
+	                                4096, NULL, NULL, on_stream_done, &ctx);
+	async_ctx_run(&ctx);
+
+	g_assert_null(ctx.response);
+	assert_exit_3(ctx.error);
+
+	async_ctx_clear(&ctx);
+	g_list_free(messages);
+	stub_free(stub);
+}
+
+/*
+ * The error line grok really printed for sandcat's 403, then exit 1 with
+ * a note on stderr.  The CLI's own reason leads; the exit status and the
+ * stderr tail follow it -- before, a parsed reason dropped both.
+ */
+static void
+test_sync_403_keeps_reason_and_adds_exit(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(AiGrokBuildClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	g_autoptr(GError) error = NULL;
+	AiResponse *resp;
+
+	stub_set(stub, "stdout",
+	         "{\"type\":\"result\",\"subtype\":\"error_during_execution\","
+	         "\"is_error\":true,\"errors\":[\"API error (status 403 "
+	         "Forbidden): permission-denied: I'm sorry, I can't help with "
+	         "that request.\"],\"session_id\":\"s\"}\n");
+	stub_set(stub, "stderr", "turn.terminal_failure error_type=api\n");
+	stub_set(stub, "exit", "1\n");
+
+	resp = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), messages,
+	                               NULL, &error);
+
+	g_assert_null(resp);
+	g_assert_nonnull(error);
+	g_assert_nonnull(strstr(error->message, "permission-denied: I'm sorry, "
+	                                        "I can't help with that request."));
+	g_assert_nonnull(strstr(error->message, "(exit 1; stderr: "
+	                                        "turn.terminal_failure "
+	                                        "error_type=api)"));
+
+	g_list_free(messages);
+	stub_free(stub);
+}
+
+/*
+ * More than 4 KiB of stderr, with the 4 KiB cut landing on the second
+ * byte of a two-byte character: only the tail reaches the message, it
+ * is at most 4096 bytes, and the message is valid UTF-8.
+ *
+ * Layout: a marker, 6000 'x', "é" (C3 A9), 4095 'y'.  The last 4096
+ * bytes start at A9, a continuation byte, so the tail is the 4095 'y'.
+ */
+static void
+check_bounded_tail(const GError *error)
+{
+	const gchar *start;
+	gsize tail_len;
+	gsize i;
+
+	g_assert_nonnull(error);
+	g_assert_true(g_utf8_validate(error->message, -1, NULL));
+	g_assert_nonnull(strstr(error->message, "exit 3"));
+	g_assert_null(strstr(error->message, "HEAD-MARKER"));
+	g_assert_null(strstr(error->message, "xx"));
+
+	start = strstr(error->message, "stderr: ");
+	g_assert_nonnull(start);
+	start += strlen("stderr: ");
+	g_assert_true(g_str_has_suffix(start, ")"));
+	tail_len = strlen(start) - 1;
+
+	g_assert_cmpuint(tail_len, <=, 4096);
+	g_assert_cmpuint(tail_len, ==, 4095);
+	for (i = 0; i < tail_len; i++)
+		g_assert_cmpint(start[i], ==, 'y');
+}
+
+static gchar *
+big_stderr(void)
+{
+	GString *text = g_string_new("HEAD-MARKER\n");
+	guint i;
+
+	for (i = 0; i < 6000; i++)
+		g_string_append_c(text, 'x');
+	g_string_append(text, "\xc3\xa9");
+	for (i = 0; i < 4095; i++)
+		g_string_append_c(text, 'y');
+
+	return g_string_free(text, FALSE);
+}
+
+static void
+test_stderr_tail_is_bounded(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(AiGrokBuildClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	g_autofree gchar *text = big_stderr();
+	g_autoptr(GError) error = NULL;
+	AiResponse *resp;
+	AsyncCtx ctx;
+
+	stub_set(stub, "stderr", text);
+	stub_set(stub, "exit", "3\n");
+
+	/* Synchronous. */
+	resp = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), messages,
+	                               NULL, &error);
+	g_assert_null(resp);
+	check_bounded_tail(error);
+
+	/* The class's own chat_async. */
+	async_ctx_init(&ctx);
+	ai_provider_chat_async(AI_PROVIDER(client), messages, NULL, 4096,
+	                       NULL, NULL, on_chat_done, &ctx);
+	async_ctx_run(&ctx);
+	g_assert_null(ctx.response);
+	check_bounded_tail(ctx.error);
+	async_ctx_clear(&ctx);
+
+	/* The shared streaming reader. */
+	async_ctx_init(&ctx);
+	ai_streamable_chat_stream_async(AI_STREAMABLE(client), messages, NULL,
+	                                4096, NULL, NULL, on_stream_done, &ctx);
+	async_ctx_run(&ctx);
+	g_assert_null(ctx.response);
+	check_bounded_tail(ctx.error);
+	async_ctx_clear(&ctx);
+
+	g_list_free(messages);
+	stub_free(stub);
+}
+
 int
 main(
 	int   argc,
@@ -1262,6 +1482,17 @@ main(
 	                test_stream_result_only);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/error-line",
 	                test_stream_error_line);
+
+	g_test_add_func("/ai-glib/grok-build-subprocess/sync/exit-status-and-stderr",
+	                test_sync_exit_status_and_stderr);
+	g_test_add_func("/ai-glib/grok-build-subprocess/async/exit-status-and-stderr",
+	                test_async_exit_status_and_stderr);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/exit-status-and-stderr",
+	                test_stream_exit_status_and_stderr);
+	g_test_add_func("/ai-glib/grok-build-subprocess/sync/403-reason-and-exit",
+	                test_sync_403_keeps_reason_and_adds_exit);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stderr-tail-is-bounded",
+	                test_stderr_tail_is_bounded);
 
 	return g_test_run();
 }

@@ -33,6 +33,52 @@
 
 G_BEGIN_DECLS
 
+/*
+ * The most stderr a CLI call keeps: its last 4 KiB.  Enough for the
+ * reason a CLI gives when it fails; a child that writes megabytes of
+ * diagnostics costs the caller no more than this.
+ */
+#define AI_SUBPROCESS_STDERR_TAIL_MAX (4096)
+
+gchar *
+ai_subprocess_utf8_tail(
+    const gchar *data,
+    gssize       length,
+    gsize        max_bytes
+);
+
+void
+ai_subprocess_tail_append(
+    GString     *tail,
+    const gchar *data,
+    gsize        length,
+    gsize        max_bytes
+);
+
+/*
+ * g_subprocess_communicate_utf8_async() keeping only the tail of stderr.
+ * The finish function's signature matches the GLib one, and the result's
+ * source object is the subprocess, so a callback can swap one for the
+ * other.
+ */
+void
+ai_subprocess_communicate_tail_async(
+    GSubprocess         *subprocess,
+    const gchar         *stdin_data,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+);
+
+gboolean
+ai_subprocess_communicate_tail_finish(
+    GSubprocess   *subprocess,
+    GAsyncResult  *result,
+    gchar        **stdout_data,
+    gchar        **stderr_data,
+    GError       **error
+);
+
 /* Byte-preserving variant for arbitrary command output. */
 gboolean
 ai_subprocess_communicate_bounded(

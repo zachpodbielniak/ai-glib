@@ -1742,8 +1742,18 @@ test_failed_turn_reports_the_reason(gconstpointer data)
 
 	g_assert_null(result.response);
 	g_assert_error(result.error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
-	g_assert_cmpstr(result.error->message, ==,
-	                "CLI error: Reached maximum number of turns (1)");
+	/*
+	 * A non-zero exit adds its status after the reason (VENTURE #205),
+	 * except on the stream, which reports the failed line as soon as it
+	 * reads it -- before the CLI has exited.
+	 */
+	if (turn->exit_status != 0 && turn->mode != TURN_STREAM)
+		g_assert_cmpstr(result.error->message, ==,
+		                "CLI error: Reached maximum number of turns (1) "
+		                "(exit 1)");
+	else
+		g_assert_cmpstr(result.error->message, ==,
+		                "CLI error: Reached maximum number of turns (1)");
 	g_assert_cmpuint(runs, ==, 1);
 	g_clear_error(&result.error);
 }

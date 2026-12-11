@@ -23,6 +23,7 @@
 #include "core/ai-json-util.h"
 
 #include <errno.h>
+#include <string.h>
 #include <fcntl.h>
 #include <sys/statfs.h>
 #include <unistd.h>
@@ -1000,8 +1001,135 @@ ai_cli_client_format_exit_error(
         detail = "(no output on stderr or stdout)";
     }
 
-    return g_strdup_printf("CLI exited with status %d: %s",
-                           exit_status, detail);
+    {
+        g_autofree gchar *tail = ai_subprocess_utf8_tail(detail, -1,
+                                    AI_SUBPROCESS_STDERR_TAIL_MAX);
+
+        return g_strdup_printf("CLI exited with status %d: %s",
+                               exit_status, tail);
+    }
+}
+
+/*
+ * ai_cli_client_describe_exit:
+ * @subprocess: a #GSubprocess that has been waited for
+ * @stderr_data: (nullable): what it wrote on stderr
+ * @stdout_data: (nullable): what it wrote on stdout, used only when
+ *   stderr is empty; pass %NULL when stdout is already accounted for
+ *
+ * Describes how @subprocess failed, for the end of an error message:
+ * "exit 3; stderr: <text>", "signal 9", "exit 1; stdout: <text>".  The
+ * text is the last %AI_SUBPROCESS_STDERR_TAIL_MAX bytes, cut on a
+ * character boundary, with surrounding whitespace stripped.
+ *
+ * Returns: (transfer full) (nullable): the description, or %NULL when
+ *   the process succeeded -- a zero exit is not a failure to describe
+ */
+gchar *
+ai_cli_client_describe_exit(
+	GSubprocess *subprocess,
+	const gchar *stderr_data,
+	const gchar *stdout_data
+){
+	g_autofree gchar *status = NULL;
+	g_autofree gchar *tail = NULL;
+	const gchar *stream;
+	const gchar *text;
+
+	g_return_val_if_fail(G_IS_SUBPROCESS(subprocess), NULL);
+
+	/* A signal is not an exit status: asking for one is a critical. */
+	if (g_subprocess_get_if_signaled(subprocess))
+		status = g_strdup_printf("signal %d",
+		                         g_subprocess_get_term_sig(subprocess));
+	else if (g_subprocess_get_if_exited(subprocess) &&
+	         g_subprocess_get_exit_status(subprocess) != 0)
+		status = g_strdup_printf("exit %d",
+		                         g_subprocess_get_exit_status(subprocess));
+	else
+		return NULL;
+
+	/* Prefer stderr, where CLIs explain themselves; else stdout. */
+	stream = "stderr";
+	text   = stderr_data;
+	if (text == NULL || text[0] == '\0')
+	{
+		stream = "stdout";
+		text   = stdout_data;
+	}
+
+	if (text != NULL)
+	{
+		tail = ai_subprocess_utf8_tail(text, -1,
+		                               AI_SUBPROCESS_STDERR_TAIL_MAX);
+		g_strstrip(tail);
+	}
+
+	if (tail == NULL || tail[0] == '\0')
+		return g_steal_pointer(&status);
+
+	return g_strdup_printf("%s; %s: %s", status, stream, tail);
+}
+
+/*
+ * ai_cli_client_append_exit_detail:
+ * @error: (nullable): the error a failed run is reported with
+ * @subprocess: the #GSubprocess, waited for
+ * @stderr_data: (nullable): what it wrote on stderr
+ *
+ * Appends " (exit N; stderr: ...)" to @error's message when @subprocess
+ * failed.  For an error built from what the CLI printed on stdout -- its
+ * own error object -- this adds what only the exit and stderr know.
+ * Does nothing on a zero exit or a %NULL @error.
+ */
+void
+ai_cli_client_append_exit_detail(
+	GError      *error,
+	GSubprocess *subprocess,
+	const gchar *stderr_data
+){
+	g_autofree gchar *detail = NULL;
+	gchar *message;
+
+	if (error == NULL)
+		return;
+
+	detail = ai_cli_client_describe_exit(subprocess, stderr_data, NULL);
+	if (detail == NULL)
+		return;
+
+	message = g_strdup_printf("%s (%s)", error->message, detail);
+	g_free(error->message);
+	error->message = message;
+}
+
+/*
+ * ai_cli_client_new_exit_error:
+ * @subprocess: the failed #GSubprocess, waited for
+ * @code: the #AiError code
+ * @stderr_data: (nullable): what it wrote on stderr
+ * @stdout_data: (nullable): what it wrote on stdout, the fallback
+ *
+ * The error for a CLI that failed without a message of its own on
+ * stdout: "CLI failed (exit 3; stderr: <tail>)".
+ *
+ * Returns: (transfer full): a new #GError in %AI_ERROR
+ */
+GError *
+ai_cli_client_new_exit_error(
+	GSubprocess *subprocess,
+	gint         code,
+	const gchar *stderr_data,
+	const gchar *stdout_data
+){
+	g_autofree gchar *detail = NULL;
+
+	detail = ai_cli_client_describe_exit(subprocess, stderr_data,
+	                                     stdout_data);
+	if (detail == NULL)
+		return g_error_new_literal(AI_ERROR, code, "CLI failed");
+
+	return g_error_new(AI_ERROR, code, "CLI failed (%s)", detail);
 }
 
 #define AI_CLI_ERROR_LINE_MAX 512
@@ -1908,8 +2036,6 @@ ai_cli_client_chat_sync_pipeline(
     /* Check exit status */
     if (!g_subprocess_get_successful(subprocess))
     {
-        gint              exit_status;
-        g_autofree gchar *msg = NULL;
 
         /*
          * A failing CLI usually explains itself in its own output format
@@ -1935,24 +2061,22 @@ ai_cli_client_chat_sync_pipeline(
                 parse_error->domain == AI_ERROR &&
                 parse_error->code == AI_ERROR_CLI_EXECUTION)
             {
+                /* The CLI's own words, then what the exit adds. */
+                ai_cli_client_append_exit_detail(parse_error, subprocess,
+                                                 stderr_data);
                 g_propagate_error(error, g_steal_pointer(&parse_error));
                 return NULL;
             }
         }
 
-		/* A signal is not an exit status; querying it as one emits a GLib
-		 * critical, turning a child crash into a crash in its host. */
-		if (g_subprocess_get_if_signaled(subprocess))
-		{
-			g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-				"CLI terminated by signal %d", g_subprocess_get_term_sig(subprocess));
-			return NULL;
-		}
-        exit_status = g_subprocess_get_exit_status(subprocess);
-        msg = ai_cli_client_format_exit_error(exit_status,
-                                              stderr_data,
-                                              stdout_data);
-        g_set_error_literal(error, AI_ERROR, AI_ERROR_CLI_EXECUTION, msg);
+        /*
+         * Nothing on stdout said why: the exit status (or signal) and
+         * the tail of stderr are the message.  describe_exit asks about
+         * a signal before an exit status, which would be a critical.
+         */
+        g_propagate_error(error,
+            ai_cli_client_new_exit_error(subprocess, AI_ERROR_CLI_EXECUTION,
+                                         stderr_data, stdout_data));
         return NULL;
     }
 
@@ -3837,9 +3961,8 @@ on_stream_stderr(GObject *source, GAsyncResult *result, gpointer data)
     if (error != NULL) { stream_run_finish_once(run, NULL, g_steal_pointer(&error)); return; }
     if (size > 0)
     {
-        g_string_append_len(run->stderr_text, text, size);
-        if (run->stderr_text->len > 8192)
-            g_string_erase(run->stderr_text, 0, run->stderr_text->len - 8192);
+        ai_subprocess_tail_append(run->stderr_text, text, size,
+                                  AI_SUBPROCESS_STDERR_TAIL_MAX);
         stream_run_read_stderr(run);
     }
     else stream_run_maybe_complete(run);
@@ -3865,6 +3988,24 @@ on_stream_wait(GObject *source, GAsyncResult *result, gpointer data)
     run->process_exited = TRUE;
     stream_run_maybe_complete(run);
 }
+/*
+ * The error for a streamed run whose CLI failed: "CLI failed (exit N;
+ * stderr: <tail>)".  The rolling buffer holds raw bytes; the tail is cut
+ * on a character boundary here.
+ */
+static GError *
+stream_run_exit_error(StreamRun *run)
+{
+    g_autofree gchar *tail = NULL;
+
+    tail = ai_subprocess_utf8_tail(run->stderr_text->str,
+                                   (gssize)run->stderr_text->len,
+                                   AI_SUBPROCESS_STDERR_TAIL_MAX);
+
+    return ai_cli_client_new_exit_error(run->subprocess,
+                                        AI_ERROR_CLI_EXECUTION, tail, NULL);
+}
+
 static void
 stream_run_maybe_complete(StreamRun *run)
 {
@@ -3874,9 +4015,7 @@ stream_run_maybe_complete(StreamRun *run)
     if (AI_CLI_CLIENT_GET_CLASS(run->client)->check_exit_status &&
         !g_subprocess_get_successful(run->subprocess))
     {
-        stream_run_finish_once(run, NULL,
-            g_error_new(AI_ERROR, AI_ERROR_CLI_EXECUTION, "CLI failed: %s",
-                        run->stderr_text->len ? run->stderr_text->str : "unsuccessful process exit"));
+        stream_run_finish_once(run, NULL, stream_run_exit_error(run));
         return;
     }
     /*
@@ -3891,9 +4030,7 @@ stream_run_maybe_complete(StreamRun *run)
         (run->response == NULL ||
          ai_response_get_content_blocks(run->response) == NULL))
     {
-        stream_run_finish_once(run, NULL,
-            g_error_new(AI_ERROR, AI_ERROR_CLI_EXECUTION, "CLI failed: %s",
-                        run->stderr_text->str));
+        stream_run_finish_once(run, NULL, stream_run_exit_error(run));
         return;
     }
     stream_run_complete(run);

@@ -27,6 +27,34 @@ gchar *ai_cli_user_event(GList *messages, const gchar *text, const gchar *uuid);
 gboolean
 ai_cli_client_mcp_config_has_host(const gchar *path, gboolean toml);
 
+/*
+ * How a CLI that failed says so.  Every failed run's GError ends with
+ * " (exit N; stderr: <last 4 KiB>)" -- or "signal N" -- whatever the
+ * message before it came from.  See docs/api-reference/ai-cli-client.org
+ * ("Failure messages").
+ */
+gchar *
+ai_cli_client_describe_exit(
+    GSubprocess *subprocess,
+    const gchar *stderr_data,
+    const gchar *stdout_data
+);
+
+void
+ai_cli_client_append_exit_detail(
+    GError      *error,
+    GSubprocess *subprocess,
+    const gchar *stderr_data
+);
+
+GError *
+ai_cli_client_new_exit_error(
+    GSubprocess *subprocess,
+    gint         code,
+    const gchar *stderr_data,
+    const gchar *stdout_data
+);
+
 gchar *
 ai_cli_client_project_message(AiMessage *message);
 

@@ -324,7 +324,10 @@ static void test_subprocess(gconstpointer data)
         if (mode == 8) g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
         else g_assert_error(error, AI_ERROR, expected);
         if (mode == 9) g_assert_nonnull(strstr(error->message, "authentication-failed"));
-        if (mode >= 11) g_assert_cmpstr(error->message, ==, REFUSAL);
+        /* The synchronous path adds the exit status (VENTURE #205); the
+         * stream reports the refusal line before the CLI exits. */
+        if (mode == 11) g_assert_cmpstr(error->message, ==, REFUSAL " (exit 1)");
+        else if (mode >= 12) g_assert_cmpstr(error->message, ==, REFUSAL);
     }
     else
     {

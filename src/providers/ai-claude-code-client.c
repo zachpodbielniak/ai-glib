@@ -19,6 +19,7 @@
 #include "providers/ai-claude-code-client-internal.h"
 #include "providers/ai-claude-launch.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-subprocess-util.h"
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-json-util.h"
 #include "providers/ai-claude-sandbox-private.h"
@@ -3175,7 +3176,7 @@ on_retry_communicate_complete(
     AiCliClientClass *klass;
     AiResponse *response = NULL;
 
-    if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result,
+    if (!ai_subprocess_communicate_tail_finish(G_SUBPROCESS(source), result,
                                                &stdout_data, &stderr_data,
                                                &error))
     {
@@ -3305,7 +3306,7 @@ attempt_text_retry(
     g_debug("claude-code: no text in response, re-prompting for summary "
               "(session=%s)", sid);
 
-    g_subprocess_communicate_utf8_async(
+    ai_subprocess_communicate_tail_async(
         rproc,
         "Provide a concise plain-text summary of what you just did. "
         "Do NOT use any tools.",
@@ -3341,7 +3342,7 @@ on_chat_communicate_complete(
     AiCliClientClass *klass;
     AiResponse *response;
 
-    if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result,
+    if (!ai_subprocess_communicate_tail_finish(G_SUBPROCESS(source), result,
                                                &stdout_data, &stderr_data, &error))
     {
 		/* Cancelling communication closes pipes but does not terminate the child. */
@@ -3355,7 +3356,6 @@ on_chat_communicate_complete(
     /* Check exit status */
     if (!g_subprocess_get_successful(data->subprocess))
     {
-        gint exit_status = g_subprocess_get_exit_status(data->subprocess);
         gint error_code = AI_ERROR_CLI_EXECUTION;
 
         /*
@@ -3409,6 +3409,9 @@ on_chat_communicate_complete(
             if (parsed == NULL &&
                 g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
             {
+                /* The CLI's own words, then what the exit and stderr add. */
+                ai_cli_client_append_exit_detail(error, data->subprocess,
+                                                 stderr_data);
                 fork_turn_failed(data);
                 g_task_return_error(data->task, g_steal_pointer(&error));
                 chat_async_data_free(data);
@@ -3428,11 +3431,14 @@ on_chat_communicate_complete(
             error_code = AI_ERROR_CONTEXT_LENGTH_EXCEEDED;
         }
 
+        /*
+         * "CLI failed (exit N; stderr: <tail>)" -- or "signal N", which
+         * asking for an exit status would have turned into a critical.
+         */
         fork_turn_failed(data);
-        g_task_return_new_error(data->task, AI_ERROR, error_code,
-                                "CLI exited with status %d: %s",
-                                exit_status,
-                                stderr_data != NULL ? stderr_data : "Unknown error");
+        g_task_return_error(data->task,
+            ai_cli_client_new_exit_error(data->subprocess, error_code,
+                                         stderr_data, NULL));
         chat_async_data_free(data);
         return;
     }
@@ -3591,7 +3597,7 @@ ai_claude_code_client_chat_async(
     data->fork_turn = ai_cli_client_fork_turn_begin(AI_CLI_CLIENT(self));
 
     /* Start async communication — pipe prompt via stdin */
-    g_subprocess_communicate_utf8_async(subprocess, data->stdin_data,
+    ai_subprocess_communicate_tail_async(subprocess, data->stdin_data,
                                         cancellable,
                                         on_chat_communicate_complete, data);
 }

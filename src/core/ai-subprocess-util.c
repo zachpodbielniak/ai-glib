@@ -1,5 +1,5 @@
 /*
- * ai-subprocess-util.c - bounded synchronous subprocess communication
+ * ai-subprocess-util.c - bounded subprocess communication
  *
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -162,12 +162,13 @@ subprocess_communicate_bounded(
 
     g_main_context_push_thread_default(context);
 
+    /* Only a tail of stderr is kept: see ai_subprocess_communicate_tail_async(). */
     if (utf8)
-        g_subprocess_communicate_utf8_async(subprocess,
-                                        stdin_data,
-                                        read_cancellable,
-                                        on_bounded_comm_finished,
-                                        &state);
+        ai_subprocess_communicate_tail_async(subprocess,
+                                             stdin_data,
+                                             read_cancellable,
+                                             on_bounded_comm_finished,
+                                             &state);
     else
         g_subprocess_communicate_async(subprocess, (GBytes *)stdin_data,
                                        read_cancellable,
@@ -205,9 +206,9 @@ subprocess_communicate_bounded(
     }
 
     if (utf8)
-        ok = g_subprocess_communicate_utf8_finish(subprocess, state.result,
-                                              &out_buf, &err_buf,
-                                              &comm_error);
+        ok = ai_subprocess_communicate_tail_finish(subprocess, state.result,
+                                                  &out_buf, &err_buf,
+                                                  &comm_error);
     else
         ok = g_subprocess_communicate_finish(subprocess, state.result,
                                              &out_bytes, &err_bytes, &comm_error);
@@ -257,10 +258,13 @@ subprocess_communicate_bounded(
  *   deadline (the caller's @cancellable is then the only bound)
  * @cancellable: (nullable): a #GCancellable
  * @stdout_data: (out) (optional): captured stdout
- * @stderr_data: (out) (optional): captured stderr
+ * @stderr_data: (out) (optional): the last %AI_SUBPROCESS_STDERR_TAIL_MAX
+ *   bytes of stderr, cut on a character boundary and made valid UTF-8
  * @error: (out) (optional): return location for a #GError
  *
- * Like g_subprocess_communicate_utf8(), but guaranteed to return.
+ * Like g_subprocess_communicate_utf8(), but guaranteed to return, and
+ * holding only a bounded tail of stderr (see
+ * ai_subprocess_communicate_tail_async()).
  * When the deadline expires or @cancellable fires, the child is
  * killed with g_subprocess_force_exit(); if its pipes still have not
  * reached EOF after a short grace period (a grandchild inherited
@@ -301,6 +305,489 @@ ai_subprocess_communicate_bounded(
 {
     return subprocess_communicate_bounded(subprocess, stdin_data, FALSE,
         timeout_ms, cancellable, NULL, NULL, stdout_data, stderr_data, error);
+}
+
+/* ── Communicating with a bounded stderr tail ────────────────────── */
+
+/**
+ * ai_subprocess_utf8_tail: (skip)
+ * @data: (nullable): the bytes to take the tail of
+ * @length: length of @data in bytes, or -1 if it is NUL-terminated
+ * @max_bytes: the most bytes the result may hold, not counting its NUL
+ *
+ * Returns the end of @data as a newly allocated, valid UTF-8 string of at
+ * most @max_bytes bytes.
+ *
+ * The cut never splits a character.  A cut that lands inside a multibyte
+ * sequence steps forward past its continuation bytes (there are at most
+ * three, and the step never passes the end of @data).  Bytes that are not
+ * UTF-8 at all become U+FFFD; since a replacement can be wider than the
+ * byte it replaces, the result is trimmed again, a whole character at a
+ * time from the front, until it fits.
+ *
+ * Returns: (transfer full) (nullable): the tail, or %NULL if @data is %NULL
+ */
+gchar *
+ai_subprocess_utf8_tail(
+	const gchar *data,
+	gssize       length,
+	gsize        max_bytes
+){
+	const gchar *start;
+	const gchar *end;
+	const gchar *p;
+	gchar *valid;
+	gsize valid_len;
+	guint skipped;
+
+	if (data == NULL)
+		return NULL;
+
+	if (length < 0)
+		length = (gssize)strlen(data);
+
+	end   = data + length;
+	start = data;
+	if ((gsize)length > max_bytes)
+		start = end - max_bytes;
+
+	/* Step off the middle of a character the cut split in two. */
+	for (skipped = 0;
+	     skipped < 3 && start < end && ((guchar)*start & 0xC0) == 0x80;
+	     skipped++)
+		start++;
+
+	valid     = g_utf8_make_valid(start, (gssize)(end - start));
+	valid_len = strlen(valid);
+
+	/* Replacement characters may have grown it: trim whole characters. */
+	p = valid;
+	while (valid_len - (gsize)(p - valid) > max_bytes)
+		p = g_utf8_next_char(p);
+
+	if (p != valid)
+		memmove(valid, p, valid_len - (gsize)(p - valid) + 1);
+
+	return valid;
+}
+
+/**
+ * ai_subprocess_tail_append: (skip)
+ * @tail: the rolling buffer
+ * @data: bytes just read
+ * @length: how many
+ * @max_bytes: the most bytes @tail keeps
+ *
+ * Appends @data to @tail and drops whatever falls off the front, so the
+ * buffer never holds more than @max_bytes however much the child writes.
+ * The bytes are kept raw: ai_subprocess_utf8_tail() makes the final cut
+ * on a character boundary.
+ */
+void
+ai_subprocess_tail_append(
+	GString     *tail,
+	const gchar *data,
+	gsize        length,
+	gsize        max_bytes
+){
+	if (length >= max_bytes)
+	{
+		g_string_truncate(tail, 0);
+		g_string_append_len(tail, data + (length - max_bytes),
+		                    (gssize)max_bytes);
+		return;
+	}
+
+	g_string_append_len(tail, data, (gssize)length);
+	if (tail->len > max_bytes)
+		g_string_erase(tail, 0, (gssize)(tail->len - max_bytes));
+}
+
+/*
+ * One communication.  Owned by its GTask (task data); every pipe
+ * operation holds a reference to the task, so this outlives all of them.
+ */
+typedef struct
+{
+	GSubprocess   *subprocess;      /* owned */
+	GCancellable  *cancellable;     /* owned; cancels every operation */
+	GSource       *cancel_source;   /* owned; the caller's cancellable */
+	GOutputStream *stdout_buffer;   /* owned; NULL without a stdout pipe */
+	GString       *stderr_tail;     /* owned; NULL without a stderr pipe */
+	guint          outstanding;     /* pipe operations still running */
+	GError        *error;           /* the first failure, if any */
+} TailComm;
+
+static void
+tail_comm_free(gpointer data)
+{
+	TailComm *comm = data;
+
+	if (comm->cancel_source != NULL)
+	{
+		g_source_destroy(comm->cancel_source);
+		g_source_unref(comm->cancel_source);
+	}
+	g_clear_object(&comm->subprocess);
+	g_clear_object(&comm->cancellable);
+	g_clear_object(&comm->stdout_buffer);
+	if (comm->stderr_tail != NULL)
+		g_string_free(comm->stderr_tail, TRUE);
+	g_clear_error(&comm->error);
+	g_free(comm);
+}
+
+/*
+ * One operation is done.  The first failure stops the rest -- as
+ * g_subprocess_communicate() does -- and the task is answered once the
+ * last of them has come back, so no callback can outlive it.
+ */
+static void
+tail_comm_settle(
+	GTask  *task,
+	GError *error
+){
+	TailComm *comm = g_task_get_task_data(task);
+
+	if (error != NULL)
+	{
+		if (comm->error == NULL)
+		{
+			comm->error = error;
+			g_cancellable_cancel(comm->cancellable);
+		}
+		else
+			g_error_free(error);
+	}
+
+	comm->outstanding--;
+	if (comm->outstanding > 0)
+	{
+		g_object_unref(task);
+		return;
+	}
+
+	if (comm->error != NULL)
+		g_task_return_error(task, g_steal_pointer(&comm->error));
+	else
+		g_task_return_boolean(task, TRUE);
+
+	g_object_unref(task);
+}
+
+/*
+ * A child that exits without reading its stdin breaks the pipe.  That is
+ * the child's business, not a failed communication: its exit status and
+ * output still say what happened.
+ */
+static void
+on_tail_comm_stdin_spliced(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError *error = NULL;
+
+	g_output_stream_splice_finish(G_OUTPUT_STREAM(source), result, &error);
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_BROKEN_PIPE))
+		g_clear_error(&error);
+
+	tail_comm_settle(G_TASK(user_data), error);
+}
+
+static void
+on_tail_comm_stdin_closed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError *error = NULL;
+
+	g_output_stream_close_finish(G_OUTPUT_STREAM(source), result, &error);
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_BROKEN_PIPE))
+		g_clear_error(&error);
+
+	tail_comm_settle(G_TASK(user_data), error);
+}
+
+static void
+on_tail_comm_stdout(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError *error = NULL;
+
+	g_output_stream_splice_finish(G_OUTPUT_STREAM(source), result, &error);
+	tail_comm_settle(G_TASK(user_data), error);
+}
+
+static void tail_comm_read_stderr(GTask *task);
+
+/*
+ * One chunk of stderr: keep its tail and ask for the next, until EOF.
+ * Only AI_SUBPROCESS_STDERR_TAIL_MAX bytes are ever held, so a child
+ * that writes megabytes of diagnostics costs that much and no more.
+ */
+static void
+on_tail_comm_stderr(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	TailComm *comm = g_task_get_task_data(task);
+	GError *error = NULL;
+	GBytes *bytes;
+	gsize size = 0;
+	const gchar *chunk;
+
+	bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), result,
+	                                         &error);
+	if (bytes == NULL)
+	{
+		tail_comm_settle(task, error);
+		return;
+	}
+
+	chunk = g_bytes_get_data(bytes, &size);
+	if (size == 0)
+	{
+		/* EOF.  The pipe is the subprocess's, closed when it goes. */
+		g_bytes_unref(bytes);
+		tail_comm_settle(task, NULL);
+		return;
+	}
+
+	ai_subprocess_tail_append(comm->stderr_tail, chunk, size,
+	                          AI_SUBPROCESS_STDERR_TAIL_MAX);
+	g_bytes_unref(bytes);
+
+	/*
+	 * The same operation goes on, so it keeps this callback's task
+	 * reference.  A cancellation shows up as the next read's error.
+	 */
+	tail_comm_read_stderr(task);
+}
+
+/* Takes over a reference to @task, released when the read completes. */
+static void
+tail_comm_read_stderr(GTask *task)
+{
+	TailComm *comm = g_task_get_task_data(task);
+
+	g_input_stream_read_bytes_async(
+		g_subprocess_get_stderr_pipe(comm->subprocess),
+		AI_SUBPROCESS_STDERR_TAIL_MAX, G_PRIORITY_DEFAULT,
+		comm->cancellable, on_tail_comm_stderr, task);
+}
+
+static void
+on_tail_comm_wait(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError *error = NULL;
+
+	g_subprocess_wait_finish(G_SUBPROCESS(source), result, &error);
+	tail_comm_settle(G_TASK(user_data), error);
+}
+
+/* The caller's cancellable fired: stop every pipe operation. */
+static gboolean
+on_tail_comm_cancelled(
+	GCancellable *cancellable,
+	gpointer      user_data
+){
+	TailComm *comm = user_data;
+
+	(void)cancellable;
+	g_cancellable_cancel(comm->cancellable);
+
+	return G_SOURCE_REMOVE;
+}
+
+/**
+ * ai_subprocess_communicate_tail_async: (skip)
+ * @subprocess: a #GSubprocess
+ * @stdin_data: (nullable): UTF-8 text for the child's stdin
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: called when the child has exited and every pipe is drained
+ * @user_data: data for @callback
+ *
+ * g_subprocess_communicate_utf8_async() with one difference: stderr is
+ * not kept whole.  Only its last %AI_SUBPROCESS_STDERR_TAIL_MAX bytes are
+ * held while the child runs, so the memory a chatty or runaway child can
+ * cost the caller is bounded.  stdout is kept whole, as before -- it is
+ * the answer.
+ *
+ * Every read and write is asynchronous on the thread-default main
+ * context, as with the GLib original: nothing here blocks it.
+ *
+ * As with the original, cancelling stops the communication and does not
+ * terminate the child; the caller decides that.  The source object of
+ * the result is @subprocess, so the two finish functions are
+ * interchangeable in a callback.
+ */
+void
+ai_subprocess_communicate_tail_async(
+	GSubprocess         *subprocess,
+	const gchar         *stdin_data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	TailComm *comm;
+	GOutputStream *stdin_pipe;
+	GInputStream *stdout_pipe;
+	GInputStream *stderr_pipe;
+
+	g_return_if_fail(G_IS_SUBPROCESS(subprocess));
+
+	task = g_task_new(subprocess, cancellable, callback, user_data);
+	g_task_set_source_tag(task, ai_subprocess_communicate_tail_async);
+
+	comm = g_new0(TailComm, 1);
+	comm->subprocess  = g_object_ref(subprocess);
+	comm->cancellable = g_cancellable_new();
+	g_task_set_task_data(task, comm, tail_comm_free);
+
+	if (cancellable != NULL)
+	{
+		comm->cancel_source = g_cancellable_source_new(cancellable);
+		g_source_set_callback(comm->cancel_source,
+		                      G_SOURCE_FUNC(on_tail_comm_cancelled),
+		                      comm, NULL);
+		g_source_attach(comm->cancel_source,
+		                g_main_context_get_thread_default());
+	}
+
+	stdin_pipe  = g_subprocess_get_stdin_pipe(subprocess);
+	stdout_pipe = g_subprocess_get_stdout_pipe(subprocess);
+	stderr_pipe = g_subprocess_get_stderr_pipe(subprocess);
+
+	/*
+	 * Count every operation before starting any, so one that completes
+	 * at once cannot answer the task while the others are still to go.
+	 * The wait is one; each pipe is one more.
+	 */
+	comm->outstanding = 1;
+	if (stdin_pipe != NULL)
+		comm->outstanding++;
+	if (stdout_pipe != NULL)
+		comm->outstanding++;
+	if (stderr_pipe != NULL)
+		comm->outstanding++;
+
+	if (stdin_pipe != NULL)
+	{
+		if (stdin_data != NULL && stdin_data[0] != '\0')
+		{
+			g_autoptr(GBytes) bytes = NULL;
+			g_autoptr(GInputStream) prompt = NULL;
+
+			bytes  = g_bytes_new(stdin_data, strlen(stdin_data));
+			prompt = g_memory_input_stream_new_from_bytes(bytes);
+			g_output_stream_splice_async(stdin_pipe, prompt,
+				G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE |
+				G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET,
+				G_PRIORITY_DEFAULT, comm->cancellable,
+				on_tail_comm_stdin_spliced, g_object_ref(task));
+		}
+		else
+		{
+			g_output_stream_close_async(stdin_pipe, G_PRIORITY_DEFAULT,
+				comm->cancellable, on_tail_comm_stdin_closed,
+				g_object_ref(task));
+		}
+	}
+
+	if (stdout_pipe != NULL)
+	{
+		comm->stdout_buffer = g_memory_output_stream_new_resizable();
+		g_output_stream_splice_async(comm->stdout_buffer, stdout_pipe,
+			G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE |
+			G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET,
+			G_PRIORITY_DEFAULT, comm->cancellable,
+			on_tail_comm_stdout, g_object_ref(task));
+	}
+
+	if (stderr_pipe != NULL)
+	{
+		comm->stderr_tail = g_string_new(NULL);
+		tail_comm_read_stderr(g_object_ref(task));
+	}
+
+	g_subprocess_wait_async(subprocess, comm->cancellable,
+	                        on_tail_comm_wait, task);
+}
+
+/**
+ * ai_subprocess_communicate_tail_finish: (skip)
+ * @subprocess: the #GSubprocess passed to the async call
+ * @result: the #GAsyncResult
+ * @stdout_data: (out) (optional) (nullable): the child's whole stdout
+ * @stderr_data: (out) (optional) (nullable): the last
+ *   %AI_SUBPROCESS_STDERR_TAIL_MAX bytes of its stderr, valid UTF-8
+ * @error: return location for a #GError
+ *
+ * Completes ai_subprocess_communicate_tail_async().  stdout must be
+ * valid UTF-8, as g_subprocess_communicate_utf8_finish() requires; the
+ * stderr tail is made valid instead, since it is a diagnostic and a
+ * child's stray byte must not cost the caller the reason it failed.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+ai_subprocess_communicate_tail_finish(
+	GSubprocess   *subprocess,
+	GAsyncResult  *result,
+	gchar        **stdout_data,
+	gchar        **stderr_data,
+	GError       **error
+){
+	TailComm *comm;
+	g_autofree gchar *out = NULL;
+
+	g_return_val_if_fail(g_task_is_valid(result, subprocess), FALSE);
+
+	if (!g_task_propagate_boolean(G_TASK(result), error))
+		return FALSE;
+
+	comm = g_task_get_task_data(G_TASK(result));
+
+	if (comm->stdout_buffer != NULL)
+	{
+		GMemoryOutputStream *mem;
+		gsize size;
+
+		mem  = G_MEMORY_OUTPUT_STREAM(comm->stdout_buffer);
+		size = g_memory_output_stream_get_data_size(mem);
+		out  = g_memory_output_stream_steal_data(mem);
+		out  = g_realloc(out, size + 1);
+		out[size] = '\0';
+
+		if (!g_utf8_validate(out, (gssize)size, NULL))
+		{
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+			                    "Invalid UTF-8 in child process stdout");
+			return FALSE;
+		}
+	}
+
+	if (stdout_data != NULL)
+		*stdout_data = g_steal_pointer(&out);
+
+	if (stderr_data != NULL)
+		*stderr_data = comm->stderr_tail != NULL
+			? ai_subprocess_utf8_tail(comm->stderr_tail->str,
+			                          (gssize)comm->stderr_tail->len,
+			                          AI_SUBPROCESS_STDERR_TAIL_MAX)
+			: NULL;
+
+	return TRUE;
 }
 
 /* ── Killing a CLI and everything it started ─────────────────────── */

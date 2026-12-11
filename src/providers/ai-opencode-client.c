@@ -12,6 +12,7 @@
 #include "providers/ai-opencode-client.h"
 #include "providers/ai-opencode-client-internal.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-subprocess-util.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-json-util.h"
 #include "core/ai-error.h"
@@ -1634,7 +1635,7 @@ oc_io_clear(OcIo *io)
 static gboolean
 oc_io_finish(OcIo *io, GAsyncResult *result, gchar **out, gchar **err, GError **error)
 {
-	gboolean ok = g_subprocess_communicate_utf8_finish(io->process, result, out, err, error);
+	gboolean ok = ai_subprocess_communicate_tail_finish(io->process, result, out, err, error);
 	if (!ok)
 		g_subprocess_force_exit(io->process);
 	if (io->timed_out)
@@ -1647,18 +1648,15 @@ oc_io_finish(OcIo *io, GAsyncResult *result, gchar **out, gchar **err, GError **
 	return ok;
 }
 
+/*
+ * "CLI failed (exit N; stderr: <tail>)", or "signal N"; stdout's tail
+ * stands in when stderr is empty.  Shared with every CLI provider.
+ */
 static void
 oc_exit_error(GSubprocess *process, const gchar *out, const gchar *err, GError **error)
 {
-	if (g_subprocess_get_if_signaled(process))
-		g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-			"OpenCode terminated by signal %d", g_subprocess_get_term_sig(process));
-	else
-	{
-		g_autofree gchar *message = ai_cli_client_format_exit_error(
-			g_subprocess_get_exit_status(process), err, out);
-		g_set_error_literal(error, AI_ERROR, AI_ERROR_CLI_EXECUTION, message);
-	}
+	g_propagate_error(error, ai_cli_client_new_exit_error(process,
+		AI_ERROR_CLI_EXECUTION, err, out));
 }
 
 /* Async chat completion callback data. */
@@ -1876,7 +1874,7 @@ attempt_text_retry(
     g_debug("opencode: no text in response, re-prompting for summary "
               "(session=%s)", sid ? sid : "(none)");
 
-    g_subprocess_communicate_utf8_async(
+    ai_subprocess_communicate_tail_async(
         rproc,
         "Provide a concise plain-text summary of what you just did. "
         "Do NOT use any tools.",
@@ -1943,6 +1941,9 @@ on_chat_communicate_complete(
 
         if (response == NULL)
         {
+            /* The CLI's own words, then what the exit and stderr add. */
+            ai_cli_client_append_exit_detail(error, data->subprocess,
+                                             stderr_data);
             fork_turn_failed(data);
             g_task_return_error(data->task, g_steal_pointer(&error));
             chat_async_data_free(data);
@@ -2099,7 +2100,7 @@ ai_opencode_client_chat_async(
 	oc_io_start(&data->io, AI_CLI_CLIENT(self), subprocess, task);
 
     /* Start async communication — stdin_buf is the prompt piped to opencode */
-    g_subprocess_communicate_utf8_async(subprocess, stdin_buf, data->io.cancellable,
+    ai_subprocess_communicate_tail_async(subprocess, stdin_buf, data->io.cancellable,
                                         on_chat_communicate_complete, data);
 }
 
@@ -2204,7 +2205,7 @@ ai_opencode_client_list_models_async(
 	data->task = g_steal_pointer(&task);
 	data->subprocess = g_steal_pointer(&process);
 	oc_io_start(&data->io, AI_CLI_CLIENT(self), data->subprocess, data->task);
-	g_subprocess_communicate_utf8_async(data->subprocess, NULL, data->io.cancellable, oc_models_done, data);
+	ai_subprocess_communicate_tail_async(data->subprocess, NULL, data->io.cancellable, oc_models_done, data);
 	return;
 failed:
 	g_task_return_error(task, g_steal_pointer(&error));
