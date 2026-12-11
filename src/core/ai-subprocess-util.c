@@ -74,9 +74,50 @@ on_bounded_comm_grace_expired(gpointer user_data)
 
 typedef struct _SubprocessOrigin SubprocessOrigin;
 
+/*
+ * What kill_tree_freeze() stopped, and how it reached it.  The release
+ * (kill_tree_release()) signals the same target the same way, so a stop
+ * sent by identity is undone by identity.
+ *
+ * KILL_FREEZE_ORIGIN_GROUP:   the group recorded at spawn, through the
+ *                             child's pidfd (PIDFD_SIGNAL_PROCESS_GROUP)
+ * KILL_FREEZE_ORIGIN_PROCESS: the child alone, through its pidfd: it
+ *                             leads no group of its own
+ * KILL_FREEZE_GROUP_NUMBER:   killpg() by number: no pidfd, or a kernel
+ *                             before 6.9 that cannot signal a group
+ *                             through one
+ * KILL_FREEZE_PID_NUMBER:     kill() by number: no pidfd at all
+ */
+typedef enum
+{
+    KILL_FREEZE_NONE,
+    KILL_FREEZE_ORIGIN_GROUP,
+    KILL_FREEZE_ORIGIN_PROCESS,
+    KILL_FREEZE_GROUP_NUMBER,
+    KILL_FREEZE_PID_NUMBER
+} KillFreezeKind;
+
+typedef struct
+{
+    KillFreezeKind kind;
+    pid_t          number;  /* the group or pid, for the *_NUMBER kinds */
+} KillFreeze;
+
+typedef enum
+{
+    GROUP_SIGNAL_NONE,          /* no group of its own to signal */
+    GROUP_SIGNAL_SENT,
+    GROUP_SIGNAL_EMPTY,         /* the group has no member left */
+    GROUP_SIGNAL_UNSUPPORTED    /* no pidfd, or a kernel before 6.9 */
+} GroupSignal;
+
 static SubprocessOrigin *origin_get(GSubprocess *subprocess);
-static gboolean origin_signal_group_now(SubprocessOrigin *origin,
-                                        gint              signum);
+static GroupSignal origin_signal_group(const SubprocessOrigin *origin,
+                                       gint                    signum);
+static GroupSignal origin_signal_process(const SubprocessOrigin *origin,
+                                         gint                    signum);
+static gboolean origin_has_group(const SubprocessOrigin *origin);
+static gboolean origin_has_pidfd(const SubprocessOrigin *origin);
 
 /*
  * SIGSTOP to the child and its group, now, on the caller, without
@@ -91,25 +132,72 @@ static gboolean origin_signal_group_now(SubprocessOrigin *origin,
  * neither exit nor start anything else, so the walk sees the tree as it
  * was when the caller asked.
  *
- * killpg only when the child leads a group that is not the caller's.
- * A child that shares the caller's group (g_subprocess_newv does not
- * move it) is signalled by pid: killpg of that group would include
- * the caller.  A reaped child's group is reached through the pidfd
- * recorded at spawn, never through the number.
+ * Where the spawn recorded a pidfd (ai_subprocess_set_origin()) the stop
+ * goes through it: the group the child leads, or the child alone when it
+ * leads none.  A pidfd names the process, so the stop reaches the same
+ * group whether the child is alive, a zombie, or already reaped, and
+ * never a process that was handed the number since.  The release in
+ * kill_tree_release() goes the same way.
+ *
+ * Only without a pidfd (or before Linux 6.9, which cannot signal a group
+ * through one) is the number used, as it was read a moment ago: killpg
+ * when the child leads a group that is not the caller's, else kill() of
+ * the pid.  A child that shares the caller's group is never killpg'd:
+ * that would include the caller.
+ *
+ * @frozen records what was stopped; every path out of kill_tree_run()
+ * sends that target SIGCONT.
  */
 static void
-kill_tree_freeze(GSubprocess *subprocess)
-{
+kill_tree_freeze(
+    GSubprocess *subprocess,
+    KillFreeze  *frozen
+){
+    SubprocessOrigin *origin;
     const gchar *identifier;
     pid_t pid;
     pid_t pgid;
 
+    memset(frozen, 0, sizeof(*frozen));
+    origin = origin_get(subprocess);
+
+    /* By identity first: the pidfd taken by the child itself at spawn. */
+    if (origin_has_group(origin))
+    {
+        switch (origin_signal_group(origin, SIGSTOP))
+        {
+            case GROUP_SIGNAL_SENT:
+                frozen->kind = KILL_FREEZE_ORIGIN_GROUP;
+                return;
+            case GROUP_SIGNAL_EMPTY:
+                /* Nobody left in the group, the child included. */
+                return;
+            case GROUP_SIGNAL_NONE:
+            case GROUP_SIGNAL_UNSUPPORTED:
+            default:
+                break;
+        }
+    }
+    else if (origin_has_pidfd(origin))
+    {
+        switch (origin_signal_process(origin, SIGSTOP))
+        {
+            case GROUP_SIGNAL_SENT:
+                frozen->kind = KILL_FREEZE_ORIGIN_PROCESS;
+                return;
+            case GROUP_SIGNAL_EMPTY:
+                return;
+            case GROUP_SIGNAL_NONE:
+            case GROUP_SIGNAL_UNSUPPORTED:
+            default:
+                break;
+        }
+    }
+
+    /* By number: no pidfd, or no kernel support for what it needs. */
     identifier = g_subprocess_get_identifier(subprocess);
     if (identifier == NULL)
-    {
-        (void)origin_signal_group_now(origin_get(subprocess), SIGSTOP);
         return;
-    }
 
     pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
     if (pid <= 1)
@@ -117,9 +205,73 @@ kill_tree_freeze(GSubprocess *subprocess)
 
     pgid = getpgid(pid);
     if (pgid > 1 && pgid == pid && pgid != getpgrp())
-        (void)killpg(pgid, SIGSTOP);
-    else
-        (void)kill(pid, SIGSTOP);
+    {
+        if (killpg(pgid, SIGSTOP) == 0)
+        {
+            frozen->kind = KILL_FREEZE_GROUP_NUMBER;
+            frozen->number = pgid;
+        }
+    }
+    else if (kill(pid, SIGSTOP) == 0)
+    {
+        frozen->kind = KILL_FREEZE_PID_NUMBER;
+        frozen->number = pid;
+    }
+}
+
+/*
+ * Send @signum to what kill_tree_freeze() stopped, the way it reached
+ * it.  A target reached by pidfd takes any signal.  One reached by
+ * number takes SIGCONT only: by the time this runs the number may name
+ * an unrelated process, and a stray SIGCONT is harmless where a SIGTERM
+ * or SIGKILL is not.  That target is also in the walked tree whenever
+ * the walk could still see it, and the tree's signals reach it there.
+ */
+static void
+kill_tree_thaw_signal(
+    GSubprocess      *subprocess,
+    const KillFreeze *frozen,
+    gint              signum
+){
+    if (frozen == NULL)
+        return;
+
+    switch (frozen->kind)
+    {
+        case KILL_FREEZE_ORIGIN_GROUP:
+            (void)origin_signal_group(origin_get(subprocess), signum);
+            break;
+        case KILL_FREEZE_ORIGIN_PROCESS:
+            (void)origin_signal_process(origin_get(subprocess), signum);
+            break;
+        case KILL_FREEZE_GROUP_NUMBER:
+            if (signum == SIGCONT)
+                (void)killpg(frozen->number, SIGCONT);
+            break;
+        case KILL_FREEZE_PID_NUMBER:
+            if (signum == SIGCONT)
+                (void)kill(frozen->number, SIGCONT);
+            break;
+        case KILL_FREEZE_NONE:
+        default:
+            break;
+    }
+}
+
+/*
+ * The end of every path out of kill_tree_run() for a frozen kill:
+ * @signum (SIGTERM, or SIGKILL for a kill with no grace) to the frozen
+ * target, then SIGCONT, so a stopped process takes the signal pending
+ * on it rather than staying stopped.
+ */
+static void
+kill_tree_release(
+    GSubprocess      *subprocess,
+    const KillFreeze *frozen,
+    gint              signum
+){
+    kill_tree_thaw_signal(subprocess, frozen, signum);
+    kill_tree_thaw_signal(subprocess, frozen, SIGCONT);
 }
 
 /*
@@ -1009,14 +1161,6 @@ struct _SubprocessOrigin
     gboolean start_known;
 };
 
-typedef enum
-{
-    GROUP_SIGNAL_NONE,          /* no group of its own to signal */
-    GROUP_SIGNAL_SENT,
-    GROUP_SIGNAL_EMPTY,         /* the group has no member left */
-    GROUP_SIGNAL_UNSUPPORTED    /* no pidfd, or a kernel before 6.9 */
-} GroupSignal;
-
 /* -1 not yet known, 0 no, 1 yes.  Learned from the first answer. */
 static gint pidfd_group_signal_works = -1;
 
@@ -1070,10 +1214,40 @@ origin_signal_group(const SubprocessOrigin *origin, gint signum)
     return GROUP_SIGNAL_UNSUPPORTED;
 }
 
-static gboolean
-origin_signal_group_now(SubprocessOrigin *origin, gint signum)
+/*
+ * Signal the child alone through its pidfd, by identity: a reaped child
+ * answers ESRCH (EMPTY), never a process that got its number since.
+ */
+static GroupSignal
+origin_signal_process(const SubprocessOrigin *origin, gint signum)
 {
-    return origin_signal_group(origin, signum) == GROUP_SIGNAL_SENT;
+    if (origin == NULL || origin->pidfd < 0)
+        return GROUP_SIGNAL_UNSUPPORTED;
+
+#ifdef SYS_pidfd_send_signal
+    if (syscall(SYS_pidfd_send_signal, origin->pidfd, signum, NULL, 0) == 0)
+        return GROUP_SIGNAL_SENT;
+
+    if (errno == ESRCH)
+        return GROUP_SIGNAL_EMPTY;
+#else
+    (void)signum;
+#endif
+
+    return GROUP_SIGNAL_UNSUPPORTED;
+}
+
+/* Whether the spawn recorded a group of the child's own. */
+static gboolean
+origin_has_group(const SubprocessOrigin *origin)
+{
+    return origin != NULL && origin->pgid > 1 && origin->pgid != getpgrp();
+}
+
+static gboolean
+origin_has_pidfd(const SubprocessOrigin *origin)
+{
+    return origin != NULL && origin->pidfd >= 0;
 }
 
 /**
@@ -1217,7 +1391,6 @@ typedef struct
     guint64           leader_start;
     gboolean          leader_known;
     guint             grace_ms;
-    gboolean          frozen;    /* kill_tree_freeze() stopped it first */
 } KillTree;
 
 static void
@@ -1698,7 +1871,7 @@ kill_tree_seed_orphan(KillTree *tree)
 }
 
 static void kill_tree_run(GSubprocess *subprocess, guint grace_ms,
-                          gboolean frozen);
+                          const KillFreeze *frozen);
 
 /*
  * Whether there is anything a kill could reach: a pid, or a group the
@@ -1771,7 +1944,7 @@ ai_subprocess_kill_tree(
     if (!kill_tree_claim(subprocess))
         return;
 
-    kill_tree_run(subprocess, grace_ms, FALSE);
+    kill_tree_run(subprocess, grace_ms, NULL);
 }
 
 /*
@@ -1786,16 +1959,64 @@ ai_subprocess_set_walk_hook(AiSubprocessWalkHook hook)
     g_atomic_pointer_set(&kill_tree_walk_hook, (gpointer)hook);
 }
 
-/* The walk, both signals and the SIGKILL thread, for a claimed kill. */
+/*
+ * Tests only: called on the walking thread after the child's pid has
+ * been read and before /proc is, so a test can have GLib reap the child
+ * in between (VENTURE #295 follow-up).
+ */
+static gpointer kill_tree_read_hook;
+
+void
+ai_subprocess_set_read_hook(AiSubprocessReadHook hook)
+{
+    g_atomic_pointer_set(&kill_tree_read_hook, (gpointer)hook);
+}
+
+/*
+ * The CLI itself, by pid, where the walk did not read it (no /proc, or
+ * it was reaped in between).  Through its pidfd when the spawn recorded
+ * one for this pid: a reaped child answers ESRCH and nothing is sent,
+ * where kill() of the number could reach whoever was handed it since.
+ */
+static void
+kill_tree_signal_leader(KillTree *tree, pid_t pid, gint signum)
+{
+    if (pid <= 1)
+        return;
+
+    if (tree->origin != NULL && tree->origin->pid == pid &&
+        origin_signal_process(tree->origin, signum) != GROUP_SIGNAL_UNSUPPORTED)
+        return;
+
+    (void)kill(pid, signum);
+}
+
+/*
+ * The walk, both signals and the SIGKILL thread, for a claimed kill.
+ *
+ * @frozen is what ai_subprocess_kill_tree_async() stopped on the caller,
+ * or %NULL for a kill that stopped nothing.  Invariant: every process
+ * kill_tree_freeze() stopped is sent SIGCONT, after the SIGTERM (or
+ * SIGKILL), on every path out of here -- a child with no pid left, a
+ * walk that found nothing, a kill with no grace, and a SIGKILL thread
+ * that could not start -- and that SIGCONT reaches the frozen target the
+ * way the stop did (kill_tree_release()), not only through what the walk
+ * found.  A stopped process the walk misses would otherwise stay in
+ * state T for good: its group may already be orphaned, so the kernel
+ * sends it no SIGCONT, and every later kill of this subprocess is
+ * refused by kill_tree_claim().  ai_subprocess_kill_tree_async() runs
+ * this on the caller when no worker can start, so that path holds too.
+ */
 static void
 kill_tree_run(
-    GSubprocess *subprocess,
-    guint        grace_ms,
-    gboolean     frozen
+    GSubprocess      *subprocess,
+    guint             grace_ms,
+    const KillFreeze *frozen
 ){
     const gchar *identifier;
     g_autoptr(GArray) table = NULL;
     AiSubprocessWalkHook hook;
+    AiSubprocessReadHook read_hook;
     KillTree *tree;
     ProcEntry leader;
     pid_t pid;
@@ -1808,7 +2029,15 @@ kill_tree_run(
     pid = identifier != NULL ?
           (pid_t)g_ascii_strtoll(identifier, NULL, 10) : 0;
     if (identifier != NULL && pid <= 1)
+    {
+        kill_tree_release(subprocess, frozen, grace_ms == 0 ?
+                          SIGKILL : SIGTERM);
         return;
+    }
+
+    read_hook = (AiSubprocessReadHook)g_atomic_pointer_get(&kill_tree_read_hook);
+    if (read_hook != NULL)
+        read_hook(subprocess, pid);
 
     tree = g_new0(KillTree, 1);
     tree->subprocess = g_object_ref(subprocess);
@@ -1816,13 +2045,14 @@ kill_tree_run(
     tree->members = g_array_new(FALSE, FALSE, sizeof(ProcEntry));
     tree->origin = origin_get(subprocess);
     tree->grace_ms = grace_ms;
-    tree->frozen = frozen;
 
     memset(&leader, 0, sizeof(leader));
     if (pid <= 1)
     {
         if (!kill_tree_seed_orphan(tree))
         {
+            kill_tree_release(subprocess, frozen, grace_ms == 0 ?
+                              SIGKILL : SIGTERM);
             kill_tree_free(tree);
             return;
         }
@@ -1841,21 +2071,39 @@ kill_tree_run(
 
         kill_tree_collect(tree, table);
     }
-    else if (getpgid(pid) == pid)
+    else if (origin_has_group(tree->origin) && kill_tree_seed_orphan(tree))
     {
-        GroupEntry group;
+        /*
+         * The pid was read, but the child is gone from /proc now: GLib
+         * reaped it in between, and getpgid() of its number fails too.
+         * Its group may still hold what it started -- stopped, if
+         * kill_tree_freeze() got there first -- so seed from the group
+         * recorded at spawn exactly as for a child reaped before the
+         * kill, and the group gets SIGTERM, SIGCONT and the SIGKILL pass.
+         * Without /proc the seed is the group alone, through the pidfd.
+         */
+    }
+    else
+    {
+        /* Whatever a failed seed left is not trusted. */
+        g_array_set_size(tree->groups, 0);
+        g_array_set_size(tree->members, 0);
 
-        memset(&group, 0, sizeof(group));
-        group.pgid = pid;
+        if (getpgid(pid) == pid && pid != getpgrp())
+        {
+            GroupEntry group;
 
-        if (pid != getpgrp())
+            memset(&group, 0, sizeof(group));
+            group.pgid = pid;
             g_array_append_val(tree->groups, group);
+        }
     }
 
     if (grace_ms == 0)
     {
         kill_tree_signal(tree, SIGKILL);
         g_subprocess_force_exit(subprocess);
+        kill_tree_release(subprocess, frozen, SIGKILL);
         kill_tree_free(tree);
         return;
     }
@@ -1863,16 +2111,22 @@ kill_tree_run(
     kill_tree_signal(tree, SIGTERM);
 
     /* Where there is no /proc, the leader was not read: it gets one too. */
-    if (tree->members->len == 0 && pid > 1)
-        (void)kill(pid, SIGTERM);
+    if (tree->members->len == 0)
+        kill_tree_signal_leader(tree, pid, SIGTERM);
 
-    /* Stopped by kill_tree_freeze(): the SIGTERM is pending until the
-     * processes run again.  SIGCONT goes to the same set, after it. */
-    if (tree->frozen)
+    /*
+     * Stopped by kill_tree_freeze(): the SIGTERM is pending until the
+     * processes run again.  SIGCONT goes to the walked set after it,
+     * and both go to the frozen target by the way it was stopped, in
+     * case the walk did not find it.
+     */
+    if (frozen != NULL)
     {
+        kill_tree_thaw_signal(subprocess, frozen, SIGTERM);
         kill_tree_signal(tree, SIGCONT);
-        if (tree->members->len == 0 && pid > 1)
-            (void)kill(pid, SIGCONT);
+        if (tree->members->len == 0)
+            kill_tree_signal_leader(tree, pid, SIGCONT);
+        kill_tree_thaw_signal(subprocess, frozen, SIGCONT);
     }
 
     {
@@ -1886,6 +2140,7 @@ kill_tree_run(
                       thread_error->message);
             g_clear_error(&thread_error);
             kill_tree_signal(tree, SIGKILL);
+            kill_tree_thaw_signal(subprocess, frozen, SIGKILL);
             g_subprocess_force_exit(subprocess);
             kill_tree_free(tree);
             return;
@@ -1899,6 +2154,7 @@ typedef struct
 {
     GSubprocess *subprocess;
     guint        grace_ms;
+    KillFreeze   frozen;
 } KillAsync;
 
 static gpointer
@@ -1906,7 +2162,7 @@ kill_tree_async_thread(gpointer data)
 {
     KillAsync *job = data;
 
-    kill_tree_run(job->subprocess, job->grace_ms, TRUE);
+    kill_tree_run(job->subprocess, job->grace_ms, &job->frozen);
     g_object_unref(job->subprocess);
     g_free(job);
 
@@ -1920,8 +2176,9 @@ kill_tree_async_thread(gpointer data)
  *
  * ai_subprocess_kill_tree() for a caller on a main loop (VENTURE #295).
  *
- * On the caller: SIGSTOP to the child and its process group (or, for a
- * reaped child, to the group recorded at spawn), and nothing else --
+ * On the caller: SIGSTOP to the child and its process group, through the
+ * pidfd recorded at spawn wherever there is one (so by identity, even
+ * for a child already reaped), and nothing else --
  * system calls, no /proc, no allocation beyond the job.  The child can
  * no longer exit and orphan what it started, so the tree stays where
  * the walk will look.
@@ -1951,11 +2208,10 @@ ai_subprocess_kill_tree_async(
     if (!kill_tree_claim(subprocess))
         return;
 
-    kill_tree_freeze(subprocess);
-
     job = g_new0(KillAsync, 1);
     job->subprocess = g_object_ref(subprocess);
     job->grace_ms = grace_ms;
+    kill_tree_freeze(subprocess, &job->frozen);
 
     thread = g_thread_try_new("ai-kill-async", kill_tree_async_thread,
                               job, &error);

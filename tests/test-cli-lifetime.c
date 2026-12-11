@@ -1150,6 +1150,161 @@ test_stream_stop_walks_off_the_caller(void)
 	g_assert_true(grand_gone);
 }
 
+/* ── Reaped between the freeze and the walk: #295 follow-up ───────── */
+
+static pid_t    reap_grand_pid;
+static gint     reap_hook_ran;
+static gboolean reap_grand_was_stopped;
+static gboolean reap_leader_reaped;
+
+/* The state letter of @pid from /proc/<pid>/stat, or 0. */
+static gchar
+proc_state_of(pid_t pid)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar *close_paren;
+
+	path = g_strdup_printf("/proc/%d/stat", (gint)pid);
+	if (!g_file_get_contents(path, &text, NULL, NULL))
+		return 0;
+
+	close_paren = strrchr(text, ')');
+	if (close_paren == NULL || close_paren[1] != ' ')
+		return 0;
+
+	return close_paren[2];
+}
+
+/*
+ * Runs on the kill's worker, after it read the CLI's pid and before it
+ * reads /proc.  The freeze has already stopped the CLI's group.  Kill
+ * the CLI and wait until GLib has reaped it: the walk then finds neither
+ * the pid in /proc nor a group for it with getpgid(), exactly as when
+ * GLib reaps a zombie CLI in that window.
+ */
+static void
+reap_between_hook(GSubprocess *subprocess, pid_t pid)
+{
+	gint64 deadline;
+
+	reap_grand_was_stopped = proc_state_of(reap_grand_pid) == 'T';
+
+	if (pid <= 1)
+	{
+		g_atomic_int_set(&reap_hook_ran, 1);
+		return;
+	}
+
+	(void)kill(pid, SIGKILL);
+
+	deadline = g_get_monotonic_time() + LIFE_FILE_BOUND_MS * 1000;
+	while (g_subprocess_get_identifier(subprocess) != NULL &&
+	       g_get_monotonic_time() < deadline)
+		g_usleep(10 * 1000);
+
+	reap_leader_reaped = g_subprocess_get_identifier(subprocess) == NULL &&
+	                     pid_is_gone(pid);
+	g_atomic_int_set(&reap_hook_ran, 1);
+}
+
+static gboolean
+on_reap_hook_ran(gpointer data)
+{
+	gboolean *flag = data;
+
+	*flag = g_atomic_int_get(&reap_hook_ran) != 0;
+	return *flag ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+}
+
+/*
+ * ai_subprocess_kill_tree_async() stops the CLI's group on the caller,
+ * then the CLI is reaped before the worker reads /proc.  The worker
+ * must still find the group through the origin recorded at spawn: the
+ * grandchild gets SIGTERM, SIGCONT and the SIGKILL pass, and is never
+ * left stopped.
+ *
+ * The grandchild ignores SIGHUP and SIGTERM.  SIGHUP because the CLI's
+ * death orphans the group while a member is stopped, and the kernel then
+ * sends it SIGHUP and SIGCONT; when the CLI was already a zombie at the
+ * freeze (the case mongoose found) the group was orphaned earlier and the
+ * kernel sends nothing, which a test cannot hold open deterministically.
+ * SIGTERM so only the SIGKILL pass, which needs the group recorded, can
+ * end it.  At 8eef705 the group is lost and the grandchild lives on.
+ */
+static void
+test_reaped_between_freeze_and_walk(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *script = NULL;
+	g_autofree gchar *parent_q = NULL;
+	g_autofree gchar *grand_q = NULL;
+	AiCliClient *client = NULL;
+	GSubprocess *proc = NULL;
+	LifeWait wait;
+	gboolean ran = FALSE;
+	gboolean grand_gone;
+	gchar last_state;
+	guint poll_id;
+
+	memset(&wait, 0, sizeof(wait));
+	dir = g_dir_make_tmp("ai-glib-life-XXXXXX", &error);
+	g_assert_no_error(error);
+	wait.parent_path = g_build_filename(dir, "parent", NULL);
+	wait.grand_path = g_build_filename(dir, "grand", NULL);
+	parent_q = g_shell_quote(wait.parent_path);
+	grand_q = g_shell_quote(wait.grand_path);
+	script = g_strdup_printf("trap '' HUP TERM; sleep 40 & echo $! > %s; "
+	                         "echo $$ > %s; wait", grand_q, parent_q);
+
+	client = g_object_new(AI_TYPE_CLI_CLIENT, NULL);
+	proc = spawn_hang(client, script, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(proc);
+
+	if (!wait_for_pid_files(&wait))
+	{
+		g_object_unref(proc);
+		g_object_unref(client);
+		life_wait_clear(&wait, dir);
+		g_test_message("the shell never wrote its pids");
+		g_assert_true(FALSE);
+		return;
+	}
+
+	reap_grand_pid = wait.grand_pid;
+	g_atomic_int_set(&reap_hook_ran, 0);
+	reap_grand_was_stopped = FALSE;
+	reap_leader_reaped = FALSE;
+	ai_subprocess_set_read_hook(reap_between_hook);
+
+	ai_subprocess_kill_tree_async(proc, 300);
+
+	poll_id = g_timeout_add(20, on_reap_hook_ran, &ran);
+	(void)iterate_default_until(&ran, 10000);
+	if (!ran)
+		g_source_remove(poll_id);
+	ai_subprocess_set_read_hook(NULL);
+
+	wait_until_both_gone(&wait);
+	grand_gone = wait.grand_gone;
+	last_state = grand_gone ? 0 : proc_state_of(wait.grand_pid);
+	if (!grand_gone)
+		g_test_message("the grandchild %d is alive, state %c",
+		               (gint)wait.grand_pid,
+		               last_state != 0 ? last_state : '?');
+
+	g_object_unref(proc);
+	g_object_unref(client);
+	life_wait_clear(&wait, dir);
+
+	g_assert_true(ran);
+	g_assert_true(reap_grand_was_stopped);
+	g_assert_true(reap_leader_reaped);
+	g_assert_true(grand_gone);
+}
+
 /* ── Spawned from a thread that exits ─────────────────────────────── */
 
 typedef struct
@@ -1265,6 +1420,8 @@ main(int argc, char *argv[])
 	                test_stream_stop_after_reap_kills_grandchild);
 	g_test_add_func("/ai-glib/cli-lifetime/stream-stop-walks-off-the-caller",
 	                test_stream_stop_walks_off_the_caller);
+	g_test_add_func("/ai-glib/cli-lifetime/reaped-between-freeze-and-walk",
+	                test_reaped_between_freeze_and_walk);
 	g_test_add_func("/ai-glib/cli-lifetime/spawn-from-exiting-thread-survives",
 	                test_spawn_from_exiting_thread_survives);
 	g_test_add_func("/ai-glib/cli-lifetime/pdeathsig-kills-child-of-exited-thread",

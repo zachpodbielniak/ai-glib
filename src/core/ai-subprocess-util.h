@@ -135,6 +135,15 @@ void
 ai_subprocess_set_walk_hook(AiSubprocessWalkHook hook);
 
 /*
+ * Tests only: runs on the walking thread after the child's pid was read
+ * and before /proc is, with that pid (0 for a child already reaped).
+ */
+typedef void (*AiSubprocessReadHook)(GSubprocess *subprocess, pid_t pid);
+
+void
+ai_subprocess_set_read_hook(AiSubprocessReadHook hook);
+
+/*
  * Recorded at spawn: the group the child leads and a pidfd for it, so a
  * kill still reaches that group after GLib has reaped the child.  Takes
  * @pidfd (or -1).
