@@ -777,6 +777,14 @@ agy_set_error_from_object(JsonObject *obj, GError **error)
 {
 	const gchar *reason;
 
+	/* The image transport gets here with a "result" that is no object:
+	 * there is no line to quote, so the reason has to be supplied. */
+	if (obj == NULL)
+	{
+		ai_cli_client_set_line_error(obj, "Unknown error", error);
+		return;
+	}
+
 	reason = ai_json_get_string(obj, "error", NULL);
 	if (ai_json_get_object(obj, "error") == NULL)
 	{
