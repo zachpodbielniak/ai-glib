@@ -20,6 +20,7 @@
 #include "model/ai-message.h"
 #include "core/ai-error.h"
 #include "model/ai-response.h"
+#include "model/ai-text-content.h"
 #include "core/ai-event.h"
 
 /* ----------------------------------------------------------------
@@ -1260,7 +1261,14 @@ test_cc_argv_defaults_unchanged(void)
 
 	g_assert_cmpstr(argv[0], ==, "claude");
 	g_assert_cmpstr(argv[1], ==, "--print");
-	g_assert_cmpstr(argv_value_after(argv, "--output-format"), ==, "json");
+	/*
+	 * stream-json, so a non-streaming turn reads every message the turn
+	 * wrote and not only the result envelope's last one (ai-glib #23).
+	 */
+	g_assert_cmpstr(argv_value_after(argv, "--output-format"), ==,
+	                "stream-json");
+	g_assert_cmpint(argv_index_of(argv, "--verbose"), >, 0);
+	g_assert_cmpint(argv_index_of(argv, "--include-partial-messages"), ==, -1);
 	g_assert_cmpstr(argv_value_after(argv, "--model"), ==, "sonnet");
 	/* Nothing new leaks into the default command line. */
 	g_assert_cmpint(argv_index_of(argv, "--agent"), ==, -1);
@@ -2208,6 +2216,148 @@ test_resumed_session_keeps_system_prompt(void)
 }
 
 
+/*
+ * A turn's text, every block of it (ai-glib #23).
+ *
+ * A Claude Code turn writes a sentence, calls a tool, and then writes
+ * its answer; the `result` line's "result" holds only that last
+ * message.  Every stretch of text the turn wrote is in the response, in
+ * order, one block each, on every path.  The fake prints the same
+ * stream-json transcript whatever it is asked, so the three paths read
+ * the same turn.
+ */
+#define TURN_TEXT_INIT \
+	"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s23\"}\n"
+#define TURN_TEXT_TOOL \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":" \
+	"[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Read\"," \
+	"\"input\":{\"file_path\":\"/x\"}}]}}\n" \
+	"{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\"," \
+	"\"tool_use_id\":\"toolu_1\",\"content\":\"file contents\"}]}}\n"
+#define TURN_TEXT_RESULT(text) \
+	"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false," \
+	"\"result\":\"" text "\",\"session_id\":\"s23\",\"num_turns\":2," \
+	"\"usage\":{\"input_tokens\":3,\"output_tokens\":4}," \
+	"\"total_cost_usd\":0.25}\n"
+
+#define TURN_TEXT_SPLIT \
+	TURN_TEXT_INIT \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Let me read the file.\"}]}}\n" \
+	TURN_TEXT_TOOL \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"It holds the answer.\"}]}}\n" \
+	TURN_TEXT_RESULT("It holds the answer.")
+
+#define TURN_TEXT_NONE \
+	TURN_TEXT_INIT \
+	TURN_TEXT_TOOL \
+	TURN_TEXT_RESULT("Only the result.")
+
+typedef struct
+{
+	const gchar *path;
+	TurnMode     mode;
+} TextTurn;
+
+static const TextTurn split_turns[] = {
+	{ "/ai-glib/claude-code-client/turn-text/every-block/sync", TURN_SYNC },
+	{ "/ai-glib/claude-code-client/turn-text/every-block/chat", TURN_CHAT },
+	{ "/ai-glib/claude-code-client/turn-text/every-block/stream", TURN_STREAM }
+};
+
+static const TextTurn result_turns[] = {
+	{ "/ai-glib/claude-code-client/turn-text/result-when-none/sync", TURN_SYNC },
+	{ "/ai-glib/claude-code-client/turn-text/result-when-none/chat", TURN_CHAT },
+	{ "/ai-glib/claude-code-client/turn-text/result-when-none/stream", TURN_STREAM }
+};
+
+/* The text of each content block of @response, in order. */
+static GPtrArray *
+response_block_texts(AiResponse *response)
+{
+	GPtrArray *texts = g_ptr_array_new_with_free_func(g_free);
+	GList *l;
+
+	for (l = ai_response_get_content_blocks(response); l != NULL; l = l->next)
+	{
+		g_assert_true(AI_IS_TEXT_CONTENT(l->data));
+		g_ptr_array_add(texts, g_strdup(
+			ai_text_content_get_text(AI_TEXT_CONTENT(l->data))));
+	}
+
+	return texts;
+}
+
+/* Text, a tool call, more text: both stretches, in order, one block each. */
+static void
+test_turn_text_every_block(gconstpointer data)
+{
+	const TextTurn *turn = data;
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autoptr(GPtrArray) texts = NULL;
+	guint runs;
+
+	runs = run_fake_turn(turn->mode, TURN_TEXT_SPLIT, 0, &result);
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	texts = response_block_texts(result.response);
+	g_assert_cmpuint(texts->len, ==, 2);
+	g_assert_cmpstr(g_ptr_array_index(texts, 0), ==, "Let me read the file.");
+	g_assert_cmpstr(g_ptr_array_index(texts, 1), ==, "It holds the answer.");
+	/* The envelope is still read for the rest of the response. */
+	g_assert_cmpint(ai_response_get_session_cost_micros(result.response), ==,
+	                250000);
+	g_assert_cmpuint(runs, ==, 1);
+	g_object_unref(result.response);
+}
+
+/* A turn that wrote no text of its own is still answered by "result". */
+static void
+test_turn_text_result_when_none(gconstpointer data)
+{
+	const TextTurn *turn = data;
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autoptr(GPtrArray) texts = NULL;
+	guint runs;
+
+	runs = run_fake_turn(turn->mode, TURN_TEXT_NONE, 0, &result);
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	texts = response_block_texts(result.response);
+	g_assert_cmpuint(texts->len, ==, 1);
+	g_assert_cmpstr(g_ptr_array_index(texts, 0), ==, "Only the result.");
+	g_assert_cmpuint(runs, ==, 1);
+	g_object_unref(result.response);
+}
+
+/*
+ * A sub-agent's forwarded text (--forward-subagent-text: parent_tool_use_id
+ * set) is the sub-agent talking to the model, not the reply.
+ */
+static void
+test_turn_text_skips_subagent_text(void)
+{
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autoptr(GPtrArray) texts = NULL;
+
+	run_fake_turn(TURN_STREAM,
+		TURN_TEXT_INIT
+		"{\"type\":\"assistant\",\"parent_tool_use_id\":\"toolu_9\","
+		"\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"inner\"}]}}\n"
+		"{\"type\":\"assistant\",\"parent_tool_use_id\":null,"
+		"\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"outer\"}]}}\n"
+		TURN_TEXT_RESULT("outer"), 0, &result);
+
+	g_assert_no_error(result.error);
+	texts = response_block_texts(result.response);
+	g_assert_cmpuint(texts->len, ==, 1);
+	g_assert_cmpstr(g_ptr_array_index(texts, 0), ==, "outer");
+	g_object_unref(result.response);
+}
+
 int
 main(
 	int   argc,
@@ -2334,6 +2484,19 @@ main(
 	                test_resume_does_not_resend_system_prompt);
 	g_test_add_func("/ai-glib/claude-code-client/resumed-session-keeps-system-prompt",
 	                test_resumed_session_keeps_system_prompt);
+
+	g_test_add_func("/ai-glib/claude-code-client/turn-text/skips-subagent-text",
+	                test_turn_text_skips_subagent_text);
+	{
+		gsize i;
+
+		for (i = 0; i < G_N_ELEMENTS(split_turns); i++)
+			g_test_add_data_func(split_turns[i].path, &split_turns[i],
+			                     test_turn_text_every_block);
+		for (i = 0; i < G_N_ELEMENTS(result_turns); i++)
+			g_test_add_data_func(result_turns[i].path, &result_turns[i],
+			                     test_turn_text_result_when_none);
+	}
 
 	return g_test_run();
 }

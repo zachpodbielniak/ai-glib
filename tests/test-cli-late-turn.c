@@ -382,7 +382,8 @@ test_late_turn_reaches_the_caller_steerable(void)
  * recording of Claude Code: the model answers, the hook blocks, the CLI
  * goes on with "Stop hook feedback: ...", the model says "ok", and the
  * result line's "result" is "ok" alone.  The reply is the answer and
- * then the acknowledgement, in one block -- not "ok" by itself.
+ * then the acknowledgement, a block each and in that order -- not "ok"
+ * by itself (ai-glib #23: every message of the turn, not only the last).
  */
 static void
 test_stop_hook_keeps_the_answer(void)
@@ -403,16 +404,20 @@ test_stop_hook_keeps_the_answer(void)
     g_assert_true(g_file_set_contents(replay, recorded, -1, NULL));
 
     text = fixture_run(&fx);
-    g_assert_cmpstr(text, ==, "Yellow.\n\nok");
+    g_assert_cmpstr(text, ==, "Yellow.\nok");
     g_assert_cmpuint(ai_response_get_content_blocks(fx.response) != NULL
                      ? g_list_length(ai_response_get_content_blocks(
-                           fx.response)) : 0, ==, 1);
+                           fx.response)) : 0, ==, 2);
     fixture_teardown(&fx);
 }
 
-/* With no hook the reply is "result" exactly, once. */
+/*
+ * With no hook, text, a tool call and more text is two blocks: what the
+ * turn said before the tool call is not dropped for "result", which holds
+ * only the last message (ai-glib #23).
+ */
 static void
-test_no_stop_hook_is_result_alone(void)
+test_tool_turn_keeps_every_block(void)
 {
     Fixture fx;
     g_autofree gchar *replay = NULL;
@@ -433,7 +438,9 @@ test_no_stop_hook_is_result_alone(void)
         "{\"input_tokens\":1,\"output_tokens\":1}}\n", -1, NULL));
 
     text = fixture_run(&fx);
-    g_assert_cmpstr(text, ==, "Yellow.");
+    g_assert_cmpstr(text, ==, "Looking.\nYellow.");
+    g_assert_cmpuint(g_list_length(ai_response_get_content_blocks(
+                         fx.response)), ==, 2);
     fixture_teardown(&fx);
 }
 
@@ -649,8 +656,8 @@ main(int argc, char *argv[])
 
     g_test_add_func("/ai-glib/cli-late-turn/stop-hook-keeps-the-answer",
                     test_stop_hook_keeps_the_answer);
-    g_test_add_func("/ai-glib/cli-late-turn/no-stop-hook-is-result-alone",
-                    test_no_stop_hook_is_result_alone);
+    g_test_add_func("/ai-glib/cli-late-turn/tool-turn-keeps-every-block",
+                    test_tool_turn_keeps_every_block);
     g_test_add_func("/ai-glib/cli-late-turn/reaches-the-caller",
                     test_late_turn_reaches_the_caller);
     g_test_add_func("/ai-glib/cli-late-turn/reaches-the-caller-steerable",
