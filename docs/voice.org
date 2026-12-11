@@ -253,6 +253,34 @@ display name. The outgoing appsrc is paced in 10 ms frames and publishes silence
 while listening so its track remains negotiated. Async write completion means
 local playout completion, not just insertion into a queue.
 
+Each subscribed track is received through a chain of its own (convert,
+resample, optional noise suppression, appsink). When the source removes the
+track's pad, because the caller unpublished it, muted or reconnected on their
+side, that chain is stopped and taken out of the pipeline on a worker thread.
+Before issue #3 these chains stayed in the pipeline for the rest of the call,
+so the =audioresampleN= names in a GStreamer debug log climbed with every track.
+
+The outbound side is one chain per call: =appsrc ! audioconvert ! audioresample
+! capsfilter= into the LiveKit sink, made at join and replaced only when a
+recovery builds a new pipeline. Speech and silence share one sample clock: each
+buffer is stamped from a running sample count, never from the time it was
+pushed, so the appsrc timeline has no gaps, including across a change of
+sample rate. A write completes when its last sample is due at the media clock,
+and the next 10 ms tick pushes silence. A cancelled write is dropped at the
+next tick; at most the one 10 ms buffer already handed to GStreamer still
+plays.
+
+=tests/test-voice-livekit-media.c= runs the real transport against stand-in
+=livekitwebrtcsrc= and =livekitwebrtcsink= elements registered by the test,
+with an appsink as the peer, so it needs no server, network or sound device.
+It checks that back-to-back writes and =ai_voice_session_say()= lines reach the
+peer as exactly their concatenation with a continuous timeline (at 48 kHz and
+24 kHz), that a cancelled write stops at once, that the peer hears silence
+within 100 ms of the session listening, that a recovery replays nothing of a
+finished reply and loses nothing of a write in progress, and that the number
+of live =audioresample= elements does not grow over lines spoken, tracks
+published and withdrawn, or the call.
+
 ** Build and dependencies
 
 In addition to the project's normal GLib, libsoup, JSON, libdex and YAML
@@ -989,11 +1017,16 @@ Retry delay doubles after each failed attempt, capped at 10000 ms. Reconnection
 is a safety net: the patched primary handshake completes the original join
 without depending on periodic reconnects.
 
-A short recent-audio replay window covers packets accepted locally just before
-the connection failed. This can repeat a small portion of speech. RTP does not
+The write that was playing when the connection failed resumes 20 ms before the
+point it had reached, so the failed encoder's last frame is heard twice rather
+than lost: a short overlap inside one utterance. Writes that had already
+completed are not replayed. Until issue #3 the last 250 ms of recently
+completed writes were played again after a reconnect; the caller heard that as
+a chopped syllable after the reply had ended, so a little audio lost in the
+failed encoder is now preferred to a fragment out of context. RTP does not
 acknowledge remote playout, so exactly-once hearing across a network failure is
-not a guarantee of the write API. Barge-in and explicit leave discard this
-replay along with queued speech.
+not a guarantee of the write API. Barge-in and explicit leave discard queued
+speech.
 
 The encoder setup hook selects generic audio and fullband Opus and logs its
 bitrate. Appsrc has a 4 MiB queue limit setting and retains sample-clock pacing.

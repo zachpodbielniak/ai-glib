@@ -741,7 +741,8 @@ recovery. =ai_call.opus-bitrate= defaults to 64000 bits/s, with a minimum of
 GStreamer element and debug detail, and successful recovery resumes the voice
 session without discarding its conversation.
 Retry delays double up to ten seconds. Pending speech resumes after media
-returns, with a short replay window that may repeat audio near the failure.
+returns; the line that was playing repeats its last 20 ms before the failure,
+and lines that had finished are not played again.
 
 =ai_call.tts-timeout-ms= (default 10000; =AI_VOICE_TTS_TIMEOUT_MS=) bounds
 synthesis inactivity. The binary prewarms =ai_call.synthesis-error-message=
