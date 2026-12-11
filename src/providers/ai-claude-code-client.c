@@ -4368,7 +4368,17 @@ ai_claude_code_client_chat_stream_async(
     GAsyncReadyCallback  callback,
     gpointer             user_data
 ){
+    AiClaudeCodeClient *self = AI_CLAUDE_CODE_CLIENT(streamable);
+
     (void)tools;  /* Tools not yet supported via CLI */
+
+    /*
+     * A limit belongs to the run that hit it, streamed or not: cleared
+     * here as chat_async clears it, or a reused client reports an old
+     * limit from ai_claude_code_client_get_session_limit() for ever.
+     */
+    self->session_limited = FALSE;
+    self->session_limit_reset = 0;
 
     ai_cli_client_stream_run_async(AI_CLI_CLIENT(streamable), messages,
                                    system_prompt, max_tokens,

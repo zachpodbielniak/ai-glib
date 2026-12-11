@@ -1711,8 +1711,9 @@ write_turn_file(const gchar *dir, const gchar *name, const gchar *contents)
  * was started.
  */
 static guint
-run_fake_turn(TurnMode mode, const gchar *stdout_text, gint exit_status,
-              TurnResult *result)
+run_fake_turn_on(AiClaudeCodeClient *client, TurnMode mode,
+                 const gchar *stdout_text, gint exit_status,
+                 TurnResult *result)
 {
 	g_autofree gchar *dir = g_dir_make_tmp("ai-cc-turn-XXXXXX", NULL);
 	g_autofree gchar *cli = NULL;
@@ -1721,7 +1722,6 @@ run_fake_turn(TurnMode mode, const gchar *stdout_text, gint exit_status,
 	g_autofree gchar *runs_path = NULL;
 	g_autofree gchar *runs = NULL;
 	g_auto(GStrv) lines = NULL;
-	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
 	g_autoptr(AiMessage) message = ai_message_new_user("hi");
 	GList messages = { message, NULL, NULL };
 	gint64 deadline;
@@ -1767,6 +1767,16 @@ run_fake_turn(TurnMode mode, const gchar *stdout_text, gint exit_status,
 	g_assert_true(g_file_get_contents(runs_path, &runs, NULL, NULL));
 	lines = g_strsplit(runs, "\n", -1);
 	return g_strv_length(lines) - 1;
+}
+
+/* run_fake_turn_on() with a client of its own. */
+static guint
+run_fake_turn(TurnMode mode, const gchar *stdout_text, gint exit_status,
+              TurnResult *result)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+
+	return run_fake_turn_on(client, mode, stdout_text, exit_status, result);
 }
 
 typedef struct
@@ -2552,6 +2562,35 @@ test_session_limit_flag_is_per_run(void)
 }
 
 /*
+ * A streamed run starts with no limit standing either (springbok, found
+ * during VENTURE #291): only the non-streaming chat_async cleared the
+ * flag, so a client whose earlier run hit the limit still reported it
+ * from ai_claude_code_client_get_session_limit() after a streamed run
+ * that answered normally.
+ */
+static void
+test_session_limit_flag_clears_on_stream(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiResponse) limited = NULL;
+	TurnResult result = { FALSE, NULL, NULL };
+
+	/* An earlier run hit the limit: the flag stands. */
+	limited = klass->parse_json_output(AI_CLI_CLIENT(client),
+		TURN_TEXT_INIT LIMIT_ASSISTANT LIMIT_RESULT, &error);
+	g_assert_error(error, AI_ERROR, AI_ERROR_SESSION_LIMIT);
+
+	run_fake_turn_on(client, TURN_STREAM, TURN_TEXT_SPLIT, 0, &result);
+	g_assert_no_error(result.error);
+	g_clear_object(&result.response);
+
+	g_assert_false(ai_claude_code_client_get_session_limit(
+		AI_CLI_CLIENT(client), NULL));
+}
+
+/*
  * A login that is gone is not the session limit.  Claude Code writes it
  * in the limit's shape -- a <synthetic> message, every token counter
  * zero -- and says which failure it was only in the line's "error"
@@ -2779,6 +2818,8 @@ main(
 	}
 	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-is-per-run",
 	                test_session_limit_flag_is_per_run);
+	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-clears-on-stream",
+	                test_session_limit_flag_clears_on_stream);
 	{
 		gsize i;
 
