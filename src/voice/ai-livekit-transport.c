@@ -14,7 +14,6 @@ typedef struct {
 	gsize offset;
 	guint rate;
 	GstClockTime end_time;
-	gint64 completed_at;
 } Output;
 typedef struct {
 	GWeakRef owner;
@@ -40,8 +39,7 @@ struct _AiLivekitTransport {
 	gchar *noise_suppression; /* NULL: incoming audio is not processed */
 	guint retry_count, reconnect_attempts, reconnect_delay_ms, opus_bitrate;
 	gboolean recovering;
-	GQueue playback, recent;
-	guint64 recent_ns;
+	GQueue playback;
 	GTask *joining;
 	gint64 join_deadline;
 	gsize queued_bytes;
@@ -82,41 +80,15 @@ output_free(Output *o)
 	g_bytes_unref(o->pcm);
 	g_free(o);
 }
-/* Retain a short replay window after local delivery. GStreamer completion is
- * not a remote playback acknowledgement: a media failure can discard the
- * encoder/jitter-buffer tail. Repeating that tail is preferable to losing words. */
-static void
-clear_recent(AiLivekitTransport *self)
-{
-	Output *o;
-	while ((o = g_queue_pop_head(&self->recent)) != NULL)
-		output_free(o);
-	self->recent_ns = 0;
-}
-static void
-remember_output(AiLivekitTransport *self, Output *o)
-{
-	gsize size = g_bytes_get_size(o->pcm);
-	gsize tail = MIN(size, (gsize)(o->rate / 4 * 2));
-	Output *copy = g_new0(Output, 1);
-	copy->pcm = g_bytes_new_from_bytes(o->pcm, size - tail, tail);
-	copy->rate = o->rate;
-	copy->completed_at = g_get_monotonic_time();
-	g_queue_push_tail(&self->recent, copy);
-	self->recent_ns += gst_util_uint64_scale(tail / 2, GST_SECOND, o->rate);
-	while (self->recent_ns > 250 * GST_MSECOND && self->recent.length > 1) {
-		Output *old = g_queue_pop_head(&self->recent);
-		self->recent_ns -=
-			gst_util_uint64_scale(g_bytes_get_size(old->pcm) / 2, GST_SECOND, old->rate);
-		output_free(old);
-	}
-}
+/* A write that has completed is gone: nothing of it is kept to be played
+ * again. (A recovery used to replay the last 250 ms of finished writes, on
+ * the theory that the encoder might have lost them. The caller heard that as
+ * a chopped syllable after the reply had ended: ai-glib issue #3.) */
 static void
 flush(AiAudioTransport *transport)
 {
 	AiLivekitTransport *self = AI_LIVEKIT_TRANSPORT(transport);
 	Output *o;
-	clear_recent(self);
 	while ((o = g_queue_pop_head(&self->playback)) != NULL) {
 		self->dropped_buffers++;
 		g_task_return_new_error(o->task, G_IO_ERROR, G_IO_ERROR_CANCELLED,
@@ -207,6 +179,35 @@ sample(GstAppSink *sink, gpointer data)
 	gst_sample_unref(sample);
 	return GST_FLOW_OK;
 }
+/* Stops a withdrawn track's receiving chain and takes it out of the call's
+ * pipeline. Runs on a worker: a state change can block, and pad-removed may
+ * be emitted on a streaming thread that the chain's own state change would
+ * wait for. Locking the chain's state first keeps a concurrent pipeline
+ * state change from starting it again. */
+static void
+retire_track_bin(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+	GstElement *bin = data;
+	GstObject *parent;
+	gst_element_set_locked_state(bin, TRUE);
+	gst_element_set_state(bin, GST_STATE_NULL);
+	parent = gst_object_get_parent(GST_OBJECT(bin));
+	if (parent != NULL) {
+		gst_bin_remove(GST_BIN(parent), bin);
+		gst_object_unref(parent);
+	}
+	g_task_return_boolean(task, TRUE);
+}
+/* Remembers @bin as the chain that receives @pad, so the chain goes when
+ * the pad does. Without this, every track a caller published and withdrew
+ * (a mute, a reconnect on their side) left a running convert/resample
+ * chain in the pipeline for the rest of the call. */
+static void
+own_track_bin(GstPad *pad, GstElement *bin)
+{
+	g_object_set_data_full(G_OBJECT(pad), "voice-bin", gst_object_ref(bin),
+						   gst_object_unref);
+}
 static void
 pad_added(GstElement *input, GstPad *pad, gpointer data)
 {
@@ -236,6 +237,7 @@ pad_added(GstElement *input, GstPad *pad, gpointer data)
 		pipeline = gst_object_get_parent(GST_OBJECT(input));
 		if (bin != NULL && pipeline != NULL) {
 			gst_bin_add(GST_BIN(pipeline), bin);
+			own_track_bin(pad, bin);
 			target = gst_element_get_static_pad(bin, "sink");
 			gst_pad_link(pad, target);
 			gst_object_unref(target);
@@ -291,6 +293,7 @@ pad_added(GstElement *input, GstPad *pad, gpointer data)
 	}
 	gst_bin_add(GST_BIN(pipeline), bin);
 	gst_object_unref(pipeline);
+	own_track_bin(pad, bin);
 	target = gst_element_get_static_pad(bin, "sink");
 	if (gst_pad_link(pad, target) == GST_PAD_LINK_OK) {
 		g_log("ai-glib", G_LOG_LEVEL_INFO,
@@ -306,7 +309,13 @@ static void
 pad_removed(GstElement *input, GstPad *pad, gpointer data)
 {
 	const gchar *speaker = g_object_get_data(G_OBJECT(pad), "voice-speaker");
+	GstElement *bin = g_object_steal_data(G_OBJECT(pad), "voice-bin");
 	Track track = {0};
+	if (bin != NULL) {
+		g_autoptr(GTask) task = g_task_new(NULL, NULL, NULL, NULL);
+		g_task_set_task_data(task, bin, gst_object_unref);
+		g_task_run_in_thread(task, retire_track_bin);
+	}
 	if (speaker == NULL)
 		return;
 	g_weak_ref_init(&track.owner, data);
@@ -440,8 +449,6 @@ tick(gpointer data)
 				return G_SOURCE_CONTINUE;
 			g_queue_pop_head(&self->playback);
 			self->queued_bytes -= size;
-			if (!g_cancellable_is_cancelled(g_task_get_cancellable(o->task)))
-				remember_output(self, o);
 			g_task_return_boolean(o->task, TRUE);
 			output_free(o);
 		}
@@ -856,29 +863,18 @@ begin_recovery(AiLivekitTransport *self)
 {
 	self->recovering = TRUE;
 	self->retry_count = 0;
-	/* Include locally-completed PCM that may still have been in the old
-	 * encoder or remote jitter buffer. This is intentionally at-least-once
-	 * at the interruption boundary, not an impossible remote exactly-once claim. */
+	/* The write still playing resumes 20 ms before where it was cut, so the
+	 * old encoder's last frame is heard again rather than lost: a short
+	 * overlap inside one utterance. Writes that had completed are not
+	 * replayed (see flush()). */
 	if (!g_queue_is_empty(&self->playback)) {
 		Output *head = g_queue_peek_head(&self->playback);
 		head->offset -= MIN(head->offset, (gsize)(head->rate / 50 * 2));
 		head->end_time = 0;
 	}
-	while (!g_queue_is_empty(&self->recent)) {
-		Output *tail = g_queue_pop_tail(&self->recent);
-		if (g_get_monotonic_time() - tail->completed_at > 250000) {
-			output_free(tail);
-			continue;
-		}
-		tail->task = g_task_new(self, NULL, NULL, NULL);
-		self->queued_bytes += g_bytes_get_size(tail->pcm);
-		g_queue_push_head(&self->playback, tail);
-	}
 	g_log("ai-glib", G_LOG_LEVEL_INFO,
-		  "LiveKit preserving queued speech: replay-ms=%" G_GUINT64_FORMAT
-		  " queued-bytes=%" G_GSIZE_FORMAT,
-		  self->recent_ns / GST_MSECOND, self->queued_bytes);
-	self->recent_ns = 0;
+		  "LiveKit preserving queued speech: queued-bytes=%" G_GSIZE_FORMAT,
+		  self->queued_bytes);
 	g_clear_object(&self->retry_cancel);
 	self->retry_cancel = g_cancellable_new();
 	g_signal_emit_by_name(self, "reconnecting");
