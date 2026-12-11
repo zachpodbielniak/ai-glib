@@ -72,9 +72,47 @@ on_bounded_comm_grace_expired(gpointer user_data)
 }
 
 /*
+ * SIGTERM to the direct child without walking /proc.
+ *
+ * killpg only when the child leads a group that is not the caller's.
+ * A child that shares the caller's group (g_subprocess_newv does not
+ * move it) is signalled by pid: killpg of that group would include
+ * the caller.
+ */
+static void
+signal_direct_child(GSubprocess *subprocess, gint signum)
+{
+    const gchar *identifier;
+    pid_t pid;
+    pid_t pgid;
+
+    identifier = g_subprocess_get_identifier(subprocess);
+    if (identifier == NULL)
+        return;
+
+    pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
+    if (pid <= 1)
+        return;
+
+    pgid = getpgid(pid);
+    if (pgid > 1 && pgid == pid && pgid != getpgrp())
+        (void)killpg(pgid, signum);
+    else
+        (void)kill(pid, signum);
+}
+
+static void ai_subprocess_kill_tree_async(GSubprocess *subprocess,
+                                          guint grace_ms);
+
+/*
  * First-stage escalation shared by the deadline and the caller's
- * cancellable: kill the child, then give the pipes a short grace
- * period to drain before abandoning them.
+ * cancellable: signal the child and its group now, then the rest of
+ * the tree from a worker. The pipes get a short grace period to drain
+ * before the reads are abandoned.
+ *
+ * The /proc walk is not done here. This callback runs on the private
+ * context that communicate is iterating, which a caller may drive from
+ * the main loop.
  */
 static void
 bounded_comm_escalate(BoundedCommState *state)
@@ -84,7 +122,9 @@ bounded_comm_escalate(BoundedCommState *state)
     if (state->done || state->grace_armed)
         return;
 
-    g_subprocess_force_exit(state->subprocess);
+    signal_direct_child(state->subprocess, SIGTERM);
+    ai_subprocess_kill_tree_async(state->subprocess,
+                                  AI_SUBPROCESS_TREE_GRACE_MS);
 
     grace = g_timeout_source_new(AI_SUBPROCESS_KILL_GRACE_MS);
     g_source_set_callback(grace, on_bounded_comm_grace_expired,
@@ -265,9 +305,10 @@ subprocess_communicate_bounded(
  * Like g_subprocess_communicate_utf8(), but guaranteed to return, and
  * holding only a bounded tail of stderr (see
  * ai_subprocess_communicate_tail_async()).
- * When the deadline expires or @cancellable fires, the child is
- * killed with g_subprocess_force_exit(); if its pipes still have not
- * reached EOF after a short grace period (a grandchild inherited
+ * When the deadline expires or @cancellable fires, the child is sent
+ * SIGTERM (its process group too, when it leads one) and
+ * ai_subprocess_kill_tree() runs on a worker. If its pipes still have
+ * not reached EOF after a short grace period (a grandchild inherited
  * them), the pending reads are cancelled outright.
  *
  * On timeout the error is %AI_ERROR_TIMEOUT; on cancellation it is
@@ -1248,16 +1289,88 @@ kill_tree_finish(KillTree *tree)
     }
 }
 
+typedef struct
+{
+    KillTree  *tree;
+    GMainLoop *loop;
+} KillGrace;
+
+/*
+ * The grace wait runs on the killer thread's own context. A timeout
+ * source, not a sleep: the caller's loop can stop and this one still
+ * fires. The thread itself dies with this process, so a caller that
+ * exits during the grace has already sent SIGTERM and does not send
+ * SIGKILL. PDEATHSIG on the direct child covers that exit.
+ */
+static gboolean
+kill_tree_grace_fired(gpointer data)
+{
+    KillGrace *grace = data;
+
+    kill_tree_finish(grace->tree);
+    g_main_loop_quit(grace->loop);
+    return G_SOURCE_REMOVE;
+}
+
 static gpointer
 kill_tree_thread(gpointer data)
 {
     KillTree *tree = data;
+    g_autoptr(GMainContext) context = NULL;
+    g_autoptr(GMainLoop) loop = NULL;
+    GSource *source = NULL;
+    KillGrace grace;
 
-    g_usleep((gulong)tree->grace_ms * 1000);
-    kill_tree_finish(tree);
+    context = g_main_context_new();
+    loop = g_main_loop_new(context, FALSE);
+    grace.tree = tree;
+    grace.loop = loop;
+
+    source = g_timeout_source_new(tree->grace_ms);
+    g_source_set_callback(source, kill_tree_grace_fired, &grace, NULL);
+    g_source_attach(source, context);
+    g_source_unref(source);
+
+    g_main_loop_run(loop);
     kill_tree_free(tree);
 
     return NULL;
+}
+
+/*
+ * One kill owns the subprocess. Cancel and dispose both call in, and
+ * the second must not start another SIGKILL thread.
+ */
+static GMutex kill_tree_once_lock;
+
+static void
+kill_tree_once_ensure(void)
+{
+    static gsize ready = 0;
+
+    if (g_once_init_enter(&ready))
+    {
+        g_mutex_init(&kill_tree_once_lock);
+        g_once_init_leave(&ready, 1);
+    }
+}
+
+static gboolean
+kill_tree_claim(GSubprocess *subprocess)
+{
+    gboolean first;
+
+    kill_tree_once_ensure();
+    g_mutex_lock(&kill_tree_once_lock);
+    first = g_object_get_data(G_OBJECT(subprocess),
+                              "ai-subprocess-kill-tree") == NULL;
+    if (first)
+        g_object_set_data(G_OBJECT(subprocess),
+                          "ai-subprocess-kill-tree",
+                          GINT_TO_POINTER(1));
+    g_mutex_unlock(&kill_tree_once_lock);
+
+    return first;
 }
 
 /**
@@ -1279,9 +1392,11 @@ kill_tree_thread(gpointer data)
  * from it, and to the group of each, which reaches what those started
  * too.  @grace_ms later it reads the tree again and sends SIGKILL to
  * whatever of it is left, then force-exits @subprocess.  The second
- * signal comes from a thread of its own, so it arrives whether or not
+ * signal comes from a thread of its own, after a timeout source on
+ * that thread's private main context, so it arrives whether or not
  * anybody still iterates the caller's main context.  The call itself
- * returns at once.
+ * returns at once.  A second call for the same @subprocess does
+ * nothing: the first already owns both signals.
  *
  * Never signals the caller's own process group.  Where there is no
  * /proc only the CLI's group is signalled.  A child that has exited is
@@ -1311,6 +1426,9 @@ ai_subprocess_kill_tree(
 
     pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
     if (pid <= 1)
+        return;
+
+    if (!kill_tree_claim(subprocess))
         return;
 
     tree = g_new0(KillTree, 1);
@@ -1377,4 +1495,55 @@ ai_subprocess_kill_tree(
 
         g_thread_unref(thread);
     }
+}
+
+typedef struct
+{
+    GSubprocess *subprocess;
+    guint        grace_ms;
+} KillAsync;
+
+static gpointer
+kill_tree_async_thread(gpointer data)
+{
+    KillAsync *job = data;
+
+    ai_subprocess_kill_tree(job->subprocess, job->grace_ms);
+    g_object_unref(job->subprocess);
+    g_free(job);
+
+    return NULL;
+}
+
+/*
+ * The /proc walk and the SIGKILL grace run off the caller. Used when
+ * the caller is a main-context callback that must not walk /proc.
+ * If the thread cannot be started, the walk happens here: dropping
+ * the tree on the floor would leave the grandchildren running.
+ */
+static void
+ai_subprocess_kill_tree_async(GSubprocess *subprocess, guint grace_ms)
+{
+    KillAsync *job;
+    GError *error = NULL;
+    GThread *thread;
+
+    job = g_new0(KillAsync, 1);
+    job->subprocess = g_object_ref(subprocess);
+    job->grace_ms = grace_ms;
+
+    thread = g_thread_try_new("ai-kill-async", kill_tree_async_thread,
+                              job, &error);
+    if (thread == NULL)
+    {
+        g_message("ai-cli: could not schedule the tree kill: %s",
+                  error->message);
+        g_clear_error(&error);
+        ai_subprocess_kill_tree(subprocess, grace_ms);
+        g_object_unref(job->subprocess);
+        g_free(job);
+        return;
+    }
+
+    g_thread_unref(thread);
 }

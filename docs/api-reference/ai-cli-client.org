@@ -71,6 +71,19 @@ streaming mode.
 - The client's class must start the CLI below this process. claude-tmux does not, because its claude is a child of the shared tmux server, so it refuses any directory with =AI_ERROR_NOT_SUPPORTED= (=AiCliClientClass.cli_outside_tree=).
 - Moving a process needs write access to =cgroup.procs= of the lowest cgroup that holds both this process and =dir=. A cgroup that enables controllers in its own =cgroup.subtree_control= cannot hold processes, so =dir= must enable none.
 
+*** The CLI does not outlive this process
+Every CLI started through =ai_cli_client_create_launcher()= (that is every =ai_cli_client_spawn()=, including an ACP agent) does three things between fork and exec, in this order. The setup is async-signal-safe: no allocation and no GLib.
+
+1. =prctl(PR_SET_PDEATHSIG, SIGKILL)=, then =getppid()= against the pid captured when the launcher was built. If this process has already died, the child =_exit=s. SIGKILL cannot be caught, so the direct child dies when this process exits, is SIGKILLed, or otherwise never runs a destructor. The request is cleared by a setuid exec and kept by a normal exec.
+2. =setpgid(0, 0)=, unless the child shares a terminal with its caller (the rule from 0.16.3). The child leads its own process group.
+3. The cgroup write, when =ai_cli_client_set_cgroup()= set one. A cgroup does not replace the first two. This library does not write ~cgroup.kill~; the owner of the cgroup still can.
+
+On cancel of a synchronous communicate, on =process-timeout-ms=, and on dispose of the client, the library sends SIGTERM to that group and to every descendant and their groups, then SIGKILL after five seconds (=AI_SUBPROCESS_TREE_GRACE_MS=). The wait is a timeout source on the killer thread's own main context, so it still fires if the caller's loop has stopped, and it does not sleep on the caller's loop. Dispose does the =/proc= walk on a worker. A second kill of the same subprocess does not start a second SIGKILL thread.
+
+That group kill is what reaches a grandchild. PDEATHSIG does not. A grandchild that has called =setsid= is reached only while this process is still alive to walk =/proc=; if this process is SIGKILLed during the five seconds, the direct child still dies and a grandchild that left the group can survive. The SIGTERM already went out before the wait.
+
+What 0.16.3 already did: a non-terminal CLI has its own process group, and a streamed run stopped by cancel, =process-timeout-ms=, a read error or =background-wait-ms= calls =ai_subprocess_kill_tree()=. What 0.18.3 already did: =ai_cli_client_set_cgroup()= puts the CLI and its descendants in a caller-owned cgroup from the first instruction. Neither set PDEATHSIG, neither killed on client dispose, and the synchronous communicate path only SIGKILLed the one pid (=g_subprocess_force_exit()=), so a background job of that CLI survived cancel and survived this process exiting.
+
 *** The working directory is the security boundary
 Every permission mode that can write can write anywhere the process can
 reach. The permission flags decide whether the model is *asked*; the

@@ -26,6 +26,8 @@
 #include <math.h>
 #include <string.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <sys/prctl.h>
 #include <sys/statfs.h>
 #include <unistd.h>
 
@@ -274,6 +276,14 @@ typedef struct
     gchar    *config_dir;      /* the account's directory, or NULL */
     gint     *cgroup_procs;
     gboolean  tools_disabled;  /* run with no tools, or refuse to run */
+    /*
+     * Strong refs on every subprocess spawn returned. Dispose steals
+     * the array and kills the live ones from a worker. The lock covers
+     * the array and @disposed; the killer thread does not take it.
+     */
+    GPtrArray *children;
+    GMutex     children_lock;
+    gboolean   disposed;
 } AiCliClientPrivate;
 
 static void
@@ -402,11 +412,89 @@ ai_cli_client_real_spawn(
     GError              **error
 );
 
+static gpointer
+cli_children_kill_thread(gpointer data)
+{
+    GPtrArray *children = data;
+    guint i;
+
+    for (i = 0; i < children->len; i++)
+    {
+        GSubprocess *proc = g_ptr_array_index(children, i);
+        const gchar *identifier;
+        pid_t pid = 0;
+
+        /*
+         * A reaped child is ESRCH. kill_tree on it would still start
+         * a SIGKILL thread that has nothing to signal.
+         */
+        identifier = g_subprocess_get_identifier(proc);
+        if (identifier != NULL)
+            pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
+        if (pid > 1 && (kill(pid, 0) == 0 || errno != ESRCH))
+            ai_subprocess_kill_tree(proc, AI_SUBPROCESS_TREE_GRACE_MS);
+    }
+
+    g_ptr_array_unref(children);
+    return NULL;
+}
+
+/*
+ * Hand @children to a worker. The worker owns the array. On the rare
+ * failure to start the thread, the walk runs here rather than leaking
+ * the processes.
+ */
+static void
+cli_children_kill(GPtrArray *children)
+{
+    GError *error = NULL;
+    GThread *thread;
+
+    thread = g_thread_try_new("ai-cli-reap", cli_children_kill_thread,
+                              children, &error);
+    if (thread == NULL)
+    {
+        g_message("ai-cli: could not reap CLI children off the caller: %s",
+                  error->message);
+        g_clear_error(&error);
+        cli_children_kill_thread(children);
+        return;
+    }
+
+    g_thread_unref(thread);
+}
+
+static void
+ai_cli_client_dispose(GObject *object)
+{
+    AiCliClient *self = AI_CLI_CLIENT(object);
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    GPtrArray *children = NULL;
+
+    g_mutex_lock(&priv->children_lock);
+    priv->disposed = TRUE;
+    children = g_steal_pointer(&priv->children);
+    g_mutex_unlock(&priv->children_lock);
+
+    if (children != NULL)
+    {
+        if (children->len > 0)
+            cli_children_kill(children);
+        else
+            g_ptr_array_unref(children);
+    }
+
+    G_OBJECT_CLASS(ai_cli_client_parent_class)->dispose(object);
+}
+
 static void
 ai_cli_client_finalize(GObject *object)
 {
     AiCliClient *self = AI_CLI_CLIENT(object);
     AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+
+    g_clear_pointer(&priv->children, g_ptr_array_unref);
+    g_mutex_clear(&priv->children_lock);
 
     g_clear_object(&priv->config);
     g_clear_pointer(&priv->model, g_free);
@@ -585,6 +673,7 @@ ai_cli_client_class_init(AiCliClientClass *klass)
 {
     GObjectClass *object_class = G_OBJECT_CLASS(klass);
 
+    object_class->dispose = ai_cli_client_dispose;
     object_class->finalize = ai_cli_client_finalize;
     object_class->get_property = ai_cli_client_get_property;
     object_class->set_property = ai_cli_client_set_property;
@@ -967,6 +1056,8 @@ ai_cli_client_init(AiCliClient *self)
     priv->working_directory = NULL;
     priv->effort_level = g_strdup("medium");
     priv->cgroup_procs = NULL;
+    priv->children = g_ptr_array_new_with_free_func(g_object_unref);
+    g_mutex_init(&priv->children_lock);
 }
 
 /**
@@ -2346,29 +2437,70 @@ ai_cli_client_set_cgroup(
 }
 
 /*
- * Between fork and exec: only async-signal-safe calls.  "0" in
- * cgroup.procs is the writer itself.
+ * Passed to the child setup. @parent_pid is this process at the moment
+ * the launcher was built, which is the process that forks. @cgroup_procs
+ * is a snapshot of the cgroup fd, or NULL.
+ */
+typedef struct
+{
+    pid_t  parent_pid;
+    gint  *cgroup_procs;
+} CliChildSetup;
+
+static void
+cli_child_setup_free(gpointer data)
+{
+    CliChildSetup *setup = data;
+
+    if (setup->cgroup_procs != NULL)
+        cgroup_procs_release(setup->cgroup_procs);
+    g_free(setup);
+}
+
+/*
+ * Between fork and exec: only async-signal-safe calls. No allocation
+ * and no GLib. prctl and getppid run before anything that could exec,
+ * then the process group, then the cgroup write. One setup, because
+ * GLib keeps a single child-setup function.
+ *
+ * PDEATHSIG is SIGKILL, so the direct child dies when this process
+ * dies even if dispose never runs. The getppid check closes the window
+ * where this process died before prctl was set. A cgroup does not
+ * replace either: the owner can still write cgroup.kill, and this
+ * process does not.
  */
 static void
-child_setup_in_cgroup(gpointer user_data)
+cli_child_setup(gpointer user_data)
 {
+    const CliChildSetup *setup = user_data;
     static const gchar refusal[] = "ai-glib: cannot join the CLI's cgroup\n";
-    const gint *cgroup_procs = user_data;
 
-    ssize_t wrote;
+#ifdef PR_SET_PDEATHSIG
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0)
+        _exit(127);
+    if (getppid() != setup->parent_pid)
+        _exit(127);
+#endif
 
     ai_subprocess_child_setup_own_group(NULL);
 
+    if (setup->cgroup_procs == NULL)
+        return;
+
     /* EINTR is the one failure that has not said the group is gone.
      * Anything else means the CLI would start outside it. */
-    do
-        wrote = write(*cgroup_procs, "0", 1);
-    while (wrote < 0 && errno == EINTR);
-
-    if (wrote != 1)
     {
-        (void)write(STDERR_FILENO, refusal, sizeof(refusal) - 1);
-        _exit(127);
+        ssize_t wrote;
+
+        do
+            wrote = write(*setup->cgroup_procs, "0", 1);
+        while (wrote < 0 && errno == EINTR);
+
+        if (wrote != 1)
+        {
+            (void)write(STDERR_FILENO, refusal, sizeof(refusal) - 1);
+            _exit(127);
+        }
     }
 }
 
@@ -2395,6 +2527,12 @@ child_setup_in_cgroup(gpointer user_data)
  * set, or freeing the client, does not retarget a launcher already
  * built.
  *
+ * The child asks the kernel for SIGKILL if this process dies
+ * (PR_SET_PDEATHSIG), checks that this process is still its parent,
+ * and moves into its own process group. That is the same setup whether
+ * or not a cgroup is set. GLib stores one child setup, so the cgroup
+ * write is the last step of that function rather than a second one.
+ *
  * Returns: (transfer full): a launcher
  */
 GSubprocessLauncher *
@@ -2411,17 +2549,14 @@ ai_cli_client_create_launcher(
     priv = ai_cli_client_get_instance_private(self);
     launcher = g_subprocess_launcher_new(flags);
 
-    if (priv->cgroup_procs != NULL)
     {
-        g_subprocess_launcher_set_child_setup(launcher,
-            child_setup_in_cgroup,
-            g_atomic_rc_box_acquire(priv->cgroup_procs),
-            cgroup_procs_release);
-    }
-    else
-    {
-        g_subprocess_launcher_set_child_setup(launcher,
-            ai_subprocess_child_setup_own_group, NULL, NULL);
+        CliChildSetup *setup = g_new0(CliChildSetup, 1);
+
+        setup->parent_pid = getpid();
+        if (priv->cgroup_procs != NULL)
+            setup->cgroup_procs = g_atomic_rc_box_acquire(priv->cgroup_procs);
+        g_subprocess_launcher_set_child_setup(launcher, cli_child_setup,
+                                              setup, cli_child_setup_free);
     }
 
     cwd = priv->working_directory;
@@ -3278,6 +3413,45 @@ argv_fits_in_an_exec(const gchar * const *argv, GError **error)
     return TRUE;
 }
 
+/*
+ * Remember @subprocess until dispose. A child that has already been
+ * reaped is dropped here, so a long-lived client does not keep a
+ * GSubprocess for every command it has ever run. kill() only: this
+ * runs on the spawn caller, which may be the main loop.
+ */
+static void
+cli_client_track(AiCliClient *self, GSubprocess *subprocess)
+{
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    guint i;
+
+    g_mutex_lock(&priv->children_lock);
+    if (!priv->disposed && priv->children != NULL)
+    {
+        i = priv->children->len;
+        while (i > 0)
+        {
+            GSubprocess *old;
+            const gchar *identifier;
+            pid_t pid = 0;
+
+            i--;
+            old = g_ptr_array_index(priv->children, i);
+            identifier = g_subprocess_get_identifier(old);
+            if (identifier != NULL)
+                pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
+
+            if (pid > 1 && (kill(pid, 0) == 0 || errno != ESRCH))
+                continue;
+
+            g_ptr_array_remove_index(priv->children, i);
+        }
+
+        g_ptr_array_add(priv->children, g_object_ref(subprocess));
+    }
+    g_mutex_unlock(&priv->children_lock);
+}
+
 GSubprocess *
 ai_cli_client_spawn(
     AiCliClient          *self,
@@ -3298,7 +3472,14 @@ ai_cli_client_spawn(
     klass = AI_CLI_CLIENT_GET_CLASS(self);
     g_return_val_if_fail(klass->spawn != NULL, NULL);
 
-    return klass->spawn(self, argv, flags, error);
+    {
+        GSubprocess *proc;
+
+        proc = klass->spawn(self, argv, flags, error);
+        if (proc != NULL)
+            cli_client_track(self, proc);
+        return proc;
+    }
 }
 
 /*
