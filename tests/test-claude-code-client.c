@@ -1369,6 +1369,56 @@ test_json_result_cost_is_the_session_total(void)
 }
 
 /*
+ * total_cost_usd is whatever the CLI wrote: 1e400 reads as infinity and
+ * 1e300 does not fit a gint64.  Neither may reach a float-to-int cast.
+ * Both parsers.
+ */
+static void
+test_result_unusable_cost(void)
+{
+	static const struct
+	{
+		const gchar *cost;
+		gint64       micros;
+	} cases[] = {
+		{ "1e400", -1 },
+		{ "-1e400", -1 },
+		{ "-1.5", -1 },
+		{ "1e300", G_MAXINT64 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiClaudeCodeClient) stream_client = ai_claude_code_client_new();
+		g_autoptr(AiClaudeCodeClient) json_client = ai_claude_code_client_new();
+		AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(json_client);
+		g_autoptr(AiResponse) stream_response = ai_response_new("id", "sonnet");
+		g_autoptr(AiResponse) json_response = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *line = g_strdup_printf(
+			"{\"type\":\"result\",\"result\":\"done\","
+			"\"total_cost_usd\":%s}", cases[i].cost);
+
+		parse_one_line(stream_client, line, stream_response);
+		json_response = klass->parse_json_output(AI_CLI_CLIENT(json_client),
+		                                         line, &error);
+		g_assert_no_error(error);
+		g_assert_nonnull(json_response);
+
+		g_assert_cmpint(ai_response_get_session_cost_micros(stream_response),
+		                ==, cases[i].micros);
+		g_assert_cmpint(ai_response_get_session_cost_micros(json_response),
+		                ==, cases[i].micros);
+		if (cases[i].micros < 0)
+		{
+			g_assert_cmpfloat(ai_claude_code_client_get_total_cost(stream_client), ==, 0.0);
+			g_assert_cmpfloat(ai_claude_code_client_get_total_cost(json_client), ==, 0.0);
+		}
+	}
+}
+
+/*
  * A turn the provider did not price reads as unknown, not as free.
  *
  * Zero would be indistinguishable from a turn that genuinely cost
@@ -2245,6 +2295,8 @@ main(
 	                test_claude_code_parse_stream_no_text_block);
 	g_test_add_func("/ai-glib/claude-code-client/result-cost-is-the-session-total",
 	                test_result_cost_is_the_session_total);
+	g_test_add_func("/ai-glib/claude-code-client/result-unusable-cost",
+	                test_result_unusable_cost);
 	g_test_add_func("/ai-glib/claude-code-client/json-result-cost-is-the-session-total",
 	                test_json_result_cost_is_the_session_total);
 	g_test_add_func("/ai-glib/claude-code-client/result-without-cost-is-unknown",

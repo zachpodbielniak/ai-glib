@@ -889,8 +889,13 @@ ai_grok_build_client_parse_json_output(
     /* Usage */
     grok_apply_usage(obj, response);
 
-    /* Total cost */
-    self->total_cost = ai_json_get_double(obj, "total_cost_usd", self->total_cost);
+    /* Total cost; a figure that is no cost leaves the last one standing. */
+    {
+        gdouble cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
+
+        if (ai_cli_client_cost_micros(cost) >= 0)
+            self->total_cost = cost;
+    }
 
     return (AiResponse *)g_steal_pointer(&response);
 }
@@ -1367,9 +1372,6 @@ ai_grok_build_client_parse_stream_events(
         /* Usage */
         grok_apply_usage(obj, response);
 
-        /* Total cost */
-        self->total_cost = ai_json_get_double(obj, "total_cost_usd", self->total_cost);
-
         /*
          * Report the counts as an event too. -1 rather than 0 when grok
          * says nothing about cost: zero would read as "this turn was free".
@@ -1377,16 +1379,17 @@ ai_grok_build_client_parse_stream_events(
         {
             AiUsage *usage = ai_response_get_usage(response);
             gdouble cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
+            gint64 micros = ai_cli_client_cost_micros(cost);
 
-            g_ptr_array_add(out_events,
-                ai_event_new_usage(usage,
-                                   cost >= 0.0 ? (gint64)(cost * 1000000.0) : -1));
+            g_ptr_array_add(out_events, ai_event_new_usage(usage, micros));
 
             /* Same reasoning as the claude-code backend: the CLI's own
              * total is the one that accounts for everything it billed. */
-            if (cost >= 0.0)
-                ai_response_set_cost_micros(response,
-                                            (gint64)(cost * 1000000.0));
+            if (micros >= 0)
+            {
+                self->total_cost = cost;
+                ai_response_set_cost_micros(response, micros);
+            }
         }
 
         /*

@@ -7,6 +7,7 @@ release may change the API.
 * Unreleased
 
 ** Fixed
+- Claude Code, Grok Build and ACP: a cost the CLI reports as infinite (=1e400=) or negative is unknown (-1) and leaves the client's total as it was; one too large for a =gint64= of micro-dollars reads as =G_MAXINT64=. Converting such a figure was undefined behaviour. Tests =/ai-glib/claude-code-client/result-unusable-cost=, =/ai-glib/grok-build-client/parse-stream/unusable-cost=, =.../parse/unusable-cost= and =/acp/unusable-cost= (security review).
 - CLI error lines: the reason and the code that =ai_cli_client_set_line_error()= (grok-build, claude-code) puts into the =GError= are cut to 512 bytes each on a character boundary and end in =...=, as the quoted line already was. A failed result line carrying megabytes of model text made an error message of the same size. Tests =/ai-glib/grok-build-client/parse/error-reason-is-bounded= and =.../error-code-is-bounded= (security review).
 - Native usage/history reports (=ai_cli_client_query_report()=): the reader waits on the CLI's pipe and the cancellable with =g_poll()= instead of sleeping 5 ms between reads, and searches only newly read bytes for the end of a line. A large reply no longer runs out the process timeout because of those sleeps. (#287)
 ** Added

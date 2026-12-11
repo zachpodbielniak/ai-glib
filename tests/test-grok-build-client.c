@@ -14,6 +14,7 @@
 #include "core/ai-streamable.h"
 #include "core/ai-config.h"
 #include "core/ai-error.h"
+#include "core/ai-event.h"
 #include "model/ai-message.h"
 #include "model/ai-text-content.h"
 
@@ -2061,6 +2062,64 @@ test_grok_build_parse_error_code_is_bounded(void)
 	g_assert_cmpuint(strlen(error->message), ==, 11 + 512 + 3 + 4);
 }
 
+/*
+ * total_cost_usd is whatever the CLI wrote: 1e400 reads as infinity and
+ * 1e300 does not fit a gint64.  Neither may reach a float-to-int cast.
+ */
+static void
+test_grok_build_parse_stream_unusable_cost(void)
+{
+	static const struct
+	{
+		const gchar *cost;
+		gint64       micros;
+	} cases[] = {
+		{ "1e400", -1 },
+		{ "-1e400", -1 },
+		{ "-1.5", -1 },
+		{ "1e300", G_MAXINT64 },
+		{ "0.25", 250000 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+		AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+		g_autoptr(AiResponse) resp = ai_response_new("", "grok-4.6");
+		g_autoptr(GPtrArray) events =
+			g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *line = g_strdup_printf(
+			"{\"type\":\"result\",\"result\":\"ok\","
+			"\"total_cost_usd\":%s}", cases[i].cost);
+
+		g_assert_true(klass->parse_stream_events(AI_CLI_CLIENT(client), line,
+		                                         resp, events, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(ai_response_get_cost_micros(resp), ==, cases[i].micros);
+		if (cases[i].micros < 0)
+			g_assert_cmpfloat(ai_grok_build_client_get_total_cost(client), ==, 0.0);
+	}
+}
+
+/* The whole-output parser keeps the last usable total. */
+static void
+test_grok_build_parse_json_unusable_cost(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(AiResponse) first = NULL;
+	g_autoptr(AiResponse) second = NULL;
+	g_autoptr(GError) error = NULL;
+
+	first = parse_json(client, "{\"text\":\"ok\",\"total_cost_usd\":0.5}", &error);
+	g_assert_nonnull(first);
+	second = parse_json(client, "{\"text\":\"ok\",\"total_cost_usd\":1e400}", &error);
+	g_assert_nonnull(second);
+	g_assert_no_error(error);
+	g_assert_cmpfloat(ai_grok_build_client_get_total_cost(client), ==, 0.5);
+}
+
 int
 main(
 	int   argc,
@@ -2273,6 +2332,10 @@ main(
 	                test_grok_build_parse_error_reason_is_bounded);
 	g_test_add_func("/ai-glib/grok-build-client/parse/error-code-is-bounded",
 	                test_grok_build_parse_error_code_is_bounded);
+	g_test_add_func("/ai-glib/grok-build-client/parse-stream/unusable-cost",
+	                test_grok_build_parse_stream_unusable_cost);
+	g_test_add_func("/ai-glib/grok-build-client/parse/unusable-cost",
+	                test_grok_build_parse_json_unusable_cost);
 
 	return g_test_run();
 }

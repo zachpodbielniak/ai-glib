@@ -23,6 +23,7 @@
 #include "core/ai-json-util.h"
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <fcntl.h>
 #include <sys/statfs.h>
@@ -1224,6 +1225,21 @@ cli_error_code(JsonObject *obj)
         json_node_get_string(node)[0] != '\0')
         return g_strdup(json_node_get_string(node));
     return NULL;
+}
+
+/*
+ * ai_cli_client_cost_micros:
+ *
+ * See the private header for documentation.
+ */
+gint64
+ai_cli_client_cost_micros(gdouble dollars)
+{
+    if (!isfinite(dollars) || dollars < 0.0)
+        return -1;
+    if (dollars >= (gdouble)G_MAXINT64 / 1000000.0)
+        return G_MAXINT64;
+    return (gint64)(dollars * 1000000.0);
 }
 
 /*

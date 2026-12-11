@@ -84,6 +84,20 @@ ai_cli_client_set_line_error(
     GError      **error
 );
 
+/*
+ * ai_cli_client_cost_micros:
+ * @dollars: a cost in US dollars, as a CLI reported it
+ *
+ * Converts @dollars to millionths of a dollar, truncating.  The figure is
+ * whatever the CLI wrote -- JSON's 1e400 reads as infinity -- and casting
+ * a double that does not fit a #gint64 is undefined.
+ *
+ * Returns: the cost in micro-dollars, %G_MAXINT64 when it is too large
+ * to hold, or -1 (unknown) when it is negative or not finite
+ */
+gint64
+ai_cli_client_cost_micros(gdouble dollars);
+
 void
 ai_cli_client_mark_portable_context(AiCliClient *self);
 

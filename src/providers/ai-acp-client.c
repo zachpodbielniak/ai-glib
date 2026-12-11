@@ -1266,7 +1266,15 @@ acp_session_update(AcpRun *run, JsonObject *params, AiResponse *response,
 		JsonObject *cost = ai_json_get_object(update, "cost");
 
 		if (cost != NULL && g_strcmp0(ai_json_get_string(cost, "currency", NULL), "USD") == 0)
-			run->cost_micros = (gint64)(ai_json_get_double(cost, "amount", 0.0) * 1000000.0 + 0.5);
+		{
+			gdouble amount = ai_json_get_double(cost, "amount", 0.0);
+			gint64 micros = ai_cli_client_cost_micros(amount);
+
+			/* Rounded here; a clamped figure has nothing to round. */
+			if (micros >= 0)
+				run->cost_micros = micros < G_MAXINT64 ?
+					(gint64)(amount * 1000000.0 + 0.5) : micros;
+		}
 	}
 	/* user_message_chunk, commands, modes, session info: not events. */
 }

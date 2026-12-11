@@ -426,6 +426,28 @@ test_command(void)
  * The protocol
  * ================================================================ */
 
+/* An amount that reads as infinity, or is negative, is no cost at all. */
+static void
+test_unusable_cost(void)
+{
+    static const gchar *scripts[] = {
+        HANDSHAKE UPDATE("{'sessionUpdate':'usage_update','cost':{'amount':1e400,'currency':'USD'}}") END_TURN("end_turn"),
+        HANDSHAKE UPDATE("{'sessionUpdate':'usage_update','cost':{'amount':-1.5,'currency':'USD'}}") END_TURN("end_turn")
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(scripts); i++)
+    {
+        Fixture fx;
+
+        fixture_setup(&fx, scripts[i]);
+        fixture_run(&fx);
+        g_assert_no_error(fx.error);
+        g_assert_cmpint(ai_response_get_cost_micros(fx.response), ==, -1);
+        fixture_teardown(&fx);
+    }
+}
+
 static void
 test_turn(void)
 {
@@ -1222,6 +1244,7 @@ main(int argc, char *argv[])
 
     g_test_add_func("/acp/registration", test_registration);
     g_test_add_func("/acp/command", test_command);
+    g_test_add_func("/acp/unusable-cost", test_unusable_cost);
     g_test_add_func("/acp/turn", test_turn);
     g_test_add_func("/acp/sync", test_sync);
     g_test_add_func("/acp/system-prompt", test_system_prompt);
