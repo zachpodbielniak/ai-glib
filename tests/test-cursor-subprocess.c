@@ -630,10 +630,107 @@ test_stream_success(void)
 	stub_free(stub);
 }
 
+/* ----------------------------------------------------------------
+ * Failures through the shared helpers (VENTURE #309)
+ * ---------------------------------------------------------------- */
+
+/* Run one failing turn: 0 is sync, 1 is async, 2 is streaming. */
+static GError *
+run_failing_turn(Stub *stub, gint mode)
+{
+	g_autoptr(AiCursorClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	GError *error = NULL;
+	AsyncCtx ctx;
+
+	if (mode == 0)
+	{
+		g_assert_null(ai_cli_client_chat_sync(AI_CLI_CLIENT(client),
+		                                      messages, NULL, &error));
+		g_list_free(messages);
+		return error;
+	}
+
+	async_ctx_init(&ctx);
+	if (mode == 1)
+		ai_provider_chat_async(AI_PROVIDER(client), messages, NULL, 4096,
+		                       NULL, NULL, on_chat_done, &ctx);
+	else
+		ai_streamable_chat_stream_async(AI_STREAMABLE(client), messages,
+		                                NULL, 4096, NULL, NULL,
+		                                on_stream_done, &ctx);
+	async_ctx_run(&ctx);
+
+	g_assert_null(ctx.response);
+	error = g_steal_pointer(&ctx.error);
+	async_ctx_clear(&ctx);
+	g_list_free(messages);
+	return error;
+}
+
+/*
+ * The CLI's error object: its text reaches the caller as a CLI
+ * execution error, cut to a bounded length rather than copied whole.
+ */
+static void
+test_error_object_is_reported_bounded(void)
+{
+	g_autofree gchar *filler = g_strnfill(2000, 'z');
+	g_autofree gchar *line = g_strdup_printf(
+		"{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,"
+		"\"result\":\"server said upstream broke %s\"}\n", filler);
+	gint mode;
+
+	for (mode = 0; mode < 3; mode++)
+	{
+		Stub *stub = stub_new();
+		g_autoptr(GError) error = NULL;
+
+		stub_set(stub, "stdout", line);
+		error = run_failing_turn(stub, mode);
+
+		g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+		g_assert_nonnull(strstr(error->message,
+		                        "CLI error: server said upstream broke"));
+		g_assert_nonnull(strstr(error->message, "zzz..."));
+		g_assert_cmpuint(strlen(error->message), <, 600);
+		stub_free(stub);
+	}
+}
+
+/* Nothing on stdout, a reason on stderr, exit 3: both reach the caller. */
+static void
+test_exit_status_and_stderr(void)
+{
+	gint mode;
+
+	for (mode = 0; mode < 3; mode++)
+	{
+		Stub *stub = stub_new();
+		g_autoptr(GError) error = NULL;
+
+		stub_set(stub, "stderr", "upstream model overloaded\n");
+		stub_set(stub, "exit", "3\n");
+		error = run_failing_turn(stub, mode);
+
+		g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+		g_assert_nonnull(strstr(error->message, "exit 3"));
+		g_assert_nonnull(strstr(error->message,
+		                        "upstream model overloaded"));
+		stub_free(stub);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+
+	g_test_add_func("/ai-glib/cursor-subprocess/failure/error-object",
+					test_error_object_is_reported_bounded);
+	g_test_add_func("/ai-glib/cursor-subprocess/failure/exit-stderr",
+					test_exit_status_and_stderr);
 
 	g_test_add_func("/ai-glib/cursor-subprocess/sync/success",
 					test_sync_success);

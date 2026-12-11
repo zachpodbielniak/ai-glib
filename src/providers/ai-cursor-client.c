@@ -862,21 +862,6 @@ cursor_store_session_id(AiCliClient *client, JsonObject *obj)
 	}
 }
 
-static void
-cursor_set_error_from_object(JsonObject *obj, GError **error)
-{
-	const gchar *message;
-
-	message = ai_json_get_string(obj, "result", NULL);
-	if (message == NULL || message[0] == '\0')
-		message = ai_json_get_string(obj, "subtype", NULL);
-	if (message == NULL || message[0] == '\0')
-		message = "Unknown error";
-
-	g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-		    "CLI error: %s", message);
-}
-
 static AiResponse *
 ai_cursor_client_parse_json_output(
 	AiCliClient *client,
@@ -907,7 +892,7 @@ ai_cursor_client_parse_json_output(
 
 	if (ai_json_get_boolean(obj, "is_error", FALSE))
 	{
-		cursor_set_error_from_object(obj, error);
+		ai_cli_client_set_line_error(obj, NULL, error);
 		return NULL;
 	}
 
@@ -1212,7 +1197,7 @@ ai_cursor_client_parse_stream_events(
 
 		if (ai_json_get_boolean(obj, "is_error", FALSE))
 		{
-			cursor_set_error_from_object(obj, error);
+			ai_cli_client_set_line_error(obj, NULL, error);
 			ai_response_set_stop_reason(response, AI_STOP_REASON_ERROR);
 			return FALSE;
 		}
