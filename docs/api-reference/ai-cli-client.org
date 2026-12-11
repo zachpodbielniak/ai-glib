@@ -74,7 +74,7 @@ streaming mode.
 *** The CLI does not outlive this process
 Every CLI started through =ai_cli_client_create_launcher()= (that is every =ai_cli_client_spawn()=, including an ACP agent) does three things between fork and exec, in this order. The setup is async-signal-safe: no allocation and no GLib.
 
-1. =prctl(PR_SET_PDEATHSIG, SIGKILL)=, then =getppid()= against the pid captured when the launcher was built. If this process has already died, the child =_exit=s. SIGKILL cannot be caught, so the direct child dies when this process exits, is SIGKILLed, or otherwise never runs a destructor. The request is cleared by a setuid exec and kept by a normal exec.
+1. =prctl(PR_SET_PDEATHSIG, SIGKILL)=, then =getppid()= against the pid captured when the launcher was built. If this process has already died, the child =_exit=s. SIGKILL cannot be caught, so the direct child dies when this process exits, is SIGKILLed, or otherwise never runs a destructor. The request is cleared by a setuid exec and kept by a normal exec. See "One spawner thread" below for which thread forks.
 2. =setpgid(0, 0)=, unless the child shares a terminal with its caller (the rule from 0.16.3). The child leads its own process group.
 3. The cgroup write, when =ai_cli_client_set_cgroup()= set one. A cgroup does not replace the first two.
 
@@ -95,6 +95,16 @@ PDEATHSIG is delivered to the direct child only, and is cleared in that child's 
 The only complete answer is a cgroup. Set one with =ai_cli_client_set_cgroup()= and have *whoever created it* -- the caller, or the supervisor that owns this process (systemd, a container runtime, clawtilla) -- write =1= to its ~cgroup.kill~ on teardown, including after this process died. The kernel then kills every process in the cgroup, whatever group or session it moved to.
 
 This library never writes ~cgroup.kill~ itself, not even on dispose of the last child. The directory is passed in by the caller, who may have put other processes in it, or shared it between clients; ai-glib cannot tell that it owns the cgroup exclusively, and a kill of a cgroup it does not own would end processes it never started. Dispose, cancel and timeout still end everything they can reach through the process group and the =/proc= walk, cgroup or not.
+
+**** One spawner thread
+The kernel ties =PR_SET_PDEATHSIG= to the *thread* that forked, not to the process: the signal is sent when that thread exits. A CLI forked from a =GTask= or =GThreadPool= worker was SIGKILLed whenever the pool retired the worker, which for an ACP agent can be minutes into a session (reproduced: the child died within half a second of the spawning =GThread= returning).
+
+So every spawn through =ai_cli_client_spawn()= and the providers' launcher spawns forks from one dedicated thread, =ai-cli-spawner=, started on first use and alive until the process ends. The calling thread hands the launcher and argv over and waits for the spawn to return, as it waited for the child's exec before; nothing about the =GSubprocess= depends on which thread created it. Only a fork from that thread asks for PDEATHSIG.
+
+- Chosen over "PDEATHSIG only from the main thread": libreclaw spawns from worker threads (=session_chat_blocking=, =query_rpc=, =agy_image_worker=), so that rule would drop the guarantee exactly where it is used. With the spawner, a CLI spawned from any thread dies with this process and lives as long as it does.
+- If the spawner thread cannot be created, children are forked on the calling thread *without* PDEATHSIG and a message says so: no signal is better than one that fires when an unrelated thread exits.
+- A caller that spawns a launcher from =ai_cli_client_create_launcher()= itself, with =g_subprocess_launcher_spawnv()=, gets no PDEATHSIG for the same reason: its thread may exit. Dispose, cancel and a cgroup still apply.
+- Spawns are serialized through that one thread. A spawn is a fork and an exec, so this costs little, but a caller on a main loop waits for any spawn queued ahead of it as well as its own.
 
 **** After the CLI itself is gone (VENTURE #301)
 A CLI can exit while something it started keeps running in its group: =sh -c 'sleep 40 &'= exits at once, and the sleep keeps the group and the stdout pipe, so a read never reaches EOF. GLib's child watch then reaps the CLI and zeroes the pid of its =GSubprocess=. Before this fix every kill path (cancel, =process-timeout-ms=, dispose, a stopped stream) began with that pid and so did nothing at all.

@@ -491,20 +491,15 @@ test_unref_in_cgroup_kills_grandchild(void)
 	g_assert_cmpint(removed, ==, 0);
 }
 
-static int
-pdeath_helper(const gchar *pid_path)
+static gpointer
+pdeath_spawn_thread(gpointer data)
 {
-	g_autoptr(AiCliClient) client = NULL;
-	g_autoptr(GSubprocess) proc = NULL;
-	g_autoptr(GError) error = NULL;
-	g_autofree gchar *quoted = NULL;
-	g_autofree gchar *script = NULL;
-	const gchar *argv[] = { "sh", "-c", NULL, NULL };
+	const gchar *const *argv = data;
+	AiCliClient *client;
+	GSubprocess *proc;
+	GError *error = NULL;
 
-	quoted = g_shell_quote(pid_path);
-	script = g_strdup_printf("echo $$ > %s; exec sleep 300", quoted);
-	argv[2] = script;
-
+	/* Both leak on purpose: the helper is SIGKILLed with them alive. */
 	client = g_object_new(AI_TYPE_CLI_CLIENT, NULL);
 	proc = ai_cli_client_spawn(client, argv,
 	                           G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
@@ -513,8 +508,37 @@ pdeath_helper(const gchar *pid_path)
 	if (proc == NULL)
 	{
 		g_printerr("pdeath-helper: %s\n", error->message);
-		return 1;
+		g_error_free(error);
+		return GINT_TO_POINTER(1);
 	}
+
+	return NULL;
+}
+
+/*
+ * Spawn a child that records its pid and sleeps, then wait to be
+ * SIGKILLed. With @on_thread the spawn runs on a GThread that has
+ * returned by the time the pid is written.
+ */
+static int
+pdeath_helper(const gchar *pid_path, gboolean on_thread)
+{
+	g_autofree gchar *quoted = NULL;
+	g_autofree gchar *script = NULL;
+	const gchar *argv[] = { "sh", "-c", NULL, NULL };
+	gpointer failed;
+
+	quoted = g_shell_quote(pid_path);
+	script = g_strdup_printf("echo $$ > %s; exec sleep 300", quoted);
+	argv[2] = script;
+
+	if (on_thread)
+		failed = g_thread_join(g_thread_new("pdeath-spawn",
+		                                    pdeath_spawn_thread, argv));
+	else
+		failed = pdeath_spawn_thread(argv);
+	if (failed != NULL)
+		return 1;
 
 	for (;;)
 		pause();
@@ -527,14 +551,14 @@ pdeath_helper(const gchar *pid_path)
  * The child still has to die, because the kernel delivers PDEATHSIG.
  */
 static void
-test_pdeathsig_kills_child(void)
+pdeathsig_kills_child(const gchar *mode)
 {
 	g_autoptr(GSubprocess) helper = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *exe = NULL;
 	g_autofree gchar *dir = NULL;
 	g_autofree gchar *pid_path = NULL;
-	const gchar *argv[] = { NULL, "--pdeath-helper", NULL, NULL };
+	const gchar *argv[] = { NULL, NULL, NULL, NULL };
 	pid_t child = 0;
 	pid_t helper_pid = 0;
 	gboolean child_gone;
@@ -558,6 +582,7 @@ test_pdeathsig_kills_child(void)
 	pid_path = g_build_filename(dir, "child", NULL);
 
 	argv[0] = exe;
+	argv[1] = mode;
 	argv[2] = pid_path;
 	helper = g_subprocess_newv(argv,
 	                           G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
@@ -617,6 +642,22 @@ on_quit_loop(gpointer data)
 {
 	g_main_loop_quit(data);
 	return G_SOURCE_REMOVE;
+}
+
+static void
+test_pdeathsig_kills_child(void)
+{
+	pdeathsig_kills_child("--pdeath-helper");
+}
+
+/*
+ * The same from a worker thread that has returned: the guarantee does
+ * not depend on which thread spawned.
+ */
+static void
+test_pdeathsig_kills_child_of_exited_thread(void)
+{
+	pdeathsig_kills_child("--pdeath-helper-thread");
 }
 
 /* ── The CLI exits first: VENTURE #301 ─────────────────────────────── */
@@ -1011,11 +1052,102 @@ test_stream_stop_after_reap_kills_grandchild(void)
 	g_assert_true(grand_gone);
 }
 
+/* ── Spawned from a thread that exits ─────────────────────────────── */
+
+typedef struct
+{
+	AiCliClient *client;
+	GSubprocess *proc;
+	GError      *error;
+	const gchar *script;
+} ThreadSpawn;
+
+static gpointer
+spawn_on_thread(gpointer data)
+{
+	ThreadSpawn *job = data;
+	const gchar *argv[] = { "sh", "-c", NULL, NULL };
+
+	argv[2] = job->script;
+	job->proc = ai_cli_client_spawn(job->client, argv,
+	                                G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
+	                                G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+	                                &job->error);
+	return NULL;
+}
+
+/*
+ * PR_SET_PDEATHSIG fires when the thread that forked exits, not the
+ * process. A CLI spawned from a worker that then returns must live on.
+ */
+static void
+test_spawn_from_exiting_thread_survives(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *pid_path = NULL;
+	g_autofree gchar *quoted = NULL;
+	g_autofree gchar *script = NULL;
+	g_autoptr(GMainContext) context = NULL;
+	g_autoptr(GMainLoop) loop = NULL;
+	ThreadSpawn job;
+	GThread *thread;
+	GSource *source;
+	LifeWait wait;
+	gboolean alive;
+
+	dir = g_dir_make_tmp("ai-glib-life-XXXXXX", &error);
+	g_assert_no_error(error);
+	pid_path = g_build_filename(dir, "child", NULL);
+	quoted = g_shell_quote(pid_path);
+	script = g_strdup_printf("echo $$ > %s; exec sleep 30", quoted);
+
+	memset(&job, 0, sizeof(job));
+	job.client = g_object_new(AI_TYPE_CLI_CLIENT, NULL);
+	job.script = script;
+
+	thread = g_thread_new("life-spawner", spawn_on_thread, &job);
+	g_thread_join(thread);
+	g_assert_no_error(job.error);
+	g_assert_nonnull(job.proc);
+
+	memset(&wait, 0, sizeof(wait));
+	wait.parent_path = g_strdup(pid_path);
+	wait.grand_path = g_strdup(pid_path);
+	g_assert_true(wait_for_pid_files(&wait));
+
+	/* Well past the half second mongoose saw the child die in. */
+	context = g_main_context_new();
+	loop = g_main_loop_new(context, FALSE);
+	source = g_timeout_source_new(1500);
+	g_source_set_callback(source, on_quit_loop, loop, NULL);
+	g_source_attach(source, context);
+	g_source_unref(source);
+	g_main_loop_run(loop);
+
+	alive = g_subprocess_get_identifier(job.proc) != NULL &&
+	        kill(wait.parent_pid, 0) == 0;
+	if (!alive)
+		g_test_message("the child %d of an exited thread died",
+		               (gint)wait.parent_pid);
+
+	(void)kill(wait.parent_pid, SIGKILL);
+	g_clear_object(&job.proc);
+	g_clear_object(&job.client);
+	g_free(wait.parent_path);
+	g_free(wait.grand_path);
+	(void)g_unlink(pid_path);
+	(void)g_rmdir(dir);
+	g_assert_true(alive);
+}
+
 int
 main(int argc, char *argv[])
 {
 	if (argc >= 3 && g_strcmp0(argv[1], "--pdeath-helper") == 0)
-		return pdeath_helper(argv[2]);
+		return pdeath_helper(argv[2], FALSE);
+	if (argc >= 3 && g_strcmp0(argv[1], "--pdeath-helper-thread") == 0)
+		return pdeath_helper(argv[2], TRUE);
 
 	g_test_init(&argc, &argv, NULL);
 
@@ -1033,6 +1165,10 @@ main(int argc, char *argv[])
 	                test_unref_after_reap_kills_grandchild);
 	g_test_add_func("/ai-glib/cli-lifetime/stream-stop-after-reap-kills-grandchild",
 	                test_stream_stop_after_reap_kills_grandchild);
+	g_test_add_func("/ai-glib/cli-lifetime/spawn-from-exiting-thread-survives",
+	                test_spawn_from_exiting_thread_survives);
+	g_test_add_func("/ai-glib/cli-lifetime/pdeathsig-kills-child-of-exited-thread",
+	                test_pdeathsig_kills_child_of_exited_thread);
 
 	return g_test_run();
 }

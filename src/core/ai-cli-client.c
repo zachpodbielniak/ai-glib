@@ -2461,6 +2461,12 @@ typedef struct
      * spawn, so the forked copy of this struct holds it.
      */
     gint   origin_sock;
+    /*
+     * TRUE only while the spawner thread spawns (see cli_spawner_main()).
+     * PR_SET_PDEATHSIG fires when the *thread* that forked exits, so it
+     * is requested only for a fork from that thread, which never exits.
+     */
+    gboolean pdeathsig;
 } CliChildSetup;
 
 #define CLI_CHILD_SETUP_KEY "ai-cli-child-setup"
@@ -2540,7 +2546,9 @@ cli_child_send_origin(gint sock)
  * GLib keeps a single child-setup function.
  *
  * PDEATHSIG is SIGKILL, so the direct child dies when this process
- * dies even if dispose never runs. The getppid check closes the window
+ * dies even if dispose never runs. It is requested only when the fork
+ * runs on the spawner thread: the kernel delivers it when the forking
+ * thread exits, not the process, and that thread never exits. The getppid check closes the window
  * where this process died before prctl was set. A cgroup does not
  * replace either: the owner can still write cgroup.kill, and this
  * process does not.
@@ -2552,10 +2560,13 @@ cli_child_setup(gpointer user_data)
     static const gchar refusal[] = "ai-glib: cannot join the CLI's cgroup\n";
 
 #ifdef PR_SET_PDEATHSIG
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0)
-        _exit(127);
-    if (getppid() != setup->parent_pid)
-        _exit(127);
+    if (setup->pdeathsig)
+    {
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0)
+            _exit(127);
+        if (getppid() != setup->parent_pid)
+            _exit(127);
+    }
 #endif
 
     ai_subprocess_child_setup_own_group(NULL);
@@ -2613,10 +2624,15 @@ cli_child_setup(gpointer user_data)
  * spawned with g_subprocess_launcher_spawnv() directly records no
  * group.
  *
- * The child asks the kernel for SIGKILL if this process dies
- * (PR_SET_PDEATHSIG), checks that this process is still its parent,
- * and moves into its own process group. That is the same setup whether
- * or not a cgroup is set. GLib stores one child setup, so the cgroup
+ * The child moves into its own process group. Spawned through
+ * ai_cli_client_spawn() or the providers' launcher spawns, it is forked
+ * from one long-lived spawner thread and also asks the kernel for
+ * SIGKILL if this process dies (PR_SET_PDEATHSIG), then checks that
+ * this process is still its parent. The kernel ties that request to
+ * the forking thread, so a launcher spawned directly with
+ * g_subprocess_launcher_spawnv() -- maybe from a worker that exits --
+ * does not get it. That is the same setup whether or not a cgroup is
+ * set. GLib stores one child setup, so the cgroup
  * write is the last step of that function rather than a second one.
  *
  * Returns: (transfer full): a launcher
@@ -2679,6 +2695,97 @@ ai_cli_client_create_launcher(
     }
 
     return launcher;
+}
+
+/* ── The spawner thread ──────────────────────────────────────────── */
+
+/*
+ * PR_SET_PDEATHSIG is tied to the thread that forks, not the process:
+ * the kernel sends the signal when that thread exits.  A CLI spawned
+ * from a GTask or GThreadPool worker would be SIGKILLed whenever the
+ * pool retired that worker -- an ACP agent minutes into a session.
+ * libreclaw spawns from such threads (session_chat_blocking, query_rpc,
+ * agy_image_worker), so "only on the main thread" would drop the
+ * guarantee exactly where it is used.
+ *
+ * So every launcher spawn forks from one thread, started on first use
+ * and never stopped.  The caller blocks until the spawn returns, as it
+ * did when it forked itself: g_subprocess_launcher_spawnv() already
+ * waits for the child's exec.  The launcher is only touched by the
+ * spawner while the caller waits, so it needs no lock of its own.
+ */
+typedef struct
+{
+    GSubprocessLauncher  *launcher;
+    const gchar * const  *argv;
+    GSubprocess          *result;
+    GError               *error;
+    gboolean              done;
+} CliSpawnJob;
+
+static GThread     *cli_spawner_thread;
+static GAsyncQueue *cli_spawner_queue;
+static GMutex       cli_spawner_lock;
+static GCond        cli_spawner_done;
+
+static GSubprocess *
+cli_launcher_spawn_here(
+    GSubprocessLauncher  *launcher,
+    CliChildSetup        *setup,
+    const gchar * const  *argv,
+    gboolean              pdeathsig,
+    GError              **error
+);
+
+static gpointer
+cli_spawner_main(gpointer data)
+{
+    (void)data;
+
+    for (;;)
+    {
+        CliSpawnJob *job = g_async_queue_pop(cli_spawner_queue);
+        CliChildSetup *setup;
+
+        setup = g_object_get_data(G_OBJECT(job->launcher),
+                                  CLI_CHILD_SETUP_KEY);
+        job->result = cli_launcher_spawn_here(job->launcher, setup,
+                                              job->argv, TRUE,
+                                              &job->error);
+
+        g_mutex_lock(&cli_spawner_lock);
+        job->done = TRUE;
+        g_cond_broadcast(&cli_spawner_done);
+        g_mutex_unlock(&cli_spawner_lock);
+    }
+
+    return NULL;
+}
+
+/* Start the spawner once.  FALSE if the thread could not be made. */
+static gboolean
+cli_spawner_ensure(void)
+{
+    static gsize ready = 0;
+
+    if (g_once_init_enter(&ready))
+    {
+        GError *error = NULL;
+
+        cli_spawner_queue = g_async_queue_new();
+        cli_spawner_thread = g_thread_try_new("ai-cli-spawner",
+                                              cli_spawner_main, NULL,
+                                              &error);
+        if (cli_spawner_thread == NULL)
+        {
+            g_message("ai-cli: no spawner thread, CLI children get no "
+                      "PR_SET_PDEATHSIG: %s", error->message);
+            g_clear_error(&error);
+        }
+        g_once_init_leave(&ready, 1);
+    }
+
+    return cli_spawner_thread != NULL;
 }
 
 /*
@@ -2750,6 +2857,9 @@ cli_receive_origin(GSubprocess *subprocess, gint sock)
  * in-tree spawn from a CLI launcher goes through here. A launcher not
  * built by ai_cli_client_create_launcher() is spawned as it is.
  *
+ * The fork runs on the spawner thread, whichever thread calls, and only
+ * that fork asks for PR_SET_PDEATHSIG (see cli_spawner_main()).
+ *
  * Returns: (transfer full): the child, or %NULL with @error set
  */
 GSubprocess *
@@ -2759,14 +2869,54 @@ ai_cli_launcher_spawnv(
     GError              **error
 ){
     CliChildSetup *setup;
-    GSubprocess *subprocess;
-    gint pair[2] = { -1, -1 };
+    CliSpawnJob job;
 
     g_return_val_if_fail(G_IS_SUBPROCESS_LAUNCHER(launcher), NULL);
 
     setup = g_object_get_data(G_OBJECT(launcher), CLI_CHILD_SETUP_KEY);
     if (setup == NULL)
         return g_subprocess_launcher_spawnv(launcher, argv, error);
+
+    /* Without the spawner: no PDEATHSIG, rather than one tied to a
+     * thread that may exit under the CLI. */
+    if (!cli_spawner_ensure())
+        return cli_launcher_spawn_here(launcher, setup, argv, FALSE, error);
+
+    if (g_thread_self() == cli_spawner_thread)
+        return cli_launcher_spawn_here(launcher, setup, argv, TRUE, error);
+
+    memset(&job, 0, sizeof(job));
+    job.launcher = launcher;
+    job.argv = argv;
+    g_async_queue_push(cli_spawner_queue, &job);
+
+    g_mutex_lock(&cli_spawner_lock);
+    while (!job.done)
+        g_cond_wait(&cli_spawner_done, &cli_spawner_lock);
+    g_mutex_unlock(&cli_spawner_lock);
+
+    if (job.result == NULL)
+        g_propagate_error(error, job.error);
+
+    return job.result;
+}
+
+/*
+ * The spawn itself, on whichever thread forks: the socketpair for the
+ * child's origin report, and PR_SET_PDEATHSIG when @pdeathsig.  Both
+ * fields of @setup are set and cleared around the spawn by this thread,
+ * which is the one whose memory the child is forked from.
+ */
+static GSubprocess *
+cli_launcher_spawn_here(
+    GSubprocessLauncher  *launcher,
+    CliChildSetup        *setup,
+    const gchar * const  *argv,
+    gboolean              pdeathsig,
+    GError              **error
+){
+    GSubprocess *subprocess;
+    gint pair[2] = { -1, -1 };
 
     if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0)
     {
@@ -2775,7 +2925,9 @@ ai_cli_launcher_spawnv(
     }
 
     setup->origin_sock = pair[1];
+    setup->pdeathsig = pdeathsig;
     subprocess = g_subprocess_launcher_spawnv(launcher, argv, error);
+    setup->pdeathsig = FALSE;
     setup->origin_sock = -1;
 
     if (pair[1] >= 0)
