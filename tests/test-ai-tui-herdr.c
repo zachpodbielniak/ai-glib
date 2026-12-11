@@ -184,6 +184,17 @@ peer_free(Peer *peer)
     }
 	peer_stop(peer);
 	g_async_queue_unref(peer->requests);
+	/*
+	 * GIO may create an empty $HOME/.cache in the child (a host without
+	 * dconf, such as a container).  Remove it only while it is empty, so
+	 * a real file written there still fails the test below.
+	 */
+	{
+		g_autofree gchar *cache = g_build_filename(peer->directory, ".cache", NULL);
+
+		if (g_file_test(cache, G_FILE_TEST_IS_DIR))
+			g_assert_cmpint(g_rmdir(cache), ==, 0);
+	}
 	g_assert_cmpint(g_rmdir(peer->directory), ==, 0);
 	g_free(peer->directory);
 	g_free(peer->path);
@@ -434,6 +445,12 @@ launch_tui(Peer *peer, const gchar * const *extra, gint *master, TServer *http)
 	g_subprocess_launcher_setenv(launcher, "HOME", peer->directory, TRUE);
 	g_subprocess_launcher_setenv(launcher, "XDG_CONFIG_HOME", peer->directory, TRUE);
 	g_subprocess_launcher_setenv(launcher, "XDG_STATE_HOME", peer->directory, TRUE);
+	/*
+	 * Without dconf, GSettings falls back to the keyfile backend and
+	 * creates $XDG_CONFIG_HOME/glib-2.0/settings, which peer_free() would
+	 * then fail to remove.  The child needs no persistent settings.
+	 */
+	g_subprocess_launcher_setenv(launcher, "GSETTINGS_BACKEND", "memory", TRUE);
 	g_subprocess_launcher_setenv(launcher, "HERDR_ENV", "1", TRUE);
 	g_subprocess_launcher_setenv(launcher, "HERDR_SOCKET_PATH", peer->path, TRUE);
 	g_subprocess_launcher_setenv(launcher, "HERDR_PANE_ID", "w1:p1", TRUE);
