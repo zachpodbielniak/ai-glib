@@ -3948,6 +3948,12 @@ typedef struct
 
     /* The fork this run made, if fork-session was on when it started. */
     AiCliForkTurn    *fork_turn;
+
+    /*
+     * Why the run fails however it ends, when the parser knows: set
+     * through ai_cli_stream_set_failure().  NULL for none.
+     */
+    GError           *parser_failure;
 } StreamRun;
 
 /*
@@ -4024,6 +4030,7 @@ stream_run_free(StreamRun *run)
         g_source_destroy(run->background_source);
         g_clear_pointer(&run->background_source, g_source_unref);
     }
+    g_clear_error(&run->parser_failure);
     g_clear_pointer(&run->background_what, g_free);
 
     if (run->cancel_id != 0)
@@ -4132,6 +4139,24 @@ stream_run_finish_once(
 }
 
 /*
+ * Fails the run with the parser's failure, if it recorded one.  It
+ * outranks the exit status, a result line and the parser's later errors:
+ * those are what the failure looks like from outside.
+ *
+ * Returns: %TRUE when the run was finished here; @run may then be freed.
+ */
+static gboolean
+stream_run_finish_parser_failure(StreamRun *run)
+{
+    if (run->parser_failure == NULL)
+        return FALSE;
+
+    stream_run_finish_once(run, NULL,
+                           g_steal_pointer(&run->parser_failure));
+    return TRUE;
+}
+
+/*
  * The wall-clock deadline for one streaming run.
  *
  * The synchronous path has always enforced "process-timeout-ms"; the three
@@ -4237,6 +4262,9 @@ static void
 stream_run_complete(StreamRun *run)
 {
     g_autoptr(AiEvent) end_event = NULL;
+
+    if (stream_run_finish_parser_failure(run))
+        return;
 
     if (run->response == NULL)
     {
@@ -4386,6 +4414,32 @@ on_stream_background_timeout(gpointer user_data)
 }
 
 /*
+ * ai_cli_stream_set_failure:
+ * @error: (transfer none): why the run being parsed has failed
+ *
+ * For a stream parser that learns from a line that the run has failed in
+ * a way its ending will not show: claude-code's session limit is an
+ * assistant line, followed by an ordinary exit or a generic failed
+ * result.  The parser goes on reading; when the run ends it fails with a
+ * copy of @error, whatever the exit status or any result line says.  A
+ * later call replaces an earlier one.  Called from anywhere but a
+ * streamed run's parse, it does nothing.
+ */
+void
+ai_cli_stream_set_failure(const GError *error)
+{
+    StreamRun *run = g_private_get(&current_stream_run);
+
+    g_return_if_fail(error != NULL);
+
+    if (run == NULL || run->finished)
+        return;
+
+    g_clear_error(&run->parser_failure);
+    run->parser_failure = g_error_copy(error);
+}
+
+/*
  * ai_cli_stream_await_background:
  * @n_open: how many background tasks the CLI still has open; 0 for none
  * @what: (nullable): a description of them, for the note on expiry
@@ -4516,6 +4570,10 @@ on_stream_line_read(
 
     if (!ok)
     {
+        /* A failure already recorded is the reason for this one. */
+        if (stream_run_finish_parser_failure(run))
+            return;
+
         /*
          * The CLI reported an error mid-stream. Fail rather than reading on
          * to EOF and returning the empty response that would produce.
@@ -4615,6 +4673,9 @@ static void
 stream_run_maybe_complete(StreamRun *run)
 {
     if (!run->stdout_eof || !run->process_exited || run->stderr_pending || run->write_pending)
+        return;
+    /* Ahead of the exit status: see ai_cli_stream_set_failure(). */
+    if (stream_run_finish_parser_failure(run))
         return;
     /* Preserve older providers' envelope-authoritative exit semantics. */
     if (AI_CLI_CLIENT_GET_CLASS(run->client)->check_exit_status &&

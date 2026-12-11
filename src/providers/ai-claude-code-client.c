@@ -1572,6 +1572,7 @@ cc_note_session_limit(
     JsonObject         *line_obj,
     JsonObject         *msg_obj
 ){
+    g_autoptr(GError) error = NULL;
     gint64 reset = 0;
 
     if (self == NULL || msg_obj == NULL)
@@ -1583,6 +1584,14 @@ cc_note_session_limit(
 
     self->session_limited = TRUE;
     self->session_limit_reset = reset;
+
+    /*
+     * The base class completes a streamed run and cannot see the flag,
+     * so it is told: the run ends with the same error the non-streaming
+     * path returns (VENTURE #297).
+     */
+    cc_set_session_limit_error(&error, reset);
+    ai_cli_stream_set_failure(error);
 }
 
 /*

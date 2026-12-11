@@ -131,6 +131,14 @@ ai_cli_stream_await_background(
     const gchar *what
 );
 
+/*
+ * For stream parsers: the run has failed, and is to end with a copy of
+ * @error whatever its exit status or result line says.  See
+ * ai-cli-client.c.
+ */
+void
+ai_cli_stream_set_failure(const GError *error);
+
 void
 ai_cli_stream_append_turn_text(
     AiResponse  *response,

@@ -14,6 +14,7 @@
 
 #include "providers/ai-claude-code-client.h"
 #include "providers/ai-claude-code-client-internal.h"
+#include "core/ai-session-limit.h"
 #include "core/ai-provider.h"
 #include "core/ai-streamable.h"
 #include "core/ai-config.h"
@@ -2464,6 +2465,62 @@ test_session_limit_non_stream(gconstpointer data)
 }
 
 /*
+ * The same on the streaming path (VENTURE #297).  The base class reads
+ * the stream and completes it, so a limit the parser saw has to reach it:
+ * otherwise the turn ends as the failed run (AI_ERROR_CLI_EXECUTION), or
+ * as a success, and a caller cannot tell a limit from either.
+ */
+#define LIMIT_RESULT_OK \
+	"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false," \
+	"\"session_id\":\"s23\",\"total_cost_usd\":0,\"result\":\"You've " \
+	"hit your session limit \xc2\xb7 resets 6:50pm (America/New_York)\"}\n"
+
+typedef struct
+{
+	const gchar *path;
+	const gchar *stdout_text;
+	gint         exit_status;
+} LimitStream;
+
+static const LimitStream limit_streams[] = {
+	{ "/ai-glib/claude-code-client/session-limit/stream/no-result",
+	  TURN_TEXT_INIT LIMIT_ASSISTANT, 1 },
+	{ "/ai-glib/claude-code-client/session-limit/stream/no-result-exit-0",
+	  TURN_TEXT_INIT LIMIT_ASSISTANT, 0 },
+	{ "/ai-glib/claude-code-client/session-limit/stream/failed-result",
+	  TURN_TEXT_INIT LIMIT_ASSISTANT LIMIT_RESULT, 1 },
+	{ "/ai-glib/claude-code-client/session-limit/stream/failed-result-exit-0",
+	  TURN_TEXT_INIT LIMIT_ASSISTANT LIMIT_RESULT, 0 },
+	{ "/ai-glib/claude-code-client/session-limit/stream/ok-result",
+	  TURN_TEXT_INIT LIMIT_ASSISTANT LIMIT_RESULT_OK, 0 },
+	{ "/ai-glib/claude-code-client/session-limit/stream/ok-result-exit-1",
+	  TURN_TEXT_INIT LIMIT_ASSISTANT LIMIT_RESULT_OK, 1 }
+};
+
+static void
+test_session_limit_stream(gconstpointer data)
+{
+	const LimitStream *turn = data;
+	TurnResult result = { FALSE, NULL, NULL };
+	gint64 reset = 0;
+	guint runs;
+
+	runs = run_fake_turn(TURN_STREAM, turn->stdout_text, turn->exit_status,
+	                     &result);
+
+	g_assert_null(result.response);
+	g_assert_error(result.error, AI_ERROR, AI_ERROR_SESSION_LIMIT);
+	g_assert_nonnull(strstr(result.error->message, "session usage limit"));
+	g_assert_null(strstr(result.error->message, "did not say when"));
+	/* The notice a supervisor matches, with the reset in it. */
+	g_assert_true(ai_session_limit_notice_parse(result.error->message,
+	                                            &reset));
+	g_assert_cmpint(reset, >, 0);
+	g_assert_cmpuint(runs, ==, 1);
+	g_clear_error(&result.error);
+}
+
+/*
  * The client's session_limited is this run's: set by a limited run on
  * the non-streaming path, and cleared by the next run that was not.
  */
@@ -2716,6 +2773,9 @@ main(
 		for (i = 0; i < G_N_ELEMENTS(limit_turns); i++)
 			g_test_add_data_func(limit_turns[i].path, &limit_turns[i],
 			                     test_session_limit_non_stream);
+		for (i = 0; i < G_N_ELEMENTS(limit_streams); i++)
+			g_test_add_data_func(limit_streams[i].path, &limit_streams[i],
+			                     test_session_limit_stream);
 	}
 	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-is-per-run",
 	                test_session_limit_flag_is_per_run);

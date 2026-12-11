@@ -773,6 +773,8 @@ line and its exit status, and also when the run was cut off before its
 ~AI_ERROR_SESSION_LIMIT~ through on a failed exit, as it already passed
 ~AI_ERROR_CLI_EXECUTION~.
 
+A streamed run ends with the same error and message.  The base class completes a stream, so the parser records the failure on the run (~ai_cli_stream_set_failure()~, internal) when it reads the limit line.  The run reads on to its end and then fails with ~AI_ERROR_SESSION_LIMIT~, whatever its exit status or =result= line says.
+
 *** How it is recognised
 
 ~ai_session_limit_looks_synthetic()~ takes the model name and all four
