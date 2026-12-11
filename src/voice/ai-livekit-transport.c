@@ -40,6 +40,9 @@ struct _AiLivekitTransport {
 	guint retry_count, reconnect_attempts, reconnect_delay_ms, opus_bitrate;
 	gboolean recovering;
 	GQueue playback;
+	/* The join whose pipeline a worker is building: owned, answered once,
+	 * either by built() or by detach(). NULL when no build is in flight. */
+	GTask *building;
 	GTask *joining;
 	gint64 join_deadline;
 	gsize queued_bytes;
@@ -412,7 +415,14 @@ tick(gpointer data)
 	if (!GST_CLOCK_TIME_IS_VALID(self->output_origin))
 		self->output_origin = now;
 	/* Catch up after a delayed main-loop dispatch, with bounded work per tick.
-	 * Keep no more than 10 ms queued ahead of the media clock for barge-in. */
+	 * Keep no more than 10 ms queued ahead of the media clock for barge-in.
+	 *
+	 * This runs on the caller's main loop, so its work is bounded: at most
+	 * 20 packets a tick, each 10 ms of mono S16 at the output rate, which
+	 * ai_audio_transport_write_pcm_async() keeps within 8000..192000 Hz.
+	 * That is at most 2 * 1920 = 3840 bytes copied (and scanned for the
+	 * first non-silent sample) per packet and 76800 bytes per tick: 19200
+	 * bytes per tick at the usual 48 kHz. No I/O happens here. */
 	for (packets = 0; packets < 20; packets++) {
 		if (self->output_origin + gst_util_uint64_scale(self->output_samples, GST_SECOND,
 														self->output_rate) >
@@ -468,6 +478,7 @@ tick(gpointer data)
 		if (o != NULL) {
 			gsize size;
 			const guint8 *raw = g_bytes_get_data(o->pcm, &size);
+			/* One 10 ms packet at most: the bound stated above. */
 			gsize count = MIN((gsize)(2 * (self->output_rate / 100)), size - o->offset);
 			GstBuffer *buffer = gst_buffer_new_allocate(NULL, count, NULL);
 			GstFlowReturn flow;
@@ -602,23 +613,262 @@ configure_ice(GstBin *bin, GstBin *subbin, GstElement *element, gpointer data)
 	g_clear_object(&agent);
 	g_clear_object(&ice);
 }
+/*
+ * Building a call's pipeline
+ *
+ * Making the elements is not cheap: the first gst_init_check() reads (and may
+ * rebuild) the plugin registry, and the first element made from a plugin
+ * dlopen()s its shared object. So join_async() never builds on the caller's
+ * thread. It hands a BuildSpec to a worker (build_pipeline()), and built()
+ * takes the result back on the caller's context, where the bus watch, the
+ * signal handlers and the 10 ms tick source are attached.
+ *
+ * Ownership:
+ * - BuildSpec is the builder task's task data: copies of the strings the
+ *   worker needs, so the worker never reads the transport, whose fields the
+ *   caller's thread goes on changing. Freed with the builder task.
+ * - Built is the builder's result. It holds the one strong reference to the
+ *   pipeline (sunk on the worker); input, output and appsrc are borrowed and
+ *   owned by the pipeline bin. built() moves that reference into
+ *   self->pipeline. If the result is never taken (the builder was cancelled,
+ *   or the join was answered meanwhile), built_free() hands the pipeline to
+ *   another worker that sets it to NULL and drops it.
+ * - self->building owns the join task while the build runs. Whoever clears
+ *   it answers the join, exactly once: built(), or detach() (leave, dispose,
+ *   a recovery giving up). The builder's callback data is a second reference
+ *   to the same join task, so built() can tell whether the join it built for
+ *   is still the one in self->building.
+ * - The builder task holds a reference to the transport (its source object)
+ *   until built() has run, so the transport outlives the worker.
+ */
+typedef struct {
+	gchar *url, *receive_token, *token, *room;
+	guint64 generation;
+} BuildSpec;
+typedef struct {
+	GstElement *pipeline, *input, *output, *appsrc;
+} Built;
+static void
+build_spec_free(gpointer data)
+{
+	BuildSpec *spec = data;
+	g_free(spec->url);
+	g_free(spec->receive_token);
+	g_free(spec->token);
+	g_free(spec->room);
+	g_free(spec);
+}
+/* Worker side: stop and drop a pipeline that never became the call's. */
+static void
+release_pipeline(GstElement *pipeline)
+{
+	gst_element_set_state(pipeline, GST_STATE_NULL);
+	gst_object_unref(pipeline);
+}
+static void
+release_pipeline_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+	release_pipeline(data);
+	g_task_return_boolean(task, TRUE);
+}
+/* Any thread: a built pipeline nobody will use goes to a worker to be
+ * released, since its elements' state change and finalisation may block. */
+static void
+built_free(gpointer data)
+{
+	Built *b = data;
+	if (b->pipeline != NULL) {
+		g_autoptr(GTask) task = g_task_new(NULL, NULL, NULL, NULL);
+		g_task_set_task_data(task, g_steal_pointer(&b->pipeline), NULL);
+		g_task_run_in_thread(task, release_pipeline_thread);
+	}
+	g_free(b);
+}
+/* Worker: everything that may touch the disk -- GStreamer's first
+ * initialisation, the factory lookups, element creation and the parsed
+ * converter -- plus wiring that does not need the transport. Returns a Built
+ * or an error; on any error, and on cancellation, the half-built pipeline is
+ * released here on the worker. */
+static void
+build_pipeline(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+	BuildSpec *spec = data;
+	g_autoptr(GError) error = NULL;
+	GstElementFactory *src_factory, *sink_factory;
+	GstElement *pipeline, *input, *output, *appsrc, *converter;
+	GObject *rx = NULL, *tx = NULL;
+	GstCaps *caps;
+	Built *b;
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	if (!gst_init_check(NULL, NULL, &error)) {
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+								"GStreamer unavailable: %s", error->message);
+		return;
+	}
+	src_factory = gst_element_factory_find("livekitwebrtcsrc");
+	sink_factory = gst_element_factory_find("livekitwebrtcsink");
+	if (src_factory != NULL)
+		gst_object_unref(src_factory);
+	if (sink_factory != NULL)
+		gst_object_unref(sink_factory);
+	if (src_factory == NULL || sink_factory == NULL) {
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+								"LiveKit plugin missing");
+		return;
+	}
+	pipeline = gst_object_ref_sink(gst_pipeline_new(NULL));
+	g_signal_connect(pipeline, "deep-element-added", G_CALLBACK(configure_ice), NULL);
+	input = gst_element_factory_make("livekitwebrtcsrc", NULL);
+	output = gst_element_factory_make("livekitwebrtcsink", NULL);
+	appsrc = gst_element_factory_make("appsrc", "voice-output");
+	/*
+	 * The factories being registered does not mean an element can be made,
+	 * and a NULL here would be used at once as a GObject.
+	 */
+	if (input == NULL || output == NULL || appsrc == NULL) {
+		gst_clear_object(&appsrc);
+		gst_clear_object(&input);
+		gst_clear_object(&output);
+		release_pipeline(pipeline);
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+								"LiveKit or appsrc element could not be created");
+		return;
+	}
+	{
+		guint64 *generation = g_new(guint64, 1);
+		*generation = spec->generation;
+		g_object_set_data_full(G_OBJECT(input), "voice-generation", generation, g_free);
+	}
+	converter = gst_parse_bin_from_description(
+		"audioconvert ! audioresample quality=10 ! "
+		"capsfilter "
+		"caps=\"audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interleaved\"",
+		TRUE, NULL);
+	if (converter == NULL) {
+		gst_object_unref(appsrc);
+		gst_object_unref(input);
+		gst_object_unref(output);
+		release_pipeline(pipeline);
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+								"Audio conversion plugins unavailable");
+		return;
+	}
+	g_object_set(input, "stun-server", NULL, NULL);
+	g_object_set(output, "stun-server", NULL, NULL);
+	/* From here the pipeline owns the four elements. */
+	gst_bin_add_many(GST_BIN(pipeline), input, appsrc, converter, output, NULL);
+	caps = gst_caps_from_string(
+		"audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interleaved");
+	g_object_set(appsrc, "caps", caps, "is-live", TRUE, "format", GST_FORMAT_TIME,
+				 "do-timestamp", FALSE, "min-latency", (gint64)(10 * GST_MSECOND),
+				 "max-bytes", (guint64)(4 * 1024 * 1024), "block", FALSE, NULL);
+	gst_caps_unref(caps);
+	gst_element_link(appsrc, converter);
+	gst_element_link_pads(converter, "src", output, "audio_%u");
+	g_object_get(input, "signaller", &rx, NULL);
+	g_object_get(output, "signaller", &tx, NULL);
+	if (rx == NULL || tx == NULL) {
+		g_clear_object(&rx);
+		g_clear_object(&tx);
+		release_pipeline(pipeline);
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+								"LiveKit element has no signaller");
+		return;
+	}
+	g_object_set(rx, "ws-url", spec->url, "auth-token", spec->receive_token, "room-name",
+				 spec->room, NULL);
+	g_object_set(tx, "ws-url", spec->url, "auth-token", spec->token, "room-name",
+				 spec->room, NULL);
+	g_object_unref(rx);
+	g_object_unref(tx);
+	/* A cancellation during the build: answer it and drop what was built,
+	 * here, rather than hand the caller a pipeline it will not use. */
+	if (g_cancellable_is_cancelled(cancel)) {
+		release_pipeline(pipeline);
+		g_task_return_error_if_cancelled(task);
+		return;
+	}
+	b = g_new0(Built, 1);
+	b->pipeline = pipeline;
+	b->input = input;
+	b->output = output;
+	b->appsrc = appsrc;
+	g_task_return_pointer(task, b, built_free);
+}
+/* Caller's context: the worker has finished. Install its pipeline and start
+ * the call, or answer the join with its error. A join already answered by
+ * detach() (leave, dispose, a recovery stopping) only has its pipeline
+ * released. */
+static void
+built(GObject *source, GAsyncResult *result, gpointer data)
+{
+	AiLivekitTransport *self = AI_LIVEKIT_TRANSPORT(source);
+	g_autoptr(GTask) join = data;
+	g_autoptr(GTask) owned = NULL;
+	g_autoptr(GTask) starter = NULL;
+	g_autoptr(GError) error = NULL;
+	Built *b;
+	GstBus *bus;
+	/* With the builder cancelled this is NULL and CANCELLED, and GTask has
+	 * already passed the result to built_free(). */
+	b = g_task_propagate_pointer(G_TASK(result), &error);
+	if (self->building != join) {
+		g_clear_pointer(&b, built_free);
+		return;
+	}
+	owned = g_steal_pointer(&self->building);
+	if (b == NULL) {
+		/* Writes accepted while building would otherwise wait for ever. A
+		 * recovery keeps them for its next attempt. */
+		if (!self->recovering)
+			flush(AI_AUDIO_TRANSPORT(self));
+		g_task_return_error(owned, g_steal_pointer(&error));
+		return;
+	}
+	self->pipeline = g_steal_pointer(&b->pipeline);
+	self->input = b->input;
+	self->output = b->output;
+	self->appsrc = b->appsrc;
+	g_free(b);
+	g_signal_connect_object(self->output, "encoder-setup", G_CALLBACK(configure_encoder),
+							self, 0);
+	g_signal_connect_object(self->input, "pad-added", G_CALLBACK(pad_added), self, 0);
+	g_signal_connect_object(self->input, "pad-removed", G_CALLBACK(pad_removed), self, 0);
+	/* The bus watch and the tick are this context's: they run where the
+	 * caller's other callbacks do. */
+	bus = gst_element_get_bus(self->pipeline);
+	self->bus_source = gst_bus_create_watch(bus);
+	gst_object_unref(bus);
+	g_source_set_callback(self->bus_source, G_SOURCE_FUNC(bus_message), self, NULL);
+	g_source_attach(self->bus_source, self->context);
+	self->joining = g_steal_pointer(&owned);
+	self->join_deadline = g_get_monotonic_time() + 15000000;
+	self->output_samples = 0;
+	self->output_rate = 48000;
+	self->output_origin = GST_CLOCK_TIME_NONE;
+	self->clock = g_timeout_source_new(10);
+	g_source_set_callback(self->clock, tick, self, NULL);
+	g_source_attach(self->clock, self->context);
+	ai_pipeline_gate_attach(self->pipeline);
+	starter = g_task_new(self, g_task_get_cancellable(self->joining), started, NULL);
+	g_task_set_task_data(starter, gst_object_ref(self->pipeline),
+						 (GDestroyNotify)gst_object_unref);
+	g_task_run_in_thread(starter, start_pipeline);
+}
 static void
 join_async(AiAudioTransport *transport, const gchar *room, const gchar *token,
 		   GCancellable *cancel, GAsyncReadyCallback cb, gpointer data)
 {
 	AiLivekitTransport *self = AI_LIVEKIT_TRANSPORT(transport);
 	g_autoptr(GTask) task = g_task_new(self, cancel, cb, data);
-	g_autoptr(GTask) starter = NULL;
-
-	GObject *rx = NULL, *tx = NULL;
-	GstElement *converter;
-	GstCaps *caps;
-	GstBus *bus;
-	if (self->pipeline != NULL || !ai_livekit_transport_is_available() ||
-		self->receive_token == NULL) {
-		g_task_return_new_error(
-			task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-			"LiveKit plugin missing, receive-token missing, or already joined");
+	g_autoptr(GTask) builder = NULL;
+	BuildSpec *spec;
+	/* Whether the LiveKit plugin is installed is the worker's to find out:
+	 * asking means GStreamer's first initialisation, which reads the disk. */
+	if (self->pipeline != NULL || self->building != NULL || self->receive_token == NULL) {
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+								"LiveKit receive-token missing, or already joined");
 		return;
 	}
 	if (!self->recovering) {
@@ -641,98 +891,17 @@ join_async(AiAudioTransport *transport, const gchar *room, const gchar *token,
 	self->generation++;
 	self->sent_pcm = FALSE;
 	g_log("ai-glib", G_LOG_LEVEL_INFO, "LiveKit joining with server auto-subscription");
-	self->pipeline = gst_pipeline_new(NULL);
-	g_signal_connect(self->pipeline, "deep-element-added", G_CALLBACK(configure_ice),
-					 NULL);
-	self->input = gst_element_factory_make("livekitwebrtcsrc", NULL);
-	self->output = gst_element_factory_make("livekitwebrtcsink", NULL);
-	self->appsrc = gst_element_factory_make("appsrc", "voice-output");
-	/*
-	 * is_available() only asks whether the factories are registered.
-	 * Creating an element can still fail, and a NULL here is used
-	 * immediately as a GObject.
-	 */
-	if (self->input == NULL || self->output == NULL || self->appsrc == NULL) {
-		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-								"LiveKit or appsrc element could not be created");
-		gst_clear_object(&self->appsrc);
-		gst_clear_object(&self->input);
-		gst_clear_object(&self->output);
-		gst_clear_object(&self->pipeline);
-		return;
-	}
-	{
-		guint64 *generation = g_new(guint64, 1);
-		*generation = self->generation;
-		g_object_set_data_full(G_OBJECT(self->input), "voice-generation", generation, g_free);
-	}
-	converter = gst_parse_bin_from_description(
-		"audioconvert ! audioresample quality=10 ! "
-		"capsfilter "
-		"caps=\"audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interleaved\"",
-		TRUE, NULL);
-	if (converter == NULL) {
-		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-								"Audio conversion plugins unavailable");
-		gst_clear_object(&self->appsrc);
-		gst_clear_object(&self->input);
-		gst_clear_object(&self->output);
-		gst_clear_object(&self->pipeline);
-		return;
-	}
-	g_object_set(self->input, "stun-server", NULL, NULL);
-	g_object_set(self->output, "stun-server", NULL, NULL);
-	g_signal_connect_object(self->output, "encoder-setup", G_CALLBACK(configure_encoder),
-							self, 0);
-	gst_bin_add_many(GST_BIN(self->pipeline), self->input, self->appsrc, converter,
-					 self->output, NULL);
-	caps = gst_caps_from_string(
-		"audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interleaved");
-	g_object_set(self->appsrc, "caps", caps, "is-live", TRUE, "format", GST_FORMAT_TIME,
-				 "do-timestamp", FALSE, "min-latency", (gint64)(10 * GST_MSECOND),
-				 "max-bytes", (guint64)(4 * 1024 * 1024), "block", FALSE, NULL);
-	gst_caps_unref(caps);
-	gst_element_link(self->appsrc, converter);
-	gst_element_link_pads(converter, "src", self->output, "audio_%u");
-	g_object_get(self->input, "signaller", &rx, NULL);
-	g_object_get(self->output, "signaller", &tx, NULL);
-	if (rx == NULL || tx == NULL) {
-		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-								"LiveKit element has no signaller");
-		g_clear_object(&rx);
-		g_clear_object(&tx);
-		self->input = NULL;
-		self->output = NULL;
-		self->appsrc = NULL;
-		gst_clear_object(&self->pipeline);
-		return;
-	}
-	g_object_set(rx, "ws-url", self->url, "auth-token", self->receive_token, "room-name",
-				 room, NULL);
-	g_object_set(tx, "ws-url", self->url, "auth-token", token, "room-name", room, NULL);
-
-	g_object_unref(rx);
-	g_object_unref(tx);
-	g_signal_connect_object(self->input, "pad-added", G_CALLBACK(pad_added), self, 0);
-	g_signal_connect_object(self->input, "pad-removed", G_CALLBACK(pad_removed), self, 0);
-	bus = gst_element_get_bus(self->pipeline);
-	self->bus_source = gst_bus_create_watch(bus);
-	gst_object_unref(bus);
-	g_source_set_callback(self->bus_source, G_SOURCE_FUNC(bus_message), self, NULL);
-	g_source_attach(self->bus_source, self->context);
-	self->joining = g_steal_pointer(&task);
-	self->join_deadline = g_get_monotonic_time() + 15000000;
-	self->output_samples = 0;
-	self->output_rate = 48000;
-	self->output_origin = GST_CLOCK_TIME_NONE;
-	self->clock = g_timeout_source_new(10);
-	g_source_set_callback(self->clock, tick, self, NULL);
-	g_source_attach(self->clock, self->context);
-	ai_pipeline_gate_attach(self->pipeline);
-	starter = g_task_new(self, cancel, started, NULL);
-	g_task_set_task_data(starter, gst_object_ref(self->pipeline),
-						 (GDestroyNotify)gst_object_unref);
-	g_task_run_in_thread(starter, start_pipeline);
+	spec = g_new0(BuildSpec, 1);
+	spec->url = g_strdup(self->url);
+	spec->receive_token = g_strdup(self->receive_token);
+	spec->token = g_strdup(token);
+	spec->room = g_strdup(room);
+	spec->generation = self->generation;
+	self->building = g_steal_pointer(&task);
+	builder = g_task_new(self, cancel, built, g_object_ref(self->building));
+	g_task_set_source_tag(builder, build_pipeline);
+	g_task_set_task_data(builder, spec, build_spec_free);
+	g_task_run_in_thread(builder, build_pipeline);
 }
 static void
 stop_pipeline(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
@@ -751,6 +920,13 @@ detach(AiLivekitTransport *self)
 	if (self->joining != NULL) {
 		g_autoptr(GTask) joining = g_steal_pointer(&self->joining);
 		g_task_return_new_error(joining, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+								"Left while joining");
+	}
+	/* A build still on its worker: answer its join now. built() finds the
+	 * join gone and releases the pipeline on a worker. */
+	if (self->building != NULL) {
+		g_autoptr(GTask) building = g_steal_pointer(&self->building);
+		g_task_return_new_error(building, G_IO_ERROR, G_IO_ERROR_CANCELLED,
 								"Left while joining");
 	}
 	if (self->input != NULL)
@@ -897,7 +1073,10 @@ write_pcm_async(AiAudioTransport *transport, GBytes *pcm, guint sample_rate,
 	g_autoptr(GTask) task = g_task_new(self, cancel, cb, data);
 	gsize size = g_bytes_get_size(pcm);
 	Output *o;
-	if ((self->pipeline == NULL && !self->recovering) || size % 2 != 0 ||
+	/* Writes made while the pipeline is still being built wait in the
+	 * queue, as they do while it connects. */
+	if ((self->pipeline == NULL && self->building == NULL && !self->recovering) ||
+		size % 2 != 0 ||
 		size + self->queued_bytes > 4 * 1024 * 1024) {
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
 								"Transport not joined or invalid/oversized PCM");
@@ -1078,6 +1257,13 @@ ai_livekit_transport_init(AiLivekitTransport *self)
 }
 /**
  * ai_livekit_transport_is_available:
+ *
+ * Asks whether GStreamer has both LiveKit elements. The first call
+ * initialises GStreamer, which reads (and may rebuild) the plugin registry
+ * on disk, so this blocks: call it at start-up, before the main loop runs,
+ * or from a worker thread -- never from a main-loop callback. Joining does
+ * not need it: ai_audio_transport_join_async() makes the same check on a
+ * worker and fails with %G_IO_ERROR_NOT_SUPPORTED when the plugin is missing.
  *
  * Returns: whether GStreamer has both required LiveKit elements
  */

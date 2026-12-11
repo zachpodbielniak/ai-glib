@@ -248,6 +248,10 @@ published after join are received. The publisher's own pads are consumed by a
 local discard sink; they never enter VAD/STT. JWT base64url payloads are padded
 before decoding the subject used by this filter.
 
+=join_async()= builds the call's pipeline on a worker thread, never on the caller's main loop (VENTURE #296). GStreamer's first initialisation reads (and may rebuild) the plugin registry, and the first element made from a plugin =dlopen()=s its shared object, so both are disk I/O. The worker initialises GStreamer, checks that both LiveKit factories exist, makes =livekitwebrtcsrc=, =livekitwebrtcsink= and the =appsrc=, parses the outbound converter, links them and sets the signallers. The finished pipeline comes back to the caller's context, where the bus watch, the signal handlers and the 10 ms tick source are attached; the pipeline is then started on another worker as before. A missing plugin fails the join with =G_IO_ERROR_NOT_SUPPORTED=. Writes made while the pipeline is being built wait in the queue, as they do while it connects, and are flushed if the build fails. A join cancelled, left or disposed during the build is answered =G_IO_ERROR_CANCELLED= at once, and the half-built pipeline is set to NULL and released on a worker when the build ends. =ai_livekit_transport_is_available()= still blocks on GStreamer's first initialisation: call it at start-up (=ai-call= does, before its main loop runs) or from a worker, never from a main-loop callback.
+
+The 10 ms tick that feeds the =appsrc= runs on the caller's main loop, and its work is bounded: at most 20 packets a tick, each 10 ms of mono S16, at most 3840 bytes at the highest accepted rate (192 kHz), so at most 76800 bytes copied per tick (19200 at 48 kHz).
+
 Incoming source-pad =participant-info= supplies the stable participant id and
 display name. The outgoing appsrc is paced in 10 ms frames and publishes silence
 while listening so its track remains negotiated. Async write completion means
@@ -279,7 +283,7 @@ peer as exactly their concatenation with a continuous timeline (at 48 kHz and
 within 100 ms of the session listening, that a recovery replays nothing of a
 finished reply and loses nothing of a write in progress, and that the number
 of live =audioresample= elements does not grow over lines spoken, tracks
-published and withdrawn, or the call.
+published and withdrawn, or the call. It also makes the stand-in source slow to create (as a plugin loaded from disk is) and checks that =join_async()= returns at once, that a 10 ms timeout on the main context keeps running throughout the build, that the source is made on a thread that does not own the main context, and that a join cancelled, left or disposed during the build is answered =G_IO_ERROR_CANCELLED= with no element of the half-built pipeline left alive.
 
 ** Build and dependencies
 
