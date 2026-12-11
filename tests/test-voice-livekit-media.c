@@ -361,6 +361,14 @@ G_DEFINE_TYPE(FakeLkSrc, fake_lk_src, GST_TYPE_BIN)
 
 static GstElement *current_src;
 
+/* How the transport's build went: a test sets slow_build_ms to make each
+ * stand-in source take that long to make, like a plugin loaded from disk the
+ * first time, and reads where it was made. srcs_alive counts stand-in
+ * sources not yet finalised: a pipeline that leaks keeps its source. */
+static gint slow_build_ms, srcs_alive;
+static GThread *src_made_on;
+static gboolean src_made_owning_main;
+
 static void
 fake_lk_src_get(GObject *object, guint id, GValue *value, GParamSpec *pspec)
 {
@@ -385,6 +393,7 @@ fake_lk_src_finalize(GObject *object)
 	FakeLkSrc *s = (FakeLkSrc *)object;
 	g_clear_object(&s->signaller);
 	g_free(s->stun);
+	g_atomic_int_add(&srcs_alive, -1);
 	G_OBJECT_CLASS(fake_lk_src_parent_class)->finalize(object);
 }
 static void
@@ -404,6 +413,11 @@ fake_lk_src_init(FakeLkSrc *s)
 {
 	s->signaller = g_object_new(fake_signaller_get_type(), NULL);
 	current_src = GST_ELEMENT(s);
+	g_atomic_int_inc(&srcs_alive);
+	src_made_on = g_thread_self();
+	src_made_owning_main = g_main_context_is_owner(g_main_context_default());
+	if (g_atomic_int_get(&slow_build_ms) > 0)
+		g_usleep((gulong)g_atomic_int_get(&slow_build_ms) * 1000);
 }
 
 /* A caller publishes a microphone track. */
@@ -915,6 +929,143 @@ test_no_element_growth(void)
 	g_assert_cmpint(g_atomic_int_get(&resamplers_alive), ==, base);
 }
 
+/* ---- The pipeline is built off the main loop (VENTURE #296) ---- */
+
+/* A 10 ms timeout on the main context: the longest it went without running
+ * is how long the main loop was blocked. */
+typedef struct {
+	gint64 last, longest;
+	guint ticks;
+} Heartbeat;
+
+static gboolean
+heartbeat(gpointer data)
+{
+	Heartbeat *h = data;
+	gint64 now = g_get_monotonic_time();
+	h->longest = MAX(h->longest, now - h->last);
+	h->last = now;
+	h->ticks++;
+	return G_SOURCE_CONTINUE;
+}
+
+/* Making the LiveKit elements can load plugins from disk. With the stand-in
+ * source taking 600 ms to make, join_async() returns at once, the main loop
+ * keeps running throughout, and the source is made on a thread that is not
+ * the main context's owner. */
+static void
+test_build_off_main_loop(void)
+{
+	GMainContext *main_context = g_main_context_default();
+	Heartbeat h = {0};
+	GSource *beat;
+	AiLivekitTransport *t;
+	Done d = {0};
+	gint64 called, returned;
+	if (!available()) {
+		g_test_skip("GStreamer base elements unavailable");
+		return;
+	}
+	/* The test thread owns the main context throughout, as a running
+	 * GMainLoop's thread does, so "is owner" means "on the main loop". */
+	g_assert_true(g_main_context_acquire(main_context));
+	t = g_object_new(AI_TYPE_LIVEKIT_TRANSPORT, "url", "ws://unused", "receive-token", TOKEN,
+					 "reconnect-attempts", 0, NULL);
+	record_reset(&at_src);
+	record_reset(&at_peer);
+	beat = g_timeout_source_new(10);
+	g_source_set_callback(beat, heartbeat, &h, NULL);
+	g_source_attach(beat, main_context);
+	src_made_on = NULL;
+	g_atomic_int_set(&slow_build_ms, 600);
+	called = h.last = g_get_monotonic_time();
+	ai_audio_transport_join_async(AI_AUDIO_TRANSPORT(t), "room", TOKEN, NULL, join_done, &d);
+	returned = g_get_monotonic_time();
+	/* Bounded: a join that never finishes fails here, not by hanging. */
+	wait_for(&d.done, 5000);
+	g_atomic_int_set(&slow_build_ms, 0);
+	g_source_destroy(beat);
+	g_source_unref(beat);
+	g_test_message("join_async returned after %" G_GINT64_FORMAT " us; joined after %" G_GINT64_FORMAT
+				   " us; longest main-loop gap %" G_GINT64_FORMAT " us over %u ticks",
+				   returned - called, d.at - called, h.longest, h.ticks);
+	g_assert_true(d.done);
+	g_assert_no_error(d.error);
+	g_assert_nonnull(src_made_on);
+	g_assert_true(src_made_on != g_thread_self());
+	g_assert_false(src_made_owning_main);
+	g_assert_cmpint(returned - called, <, 100000);
+	/* The build took 600 ms; the main loop never stopped for more than a
+	 * fraction of it. */
+	g_assert_cmpint(d.at - called, >=, 600000);
+	g_assert_cmpint(h.longest, <, 300000);
+	g_assert_cmpuint(h.ticks, >=, 20);
+	leave(t);
+	g_main_context_release(main_context);
+}
+
+typedef enum {
+	STOP_BY_CANCEL,
+	STOP_BY_LEAVE,
+	STOP_BY_DISPOSE,
+} StopHow;
+
+/* A join stopped while its pipeline is still being built -- by its
+ * cancellable, a leave, or dispose -- is answered CANCELLED, and the
+ * half-built pipeline is released: no stand-in source and no resampler of
+ * it is left alive. */
+static void
+test_stopped_while_building(gconstpointer data)
+{
+	StopHow how = (StopHow)GPOINTER_TO_INT(data);
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	AiLivekitTransport *t;
+	Done d = {0}, l = {0};
+	gint srcs_before, resamplers_before;
+	gint64 limit;
+	if (!available()) {
+		g_test_skip("GStreamer base elements unavailable");
+		return;
+	}
+	pump(300); /* earlier tests' pipelines let go */
+	/* The appsrc probe records into these; run alone, nothing else has. */
+	record_reset(&at_src);
+	record_reset(&at_peer);
+	srcs_before = g_atomic_int_get(&srcs_alive);
+	resamplers_before = g_atomic_int_get(&resamplers_alive);
+	t = g_object_new(AI_TYPE_LIVEKIT_TRANSPORT, "url", "ws://unused", "receive-token", TOKEN,
+					 "reconnect-attempts", 0, NULL);
+	g_atomic_int_set(&slow_build_ms, 300);
+	ai_audio_transport_join_async(AI_AUDIO_TRANSPORT(t), "room", TOKEN, cancel, join_done,
+								  &d);
+	pump(50);
+	g_assert_false(d.done);
+	if (how == STOP_BY_CANCEL)
+		g_cancellable_cancel(cancel);
+	else if (how == STOP_BY_LEAVE) {
+		ai_audio_transport_leave_async(AI_AUDIO_TRANSPORT(t), NULL, leave_done, &l);
+		wait_for(&l.done, 2000);
+		g_assert_true(l.done);
+		g_assert_no_error(l.error);
+	} else
+		g_object_run_dispose(G_OBJECT(t));
+	wait_for(&d.done, 2000);
+	g_assert_true(d.done);
+	g_assert_error(d.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&d.error);
+	g_object_unref(t);
+	/* The worker finishes its build, then the pipeline is released on
+	 * another worker. Wait for that, bounded. */
+	limit = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+	while ((g_atomic_int_get(&srcs_alive) != srcs_before ||
+			g_atomic_int_get(&resamplers_alive) != resamplers_before) &&
+		   g_get_monotonic_time() < limit)
+		pump(10);
+	g_atomic_int_set(&slow_build_ms, 0);
+	g_assert_cmpint(g_atomic_int_get(&srcs_alive), ==, srcs_before);
+	g_assert_cmpint(g_atomic_int_get(&resamplers_alive), ==, resamplers_before);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -930,5 +1081,12 @@ main(int argc, char **argv)
 	g_test_add_func("/voice/livekit-media/recovery-after-reply", test_recovery_after_reply);
 	g_test_add_func("/voice/livekit-media/recovery-mid-write", test_recovery_mid_write);
 	g_test_add_func("/voice/livekit-media/no-element-growth", test_no_element_growth);
+	g_test_add_func("/voice/livekit-media/build-off-main-loop", test_build_off_main_loop);
+	g_test_add_data_func("/voice/livekit-media/building/cancelled",
+						 GINT_TO_POINTER(STOP_BY_CANCEL), test_stopped_while_building);
+	g_test_add_data_func("/voice/livekit-media/building/left", GINT_TO_POINTER(STOP_BY_LEAVE),
+						 test_stopped_while_building);
+	g_test_add_data_func("/voice/livekit-media/building/disposed",
+						 GINT_TO_POINTER(STOP_BY_DISPOSE), test_stopped_while_building);
 	return g_test_run();
 }
