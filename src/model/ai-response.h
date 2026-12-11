@@ -101,7 +101,7 @@ ai_response_set_cost_micros(
  *
  * Returns: the session total in micro-dollars, or -1 if unknown
  *
- * Since: 0.18.4
+ * Since: 0.20.0
  */
 gint64
 ai_response_get_session_cost_micros(AiResponse *self);
@@ -112,7 +112,7 @@ ai_response_get_session_cost_micros(AiResponse *self);
  * @session_cost_micros: the session's running total in millionths of a
  *   US dollar, or -1 for unknown
  *
- * Since: 0.18.4
+ * Since: 0.20.0
  */
 void
 ai_response_set_session_cost_micros(
