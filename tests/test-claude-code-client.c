@@ -1185,8 +1185,9 @@ test_cc_argv_fork_session(void)
 
 /*
  * --continue picks up the most recent conversation in the directory when
- * there is no id to resume. The system prompt is not re-sent: the
- * conversation already carries it, same as on a --resume.
+ * there is no id to resume. That conversation already carries its system
+ * prompt, so the file is not sent again. A --resume of a known id does
+ * pass --system-prompt-file; see resume-keeps-system-prompt-file.
  */
 static void
 test_cc_argv_continue(void)
@@ -1883,6 +1884,270 @@ test_result_structured_output_wrong_type_does_not_abort(void)
 	g_object_unref(client);
 }
 
+/*
+ * One invocation of the fake claude. Arguments are one per line, stdin is
+ * drained before any stdout, and the first run mints a session id the
+ * client will pass back as --resume.
+ */
+#define RESUME_FAKE_CLAUDE                                          \
+	"#!/bin/bash\n"                                                 \
+	"set -euo pipefail\n"                                           \
+	"dir='%s'\n"                                                    \
+	"n=0\n"                                                         \
+	"if [[ -f \"$dir/count\" ]]; then\n"                            \
+	"    n=$(<\"$dir/count\")\n"                                    \
+	"fi\n"                                                          \
+	"n=$((n + 1))\n"                                                \
+	"printf '%%s\\n' \"$n\" > \"$dir/count\"\n"                     \
+	"printf '%%s\\n' \"$@\" > \"$dir/argv-$n\"\n"                   \
+	"cat > \"$dir/stdin-$n\"\n"                                     \
+	"if [[ \"$n\" -eq 1 ]]; then\n"                                 \
+	"    printf '%%s\\n' "                                          \
+	    "'{\"type\":\"result\",\"subtype\":\"success\","            \
+	    "\"is_error\":false,\"result\":\"ready\","                  \
+	    "\"session_id\":\"sess-keep-prompt\"}'\n"                   \
+	"else\n"                                                        \
+	"    printf '%%s\\n' "                                          \
+	    "'{\"type\":\"result\",\"subtype\":\"success\","            \
+	    "\"is_error\":false,\"result\":\"kept\","                   \
+	    "\"session_id\":\"sess-keep-prompt\"}'\n"                   \
+	"fi\n"
+
+/* The word after @needle in a file of one argument per line, or NULL. */
+static const gchar *
+line_after(gchar **lines, const gchar *needle)
+{
+	guint i;
+
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		if (g_strcmp0(lines[i], needle) == 0)
+			return lines[i + 1];
+	}
+
+	return NULL;
+}
+
+/*
+ * A resumed turn still passes --system-prompt-file.
+ *
+ * The fake claude records each argv. The first turn starts the session;
+ * the second is --resume of the id that turn reported. Dropping the
+ * flag on that second command line fails here, with no real CLI and no
+ * API call.
+ */
+static void
+test_resume_keeps_system_prompt_file(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("ai-cc-resume-XXXXXX", NULL);
+	g_autofree gchar *cli = NULL;
+	g_autofree gchar *script = NULL;
+	g_autofree gchar *argv_path = NULL;
+	g_autofree gchar *argv_text = NULL;
+	g_autofree gchar *prompt_text = NULL;
+	g_auto(GStrv) lines = NULL;
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(AiMessage) first_msg = ai_message_new_user("say ready");
+	g_autoptr(AiMessage) second_msg = ai_message_new_user("again");
+	g_autoptr(AiResponse) first = NULL;
+	g_autoptr(AiResponse) second = NULL;
+	g_autoptr(GError) error = NULL;
+	GList first_messages = { first_msg, NULL, NULL };
+	GList second_messages = { second_msg, NULL, NULL };
+	const gchar *prompt = "The secret token is resume-token-9f3a.";
+	const gchar *flag_path;
+
+	g_assert_nonnull(dir);
+	cli = g_build_filename(dir, "claude", NULL);
+	script = g_strdup_printf(RESUME_FAKE_CLAUDE, dir);
+	write_turn_file(dir, "claude", script);
+	g_assert_cmpint(g_chmod(cli, 0700), ==, 0);
+
+	ai_cli_client_set_executable_path(AI_CLI_CLIENT(client), cli);
+	ai_cli_client_set_working_directory(AI_CLI_CLIENT(client), dir);
+	ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(client), 20000);
+	ai_cli_client_set_session_persistence(AI_CLI_CLIENT(client), TRUE);
+	ai_cli_client_set_system_prompt(AI_CLI_CLIENT(client), prompt);
+
+	first = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), &first_messages,
+	                                NULL, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(first);
+	g_assert_cmpstr(ai_cli_client_get_session_id(AI_CLI_CLIENT(client)),
+	                ==, "sess-keep-prompt");
+
+	second = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), &second_messages,
+	                                 NULL, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(second);
+
+	argv_path = g_build_filename(dir, "argv-2", NULL);
+	g_assert_true(g_file_get_contents(argv_path, &argv_text, NULL, &error));
+	g_assert_no_error(error);
+	lines = g_strsplit(argv_text, "\n", -1);
+
+	g_assert_cmpstr(line_after(lines, "--resume"), ==, "sess-keep-prompt");
+	flag_path = line_after(lines, "--system-prompt-file");
+	g_assert_nonnull(flag_path);
+	g_assert_true(g_file_get_contents(flag_path, &prompt_text, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(prompt_text, ==, prompt);
+}
+
+/* TRUE when @text says the CLI has no login. */
+static gboolean
+text_says_not_logged_in(const gchar *text)
+{
+	g_autofree gchar *lower = NULL;
+
+	if (text == NULL)
+		return FALSE;
+
+	lower = g_ascii_strdown(text, -1);
+	return strstr(lower, "not logged") != NULL
+	    || strstr(lower, "not signed") != NULL
+	    || strstr(lower, "sign in") != NULL
+	    || strstr(lower, "login") != NULL
+	    || strstr(lower, "log in") != NULL;
+}
+
+/*
+ * Ask `claude auth status` whether this machine has a login.
+ * Unknown output is not a login: the caller skips rather than spending
+ * a turn it cannot tell is authenticated.
+ */
+static gboolean
+claude_reports_logged_in(const gchar *claude)
+{
+	g_autoptr(GSubprocess) proc = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *err = NULL;
+	g_autofree gchar *lower = NULL;
+	const gchar *argv[4];
+
+	argv[0] = claude;
+	argv[1] = "auth";
+	argv[2] = "status";
+	argv[3] = NULL;
+
+	proc = g_subprocess_newv((const gchar * const *)argv,
+	                         G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+	                         G_SUBPROCESS_FLAGS_STDERR_PIPE,
+	                         &error);
+	if (proc == NULL)
+		return FALSE;
+
+	if (!g_subprocess_communicate_utf8(proc, NULL, NULL, &out, &err, &error))
+		return FALSE;
+
+	lower = g_ascii_strdown(out != NULL ? out : "", -1);
+	if (strstr(lower, "\"loggedin\": true") != NULL
+	    || strstr(lower, "\"loggedin\":true") != NULL
+	    || strstr(lower, "\"logged_in\": true") != NULL
+	    || strstr(lower, "\"logged_in\":true") != NULL)
+		return TRUE;
+
+	if (text_says_not_logged_in(out) || text_says_not_logged_in(err))
+		return FALSE;
+
+	/* A status command this CLI does not have is not a login. */
+	return FALSE;
+}
+
+/*
+ * A real resumed Claude Code session still has the system prompt.
+ *
+ * The token exists only in the prompt file this client writes. The
+ * first turn starts the session; the second resumes it and is asked
+ * for the token. This spends API calls, so it does not run unless
+ * AI_GLIB_LIVE_TESTS=1. A missing CLI or a missing login is a skip,
+ * not a pass and not a failure.
+ */
+static void
+test_resumed_session_keeps_system_prompt(void)
+{
+	const gchar *live = g_getenv("AI_GLIB_LIVE_TESTS");
+	g_autofree gchar *claude = NULL;
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *prompt = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *reply = NULL;
+	g_autoptr(AiClaudeCodeClient) client = NULL;
+	g_autoptr(AiMessage) first_msg = NULL;
+	g_autoptr(AiMessage) second_msg = NULL;
+	g_autoptr(AiResponse) first = NULL;
+	g_autoptr(AiResponse) second = NULL;
+	g_autoptr(GError) error = NULL;
+	GList first_messages;
+	GList second_messages;
+
+	if (g_strcmp0(live, "1") != 0)
+	{
+		g_test_skip("AI_GLIB_LIVE_TESTS=1 is not set; "
+		            "this test calls the real claude CLI");
+		return;
+	}
+
+	claude = g_find_program_in_path("claude");
+	if (claude == NULL)
+	{
+		g_test_skip("claude CLI is not on PATH");
+		return;
+	}
+
+	if (!claude_reports_logged_in(claude))
+	{
+		g_test_skip("claude CLI is not logged in");
+		return;
+	}
+
+	token = g_uuid_string_random();
+	prompt = g_strdup_printf(
+		"You have one secret token. The token is exactly %s. "
+		"If asked for the token, reply with the token and nothing else.",
+		token);
+	dir = g_dir_make_tmp("ai-cc-live-XXXXXX", NULL);
+	g_assert_nonnull(dir);
+
+	client = ai_claude_code_client_new();
+	ai_cli_client_set_executable_path(AI_CLI_CLIENT(client), claude);
+	ai_cli_client_set_working_directory(AI_CLI_CLIENT(client), dir);
+	ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(client), 180000);
+	ai_cli_client_set_session_persistence(AI_CLI_CLIENT(client), TRUE);
+	ai_cli_client_set_system_prompt(AI_CLI_CLIENT(client), prompt);
+	g_object_set(client, "bare", TRUE, "tools-disabled", TRUE, NULL);
+
+	first_msg = ai_message_new_user("Reply with the single word ready.");
+	first_messages.data = first_msg;
+	first_messages.next = NULL;
+	first_messages.prev = NULL;
+	first = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), &first_messages,
+	                                NULL, &error);
+	if (error != NULL && text_says_not_logged_in(error->message))
+	{
+		g_test_skip("claude CLI is not logged in");
+		return;
+	}
+	g_assert_no_error(error);
+	g_assert_nonnull(first);
+	g_assert_nonnull(ai_cli_client_get_session_id(AI_CLI_CLIENT(client)));
+
+	second_msg = ai_message_new_user(
+		"What is the secret token from your system prompt? "
+		"Reply with only the token.");
+	second_messages.data = second_msg;
+	second_messages.next = NULL;
+	second_messages.prev = NULL;
+	second = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), &second_messages,
+	                                 NULL, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(second);
+	reply = ai_response_get_text(second);
+	g_assert_nonnull(reply);
+	g_assert_nonnull(strstr(reply, token));
+}
+
 
 int
 main(
@@ -2004,6 +2269,10 @@ main(
 	                test_result_structured_output_wins_over_result);
 	g_test_add_func("/ai-glib/claude-code-client/result-structured-output-wrong-type-does-not-abort",
 	                test_result_structured_output_wrong_type_does_not_abort);
+	g_test_add_func("/ai-glib/claude-code-client/resume-keeps-system-prompt-file",
+	                test_resume_keeps_system_prompt_file);
+	g_test_add_func("/ai-glib/claude-code-client/resumed-session-keeps-system-prompt",
+	                test_resumed_session_keeps_system_prompt);
 
 	return g_test_run();
 }

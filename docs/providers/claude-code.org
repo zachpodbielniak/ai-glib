@@ -300,6 +300,19 @@ without spending a turn.  Run with a 200KB file it also settles the
 other half --- that a prompt well past =MAX_ARG_STRLEN= now starts a
 session, which is the thing the inline form could not do.
 
+A resumed session is a new exec, so =--resume= is passed together with
+=--system-prompt-file= carrying the same prompt. =--continue= does not
+re-send the file: that path names a conversation that already has it,
+and there is no id to attach the file to a known session. A token that
+exists only in the file is still recalled after =--resume=; the check
+that holds that is =/ai-glib/claude-code-client/resumed-session-keeps-system-prompt=,
+and it calls the real CLI. It runs only with =AI_GLIB_LIVE_TESTS=1= and
+is skipped when =claude= is missing or not logged in. See
+[[file:../contributing.org][Contributing]], Running Tests. The always-run
+stand-in is =/ai-glib/claude-code-client/resume-keeps-system-prompt-file=:
+a fake =claude= records argv, and the resume invocation must still carry
+=--system-prompt-file= whose contents are the system prompt.
+
 *** Streaming
 #+begin_src sh
 claude --print [--input-format stream-json] --output-format stream-json \

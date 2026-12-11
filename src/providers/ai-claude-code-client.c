@@ -998,9 +998,11 @@ ai_claude_code_client_build_argv(
     if (persist && session_id != NULL && session_id[0] != '\0')
     {
         /*
-         * Resume an existing session. Do NOT pass --system-prompt
-         * because the session already has it from the initial call.
-         * Re-sending it wastes tokens and re-injects the full prompt.
+         * Resume an existing session. The inline --system-prompt form
+         * is never used. The file form is passed again: the resumed
+         * process is a new exec, and a client change that drops the
+         * flag would be invisible until a live session forgot the
+         * prompt. claude accepts the flag together with --resume.
          */
         g_ptr_array_add(args, g_strdup("--resume"));
         g_ptr_array_add(args, g_strdup(session_id));
@@ -1013,14 +1015,25 @@ ai_claude_code_client_build_argv(
          */
         if (ai_cli_client_get_fork_session(client))
             g_ptr_array_add(args, g_strdup("--fork-session"));
+
+        if (!emit_prompt_file_flag(args, "--system-prompt-file",
+                                   &self->system_prompt_path,
+                                   "ai-glib-system-prompt-XXXXXX",
+                                   system_prompt, &spill_error))
+        {
+            g_warning("claude-code: %s", spill_error->message);
+            g_ptr_array_add(args, NULL);
+            g_strfreev((gchar **)g_ptr_array_free(args, FALSE));
+            return NULL;
+        }
     }
     else if (persist && self->continue_session)
     {
         /*
          * No id to resume, but the caller asked to pick up where this
-         * directory left off. As with --resume the conversation already
-         * carries its system prompt, so it is not re-sent -- and claude
-         * accepts --fork-session here too.
+         * directory left off. --continue names a conversation that
+         * already carries its system prompt, so the file is not sent
+         * again -- and claude accepts --fork-session here too.
          */
         g_ptr_array_add(args, g_strdup("--continue"));
 
@@ -1031,7 +1044,6 @@ ai_claude_code_client_build_argv(
     {
         /*
          * New session — pass the system prompt to prime it.
-         * Only sent on the first call; subsequent calls use --resume.
          */
         if (!emit_prompt_file_flag(args, "--system-prompt-file",
                                    &self->system_prompt_path,

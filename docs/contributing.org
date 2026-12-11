@@ -190,6 +190,21 @@ make test              # Run all tests
 make test-verbose      # Run with verbose output
 #+end_src
 
+=make test= drops =CLAUDE_CONFIG_DIR= and =G_MESSAGES_DEBUG= for each
+binary. GLib writes info and debug to stdout when =G_MESSAGES_DEBUG= is
+set, and several tests read a JSON wire protocol from a child's stdout.
+
+One Claude Code test calls the real =claude= CLI and spends API calls.
+It does not run unless =AI_GLIB_LIVE_TESTS=1=, and it is skipped with
+=g_test_skip()= (not a silent pass) when that variable is unset, when
+=claude= is not on =PATH=, or when =claude= is not logged in. The cheap
+stand-in, which =make test= always runs, is a fake =claude= that checks
+the resume command line still carries =--system-prompt-file=.
+
+#+begin_src sh
+AI_GLIB_LIVE_TESTS=1 ./build/release/tests/test-claude-code-client -p /ai-glib/claude-code-client/resumed-session-keeps-system-prompt
+#+end_src
+
 *** Running Specific Tests
 #+begin_src sh
 ./build/release/tests/test-config
