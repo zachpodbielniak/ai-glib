@@ -171,4 +171,118 @@ ai_cli_client_chat_sync_pipeline(
     GError       **error
 );
 
+/*
+ * Files a launch writes, kept off the caller's thread (VENTURE #291).
+ * See ai-cli-client.c ("Preparing a launch off the caller's thread") and
+ * docs/api-reference/ai-cli-client.org ("Launch preparation").
+ *
+ * build_argv and build_stdin run on the thread that started the turn,
+ * because they read and write the client's own state.  Any file they
+ * need -- a system prompt too long for one argv word, an image a CLI
+ * only takes by path -- is asked for with ai_cli_client_spill().  On an
+ * asynchronous launch that call writes nothing: it returns a
+ * placeholder word, and the base writes the file on a worker before the
+ * spawn, puts the path where the placeholder was in argv, and only then
+ * calls @commit, back on the starting thread.  On a synchronous launch
+ * (already blocking by contract) the file is written at once and
+ * @commit runs before ai_cli_client_spill() returns.
+ */
+
+/*
+ * AiCliSpillCommit:
+ * @self: the client
+ * @word: what ai_cli_client_spill() returned for this file -- the path
+ *   itself on a synchronous launch, the placeholder otherwise
+ * @path: the file now written; the callee copies it if it keeps it
+ * @user_data: as given to ai_cli_client_spill()
+ *
+ * Takes ownership of a written file: from here on removing it is the
+ * subclass's job (ai_cli_client_retire_path()).  Runs on the thread that
+ * built the argv.
+ */
+typedef void (*AiCliSpillCommit)(AiCliClient *self,
+                                 const gchar *word,
+                                 const gchar *path,
+                                 gpointer     user_data);
+
+gchar *
+ai_cli_client_spill(
+    AiCliClient       *self,
+    const gchar       *tmpl,
+    GBytes            *contents,
+    AiCliSpillCommit   commit,
+    gpointer           user_data,
+    GError           **error
+);
+
+void
+ai_cli_client_retire_path(
+    AiCliClient *self,
+    const gchar *path
+);
+
+gboolean
+ai_cli_client_is_spill_word(const gchar *word);
+
+void
+ai_cli_unlink_in_background(const gchar *path);
+
+/*
+ * AiCliArgvBuilder:
+ * @self: the client
+ * @data: as given to ai_cli_client_prepare_argv_async()
+ * @out_stdin: (out): the stdin text, if the launch has one
+ *
+ * Builds a command line whose argv[0] is a placeholder for the resolved
+ * executable.  Runs on the caller's thread, under a spill plan.
+ */
+typedef gchar ** (*AiCliArgvBuilder)(AiCliClient  *self,
+                                     gpointer      data,
+                                     gchar       **out_stdin);
+
+void
+ai_cli_client_prepare_argv_async(
+    AiCliClient         *self,
+    AiCliArgvBuilder     builder,
+    gpointer             builder_data,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+);
+
+void
+ai_cli_client_prepare_launch_async(
+    AiCliClient         *self,
+    GList               *messages,
+    const gchar         *system_prompt,
+    gint                 max_tokens,
+    gboolean             streaming,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+);
+
+gchar **
+ai_cli_client_prepare_launch_finish(
+    AiCliClient   *self,
+    GAsyncResult  *result,
+    gchar        **out_stdin,
+    GError       **error
+);
+
+/*
+ * Test seam: called after every spilled file is written, on the thread
+ * that wrote it, with the path and the launch's cancellable (%NULL on a
+ * synchronous launch).  Not in any public header or the GIR.
+ */
+typedef void (*AiCliSpillHook)(const gchar  *path,
+                               GCancellable *cancellable,
+                               gpointer      user_data);
+
+void
+ai_cli_client_set_spill_hook(
+    AiCliSpillHook hook,
+    gpointer       user_data
+);
+
 G_END_DECLS

@@ -157,6 +157,17 @@ gchar *
 ai_cli_steer_dup_turn_id(AiCliClient *client);
 
 /*
+ * A steerable run is being prepared and has no channel yet (VENTURE #291):
+ * a steer meanwhile is refused as NOT_STEERABLE, not NO_ACTIVE_TURN.
+ * Balanced: every begin is ended once, on the run's own context.
+ */
+void
+ai_cli_steer_starting_begin(AiCliClient *client);
+
+void
+ai_cli_steer_starting_end(AiCliClient *client);
+
+/*
  * The whole steer, given how to say it.  @ack_timeout_ms bounds the wait
  * for an acknowledgement (INDETERMINATE when it runs out); 0 waits until
  * the run ends.

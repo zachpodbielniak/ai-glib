@@ -395,8 +395,29 @@ argument_value(gchar **argv, const gchar *key)
 	return NULL;
 }
 
+/* The private TMPDIR this binary runs under; see main(). */
+static gchar *codex_tmpdir;
+
+/* Codex image files (ai-glib-codex-image-*) in the private TMPDIR. */
+static guint
+count_codex_images(void)
+{
+	g_autoptr(GDir) dir = g_dir_open(codex_tmpdir, 0, NULL);
+	const gchar *name;
+	guint n = 0;
+
+	g_assert_nonnull(dir);
+	while ((name = g_dir_read_name(dir)) != NULL)
+		if (g_str_has_prefix(name, "ai-glib-codex-image-"))
+			n++;
+	return n;
+}
+
 /* Codex must see readable, private files with byte-for-byte image content,
- * including --image at resume scope. Old files disappear on the next turn. */
+ * including --image at resume scope. Old files disappear on the next turn.
+ * Each image is a temporary file of its own (VENTURE #291), so the check is
+ * that TMPDIR holds the current turn's file and nothing from the earlier
+ * one -- after the next turn and after dispose -- and that each is 0600. */
 static void
 test_codex_files(void)
 {
@@ -407,7 +428,6 @@ test_codex_files(void)
 	g_auto(GStrv) argv = NULL;
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *contents = NULL;
-	g_autofree gchar *directory = NULL;
 	gsize length;
 	struct stat info;
 	AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
@@ -417,22 +437,26 @@ test_codex_files(void)
 	g_assert_nonnull(argv);
 	path = g_strdup(argument_value(argv, "--image"));
 	g_assert_nonnull(path);
-	directory = g_path_get_dirname(path);
 	g_assert_true(g_file_get_contents(path, &contents, &length, NULL));
 	g_assert_cmpmem(contents, length, g_bytes_get_data(expected, NULL), g_bytes_get_size(expected));
 	g_assert_cmpint(g_stat(path, &info), ==, 0);
 	g_assert_cmpint(info.st_mode & 0777, ==, 0600);
+	g_assert_cmpuint(count_codex_images(), ==, 1);
 	g_strfreev(argv);
 	ai_cli_client_set_session_id(AI_CLI_CLIENT(client), "session-test");
 	argv = klass->build_argv(AI_CLI_CLIENT(client), messages, NULL, 0, TRUE);
 	g_assert_cmpstr(argument_value(argv, "resume"), ==, "session-test");
 	g_assert_nonnull(argument_value(argv, "--image"));
 	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
-	g_assert_false(g_file_test(directory, G_FILE_TEST_EXISTS));
 	g_free(path);
 	path = g_strdup(argument_value(argv, "--image"));
+	/* Only the new turn's file is left, and it is private too. */
+	g_assert_cmpuint(count_codex_images(), ==, 1);
+	g_assert_cmpint(g_stat(path, &info), ==, 0);
+	g_assert_cmpint(info.st_mode & 0777, ==, 0600);
 	g_clear_object(&client);
 	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(count_codex_images(), ==, 0);
 }
 
 /* Both JSON-input wrappers must put real base64 in the event, not just an
@@ -666,6 +690,15 @@ main(int argc, char **argv)
 	if (argc > 2 && g_str_equal(argv[1], "--clipboard-fixture")) return clipboard_fixture(argv[2]);
 	if (argc > 1 && g_str_equal(argv[1], "--no-newline")) return clipboard_fixture("png");
 	if (argc > 1 && (g_str_equal(argv[1], "--ask-for-approval") || g_str_equal(argv[1], "--print") || g_str_equal(argv[1], "--input-format"))) return cli_fixture(argv);
+	/*
+	 * A TMPDIR of this run's own, set before anything asks GLib for the
+	 * temporary directory (it is read once), so test_codex_files() can
+	 * count what Codex leaves there.
+	 */
+	codex_tmpdir = g_build_filename(g_getenv("TMPDIR") != NULL ? g_getenv("TMPDIR") : "/tmp",
+	                                "ai-tui-images-tmp-XXXXXX", NULL);
+	g_assert_nonnull(g_mkdtemp(codex_tmpdir));
+	g_setenv("TMPDIR", codex_tmpdir, TRUE);
 	test_binary = g_canonicalize_filename(argv[0], NULL);
 	directory = g_dir_make_tmp("ai-tui-images-test-XXXXXX", NULL);
 	helper = g_build_filename(directory, "wl-paste", NULL);
@@ -711,6 +744,8 @@ main(int argc, char **argv)
 	result = g_test_run();
 	g_unlink(helper);
 	g_assert_cmpint(g_rmdir(directory), ==, 0);
+	(void)g_rmdir(codex_tmpdir);   /* empty unless another test left files */
+	g_free(codex_tmpdir);
 	g_free(test_binary);
 	return result;
 }

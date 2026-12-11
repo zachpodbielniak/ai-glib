@@ -32,6 +32,7 @@
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <glib/gstdio.h>
 
 /* The kernel's cgroup2 superblock magic (linux/magic.h). A writable
  * file named cgroup.procs is not a cgroup, and writing "0" to it must
@@ -2016,6 +2017,117 @@ ai_cli_client_set_background_wait_ms(
                              properties[PROP_BACKGROUND_WAIT_MS]);
 }
 
+/*
+ * cli_executable_lookup:
+ * @self: an #AiCliClient
+ * @out_explicit: (out): the #AiCliClient:executable-path override, or %NULL
+ * @out_name: (out): the subclass's executable name, when there is no override
+ * @error: return location for a #GError
+ *
+ * The half of resolving the executable that reads the client: the
+ * override, else the subclass's get_executable_path() (which may read the
+ * model or the environment).  Touches no file, so it is what runs on the
+ * caller's thread; cli_executable_check() does the rest anywhere.
+ *
+ * Returns: %FALSE when there is nothing to look for
+ */
+static gboolean
+cli_executable_lookup(
+    AiCliClient  *self,
+    gchar       **out_explicit,
+    gchar       **out_name,
+    GError      **error
+){
+    AiCliClientClass *klass;
+    AiCliClientPrivate *priv;
+
+    klass = AI_CLI_CLIENT_GET_CLASS(self);
+    priv = ai_cli_client_get_instance_private(self);
+    *out_explicit = NULL;
+    *out_name = NULL;
+
+    /* Check explicit path override first */
+    if (priv->executable_path != NULL && priv->executable_path[0] != '\0')
+    {
+        *out_explicit = g_strdup(priv->executable_path);
+        return TRUE;
+    }
+
+    /* Ask subclass for executable path (may check env vars) */
+    if (klass->get_executable_path != NULL)
+    {
+        *out_name = klass->get_executable_path(self);
+    }
+
+    if (*out_name == NULL)
+    {
+        g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
+                    "CLI executable path not configured");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * cli_executable_check:
+ * @explicit_path: (nullable): the override from cli_executable_lookup()
+ * @cli_path: (nullable): the name from cli_executable_lookup()
+ * @error: return location for a #GError
+ *
+ * The half of resolving the executable that touches the filesystem: an
+ * executable test on an absolute path, or a search of PATH.  Reads only
+ * its arguments, so it may run on any thread.
+ *
+ * Returns: (transfer full) (nullable): the resolved path
+ */
+static gchar *
+cli_executable_check(
+    const gchar  *explicit_path,
+    const gchar  *cli_path,
+    GError      **error
+){
+    if (explicit_path != NULL)
+    {
+        if (g_file_test(explicit_path, G_FILE_TEST_IS_EXECUTABLE))
+        {
+            return g_strdup(explicit_path);
+        }
+
+        g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
+                    "Specified CLI executable not found: %s",
+                    explicit_path);
+        return NULL;
+    }
+
+    /* If it's an absolute path, verify it exists */
+    if (g_path_is_absolute(cli_path))
+    {
+        if (g_file_test(cli_path, G_FILE_TEST_IS_EXECUTABLE))
+        {
+            return g_strdup(cli_path);
+        }
+
+        g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
+                    "CLI executable not found: %s", cli_path);
+        return NULL;
+    }
+
+    /* Search PATH for the executable */
+    {
+        g_autofree gchar *found_path = g_find_program_in_path(cli_path);
+
+        if (found_path != NULL)
+        {
+            return g_steal_pointer(&found_path);
+        }
+    }
+
+    g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
+                "CLI executable '%s' not found in PATH", cli_path);
+    return NULL;
+}
+
 /**
  * ai_cli_client_resolve_executable:
  * @self: an #AiCliClient
@@ -2032,71 +2144,742 @@ ai_cli_client_resolve_executable(
     AiCliClient  *self,
     GError      **error
 ){
-    AiCliClientClass *klass;
-    AiCliClientPrivate *priv;
+    g_autofree gchar *explicit_path = NULL;
     g_autofree gchar *cli_path = NULL;
 
     g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
 
-    klass = AI_CLI_CLIENT_GET_CLASS(self);
-    priv = ai_cli_client_get_instance_private(self);
+    if (!cli_executable_lookup(self, &explicit_path, &cli_path, error))
+        return NULL;
 
-    /* Check explicit path override first */
-    if (priv->executable_path != NULL && priv->executable_path[0] != '\0')
+    return cli_executable_check(explicit_path, cli_path, error);
+}
+
+/*
+ * Preparing a launch off the caller's thread (VENTURE #291)
+ *
+ * A CLI launch needs three things before the spawn: the argv, the stdin
+ * text, and the executable's resolved path.  Two of those touch the
+ * filesystem.  Resolving the executable stats files or walks PATH, and
+ * some argv words are files a subclass writes there: Claude Code takes
+ * its system prompt as --system-prompt-file (a prompt can outgrow one
+ * argv word), Codex takes images only by path.  The asynchronous entry
+ * points used to do all of it on the thread that called them, which in
+ * libreclaw and clawtilla is the daemon's main loop.  A large prompt or
+ * a slow disk then stalls every other session that loop serves.
+ *
+ * build_argv and build_stdin themselves cannot simply move to a worker.
+ * They read the client's properties, which the caller may set from its
+ * own thread at any moment and which take no lock, and several of them
+ * write the client too: Claude Code records whether stdin is JSON for
+ * build_stdin, Codex records the turn's prompt and its pending RPC,
+ * Antigravity stashes the turn for build_stdin.  Running them on a
+ * worker would race every setter.
+ *
+ * So the work is split where it is safe to split it:
+ *
+ *  1. On the caller's thread, ai_cli_client_prepare_launch_async() reads
+ *     what the executable lookup needs and runs build_argv and
+ *     build_stdin with a CliIoPlan installed for this thread.  A
+ *     subclass that needs a file calls ai_cli_client_spill(), which
+ *     sees the plan, records the file's contents and returns a
+ *     placeholder word.  ai_cli_client_retire_path() likewise records
+ *     the previous turn's files instead of unlinking them.
+ *  2. On a worker, cli_prepare_thread() unlinks the retired files,
+ *     resolves the executable, and writes every recorded file.  It reads
+ *     only the plan, which nothing else can reach.
+ *  3. Back on the caller's context (the GTask's), the finish function
+ *     puts each path where its placeholder was in argv and hands it to
+ *     the subclass's commit callback, then returns argv and stdin.  The
+ *     caller spawns.
+ *
+ * The plan is found through a GPrivate, not the client, so a synchronous
+ * run of the same client on another thread at the same moment writes
+ * its files inline as it always did and never lands in this plan.
+ *
+ * Cancellation: the worker checks the cancellable before each file and
+ * after the last; if it was cancelled, or a write failed, it removes
+ * every file it wrote before it returns.  If the cancel arrives after
+ * the worker finished, the finish function reports CANCELLED and the
+ * plan's destructor hands the files to a background unlink.  Either way
+ * a file reaches a subclass only through commit, and a file that never
+ * reached one is removed.
+ */
+
+typedef struct
+{
+    gchar            *word;      /* the placeholder in argv */
+    gchar            *tmpl;      /* g_file_open_tmp() template */
+    GBytes           *contents;
+    AiCliSpillCommit  commit;
+    gpointer          user_data;
+    gchar            *path;      /* written by the worker, or NULL */
+    gboolean          committed; /* the subclass owns @path now */
+} CliSpill;
+
+typedef struct
+{
+    AiCliClient *client;         /* the client being built; not a ref */
+    gchar       *word_prefix;    /* "@@ai-glib-spill-<uuid>-" */
+    GPtrArray   *spills;         /* CliSpill */
+    GPtrArray   *retired;        /* gchar *: unlink before writing */
+} CliIoPlan;
+
+typedef struct
+{
+    AiCliClient *client;         /* ref */
+    gchar       *explicit_path;
+    gchar       *cli_path;
+    gchar      **argv;           /* NULL when build_argv refused */
+    gchar       *stdin_data;
+    CliIoPlan   *plan;
+    gchar       *executable;     /* resolved by the worker */
+} CliLaunchPrep;
+
+/* The plan build_argv is running under on this thread, if any. */
+static GPrivate cli_io_plan_key;
+
+static AiCliSpillHook cli_spill_hook;
+static gpointer       cli_spill_hook_data;
+
+#define CLI_SPILL_WORD_PREFIX "@@ai-glib-spill-"
+
+/**
+ * ai_cli_client_set_spill_hook: (skip)
+ * @hook: (nullable): called after each spilled file is written
+ * @user_data: passed to @hook
+ *
+ * Test seam, private.  Set it before any launch and clear it after:
+ * it is read by worker threads without a lock.
+ */
+void
+ai_cli_client_set_spill_hook(
+    AiCliSpillHook hook,
+    gpointer       user_data
+){
+    cli_spill_hook = hook;
+    cli_spill_hook_data = user_data;
+}
+
+static void
+cli_spill_free(gpointer data)
+{
+    CliSpill *spill = data;
+
+    g_free(spill->word);
+    g_free(spill->tmpl);
+    g_bytes_unref(spill->contents);
+    g_free(spill->path);
+    g_free(spill);
+}
+
+/* Worker: unlink every path in a list.  The task data is a GPtrArray. */
+static void
+cli_unlink_thread(
+    GTask        *task,
+    gpointer      source_object,
+    gpointer      task_data,
+    GCancellable *cancellable
+){
+    GPtrArray *paths = task_data;
+    guint i;
+
+    (void)source_object;
+    (void)cancellable;
+
+    for (i = 0; i < paths->len; i++)
+        (void)g_unlink(g_ptr_array_index(paths, i));
+
+    g_task_return_boolean(task, TRUE);
+}
+
+/* Unlink @paths (taken) on a worker; nothing waits for it. */
+static void
+cli_unlink_paths_in_background(GPtrArray *paths)
+{
+    GTask *task;
+
+    if (paths->len == 0)
     {
-        if (g_file_test(priv->executable_path, G_FILE_TEST_IS_EXECUTABLE))
+        g_ptr_array_unref(paths);
+        return;
+    }
+
+    task = g_task_new(NULL, NULL, NULL, NULL);
+    g_task_set_source_tag(task, cli_unlink_paths_in_background);
+    g_task_set_task_data(task, paths, (GDestroyNotify)g_ptr_array_unref);
+    g_task_run_in_thread(task, cli_unlink_thread);
+    g_object_unref(task);
+}
+
+/*
+ * ai_cli_unlink_in_background:
+ * @path: a file to remove
+ *
+ * Removes @path on a worker.  For a subclass on the caller's thread --
+ * a commit callback replacing a file a concurrent turn left in its slot
+ * -- where an unlink of its own would be I/O on the main loop.
+ */
+void
+ai_cli_unlink_in_background(const gchar *path)
+{
+    GPtrArray *paths;
+
+    g_return_if_fail(path != NULL);
+
+    paths = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(paths, g_strdup(path));
+    cli_unlink_paths_in_background(paths);
+}
+
+static void
+cli_io_plan_free(CliIoPlan *plan)
+{
+    GPtrArray *orphans;
+    guint i;
+
+    if (plan == NULL)
+        return;
+
+    /*
+     * A file the worker wrote that no subclass took -- the launch was
+     * cancelled after the worker had finished, or its result was never
+     * read -- is removed, off whatever thread this is.
+     */
+    orphans = g_ptr_array_new_with_free_func(g_free);
+    for (i = 0; i < plan->spills->len; i++)
+    {
+        CliSpill *spill = g_ptr_array_index(plan->spills, i);
+
+        if (spill->path != NULL && !spill->committed)
+            g_ptr_array_add(orphans, g_steal_pointer(&spill->path));
+    }
+    cli_unlink_paths_in_background(orphans);
+
+    g_free(plan->word_prefix);
+    g_ptr_array_unref(plan->spills);
+    g_ptr_array_unref(plan->retired);
+    g_free(plan);
+}
+
+static void
+cli_launch_prep_free(gpointer data)
+{
+    CliLaunchPrep *prep = data;
+
+    g_clear_object(&prep->client);
+    g_free(prep->explicit_path);
+    g_free(prep->cli_path);
+    g_strfreev(prep->argv);
+    g_free(prep->stdin_data);
+    cli_io_plan_free(prep->plan);
+    g_free(prep->executable);
+    g_free(prep);
+}
+
+/* The plan for @self on this thread, or NULL when spills are inline. */
+static CliIoPlan *
+cli_io_plan_for(AiCliClient *self)
+{
+    CliIoPlan *plan = g_private_get(&cli_io_plan_key);
+
+    return plan != NULL && plan->client == self ? plan : NULL;
+}
+
+/*
+ * cli_spill_write:
+ * @tmpl: a g_file_open_tmp() template
+ * @contents: what to write
+ * @cancellable: (nullable): passed to the test hook
+ * @error: return location for a #GError
+ *
+ * Writes @contents to a new private temporary file.  g_file_open_tmp()
+ * creates with 0600 and O_EXCL: a system prompt is an agent's identity
+ * and instructions, and it goes in a directory every user can list.
+ * Written through that descriptor rather than with
+ * g_file_set_contents(), which would write a second file and rename it
+ * over one this function never chose the mode of.  Reads only its
+ * arguments, so it runs on whichever thread is writing.
+ *
+ * Returns: (transfer full) (nullable): the new file's path
+ */
+static gchar *
+cli_spill_write(
+    const gchar   *tmpl,
+    GBytes        *contents,
+    GCancellable  *cancellable,
+    GError       **error
+){
+    g_autofree gchar *path = NULL;
+    const gchar *at;
+    gsize remaining;
+    gint fd;
+
+    fd = g_file_open_tmp(tmpl, &path, error);
+    if (fd < 0)
+        return NULL;
+
+    at = g_bytes_get_data(contents, &remaining);
+    while (remaining > 0)
+    {
+        gssize written = write(fd, at, remaining);
+
+        if (written < 0)
         {
-            return g_strdup(priv->executable_path);
-        }
-        else
-        {
-            g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
-                        "Specified CLI executable not found: %s",
-                        priv->executable_path);
+            gint saved = errno;
+
+            if (saved == EINTR)
+                continue;
+
+            g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(saved),
+                        "could not write %s: %s", path, g_strerror(saved));
+            (void)close(fd);
+            (void)g_unlink(path);
             return NULL;
         }
+
+        at += written;
+        remaining -= (gsize)written;
     }
 
-    /* Ask subclass for executable path (may check env vars) */
-    if (klass->get_executable_path != NULL)
+    if (close(fd) != 0)
     {
-        cli_path = klass->get_executable_path(self);
-    }
+        gint saved = errno;
 
-    if (cli_path == NULL)
-    {
-        g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
-                    "CLI executable path not configured");
+        g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(saved),
+                    "could not close %s: %s", path, g_strerror(saved));
+        (void)g_unlink(path);
         return NULL;
     }
 
-    /* If it's an absolute path, verify it exists */
-    if (g_path_is_absolute(cli_path))
+    if (cli_spill_hook != NULL)
+        cli_spill_hook(path, cancellable, cli_spill_hook_data);
+
+    return g_steal_pointer(&path);
+}
+
+/**
+ * ai_cli_client_spill: (skip)
+ * @self: an #AiCliClient
+ * @tmpl: a g_file_open_tmp() template; "XXXXXX" may be followed by a
+ *   suffix such as ".png"
+ * @contents: the file's contents
+ * @commit: called with the written path, on the thread building argv
+ * @user_data: passed to @commit
+ * @error: return location for a #GError
+ *
+ * Asks for a private temporary file holding @contents, from inside
+ * build_argv or build_stdin.  The returned word goes into argv where the
+ * path belongs.  During an asynchronous launch it is a placeholder the
+ * base replaces once a worker has written the file, and @commit runs
+ * then; otherwise the file is written now, @commit runs before this
+ * returns, and the word is the path.
+ *
+ * Returns: (transfer full) (nullable): the argv word, or %NULL with
+ *   @error set when an inline write failed
+ */
+gchar *
+ai_cli_client_spill(
+    AiCliClient       *self,
+    const gchar       *tmpl,
+    GBytes            *contents,
+    AiCliSpillCommit   commit,
+    gpointer           user_data,
+    GError           **error
+){
+    CliIoPlan *plan;
+    CliSpill *spill;
+    gchar *path;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+    g_return_val_if_fail(tmpl != NULL, NULL);
+    g_return_val_if_fail(contents != NULL, NULL);
+    g_return_val_if_fail(commit != NULL, NULL);
+
+    plan = cli_io_plan_for(self);
+    if (plan == NULL)
     {
-        if (g_file_test(cli_path, G_FILE_TEST_IS_EXECUTABLE))
+        /* A synchronous launch: blocking already, so write it now. */
+        path = cli_spill_write(tmpl, contents, NULL, error);
+        if (path != NULL)
+            commit(self, path, path, user_data);
+        return path;
+    }
+
+    spill = g_new0(CliSpill, 1);
+    spill->word = g_strdup_printf("%s%u@@", plan->word_prefix,
+                                  plan->spills->len);
+    spill->tmpl = g_strdup(tmpl);
+    spill->contents = g_bytes_ref(contents);
+    spill->commit = commit;
+    spill->user_data = user_data;
+    g_ptr_array_add(plan->spills, spill);
+
+    return g_strdup(spill->word);
+}
+
+/**
+ * ai_cli_client_retire_path: (skip)
+ * @self: an #AiCliClient
+ * @path: a file an earlier commit handed the subclass
+ *
+ * Removes a spilled file the subclass no longer needs.  During an
+ * asynchronous launch the unlink is done by that launch's worker, first;
+ * otherwise it is done now.  A placeholder word (a launch cancelled
+ * before its commit) is not a file and is ignored.
+ */
+void
+ai_cli_client_retire_path(
+    AiCliClient *self,
+    const gchar *path
+){
+    CliIoPlan *plan;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    if (path == NULL || ai_cli_client_is_spill_word(path))
+        return;
+
+    plan = cli_io_plan_for(self);
+    if (plan != NULL)
+        g_ptr_array_add(plan->retired, g_strdup(path));
+    else
+        (void)g_unlink(path);
+}
+
+/**
+ * ai_cli_client_is_spill_word: (skip)
+ * @word: (nullable): an argv word, or a path a subclass stored
+ *
+ * Returns: whether @word is a placeholder from ai_cli_client_spill()
+ */
+gboolean
+ai_cli_client_is_spill_word(const gchar *word)
+{
+    return word != NULL && g_str_has_prefix(word, CLI_SPILL_WORD_PREFIX);
+}
+
+/* Remove every file the plan's worker wrote; used on failure. */
+static void
+cli_io_plan_remove_written(CliIoPlan *plan)
+{
+    guint i;
+
+    for (i = 0; i < plan->spills->len; i++)
+    {
+        CliSpill *spill = g_ptr_array_index(plan->spills, i);
+
+        if (spill->path != NULL)
         {
-            return g_steal_pointer(&cli_path);
+            (void)g_unlink(spill->path);
+            g_clear_pointer(&spill->path, g_free);
         }
-        else
+    }
+}
+
+/*
+ * Worker: everything a launch needs from the filesystem.  Reads and
+ * writes only @prep, which the caller's thread does not touch until the
+ * task returns.
+ */
+static void
+cli_prepare_thread(
+    GTask        *task,
+    gpointer      source_object,
+    gpointer      task_data,
+    GCancellable *cancellable
+){
+    CliLaunchPrep *prep = task_data;
+    CliIoPlan *plan = prep->plan;
+    GError *error = NULL;
+    guint i;
+
+    (void)source_object;
+
+    /* The previous turn's files go even if this launch goes no further. */
+    for (i = 0; i < plan->retired->len; i++)
+        (void)g_unlink(g_ptr_array_index(plan->retired, i));
+
+    if (prep->argv == NULL)
+    {
+        g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                                "Failed to build command line arguments");
+        return;
+    }
+
+    prep->executable = cli_executable_check(prep->explicit_path,
+                                            prep->cli_path, &error);
+    if (prep->executable == NULL)
+    {
+        g_task_return_error(task, error);
+        return;
+    }
+
+    for (i = 0; i < plan->spills->len; i++)
+    {
+        CliSpill *spill = g_ptr_array_index(plan->spills, i);
+
+        if (g_cancellable_set_error_if_cancelled(cancellable, &error))
+            break;
+
+        spill->path = cli_spill_write(spill->tmpl, spill->contents,
+                                      cancellable, &error);
+        if (spill->path == NULL)
+            break;
+    }
+
+    /* A cancel that came while the last file was written counts too. */
+    if (error == NULL)
+        (void)g_cancellable_set_error_if_cancelled(cancellable, &error);
+
+    if (error != NULL)
+    {
+        cli_io_plan_remove_written(plan);
+        g_task_return_error(task, error);
+        return;
+    }
+
+    g_task_return_boolean(task, TRUE);
+}
+
+/* What ai_cli_client_prepare_launch_async() hands its builder. */
+typedef struct
+{
+    GList       *messages;
+    const gchar *system_prompt;
+    gint         max_tokens;
+    gboolean     streaming;
+} CliTurnArgs;
+
+/* The usual builder: the class's build_argv, then its build_stdin. */
+static gchar **
+cli_build_turn(
+    AiCliClient  *self,
+    gpointer      data,
+    gchar       **out_stdin
+){
+    AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(self);
+    CliTurnArgs *turn = data;
+    gchar **argv;
+
+    argv = klass->build_argv(self, turn->messages, turn->system_prompt,
+                             turn->max_tokens, turn->streaming);
+    if (argv != NULL && klass->build_stdin != NULL)
+        *out_stdin = klass->build_stdin(self, turn->messages);
+    return argv;
+}
+
+/**
+ * ai_cli_client_prepare_argv_async: (skip)
+ * @self: an #AiCliClient
+ * @builder: builds argv (argv[0] a placeholder for the executable) and,
+ *   optionally, stdin; called before this returns, on this thread
+ * @builder_data: passed to @builder
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: called on the thread-default context of the caller
+ * @user_data: passed to @callback
+ *
+ * The general form of ai_cli_client_prepare_launch_async(), for a launch
+ * whose command line is not the class's build_argv -- Claude Code's
+ * re-prompt.  Whatever @builder spills with ai_cli_client_spill() is
+ * written on the worker, with the executable lookup.  Finish with
+ * ai_cli_client_prepare_launch_finish().
+ */
+void
+ai_cli_client_prepare_argv_async(
+    AiCliClient         *self,
+    AiCliArgvBuilder     builder,
+    gpointer             builder_data,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *uuid = NULL;
+    CliLaunchPrep *prep;
+    CliIoPlan *plan;
+    GTask *task;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+    g_return_if_fail(builder != NULL);
+
+    task = g_task_new(self, cancellable, callback, user_data);
+    g_task_set_source_tag(task, ai_cli_client_prepare_argv_async);
+
+    /*
+     * Cancellation is judged by the worker and by the finish function,
+     * which must see a successful worker's files to remove them.
+     */
+    g_task_set_check_cancellable(task, FALSE);
+
+    if (g_task_return_error_if_cancelled(task))
+    {
+        g_object_unref(task);
+        return;
+    }
+
+    prep = g_new0(CliLaunchPrep, 1);
+    prep->client = g_object_ref(self);
+    g_task_set_task_data(task, prep, cli_launch_prep_free);
+
+    if (!cli_executable_lookup(self, &prep->explicit_path, &prep->cli_path,
+                               &error))
+    {
+        g_task_return_error(task, g_steal_pointer(&error));
+        g_object_unref(task);
+        return;
+    }
+
+    /* Build argv and stdin here, with their files recorded, not written. */
+    uuid = g_uuid_string_random();
+    plan = g_new0(CliIoPlan, 1);
+    plan->client = self;
+    plan->word_prefix = g_strconcat(CLI_SPILL_WORD_PREFIX, uuid, "-", NULL);
+    plan->spills = g_ptr_array_new_with_free_func(cli_spill_free);
+    plan->retired = g_ptr_array_new_with_free_func(g_free);
+    prep->plan = plan;
+
+    g_private_set(&cli_io_plan_key, plan);
+    prep->argv = builder(self, builder_data, &prep->stdin_data);
+    g_private_set(&cli_io_plan_key, NULL);
+
+    g_task_run_in_thread(task, cli_prepare_thread);
+    g_object_unref(task);
+}
+
+/**
+ * ai_cli_client_prepare_launch_async: (skip)
+ * @self: an #AiCliClient
+ * @messages: (element-type AiMessage): the conversation; used only before
+ *   this returns
+ * @system_prompt: (nullable): passed to build_argv
+ * @max_tokens: passed to build_argv
+ * @streaming: passed to build_argv
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: called on the thread-default context of the caller
+ * @user_data: passed to @callback
+ *
+ * Builds a launch's argv and stdin on this thread, and does the file
+ * I/O it needs -- spilled files, the executable lookup -- on a worker.
+ * See "Preparing a launch off the caller's thread" above.  Every
+ * asynchronous path that starts a turn's CLI goes through here.
+ */
+void
+ai_cli_client_prepare_launch_async(
+    AiCliClient         *self,
+    GList               *messages,
+    const gchar         *system_prompt,
+    gint                 max_tokens,
+    gboolean             streaming,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    CliTurnArgs turn;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    if (AI_CLI_CLIENT_GET_CLASS(self)->build_argv == NULL)
+    {
+        g_task_report_new_error(self, callback, user_data,
+                                ai_cli_client_prepare_argv_async,
+                                AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                                "%s does not implement build_argv",
+                                G_OBJECT_TYPE_NAME(self));
+        return;
+    }
+
+    turn.messages = messages;
+    turn.system_prompt = system_prompt;
+    turn.max_tokens = max_tokens;
+    turn.streaming = streaming;
+    ai_cli_client_prepare_argv_async(self, cli_build_turn, &turn,
+                                     cancellable, callback, user_data);
+}
+
+/**
+ * ai_cli_client_prepare_launch_finish: (skip)
+ * @self: an #AiCliClient
+ * @result: the #GAsyncResult
+ * @out_stdin: (out) (transfer full) (nullable): the stdin text, or %NULL
+ * @error: return location for a #GError
+ *
+ * Finishes ai_cli_client_prepare_launch_async(): every placeholder in
+ * argv is replaced with its file's path, each file is handed to its
+ * subclass through the commit callback, and argv[0] is the resolved
+ * executable.  Call it on the context the callback ran on.
+ *
+ * Returns: (transfer full) (nullable): argv ready to spawn, or %NULL
+ */
+gchar **
+ai_cli_client_prepare_launch_finish(
+    AiCliClient   *self,
+    GAsyncResult  *result,
+    gchar        **out_stdin,
+    GError       **error
+){
+    CliLaunchPrep *prep;
+    GCancellable *cancellable;
+    gchar **argv;
+    guint i;
+    guint j;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+    g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+
+    if (out_stdin != NULL)
+        *out_stdin = NULL;
+
+    if (!g_task_propagate_boolean(G_TASK(result), error))
+        return NULL;
+
+    /*
+     * Cancelled after the worker had finished: no spawn.  The files stay
+     * uncommitted, so the plan's destructor removes them off this thread.
+     */
+    cancellable = g_task_get_cancellable(G_TASK(result));
+    if (g_cancellable_set_error_if_cancelled(cancellable, error))
+        return NULL;
+
+    prep = g_task_get_task_data(G_TASK(result));
+
+    /* Placeholder words become paths... */
+    for (i = 0; prep->argv[i] != NULL; i++)
+    {
+        if (!ai_cli_client_is_spill_word(prep->argv[i]))
+            continue;
+
+        for (j = 0; j < prep->plan->spills->len; j++)
         {
-            g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
-                        "CLI executable not found: %s", cli_path);
-            return NULL;
+            CliSpill *spill = g_ptr_array_index(prep->plan->spills, j);
+
+            if (g_strcmp0(prep->argv[i], spill->word) == 0)
+            {
+                g_free(prep->argv[i]);
+                prep->argv[i] = g_strdup(spill->path);
+                break;
+            }
         }
     }
 
-    /* Search PATH for the executable */
+    /* ...and each file becomes the subclass's to remove. */
+    for (j = 0; j < prep->plan->spills->len; j++)
     {
-        g_autofree gchar *found_path = g_find_program_in_path(cli_path);
-        if (found_path != NULL)
-        {
-            return g_steal_pointer(&found_path);
-        }
+        CliSpill *spill = g_ptr_array_index(prep->plan->spills, j);
+
+        spill->commit(self, spill->word, spill->path, spill->user_data);
+        spill->committed = TRUE;
     }
 
-    g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
-                "CLI executable '%s' not found in PATH", cli_path);
-    return NULL;
+    /* build_argv leaves a placeholder in argv[0]; the resolved path wins. */
+    argv = g_steal_pointer(&prep->argv);
+    g_free(argv[0]);
+    argv[0] = g_steal_pointer(&prep->executable);
+
+    if (out_stdin != NULL)
+        *out_stdin = g_steal_pointer(&prep->stdin_data);
+
+    return argv;
 }
 
 /*
@@ -4856,72 +5639,56 @@ stream_run_start(StreamRun *run)
  * Along the way it emits #AiEventSource::event for every event, and the
  * older #AiCliClient::delta, ::stream-start, ::stream-end and ::tool-use
  * signals for the ones those cover.
+ *
+ * The command line is built on the calling thread, but nothing here
+ * touches the filesystem there: a file the command line names (a
+ * spilled system prompt, an image) is written, and the executable is
+ * looked up, on a worker thread before the CLI is spawned.  So the CLI
+ * starts on a later iteration of the caller's context, not before this
+ * returns (VENTURE #291).
  */
-void
-ai_cli_client_stream_run_async(
-    AiCliClient         *self,
-    GList               *messages,
-    const gchar         *system_prompt,
-    gint                 max_tokens,
-    GCancellable        *cancellable,
-    GAsyncReadyCallback  callback,
-    gpointer             user_data
+/* Set on a stream task whose run announced ai_cli_steer_starting_begin(). */
+#define CLI_STEER_STARTING_KEY "ai-cli-steer-starting"
+
+/* End what ai_cli_client_stream_run_async() began, once. */
+static void
+stream_starting_end(AiCliClient *self, GTask *task)
+{
+    if (g_object_get_data(G_OBJECT(task), CLI_STEER_STARTING_KEY) == NULL)
+        return;
+    g_object_set_data(G_OBJECT(task), CLI_STEER_STARTING_KEY, NULL);
+    ai_cli_steer_starting_end(self);
+}
+
+/*
+ * Back on the caller's context with argv and stdin: spawn, and start
+ * reading.  The outer task is the one the caller's callback hangs on.
+ */
+static void
+on_stream_prepared(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
 ){
-    AiCliClientClass *klass;
+    AiCliClient *self = AI_CLI_CLIENT(source);
+    GTask *task = user_data;
+    GCancellable *cancellable;
     g_autoptr(GError) error = NULL;
-    g_autofree gchar *executable = NULL;
     g_auto(GStrv) argv = NULL;
     g_autoptr(GSubprocess) subprocess = NULL;
     gchar *stdin_data = NULL;
     StreamRun *run;
-    GTask *task;
     GSubprocessFlags flags;
 
-    g_return_if_fail(AI_IS_CLI_CLIENT(self));
-
-    klass = AI_CLI_CLIENT_GET_CLASS(self);
-    task = g_task_new(self, cancellable, callback, user_data);
-
-    if (g_task_return_error_if_cancelled(task))
+    argv = ai_cli_client_prepare_launch_finish(self, result, &stdin_data,
+                                               &error);
+    if (argv == NULL)
     {
-        g_object_unref(task);
-        return;
-    }
-
-    executable = ai_cli_client_resolve_executable(self, &error);
-    if (executable == NULL)
-    {
+        stream_starting_end(self, task);
         g_task_return_error(task, g_steal_pointer(&error));
         g_object_unref(task);
         return;
     }
-
-    if (klass->build_argv == NULL)
-    {
-        g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                                "%s does not implement build_argv",
-                                G_OBJECT_TYPE_NAME(self));
-        g_object_unref(task);
-        return;
-    }
-
-    argv = klass->build_argv(self, messages, system_prompt, max_tokens, TRUE);
-    if (argv == NULL)
-    {
-        g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                                "Failed to build command line arguments");
-        g_object_unref(task);
-        return;
-    }
-
-    if (klass->build_stdin != NULL)
-    {
-        stdin_data = klass->build_stdin(self, messages);
-    }
-
-    /* build_argv leaves a placeholder in argv[0]; the resolved path wins. */
-    g_free(argv[0]);
-    argv[0] = g_steal_pointer(&executable);
 
     flags = G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE;
     if (stdin_data != NULL)
@@ -4933,12 +5700,14 @@ ai_cli_client_stream_run_async(
                                      flags, &error);
     if (subprocess == NULL)
     {
+        stream_starting_end(self, task);
         g_free(stdin_data);
         g_task_return_error(task, g_steal_pointer(&error));
         g_object_unref(task);
         return;
     }
 
+    cancellable = g_task_get_cancellable(task);
     run = g_slice_new0(StreamRun);
     run->client = g_object_ref(self);
     run->task = task;
@@ -4954,7 +5723,50 @@ ai_cli_client_stream_run_async(
     run->steerable = stdin_data != NULL && ai_cli_steer_wants_open_input(self);
     run->fork_turn = ai_cli_client_fork_turn_begin(self);
 
+    /*
+     * The channel exists from here on (stream_run_start), or never will.
+     * The run may already have finished, and dropped its task, by the
+     * time stream_run_start() returns: hold it for the marker.
+     */
+    g_object_ref(task);
     stream_run_start(run);
+    stream_starting_end(self, task);
+    g_object_unref(task);
+}
+
+void
+ai_cli_client_stream_run_async(
+    AiCliClient         *self,
+    GList               *messages,
+    const gchar         *system_prompt,
+    gint                 max_tokens,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    GTask *task;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    task = g_task_new(self, cancellable, callback, user_data);
+
+    /*
+     * argv and stdin are built here; the files they need and the
+     * executable lookup are done on a worker (VENTURE #291), and the
+     * spawn happens in on_stream_prepared(), back on this context.  A
+     * run that may be steerable says so meanwhile, so a steer in that
+     * window hears "still starting" rather than "no turn".
+     */
+    if (ai_cli_steer_wants_open_input(self))
+    {
+        ai_cli_steer_starting_begin(self);
+        g_object_set_data(G_OBJECT(task), CLI_STEER_STARTING_KEY,
+                          GINT_TO_POINTER(TRUE));
+    }
+
+    ai_cli_client_prepare_launch_async(self, messages, system_prompt,
+                                       max_tokens, TRUE, cancellable,
+                                       on_stream_prepared, task);
 }
 
 /**

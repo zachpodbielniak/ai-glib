@@ -605,89 +605,45 @@ emit_repeated_flag(GPtrArray *args, const gchar *flag, const gchar *csv)
  * files exists per client at any moment and none survives it.  A daemon
  * runs one client per agent for weeks; "cleaned up when the process
  * exits" would be one file per agent per turn in /tmp until it did.
+ *
+ * Through ai_cli_client_retire_path(): inside an asynchronous launch the
+ * unlink is done by the launch's worker, not on the caller's thread
+ * (VENTURE #291).  At finalize, and on a synchronous launch, it is done
+ * here.
  */
 static void
 clear_prompt_spills(AiClaudeCodeClient *self)
 {
-    if (self->system_prompt_path != NULL)
-    {
-        g_unlink(self->system_prompt_path);
-        g_clear_pointer(&self->system_prompt_path, g_free);
-    }
+    ai_cli_client_retire_path(AI_CLI_CLIENT(self), self->system_prompt_path);
+    g_clear_pointer(&self->system_prompt_path, g_free);
 
-    if (self->append_system_prompt_path != NULL)
-    {
-        g_unlink(self->append_system_prompt_path);
-        g_clear_pointer(&self->append_system_prompt_path, g_free);
-    }
+    ai_cli_client_retire_path(AI_CLI_CLIENT(self),
+                              self->append_system_prompt_path);
+    g_clear_pointer(&self->append_system_prompt_path, g_free);
 }
 
 /*
- * Write @text to a private temporary file and return its path.
- *
- * g_file_open_tmp() creates with 0600 and O_EXCL, which is what this
- * needs: the text is the agent's whole system prompt -- its identity,
- * its instructions and whatever the operator put in them -- and it is
- * being put in a directory every user on the machine can list.
- *
- * The caller owns the returned path *through* @slot; it is stored there
- * so clear_prompt_spills() can find it again.
+ * A spilled prompt file is written: keep its path in the slot
+ * (system_prompt_path or append_system_prompt_path) so
+ * clear_prompt_spills() can find it again.  Runs on the thread that
+ * built argv.  The slot is normally empty here -- build_argv cleared it
+ * -- but a second turn started on the same client before the first one's
+ * files were written can have filled it since; that file is removed off
+ * this thread rather than leaked.
  */
-static const gchar *
-spill_prompt(gchar **slot, const gchar *template, const gchar *text,
-             GError **error)
+static void
+on_prompt_spilled(AiCliClient *client, const gchar *word, const gchar *path,
+                  gpointer user_data)
 {
-    g_autofree gchar *path = NULL;
-    gint fd;
+    gchar **slot = user_data;
 
-    fd = g_file_open_tmp(template, &path, error);
+    (void)client;
+    (void)word;
 
-    if (fd < 0)
-        return NULL;
-
-    /*
-     * Written through the descriptor g_file_open_tmp() already opened,
-     * rather than by path with g_file_set_contents(): that one writes a
-     * second temporary and renames it, so the file claude reads would
-     * be one this function never chose the mode of.
-     */
-    {
-        gsize remaining = strlen(text);
-        const gchar *at = text;
-
-        while (remaining > 0)
-        {
-            gssize written = write(fd, at, remaining);
-
-            if (written < 0)
-            {
-                if (errno == EINTR)
-                    continue;
-
-                g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
-                            "could not write the system prompt to %s: %s",
-                            path, g_strerror(errno));
-                close(fd);
-                g_unlink(path);
-                return NULL;
-            }
-
-            at += written;
-            remaining -= (gsize)written;
-        }
-    }
-
-    if (close(fd) != 0)
-    {
-        g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
-                    "could not close %s: %s", path, g_strerror(errno));
-        g_unlink(path);
-        return NULL;
-    }
-
-    *slot = g_steal_pointer(&path);
-
-    return *slot;
+    if (*slot != NULL && g_strcmp0(*slot, path) != 0)
+        ai_cli_unlink_in_background(*slot);
+    g_free(*slot);
+    *slot = g_strdup(path);
 }
 
 /*
@@ -709,24 +665,34 @@ spill_prompt(gchar **slot, const gchar *template, const gchar *text,
  * how the inline form survived this long -- one path means an
  * unsupported flag or an unwritable temporary directory surfaces on the
  * first turn instead of at scale.
+ *
+ * The file is a private temporary (0600, O_EXCL): the text is the
+ * agent's whole system prompt.  ai_cli_client_spill() writes it -- now
+ * on a synchronous launch, on a worker before the spawn on an
+ * asynchronous one, where the word emitted here is a placeholder the
+ * base replaces with the path (VENTURE #291).  The path reaches @slot
+ * through on_prompt_spilled().
  */
 static gboolean
-emit_prompt_file_flag(GPtrArray *args, const gchar *flag, gchar **slot,
+emit_prompt_file_flag(AiClaudeCodeClient *self, GPtrArray *args,
+                      const gchar *flag, gchar **slot,
                       const gchar *template, const gchar *text,
                       GError **error)
 {
-    const gchar *path;
+    g_autoptr(GBytes) contents = NULL;
+    gchar *word;
 
     if (text == NULL || text[0] == '\0')
         return TRUE;
 
-    path = spill_prompt(slot, template, text, error);
-
-    if (path == NULL)
+    contents = g_bytes_new(text, strlen(text));
+    word = ai_cli_client_spill(AI_CLI_CLIENT(self), template, contents,
+                               on_prompt_spilled, slot, error);
+    if (word == NULL)
         return FALSE;
 
     g_ptr_array_add(args, g_strdup(flag));
-    g_ptr_array_add(args, g_strdup(path));
+    g_ptr_array_add(args, word);
 
     return TRUE;
 }
@@ -758,7 +724,7 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
     emit_value_flag(args, "--agent", self->agent);
     emit_value_flag(args, "--agents", self->agents_json);
 
-    if (!emit_prompt_file_flag(args, "--append-system-prompt-file",
+    if (!emit_prompt_file_flag(self, args, "--append-system-prompt-file",
                                &self->append_system_prompt_path,
                                "ai-glib-append-system-prompt-XXXXXX",
                                self->append_system_prompt, error))
@@ -1061,7 +1027,7 @@ ai_claude_code_client_build_argv(
          * New session — pass the system prompt to prime it.
          * Only sent on the first call; subsequent calls use --resume.
          */
-        if (!emit_prompt_file_flag(args, "--system-prompt-file",
+        if (!emit_prompt_file_flag(self, args, "--system-prompt-file",
                                    &self->system_prompt_path,
                                    "ai-glib-system-prompt-XXXXXX",
                                    system_prompt, &spill_error))
@@ -3677,6 +3643,7 @@ typedef struct
     GTask              *task;
     GSubprocess        *subprocess;
     gchar              *tool_summary;
+    AiResponse         *fallback;     /* the turn, if the retry cannot start */
 } RetryAsyncData;
 
 static void
@@ -3686,6 +3653,7 @@ retry_async_data_free(RetryAsyncData *data)
     g_clear_object(&data->client);
     g_clear_object(&data->subprocess);
     g_free(data->tool_summary);
+    g_clear_object(&data->fallback);
     g_slice_free(RetryAsyncData, data);
 }
 
@@ -3749,43 +3717,39 @@ fallback:
 }
 
 /*
- * Attempt to re-prompt Claude for a plain-text summary of its tool work.
- * Returns TRUE if the retry subprocess was spawned (task ownership
- * transferred to the retry callback), FALSE if it could not start.
- * Requires an active session ID to resume the conversation.
+ * The re-prompt's command line: resume the session, same agent,
+ * settings, plugins and budget as the turn being retried.  An
+ * AiCliArgvBuilder, so it runs on the turn's thread under a spill plan:
+ * emit_session_args() may spill --append-system-prompt-file, and that
+ * file is written on the preparation's worker (VENTURE #291).
  */
-static gboolean
-attempt_text_retry(
-    AiClaudeCodeClient *client,
-    GTask              *task,
-    const gchar        *tool_summary
+static gchar **
+build_retry_argv(
+    AiCliClient  *cli,
+    gpointer      data,
+    gchar       **out_stdin
 ){
+    AiClaudeCodeClient *client = AI_CLAUDE_CODE_CLIENT(cli);
     g_autoptr(GError) err = NULL;
-    g_autofree gchar *exe = NULL;
     g_autoptr(GPtrArray) rargs = NULL;
-    GSubprocess *rproc;
-    RetryAsyncData *retry;
+    g_autofree gchar *program = NULL;
     const gchar *model;
     const gchar *sid;
 
-    exe = ai_cli_client_resolve_executable(AI_CLI_CLIENT(client), &err);
-    if (exe == NULL)
-        return FALSE;
+    (void)data;
 
-    model = ai_cli_client_get_model(AI_CLI_CLIENT(client));
-    sid   = ai_cli_client_get_session_id(AI_CLI_CLIENT(client));
-
-    /* Can only re-prompt if we have a session to resume */
-    if (sid == NULL || sid[0] == '\0')
-        return FALSE;
+    model = ai_cli_client_get_model(cli);
+    sid   = ai_cli_client_get_session_id(cli);
 
     rargs = g_ptr_array_new_with_free_func(g_free);
     /*
-     * Program token (the already-resolved executable -- ollama in Ollama
-     * mode, claude otherwise) plus, in Ollama mode, the
-     * `launch claude --model <suffix> --` wrapper.
+     * Program token (a placeholder the preparation replaces with the
+     * resolved executable -- ollama in Ollama mode, claude otherwise)
+     * plus, in Ollama mode, the `launch claude --model <suffix> --`
+     * wrapper.
      */
-    ai_claude_launch_emit_tokens(rargs, model, exe);
+    program = ai_claude_launch_executable_name(model);
+    ai_claude_launch_emit_tokens(rargs, model, program);
     g_ptr_array_add(rargs, g_strdup("--print"));
     emit_permission_args(client, rargs);
     if (client->mcp_config_path != NULL && client->mcp_config_path[0] != '\0')
@@ -3806,37 +3770,112 @@ attempt_text_retry(
     if (!emit_session_args(client, rargs, &err))
     {
         g_warning("claude-code: %s", err->message);
-        return FALSE;
+        return NULL;
     }
     g_ptr_array_add(rargs, g_strdup("--resume"));
     g_ptr_array_add(rargs, g_strdup(sid));
     g_ptr_array_add(rargs, NULL);
 
-    rproc = ai_cli_client_spawn(
-        AI_CLI_CLIENT(client),
-        (const gchar *const *)rargs->pdata,
-        G_SUBPROCESS_FLAGS_STDIN_PIPE |
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-        G_SUBPROCESS_FLAGS_STDERR_PIPE,
-        &err);
+    *out_stdin = g_strdup("Provide a concise plain-text summary of what "
+                          "you just did. Do NOT use any tools.");
 
-    if (rproc == NULL)
+    return (gchar **)g_ptr_array_free(g_steal_pointer(&rargs), FALSE);
+}
+
+/*
+ * The re-prompt could not be started: answer with the turn itself and
+ * the generic tool summary as its text, as when it could not be built.
+ */
+static void
+retry_could_not_start(RetryAsyncData *retry)
+{
+    g_autoptr(AiTextContent) tc = NULL;
+
+    g_debug("claude-code: re-prompt could not start, using fallback text");
+    tc = ai_text_content_new(retry->tool_summary);
+    ai_response_add_content_block(retry->fallback,
+        (AiContentBlock *)g_steal_pointer(&tc));
+    g_task_return_pointer(retry->task, g_steal_pointer(&retry->fallback),
+                          g_object_unref);
+    retry_async_data_free(retry);
+}
+
+/* Back on the turn's context with the re-prompt's command line: spawn. */
+static void
+on_retry_prepared(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
+){
+    RetryAsyncData *retry = user_data;
+    g_autoptr(GError) err = NULL;
+    g_auto(GStrv) argv = NULL;
+    g_autofree gchar *stdin_data = NULL;
+
+    argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(source), result,
+                                               &stdin_data, &err);
+    if (argv != NULL)
+        retry->subprocess = ai_cli_client_spawn(
+            AI_CLI_CLIENT(source),
+            (const gchar *const *)argv,
+            G_SUBPROCESS_FLAGS_STDIN_PIPE |
+            G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_PIPE,
+            &err);
+
+    if (retry->subprocess == NULL)
+    {
+        g_debug("claude-code: re-prompt: %s",
+                err != NULL ? err->message : "no command line");
+        retry_could_not_start(retry);
+        return;
+    }
+
+    g_clear_object(&retry->fallback);
+    g_debug("claude-code: no text in response, re-prompting for summary "
+            "(session=%s)",
+            ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
+
+    ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
+                                         NULL, on_retry_communicate_complete,
+                                         retry);
+}
+
+/*
+ * Attempt to re-prompt Claude for a plain-text summary of its tool work.
+ * Returns TRUE if the retry was started (task ownership transferred to
+ * the retry callbacks, which answer with @response and the tool summary
+ * if the re-prompt cannot be spawned after all), FALSE if it could not
+ * start.  Requires an active session ID to resume the conversation.
+ *
+ * The command line is built here; its files and the executable lookup
+ * are done off this thread (VENTURE #291), and the spawn follows in
+ * on_retry_prepared().
+ */
+static gboolean
+attempt_text_retry(
+    AiClaudeCodeClient *client,
+    GTask              *task,
+    const gchar        *tool_summary,
+    AiResponse         *response
+){
+    RetryAsyncData *retry;
+    const gchar *sid;
+
+    sid = ai_cli_client_get_session_id(AI_CLI_CLIENT(client));
+
+    /* Can only re-prompt if we have a session to resume */
+    if (sid == NULL || sid[0] == '\0')
         return FALSE;
 
     retry = g_slice_new0(RetryAsyncData);
     retry->client       = g_object_ref(client);
     retry->task         = task;
-    retry->subprocess   = rproc;   /* takes ownership */
     retry->tool_summary = g_strdup(tool_summary);
+    retry->fallback     = g_object_ref(response);
 
-    g_debug("claude-code: no text in response, re-prompting for summary "
-              "(session=%s)", sid);
-
-    ai_subprocess_communicate_tail_async(
-        rproc,
-        "Provide a concise plain-text summary of what you just did. "
-        "Do NOT use any tools.",
-        NULL, on_retry_communicate_complete, retry);
+    ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
+                                     NULL, NULL, on_retry_prepared, retry);
 
     return TRUE;
 }
@@ -4020,7 +4059,8 @@ chat_turn_settle(
         data->client->last_tool_summary != NULL)
     {
         if (attempt_text_retry(data->client, data->task,
-                                data->client->last_tool_summary))
+                                data->client->last_tool_summary,
+                                response))
         {
             g_object_unref(response);
             data->task = NULL;   /* retry owns the task now */
@@ -4146,61 +4186,35 @@ on_chat_communicate_complete(
     g_object_unref(read_task);
 }
 
+/*
+ * Back on the turn's context with argv and stdin, built here and with
+ * their files written and the executable found on a worker
+ * (VENTURE #291): spawn, and start talking to the CLI.
+ */
 static void
-ai_claude_code_client_chat_async(
-    AiProvider          *provider,
-    GList               *messages,
-    const gchar         *system_prompt,
-    gint                 max_tokens,
-    GList               *tools,
-    GCancellable        *cancellable,
-    GAsyncReadyCallback  callback,
-    gpointer             user_data
+on_claude_code_chat_prepared(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
 ){
-    AiClaudeCodeClient *self = AI_CLAUDE_CODE_CLIENT(provider);
-    AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(self);
+    AiClaudeCodeClient *self = AI_CLAUDE_CODE_CLIENT(source);
+    GTask *task = user_data;
+    GCancellable *cancellable = g_task_get_cancellable(task);
     g_autoptr(GError) error = NULL;
-    g_autofree gchar *executable = NULL;
     g_auto(GStrv) argv = NULL;
     gchar *stdin_data = NULL;
     g_autoptr(GSubprocess) subprocess = NULL;
     ChatAsyncData *data;
-    GTask *task;
     GSubprocessFlags flags;
 
-    (void)tools;  /* Tools not yet supported via CLI */
-
-    task = g_task_new(self, cancellable, callback, user_data);
-
-    /* Resolve executable path */
-    executable = ai_cli_client_resolve_executable(AI_CLI_CLIENT(self), &error);
-    if (executable == NULL)
+    argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(self), result,
+                                               &stdin_data, &error);
+    if (argv == NULL)
     {
         g_task_return_error(task, g_steal_pointer(&error));
         g_object_unref(task);
         return;
     }
-
-    /* Build command line arguments */
-    argv = klass->build_argv(AI_CLI_CLIENT(self), messages, system_prompt,
-                             max_tokens, FALSE);
-    if (argv == NULL)
-    {
-        g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                                "Failed to build command line arguments");
-        g_object_unref(task);
-        return;
-    }
-
-    /* Build stdin data if subclass provides it */
-    if (klass->build_stdin != NULL)
-    {
-        stdin_data = klass->build_stdin(AI_CLI_CLIENT(self), messages);
-    }
-
-    /* Replace first element with resolved executable path */
-    g_free(argv[0]);
-    argv[0] = g_steal_pointer(&executable);
 
     /* Spawn subprocess — add STDIN_PIPE if we have stdin data */
     flags = G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE;
@@ -4243,6 +4257,35 @@ ai_claude_code_client_chat_async(
     ai_subprocess_communicate_tail_async(subprocess, data->stdin_data,
                                         cancellable,
                                         on_chat_communicate_complete, data);
+}
+
+static void
+ai_claude_code_client_chat_async(
+    AiProvider          *provider,
+    GList               *messages,
+    const gchar         *system_prompt,
+    gint                 max_tokens,
+    GList               *tools,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    AiClaudeCodeClient *self = AI_CLAUDE_CODE_CLIENT(provider);
+    GTask *task;
+
+    (void)tools;  /* Tools not yet supported via CLI */
+
+    task = g_task_new(self, cancellable, callback, user_data);
+
+    /*
+     * argv and stdin are built on this thread; the files they name and
+     * the executable lookup are done on a worker, and the spawn happens
+     * in on_claude_code_chat_prepared(), back on this context (VENTURE #291).
+     */
+    ai_cli_client_prepare_launch_async(AI_CLI_CLIENT(self), messages,
+                                       system_prompt, max_tokens, FALSE,
+                                       cancellable, on_claude_code_chat_prepared,
+                                       task);
 }
 
 static AiResponse *

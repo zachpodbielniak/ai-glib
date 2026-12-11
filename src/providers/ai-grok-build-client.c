@@ -2168,61 +2168,35 @@ on_chat_communicate_complete(
     chat_async_data_free(data);
 }
 
+/*
+ * Back on the turn's context with argv and stdin, built here and with
+ * their files written and the executable found on a worker
+ * (VENTURE #291): spawn, and start talking to the CLI.
+ */
 static void
-ai_grok_build_client_chat_async(
-    AiProvider          *provider,
-    GList               *messages,
-    const gchar         *system_prompt,
-    gint                 max_tokens,
-    GList               *tools,
-    GCancellable        *cancellable,
-    GAsyncReadyCallback  callback,
-    gpointer             user_data
+on_grok_build_chat_prepared(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
 ){
-    AiGrokBuildClient *self = AI_GROK_BUILD_CLIENT(provider);
-    AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(self);
+    AiGrokBuildClient *self = AI_GROK_BUILD_CLIENT(source);
+    GTask *task = user_data;
+    GCancellable *cancellable = g_task_get_cancellable(task);
     g_autoptr(GError) error = NULL;
-    g_autofree gchar *executable = NULL;
     g_auto(GStrv) argv = NULL;
     gchar *stdin_data = NULL;
     g_autoptr(GSubprocess) subprocess = NULL;
     ChatAsyncData *data;
-    GTask *task;
     GSubprocessFlags flags;
 
-    (void)tools;  /* Tools not yet supported via CLI */
-
-    task = g_task_new(self, cancellable, callback, user_data);
-
-    /* Resolve executable path */
-    executable = ai_cli_client_resolve_executable(AI_CLI_CLIENT(self), &error);
-    if (executable == NULL)
+    argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(self), result,
+                                               &stdin_data, &error);
+    if (argv == NULL)
     {
         g_task_return_error(task, g_steal_pointer(&error));
         g_object_unref(task);
         return;
     }
-
-    /* Build command line arguments */
-    argv = klass->build_argv(AI_CLI_CLIENT(self), messages, system_prompt,
-                             max_tokens, FALSE);
-    if (argv == NULL)
-    {
-        g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                                "Failed to build command line arguments");
-        g_object_unref(task);
-        return;
-    }
-
-    /* Build stdin data if the subclass provides it */
-    if (klass->build_stdin != NULL)
-    {
-        stdin_data = klass->build_stdin(AI_CLI_CLIENT(self), messages);
-    }
-
-    /* Replace the placeholder with the resolved executable path */
-    g_free(argv[0]);
-    argv[0] = g_steal_pointer(&executable);
 
     /* Spawn subprocess — add STDIN_PIPE if we have stdin data */
     flags = G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE;
@@ -2253,6 +2227,35 @@ ai_grok_build_client_chat_async(
     ai_subprocess_communicate_tail_async(subprocess, data->stdin_data,
                                         cancellable,
                                         on_chat_communicate_complete, data);
+}
+
+static void
+ai_grok_build_client_chat_async(
+    AiProvider          *provider,
+    GList               *messages,
+    const gchar         *system_prompt,
+    gint                 max_tokens,
+    GList               *tools,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    AiGrokBuildClient *self = AI_GROK_BUILD_CLIENT(provider);
+    GTask *task;
+
+    (void)tools;  /* Tools not yet supported via CLI */
+
+    task = g_task_new(self, cancellable, callback, user_data);
+
+    /*
+     * argv and stdin are built on this thread; the files they name and
+     * the executable lookup are done on a worker, and the spawn happens
+     * in on_grok_build_chat_prepared(), back on this context (VENTURE #291).
+     */
+    ai_cli_client_prepare_launch_async(AI_CLI_CLIENT(self), messages,
+                                       system_prompt, max_tokens, FALSE,
+                                       cancellable, on_grok_build_chat_prepared,
+                                       task);
 }
 
 static AiResponse *

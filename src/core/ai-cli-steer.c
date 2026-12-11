@@ -76,6 +76,7 @@ typedef struct
 {
     GMutex     lock;
     GPtrArray *channels;           /* AiCliSteerChannel*, ref'd */
+    guint      starting;           /* steerable runs not yet spawned */
 } SteerRegistry;
 
 static GPrivate current_channel = G_PRIVATE_INIT(NULL);
@@ -733,6 +734,41 @@ steer_dispatch(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
+/*
+ * ai_cli_steer_starting_begin:
+ * @client: an #AiCliClient
+ *
+ * A steerable run has been asked for and is being prepared: until
+ * ai_cli_steer_starting_end(), a steer that finds no channel is refused
+ * as %AI_STEER_ERROR_NOT_STEERABLE ("still starting"), not as
+ * %AI_STEER_ERROR_NO_ACTIVE_TURN.  A host that reads "no active turn" as
+ * "start one" must not do so while a turn is about to spawn.
+ */
+void
+ai_cli_steer_starting_begin(AiCliClient *client)
+{
+    SteerRegistry *registry = steer_registry_get(client, TRUE);
+
+    g_mutex_lock(&registry->lock);
+    registry->starting++;
+    g_mutex_unlock(&registry->lock);
+}
+
+/* The run ai_cli_steer_starting_begin() announced has its channel, or none. */
+void
+ai_cli_steer_starting_end(AiCliClient *client)
+{
+    SteerRegistry *registry = steer_registry_get(client, FALSE);
+
+    g_return_if_fail(registry != NULL);
+
+    g_mutex_lock(&registry->lock);
+    g_warn_if_fail(registry->starting > 0);
+    if (registry->starting > 0)
+        registry->starting--;
+    g_mutex_unlock(&registry->lock);
+}
+
 void
 ai_cli_steer_async(
     AiCliClient         *client,
@@ -793,6 +829,22 @@ ai_cli_steer_async(
                                 "%u turns are running; name one",
                                 registry->channels->len);
         }
+        g_mutex_unlock(&registry->lock);
+    }
+
+    /*
+     * No channel yet, but a steerable run is being prepared (its files
+     * written off the caller's thread, VENTURE #291): a turn is running,
+     * it just cannot take input yet -- the answer the run gave before it
+     * was split from its spawn.
+     */
+    if (channel == NULL && error == NULL && registry != NULL)
+    {
+        g_mutex_lock(&registry->lock);
+        if (registry->starting > 0)
+            error = g_error_new_literal(AI_STEER_ERROR,
+                                        AI_STEER_ERROR_NOT_STEERABLE,
+                                        "the turn is still starting");
         g_mutex_unlock(&registry->lock);
     }
 

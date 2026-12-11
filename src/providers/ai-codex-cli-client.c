@@ -30,7 +30,6 @@ struct _AiCodexCliClient
     gchar *turn_system_prompt;
     gchar **mcp_overrides;
     gchar *last_error;
-	gchar *image_directory;
 	GList *image_files;
     gboolean skip_permissions;
     gboolean continue_session;
@@ -154,18 +153,56 @@ arg(GPtrArray *args, const gchar *value)
 }
 
 /* Codex accepts local paths, not inline bytes. Own private copies until the
- * next invocation or finalization, including failed and cancelled turns. */
+ * next invocation or finalization, including failed and cancelled turns.
+ * Removed through ai_cli_client_retire_path(): inside an asynchronous
+ * launch the launch's worker unlinks them, not the caller's thread
+ * (VENTURE #291); a placeholder left by a cancelled launch is skipped. */
 static void
 clear_image_files(AiCodexCliClient *self)
 {
 	GList *l;
 
 	for (l = self->image_files; l != NULL; l = l->next)
-		g_unlink(l->data);
+		ai_cli_client_retire_path(AI_CLI_CLIENT(self), l->data);
 	g_clear_list(&self->image_files, g_free);
-	if (self->image_directory != NULL)
-		g_rmdir(self->image_directory);
-	g_clear_pointer(&self->image_directory, g_free);
+}
+
+static void codex_rpc_resolve_image(gpointer rpc, const gchar *word,
+                                    const gchar *path);
+
+/*
+ * on_image_spilled:
+ *
+ * An image file is written.  On a synchronous launch @word is the path
+ * and write_image_files() keeps it itself.  On an asynchronous one
+ * image_files holds the placeholder, and so may the app-server turn
+ * already planned from it (build_stdin runs before the files exist):
+ * both get the path.  A placeholder no longer in the list belongs to a
+ * turn a later one replaced; its file is removed off this thread.
+ */
+static void
+on_image_spilled(AiCliClient *client, const gchar *word, const gchar *path,
+                 gpointer user_data)
+{
+	AiCodexCliClient *self = AI_CODEX_CLI_CLIENT(client);
+	GList *l;
+
+	(void)user_data;
+
+	if (g_strcmp0(word, path) == 0)
+		return;
+	for (l = self->image_files; l != NULL; l = l->next)
+		if (g_strcmp0(l->data, word) == 0)
+			break;
+	if (l == NULL)
+	{
+		ai_cli_unlink_in_background(path);
+		return;
+	}
+	g_free(l->data);
+	l->data = g_strdup(path);
+	if (self->pending_rpc != NULL)
+		codex_rpc_resolve_image(self->pending_rpc, word, path);
 }
 
 /*
@@ -173,9 +210,12 @@ clear_image_files(AiCodexCliClient *self)
  * @self: a Codex client
  * @messages: (element-type AiMessage): the conversation
  *
- * Writes every image of the turn to a private file, in order, and keeps
- * the paths in self->image_files.  exec passes them as --image; the
- * app-server transport as localImage inputs of turn/start.
+ * Asks for every image of the turn as a private file (0600), in order,
+ * and keeps the paths in self->image_files.  exec passes them as
+ * --image; the app-server transport as localImage inputs of turn/start.
+ * The files are written by ai_cli_client_spill(): at once on a
+ * synchronous launch, on a worker before the spawn on an asynchronous
+ * one, where image_files holds placeholders until on_image_spilled().
  *
  * Returns: %FALSE when a file could not be written (none are left)
  */
@@ -184,13 +224,10 @@ write_image_files(AiCodexCliClient *self, GList *messages)
 {
 	GList *l;
 	GList *b;
-	guint index = 0;
 
 	clear_image_files(self);
 	messages = ai_cli_client_messages_for_images(AI_CLI_CLIENT(self), messages);
 	if (!ai_cli_messages_have_images(messages)) return TRUE;
-	self->image_directory = g_dir_make_tmp("ai-glib-codex-images-XXXXXX", NULL);
-	if (self->image_directory == NULL) return FALSE;
 	for (l = messages; l != NULL; l = l->next)
 	{
 		for (b = ai_message_get_content_blocks(l->data); b != NULL; b = b->next)
@@ -199,10 +236,9 @@ write_image_files(AiCodexCliClient *self, GList *messages)
 			GBytes *bytes;
 			const gchar *mime;
 			const gchar *suffix;
-			g_autofree gchar *name = NULL;
-			g_autofree gchar *path = NULL;
-			gsize size;
-			gconstpointer data;
+			g_autofree gchar *tmpl = NULL;
+			g_autoptr(GError) error = NULL;
+			gchar *word;
 
 			if (!AI_IS_IMAGE_CONTENT(b->data)) continue;
 			image = ai_image_content_get_image(AI_IMAGE_CONTENT(b->data));
@@ -211,16 +247,16 @@ write_image_files(AiCodexCliClient *self, GList *messages)
 			suffix = g_strcmp0(mime, "image/jpeg") == 0 ? "jpg" :
 			         g_strcmp0(mime, "image/webp") == 0 ? "webp" :
 			         g_strcmp0(mime, "image/gif") == 0 ? "gif" : "png";
-			name = g_strdup_printf("image-%u.%s", ++index, suffix);
-			path = g_build_filename(self->image_directory, name, NULL);
-			data = g_bytes_get_data(bytes, &size);
-			if (!g_file_set_contents_full(path, data, (gssize)size,
-			                             G_FILE_SET_CONTENTS_NONE, 0600, NULL))
+			tmpl = g_strdup_printf("ai-glib-codex-image-XXXXXX.%s", suffix);
+			word = ai_cli_client_spill(AI_CLI_CLIENT(self), tmpl, bytes,
+			                           on_image_spilled, NULL, &error);
+			if (word == NULL)
 			{
+				g_message("codex: could not write an image: %s", error->message);
 				clear_image_files(self);
 				return FALSE;
 			}
-			self->image_files = g_list_append(self->image_files, g_steal_pointer(&path));
+			self->image_files = g_list_append(self->image_files, word);
 		}
 	}
 	return TRUE;
@@ -1068,6 +1104,41 @@ codex_rpc_free(gpointer data)
 	g_free(rpc->turn_id);
 	g_clear_pointer(&rpc->streamed_items, g_hash_table_unref);
 	g_free(rpc);
+}
+
+/*
+ * codex_rpc_resolve_image:
+ * @rpc: (type CodexRpc): a planned app-server run
+ * @word: a placeholder from ai_cli_client_spill()
+ * @path: the file it stands for
+ *
+ * Puts @path where turn/start's localImage input names @word: the turn
+ * is planned in build_stdin, before an asynchronous launch's worker has
+ * written its images (VENTURE #291).
+ */
+static void
+codex_rpc_resolve_image(gpointer rpc, const gchar *word, const gchar *path)
+{
+	CodexRpc *plan = rpc;
+	JsonObject *turn;
+	JsonArray *input;
+	guint i;
+
+	if (plan->turn_params == NULL || !JSON_NODE_HOLDS_OBJECT(plan->turn_params))
+		return;
+	turn = json_node_get_object(plan->turn_params);
+	if (!json_object_has_member(turn, "input"))
+		return;
+	input = json_object_get_array_member(turn, "input");
+	for (i = 0; input != NULL && i < json_array_get_length(input); i++)
+	{
+		JsonObject *item = json_array_get_object_element(input, i);
+
+		if (item != NULL &&
+		    g_strcmp0(json_object_get_string_member_with_default(item, "path", NULL),
+		              word) == 0)
+			json_object_set_string_member(item, "path", path);
+	}
 }
 
 /* Serializes a builder's root and terminates the line. */

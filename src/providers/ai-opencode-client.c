@@ -2175,62 +2175,33 @@ on_chat_communicate_complete(
     chat_async_data_free(data);
 }
 
+/*
+ * Back on the turn's context with argv and stdin, built here and with
+ * their files written and the executable found on a worker
+ * (VENTURE #291): spawn, and start talking to the CLI.
+ */
 static void
-ai_opencode_client_chat_async(
-    AiProvider          *provider,
-    GList               *messages,
-    const gchar         *system_prompt,
-    gint                 max_tokens,
-    GList               *tools,
-    GCancellable        *cancellable,
-    GAsyncReadyCallback  callback,
-    gpointer             user_data
+on_opencode_chat_prepared(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
 ){
-    AiOpenCodeClient *self = AI_OPENCODE_CLIENT(provider);
-    AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(self);
+    AiOpenCodeClient *self = AI_OPENCODE_CLIENT(source);
+    GTask *task = user_data;
     g_autoptr(GError) error = NULL;
-    g_autofree gchar *executable = NULL;
-    g_autofree gchar *stdin_buf = NULL;
     g_auto(GStrv) argv = NULL;
+    g_autofree gchar *stdin_buf = NULL;
     g_autoptr(GSubprocess) subprocess = NULL;
     ChatAsyncData *data;
-    GTask *task;
 
-    (void)tools;  /* Tools not yet supported via CLI */
-
-    task = g_task_new(self, cancellable, callback, user_data);
-	if (g_task_return_error_if_cancelled(task))
-	{
-		g_object_unref(task);
-		return;
-	}
-
-    /* Resolve executable path */
-    executable = ai_cli_client_resolve_executable(AI_CLI_CLIENT(self), &error);
-    if (executable == NULL)
+    argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(self), result,
+                                               &stdin_buf, &error);
+    if (argv == NULL)
     {
         g_task_return_error(task, g_steal_pointer(&error));
         g_object_unref(task);
         return;
     }
-
-    /* Build command line arguments */
-    argv = klass->build_argv(AI_CLI_CLIENT(self), messages, system_prompt,
-                             max_tokens, FALSE);
-    if (argv == NULL)
-    {
-        g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                                "Failed to build command line arguments");
-        g_object_unref(task);
-        return;
-    }
-
-    /* Replace first element with resolved executable path */
-    g_free(argv[0]);
-    argv[0] = g_steal_pointer(&executable);
-
-    /* Build prompt to send to opencode via stdin */
-    stdin_buf = klass->build_stdin(AI_CLI_CLIENT(self), messages);
 
     /* Spawn with caller environment, credentials and the MCP endpoint. */
     subprocess = ai_cli_client_spawn(
@@ -2257,6 +2228,41 @@ ai_opencode_client_chat_async(
     /* Start async communication — stdin_buf is the prompt piped to opencode */
     ai_subprocess_communicate_tail_async(subprocess, stdin_buf, data->io.cancellable,
                                         on_chat_communicate_complete, data);
+}
+
+static void
+ai_opencode_client_chat_async(
+    AiProvider          *provider,
+    GList               *messages,
+    const gchar         *system_prompt,
+    gint                 max_tokens,
+    GList               *tools,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    AiOpenCodeClient *self = AI_OPENCODE_CLIENT(provider);
+    GTask *task;
+
+    (void)tools;  /* Tools not yet supported via CLI */
+
+    task = g_task_new(self, cancellable, callback, user_data);
+
+	if (g_task_return_error_if_cancelled(task))
+	{
+		g_object_unref(task);
+		return;
+	}
+
+    /*
+     * argv and stdin are built on this thread; the files they name and
+     * the executable lookup are done on a worker, and the spawn happens
+     * in on_opencode_chat_prepared(), back on this context (VENTURE #291).
+     */
+    ai_cli_client_prepare_launch_async(AI_CLI_CLIENT(self), messages,
+                                       system_prompt, max_tokens, FALSE,
+                                       cancellable, on_opencode_chat_prepared,
+                                       task);
 }
 
 static AiResponse *
