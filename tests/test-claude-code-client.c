@@ -1185,9 +1185,8 @@ test_cc_argv_fork_session(void)
 
 /*
  * --continue picks up the most recent conversation in the directory when
- * there is no id to resume. That conversation already carries its system
- * prompt, so the file is not sent again. A --resume of a known id does
- * pass --system-prompt-file; see resume-keeps-system-prompt-file.
+ * there is no id to resume. The system prompt is not re-sent: the
+ * conversation already carries it, same as on a --resume.
  */
 static void
 test_cc_argv_continue(void)
@@ -1929,22 +1928,27 @@ line_after(gchar **lines, const gchar *needle)
 }
 
 /*
- * A resumed turn still passes --system-prompt-file.
+ * A resume carries --resume and omits --system-prompt-file.
  *
- * The fake claude records each argv. The first turn starts the session;
- * the second is --resume of the id that turn reported. Dropping the
- * flag on that second command line fails here, with no real CLI and no
- * API call.
+ * The fake claude records each argv. The first turn starts the session
+ * and writes the prompt file. The second is --resume of the id that
+ * turn reported. The session already has the prompt, so that command
+ * line leaves the flag off. The prompt file is removed at the start of
+ * the next build, so its contents are read before the second turn.
+ * No real CLI and no API call.
  */
 static void
-test_resume_keeps_system_prompt_file(void)
+test_resume_does_not_resend_system_prompt(void)
 {
 	g_autofree gchar *dir = g_dir_make_tmp("ai-cc-resume-XXXXXX", NULL);
 	g_autofree gchar *cli = NULL;
 	g_autofree gchar *script = NULL;
-	g_autofree gchar *argv_path = NULL;
-	g_autofree gchar *argv_text = NULL;
+	g_autofree gchar *argv1_path = NULL;
+	g_autofree gchar *argv1_text = NULL;
+	g_autofree gchar *argv2_path = NULL;
+	g_autofree gchar *argv2_text = NULL;
 	g_autofree gchar *prompt_text = NULL;
+	g_auto(GStrv) first_lines = NULL;
 	g_auto(GStrv) lines = NULL;
 	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
 	g_autoptr(AiMessage) first_msg = ai_message_new_user("say ready");
@@ -1976,22 +1980,27 @@ test_resume_keeps_system_prompt_file(void)
 	g_assert_cmpstr(ai_cli_client_get_session_id(AI_CLI_CLIENT(client)),
 	                ==, "sess-keep-prompt");
 
+	argv1_path = g_build_filename(dir, "argv-1", NULL);
+	g_assert_true(g_file_get_contents(argv1_path, &argv1_text, NULL, &error));
+	g_assert_no_error(error);
+	first_lines = g_strsplit(argv1_text, "\n", -1);
+	flag_path = line_after(first_lines, "--system-prompt-file");
+	g_assert_nonnull(flag_path);
+	g_assert_true(g_file_get_contents(flag_path, &prompt_text, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(prompt_text, ==, prompt);
+
 	second = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), &second_messages,
 	                                 NULL, &error);
 	g_assert_no_error(error);
 	g_assert_nonnull(second);
 
-	argv_path = g_build_filename(dir, "argv-2", NULL);
-	g_assert_true(g_file_get_contents(argv_path, &argv_text, NULL, &error));
+	argv2_path = g_build_filename(dir, "argv-2", NULL);
+	g_assert_true(g_file_get_contents(argv2_path, &argv2_text, NULL, &error));
 	g_assert_no_error(error);
-	lines = g_strsplit(argv_text, "\n", -1);
-
+	lines = g_strsplit(argv2_text, "\n", -1);
 	g_assert_cmpstr(line_after(lines, "--resume"), ==, "sess-keep-prompt");
-	flag_path = line_after(lines, "--system-prompt-file");
-	g_assert_nonnull(flag_path);
-	g_assert_true(g_file_get_contents(flag_path, &prompt_text, NULL, &error));
-	g_assert_no_error(error);
-	g_assert_cmpstr(prompt_text, ==, prompt);
+	g_assert_null(line_after(lines, "--system-prompt-file"));
 }
 
 /* TRUE when @text says the CLI has no login. */
@@ -2269,8 +2278,8 @@ main(
 	                test_result_structured_output_wins_over_result);
 	g_test_add_func("/ai-glib/claude-code-client/result-structured-output-wrong-type-does-not-abort",
 	                test_result_structured_output_wrong_type_does_not_abort);
-	g_test_add_func("/ai-glib/claude-code-client/resume-keeps-system-prompt-file",
-	                test_resume_keeps_system_prompt_file);
+	g_test_add_func("/ai-glib/claude-code-client/resume-does-not-resend-system-prompt",
+	                test_resume_does_not_resend_system_prompt);
 	g_test_add_func("/ai-glib/claude-code-client/resumed-session-keeps-system-prompt",
 	                test_resumed_session_keeps_system_prompt);
 

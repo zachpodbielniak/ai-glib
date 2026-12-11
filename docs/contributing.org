@@ -199,7 +199,8 @@ It does not run unless =AI_GLIB_LIVE_TESTS=1=, and it is skipped with
 =g_test_skip()= (not a silent pass) when that variable is unset, when
 =claude= is not on =PATH=, or when =claude= is not logged in. The cheap
 stand-in, which =make test= always runs, is a fake =claude= that checks
-the resume command line still carries =--system-prompt-file=.
+the first command line carries =--system-prompt-file= and the resume
+command line carries =--resume= and omits that flag.
 
 #+begin_src sh
 AI_GLIB_LIVE_TESTS=1 ./build/release/tests/test-claude-code-client -p /ai-glib/claude-code-client/resumed-session-keeps-system-prompt
