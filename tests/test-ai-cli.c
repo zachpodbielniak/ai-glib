@@ -509,7 +509,9 @@ test_cli_dry_run_claude_code(void)
 
 	g_assert_cmpint(run.exit_status, ==, 0);
 	assert_dry_run_contains(run.stdout_data, "--print");
-	assert_dry_run_contains(run.stdout_data, "--output-format json");
+	/* stream-json: every message of the turn, not only "result" (#23). */
+	assert_dry_run_contains(run.stdout_data,
+	                        "--output-format stream-json --verbose");
 
 	run_clear(&run);
 }

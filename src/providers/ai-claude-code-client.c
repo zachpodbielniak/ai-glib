@@ -866,7 +866,7 @@ ai_claude_code_client_get_executable_path(AiCliClient *client)
 /*
  * Build command line arguments for the claude CLI.
  *
- * Non-streaming: claude --print --output-format json --model <model> --system-prompt "..." "prompt"
+ * Non-streaming: claude --print --output-format stream-json --verbose --model <model> --system-prompt "..." "prompt"
  * Streaming: claude --print --output-format stream-json --verbose --model <model> "prompt"
  */
 gchar **
@@ -965,17 +965,28 @@ ai_claude_code_client_build_argv(
     if (streaming && self->steerable)
         g_ptr_array_add(args, g_strdup("--replay-user-messages"));
 
-    /* Output format */
+    /*
+     * Output format: stream-json, streamed or not.
+     *
+     * `--output-format json` writes only the result envelope, whose
+     * "result" is the turn's *last* assistant message -- a turn that
+     * answered, called a tool and then said one more line lost the
+     * answer (ai-glib #23).  stream-json writes every message of the
+     * turn, so the non-streaming reader can assemble the same blocks
+     * the stream parser does; claude requires --verbose with it in
+     * --print mode.
+     */
+    g_ptr_array_add(args, g_strdup("--output-format"));
+    g_ptr_array_add(args, g_strdup("stream-json"));
+    g_ptr_array_add(args, g_strdup("--verbose"));
+
     if (streaming || ai_cli_messages_have_images(ai_cli_client_messages_for_images(client, messages)))
     {
-        g_ptr_array_add(args, g_strdup("--output-format"));
-        g_ptr_array_add(args, g_strdup("stream-json"));
-        g_ptr_array_add(args, g_strdup("--verbose"));
-
         /*
          * These three only mean anything with stream-json, and claude
          * rejects them elsewhere, so they are gated on the format rather
-         * than left to the caller to remember.
+         * than left to the caller to remember.  A plain non-streaming
+         * turn leaves them off, as it always did.
          */
         if (self->include_partial_messages)
             g_ptr_array_add(args, g_strdup("--include-partial-messages"));
@@ -985,11 +996,6 @@ ai_claude_code_client_build_argv(
 
         if (self->forward_subagent_text)
             g_ptr_array_add(args, g_strdup("--forward-subagent-text"));
-    }
-    else
-    {
-        g_ptr_array_add(args, g_strdup("--output-format"));
-        g_ptr_array_add(args, g_strdup("json"));
     }
 
     /* Agent, settings, plugins, budget and diagnostics. */
@@ -1196,20 +1202,40 @@ cc_add_structured_output(
 }
 
 /*
- * Parse JSON output from the claude CLI.
+ * What a non-streaming turn's output says, read once -- off the main
+ * loop on the async path -- and turned into a response afterwards on the
+ * caller's thread.  Defined with the turn state below.
+ */
+typedef struct _CcTranscript CcTranscript;
+
+static CcTranscript *cc_transcript_read(const gchar *output, GError **error);
+static void cc_transcript_free(CcTranscript *transcript);
+static AiResponse *cc_response_from_transcript(AiClaudeCodeClient *self,
+                                               CcTranscript       *transcript,
+                                               GError            **error);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(CcTranscript, cc_transcript_free)
+
+/*
+ * Parse the output of a non-streaming claude run.
  *
- * Expected format:
+ * Since ai-glib #23 that is stream-json (see build_argv): the turn's
+ * system, assistant and user lines, then a result envelope:
  * {
  *     "type": "result",
- *     "result": "response text",
+ *     "result": "the turn's last message",
  *     "structured_output": { ... },
  *     "session_id": "uuid",
  *     "usage": {"input_tokens": N, "output_tokens": N},
  *     "total_cost_usd": 0.001
  * }
  *
- * structured_output is present when the caller set --json-schema;
- * it wins over result.
+ * A lone envelope (`--output-format json`, which the summary re-prompt
+ * still uses) is read too, and so is a JSON array of the same lines.
+ * The response's text is every stretch of text the turn wrote, a block
+ * each and in order; "result" only when it wrote none.
+ * structured_output is present when the caller set --json-schema; it
+ * wins over both.
  */
 static AiResponse *
 ai_claude_code_client_parse_json_output(
@@ -1217,156 +1243,14 @@ ai_claude_code_client_parse_json_output(
     const gchar *json,
     GError     **error
 ){
-    AiClaudeCodeClient *self = AI_CLAUDE_CODE_CLIENT(client);
-    g_autoptr(JsonParser) parser = NULL;
-    JsonObject *obj;
-    const gchar *type;
-    const gchar *result_text;
-    const gchar *session_id;
-    gdouble total_cost;
-    gint64 total_micros;
-    g_autoptr(AiResponse) response = NULL;
+    g_autoptr(CcTranscript) transcript = NULL;
 
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, json, -1, NULL) ||
-		ai_json_root_object(parser) == NULL)
-    {
-		g_auto(GStrv) lines = g_strsplit(json, "\n", -1);
-		guint i;
-		gboolean found = FALSE;
-
-		/* Image input requires stream-json output even for a non-streaming
-		 * caller. Select the result envelope; never accept a partial event. */
-		for (i = 0; lines[i] != NULL; i++)
-		{
-			if (json_parser_load_from_data(parser, lines[i], -1, NULL))
-			{
-				JsonObject *candidate = ai_json_root_object(parser);
-				if (candidate != NULL && g_strcmp0(ai_json_get_string(candidate, "type", NULL), "result") == 0)
-				{
-					found = TRUE;
-					break;
-				}
-			}
-		}
-		if (!found)
-		{
-			g_set_error_literal(error, AI_ERROR, AI_ERROR_CLI_PARSE_ERROR,
-			                    "Expected a Claude result JSON object");
-			return NULL;
-		}
-    }
-
-    /* NULL root: see the note in the streaming parser. */
-    obj = ai_json_root_object(parser);
-
-    if (obj == NULL)
-    {
-        g_set_error(error, AI_ERROR, AI_ERROR_CLI_PARSE_ERROR,
-                    "Expected JSON object in CLI output");
+    transcript = cc_transcript_read(json, error);
+    if (transcript == NULL)
         return NULL;
-    }
 
-    /* Check type */
-    type = ai_json_get_string(obj, "type", "");
-    if (g_strcmp0(type, "result") != 0)
-    {
-        /* Check for error */
-        if (json_object_has_member(obj, "error"))
-        {
-            /*
-             * Presence, not shape, decides an error envelope: a CLI that
-             * answered {"error": 500} has still said it failed, and the
-             * generic wording is a better answer than a critical.
-             */
-            const gchar *err_msg = ai_json_get_string(obj, "error",
-                                                      "Unknown error");
-            g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-                        "CLI error: %s", err_msg);
-        }
-        else
-        {
-            g_set_error(error, AI_ERROR, AI_ERROR_CLI_PARSE_ERROR,
-                        "Unexpected response type: %s", type);
-        }
-        return NULL;
-    }
-
-    /*
-     * "is_error": true is Claude Code saying the turn failed: a login that
-     * is gone, an API error, a run cut off at --max-turns. It still writes
-     * a result line, with the reason in "errors" or "result", and exits 1.
-     * An empty "result" here is no answer to re-prompt for.
-     */
-    if (ai_json_get_boolean(obj, "is_error", FALSE))
-    {
-        ai_cli_client_set_line_error(obj, NULL, error);
-        return NULL;
-    }
-
-    /* Create response */
-    session_id = ai_json_get_string(obj, "session_id", "");
-    response = ai_response_new(session_id, ai_cli_client_get_model(client));
-    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
-
-    /* Store session ID for continuity - ONLY if persistence is enabled */
-    if (session_id[0] != '\0' && ai_cli_client_get_session_persistence(client))
-    {
-        ai_cli_client_set_session_id(client, session_id);
-    }
-
-    /*
-     * Parse result text. structured_output wins when present; see
-     * cc_add_structured_output().
-     */
-    result_text = ai_json_get_string(obj, "result", "");
-    if (!cc_add_structured_output(response, obj))
-    {
-        if (result_text[0] != '\0')
-        {
-            g_autoptr(AiTextContent) content = ai_text_content_new(result_text);
-            ai_response_add_content_block(response, (AiContentBlock *)g_steal_pointer(&content));
-        }
-        else
-        {
-            /*
-             * Empty result — Claude finished with tool calls but produced no
-             * text summary. Store a flag so the completion callback can attempt
-             * a re-prompt for synthesized text. If that also fails we return
-             * this generic message as a last resort.
-             */
-            g_free(self->last_tool_summary);
-            self->last_tool_summary = g_strdup(
-                "(completed tool operations — no text summary was provided)");
-        }
-    }
-
-    /* Parse usage and check for context compaction */
-    {
-        JsonObject *usage_obj = ai_json_get_object(obj, "usage");
-
-        if (usage_obj != NULL)
-        {
-            gint input_tokens =
-                (gint)ai_json_get_int(usage_obj, "input_tokens", 0);
-            gint output_tokens =
-                (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
-            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens,
-                                                    output_tokens);
-
-            ai_response_set_usage(response, usage);
-            check_and_emit_compaction(self, input_tokens);
-        }
-    }
-
-    total_cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
-    total_micros = ai_cli_client_cost_micros(total_cost);
-    if (total_micros >= 0) {
-        self->total_cost = total_cost;
-        ai_response_set_session_cost_micros(response, total_micros);
-    }
-
-    return (AiResponse *)g_steal_pointer(&response);
+    return cc_response_from_transcript(AI_CLAUDE_CODE_CLIENT(client),
+                                       transcript, error);
 }
 
 /*
@@ -1653,11 +1537,17 @@ cc_note_session_limit(AiClaudeCodeClient *self, JsonObject *msg_obj)
  * @finished:     what reported back since the last boundary, for the
  *                reason a later turn gives
  * @steered:      a steer was echoed since the last boundary
- * @said:         the text of the assistant messages since the last user
- *                message of this turn -- what "result" would be if the
- *                turn ended now
- * @before_hook:  what the turn had said each time a Stop hook blocked it
- *                and the CLI went on, in order
+ * @stretch:      the text the turn has written since its last boundary
+ *                (a tool call, a user line, a result), not yet a block
+ * @turn_texts:   the stretches of this turn already closed, in order
+ *
+ * The last two are how a turn's text is assembled (ai-glib #23): one
+ * block per stretch of text, closed at each tool call and each user line
+ * -- tool results, and the "Stop hook feedback:" a blocking Stop hook
+ * sends -- so nothing the turn said is lost to "result", which holds only
+ * the last message.  The non-streaming reader (cc_transcript_read())
+ * keeps a state of its own and runs the same functions over the same
+ * lines, so the two paths cannot disagree.
  */
 typedef struct
 {
@@ -1668,8 +1558,8 @@ typedef struct
     GHashTable *tool_outputs;
     GString    *finished;
     gboolean    steered;
-    GString    *said;
-    GString    *before_hook;
+    GString    *stretch;
+    GPtrArray  *turn_texts;
 } CcRunState;
 
 static void
@@ -1681,9 +1571,27 @@ cc_run_state_free(gpointer data)
     g_hash_table_unref(state->task_tools);
     g_hash_table_unref(state->tool_outputs);
     g_string_free(state->finished, TRUE);
-    g_string_free(state->said, TRUE);
-    g_string_free(state->before_hook, TRUE);
+    g_string_free(state->stretch, TRUE);
+    g_ptr_array_unref(state->turn_texts);
     g_free(state);
+}
+
+/* A run state of its own, for a reader that has no response to keep it on. */
+static CcRunState *
+cc_run_state_new(void)
+{
+    CcRunState *state = g_new0(CcRunState, 1);
+
+    state->open_tasks = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                              g_free, g_free);
+    state->task_tools = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                              g_free, g_free);
+    state->tool_outputs = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                g_free, g_free);
+    state->finished = g_string_new(NULL);
+    state->stretch = g_string_new(NULL);
+    state->turn_texts = g_ptr_array_new_with_free_func(g_free);
+    return state;
 }
 
 static CcRunState *
@@ -1699,16 +1607,7 @@ cc_run_state(AiResponse *response)
 
     if (state == NULL)
     {
-        state = g_new0(CcRunState, 1);
-        state->open_tasks = g_hash_table_new_full(g_str_hash, g_str_equal,
-                                                  g_free, g_free);
-        state->task_tools = g_hash_table_new_full(g_str_hash, g_str_equal,
-                                                  g_free, g_free);
-        state->tool_outputs = g_hash_table_new_full(g_str_hash, g_str_equal,
-                                                    g_free, g_free);
-        state->finished = g_string_new(NULL);
-        state->said = g_string_new(NULL);
-        state->before_hook = g_string_new(NULL);
+        state = cc_run_state_new();
         g_object_set_qdata_full(G_OBJECT(response), quark, state,
                                 cc_run_state_free);
     }
@@ -1717,80 +1616,488 @@ cc_run_state(AiResponse *response)
 }
 
 /*
- * The text blocks of an assistant message, in order: what Claude Code's
- * "result" would hold if this message were the turn's last.
+ * Closes the stretch of text that is open, if there is one: what the
+ * turn wrote up to here is one block, and what it writes next another.
  */
 static void
-cc_note_said(CcRunState *state, JsonObject *msg_obj)
+cc_turn_close_stretch(CcRunState *state)
 {
-    JsonArray *content = ai_json_get_array(msg_obj, "content");
+    if (state->stretch->len == 0)
+        return;
+
+    g_ptr_array_add(state->turn_texts,
+                    g_strndup(state->stretch->str, state->stretch->len));
+    g_string_truncate(state->stretch, 0);
+}
+
+/*
+ * Adds one text block of an assistant message to the open stretch.  Two
+ * text blocks with nothing between them are one stretch, a blank line
+ * apart -- the way Claude Code itself joins them into "result".
+ */
+static void
+cc_turn_append(CcRunState *state, const gchar *text)
+{
+    if (text == NULL || text[0] == '\0')
+        return;
+
+    if (state->stretch->len > 0)
+        g_string_append(state->stretch, "\n\n");
+    g_string_append(state->stretch, text);
+}
+
+/*
+ * One assistant line, for the turn's text: its text blocks go into the
+ * open stretch and a tool call closes it.
+ *
+ * A line with parent_tool_use_id set is a sub-agent's, forwarded by
+ * --forward-subagent-text: the sub-agent talking to the model that
+ * started it, not the reply, so it is not the turn's text.  Its deltas
+ * are still emitted as events by the caller.
+ */
+static void
+cc_turn_note_assistant(
+    CcRunState *state,
+    JsonObject *line,
+    JsonObject *msg_obj
+){
+    JsonArray *content;
     guint i;
 
+    if (ai_json_get_string(line, "parent_tool_use_id", NULL) != NULL)
+        return;
+
+    /* Flat shape: {"message": {"type": "text", "text": ...}} */
+    if (g_strcmp0(ai_json_get_string(msg_obj, "type", NULL), "text") == 0)
+    {
+        cc_turn_append(state, ai_json_get_string(msg_obj, "text", NULL));
+        return;
+    }
+
+    content = ai_json_get_array(msg_obj, "content");
     if (content == NULL)
         return;
 
     for (i = 0; i < json_array_get_length(content); i++)
     {
         JsonNode *node = json_array_get_element(content, i);
+        const gchar *block_type;
         JsonObject *block;
-        const gchar *text;
 
         if (!JSON_NODE_HOLDS_OBJECT(node))
             continue;
         block = json_node_get_object(node);
-        if (g_strcmp0(ai_json_get_string(block, "type", NULL), "text") != 0)
-            continue;
-        text = ai_json_get_string(block, "text", NULL);
-        if (text == NULL || text[0] == '\0')
-            continue;
-        if (state->said->len > 0)
-            g_string_append(state->said, "\n\n");
-        g_string_append(state->said, text);
+        block_type = ai_json_get_string(block, "type", NULL);
+
+        if (g_strcmp0(block_type, "text") == 0)
+            cc_turn_append(state, ai_json_get_string(block, "text", NULL));
+        else if (g_strcmp0(block_type, "tool_use") == 0 ||
+                 g_strcmp0(block_type, "server_tool_use") == 0)
+            cc_turn_close_stretch(state);
     }
 }
 
 /*
- * Whether a user line is a Stop hook's feedback: Claude Code going on
- * with a turn the model had ended, because a Stop hook blocked it.  The
- * recorded shape (Claude Code 2.x, tests/fixtures/claude-code-stop-hook-
- * block.jsonl) is a user message whose one text block begins
- * "Stop hook feedback:".
+ * The text a turn ends with, at its result line: every stretch it wrote,
+ * in order, or @result_text alone when it wrote none -- "result" is the
+ * turn's last message, so it is only the answer when nothing else is.
+ * The turn's stretches are handed over and the state starts afresh.
+ *
+ * Returns: (transfer full) (element-type utf8): the texts, possibly empty
  */
-static gboolean
-cc_is_stop_hook_feedback(JsonObject *msg_obj)
+static GPtrArray *
+cc_turn_take_texts(
+    CcRunState  *state,
+    const gchar *result_text
+){
+    GPtrArray *texts;
+
+    cc_turn_close_stretch(state);
+
+    texts = state->turn_texts;
+    state->turn_texts = g_ptr_array_new_with_free_func(g_free);
+
+    if (texts->len == 0 && result_text != NULL && result_text[0] != '\0')
+        g_ptr_array_add(texts, g_strdup(result_text));
+
+    return texts;
+}
+
+/*
+ * A later turn's texts as one string, a blank line apart: a turn after
+ * the first is appended to the reply as one piece (VENTURE #58; see
+ * ai_cli_stream_append_turn_text()).
+ *
+ * Returns: (transfer full) (nullable): the joined text, NULL when empty
+ */
+static gchar *
+cc_turn_join_texts(GPtrArray *texts)
 {
-    JsonNode *content = json_object_get_member(msg_obj, "content");
-    const gchar *text = NULL;
+    g_autoptr(GString) joined = NULL;
+    guint i;
 
-    if (content == NULL)
-        return FALSE;
+    if (texts->len == 0)
+        return NULL;
 
-    if (JSON_NODE_HOLDS_VALUE(content) &&
-        json_node_get_value_type(content) == G_TYPE_STRING)
+    joined = g_string_new(NULL);
+    for (i = 0; i < texts->len; i++)
     {
-        text = json_node_get_string(content);
+        if (joined->len > 0)
+            g_string_append(joined, "\n\n");
+        g_string_append(joined, g_ptr_array_index(texts, i));
     }
-    else if (JSON_NODE_HOLDS_ARRAY(content))
+
+    return g_string_free(g_steal_pointer(&joined), FALSE);
+}
+
+/* Each text a block of its own, in order. */
+static void
+cc_response_add_texts(
+    AiResponse *response,
+    GPtrArray  *texts
+){
+    guint i;
+
+    for (i = 0; i < texts->len; i++)
     {
-        JsonArray *blocks = json_node_get_array(content);
+        g_autoptr(AiTextContent) content =
+            ai_text_content_new(g_ptr_array_index(texts, i));
+
+        ai_response_add_content_block(response,
+            (AiContentBlock *)g_steal_pointer(&content));
+    }
+}
+
+/*
+ * The transcript of a non-streaming run.
+ *
+ * @envelope: the result envelope the response is built from -- the first
+ *            result that failed, else the last; for output that is one
+ *            JSON object, that object, whatever it is
+ * @texts:    the reply's text blocks, in order, as the stream parser
+ *            would have added them for the same lines; empty for a lone
+ *            envelope, whose "result" is then the text
+ *
+ * Built by cc_transcript_read(), which touches nothing but the output it
+ * is given, so it can run on a worker thread: a transcript holds every
+ * tool result of the turn and can be large, and the async path must not
+ * parse it on the main loop.
+ */
+struct _CcTranscript
+{
+    JsonNode  *envelope;
+    GPtrArray *texts;
+};
+
+static void
+cc_transcript_free(CcTranscript *transcript)
+{
+    if (transcript == NULL)
+        return;
+
+    g_clear_pointer(&transcript->envelope, json_node_unref);
+    g_ptr_array_unref(transcript->texts);
+    g_free(transcript);
+}
+
+static void
+cc_transcript_set_envelope(
+    CcTranscript *transcript,
+    JsonObject   *obj
+){
+    g_clear_pointer(&transcript->envelope, json_node_unref);
+    transcript->envelope = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(transcript->envelope, obj);
+}
+
+/*
+ * One line of a transcript.  The same turn rules as the stream parser:
+ * see ai_claude_code_client_parse_stream_events().
+ */
+static void
+cc_transcript_take_line(
+    CcTranscript *transcript,
+    CcRunState   *state,
+    JsonObject   *obj
+){
+    const gchar *type = ai_json_get_string(obj, "type", NULL);
+
+    if (g_strcmp0(type, "assistant") == 0)
+    {
+        JsonObject *msg_obj = ai_json_get_object(obj, "message");
+
+        if (msg_obj != NULL)
+            cc_turn_note_assistant(state, obj, msg_obj);
+    }
+    else if (g_strcmp0(type, "user") == 0)
+    {
+        /* Our own words echoed back are not a boundary of the model's. */
+        if (!ai_json_get_boolean(obj, "isReplay", FALSE) &&
+            ai_json_get_object(obj, "message") != NULL)
+            cc_turn_close_stretch(state);
+    }
+    else if (g_strcmp0(type, "result") == 0)
+    {
+        g_autoptr(GPtrArray) texts = NULL;
+        g_autofree gchar *joined = NULL;
+
+        /* A failed turn is the answer, and nothing after it changes that. */
+        if (transcript->envelope != NULL &&
+            ai_json_get_boolean(json_node_get_object(transcript->envelope),
+                                "is_error", FALSE))
+            return;
+
+        cc_transcript_set_envelope(transcript, obj);
+
+        if (ai_json_get_boolean(obj, "is_error", FALSE))
+            return;
+
+        state->results++;
+        texts = cc_turn_take_texts(state,
+                                   ai_json_get_string(obj, "result", NULL));
+
+        if (state->results == 1)
+        {
+            guint i;
+
+            for (i = 0; i < texts->len; i++)
+                g_ptr_array_add(transcript->texts,
+                                g_strdup(g_ptr_array_index(texts, i)));
+            return;
+        }
+
+        /* A later turn: appended to the last block (VENTURE #58). */
+        joined = cc_turn_join_texts(texts);
+        if (joined == NULL)
+            return;
+
+        if (transcript->texts->len > 0)
+        {
+            guint last = transcript->texts->len - 1;
+            gchar *both = g_strconcat(g_ptr_array_index(transcript->texts,
+                                                        last),
+                                      "\n\n", joined, NULL);
+
+            g_free(g_ptr_array_index(transcript->texts, last));
+            g_ptr_array_index(transcript->texts, last) = both;
+        }
+        else
+        {
+            g_ptr_array_add(transcript->texts, g_steal_pointer(&joined));
+        }
+    }
+}
+
+/*
+ * Reads a non-streaming run's stdout: one JSON object (a lone envelope),
+ * a JSON array of lines, or stream-json -- one JSON object per line.
+ * Never accepts a transcript with no result line in it: a run cut off
+ * part way has no answer to give.
+ *
+ * Thread-safe: reads @output and nothing else.
+ *
+ * Returns: (transfer full) (nullable): the transcript, or NULL with
+ *          @error set
+ */
+static CcTranscript *
+cc_transcript_read(
+    const gchar *output,
+    GError     **error
+){
+    g_autoptr(JsonParser) parser = json_parser_new();
+    CcTranscript *transcript;
+    CcRunState *state;
+    JsonNode *root = NULL;
+
+    transcript = g_new0(CcTranscript, 1);
+    transcript->texts = g_ptr_array_new_with_free_func(g_free);
+    state = cc_run_state_new();
+
+    if (json_parser_load_from_data(parser, output, -1, NULL))
+        root = json_parser_get_root(parser);
+
+    if (root != NULL && JSON_NODE_HOLDS_OBJECT(root))
+    {
+        /* A lone envelope, or a lone something-else for the caller to judge. */
+        cc_transcript_set_envelope(transcript, json_node_get_object(root));
+    }
+    else if (root != NULL && JSON_NODE_HOLDS_ARRAY(root))
+    {
+        JsonArray *lines = json_node_get_array(root);
         guint i;
 
-        for (i = 0; text == NULL && i < json_array_get_length(blocks); i++)
+        for (i = 0; i < json_array_get_length(lines); i++)
         {
-            JsonNode *node = json_array_get_element(blocks, i);
-            JsonObject *block;
+            JsonNode *node = json_array_get_element(lines, i);
 
-            if (!JSON_NODE_HOLDS_OBJECT(node))
+            if (JSON_NODE_HOLDS_OBJECT(node))
+                cc_transcript_take_line(transcript, state,
+                                        json_node_get_object(node));
+        }
+    }
+    else
+    {
+        g_auto(GStrv) lines = g_strsplit(output, "\n", -1);
+        guint i;
+
+        for (i = 0; lines[i] != NULL; i++)
+        {
+            g_autoptr(JsonParser) line_parser = NULL;
+            JsonObject *obj;
+
+            if (lines[i][0] == '\0')
                 continue;
-            block = json_node_get_object(node);
-            if (g_strcmp0(ai_json_get_string(block, "type", NULL),
-                          "text") == 0)
-                text = ai_json_get_string(block, "text", NULL);
+
+            line_parser = json_parser_new();
+            if (!json_parser_load_from_data(line_parser, lines[i], -1, NULL))
+                continue;
+
+            /* A bare `null` line has no root: ai_json_root_object() says so. */
+            obj = ai_json_root_object(line_parser);
+            if (obj != NULL)
+                cc_transcript_take_line(transcript, state, obj);
         }
     }
 
-    return text != NULL && g_str_has_prefix(text, "Stop hook feedback:");
+    cc_run_state_free(state);
+
+    if (transcript->envelope == NULL)
+    {
+        cc_transcript_free(transcript);
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_CLI_PARSE_ERROR,
+                            "Expected a Claude result JSON object");
+        return NULL;
+    }
+
+    return transcript;
 }
+
+/*
+ * The response a transcript makes, with what it tells the client --
+ * session id, cost, compaction -- applied.  Runs on the caller's thread.
+ */
+static AiResponse *
+cc_response_from_transcript(
+    AiClaudeCodeClient *self,
+    CcTranscript       *transcript,
+    GError            **error
+){
+    AiCliClient *client = AI_CLI_CLIENT(self);
+    JsonObject *obj = json_node_get_object(transcript->envelope);
+    const gchar *type;
+    const gchar *result_text;
+    const gchar *session_id;
+    gdouble total_cost;
+    gint64 total_micros;
+    g_autoptr(AiResponse) response = NULL;
+
+    /* Check type */
+    type = ai_json_get_string(obj, "type", "");
+    if (g_strcmp0(type, "result") != 0)
+    {
+        /* Check for error */
+        if (json_object_has_member(obj, "error"))
+        {
+            /*
+             * Presence, not shape, decides an error envelope: a CLI that
+             * answered {"error": 500} has still said it failed, and the
+             * generic wording is a better answer than a critical.
+             */
+            const gchar *err_msg = ai_json_get_string(obj, "error",
+                                                      "Unknown error");
+            g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
+                        "CLI error: %s", err_msg);
+        }
+        else
+        {
+            g_set_error(error, AI_ERROR, AI_ERROR_CLI_PARSE_ERROR,
+                        "Unexpected response type: %s", type);
+        }
+        return NULL;
+    }
+
+    /*
+     * "is_error": true is Claude Code saying the turn failed: a login that
+     * is gone, an API error, a run cut off at --max-turns. It still writes
+     * a result line, with the reason in "errors" or "result", and exits 1.
+     * An empty "result" here is no answer to re-prompt for.
+     */
+    if (ai_json_get_boolean(obj, "is_error", FALSE))
+    {
+        ai_cli_client_set_line_error(obj, NULL, error);
+        return NULL;
+    }
+
+    /* Create response */
+    session_id = ai_json_get_string(obj, "session_id", "");
+    response = ai_response_new(session_id, ai_cli_client_get_model(client));
+    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+
+    /* Store session ID for continuity - ONLY if persistence is enabled */
+    if (session_id[0] != '\0' && ai_cli_client_get_session_persistence(client))
+    {
+        ai_cli_client_set_session_id(client, session_id);
+    }
+
+    /*
+     * Parse result text. structured_output wins when present; see
+     * cc_add_structured_output().
+     */
+    result_text = ai_json_get_string(obj, "result", "");
+    if (!cc_add_structured_output(response, obj))
+    {
+        if (transcript->texts->len > 0)
+        {
+            /* Every stretch the turn wrote (ai-glib #23). */
+            cc_response_add_texts(response, transcript->texts);
+        }
+        else if (result_text[0] != '\0')
+        {
+            g_autoptr(AiTextContent) content = ai_text_content_new(result_text);
+            ai_response_add_content_block(response, (AiContentBlock *)g_steal_pointer(&content));
+        }
+        else
+        {
+            /*
+             * Empty result — Claude finished with tool calls but produced no
+             * text summary. Store a flag so the completion callback can attempt
+             * a re-prompt for synthesized text. If that also fails we return
+             * this generic message as a last resort.
+             */
+            g_free(self->last_tool_summary);
+            self->last_tool_summary = g_strdup(
+                "(completed tool operations — no text summary was provided)");
+        }
+    }
+
+    /* Parse usage and check for context compaction */
+    {
+        JsonObject *usage_obj = ai_json_get_object(obj, "usage");
+
+        if (usage_obj != NULL)
+        {
+            gint input_tokens =
+                (gint)ai_json_get_int(usage_obj, "input_tokens", 0);
+            gint output_tokens =
+                (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
+            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens,
+                                                    output_tokens);
+
+            ai_response_set_usage(response, usage);
+            check_and_emit_compaction(self, input_tokens);
+        }
+    }
+
+    total_cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
+    total_micros = ai_cli_client_cost_micros(total_cost);
+    if (total_micros >= 0) {
+        self->total_cost = total_cost;
+        ai_response_set_session_cost_micros(response, total_micros);
+    }
+
+    return (AiResponse *)g_steal_pointer(&response);
+}
+
 
 static gint
 cc_compare_strings(gconstpointer a, gconstpointer b)
@@ -2184,7 +2491,7 @@ ai_claude_code_client_parse_stream_events(
         cc_note_session_limit(self, msg_obj);
 
         if (response != NULL)
-            cc_note_said(cc_run_state(response), msg_obj);
+            cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);
 
         msg_type = ai_json_get_string(msg_obj, "type", NULL);
 
@@ -2227,26 +2534,16 @@ ai_claude_code_client_parse_stream_events(
         if (msg_obj != NULL)
         {
             /*
-             * A Stop hook that blocked: the CLI goes on with the turn the
-             * model had ended, and what it says next -- often "ok" --
-             * becomes the whole of "result".  What the model had said
-             * before the block is kept, so it is not lost to that
-             * acknowledgement (clawtilla VENTURE #231).  Any other user
-             * line (tool results) starts a new stretch of the turn.
+             * A boundary in the turn's text.  Tool results, and the
+             * "Stop hook feedback:" a blocking Stop hook sends: the CLI
+             * goes on with the turn the model had ended, and what it says
+             * next -- often "ok" -- becomes the whole of "result".  What
+             * the model had said before is its own block, so it is not
+             * lost to that acknowledgement (clawtilla VENTURE #231,
+             * ai-glib #23).
              */
             if (response != NULL)
-            {
-                CcRunState *state = cc_run_state(response);
-
-                if (cc_is_stop_hook_feedback(msg_obj) && state->said->len > 0)
-                {
-                    if (state->before_hook->len > 0)
-                        g_string_append(state->before_hook, "\n\n");
-                    g_string_append_len(state->before_hook, state->said->str,
-                                        (gssize)state->said->len);
-                }
-                g_string_truncate(state->said, 0);
-            }
+                cc_turn_close_stretch(cc_run_state(response));
 
             cc_note_turn_line(response, out_events);
             cc_note_tool_outputs(msg_obj, response);
@@ -2316,6 +2613,7 @@ ai_claude_code_client_parse_stream_events(
         JsonObject *usage_obj;
         gdouble session_total;
         CcRunState *state;
+        g_autoptr(GPtrArray) texts = NULL;
 
         /* A failed turn: see ai_claude_code_client_parse_json_output(). */
         if (ai_json_get_boolean(obj, "is_error", FALSE))
@@ -2335,9 +2633,18 @@ ai_claude_code_client_parse_stream_events(
         }
 
         /*
-         * structured_output wins when present. Adding a content block
+         * The turn's text: every stretch it wrote, a block each and in
+         * order, with "result" -- which is only the turn's last message
+         * -- as the fallback when it wrote none (ai-glib #23).  Taken
+         * here, whatever wins below, so the next turn starts afresh.
+         */
+        texts = cc_turn_take_texts(state, result_text);
+
+        /*
+         * structured_output wins when present.  Adding content blocks
          * here also stops stream_run_complete() from flushing the
-         * accumulated deltas as a second copy of the same JSON.
+         * accumulated deltas as a second copy of the same text: the
+         * parser assembles this response, not the deltas.
          *
          * A later turn's result is the exception to "only when there is
          * no block yet".  That guard exists so the first result does
@@ -2345,7 +2652,8 @@ ai_claude_code_client_parse_stream_events(
          * to the second result too it threw away every turn after the
          * first -- the report a background sub-agent's notification
          * produced, the answer to a late steer -- while the reader went
-         * on reading them to EOF.  VENTURE #58.
+         * on reading them to EOF.  VENTURE #58.  A later turn is
+         * appended to the last block as one piece, as it always was.
          */
         if (cc_add_structured_output(response, obj))
         {
@@ -2353,37 +2661,13 @@ ai_claude_code_client_parse_stream_events(
         }
         else if (state->results > 1)
         {
-            ai_cli_stream_append_turn_text(response, result_text);
-        }
-        else if (state->before_hook->len > 0 &&
-                 ai_response_get_content_blocks(response) == NULL)
-        {
-            /*
-             * The turn a Stop hook continued: "result" is only what was
-             * said after the block.  The reply is the answer from before
-             * it, then that, in one block, so a caller settling on the
-             * reply's last part does not settle on the acknowledgement
-             * alone (clawtilla VENTURE #231).
-             */
-            g_autoptr(GString) joined = g_string_new(state->before_hook->str);
-            g_autoptr(AiTextContent) content = NULL;
+            g_autofree gchar *joined = cc_turn_join_texts(texts);
 
-            if (result_text != NULL && result_text[0] != '\0' &&
-                g_strcmp0(result_text, state->before_hook->str) != 0)
-            {
-                g_string_append(joined, "\n\n");
-                g_string_append(joined, result_text);
-            }
-            content = ai_text_content_new(joined->str);
-            ai_response_add_content_block(response,
-                (AiContentBlock *)g_steal_pointer(&content));
+            ai_cli_stream_append_turn_text(response, joined);
         }
-        else if (result_text != NULL && result_text[0] != '\0' &&
-                 ai_response_get_content_blocks(response) == NULL)
+        else if (ai_response_get_content_blocks(response) == NULL)
         {
-            g_autoptr(AiTextContent) content = ai_text_content_new(result_text);
-            ai_response_add_content_block(response,
-                (AiContentBlock *)g_steal_pointer(&content));
+            cc_response_add_texts(response, texts);
         }
 
         /*
@@ -2394,8 +2678,6 @@ ai_claude_code_client_parse_stream_events(
         state->after_result = TRUE;
         state->steered = FALSE;
         g_string_truncate(state->finished, 0);
-        g_string_truncate(state->said, 0);
-        g_string_truncate(state->before_hook, 0);
 
         if (g_hash_table_size(state->open_tasks) > 0)
         {
@@ -3352,29 +3634,26 @@ fork_turn_failed(ChatAsyncData *data)
                                     g_steal_pointer(&data->fork_turn), NULL);
 }
 
+/*
+ * The rest of an async turn once its output has been read: the exit
+ * status, the response, the summary re-prompt.  On the main loop, with
+ * the transcript already parsed on a worker.
+ *
+ * @transcript: (nullable): the run's stdout read, NULL when there was
+ *              none or it held no result line
+ * @read_error: (nullable): why it could not be read
+ * @had_output: whether the run wrote anything to stdout
+ */
 static void
-on_chat_communicate_complete(
-    GObject      *source,
-    GAsyncResult *result,
-    gpointer      user_data
+chat_turn_settle(
+    ChatAsyncData *data,
+    const gchar   *stderr_data,
+    CcTranscript  *transcript,
+    GError        *read_error,
+    gboolean       had_output
 ){
-    ChatAsyncData *data = user_data;
     g_autoptr(GError) error = NULL;
-    g_autofree gchar *stdout_data = NULL;
-    g_autofree gchar *stderr_data = NULL;
-    AiCliClientClass *klass;
     AiResponse *response;
-
-    if (!ai_subprocess_communicate_tail_finish(G_SUBPROCESS(source), result,
-                                               &stdout_data, &stderr_data, &error))
-    {
-		/* Cancelling communication closes pipes but does not terminate the child. */
-		g_subprocess_force_exit(G_SUBPROCESS(source));
-        fork_turn_failed(data);
-        g_task_return_error(data->task, g_steal_pointer(&error));
-        chat_async_data_free(data);
-        return;
-    }
 
     /* Check exit status */
     if (!g_subprocess_get_successful(data->subprocess))
@@ -3422,13 +3701,12 @@ on_chat_communicate_complete(
          * Claude Code says why a turn failed in its result line on stdout,
          * with stderr empty. The parser's error is that reason.
          */
-        if (stdout_data != NULL && stdout_data[0] != '\0')
+        if (transcript != NULL)
         {
             g_autoptr(AiResponse) parsed = NULL;
 
-            klass = AI_CLI_CLIENT_GET_CLASS(data->client);
-            parsed = klass->parse_json_output(AI_CLI_CLIENT(data->client),
-                                              stdout_data, &error);
+            parsed = cc_response_from_transcript(data->client, transcript,
+                                                 &error);
             if (parsed == NULL &&
                 g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
             {
@@ -3467,7 +3745,7 @@ on_chat_communicate_complete(
     }
 
     /* Parse output */
-    if (stdout_data == NULL || stdout_data[0] == '\0')
+    if (!had_output)
     {
         fork_turn_failed(data);
         g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_CLI_PARSE_ERROR,
@@ -3476,8 +3754,18 @@ on_chat_communicate_complete(
         return;
     }
 
-    klass = AI_CLI_CLIENT_GET_CLASS(data->client);
-    response = klass->parse_json_output(AI_CLI_CLIENT(data->client), stdout_data, &error);
+    if (transcript == NULL)
+    {
+        fork_turn_failed(data);
+        g_task_return_error(data->task, read_error != NULL
+            ? g_error_copy(read_error)
+            : g_error_new_literal(AI_ERROR, AI_ERROR_CLI_PARSE_ERROR,
+                                  "Expected a Claude result JSON object"));
+        chat_async_data_free(data);
+        return;
+    }
+
+    response = cc_response_from_transcript(data->client, transcript, &error);
 
     if (response == NULL)
     {
@@ -3524,6 +3812,110 @@ on_chat_communicate_complete(
 
     g_task_return_pointer(data->task, response, g_object_unref);
     chat_async_data_free(data);
+}
+
+/*
+ * A turn's output on its way to a worker and back: the turn, and the
+ * stderr the settle step still reads.  The stdout itself is the read
+ * task's task data.
+ */
+typedef struct
+{
+    ChatAsyncData *data;
+    gchar         *stderr_data;
+} ChatReadData;
+
+/*
+ * Worker: parse a turn's stdout.  A stream-json transcript holds every
+ * tool result of the turn and can run to megabytes, so it is not parsed
+ * on the main loop.  cc_transcript_read() touches nothing but the string.
+ */
+static void
+chat_read_transcript_thread(
+    GTask        *task,
+    gpointer      source_object,
+    gpointer      task_data,
+    GCancellable *cancellable
+){
+    GError *error = NULL;
+    CcTranscript *transcript;
+
+    (void)source_object;
+    (void)cancellable;
+
+    transcript = cc_transcript_read((const gchar *)task_data, &error);
+    if (transcript == NULL)
+        g_task_return_error(task, error);
+    else
+        g_task_return_pointer(task, transcript,
+                              (GDestroyNotify)cc_transcript_free);
+}
+
+/* Back on the turn's own context with the transcript: settle the turn. */
+static void
+on_chat_transcript_read(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
+){
+    ChatReadData *read = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(CcTranscript) transcript = NULL;
+
+    (void)source;
+
+    transcript = g_task_propagate_pointer(G_TASK(result), &error);
+    chat_turn_settle(read->data, read->stderr_data, transcript, error, TRUE);
+
+    g_free(read->stderr_data);
+    g_free(read);
+}
+
+static void
+on_chat_communicate_complete(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
+){
+    ChatAsyncData *data = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *stdout_data = NULL;
+    g_autofree gchar *stderr_data = NULL;
+    ChatReadData *read;
+    GTask *read_task;
+
+    if (!ai_subprocess_communicate_tail_finish(G_SUBPROCESS(source), result,
+                                               &stdout_data, &stderr_data, &error))
+    {
+		/* Cancelling communication closes pipes but does not terminate the child. */
+		g_subprocess_force_exit(G_SUBPROCESS(source));
+        fork_turn_failed(data);
+        g_task_return_error(data->task, g_steal_pointer(&error));
+        chat_async_data_free(data);
+        return;
+    }
+
+    if (stdout_data == NULL || stdout_data[0] == '\0')
+    {
+        chat_turn_settle(data, stderr_data, NULL, NULL, FALSE);
+        return;
+    }
+
+    /*
+     * Parsed on a worker (ai-glib #23): the callback runs on the
+     * context this turn was started from, usually the main loop.  The
+     * read task is made here, so its callback comes back to the same
+     * context.
+     */
+    read = g_new0(ChatReadData, 1);
+    read->data = data;
+    read->stderr_data = g_steal_pointer(&stderr_data);
+
+    read_task = g_task_new(NULL, NULL, on_chat_transcript_read, read);
+    g_task_set_source_tag(read_task, on_chat_communicate_complete);
+    g_task_set_task_data(read_task, g_steal_pointer(&stdout_data), g_free);
+    g_task_run_in_thread(read_task, chat_read_transcript_thread);
+    g_object_unref(read_task);
 }
 
 static void

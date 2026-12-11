@@ -64,7 +64,7 @@ ollama launch claude --model <model-after-prefix> -- <the claude args>
 For example, model =ollama/glm-5.2:cloud= produces:
 
 #+begin_example
-ollama launch claude --model glm-5.2:cloud -- --print --output-format json ...
+ollama launch claude --model glm-5.2:cloud -- --print --output-format stream-json --verbose ...
 #+end_example
 
 Notes:
@@ -225,12 +225,32 @@ ai_streamable_chat_stream_async(
 ** CLI Invocation Details
 *** Non-Streaming
 #+begin_src sh
-claude --print --output-format json \
+claude --print --output-format stream-json --verbose \
     --model sonnet \
     --system-prompt-file /tmp/ai-glib-system-prompt-XXXXXX \
     --no-session-persistence \
     "user prompt"
 #+end_src
+
+Since ai-glib #23 a non-streaming turn reads stream-json too, the same
+lines a streamed turn reads, and not =--output-format json=: that writes
+only the =result= envelope, whose ="result"= is the turn's *last*
+assistant message, so a turn that answered, called a tool and then said
+one more line came back as that line.  See "A turn's text" below for how
+the lines become the response.  =--include-partial-messages=,
+=--include-hook-events= and =--forward-subagent-text= are still passed
+only for a streamed turn (or a turn with images, which always read
+stream-json), so a plain non-streaming command line gains =--verbose= and
+nothing else.  The summary re-prompt (a turn that ended with no text at
+all) still asks for =--output-format json=; a lone envelope is read as
+it always was.
+
+On =ai_provider_chat_async()= the output is parsed on a worker thread
+(=g_task_run_in_thread()=), not in the subprocess callback: a stream-json
+transcript holds every tool result of the turn and can run to megabytes.
+Only building the response from what was read -- session id, cost,
+compaction -- happens back on the caller's context.  =chat_sync()= parses
+on the calling thread, which is already blocked on the run.
 
 *** Why the system prompt goes in a file
 
@@ -351,6 +371,44 @@ Session id is still captured from any =system= line that carries one,
 including the dropped heartbeats, so a run interrupted mid-think can
 still be resumed.
 
+*** A turn's text (since ai-glib #23)
+A turn is often more than one message: the model says what it is about
+to do, calls a tool, and then answers; or it answers, a =Stop= hook
+blocks, and it says "ok".  The =result= line's ="result"= is only the
+*last* of those messages.  Until #23 that was the response's text on the
+non-streaming path, and on the streamed path too, because the parser
+added it as a block at the =result= line and the deltas the run had
+accumulated were then never flushed.
+
+Now the parser assembles the turn's text itself, from the =assistant=
+lines, and the response has one text block per *stretch* of text, in
+order:
+
+| Line                                         | Effect on the turn's text                                   |
+|----------------------------------------------+-------------------------------------------------------------|
+| =assistant=, a =text= block                  | appended to the open stretch (a blank line between two)     |
+| =assistant=, a =tool_use= block              | closes the stretch: the text before it is one block         |
+| =user= (tool results, =Stop hook feedback:=) | closes the stretch                                          |
+| =user= with =isReplay= (a steer's echo)      | nothing: our own words, not a boundary of the model's       |
+| =assistant= with =parent_tool_use_id= set    | nothing: a sub-agent's text (=forward-subagent-text=)        |
+| =result= (the first)                         | the closed stretches become the blocks; ="result"= only if there are none |
+| =result= (a later one)                       | that turn's stretches, joined, are appended to the last block (below) |
+
+=structured_output= still wins over all of it.  The deltas
+(=AI_EVENT_TEXT_DELTA=, ::delta) are unchanged; because the parser has
+added the blocks, the run does not also flush its accumulated deltas.  A
+stream that ends with no =result= line at all still gets the accumulated
+deltas as one block, as before.  The non-streaming reader
+(=cc_transcript_read()=) runs the same functions over the same lines, so
+the two paths cannot disagree.
+
+*Consequence for consumers that send one message per block.*  libreclaw
+does (=lc-app.c=, its segments loop): a Claude Code turn that writes text,
+calls a tool and answers now arrives as two messages, the way a Grok turn
+already did (=ai_cli_client_set_splits_text_at_tool_use()=).  That is the
+intent.  A consumer that settles on a reply part has to tell the parts
+apart; clawtilla does that since VENTURE #194 (=daemon-reply-parts.c=).
+
 *** Background work and late turns
 Claude Code can end a turn -- write its =result= line -- while work it
 started is still running: a sub-agent launched in the background (the
@@ -372,8 +430,8 @@ What a streamed run does now:
 |------------------------------------------+--------------------------------------------------------------------------------------------|
 | =system= / =task_started=                | the task is tracked as open background work, unless it says =awaited= or =is_backgrounded: false= |
 | =system= / =task_notification=           | that task is no longer open, whatever its =status=                                         |
-| =result= (the first)                     | as before: its text is the response's text block                                           |
-| =result= (a later one)                   | its text is *appended* to that block after a blank line -- one run is one answer            |
+| =result= (the first)                     | the turn's text blocks (see "A turn's text" above)                                         |
+| =result= (a later one)                   | that turn's text is *appended* to the last block after a blank line -- one run is one answer |
 | =result= with tasks still open           | the run keeps reading, for at most =background-wait-ms=                                    |
 | first =assistant= / =user= / =stream_event= line after a =result= | =AI_EVENT_TURN_CONTINUED=, once, its text saying why (the work that finished, or a late steer) |
 
@@ -399,14 +457,11 @@ from Claude Code 2.x (=tests/fixtures/claude-code-stop-hook-block.jsonl=):
 
 Until 0.18.2 the reply was ="ok"= alone: a person in Matrix saw "ok", and a
 clawtilla task settled with "ok" as its result (clawtilla VENTURE #231).
-Now the parser keeps the text of the assistant messages since the last
-=user= line, and on =Stop hook feedback:= sets it aside; the first
-=result= of a run that was continued that way is that text, a blank line,
-then ="result"= (unless the two are the same) -- *one* block, so a
-consumer settling on a reply's last part settles on the answer, not the
-acknowledgement.  A turn no hook blocked is ="result"= exactly, as before;
-tool results end a stretch of text without setting it aside.  A later
-turn's =result= (above) is appended as it always was.
+0.18.2 joined the answer and the acknowledgement into one block.  Since
+ai-glib #23 the hook's =user= line is a boundary like any other (see "A
+turn's text" above): the reply is two blocks, the answer and then "ok",
+in that order.  A later turn's =result= (above) is appended as it always
+was.
 
 **** The bound: =background-wait-ms=
 A background task that never reports back must not hold the session for
@@ -435,9 +490,10 @@ is the only answer there is. =0= waits as long as the CLI runs; then only
 =GCancellable= still stops the run at once, and the wait never fires into
 a finished run.
 
-Only the streamed path does this. =chat_sync= and the one-shot JSON path
-parse a single =result=; they are unchanged. Other CLI backends never arm
-the wait.
+Only the streamed path does this. =chat_sync= and the one-shot path read
+the CLI's output to EOF, bounded by =process-timeout-ms= alone; since
+ai-glib #23 they read every =result= in it the same way (a later turn is
+appended). Other CLI backends never arm the wait.
 
 **** Stopping the CLI and its jobs
 Killing only the CLI's pid left its background jobs running with no
@@ -474,7 +530,8 @@ is absent), so the failure can be shown by building the test against a
 copy of the tree at the previous commit.
 
 ** Response Format
-The Claude Code CLI returns JSON in the following format:
+Every run ends with a result envelope (non-streaming runs write the
+turn's other lines before it; see "A turn's text"):
 
 #+begin_src json
 {

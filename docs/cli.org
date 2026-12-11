@@ -289,13 +289,13 @@ $ echo "Write a haiku about C" | ai -p openai --stream
 Verify the Ollama transport without running anything (=--dry-run=):
 #+begin_example
 $ ai -p claude-code -m ollama/glm-5.2:cloud --dry-run "hi"
-/usr/bin/ollama launch claude --model glm-5.2:cloud -- --print --output-format json ...
+/usr/bin/ollama launch claude --model glm-5.2:cloud -- --print --output-format stream-json --verbose ...
 
 $ ai -p claude-tmux -m ollama/glm-5.2:cloud --dry-run "hi"
 tmux -L ai-glib new-session -d -s ai-glib-dry-run -c <cwd> -- ollama launch claude --model glm-5.2:cloud -- --session-id <session-id> --settings <settings.json>
 
 $ ai -p claude-code -m sonnet --dry-run "hi"
-/path/to/claude --print --output-format json --model sonnet ...
+/path/to/claude --print --output-format stream-json --verbose --model sonnet ...
 
 $ ai -p grok-build -m grok-4.7 --effort low --dry-run "hi"
 /path/to/grok --prompt-file /dev/stdin --output-format json --model grok-4.7 --verbatim --reasoning-effort low
