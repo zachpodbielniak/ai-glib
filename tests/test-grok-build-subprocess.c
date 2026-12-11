@@ -1425,6 +1425,75 @@ test_stderr_tail_is_bounded(void)
 	stub_free(stub);
 }
 
+/*
+ * A failed prompt in grok's json output: the reason as "error", exit 1.
+ * Both paths report it as the CLI's own error -- not as an empty answer,
+ * not re-prompted for a summary, and not as the raw object.
+ */
+#define STUB_JSON_FAILED_PROMPT \
+	"{\"sessionId\":\"s\",\"error\":\"API error (status 403 Forbidden): " \
+	"permission-denied: I'm sorry, I can't help with that request.\"}\n"
+
+static void
+assert_failed_prompt(Stub *stub, const GError *error)
+{
+	g_autofree gchar *count = stub_read(stub, "count");
+
+	g_assert_nonnull(error);
+	g_assert_true(g_str_has_prefix(error->message,
+		"CLI error: API error (status 403 Forbidden): permission-denied: "
+		"I'm sorry, I can't help with that request."));
+	g_assert_nonnull(strstr(error->message, "(exit 1)"));
+	g_assert_null(strstr(error->message, "\"error\""));
+	g_assert_cmpstr(count, ==, "1\n");
+}
+
+static void
+test_sync_json_error_member(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(AiGrokBuildClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	g_autoptr(GError) error = NULL;
+	AiResponse *resp;
+
+	stub_set(stub, "stdout", STUB_JSON_FAILED_PROMPT);
+	stub_set(stub, "exit", "1\n");
+	resp = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), messages,
+	                               NULL, &error);
+
+	g_assert_null(resp);
+	assert_failed_prompt(stub, error);
+
+	g_list_free(messages);
+	stub_free(stub);
+}
+
+static void
+test_async_json_error_member(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(AiGrokBuildClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	AsyncCtx ctx;
+
+	stub_set(stub, "stdout", STUB_JSON_FAILED_PROMPT);
+	stub_set(stub, "exit", "1\n");
+	async_ctx_init(&ctx);
+	ai_provider_chat_async(AI_PROVIDER(client), messages, NULL, 4096,
+	                       NULL, NULL, on_chat_done, &ctx);
+	async_ctx_run(&ctx);
+
+	g_assert_null(ctx.response);
+	assert_failed_prompt(stub, ctx.error);
+
+	async_ctx_clear(&ctx);
+	g_list_free(messages);
+	stub_free(stub);
+}
+
 int
 main(
 	int   argc,
@@ -1493,6 +1562,11 @@ main(
 	                test_sync_403_keeps_reason_and_adds_exit);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stderr-tail-is-bounded",
 	                test_stderr_tail_is_bounded);
+
+	g_test_add_func("/ai-glib/grok-build-subprocess/sync/json-error-member",
+	                test_sync_json_error_member);
+	g_test_add_func("/ai-glib/grok-build-subprocess/async/json-error-member",
+	                test_async_json_error_member);
 
 	return g_test_run();
 }

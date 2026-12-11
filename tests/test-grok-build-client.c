@@ -1917,6 +1917,47 @@ test_grok_build_parse_stream_unknown_shapes(void)
 	g_assert_no_error(error);
 }
 
+/*
+ * grok's --output-format json carries a failed prompt's reason as a
+ * top-level "error" string, with no "type" and no "is_error", and exits
+ * 1 (grok 1.0.106's own docs).  It is a failed turn, not an empty answer
+ * (VENTURE #205).
+ */
+#define GROK_JSON_FAILED_PROMPT \
+	"{\"sessionId\":\"s\",\"error\":\"API error (status 403 Forbidden): " \
+	"permission-denied: I'm sorry, I can't help with that request.\"}"
+
+static void
+test_grok_build_parse_json_error_member(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(GError) error = NULL;
+	AiResponse *resp;
+
+	resp = parse_json(client, GROK_JSON_FAILED_PROMPT, &error);
+
+	g_assert_null(resp);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_cmpstr(error->message, ==,
+		"CLI error: API error (status 403 Forbidden): permission-denied: "
+		"I'm sorry, I can't help with that request.");
+}
+
+/* The same line on the stream is a failed turn there too. */
+static void
+test_grok_build_parse_stream_error_member(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(AiResponse) resp = ai_response_new("", "grok-4.6");
+	g_autofree gchar *delta = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(parse_stream(client, GROK_JSON_FAILED_PROMPT, resp,
+	                            &delta, &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_nonnull(strstr(error->message, "permission-denied: I'm sorry"));
+}
+
 int
 main(
 	int   argc,
@@ -2117,6 +2158,11 @@ main(
 	                test_grok_build_parse_stream_result_wrong_types);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/unknown-shapes",
 	                test_grok_build_parse_stream_unknown_shapes);
+
+	g_test_add_func("/ai-glib/grok-build-client/parse/json-error-member",
+	                test_grok_build_parse_json_error_member);
+	g_test_add_func("/ai-glib/grok-build-client/parse-stream/error-member",
+	                test_grok_build_parse_stream_error_member);
 
 	return g_test_run();
 }
