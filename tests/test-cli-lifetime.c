@@ -1052,6 +1052,104 @@ test_stream_stop_after_reap_kills_grandchild(void)
 	g_assert_true(grand_gone);
 }
 
+/* ── The stream's tree kill runs off the caller's loop: #295 ─────── */
+
+static GThread *walk_thread;
+static gint     walk_started;
+static gint     walk_finished;
+static guint    ticks_during_walk;
+
+/* Stands in for a slow /proc: holds the walking thread for 1.5 s. */
+static void
+slow_walk_hook(void)
+{
+	walk_thread = g_thread_self();
+	g_atomic_int_set(&walk_started, 1);
+	g_usleep(1500 * 1000);
+	g_atomic_int_set(&walk_finished, 1);
+}
+
+static gboolean
+on_walk_tick(gpointer data)
+{
+	(void)data;
+
+	if (g_atomic_int_get(&walk_started) && !g_atomic_int_get(&walk_finished))
+		ticks_during_walk++;
+
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean
+walk_is_finished(gpointer data)
+{
+	gboolean *flag = data;
+
+	*flag = g_atomic_int_get(&walk_finished) != 0;
+	return *flag ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+}
+
+/*
+ * Stopping a streamed run walks /proc for the CLI's tree. That walk,
+ * and the wait for it, must not run on the caller's context: a timeout
+ * on that context keeps firing the whole time, and the run's callback
+ * arrives before the walk ends. The tree still dies.
+ */
+static void
+test_stream_stop_walks_off_the_caller(void)
+{
+	StreamLife life;
+	gboolean finished = FALSE;
+	gboolean done_before_walk_ended;
+	gboolean grand_gone;
+	guint tick_id;
+	guint poll_id;
+
+	walk_thread = NULL;
+	g_atomic_int_set(&walk_started, 0);
+	g_atomic_int_set(&walk_finished, 0);
+	ticks_during_walk = 0;
+
+	stream_life_setup(&life, "hang");
+	stream_life_start(&life);
+
+	if (!stream_life_wait_files(&life, FALSE))
+	{
+		g_test_message("the fake CLI never wrote its pids");
+		g_cancellable_cancel(life.cancellable);
+		(void)iterate_default_until(&life.done, 10000);
+		stream_life_teardown(&life);
+		g_assert_true(FALSE);
+		return;
+	}
+
+	ai_subprocess_set_walk_hook(slow_walk_hook);
+	tick_id = g_timeout_add(20, on_walk_tick, NULL);
+
+	g_cancellable_cancel(life.cancellable);
+	g_assert_true(iterate_default_until(&life.done, 10000));
+	done_before_walk_ended = !g_atomic_int_get(&walk_finished);
+
+	poll_id = g_timeout_add(20, walk_is_finished, &finished);
+	(void)iterate_default_until(&finished, 10000);
+	if (!finished)
+		g_source_remove(poll_id);
+	g_source_remove(tick_id);
+	ai_subprocess_set_walk_hook(NULL);
+
+	g_test_message("ticks during the 1.5 s walk: %u", ticks_during_walk);
+
+	wait_until_both_gone(&life.wait);
+	grand_gone = life.wait.grand_gone;
+	stream_life_teardown(&life);
+
+	g_assert_true(finished);
+	g_assert_true(walk_thread != NULL && walk_thread != g_thread_self());
+	g_assert_true(done_before_walk_ended);
+	g_assert_cmpuint(ticks_during_walk, >=, 20);
+	g_assert_true(grand_gone);
+}
+
 /* ── Spawned from a thread that exits ─────────────────────────────── */
 
 typedef struct
@@ -1165,6 +1263,8 @@ main(int argc, char *argv[])
 	                test_unref_after_reap_kills_grandchild);
 	g_test_add_func("/ai-glib/cli-lifetime/stream-stop-after-reap-kills-grandchild",
 	                test_stream_stop_after_reap_kills_grandchild);
+	g_test_add_func("/ai-glib/cli-lifetime/stream-stop-walks-off-the-caller",
+	                test_stream_stop_walks_off_the_caller);
 	g_test_add_func("/ai-glib/cli-lifetime/spawn-from-exiting-thread-survives",
 	                test_spawn_from_exiting_thread_survives);
 	g_test_add_func("/ai-glib/cli-lifetime/pdeathsig-kills-child-of-exited-thread",

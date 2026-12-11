@@ -80,6 +80,11 @@ Every CLI started through =ai_cli_client_create_launcher()= (that is every =ai_c
 
 On cancel of a synchronous communicate, on =process-timeout-ms=, and on dispose of the client, the library sends SIGTERM to that group and to every descendant and their groups, then SIGKILL after five seconds (=AI_SUBPROCESS_TREE_GRACE_MS=). The wait is a timeout source on the killer thread's own main context, so it still fires if the caller's loop has stopped, and it does not sleep on the caller's loop. Dispose does the =/proc= walk on a worker. A second kill of the same subprocess does not start a second SIGKILL thread.
 
+**** Nothing walks =/proc= on the caller's loop (VENTURE #295)
+A synchronous communicate's cancel or timeout, and a streamed run stopped by cancel, =process-timeout-ms=, a read error or =background-wait-ms=, all run on a main context the caller may be iterating. Those paths call =ai_subprocess_kill_tree_async()=: on the caller it sends SIGSTOP to the CLI and its process group (=killpg=/=kill=, or the pidfd of a reaped CLI) and returns; a worker reads =/proc=, sends SIGTERM to the tree, then SIGCONT to the same set so the stopped processes take the SIGTERM, and arms the SIGKILL pass. Dispose already walked on a worker.
+
+The immediate signal is SIGSTOP, not SIGTERM, on purpose. A CLI that dies before the walk reads =/proc= orphans what it started: a job in a session of its own (Claude Code's Bash commands) is reparented to init the moment the CLI exits, and the walk can no longer find it. A stopped CLI can neither exit nor start anything, so the walk sees the tree as it was when the caller asked. The tree is SIGTERMed a few milliseconds later than before, from the worker.
+
 That group kill is what reaches a grandchild. PDEATHSIG does not. A grandchild that has called =setsid= is reached only while this process is still alive to walk =/proc=; if this process is SIGKILLed during the five seconds, the direct child still dies and a grandchild that left the group can survive. The SIGTERM already went out before the wait.
 
 **** What is guaranteed when this process dies without cleaning up (VENTURE #302)

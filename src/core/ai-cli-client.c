@@ -4101,10 +4101,13 @@ stream_run_finish_once(
     if (run->steer != NULL)
         ai_cli_steer_channel_end(run->steer);
 
+    /* Stopped here, walked and signalled on a worker: this runs on the
+     * caller's main context, which must not read /proc (#295). */
     if (error != NULL)
     {
         g_cancellable_cancel(run->io_cancellable);
-        ai_subprocess_kill_tree(run->subprocess, AI_SUBPROCESS_TREE_GRACE_MS);
+        ai_subprocess_kill_tree_async(run->subprocess,
+                                      AI_SUBPROCESS_TREE_GRACE_MS);
     }
 
     /*
@@ -4375,7 +4378,7 @@ on_stream_background_timeout(gpointer user_data)
     stream_run_dispatch_event(run, event);
 
     g_cancellable_cancel(run->io_cancellable);
-    ai_subprocess_kill_tree(run->subprocess, AI_SUBPROCESS_TREE_GRACE_MS);
+    ai_subprocess_kill_tree_async(run->subprocess, AI_SUBPROCESS_TREE_GRACE_MS);
 
     stream_run_complete(run);
 

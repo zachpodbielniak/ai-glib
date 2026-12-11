@@ -79,29 +79,35 @@ static gboolean origin_signal_group_now(SubprocessOrigin *origin,
                                         gint              signum);
 
 /*
- * SIGTERM to the direct child without walking /proc.
+ * SIGSTOP to the child and its group, now, on the caller, without
+ * walking /proc: system calls only, safe on a main loop.  The
+ * ai_subprocess_kill_tree_async() worker walks the tree, sends SIGTERM
+ * and then SIGCONT, so the stopped processes take the SIGTERM.
+ *
+ * Why stop and not SIGTERM at once: a CLI that dies before the walk
+ * reads /proc orphans what it started -- Claude Code's Bash commands sit
+ * in sessions of their own, reparented to init the moment the CLI
+ * exits, and the walk can no longer find them.  A stopped CLI can
+ * neither exit nor start anything else, so the walk sees the tree as it
+ * was when the caller asked.
  *
  * killpg only when the child leads a group that is not the caller's.
  * A child that shares the caller's group (g_subprocess_newv does not
  * move it) is signalled by pid: killpg of that group would include
- * the caller.
+ * the caller.  A reaped child's group is reached through the pidfd
+ * recorded at spawn, never through the number.
  */
 static void
-signal_direct_child(GSubprocess *subprocess, gint signum)
+kill_tree_freeze(GSubprocess *subprocess)
 {
     const gchar *identifier;
     pid_t pid;
     pid_t pgid;
 
-    /*
-     * Reaped: the pid is gone, and may already be somebody else's.
-     * What the child left in its group is reached through the pidfd
-     * recorded at spawn, never through the number.
-     */
     identifier = g_subprocess_get_identifier(subprocess);
     if (identifier == NULL)
     {
-        (void)origin_signal_group_now(origin_get(subprocess), signum);
+        (void)origin_signal_group_now(origin_get(subprocess), SIGSTOP);
         return;
     }
 
@@ -111,19 +117,17 @@ signal_direct_child(GSubprocess *subprocess, gint signum)
 
     pgid = getpgid(pid);
     if (pgid > 1 && pgid == pid && pgid != getpgrp())
-        (void)killpg(pgid, signum);
+        (void)killpg(pgid, SIGSTOP);
     else
-        (void)kill(pid, signum);
+        (void)kill(pid, SIGSTOP);
 }
-
-static void ai_subprocess_kill_tree_async(GSubprocess *subprocess,
-                                          guint grace_ms);
 
 /*
  * First-stage escalation shared by the deadline and the caller's
- * cancellable: signal the child and its group now, then the rest of
- * the tree from a worker. The pipes get a short grace period to drain
- * before the reads are abandoned.
+ * cancellable: stop the child and its group now, then SIGTERM the
+ * whole tree from a worker (ai_subprocess_kill_tree_async()). The
+ * pipes get a short grace period to drain before the reads are
+ * abandoned.
  *
  * The /proc walk is not done here. This callback runs on the private
  * context that communicate is iterating, which a caller may drive from
@@ -137,7 +141,6 @@ bounded_comm_escalate(BoundedCommState *state)
     if (state->done || state->grace_armed)
         return;
 
-    signal_direct_child(state->subprocess, SIGTERM);
     ai_subprocess_kill_tree_async(state->subprocess,
                                   AI_SUBPROCESS_TREE_GRACE_MS);
 
@@ -1214,6 +1217,7 @@ typedef struct
     guint64           leader_start;
     gboolean          leader_known;
     guint             grace_ms;
+    gboolean          frozen;    /* kill_tree_freeze() stopped it first */
 } KillTree;
 
 static void
@@ -1693,6 +1697,26 @@ kill_tree_seed_orphan(KillTree *tree)
     return tree->members->len > 0 || before == GROUP_SIGNAL_SENT;
 }
 
+static void kill_tree_run(GSubprocess *subprocess, guint grace_ms,
+                          gboolean frozen);
+
+/*
+ * Whether there is anything a kill could reach: a pid, or a group the
+ * spawn recorded.  Without either a kill is not claimed, so a later one
+ * with more to go on is not refused.
+ */
+static gboolean
+kill_tree_worth_claiming(GSubprocess *subprocess)
+{
+    const gchar *identifier;
+
+    identifier = g_subprocess_get_identifier(subprocess);
+    if (identifier != NULL)
+        return g_ascii_strtoll(identifier, NULL, 10) > 1;
+
+    return origin_get(subprocess) != NULL;
+}
+
 /**
  * ai_subprocess_kill_tree: (skip)
  * @subprocess: a CLI child
@@ -1739,23 +1763,51 @@ ai_subprocess_kill_tree(
     GSubprocess *subprocess,
     guint        grace_ms
 ){
+    g_return_if_fail(G_IS_SUBPROCESS(subprocess));
+
+    if (!kill_tree_worth_claiming(subprocess))
+        return;
+
+    if (!kill_tree_claim(subprocess))
+        return;
+
+    kill_tree_run(subprocess, grace_ms, FALSE);
+}
+
+/*
+ * Tests only: called on the thread that walks /proc, before it does.
+ * A hook that sleeps shows whether that thread is the caller's.
+ */
+static gpointer kill_tree_walk_hook;
+
+void
+ai_subprocess_set_walk_hook(AiSubprocessWalkHook hook)
+{
+    g_atomic_pointer_set(&kill_tree_walk_hook, (gpointer)hook);
+}
+
+/* The walk, both signals and the SIGKILL thread, for a claimed kill. */
+static void
+kill_tree_run(
+    GSubprocess *subprocess,
+    guint        grace_ms,
+    gboolean     frozen
+){
     const gchar *identifier;
     g_autoptr(GArray) table = NULL;
+    AiSubprocessWalkHook hook;
     KillTree *tree;
     ProcEntry leader;
     pid_t pid;
 
-    g_return_if_fail(G_IS_SUBPROCESS(subprocess));
+    hook = (AiSubprocessWalkHook)g_atomic_pointer_get(&kill_tree_walk_hook);
+    if (hook != NULL)
+        hook();
 
     identifier = g_subprocess_get_identifier(subprocess);
     pid = identifier != NULL ?
           (pid_t)g_ascii_strtoll(identifier, NULL, 10) : 0;
     if (identifier != NULL && pid <= 1)
-        return;
-    if (pid <= 1 && origin_get(subprocess) == NULL)
-        return;
-
-    if (!kill_tree_claim(subprocess))
         return;
 
     tree = g_new0(KillTree, 1);
@@ -1764,6 +1816,7 @@ ai_subprocess_kill_tree(
     tree->members = g_array_new(FALSE, FALSE, sizeof(ProcEntry));
     tree->origin = origin_get(subprocess);
     tree->grace_ms = grace_ms;
+    tree->frozen = frozen;
 
     memset(&leader, 0, sizeof(leader));
     if (pid <= 1)
@@ -1813,6 +1866,15 @@ ai_subprocess_kill_tree(
     if (tree->members->len == 0 && pid > 1)
         (void)kill(pid, SIGTERM);
 
+    /* Stopped by kill_tree_freeze(): the SIGTERM is pending until the
+     * processes run again.  SIGCONT goes to the same set, after it. */
+    if (tree->frozen)
+    {
+        kill_tree_signal(tree, SIGCONT);
+        if (tree->members->len == 0 && pid > 1)
+            (void)kill(pid, SIGCONT);
+    }
+
     {
         GError *thread_error = NULL;
         GThread *thread = g_thread_try_new("ai-kill-tree", kill_tree_thread,
@@ -1844,25 +1906,52 @@ kill_tree_async_thread(gpointer data)
 {
     KillAsync *job = data;
 
-    ai_subprocess_kill_tree(job->subprocess, job->grace_ms);
+    kill_tree_run(job->subprocess, job->grace_ms, TRUE);
     g_object_unref(job->subprocess);
     g_free(job);
 
     return NULL;
 }
 
-/*
- * The /proc walk and the SIGKILL grace run off the caller. Used when
- * the caller is a main-context callback that must not walk /proc.
- * If the thread cannot be started, the walk happens here: dropping
- * the tree on the floor would leave the grandchildren running.
+/**
+ * ai_subprocess_kill_tree_async: (skip)
+ * @subprocess: a CLI child
+ * @grace_ms: as for ai_subprocess_kill_tree()
+ *
+ * ai_subprocess_kill_tree() for a caller on a main loop (VENTURE #295).
+ *
+ * On the caller: SIGSTOP to the child and its process group (or, for a
+ * reaped child, to the group recorded at spawn), and nothing else --
+ * system calls, no /proc, no allocation beyond the job.  The child can
+ * no longer exit and orphan what it started, so the tree stays where
+ * the walk will look.
+ *
+ * On a worker: the /proc walk, SIGTERM to the tree, SIGCONT to the same
+ * set so the stopped processes take it, and the SIGKILL pass @grace_ms
+ * later, exactly as ai_subprocess_kill_tree().
+ *
+ * Returns at once.  A second call, of either function, for the same
+ * @subprocess does nothing.  If no thread can be started the walk runs
+ * on the caller: leaving the tree stopped would be worse.
  */
-static void
-ai_subprocess_kill_tree_async(GSubprocess *subprocess, guint grace_ms)
-{
+void
+ai_subprocess_kill_tree_async(
+    GSubprocess *subprocess,
+    guint        grace_ms
+){
     KillAsync *job;
     GError *error = NULL;
     GThread *thread;
+
+    g_return_if_fail(G_IS_SUBPROCESS(subprocess));
+
+    if (!kill_tree_worth_claiming(subprocess))
+        return;
+
+    if (!kill_tree_claim(subprocess))
+        return;
+
+    kill_tree_freeze(subprocess);
 
     job = g_new0(KillAsync, 1);
     job->subprocess = g_object_ref(subprocess);
@@ -1875,9 +1964,7 @@ ai_subprocess_kill_tree_async(GSubprocess *subprocess, guint grace_ms)
         g_message("ai-cli: could not schedule the tree kill: %s",
                   error->message);
         g_clear_error(&error);
-        ai_subprocess_kill_tree(subprocess, grace_ms);
-        g_object_unref(job->subprocess);
-        g_free(job);
+        kill_tree_async_thread(job);
         return;
     }
 

@@ -118,6 +118,23 @@ ai_subprocess_kill_tree(
 );
 
 /*
+ * The same kill for a caller on a main loop: SIGSTOP to the child and
+ * its group now (system calls only), the /proc walk, SIGTERM, SIGCONT
+ * and the SIGKILL pass on a worker.
+ */
+void
+ai_subprocess_kill_tree_async(
+    GSubprocess *subprocess,
+    guint        grace_ms
+);
+
+/* Tests only: runs on the thread that walks /proc, before the walk. */
+typedef void (*AiSubprocessWalkHook)(void);
+
+void
+ai_subprocess_set_walk_hook(AiSubprocessWalkHook hook);
+
+/*
  * Recorded at spawn: the group the child leads and a pidfd for it, so a
  * kill still reaches that group after GLib has reaped the child.  Takes
  * @pidfd (or -1).
