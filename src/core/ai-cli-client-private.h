@@ -17,6 +17,19 @@ G_BEGIN_DECLS
 
 gboolean ai_cli_messages_have_images(GList *messages);
 
+/*
+ * Spawn from a launcher built by ai_cli_client_create_launcher().  The
+ * child reports its process group and a pidfd before it execs, so a
+ * kill still reaches the group after GLib reaps the child.  Every
+ * in-tree spawn from such a launcher goes through here.
+ */
+GSubprocess *
+ai_cli_launcher_spawnv(
+    GSubprocessLauncher  *launcher,
+    const gchar * const  *argv,
+    GError              **error
+);
+
 /* Refuses a launch when tools-disabled is set on a class that cannot
  * honour it.  Every path that starts a CLI calls it. */
 gboolean ai_cli_client_check_tools_internal(AiCliClient *self, GError **error);

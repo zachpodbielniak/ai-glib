@@ -424,7 +424,7 @@ ai_opencode_client_spawn(
 	if (self->password != NULL)
 		g_subprocess_launcher_setenv(launcher, "OPENCODE_SERVER_PASSWORD", self->password, TRUE);
 
-    return g_subprocess_launcher_spawnv(launcher, argv, error);
+    return ai_cli_launcher_spawnv(launcher, argv, error);
 }
 
 /*

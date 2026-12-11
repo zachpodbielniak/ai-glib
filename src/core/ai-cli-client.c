@@ -28,7 +28,9 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/statfs.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 /* The kernel's cgroup2 superblock magic (linux/magic.h). A writable
@@ -421,17 +423,14 @@ cli_children_kill_thread(gpointer data)
     for (i = 0; i < children->len; i++)
     {
         GSubprocess *proc = g_ptr_array_index(children, i);
-        const gchar *identifier;
-        pid_t pid = 0;
 
         /*
-         * A reaped child is ESRCH. kill_tree on it would still start
-         * a SIGKILL thread that has nothing to signal.
+         * A child GLib has reaped can still have left a job in its
+         * group (VENTURE #301): kill_tree reaches that through the
+         * group recorded at spawn. A tree with nothing left would
+         * still start a SIGKILL thread with nothing to signal.
          */
-        identifier = g_subprocess_get_identifier(proc);
-        if (identifier != NULL)
-            pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
-        if (pid > 1 && (kill(pid, 0) == 0 || errno != ESRCH))
+        if (ai_subprocess_tree_alive(proc))
             ai_subprocess_kill_tree(proc, AI_SUBPROCESS_TREE_GRACE_MS);
     }
 
@@ -2449,7 +2448,16 @@ typedef struct
 {
     pid_t  parent_pid;
     gint  *cgroup_procs;
+    /*
+     * One end of a socketpair while ai_cli_launcher_spawnv() spawns,
+     * else -1. The child sends its process group and a pidfd of itself
+     * down it. Set and cleared by the thread that spawns, around the
+     * spawn, so the forked copy of this struct holds it.
+     */
+    gint   origin_sock;
 } CliChildSetup;
+
+#define CLI_CHILD_SETUP_KEY "ai-cli-child-setup"
 
 static void
 cli_child_setup_free(gpointer data)
@@ -2459,6 +2467,64 @@ cli_child_setup_free(gpointer data)
     if (setup->cgroup_procs != NULL)
         cgroup_procs_release(setup->cgroup_procs);
     g_free(setup);
+}
+
+/*
+ * Between fork and exec: tell the parent which process group this child
+ * is in, with a pidfd of itself attached (SCM_RIGHTS).
+ *
+ * The pidfd is opened here, not by the parent after the spawn returns.
+ * A CLI that exits at once can be reaped by GLib's child watch before
+ * the parent gets to pidfd_open(), and the number could by then be
+ * somebody else's. A pidfd opened by the child names the child.
+ *
+ * Async-signal-safe only: syscall, sendmsg, close, memset, memcpy.
+ * Nothing is reported on failure; the parent then has no group to
+ * reach after the reap, which is the old behaviour.
+ */
+static void
+cli_child_send_origin(gint sock)
+{
+    struct msghdr msg;
+    struct iovec iov;
+    union
+    {
+        gchar          buf[CMSG_SPACE(sizeof(gint))];
+        struct cmsghdr align;
+    } control;
+    pid_t pgid;
+    gint pidfd = -1;
+
+    pgid = getpgrp();
+
+#ifdef SYS_pidfd_open
+    pidfd = (gint)syscall(SYS_pidfd_open, getpid(), 0);
+#endif
+
+    memset(&msg, 0, sizeof(msg));
+    memset(&control, 0, sizeof(control));
+    iov.iov_base = &pgid;
+    iov.iov_len = sizeof(pgid);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+
+    if (pidfd >= 0)
+    {
+        struct cmsghdr *cmsg;
+
+        msg.msg_control = control.buf;
+        msg.msg_controllen = sizeof(control.buf);
+        cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(gint));
+        memcpy(CMSG_DATA(cmsg), &pidfd, sizeof(gint));
+    }
+
+    (void)sendmsg(sock, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
+
+    if (pidfd >= 0)
+        (void)close(pidfd);
 }
 
 /*
@@ -2487,6 +2553,9 @@ cli_child_setup(gpointer user_data)
 #endif
 
     ai_subprocess_child_setup_own_group(NULL);
+
+    if (setup->origin_sock >= 0)
+        cli_child_send_origin(setup->origin_sock);
 
     if (setup->cgroup_procs == NULL)
         return;
@@ -2531,6 +2600,13 @@ cli_child_setup(gpointer user_data)
  * set, or freeing the client, does not retarget a launcher already
  * built.
  *
+ * Spawned through ai_cli_client_spawn() (or the providers' own
+ * launcher spawns), the child also sends its process group and a pidfd
+ * of itself to this process before it execs, so a kill still reaches a
+ * job it left in that group after GLib has reaped it.  A launcher
+ * spawned with g_subprocess_launcher_spawnv() directly records no
+ * group.
+ *
  * The child asks the kernel for SIGKILL if this process dies
  * (PR_SET_PDEATHSIG), checks that this process is still its parent,
  * and moves into its own process group. That is the same setup whether
@@ -2557,10 +2633,13 @@ ai_cli_client_create_launcher(
         CliChildSetup *setup = g_new0(CliChildSetup, 1);
 
         setup->parent_pid = getpid();
+        setup->origin_sock = -1;
         if (priv->cgroup_procs != NULL)
             setup->cgroup_procs = g_atomic_rc_box_acquire(priv->cgroup_procs);
         g_subprocess_launcher_set_child_setup(launcher, cli_child_setup,
                                               setup, cli_child_setup_free);
+        /* Borrowed: the launcher frees @setup with its child setup. */
+        g_object_set_data(G_OBJECT(launcher), CLI_CHILD_SETUP_KEY, setup);
     }
 
     cwd = priv->working_directory;
@@ -2597,6 +2676,113 @@ ai_cli_client_create_launcher(
 }
 
 /*
+ * Read what cli_child_send_origin() sent and hand it to
+ * ai_subprocess_set_origin(). The datagram was queued before the child
+ * exec'd, and the spawn returns only after the exec, so it is there
+ * now: MSG_DONTWAIT never waits.
+ */
+static void
+cli_receive_origin(GSubprocess *subprocess, gint sock)
+{
+    struct msghdr msg;
+    struct iovec iov;
+    struct cmsghdr *cmsg;
+    union
+    {
+        gchar          buf[CMSG_SPACE(sizeof(gint))];
+        struct cmsghdr align;
+    } control;
+    pid_t pgid = 0;
+    gint pidfd = -1;
+    ssize_t got;
+
+    memset(&msg, 0, sizeof(msg));
+    memset(&control, 0, sizeof(control));
+    iov.iov_base = &pgid;
+    iov.iov_len = sizeof(pgid);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.buf;
+    msg.msg_controllen = sizeof(control.buf);
+
+    do
+        got = recvmsg(sock, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+    while (got < 0 && errno == EINTR);
+
+    if (got != (ssize_t)sizeof(pgid))
+        pgid = 0;
+
+    for (cmsg = got >= 0 ? CMSG_FIRSTHDR(&msg) : NULL;
+         cmsg != NULL;
+         cmsg = CMSG_NXTHDR(&msg, cmsg))
+    {
+        if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS &&
+            cmsg->cmsg_len == CMSG_LEN(sizeof(gint)))
+            memcpy(&pidfd, CMSG_DATA(cmsg), sizeof(gint));
+    }
+
+    /* A truncated message is not trusted, and its fd not kept. */
+    if (pidfd >= 0 && ((msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) != 0 ||
+                       pgid == 0))
+    {
+        (void)close(pidfd);
+        pidfd = -1;
+    }
+
+    ai_subprocess_set_origin(subprocess, pgid, pidfd);
+}
+
+/*
+ * ai_cli_launcher_spawnv:
+ * @launcher: a launcher from ai_cli_client_create_launcher()
+ * @argv: (array zero-terminated=1): the command
+ * @error: return location for a #GError
+ *
+ * g_subprocess_launcher_spawnv(), and the child reports its process
+ * group and a pidfd of itself before it execs, so a kill can still
+ * reach its group after GLib has reaped it (VENTURE #301). Every
+ * in-tree spawn from a CLI launcher goes through here. A launcher not
+ * built by ai_cli_client_create_launcher() is spawned as it is.
+ *
+ * Returns: (transfer full): the child, or %NULL with @error set
+ */
+GSubprocess *
+ai_cli_launcher_spawnv(
+    GSubprocessLauncher  *launcher,
+    const gchar * const  *argv,
+    GError              **error
+){
+    CliChildSetup *setup;
+    GSubprocess *subprocess;
+    gint pair[2] = { -1, -1 };
+
+    g_return_val_if_fail(G_IS_SUBPROCESS_LAUNCHER(launcher), NULL);
+
+    setup = g_object_get_data(G_OBJECT(launcher), CLI_CHILD_SETUP_KEY);
+    if (setup == NULL)
+        return g_subprocess_launcher_spawnv(launcher, argv, error);
+
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0)
+    {
+        pair[0] = -1;
+        pair[1] = -1;
+    }
+
+    setup->origin_sock = pair[1];
+    subprocess = g_subprocess_launcher_spawnv(launcher, argv, error);
+    setup->origin_sock = -1;
+
+    if (pair[1] >= 0)
+        (void)close(pair[1]);
+    if (subprocess != NULL && pair[0] >= 0)
+        cli_receive_origin(subprocess, pair[0]);
+    if (pair[0] >= 0)
+        (void)close(pair[0]);
+
+    return subprocess;
+}
+
+/*
  * Default spawn: the launcher, and nothing else.
  *
  * A subclass overrides this only to add something the launcher factory
@@ -2614,7 +2800,7 @@ ai_cli_client_real_spawn(
 
     launcher = ai_cli_client_create_launcher(self, flags);
 
-    return g_subprocess_launcher_spawnv(launcher, argv, error);
+    return ai_cli_launcher_spawnv(launcher, argv, error);
 }
 
 /* ── Environment ─────────────────────────────────────────────────── */
@@ -3436,16 +3622,13 @@ cli_client_track(AiCliClient *self, GSubprocess *subprocess)
         while (i > 0)
         {
             GSubprocess *old;
-            const gchar *identifier;
-            pid_t pid = 0;
 
             i--;
             old = g_ptr_array_index(priv->children, i);
-            identifier = g_subprocess_get_identifier(old);
-            if (identifier != NULL)
-                pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
 
-            if (pid > 1 && (kill(pid, 0) == 0 || errno != ESRCH))
+            /* Kept while the child, or a job it left in its group,
+             * runs: dispose has to reach that job (VENTURE #301). */
+            if (ai_subprocess_tree_alive(old))
                 continue;
 
             g_ptr_array_remove_index(priv->children, i);

@@ -82,6 +82,20 @@ On cancel of a synchronous communicate, on =process-timeout-ms=, and on dispose 
 
 That group kill is what reaches a grandchild. PDEATHSIG does not. A grandchild that has called =setsid= is reached only while this process is still alive to walk =/proc=; if this process is SIGKILLed during the five seconds, the direct child still dies and a grandchild that left the group can survive. The SIGTERM already went out before the wait.
 
+**** After the CLI itself is gone (VENTURE #301)
+A CLI can exit while something it started keeps running in its group: =sh -c 'sleep 40 &'= exits at once, and the sleep keeps the group and the stdout pipe, so a read never reaches EOF. GLib's child watch then reaps the CLI and zeroes the pid of its =GSubprocess=. Before this fix every kill path (cancel, =process-timeout-ms=, dispose, a stopped stream) began with that pid and so did nothing at all.
+
+The group id is still the dead leader's pid while the group has a member, but that number alone cannot be trusted once the leader is gone: the kernel hands the number out again as soon as the group empties. So the child reports its group at spawn:
+
+- Between fork and exec the child sends its process group and a pidfd of *itself* (=pidfd_open(getpid())=) over a socketpair, as =SCM_RIGHTS=. A pidfd opened by the parent after the spawn returned could already name a recycled pid: a CLI that exits at once is reaped by GLib's worker in that window.
+- =ai_subprocess_set_origin()= keeps the group and the pidfd on the =GSubprocess=. The pidfd pins the kernel's =struct pid=, which is also the group's.
+- A kill of a reaped CLI signals that group with =pidfd_send_signal(..., PIDFD_SIGNAL_PROCESS_GROUP)= (Linux 6.9 and later). The kernel resolves the group from the =struct pid=, not the number, so it reaches exactly the members of that group and never a later group with the same id. The =/proc= walk then also finds what those members started, including jobs in sessions of their own, and they get the same SIGTERM, then SIGKILL after five seconds.
+- Before 6.9 the child's start time is read from =/proc= at spawn instead; the fallback signals a member only if the process now holding the leader's pid, if any, has that start time and the member started no earlier. Without a pidfd and without =/proc= nothing is signalled.
+- The client keeps a reaped child's =GSubprocess= while its group still has a member, so dispose still reaches it, and drops it once the group is empty.
+- Never the caller's own process group, and never a group id of 1 or less.
+
+This covers every spawn through =ai_cli_client_spawn()= and the providers' own launcher spawns (=ai_cli_launcher_spawnv()=, private). A caller that takes =ai_cli_client_create_launcher()= and calls =g_subprocess_launcher_spawnv()= itself gets the old behaviour: no group is recorded.
+
 What 0.16.3 already did: a non-terminal CLI has its own process group, and a streamed run stopped by cancel, =process-timeout-ms=, a read error or =background-wait-ms= calls =ai_subprocess_kill_tree()=. What 0.18.3 already did: =ai_cli_client_set_cgroup()= puts the CLI and its descendants in a caller-owned cgroup from the first instruction. Neither set PDEATHSIG, neither killed on client dispose, and the synchronous communicate path only SIGKILLed the one pid (=g_subprocess_force_exit()=), so a background job of that CLI survived cancel and survived this process exiting.
 
 *** The working directory is the security boundary

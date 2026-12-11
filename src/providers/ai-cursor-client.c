@@ -628,7 +628,7 @@ ai_cursor_client_spawn(
 					     self->api_key, TRUE);
 	}
 
-	return g_subprocess_launcher_spawnv(launcher, argv, error);
+	return ai_cli_launcher_spawnv(launcher, argv, error);
 }
 
 gchar **

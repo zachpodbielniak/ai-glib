@@ -30,6 +30,7 @@
 #endif
 
 #include <gio/gio.h>
+#include <sys/types.h>
 
 G_BEGIN_DECLS
 
@@ -115,5 +116,21 @@ ai_subprocess_kill_tree(
     GSubprocess *subprocess,
     guint        grace_ms
 );
+
+/*
+ * Recorded at spawn: the group the child leads and a pidfd for it, so a
+ * kill still reaches that group after GLib has reaped the child.  Takes
+ * @pidfd (or -1).
+ */
+void
+ai_subprocess_set_origin(
+    GSubprocess *subprocess,
+    pid_t        pgid,
+    gint         pidfd
+);
+
+/* Whether the child, or anything left in its group, may still run. */
+gboolean
+ai_subprocess_tree_alive(GSubprocess *subprocess);
 
 G_END_DECLS

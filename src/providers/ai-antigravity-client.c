@@ -2145,7 +2145,7 @@ agy_image_worker(GTask *task, gpointer source, gpointer task_data, GCancellable 
 	/* Cancellation before dispatch must not start a paid generation. */
 	if (g_task_return_error_if_cancelled(task))
 		return;
-	process = g_subprocess_launcher_spawnv(run->launcher,
+	process = ai_cli_launcher_spawnv(run->launcher,
 		(const gchar * const *)run->argv, &error);
 	if (process == NULL || !ai_subprocess_communicate_utf8_bounded(process,
 		run->input, run->timeout_ms, cancellable, &output, &diagnostics, &error))

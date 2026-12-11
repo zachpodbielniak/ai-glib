@@ -14,6 +14,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -71,6 +72,12 @@ on_bounded_comm_grace_expired(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
+typedef struct _SubprocessOrigin SubprocessOrigin;
+
+static SubprocessOrigin *origin_get(GSubprocess *subprocess);
+static gboolean origin_signal_group_now(SubprocessOrigin *origin,
+                                        gint              signum);
+
 /*
  * SIGTERM to the direct child without walking /proc.
  *
@@ -86,9 +93,17 @@ signal_direct_child(GSubprocess *subprocess, gint signum)
     pid_t pid;
     pid_t pgid;
 
+    /*
+     * Reaped: the pid is gone, and may already be somebody else's.
+     * What the child left in its group is reached through the pidfd
+     * recorded at spawn, never through the number.
+     */
     identifier = g_subprocess_get_identifier(subprocess);
     if (identifier == NULL)
+    {
+        (void)origin_signal_group_now(origin_get(subprocess), signum);
         return;
+    }
 
     pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
     if (pid <= 1)
@@ -959,6 +974,211 @@ proc_table_read(void)
     return table;
 }
 
+/* ── Where a child started, for after it is reaped (VENTURE #301) ── */
+
+#ifndef PIDFD_SIGNAL_PROCESS_GROUP
+#define PIDFD_SIGNAL_PROCESS_GROUP (1U << 2)
+#endif
+
+#define AI_SUBPROCESS_ORIGIN_KEY "ai-subprocess-origin"
+
+/*
+ * What a kill needs once GLib has reaped the child and zeroed its pid.
+ *
+ * @pid:   the child, as it was at spawn
+ * @pgid:  the process group it leads, or 0 when it leads none (it shares
+ *         the caller's group, or never got one)
+ * @pidfd: a pidfd for the child, or -1.  It pins the kernel's struct pid,
+ *         which is also the group's: a pidfd_send_signal() with
+ *         PIDFD_SIGNAL_PROCESS_GROUP reaches the members of exactly this
+ *         group after the leader is gone, and never a later group that
+ *         happens to get the same number
+ * @start: the child's start time, read only where the kernel cannot
+ *         signal a group through a pidfd (before 6.9); the /proc
+ *         fallback uses it to tell this group from a recycled number
+ */
+struct _SubprocessOrigin
+{
+    pid_t    pid;
+    pid_t    pgid;
+    gint     pidfd;
+    guint64  start;
+    gboolean start_known;
+};
+
+typedef enum
+{
+    GROUP_SIGNAL_NONE,          /* no group of its own to signal */
+    GROUP_SIGNAL_SENT,
+    GROUP_SIGNAL_EMPTY,         /* the group has no member left */
+    GROUP_SIGNAL_UNSUPPORTED    /* no pidfd, or a kernel before 6.9 */
+} GroupSignal;
+
+/* -1 not yet known, 0 no, 1 yes.  Learned from the first answer. */
+static gint pidfd_group_signal_works = -1;
+
+static void
+origin_free(gpointer data)
+{
+    SubprocessOrigin *origin = data;
+
+    if (origin->pidfd >= 0)
+        (void)close(origin->pidfd);
+    g_free(origin);
+}
+
+static SubprocessOrigin *
+origin_get(GSubprocess *subprocess)
+{
+    return g_object_get_data(G_OBJECT(subprocess), AI_SUBPROCESS_ORIGIN_KEY);
+}
+
+/*
+ * Signal the group the child led, through its pidfd.  One system call:
+ * no /proc, no allocation, so any thread may call it.
+ */
+static GroupSignal
+origin_signal_group(const SubprocessOrigin *origin, gint signum)
+{
+    if (origin == NULL || origin->pgid <= 1 || origin->pgid == getpgrp())
+        return GROUP_SIGNAL_NONE;
+
+    if (origin->pidfd < 0 || g_atomic_int_get(&pidfd_group_signal_works) == 0)
+        return GROUP_SIGNAL_UNSUPPORTED;
+
+#ifdef SYS_pidfd_send_signal
+    if (syscall(SYS_pidfd_send_signal, origin->pidfd, signum, NULL,
+                PIDFD_SIGNAL_PROCESS_GROUP) == 0)
+    {
+        g_atomic_int_set(&pidfd_group_signal_works, 1);
+        return GROUP_SIGNAL_SENT;
+    }
+
+    if (errno == ESRCH || errno == EPERM)
+    {
+        g_atomic_int_set(&pidfd_group_signal_works, 1);
+        return GROUP_SIGNAL_EMPTY;
+    }
+
+    if (errno == EINVAL || errno == ENOSYS)
+        g_atomic_int_set(&pidfd_group_signal_works, 0);
+#endif
+
+    return GROUP_SIGNAL_UNSUPPORTED;
+}
+
+static gboolean
+origin_signal_group_now(SubprocessOrigin *origin, gint signum)
+{
+    return origin_signal_group(origin, signum) == GROUP_SIGNAL_SENT;
+}
+
+/**
+ * ai_subprocess_set_origin: (skip)
+ * @subprocess: a child spawned a moment ago
+ * @pgid: the process group the child reported from its child setup, or 0
+ * @pidfd: a pidfd for the child, or -1; taken over
+ *
+ * Record what ai_subprocess_kill_tree() needs after GLib reaps
+ * @subprocess.  GLib zeroes the pid of a reaped #GSubprocess, and the
+ * number may then be anybody's, but a background job the child left in
+ * its group lives on, holding its pipes.  The group id stays the dead
+ * leader's pid, and only the pidfd says which group that is.
+ *
+ * The pidfd should come from the child itself (see
+ * ai_cli_client_create_launcher()): one opened here, after the spawn
+ * returned, could already name a recycled pid.  A @pgid that is not the
+ * child's own pid, or is the caller's group, records no group.
+ *
+ * Where the kernel cannot signal a group through a pidfd, the child's
+ * start time is read from /proc now, for the fallback that checks a
+ * group against it.  That read happens only there.
+ */
+void
+ai_subprocess_set_origin(
+    GSubprocess *subprocess,
+    pid_t        pgid,
+    gint         pidfd
+){
+    SubprocessOrigin *origin;
+    const gchar *identifier;
+
+    g_return_if_fail(G_IS_SUBPROCESS(subprocess));
+
+    origin = g_new0(SubprocessOrigin, 1);
+    origin->pidfd = pidfd;
+
+    identifier = g_subprocess_get_identifier(subprocess);
+    if (identifier != NULL)
+        origin->pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
+
+    if (pgid > 1 && pgid != getpgrp() &&
+        (origin->pid <= 1 || pgid == origin->pid))
+        origin->pgid = pgid;
+
+    /* Learn once whether the group can be signalled through the pidfd. */
+    if (origin->pgid > 1 && origin->pidfd >= 0 &&
+        g_atomic_int_get(&pidfd_group_signal_works) < 0)
+        (void)origin_signal_group(origin, 0);
+
+    if (origin->pgid > 1 && origin->pid > 1 &&
+        (origin->pidfd < 0 ||
+         g_atomic_int_get(&pidfd_group_signal_works) == 0))
+    {
+        ProcEntry entry;
+
+        if (proc_entry_read(origin->pid, &entry) &&
+            entry.pgrp == origin->pgid)
+        {
+            origin->start = entry.start;
+            origin->start_known = TRUE;
+        }
+    }
+
+    g_object_set_data_full(G_OBJECT(subprocess), AI_SUBPROCESS_ORIGIN_KEY,
+                           origin, origin_free);
+}
+
+/**
+ * ai_subprocess_tree_alive: (skip)
+ * @subprocess: a CLI child
+ *
+ * Whether @subprocess, or anything it left in its process group, may
+ * still be running.  System calls only, no /proc: safe on a main loop.
+ * Where only a group number is known (no pidfd), a live group of that
+ * number counts, so the answer errs towards alive.
+ *
+ * Returns: %FALSE once there is nothing left a kill could reach
+ */
+gboolean
+ai_subprocess_tree_alive(GSubprocess *subprocess)
+{
+    const gchar *identifier;
+    SubprocessOrigin *origin;
+    pid_t pid = 0;
+
+    g_return_val_if_fail(G_IS_SUBPROCESS(subprocess), FALSE);
+
+    identifier = g_subprocess_get_identifier(subprocess);
+    if (identifier != NULL)
+        pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
+    if (pid > 1 && (kill(pid, 0) == 0 || errno != ESRCH))
+        return TRUE;
+
+    origin = origin_get(subprocess);
+    switch (origin_signal_group(origin, 0))
+    {
+        case GROUP_SIGNAL_SENT:
+            return TRUE;
+        case GROUP_SIGNAL_UNSUPPORTED:
+            return killpg(origin->pgid, 0) == 0 || errno == EPERM;
+        case GROUP_SIGNAL_NONE:
+        case GROUP_SIGNAL_EMPTY:
+        default:
+            return FALSE;
+    }
+}
+
 /*
  * A process group as it was when the tree was first read.
  *
@@ -986,13 +1206,14 @@ typedef struct
  */
 typedef struct
 {
-    GSubprocess *subprocess;
-    GArray      *groups;    /* GroupEntry */
-    GArray      *members;   /* ProcEntry */
-    pid_t        leader_pid;
-    guint64      leader_start;
-    gboolean     leader_known;
-    guint        grace_ms;
+    GSubprocess      *subprocess;
+    GArray           *groups;    /* GroupEntry */
+    GArray           *members;   /* ProcEntry */
+    SubprocessOrigin *origin;    /* borrowed from @subprocess, or NULL */
+    pid_t             leader_pid;
+    guint64           leader_start;
+    gboolean          leader_known;
+    guint             grace_ms;
 } KillTree;
 
 static void
@@ -1160,13 +1381,42 @@ kill_tree_collect(KillTree *tree, GArray *table)
     }
 }
 
+/*
+ * Signal one recorded group.  The child's own group goes through its
+ * pidfd where the kernel can do that: exactly that group, members only,
+ * even with the leader gone.  Returns whether the pidfd answered, sent
+ * or empty; otherwise the caller falls back to the number.
+ */
+static gboolean
+kill_tree_signal_origin_group(KillTree *tree, pid_t pgid, gint signum)
+{
+    if (tree->origin == NULL || pgid != tree->origin->pgid)
+        return FALSE;
+
+    switch (origin_signal_group(tree->origin, signum))
+    {
+        case GROUP_SIGNAL_SENT:
+        case GROUP_SIGNAL_EMPTY:
+            return TRUE;
+        case GROUP_SIGNAL_NONE:
+        case GROUP_SIGNAL_UNSUPPORTED:
+        default:
+            return FALSE;
+    }
+}
+
 static void
 kill_tree_signal(KillTree *tree, gint signum)
 {
     guint i;
 
     for (i = 0; i < tree->groups->len; i++)
-        (void)killpg(g_array_index(tree->groups, GroupEntry, i).pgid, signum);
+    {
+        pid_t pgid = g_array_index(tree->groups, GroupEntry, i).pgid;
+
+        if (!kill_tree_signal_origin_group(tree, pgid, signum))
+            (void)killpg(pgid, signum);
+    }
 
     for (i = 0; i < tree->members->len; i++)
         (void)kill(g_array_index(tree->members, ProcEntry, i).pid, signum);
@@ -1240,6 +1490,9 @@ kill_tree_finish(KillTree *tree)
     for (i = 0; i < tree->groups->len; i++)
     {
         const GroupEntry *group = &g_array_index(tree->groups, GroupEntry, i);
+
+        if (kill_tree_signal_origin_group(tree, group->pgid, SIGKILL))
+            continue;
 
         if (group_still_ours(group, table, verified))
             (void)killpg(group->pgid, SIGKILL);
@@ -1373,6 +1626,73 @@ kill_tree_claim(GSubprocess *subprocess)
     return first;
 }
 
+/*
+ * The child is reaped: its pid says nothing any more.  Seed @tree with
+ * what is left in the group it led, read from /proc, then collect what
+ * those started as for a live child.
+ *
+ * The group is trusted only when it can be told from a recycled number.
+ * With a pidfd the kernel answers that directly: a signal 0 that reaches
+ * the group before and after the read means the number is still that
+ * group's, since a number cannot belong to two groups at once.  Without
+ * one, the leader's start time stands in: a process now holding the
+ * leader's pid with another start time leads a different group, and a
+ * member that started before the leader cannot have joined its group.
+ * With neither, nothing is signalled.
+ *
+ * Returns: %FALSE when there is nothing to kill
+ */
+static gboolean
+kill_tree_seed_orphan(KillTree *tree)
+{
+    const SubprocessOrigin *origin = tree->origin;
+    g_autoptr(GArray) table = NULL;
+    GroupSignal before;
+    const ProcEntry *holder;
+    guint i;
+
+    if (origin == NULL || origin->pgid <= 1 || origin->pgid == getpgrp())
+        return FALSE;
+
+    before = origin_signal_group(origin, 0);
+    if (before == GROUP_SIGNAL_EMPTY || before == GROUP_SIGNAL_NONE)
+        return FALSE;
+    if (before == GROUP_SIGNAL_UNSUPPORTED && !origin->start_known)
+        return FALSE;
+
+    table = proc_table_read();
+
+    if (before == GROUP_SIGNAL_SENT)
+    {
+        if (origin_signal_group(origin, 0) != GROUP_SIGNAL_SENT)
+            return FALSE;
+    }
+    else
+    {
+        holder = proc_table_find(table, origin->pgid);
+        if (holder != NULL && holder->start != origin->start)
+            return FALSE;
+    }
+
+    kill_tree_add_group(tree, table, origin->pgid);
+
+    for (i = 0; i < table->len; i++)
+    {
+        const ProcEntry *entry = &g_array_index(table, ProcEntry, i);
+
+        if (entry->pgrp != origin->pgid || entry->pid == getpid())
+            continue;
+        if (before != GROUP_SIGNAL_SENT && entry->start < origin->start)
+            continue;
+
+        g_array_append_val(tree->members, *entry);
+    }
+
+    kill_tree_collect(tree, table);
+
+    return tree->members->len > 0 || before == GROUP_SIGNAL_SENT;
+}
+
 /**
  * ai_subprocess_kill_tree: (skip)
  * @subprocess: a CLI child
@@ -1406,6 +1726,13 @@ kill_tree_claim(GSubprocess *subprocess)
  * it; a recycled pid is left alone.  The thread that sends that signal
  * runs only while this process does: a caller that exits during the
  * grace has already sent SIGTERM and does not send SIGKILL.
+ *
+ * A child GLib has already reaped has no pid left, but whatever it left
+ * in its process group may still run, holding its pipes.  When the
+ * spawn recorded the group (ai_subprocess_set_origin()), that group and
+ * what descends from its members get the same two signals, through the
+ * child's pidfd where the kernel allows it.  A recycled group number is
+ * never signalled.
  */
 void
 ai_subprocess_kill_tree(
@@ -1421,11 +1748,11 @@ ai_subprocess_kill_tree(
     g_return_if_fail(G_IS_SUBPROCESS(subprocess));
 
     identifier = g_subprocess_get_identifier(subprocess);
-    if (identifier == NULL)
+    pid = identifier != NULL ?
+          (pid_t)g_ascii_strtoll(identifier, NULL, 10) : 0;
+    if (identifier != NULL && pid <= 1)
         return;
-
-    pid = (pid_t)g_ascii_strtoll(identifier, NULL, 10);
-    if (pid <= 1)
+    if (pid <= 1 && origin_get(subprocess) == NULL)
         return;
 
     if (!kill_tree_claim(subprocess))
@@ -1435,10 +1762,19 @@ ai_subprocess_kill_tree(
     tree->subprocess = g_object_ref(subprocess);
     tree->groups = g_array_new(FALSE, FALSE, sizeof(GroupEntry));
     tree->members = g_array_new(FALSE, FALSE, sizeof(ProcEntry));
+    tree->origin = origin_get(subprocess);
     tree->grace_ms = grace_ms;
 
     memset(&leader, 0, sizeof(leader));
-    if (proc_entry_read(pid, &leader))
+    if (pid <= 1)
+    {
+        if (!kill_tree_seed_orphan(tree))
+        {
+            kill_tree_free(tree);
+            return;
+        }
+    }
+    else if (proc_entry_read(pid, &leader))
     {
         tree->leader_known = TRUE;
         tree->leader_pid = leader.pid;
@@ -1474,7 +1810,7 @@ ai_subprocess_kill_tree(
     kill_tree_signal(tree, SIGTERM);
 
     /* Where there is no /proc, the leader was not read: it gets one too. */
-    if (tree->members->len == 0)
+    if (tree->members->len == 0 && pid > 1)
         (void)kill(pid, SIGTERM);
 
     {

@@ -612,6 +612,405 @@ test_pdeathsig_kills_child(void)
 	g_assert_true(child_gone);
 }
 
+static gboolean
+on_quit_loop(gpointer data)
+{
+	g_main_loop_quit(data);
+	return G_SOURCE_REMOVE;
+}
+
+/* ── The CLI exits first: VENTURE #301 ─────────────────────────────── */
+
+/*
+ * A non-interactive shell that starts a background sleep and exits at
+ * once. The sleep keeps the shell's process group and the stdout pipe,
+ * so a reader never sees EOF. GLib reaps the shell on its own worker,
+ * after which the GSubprocess has no pid left to signal.
+ */
+static gchar *
+orphan_script(const gchar *parent_path, const gchar *grand_path)
+{
+	g_autofree gchar *parent_q = NULL;
+	g_autofree gchar *grand_q = NULL;
+
+	parent_q = g_shell_quote(parent_path);
+	grand_q = g_shell_quote(grand_path);
+
+	/* The grandchild's pid first: once the parent's is there, the
+	 * shell is a statement away from exiting. */
+	return g_strdup_printf("sleep 40 & echo $! > %s; echo $$ > %s; exit 0",
+	                       grand_q, parent_q);
+}
+
+typedef struct
+{
+	GSubprocess *proc;
+	GMainLoop   *loop;
+} ReapWait;
+
+static gboolean
+on_identifier_gone(gpointer data)
+{
+	ReapWait *reap = data;
+
+	if (g_subprocess_get_identifier(reap->proc) != NULL)
+		return G_SOURCE_CONTINUE;
+
+	g_main_loop_quit(reap->loop);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * Wait, bounded, until GLib has reaped @proc. The reap is the GLib
+ * worker's, so a loop of the test's own is enough to wait on.
+ */
+static gboolean
+wait_until_reaped(GSubprocess *proc)
+{
+	g_autoptr(GMainContext) context = NULL;
+	g_autoptr(GMainLoop) loop = NULL;
+	GSource *poll = NULL;
+	GSource *deadline = NULL;
+	ReapWait reap;
+
+	if (g_subprocess_get_identifier(proc) == NULL)
+		return TRUE;
+
+	context = g_main_context_new();
+	loop = g_main_loop_new(context, FALSE);
+	reap.proc = proc;
+	reap.loop = loop;
+
+	poll = g_timeout_source_new(20);
+	g_source_set_callback(poll, on_identifier_gone, &reap, NULL);
+	g_source_attach(poll, context);
+
+	deadline = g_timeout_source_new(LIFE_FILE_BOUND_MS);
+	g_source_set_callback(deadline, on_quit_loop, loop, NULL);
+	g_source_attach(deadline, context);
+
+	g_main_loop_run(loop);
+
+	g_source_destroy(poll);
+	g_source_destroy(deadline);
+	g_source_unref(poll);
+	g_source_unref(deadline);
+
+	return g_subprocess_get_identifier(proc) == NULL;
+}
+
+static void
+orphan_setup(LifeWait *wait, gchar **dir, gchar **script)
+{
+	g_autoptr(GError) error = NULL;
+
+	memset(wait, 0, sizeof(*wait));
+	*dir = g_dir_make_tmp("ai-glib-life-XXXXXX", &error);
+	g_assert_no_error(error);
+	wait->parent_path = g_build_filename(*dir, "parent", NULL);
+	wait->grand_path = g_build_filename(*dir, "grand", NULL);
+	*script = orphan_script(wait->parent_path, wait->grand_path);
+}
+
+/*
+ * Cancel after the shell is reaped. The sleep is still in the shell's
+ * group, and the group id is still the shell's pid: killpg reaches it.
+ */
+static void
+test_cancel_after_reap_kills_grandchild(void)
+{
+	g_autoptr(AiCliClient) client = NULL;
+	g_autoptr(GSubprocess) proc = NULL;
+	g_autoptr(GCancellable) cancellable = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *script = NULL;
+	LifeWait wait;
+	GThread *thread = NULL;
+	gboolean ok;
+	gboolean grand_gone;
+
+	orphan_setup(&wait, &dir, &script);
+
+	client = g_object_new(AI_TYPE_CLI_CLIENT, NULL);
+	proc = spawn_hang(client, script, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(proc);
+
+	if (!wait_for_pid_files(&wait) || !wait_until_reaped(proc))
+	{
+		life_wait_clear(&wait, dir);
+		g_test_message("the shell never wrote its pids or was not reaped");
+		g_assert_true(FALSE);
+		return;
+	}
+
+	cancellable = g_cancellable_new();
+	thread = g_thread_new("life-cancel", cancel_after_200ms, cancellable);
+	ok = ai_subprocess_communicate_utf8_bounded(proc, NULL, 8000,
+	                                            cancellable,
+	                                            NULL, NULL, &error);
+	g_thread_join(thread);
+
+	g_assert_false(ok);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CANCELLED);
+
+	wait_until_both_gone(&wait);
+	grand_gone = wait.grand_gone;
+	if (!grand_gone)
+		g_test_message("after cancel the grandchild %d is alive",
+		               (gint)wait.grand_pid);
+
+	life_wait_clear(&wait, dir);
+	g_assert_true(grand_gone);
+}
+
+/* Unref after the shell is reaped: dispose must still reach the group. */
+static void
+test_unref_after_reap_kills_grandchild(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *script = NULL;
+	AiCliClient *client = NULL;
+	GSubprocess *proc = NULL;
+	LifeWait wait;
+	gboolean grand_gone;
+
+	orphan_setup(&wait, &dir, &script);
+
+	client = g_object_new(AI_TYPE_CLI_CLIENT, NULL);
+	proc = spawn_hang(client, script, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(proc);
+
+	if (!wait_for_pid_files(&wait) || !wait_until_reaped(proc))
+	{
+		g_object_unref(proc);
+		g_object_unref(client);
+		life_wait_clear(&wait, dir);
+		g_test_message("the shell never wrote its pids or was not reaped");
+		g_assert_true(FALSE);
+		return;
+	}
+
+	g_object_unref(proc);
+	g_object_unref(client);
+
+	wait_until_both_gone(&wait);
+	grand_gone = wait.grand_gone;
+	if (!grand_gone)
+		g_test_message("after unref the grandchild %d is alive",
+		               (gint)wait.grand_pid);
+
+	life_wait_clear(&wait, dir);
+	g_assert_true(grand_gone);
+}
+
+/*
+ * A one-turn fake `claude` for the streamed path. Both modes record the
+ * shell's pid and a background sleep's, and the sleep holds stdout, so
+ * the stream never reaches EOF.
+ *
+ *   orphan  the shell exits at once and is reaped
+ *   hang    the shell waits for the sleep
+ */
+#define LIFE_FAKE_CLAUDE                                                       \
+	"#!/bin/sh\n"                                                              \
+	"d='%s'\n"                                                                 \
+	"IFS= read -r first || true\n"                                             \
+	"echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-life\"}'\n" \
+	"sleep 40 &\n"                                                             \
+	"echo $! > \"$d/grand\"\n"                                                 \
+	"echo $$ > \"$d/parent\"\n"                                                \
+	"[ \"$(cat \"$d/mode\")\" = hang ] && wait\n"                              \
+	"exit 0\n"
+
+typedef struct
+{
+	gchar        *dir;
+	AiCliClient  *client;
+	GCancellable *cancellable;
+	gboolean      done;
+	GError       *error;
+	LifeWait      wait;
+} StreamLife;
+
+static void
+stream_life_setup(StreamLife *life, const gchar *mode)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *cli = NULL;
+	g_autofree gchar *script = NULL;
+	g_autofree gchar *mode_path = NULL;
+
+	memset(life, 0, sizeof(*life));
+	life->dir = g_dir_make_tmp("ai-glib-life-XXXXXX", &error);
+	g_assert_no_error(error);
+
+	cli = g_build_filename(life->dir, "claude", NULL);
+	script = g_strdup_printf(LIFE_FAKE_CLAUDE, life->dir);
+	g_file_set_contents(cli, script, -1, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(g_chmod(cli, 0700), ==, 0);
+
+	mode_path = g_build_filename(life->dir, "mode", NULL);
+	g_file_set_contents(mode_path, mode, -1, &error);
+	g_assert_no_error(error);
+
+	life->wait.parent_path = g_build_filename(life->dir, "parent", NULL);
+	life->wait.grand_path = g_build_filename(life->dir, "grand", NULL);
+
+	life->client = AI_CLI_CLIENT(ai_claude_code_client_new());
+	ai_cli_client_set_executable_path(life->client, cli);
+	ai_cli_client_set_session_persistence(life->client, FALSE);
+	ai_cli_client_set_process_timeout_ms(life->client, 20000);
+	life->cancellable = g_cancellable_new();
+}
+
+static void
+stream_life_teardown(StreamLife *life)
+{
+	const gchar *names[] = { "claude", "mode", NULL };
+	guint i;
+
+	g_clear_object(&life->client);
+	g_clear_object(&life->cancellable);
+	g_clear_error(&life->error);
+
+	for (i = 0; names[i] != NULL; i++)
+	{
+		g_autofree gchar *path = g_build_filename(life->dir, names[i], NULL);
+
+		(void)g_unlink(path);
+	}
+	life_wait_clear(&life->wait, life->dir);
+	g_free(life->dir);
+}
+
+static void
+on_stream_life_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+	StreamLife *life = data;
+	AiResponse *response;
+
+	response = ai_streamable_chat_stream_finish(AI_STREAMABLE(source),
+	                                            result, &life->error);
+	g_clear_object(&response);
+	life->done = TRUE;
+}
+
+static gboolean
+on_life_deadline(gpointer data)
+{
+	*(gboolean *)data = TRUE;
+	return G_SOURCE_REMOVE;
+}
+
+/* Iterate the default context until @flag is set or @bound_ms passed. */
+static gboolean
+iterate_default_until(gboolean *flag, guint bound_ms)
+{
+	gboolean expired = FALSE;
+	guint id;
+
+	id = g_timeout_add(bound_ms, on_life_deadline, &expired);
+	while (!*flag && !expired)
+		(void)g_main_context_iteration(NULL, TRUE);
+	if (!expired)
+		g_source_remove(id);
+
+	return *flag;
+}
+
+static void
+stream_life_start(StreamLife *life)
+{
+	g_autoptr(AiMessage) message = ai_message_new_user("go");
+	GList *messages = g_list_append(NULL, message);
+
+	ai_streamable_chat_stream_async(AI_STREAMABLE(life->client), messages,
+	                                NULL, 0, NULL, life->cancellable,
+	                                on_stream_life_done, life);
+	g_list_free(messages);
+}
+
+static gboolean
+on_pid_files_default(gpointer data)
+{
+	LifeWait *wait = data;
+
+	if (wait->parent_pid <= 1)
+		wait->parent_pid = read_pid_file(wait->parent_path);
+	if (wait->grand_pid <= 1)
+		wait->grand_pid = read_pid_file(wait->grand_path);
+
+	return G_SOURCE_CONTINUE;
+}
+
+/*
+ * Wait on the default context, which the stream needs iterated, for the
+ * pid files and then, when @reaped, for the shell to be reaped.
+ */
+static gboolean
+stream_life_wait_files(StreamLife *life, gboolean reaped)
+{
+	gint64 deadline;
+	guint id;
+
+	id = g_timeout_add(20, on_pid_files_default, &life->wait);
+	deadline = g_get_monotonic_time() + LIFE_FILE_BOUND_MS * 1000;
+	while (g_get_monotonic_time() < deadline && !life->done)
+	{
+		if (life->wait.parent_pid > 1 && life->wait.grand_pid > 1 &&
+		    (!reaped || pid_is_gone(life->wait.parent_pid)))
+			break;
+		(void)g_main_context_iteration(NULL, TRUE);
+	}
+	g_source_remove(id);
+
+	return life->wait.parent_pid > 1 && life->wait.grand_pid > 1 &&
+	       (!reaped || pid_is_gone(life->wait.parent_pid));
+}
+
+/*
+ * Stop a streamed run whose CLI has exited and been reaped, while its
+ * background sleep holds stdout. The run's kill must still reach the
+ * sleep through the group.
+ */
+static void
+test_stream_stop_after_reap_kills_grandchild(void)
+{
+	StreamLife life;
+	gboolean grand_gone;
+
+	stream_life_setup(&life, "orphan");
+	stream_life_start(&life);
+
+	if (!stream_life_wait_files(&life, TRUE))
+	{
+		g_test_message("the fake CLI never exited or never wrote its pids");
+		g_cancellable_cancel(life.cancellable);
+		(void)iterate_default_until(&life.done, 10000);
+		stream_life_teardown(&life);
+		g_assert_true(FALSE);
+		return;
+	}
+
+	g_cancellable_cancel(life.cancellable);
+	g_assert_true(iterate_default_until(&life.done, 10000));
+	g_assert_nonnull(life.error);
+
+	wait_until_both_gone(&life.wait);
+	grand_gone = life.wait.grand_gone;
+	if (!grand_gone)
+		g_test_message("after stream stop the grandchild %d is alive",
+		               (gint)life.wait.grand_pid);
+
+	stream_life_teardown(&life);
+	g_assert_true(grand_gone);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -628,6 +1027,12 @@ main(int argc, char *argv[])
 	                test_unref_in_cgroup_kills_grandchild);
 	g_test_add_func("/ai-glib/cli-lifetime/pdeathsig-kills-child",
 	                test_pdeathsig_kills_child);
+	g_test_add_func("/ai-glib/cli-lifetime/cancel-after-reap-kills-grandchild",
+	                test_cancel_after_reap_kills_grandchild);
+	g_test_add_func("/ai-glib/cli-lifetime/unref-after-reap-kills-grandchild",
+	                test_unref_after_reap_kills_grandchild);
+	g_test_add_func("/ai-glib/cli-lifetime/stream-stop-after-reap-kills-grandchild",
+	                test_stream_stop_after_reap_kills_grandchild);
 
 	return g_test_run();
 }
