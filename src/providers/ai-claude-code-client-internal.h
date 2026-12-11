@@ -74,4 +74,22 @@ ai_claude_code_line_is_session_limit(
     gint64      *reset_out
 );
 
+/*
+ * ai_claude_code_client_get_session_limit:
+ * @self: an #AiClaudeCodeClient
+ * @reset_out: (out) (optional): the limit's reset, Unix seconds, or 0
+ *
+ * Whether the client's last run hit the account's session limit, as its
+ * output was read -- on the stream, or (ai-glib #23) from a non-streaming
+ * run's stream-json transcript.  A test seam: the error each path
+ * returns is what callers act on.
+ *
+ * Returns: %TRUE if the last run was limited
+ */
+gboolean
+ai_claude_code_client_get_session_limit(
+    AiCliClient *self,
+    gint64      *reset_out
+);
+
 G_END_DECLS

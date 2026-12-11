@@ -382,8 +382,11 @@ test_late_turn_reaches_the_caller_steerable(void)
  * recording of Claude Code: the model answers, the hook blocks, the CLI
  * goes on with "Stop hook feedback: ...", the model says "ok", and the
  * result line's "result" is "ok" alone.  The reply is the answer and
- * then the acknowledgement, a block each and in that order -- not "ok"
- * by itself (ai-glib #23: every message of the turn, not only the last).
+ * then the acknowledgement, in one block -- not "ok" by itself.
+ *
+ * One block, not two, after ai-glib #23 as well (Zach, 2026-12-10): a
+ * Stop hook's user line is not a boundary in the turn's text, so a
+ * consumer that settles on a reply's last part settles on the answer.
  */
 static void
 test_stop_hook_keeps_the_answer(void)
@@ -404,17 +407,18 @@ test_stop_hook_keeps_the_answer(void)
     g_assert_true(g_file_set_contents(replay, recorded, -1, NULL));
 
     text = fixture_run(&fx);
-    g_assert_cmpstr(text, ==, "Yellow.\nok");
+    g_assert_cmpstr(text, ==, "Yellow.\n\nok");
     g_assert_cmpuint(ai_response_get_content_blocks(fx.response) != NULL
                      ? g_list_length(ai_response_get_content_blocks(
-                           fx.response)) : 0, ==, 2);
+                           fx.response)) : 0, ==, 1);
     fixture_teardown(&fx);
 }
 
 /*
  * With no hook, text, a tool call and more text is two blocks: what the
  * turn said before the tool call is not dropped for "result", which holds
- * only the last message (ai-glib #23).
+ * only the last message (ai-glib #23).  And, as before #23, with no hook
+ * nothing is joined onto the answer: its block is "result" exactly, once.
  */
 static void
 test_tool_turn_keeps_every_block(void)
@@ -441,6 +445,9 @@ test_tool_turn_keeps_every_block(void)
     g_assert_cmpstr(text, ==, "Looking.\nYellow.");
     g_assert_cmpuint(g_list_length(ai_response_get_content_blocks(
                          fx.response)), ==, 2);
+    g_assert_cmpstr(ai_text_content_get_text(AI_TEXT_CONTENT(
+                        g_list_last(ai_response_get_content_blocks(
+                            fx.response))->data)), ==, "Yellow.");
     fixture_teardown(&fx);
 }
 

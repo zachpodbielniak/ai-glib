@@ -1209,6 +1209,7 @@ cc_add_structured_output(
 typedef struct _CcTranscript CcTranscript;
 
 static CcTranscript *cc_transcript_read(const gchar *output, GError **error);
+static void cc_set_session_limit_error(GError **error, gint64 reset);
 static void cc_transcript_free(CcTranscript *transcript);
 static AiResponse *cc_response_from_transcript(AiClaudeCodeClient *self,
                                                CcTranscript       *transcript,
@@ -1494,6 +1495,21 @@ ai_claude_code_line_is_session_limit(
     return cc_message_is_session_limit(msg_obj, now, reset_out);
 }
 
+gboolean
+ai_claude_code_client_get_session_limit(
+    AiCliClient *self,
+    gint64      *reset_out
+){
+    AiClaudeCodeClient *client;
+
+    g_return_val_if_fail(AI_IS_CLAUDE_CODE_CLIENT(self), FALSE);
+
+    client = AI_CLAUDE_CODE_CLIENT(self);
+    if (reset_out != NULL)
+        *reset_out = client->session_limit_reset;
+    return client->session_limited;
+}
+
 static void
 cc_note_session_limit(AiClaudeCodeClient *self, JsonObject *msg_obj)
 {
@@ -1538,16 +1554,25 @@ cc_note_session_limit(AiClaudeCodeClient *self, JsonObject *msg_obj)
  *                reason a later turn gives
  * @steered:      a steer was echoed since the last boundary
  * @stretch:      the text the turn has written since its last boundary
- *                (a tool call, a user line, a result), not yet a block
+ *                (a tool call, a tool result, a result), not yet a block
  * @turn_texts:   the stretches of this turn already closed, in order
  *
  * The last two are how a turn's text is assembled (ai-glib #23): one
- * block per stretch of text, closed at each tool call and each user line
- * -- tool results, and the "Stop hook feedback:" a blocking Stop hook
- * sends -- so nothing the turn said is lost to "result", which holds only
- * the last message.  The non-streaming reader (cc_transcript_read())
- * keeps a state of its own and runs the same functions over the same
- * lines, so the two paths cannot disagree.
+ * block per stretch of text, closed at each tool call (and the user line
+ * of tool results that answers it), so nothing the turn said is lost to
+ * "result", which holds only the last message.
+ *
+ * Any other user line -- the "Stop hook feedback:" a blocking Stop hook
+ * sends, or anything else the CLI injects that is not a tool result --
+ * is not a boundary: what the model says after it joins the last block,
+ * a blank line apart, so "Yellow." then "ok" is one block "Yellow.\n\nok"
+ * and a consumer that settles on a reply's last part settles on the
+ * answer (clawtilla VENTURE #231).  A later turn of the run is appended
+ * to the last block the same way (VENTURE #58).
+ *
+ * The non-streaming reader (cc_transcript_read()) keeps a state of its
+ * own and runs the same functions over the same lines, so the two paths
+ * cannot disagree.
  */
 typedef struct
 {
@@ -1698,6 +1723,69 @@ cc_turn_note_assistant(
 }
 
 /*
+ * Whether a user message carries a tool result: the answer to a tool
+ * call, which is a boundary in the turn's text.  Anything else on a user
+ * line -- Stop hook feedback, a plain string -- is not.
+ */
+static gboolean
+cc_user_message_is_tool_result(JsonObject *msg_obj)
+{
+    JsonArray *content;
+    guint i;
+
+    content = ai_json_get_array(msg_obj, "content");
+    if (content == NULL)
+        return FALSE;
+
+    for (i = 0; i < json_array_get_length(content); i++)
+    {
+        JsonNode *node = json_array_get_element(content, i);
+
+        if (JSON_NODE_HOLDS_OBJECT(node) &&
+            g_strcmp0(ai_json_get_string(json_node_get_object(node),
+                                         "type", NULL), "tool_result") == 0)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/*
+ * One user line (not a replay of our own words), for the turn's text.
+ *
+ * A tool result closes the open stretch: the tool call before it already
+ * did, so this only matters for a result whose call was not seen.
+ *
+ * Anything else -- the "Stop hook feedback:" of a blocking Stop hook --
+ * is not a boundary.  What the model says next joins the last block, a
+ * blank line apart, exactly as it did before #23 (clawtilla VENTURE
+ * #231): so when nothing is open the last closed block is reopened, and
+ * the "ok" lands after the answer rather than as a block of its own.  A
+ * line that no text follows changes nothing: the reopened block closes
+ * again as it was.
+ */
+static void
+cc_turn_note_user(
+    CcRunState *state,
+    JsonObject *msg_obj
+){
+    if (cc_user_message_is_tool_result(msg_obj))
+    {
+        cc_turn_close_stretch(state);
+        return;
+    }
+
+    if (state->stretch->len == 0 && state->turn_texts->len > 0)
+    {
+        guint last = state->turn_texts->len - 1;
+
+        g_string_assign(state->stretch,
+                        g_ptr_array_index(state->turn_texts, last));
+        g_ptr_array_remove_index(state->turn_texts, last);
+    }
+}
+
+/*
  * The text a turn ends with, at its result line: every stretch it wrote,
  * in order, or @result_text alone when it wrote none -- "result" is the
  * turn's last message, so it is only the answer when nothing else is.
@@ -1777,6 +1865,10 @@ cc_response_add_texts(
  * @texts:    the reply's text blocks, in order, as the stream parser
  *            would have added them for the same lines; empty for a lone
  *            envelope, whose "result" is then the text
+ * @session_limited: an assistant line was the account's session limit
+ *            (cc_message_is_session_limit()), as cc_note_session_limit()
+ *            notes it on the stream
+ * @session_limit_reset: its reset, Unix seconds, or 0 when not stated
  *
  * Built by cc_transcript_read(), which touches nothing but the output it
  * is given, so it can run on a worker thread: a transcript holds every
@@ -1787,6 +1879,8 @@ struct _CcTranscript
 {
     JsonNode  *envelope;
     GPtrArray *texts;
+    gboolean   session_limited;
+    gint64     session_limit_reset;
 };
 
 static void
@@ -1825,16 +1919,33 @@ cc_transcript_take_line(
     if (g_strcmp0(type, "assistant") == 0)
     {
         JsonObject *msg_obj = ai_json_get_object(obj, "message");
+        gint64 reset = 0;
 
-        if (msg_obj != NULL)
-            cc_turn_note_assistant(state, obj, msg_obj);
+        if (msg_obj == NULL)
+            return;
+
+        /*
+         * The account's session limit, as the stream parser notes it.
+         * Kept on the transcript, not the client: this may run on a
+         * worker, and the client is applied back on the caller's thread
+         * (cc_transcript_apply_limit()).
+         */
+        if (cc_message_is_session_limit(
+                msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
+        {
+            transcript->session_limited = TRUE;
+            transcript->session_limit_reset = reset;
+        }
+
+        cc_turn_note_assistant(state, obj, msg_obj);
     }
     else if (g_strcmp0(type, "user") == 0)
     {
+        JsonObject *msg_obj = ai_json_get_object(obj, "message");
+
         /* Our own words echoed back are not a boundary of the model's. */
-        if (!ai_json_get_boolean(obj, "isReplay", FALSE) &&
-            ai_json_get_object(obj, "message") != NULL)
-            cc_turn_close_stretch(state);
+        if (!ai_json_get_boolean(obj, "isReplay", FALSE) && msg_obj != NULL)
+            cc_turn_note_user(state, msg_obj);
     }
     else if (g_strcmp0(type, "result") == 0)
     {
@@ -1961,6 +2072,14 @@ cc_transcript_read(
 
     cc_run_state_free(state);
 
+    if (transcript->envelope == NULL && transcript->session_limited)
+    {
+        /* A limit with no result line after it is still the limit. */
+        cc_set_session_limit_error(error, transcript->session_limit_reset);
+        cc_transcript_free(transcript);
+        return NULL;
+    }
+
     if (transcript->envelope == NULL)
     {
         cc_transcript_free(transcript);
@@ -1973,8 +2092,33 @@ cc_transcript_read(
 }
 
 /*
+ * The error a run that hit the account's session limit ends with: the
+ * sentence a person reads, then the notice a supervisor matches, both
+ * from ai-session-limit.h so every layer describes it the same way.
+ */
+static void
+cc_set_session_limit_error(
+    GError **error,
+    gint64   reset
+){
+    g_autofree gchar *why = ai_session_limit_format(reset);
+    g_autofree gchar *notice = ai_session_limit_notice_new(reset);
+
+    g_set_error(error, AI_ERROR, AI_ERROR_SESSION_LIMIT, "%s %s",
+                why, notice);
+}
+
+/*
  * The response a transcript makes, with what it tells the client --
- * session id, cost, compaction -- applied.  Runs on the caller's thread.
+ * session id, cost, compaction, a session limit -- applied.  Runs on the
+ * caller's thread.
+ *
+ * A transcript whose run hit the account's session limit makes no
+ * response: it is %AI_ERROR_SESSION_LIMIT, ahead of whatever its result
+ * line says (the CLI ends such a run with a failed result too, and that
+ * reads as any other failure).  The client's session_limited is set from
+ * the transcript either way, so it is this run's, as the stream parser's
+ * is.
  */
 static AiResponse *
 cc_response_from_transcript(
@@ -1990,6 +2134,16 @@ cc_response_from_transcript(
     gdouble total_cost;
     gint64 total_micros;
     g_autoptr(AiResponse) response = NULL;
+
+    /* This run's limit, or none: a client is reused across runs. */
+    self->session_limited = transcript->session_limited;
+    self->session_limit_reset = transcript->session_limit_reset;
+
+    if (transcript->session_limited)
+    {
+        cc_set_session_limit_error(error, transcript->session_limit_reset);
+        return NULL;
+    }
 
     /* Check type */
     type = ai_json_get_string(obj, "type", "");
@@ -2534,16 +2688,15 @@ ai_claude_code_client_parse_stream_events(
         if (msg_obj != NULL)
         {
             /*
-             * A boundary in the turn's text.  Tool results, and the
-             * "Stop hook feedback:" a blocking Stop hook sends: the CLI
-             * goes on with the turn the model had ended, and what it says
-             * next -- often "ok" -- becomes the whole of "result".  What
-             * the model had said before is its own block, so it is not
-             * lost to that acknowledgement (clawtilla VENTURE #231,
-             * ai-glib #23).
+             * Tool results are a boundary in the turn's text (ai-glib
+             * #23).  The "Stop hook feedback:" a blocking Stop hook sends
+             * is not: the CLI goes on with the turn the model had ended,
+             * and what it says next -- often "ok", the whole of "result"
+             * -- joins the answer's block, so the answer is neither lost
+             * nor followed by an "ok" of its own (clawtilla VENTURE #231).
              */
             if (response != NULL)
-                cc_turn_close_stretch(cc_run_state(response));
+                cc_turn_note_user(cc_run_state(response), msg_obj);
 
             cc_note_turn_line(response, out_events);
             cc_note_tool_outputs(msg_obj, response);
@@ -3655,47 +3808,54 @@ chat_turn_settle(
     g_autoptr(GError) error = NULL;
     AiResponse *response;
 
+    /*
+     * The limit the worker read from the transcript, applied to the
+     * client here on the turn's own context: stream-json carries the
+     * CLI's assistant lines, so the non-streaming path sees the limit
+     * message the stream parser does.  A transcript the worker refused
+     * for being a limit with no result line says so in its error.
+     */
+    if (transcript != NULL)
+    {
+        data->client->session_limited = transcript->session_limited;
+        data->client->session_limit_reset = transcript->session_limit_reset;
+    }
+    else if (g_error_matches(read_error, AI_ERROR, AI_ERROR_SESSION_LIMIT))
+    {
+        gint64 reset = 0;
+
+        data->client->session_limited = TRUE;
+        data->client->session_limit_reset =
+            ai_session_limit_notice_parse(read_error->message, &reset)
+            ? reset : 0;
+    }
+
+    /*
+     * A session limit first, whatever the exit status says.  It is not a
+     * failure of this request -- nothing was asked and nothing was billed
+     * -- and retrying it before the stated reset cannot succeed, so it
+     * must be distinguishable from every other failure before anything
+     * upstream decides whether to try again.
+     *
+     * One string for two audiences (cc_set_session_limit_error()): the
+     * sentence a person reads and the notice a supervisor matches,
+     * composed at the source.  Re-deriving the reset from the prose
+     * silently produced "no reset", because the sentence reads "resets
+     * at 18:50" and the time parser expects a clock after "resets".
+     */
+    if (data->client->session_limited)
+    {
+        fork_turn_failed(data);
+        cc_set_session_limit_error(&error, data->client->session_limit_reset);
+        g_task_return_error(data->task, g_steal_pointer(&error));
+        chat_async_data_free(data);
+        return;
+    }
+
     /* Check exit status */
     if (!g_subprocess_get_successful(data->subprocess))
     {
         gint error_code = AI_ERROR_CLI_EXECUTION;
-
-        /*
-         * A session limit first.  It is not a failure of this request --
-         * nothing was asked and nothing was billed -- and retrying it
-         * before the stated reset cannot succeed, so it must be
-         * distinguishable from every other non-zero exit before anything
-         * upstream decides whether to try again.
-         *
-         * Reported with the reset time in the message, from
-         * ai_session_limit_format() rather than a sentence of this
-         * file's own: three layers describe this condition and three
-         * descriptions of one fact reads to an operator like three
-         * problems.
-         */
-        if (data->client != NULL && data->client->session_limited)
-        {
-            g_autofree gchar *why =
-                ai_session_limit_format(data->client->session_limit_reset);
-            g_autofree gchar *notice =
-                ai_session_limit_notice_new(data->client->session_limit_reset);
-
-            /*
-             * One string for two audiences: the sentence a person reads
-             * and the notice a supervisor matches.  Composed here so
-             * that whatever logs this error carries both without having
-             * to know it should -- the alternative was re-deriving the
-             * reset from the prose further up, which silently produced
-             * "no reset" because the sentence reads "resets at 18:50"
-             * and the time parser expects a clock after "resets".
-             */
-            fork_turn_failed(data);
-            g_task_return_new_error(data->task, AI_ERROR,
-                                    AI_ERROR_SESSION_LIMIT, "%s %s",
-                                    why, notice);
-            chat_async_data_free(data);
-            return;
-        }
 
         /*
          * Claude Code says why a turn failed in its result line on stdout,

@@ -2213,7 +2213,10 @@ ai_cli_client_chat_sync_pipeline(
          * raw JSON, or an empty string, where a message belongs.
          *
          * Only the parser's *error* is taken. A non-zero exit means the
-         * run failed, whatever it managed to print.
+         * run failed, whatever it managed to print.  A session limit the
+         * parser recognised is taken as well: it is the reason, already
+         * classified, with its reset (claude-code reads it from its
+         * stream-json transcript, ai-glib #23).
          */
         if (stdout_data != NULL && stdout_data[0] != '\0' &&
             klass->parse_json_output != NULL)
@@ -2226,7 +2229,8 @@ ai_cli_client_chat_sync_pipeline(
 
             if (parsed == NULL && parse_error != NULL &&
                 parse_error->domain == AI_ERROR &&
-                parse_error->code == AI_ERROR_CLI_EXECUTION)
+                (parse_error->code == AI_ERROR_CLI_EXECUTION ||
+                 parse_error->code == AI_ERROR_SESSION_LIMIT))
             {
                 /* The CLI's own words, then what the exit adds. */
                 ai_cli_client_append_exit_detail(parse_error, subprocess,

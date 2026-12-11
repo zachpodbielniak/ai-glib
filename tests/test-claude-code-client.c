@@ -2358,6 +2358,142 @@ test_turn_text_skips_subagent_text(void)
 	g_object_unref(result.response);
 }
 
+/*
+ * Text, a tool call, more text, then a blocking Stop hook and its "ok"
+ * (Zach, 2026-12-10): a block closes only at a tool call, so the turn is
+ * exactly two blocks -- what it said before the tool, and the answer
+ * with the "ok" joined to it a blank line apart, as clawtilla VENTURE
+ * #231 joined it.  The Stop hook line is the one Claude Code wrote in
+ * tests/fixtures/claude-code-stop-hook-block.jsonl.
+ */
+#define TURN_TEXT_STOP_HOOK \
+	TURN_TEXT_INIT \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Looking.\"}]}}\n" \
+	TURN_TEXT_TOOL \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Yellow.\"}]}}\n" \
+	"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Stop hook feedback:\\nStop gate: " \
+	"reply with just the word ok to confirm.\"}]}}\n" \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m3\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"ok\"}]}}\n" \
+	TURN_TEXT_RESULT("ok")
+
+static const TextTurn stop_hook_turns[] = {
+	{ "/ai-glib/claude-code-client/turn-text/stop-hook-after-tool/sync", TURN_SYNC },
+	{ "/ai-glib/claude-code-client/turn-text/stop-hook-after-tool/chat", TURN_CHAT },
+	{ "/ai-glib/claude-code-client/turn-text/stop-hook-after-tool/stream", TURN_STREAM }
+};
+
+static void
+test_turn_text_stop_hook_after_tool(gconstpointer data)
+{
+	const TextTurn *turn = data;
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autoptr(GPtrArray) texts = NULL;
+
+	run_fake_turn(turn->mode, TURN_TEXT_STOP_HOOK, 0, &result);
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	texts = response_block_texts(result.response);
+	g_assert_cmpuint(texts->len, ==, 2);
+	g_assert_cmpstr(g_ptr_array_index(texts, 0), ==, "Looking.");
+	g_assert_cmpstr(g_ptr_array_index(texts, 1), ==, "Yellow.\n\nok");
+	g_object_unref(result.response);
+}
+
+/*
+ * The account's session limit on the non-streaming paths (ai-glib #23).
+ * They read stream-json now, so they see the CLI's synthetic limit
+ * message the stream parser sees, and report it as
+ * AI_ERROR_SESSION_LIMIT -- not as the failed run its exit status and
+ * result line make it look like.  The line is the one a real run wrote
+ * (tests/test-session-limit.c); the run exits 1.
+ */
+#define LIMIT_ASSISTANT \
+	"{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\"," \
+	"\"stop_reason\":\"stop_sequence\",\"stop_sequence\":\"\"," \
+	"\"usage\":{\"input_tokens\":0,\"output_tokens\":0," \
+	"\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}," \
+	"\"content\":[{\"type\":\"text\"," \
+	"\"text\":\"You've hit your session limit \xc2\xb7 resets 6:50pm " \
+	"(America/New_York)\"}]},\"session_id\":\"s23\"}\n"
+#define LIMIT_RESULT \
+	"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true," \
+	"\"session_id\":\"s23\",\"total_cost_usd\":0,\"result\":\"You've " \
+	"hit your session limit \xc2\xb7 resets 6:50pm (America/New_York)\"}\n"
+
+typedef struct
+{
+	const gchar *path;
+	TurnMode     mode;
+	const gchar *stdout_text;
+} LimitTurn;
+
+static const LimitTurn limit_turns[] = {
+	{ "/ai-glib/claude-code-client/session-limit/non-stream/sync",
+	  TURN_SYNC, TURN_TEXT_INIT LIMIT_ASSISTANT LIMIT_RESULT },
+	{ "/ai-glib/claude-code-client/session-limit/non-stream/chat",
+	  TURN_CHAT, TURN_TEXT_INIT LIMIT_ASSISTANT LIMIT_RESULT },
+	/* Cut off before its result line: still the limit. */
+	{ "/ai-glib/claude-code-client/session-limit/non-stream/sync-no-result",
+	  TURN_SYNC, TURN_TEXT_INIT LIMIT_ASSISTANT },
+	{ "/ai-glib/claude-code-client/session-limit/non-stream/chat-no-result",
+	  TURN_CHAT, TURN_TEXT_INIT LIMIT_ASSISTANT }
+};
+
+static void
+test_session_limit_non_stream(gconstpointer data)
+{
+	const LimitTurn *turn = data;
+	TurnResult result = { FALSE, NULL, NULL };
+	guint runs;
+
+	runs = run_fake_turn(turn->mode, turn->stdout_text, 1, &result);
+
+	g_assert_null(result.response);
+	g_assert_error(result.error, AI_ERROR, AI_ERROR_SESSION_LIMIT);
+	g_assert_nonnull(strstr(result.error->message, "session usage limit"));
+	/* The reset was read: the sentence names a time, not "did not say". */
+	g_assert_null(strstr(result.error->message, "did not say when"));
+	/* A limit is not retried, nor re-prompted for a summary. */
+	g_assert_cmpuint(runs, ==, 1);
+	g_clear_error(&result.error);
+}
+
+/*
+ * The client's session_limited is this run's: set by a limited run on
+ * the non-streaming path, and cleared by the next run that was not.
+ */
+static void
+test_session_limit_flag_is_per_run(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiResponse) response = NULL;
+	gint64 reset = 0;
+
+	response = klass->parse_json_output(AI_CLI_CLIENT(client),
+		TURN_TEXT_INIT LIMIT_ASSISTANT LIMIT_RESULT, &error);
+	g_assert_null(response);
+	g_assert_error(error, AI_ERROR, AI_ERROR_SESSION_LIMIT);
+	g_assert_true(ai_claude_code_client_get_session_limit(
+		AI_CLI_CLIENT(client), &reset));
+	g_assert_cmpint(reset, >, 0);
+	g_clear_error(&error);
+
+	response = klass->parse_json_output(AI_CLI_CLIENT(client),
+		TURN_TEXT_SPLIT, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(response);
+	g_assert_false(ai_claude_code_client_get_session_limit(
+		AI_CLI_CLIENT(client), &reset));
+	g_assert_cmpint(reset, ==, 0);
+}
+
 int
 main(
 	int   argc,
@@ -2496,7 +2632,15 @@ main(
 		for (i = 0; i < G_N_ELEMENTS(result_turns); i++)
 			g_test_add_data_func(result_turns[i].path, &result_turns[i],
 			                     test_turn_text_result_when_none);
+		for (i = 0; i < G_N_ELEMENTS(stop_hook_turns); i++)
+			g_test_add_data_func(stop_hook_turns[i].path, &stop_hook_turns[i],
+			                     test_turn_text_stop_hook_after_tool);
+		for (i = 0; i < G_N_ELEMENTS(limit_turns); i++)
+			g_test_add_data_func(limit_turns[i].path, &limit_turns[i],
+			                     test_session_limit_non_stream);
 	}
+	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-is-per-run",
+	                test_session_limit_flag_is_per_run);
 
 	return g_test_run();
 }
