@@ -1958,6 +1958,52 @@ test_grok_build_parse_stream_error_member(void)
 	g_assert_nonnull(strstr(error->message, "permission-denied: I'm sorry"));
 }
 
+/*
+ * An error object with a code and a message reads as one sentence,
+ * "code: message" -- whether the code sits on the line or on a nested
+ * "error" object, and without saying the code twice (VENTURE #205).
+ */
+typedef struct
+{
+	const gchar *line;
+	const gchar *message;
+} CodedError;
+
+static const CodedError coded_errors[] = {
+	{ "{\"type\":\"error\",\"error\":{\"code\":\"permission-denied\","
+	  "\"message\":\"I'm sorry, I can't help with that request.\"}}",
+	  "CLI error: permission-denied: I'm sorry, I can't help with that "
+	  "request." },
+	{ "{\"type\":\"error\",\"code\":\"permission-denied\","
+	  "\"message\":\"I'm sorry, I can't help with that request.\"}",
+	  "CLI error: permission-denied: I'm sorry, I can't help with that "
+	  "request." },
+	{ "{\"type\":\"error\",\"error\":{\"code\":403,\"message\":\"Forbidden\"}}",
+	  "CLI error: 403: Forbidden" },
+	{ "{\"type\":\"error\",\"error\":{\"code\":\"permission-denied\","
+	  "\"message\":\"permission-denied: nope\"}}",
+	  "CLI error: permission-denied: nope" }
+};
+
+static void
+test_grok_build_parse_error_code_and_message(void)
+{
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(coded_errors); i++)
+	{
+		g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+		g_autoptr(GError) error = NULL;
+		AiResponse *resp;
+
+		resp = parse_json(client, coded_errors[i].line, &error);
+
+		g_assert_null(resp);
+		g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+		g_assert_cmpstr(error->message, ==, coded_errors[i].message);
+	}
+}
+
 int
 main(
 	int   argc,
@@ -2163,6 +2209,9 @@ main(
 	                test_grok_build_parse_json_error_member);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/error-member",
 	                test_grok_build_parse_stream_error_member);
+
+	g_test_add_func("/ai-glib/grok-build-client/parse/error-code-and-message",
+	                test_grok_build_parse_error_code_and_message);
 
 	return g_test_run();
 }
