@@ -2342,6 +2342,12 @@ ai_cli_client_chat_sync(
  * write to its cgroup.kill, background jobs included.  A process group
  * does not do that: anything that calls setsid() leaves it.
  *
+ * This library never writes cgroup.kill: the directory is the caller's,
+ * and may hold other processes.  The caller, or the supervisor that
+ * created the cgroup, should write it on teardown.  That is also the
+ * only way to end the CLI's descendants after this process is SIGKILLed
+ * or OOM-killed: PR_SET_PDEATHSIG reaches the direct child alone.
+ *
  * The group's cgroup.procs is opened here (O_CLOEXEC | O_NOFOLLOW |
  * O_NONBLOCK), so a group that cannot be joined is this call's error
  * and not a CLI that never started, and a fifo of that name cannot

@@ -76,11 +76,25 @@ Every CLI started through =ai_cli_client_create_launcher()= (that is every =ai_c
 
 1. =prctl(PR_SET_PDEATHSIG, SIGKILL)=, then =getppid()= against the pid captured when the launcher was built. If this process has already died, the child =_exit=s. SIGKILL cannot be caught, so the direct child dies when this process exits, is SIGKILLed, or otherwise never runs a destructor. The request is cleared by a setuid exec and kept by a normal exec.
 2. =setpgid(0, 0)=, unless the child shares a terminal with its caller (the rule from 0.16.3). The child leads its own process group.
-3. The cgroup write, when =ai_cli_client_set_cgroup()= set one. A cgroup does not replace the first two. This library does not write ~cgroup.kill~; the owner of the cgroup still can.
+3. The cgroup write, when =ai_cli_client_set_cgroup()= set one. A cgroup does not replace the first two.
 
 On cancel of a synchronous communicate, on =process-timeout-ms=, and on dispose of the client, the library sends SIGTERM to that group and to every descendant and their groups, then SIGKILL after five seconds (=AI_SUBPROCESS_TREE_GRACE_MS=). The wait is a timeout source on the killer thread's own main context, so it still fires if the caller's loop has stopped, and it does not sleep on the caller's loop. Dispose does the =/proc= walk on a worker. A second kill of the same subprocess does not start a second SIGKILL thread.
 
 That group kill is what reaches a grandchild. PDEATHSIG does not. A grandchild that has called =setsid= is reached only while this process is still alive to walk =/proc=; if this process is SIGKILLed during the five seconds, the direct child still dies and a grandchild that left the group can survive. The SIGTERM already went out before the wait.
+
+**** What is guaranteed when this process dies without cleaning up (VENTURE #302)
+| How this process ends                         | Direct child | Grandchild in the child's group | Grandchild in a session of its own |
+|-----------------------------------------------+--------------+---------------------------------+------------------------------------|
+| client unref'd, cancel, timeout, stream stop  | killed       | killed                          | killed, if found by the =/proc= walk |
+| normal =exit()= without unref'ing the client  | killed (PDEATHSIG) | survives                  | survives                           |
+| SIGKILL, OOM kill, crash                      | killed (PDEATHSIG) | survives                  | survives                           |
+| any of these, with a cgroup whose owner writes ~cgroup.kill~ | killed | killed            | killed                             |
+
+PDEATHSIG is delivered to the direct child only, and is cleared in that child's own children at fork, so nothing in this library can reach a grandchild once this process is gone: no destructor, atexit handler or thread runs after a SIGKILL. There is no userspace fix for that case.
+
+The only complete answer is a cgroup. Set one with =ai_cli_client_set_cgroup()= and have *whoever created it* -- the caller, or the supervisor that owns this process (systemd, a container runtime, clawtilla) -- write =1= to its ~cgroup.kill~ on teardown, including after this process died. The kernel then kills every process in the cgroup, whatever group or session it moved to.
+
+This library never writes ~cgroup.kill~ itself, not even on dispose of the last child. The directory is passed in by the caller, who may have put other processes in it, or shared it between clients; ai-glib cannot tell that it owns the cgroup exclusively, and a kill of a cgroup it does not own would end processes it never started. Dispose, cancel and timeout still end everything they can reach through the process group and the =/proc= walk, cgroup or not.
 
 **** After the CLI itself is gone (VENTURE #301)
 A CLI can exit while something it started keeps running in its group: =sh -c 'sleep 40 &'= exits at once, and the sleep keeps the group and the stdout pipe, so a read never reaches EOF. GLib's child watch then reaps the CLI and zeroes the pid of its =GSubprocess=. Before this fix every kill path (cancel, =process-timeout-ms=, dispose, a stopped stream) began with that pid and so did nothing at all.
