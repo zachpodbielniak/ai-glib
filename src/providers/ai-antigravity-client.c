@@ -767,24 +767,26 @@ agy_apply_usage(JsonObject *obj, AiResponse *response)
 	ai_response_set_usage(response, usage);
 }
 
+/*
+ * agy says why in a string "error", else in "response", else only in
+ * "status".  An "error" that is not a string is left to the shared
+ * helper, which also bounds the text.
+ */
 static void
 agy_set_error_from_object(JsonObject *obj, GError **error)
 {
-	const gchar *message;
-	const gchar *status;
+	const gchar *reason;
 
-	message = ai_json_get_string(obj, "error", NULL);
-	if (message == NULL || message[0] == '\0')
-		message = ai_json_get_string(obj, "response", NULL);
-	if (message == NULL || message[0] == '\0')
+	reason = ai_json_get_string(obj, "error", NULL);
+	if (ai_json_get_object(obj, "error") == NULL)
 	{
-		status = ai_json_get_string(obj, "status", NULL);
-		message = (status != NULL && status[0] != '\0')
-			? status : "Unknown error";
+		if (reason == NULL || reason[0] == '\0')
+			reason = ai_json_get_string(obj, "response", NULL);
+		if (reason == NULL || reason[0] == '\0')
+			reason = ai_json_get_string(obj, "status", NULL);
 	}
 
-	g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
-		    "CLI error: %s", message);
+	ai_cli_client_set_line_error(obj, reason, error);
 }
 
 static gboolean
