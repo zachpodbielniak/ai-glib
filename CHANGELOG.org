@@ -4,6 +4,15 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.21.0 - 2026-12-10
+
+** Added
+- =AiCliClient:tools-disabled= is honoured by claude-tmux, OpenCode and Grok Build (=ai_cli_client_can_disable_tools()= is now =TRUE= for them). claude-tmux: =--tools "" --strict-mcp-config --disable-slash-commands=, Read/Edit/Write/Bash/WebFetch/WebSearch deny rules in its =--settings= file, and the pasted prompt and steers guarded by =ai_claude_tmux_client_guard_prompt()= (a pasted ="!cmd"= runs a shell in the TUI whatever the tool settings). OpenCode: a fresh =ai-glib-no-tools-<hex>= agent with =tools {"*": false}= and =permission {"*": "deny"}= in =OPENCODE_CONFIG_CONTENT=, =--pure=, =OPENCODE_PERMISSION= and =OPENCODE_DISABLE_PROJECT_CONFIG=; =--attach=, =--command= and a run without that agent are refused. Grok Build: =--tools todo_write --disallowed-tools todo_write,search_tool,use_tool --deny '*' --no-subagents --disable-web-search=. Tests =/cli-tools-off/*= (=tests/test-cli-tools-off.c=). See =docs/effort-tools-local.org=.
+- Docs: why Codex, Cursor, Antigravity and ACP cannot run with tools off, and how every claim was checked against the real CLI with a loopback API stub.
+
+** Fixed
+- Claude Code with tools off also passes =--disable-slash-commands= and merges Read/Edit/Write/Bash/WebFetch/WebSearch deny rules into =--settings=. Without the Read rule claude 2.1.345 expanded an =@path= in the prompt into the file's contents (or a directory listing) even under =--tools ""=, so a chat message could leak a local file.
+
 * 0.20.0 - 2026-12-10
 
 ** Added

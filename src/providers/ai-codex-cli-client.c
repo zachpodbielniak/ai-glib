@@ -2220,6 +2220,16 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
     ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "codex", codex_limit_patterns);
     cli->get_executable_path = get_executable;
     cli->build_argv = build_argv;
+    /*
+     * can_disable_tools stays FALSE.  codex 0.164 has no switch that
+     * turns every tool off: its tools come from ~130 feature flags, the
+     * model catalog (apply_patch_tool_type) and MCP/plugin config, so a
+     * tools-off run would be a deny list of today's names that a new
+     * release silently outgrows -- with shell_tool, unified_exec,
+     * view_image and goals off and web_search disabled, apply_patch is
+     * still offered and no config key removes it.  --sandbox read-only
+     * still reads every file.  See docs/effort-tools-local.org.
+     */
     cli->build_stdin = build_stdin;
     cli->parse_json_output = parse_output;
     cli->parse_stream_line = parse_line;

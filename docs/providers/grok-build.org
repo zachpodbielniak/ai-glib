@@ -643,3 +643,20 @@ Only successful =tool_result= records matched to the requested media tool's =too
 ** Schema evidence and validation
 
 The integration was checked against the installed =grok 1.0.25= executable, =grok --help=, its bundled media-tool descriptions and Rust schema names on 2026-09-11. The executable documents =ImageGenInput= (two fields), =ImageEditInput= (three), =ImageToVideoInput= (four), =ReferenceToVideoInput= (six), and =MediaGenOutput= (four). Its bundled =/imagine-video= instructions explicitly describe first-frame generation followed by =image_to_video=; there is no direct text-to-video tool in that workflow. No authenticated generation or paid API call was made to establish these schemas. Hermetic tests cover stdin/argv selection, all four tools, text-to-video orchestration instructions, image bytes, local video URLs, voice parameters, readable staged references and their cleanup on success/timeout, session isolation, errors, malformed results, short batches, cancellation, and deadlines.
+
+* Tools off (0.20.0)
+
+=ai_cli_client_can_disable_tools()= is =TRUE=. With =ai_cli_client_set_tools_disabled(client, TRUE)= the permission arguments are replaced by:
+
+#+begin_example
+--tools todo_write --disallowed-tools todo_write,search_tool,use_tool --deny '*' --no-subagents
+#+end_example
+
+and =--disable-web-search= is emitted once (grok refuses a repeated flag). =--permission-mode=, =--always-approve=, =--allow= and the caller's =tools= are not emitted. The text-retry path builds its arguments the same way.
+
+Two layers, each enough on its own against grok 1.0.106 with a loopback API stub whose model calls =run_terminal_command=, =read_file= and an MCP tool anyway:
+
+- the tool list is emptied: =--tools= ("Built-in tools to allow") keeps only =todo_write=, =--disallowed-tools= ("Built-in tools to remove") removes it and the MCP gateways =search_tool= and =use_tool=; the request lists no tool, and a call is answered "Tool not found";
+- =--deny '*'= is a permission rule on every tool, MCP tools included; it wins over =--allow=, =--always-approve= and =bypassPermissions=, and stops grok expanding an =@path= in the prompt into the file.
+
+The first layer would fail open if =todo_write= were renamed (an unknown =--tools= name restricts nothing, with a warning); the deny rule would still hold. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].

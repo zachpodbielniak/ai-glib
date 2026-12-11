@@ -389,3 +389,13 @@ ai -p claude-tmux --set permission-mode=plan --dry-run "Inspect the code"
 It is emitted on fresh and resumed sessions. =skip-permissions= takes precedence
 when both are explicitly set. ai-tui's plan mode disables bypass while planning
 and restores the previous provider settings when leaving it.
+
+* Tools off (0.20.0)
+
+=ai_cli_client_can_disable_tools()= is =TRUE=. With =ai_cli_client_set_tools_disabled(client, TRUE)= the interactive session is started with:
+
+- =--tools "" --strict-mcp-config --disable-slash-commands= in place of =--dangerously-skip-permissions=, =--permission-mode=, =--mcp-config= and =--allowedTools= (=ai_claude_tmux_client_build_session_argv_full()=);
+- the deny rules =Read=, =Edit=, =Write=, =Bash=, =WebFetch=, =WebSearch= merged into the =--settings= file next to ai-glib's readiness hooks, as in the claude-code client; =Read= stops claude expanding an =@path= in the prompt;
+- the prompt, and every steer, passed through =ai_claude_tmux_client_guard_prompt()= before it is pasted.
+
+The guard is what the interactive TUI needs beyond print mode. Checked against claude 2.1.345 in a private tmux server with a loopback API stub: a pasted =!touch FILE= runs in a shell (bash mode), even with =--tools ""= and a =Bash= deny rule, and a pasted =/export FILE= (leading white space or not) writes a file. =--disable-slash-commands= stops the second. For the first, the guard drops control characters other than newline and tab (no end-of-paste sequence, no keystrokes) and puts a =Prompt:= line first when the first visible character is not a letter, a digit or "<", so the text never starts with "!" or "/". See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].

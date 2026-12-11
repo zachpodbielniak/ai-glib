@@ -1319,6 +1319,14 @@ ai_cursor_client_class_init(AiCursorClientClass *klass)
 	ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "cursor", cursor_limit_patterns);
 	cli_class->spawn               = ai_cursor_client_spawn;
 	cli_class->build_argv          = ai_cursor_client_build_argv;
+	/*
+	 * can_disable_tools stays FALSE: cursor-agent 2026.08.25 has no
+	 * tools-off switch (its --print help: "Has access to all tools,
+	 * including write and shell"; --mode ask is read-only, not
+	 * no-tools), its tool list is chosen by Cursor's server, and its
+	 * permission rules are per-tool glob lists.  See
+	 * docs/effort-tools-local.org.
+	 */
 	cli_class->build_stdin         = ai_cursor_client_build_stdin;
 	cli_class->parse_json_output   = ai_cursor_client_parse_json_output;
 	cli_class->parse_stream_line   = ai_cursor_client_parse_stream_line;

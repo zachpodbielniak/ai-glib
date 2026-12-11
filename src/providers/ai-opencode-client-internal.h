@@ -49,4 +49,11 @@ ai_opencode_client_build_argv(
     gboolean     streaming
 );
 
+/*
+ * The prefix of the agent a tools-off run uses: `--agent` names
+ * AI_OPENCODE_NO_TOOLS_AGENT_PREFIX followed by 32 random hex digits, and
+ * the spawn defines that agent with every tool off.
+ */
+#define AI_OPENCODE_NO_TOOLS_AGENT_PREFIX "ai-glib-no-tools-"
+
 G_END_DECLS

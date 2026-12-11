@@ -4487,10 +4487,15 @@ ai_cli_user_event(GList *messages, const gchar *text, const gchar *uuid)
  * built-in tool, no MCP server, nothing the model can use to act on the
  * machine.  A class datum (#AiCliClientClass.can_disable_tools).
  *
- * Today only Claude Code does (`--tools "" --strict-mcp-config`, checked
- * against claude 2.1.x).  The others either have no switch that removes
- * every tool or run tools the client is not asked about, so they answer
- * %FALSE, and a host that needs tools off should not offer them.
+ * Since 0.20.0 four classes do: Claude Code and claude-tmux (`--tools ""
+ * --strict-mcp-config --disable-slash-commands` and a Read deny rule;
+ * claude-tmux also guards the pasted prompt), OpenCode (an agent of its
+ * own with every tool off and every permission denied) and Grok Build
+ * (an emptied tool list and `--deny '*'`).  Codex, Cursor, Antigravity
+ * and ACP either have no switch that removes every tool or run tools the
+ * client is not asked about, so they answer %FALSE, and a host that
+ * needs tools off should not offer them.  docs/effort-tools-local.org
+ * has the flags, the CLI versions they were checked against, and why.
  *
  * Returns: %TRUE when tools-disabled is honoured
  *

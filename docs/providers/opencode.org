@@ -144,3 +144,13 @@ make test-gi
 OpenCode has no =--max-tokens= flag, so =max_tokens= is not translated into a run option. Model output limits belong to OpenCode configuration. The =tools= argument is not a set of local callbacks for this provider; use the MCP endpoint mechanism for host tools. Generic inline image content is not converted into =--file= attachments by this provider; use explicit file paths when the selected OpenCode model supports them.
 
 =ai --launch-cmd-print= and the corresponding =ai-tui= mode also map the command, directory and attachment properties to native =opencode run= options. Command output refuses credential property overrides that differ from inherited environment values, so it cannot print a new secret. Interactive launch remains governed by OpenCode's terminal options and rejects unsupported headless properties. All native launch modes preserve explicit permission denies.
+
+* Tools off (0.20.0)
+
+=ai_cli_client_can_disable_tools()= is =TRUE=. opencode has no tools-off flag, so ai-glib defines a tool-free agent and runs as it. With =ai_cli_client_set_tools_disabled(client, TRUE)=:
+
+- argv: =--agent ai-glib-no-tools-<32 random hex digits>= (fresh each run, in place of the caller's =agent=) and =--pure= (no external plugin); =--auto= is not emitted. The text-retry path uses the same arguments;
+- environment, set by the spawn: =OPENCODE_CONFIG_CONTENT= defining that agent (=mode: primary=, =tools: {"*": false}=, =permission: {"*": "deny"}=) and the same two maps at the top level; =OPENCODE_PERMISSION={"*":"deny"}=; =OPENCODE_DISABLE_PROJECT_CONFIG=1=;
+- refused before starting: a =run= whose last =--agent= is not ours (opencode would fall back to its default agent, with every tool), =attach= (a running server never reads this environment) and =command= (a command template can run shell commands).
+
+Why this is enough, checked against opencode 1.18.30 with a loopback provider: the model is offered no tool, and a tool call it makes anyway is answered "unavailable tool", with =--auto= too. Why an agent of our own, and a random name: rules merge by key, keeping the first file's key order, and an agent's rules are evaluated after the global ones, last match wins; a user or project config with ="*": "allow", "bash": "allow"= re-enabled =bash= over a top-level deny, and over an agent whose name it knew. =OPENCODE_CONFIG_CONTENT= is merged last and replaces a caller's own value. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].

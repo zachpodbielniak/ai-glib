@@ -55,3 +55,99 @@ ai_claude_sandbox_settings(const gchar *settings, const gchar *mode, GError **er
     }
     return json_to_string(json_parser_get_root(parser), FALSE);
 }
+
+/*
+ * The tools claude is told to deny when it runs with tools turned off
+ * (#AiCliClient:tools-disabled).  `--tools ""` already removes every
+ * built-in tool; these rules close what `--tools` does not reach.  Read
+ * is the one that matters: claude expands an `@path` mention in the
+ * prompt into the file's contents (or a directory's listing) before the
+ * model sees it, with no tool call, and only a Read deny rule stops
+ * that.  Checked against claude 2.1.345.  The rest are belt and braces.
+ */
+static const gchar * const AI_CLAUDE_NO_TOOLS_DENY[] = {
+    "Read", "Edit", "Write", "Bash", "WebFetch", "WebSearch", NULL
+};
+
+/*
+ * ai_claude_no_tools_settings:
+ * @settings: (nullable): the --settings value: inline JSON, a file path,
+ *   or %NULL
+ * @error: return location for a #GError
+ *
+ * Merges the tools-off deny rules into @settings, keeping everything
+ * else (hooks, other permissions, sandbox).  A deny rule beats any allow
+ * rule and every permission mode, including bypassPermissions, so the
+ * user's own settings files cannot undo it.
+ *
+ * Returns: (transfer full) (nullable): inline JSON, or %NULL on error
+ */
+static inline gchar *
+ai_claude_no_tools_settings(const gchar *settings, GError **error)
+{
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_autofree gchar *contents = NULL;
+    JsonObject *root, *permissions;
+    JsonArray *deny;
+    guint i, j;
+
+    /* Same input forms as ai_claude_sandbox_settings(): JSON or a path. */
+    while (settings != NULL && g_ascii_isspace(*settings)) settings++;
+    if (settings != NULL && *settings && *settings != '{')
+    {
+        if (!g_file_get_contents(settings, &contents, NULL, error)) return NULL;
+        settings = contents;
+    }
+    if (!json_parser_load_from_data(parser, settings != NULL && *settings ? settings : "{}", -1, error))
+        return NULL;
+    root = ai_json_root_object(parser);
+    if (root == NULL)
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST, "Claude settings must be a JSON object");
+        return NULL;
+    }
+
+    /* permissions and permissions.deny, created when absent. */
+    permissions = ai_json_get_object(root, "permissions");
+    if (permissions == NULL && ai_json_get_node(root, "permissions") != NULL)
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                            "Claude permissions settings must be a JSON object");
+        return NULL;
+    }
+    if (permissions == NULL)
+    {
+        permissions = json_object_new();
+        json_object_set_object_member(root, "permissions", permissions);
+    }
+    deny = ai_json_get_array(permissions, "deny");
+    if (deny == NULL && ai_json_get_node(permissions, "deny") != NULL)
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                            "Claude permissions.deny must be a JSON array");
+        return NULL;
+    }
+    if (deny == NULL)
+    {
+        deny = json_array_new();
+        json_object_set_array_member(permissions, "deny", deny);
+    }
+
+    /* Append each rule the caller's list does not already carry. */
+    for (i = 0; AI_CLAUDE_NO_TOOLS_DENY[i] != NULL; i++)
+    {
+        gboolean present = FALSE;
+
+        for (j = 0; j < json_array_get_length(deny); j++)
+        {
+            JsonNode *node = json_array_get_element(deny, j);
+
+            if (JSON_NODE_HOLDS_VALUE(node) &&
+                g_strcmp0(json_node_get_string(node), AI_CLAUDE_NO_TOOLS_DENY[i]) == 0)
+                present = TRUE;
+        }
+        if (!present)
+            json_array_add_string_element(deny, AI_CLAUDE_NO_TOOLS_DENY[i]);
+    }
+    return json_to_string(json_parser_get_root(parser), FALSE);
+}

@@ -273,3 +273,7 @@ process lifecycle. They do not prove model availability, real authentication,
 or OS-level sandbox enforcement by installed CLIs. Those require integration
 checks against the installed CLI versions and target operating system. No
 finite suite establishes coverage of every possible external CLI behavior.
+
+* Tools off: not supported
+
+=ai_cli_client_can_disable_tools()= is =FALSE=, so with =tools-disabled= set every run is refused before codex starts. codex 0.164.0 has no setting that turns every tool off. Its tools come from about 130 feature flags (=codex features list=), the model catalog (=apply_patch_tool_type=) and MCP, plugin and app config. Captured with a loopback provider: after =--disable shell_tool --disable unified_exec --disable view_image --disable goals -c web_search="disabled"= and apps, plugins and multi-agent off, =apply_patch= is still offered, and no config key removes it. A tools-off run would be a deny list of this release's names, which the next release can outgrow without notice. =--sandbox read-only= is not a substitute: it still reads every file and runs read-only commands. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].

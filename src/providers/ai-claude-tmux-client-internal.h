@@ -63,6 +63,33 @@ ai_claude_tmux_client_build_session_argv(
 );
 
 /*
+ * As ai_claude_tmux_client_build_session_argv(); @tools_disabled emits
+ * the tools-off flags in place of the permission and MCP flags.
+ */
+GPtrArray *
+ai_claude_tmux_client_build_session_argv_full(
+    const gchar *tmux_bin,
+    const gchar *socket_name,
+    const gchar *session_name,
+    const gchar *cwd,
+    const gchar *claude_exec_path,
+    gboolean     resuming_existing_session,
+    const gchar *session_id,
+    const gchar *settings_path,
+    const gchar *model,
+    const gchar *effort,
+    gboolean     skip_permissions,
+    const gchar *mcp_config_path,
+    const gchar *permission_mode,
+    gboolean     tools_disabled
+);
+
+/* The prompt as pasted with tools off: no control characters, and never
+ * beginning with a TUI command character ("!", "/"). */
+gchar *
+ai_claude_tmux_client_guard_prompt(const gchar *text);
+
+/*
  * Insert `-e VAR=VAL` for every entry of @caller_env then @endpoint_env
  * after `new-session` in an argv from build_session_argv().  Exposed so a
  * test can see the variables reach the pane: the shared tmux server is the
