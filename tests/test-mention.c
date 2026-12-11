@@ -17,6 +17,7 @@
 
 #include <glib/gstdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* ----------------------------------------------------------------
  * Harness
@@ -406,6 +407,13 @@ test_expand_unreadable_file_is_reported(void)
 {
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *out = NULL;
+
+	/* Root reads a mode-0 file anyway, so the case cannot happen. */
+	if (geteuid() == 0)
+	{
+		g_test_skip("running as root: a mode-0 file is still readable");
+		return;
+	}
 
 	write_file("secret.c", "hidden\n", -1);
 	path = g_build_filename(sandbox, "secret.c", NULL);
