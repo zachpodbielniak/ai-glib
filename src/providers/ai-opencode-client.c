@@ -1948,9 +1948,114 @@ fallback:
 }
 
 /*
- * Attempt to re-prompt the AI for a plain-text summary of its tool work.
- * Returns TRUE if the retry subprocess was spawned (task ownership
- * transferred to the retry callback), FALSE if it could not start.
+ * The re-prompt's command line.  argv[0] is a placeholder; the
+ * preparation worker resolves the executable (VENTURE #322).
+ */
+static gchar **
+build_retry_argv(
+    AiCliClient  *cli,
+    gpointer      data,
+    gchar       **out_stdin
+){
+    AiOpenCodeClient *client = AI_OPENCODE_CLIENT(cli);
+    g_autoptr(GPtrArray) rargs = NULL;
+    const gchar *model;
+    const gchar *sid;
+
+    (void)data;
+
+    model = ai_cli_client_get_model(cli);
+    sid = ai_cli_client_get_session_id(cli);
+
+    rargs = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(rargs, g_strdup("opencode"));
+    g_ptr_array_add(rargs, g_strdup("run"));
+    g_ptr_array_add(rargs, g_strdup("--format"));
+    g_ptr_array_add(rargs, g_strdup("json"));
+    g_ptr_array_add(rargs, g_strdup("--model"));
+    g_ptr_array_add(rargs,
+        g_strdup(model ? model : AI_OPENCODE_DEFAULT_MODEL));
+    g_ptr_array_add(rargs, g_strdup("--session"));
+    g_ptr_array_add(rargs, g_strdup(sid));
+    /* Same agent, directory, server and permission posture as the turn. */
+    emit_execution_args(client, rargs);
+    g_ptr_array_add(rargs, NULL);
+
+    *out_stdin = g_strdup(
+        "Provide a concise plain-text summary of what you just did. "
+        "Do NOT use any tools.");
+
+    return (gchar **)g_ptr_array_free(g_steal_pointer(&rargs), FALSE);
+}
+
+static void
+retry_could_not_start(RetryAsyncData *retry)
+{
+    AiResponse *response;
+    g_autoptr(AiTextContent) tc = NULL;
+
+    g_debug("opencode: re-prompt could not start, using tool summary as fallback");
+    response = g_object_ref(retry->original);
+    tc = ai_text_content_new(retry->tool_summary);
+    ai_response_add_content_block(response,
+        (AiContentBlock *)g_steal_pointer(&tc));
+    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+    g_task_return_pointer(retry->task, response, g_object_unref);
+    retry_async_data_free(retry);
+}
+
+static void
+on_retry_prepared(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
+){
+    RetryAsyncData *retry = user_data;
+    g_autoptr(GError) err = NULL;
+    g_auto(GStrv) argv = NULL;
+    g_autofree gchar *stdin_data = NULL;
+
+    argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(source), result,
+                                               &stdin_data, &err);
+    /* Cancelled during lookup: no CLI, no summary fallback (VENTURE #345). */
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        g_task_return_error(retry->task, g_steal_pointer(&err));
+        retry_async_data_free(retry);
+        return;
+    }
+
+    if (argv != NULL)
+        retry->subprocess = ai_cli_client_spawn(
+            AI_CLI_CLIENT(source),
+            (const gchar *const *)argv,
+            G_SUBPROCESS_FLAGS_STDIN_PIPE |
+            G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_PIPE,
+            &err);
+
+    if (retry->subprocess == NULL)
+    {
+        g_debug("opencode: re-prompt: %s",
+                err != NULL ? err->message : "no command line");
+        retry_could_not_start(retry);
+        return;
+    }
+
+    oc_io_start(&retry->io, AI_CLI_CLIENT(retry->client), retry->subprocess,
+                retry->task);
+    g_debug("opencode: no text in response, re-prompting for summary "
+            "(session=%s)",
+            ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
+    ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
+                                         retry->io.cancellable,
+                                         on_retry_communicate_complete, retry);
+}
+
+/*
+ * Returns TRUE once preparation is scheduled.  Without a captured session
+ * a retry would start an unrelated turn, and that still returns FALSE
+ * with no I/O.  The lookup itself is on the preparation worker.
  */
 static gboolean
 attempt_text_retry(
@@ -1960,69 +2065,22 @@ attempt_text_retry(
     const gchar      *tool_summary
 )
 {
-    g_autoptr(GError) err = NULL;
-    g_autofree gchar *exe = NULL;
-    g_autoptr(GPtrArray) rargs = NULL;
-    GSubprocess *rproc;
     RetryAsyncData *retry;
-    const gchar *model;
     const gchar *sid;
 
-    exe = ai_cli_client_resolve_executable(AI_CLI_CLIENT(client), &err);
-    if (exe == NULL)
-        return FALSE;
-
-    model = ai_cli_client_get_model(AI_CLI_CLIENT(client));
-    sid   = ai_cli_client_get_session_id(AI_CLI_CLIENT(client));
-	/* Without a captured session, a retry would start an unrelated turn. */
-	if (sid == NULL || sid[0] == '\0' || (g_task_get_cancellable(task) != NULL &&
-	    g_cancellable_is_cancelled(g_task_get_cancellable(task))))
-		return FALSE;
-
-    rargs = g_ptr_array_new_with_free_func(g_free);
-    g_ptr_array_add(rargs, g_strdup(exe));
-    g_ptr_array_add(rargs, g_strdup("run"));
-    g_ptr_array_add(rargs, g_strdup("--format"));
-    g_ptr_array_add(rargs, g_strdup("json"));
-    g_ptr_array_add(rargs, g_strdup("--model"));
-    g_ptr_array_add(rargs,
-        g_strdup(model ? model : AI_OPENCODE_DEFAULT_MODEL));
-    if (sid != NULL && sid[0] != '\0')
-    {
-        g_ptr_array_add(rargs, g_strdup("--session"));
-        g_ptr_array_add(rargs, g_strdup(sid));
-    }
-    /* Same agent, directory, server and permission posture as the turn
-     * being retried. */
-    emit_execution_args(client, rargs);
-    g_ptr_array_add(rargs, NULL);
-
-    rproc = ai_cli_client_spawn(
-        AI_CLI_CLIENT(client), (const gchar *const *)rargs->pdata,
-        G_SUBPROCESS_FLAGS_STDIN_PIPE |
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-        G_SUBPROCESS_FLAGS_STDERR_PIPE,
-        &err);
-
-    if (rproc == NULL)
+    sid = ai_cli_client_get_session_id(AI_CLI_CLIENT(client));
+    if (sid == NULL || sid[0] == '\0')
         return FALSE;
 
     retry = g_slice_new0(RetryAsyncData);
-    retry->client      = g_object_ref(client);
-    retry->task        = task;
-    retry->subprocess  = rproc;   /* takes ownership */
+    retry->client = g_object_ref(client);
+    retry->task = task;
     retry->tool_summary = g_strdup(tool_summary);
-	retry->original = g_object_ref(original);
-	oc_io_start(&retry->io, AI_CLI_CLIENT(client), rproc, task);
+    retry->original = g_object_ref(original);
 
-    g_debug("opencode: no text in response, re-prompting for summary "
-              "(session=%s)", sid ? sid : "(none)");
-
-    ai_subprocess_communicate_tail_async(
-        rproc,
-        "Provide a concise plain-text summary of what you just did. "
-        "Do NOT use any tools.",
-        retry->io.cancellable, on_retry_communicate_complete, retry);
+    ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
+                                     NULL, g_task_get_cancellable(task),
+                                     on_retry_prepared, retry);
 
     return TRUE;
 }
@@ -2321,6 +2379,68 @@ failed:
 	chat_async_data_free(data);
 }
 
+/* `opencode models [--pure]`.  argv[0] is a placeholder (VENTURE #322). */
+static gchar **
+build_models_argv(
+	AiCliClient  *cli,
+	gpointer      data,
+	gchar       **out_stdin
+){
+	AiOpenCodeClient *self = data;
+	g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+
+	(void)cli;
+	(void)out_stdin;
+
+	g_ptr_array_add(args, g_strdup("opencode"));
+	g_ptr_array_add(args, g_strdup("models"));
+	if (self->pure)
+		g_ptr_array_add(args, g_strdup("--pure"));
+	g_ptr_array_add(args, NULL);
+	return (gchar **)g_ptr_array_free(g_steal_pointer(&args), FALSE);
+}
+
+static void
+on_models_prepared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ChatAsyncData *data = user_data;
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) argv = NULL;
+
+	argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(source), result,
+						   NULL, &error);
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		g_task_return_error(data->task, g_steal_pointer(&error));
+		chat_async_data_free(data);
+		return;
+	}
+	if (argv != NULL)
+		data->subprocess = ai_cli_client_spawn(AI_CLI_CLIENT(source),
+			(const gchar *const *)argv,
+			G_SUBPROCESS_FLAGS_STDIN_PIPE |
+			G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+			G_SUBPROCESS_FLAGS_STDERR_PIPE,
+			&error);
+	if (data->subprocess == NULL)
+	{
+		if (error == NULL)
+			g_set_error_literal(&error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
+					    "opencode models: no command line");
+		g_task_return_error(data->task, g_steal_pointer(&error));
+		chat_async_data_free(data);
+		return;
+	}
+	oc_io_start(&data->io, AI_CLI_CLIENT(data->client), data->subprocess,
+		    data->task);
+	ai_subprocess_communicate_tail_async(data->subprocess, NULL,
+					     data->io.cancellable, oc_models_done,
+					     data);
+}
+
 static void
 ai_opencode_client_list_models_async(
 	AiProvider *provider,
@@ -2330,35 +2450,16 @@ ai_opencode_client_list_models_async(
 ){
 	AiOpenCodeClient *self = AI_OPENCODE_CLIENT(provider);
 	g_autoptr(GTask) task = g_task_new(provider, cancellable, callback, user_data);
-	g_autoptr(GError) error = NULL;
-	g_autofree gchar *exe = NULL;
-	g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(GSubprocess) process = NULL;
 	ChatAsyncData *data;
 
 	if (g_task_return_error_if_cancelled(task))
 		return;
-	exe = ai_cli_client_resolve_executable(AI_CLI_CLIENT(self), &error);
-	if (exe == NULL)
-		goto failed;
-	g_ptr_array_add(args, g_steal_pointer(&exe));
-	g_ptr_array_add(args, g_strdup("models"));
-	if (self->pure)
-		g_ptr_array_add(args, g_strdup("--pure"));
-	g_ptr_array_add(args, NULL);
-	process = ai_cli_client_spawn(AI_CLI_CLIENT(self), (const gchar * const *)args->pdata,
-		G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
-	if (process == NULL)
-		goto failed;
 	data = g_slice_new0(ChatAsyncData);
 	data->client = g_object_ref(self);
 	data->task = g_steal_pointer(&task);
-	data->subprocess = g_steal_pointer(&process);
-	oc_io_start(&data->io, AI_CLI_CLIENT(self), data->subprocess, data->task);
-	ai_subprocess_communicate_tail_async(data->subprocess, NULL, data->io.cancellable, oc_models_done, data);
-	return;
-failed:
-	g_task_return_error(task, g_steal_pointer(&error));
+	ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(self), build_models_argv,
+					 self, cancellable, on_models_prepared,
+					 data);
 }
 
 static GList *

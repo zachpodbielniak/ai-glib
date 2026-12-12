@@ -935,6 +935,20 @@ test_cc_argv_prompt_files_go_with_the_client(void)
 
 	g_object_unref(client);
 
+	/*
+	 * Finalize hands the files to a worker and returns (VENTURE #322).
+	 * They are gone once that worker has run, not before the unref
+	 * returns.
+	 */
+	{
+		gint64 deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+
+		while ((g_file_test(system_path, G_FILE_TEST_EXISTS) ||
+		        g_file_test(append_path, G_FILE_TEST_EXISTS)) &&
+		       g_get_monotonic_time() < deadline)
+			g_usleep(1000);
+	}
+
 	g_assert_false(g_file_test(system_path, G_FILE_TEST_EXISTS));
 	g_assert_false(g_file_test(append_path, G_FILE_TEST_EXISTS));
 

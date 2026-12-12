@@ -455,6 +455,17 @@ test_codex_files(void)
 	g_assert_cmpint(g_stat(path, &info), ==, 0);
 	g_assert_cmpint(info.st_mode & 0777, ==, 0600);
 	g_clear_object(&client);
+	/*
+	 * Finalize unlinks on a worker and does not wait (VENTURE #322).
+	 * The file is gone once that worker has run.
+	 */
+	{
+		gint64 deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+
+		while (g_file_test(path, G_FILE_TEST_EXISTS) &&
+		       g_get_monotonic_time() < deadline)
+			g_usleep(1000);
+	}
 	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
 	g_assert_cmpuint(count_codex_images(), ==, 0);
 }

@@ -2031,8 +2031,8 @@ ai_cli_client_set_background_wait_ms(
  *
  * Returns: %FALSE when there is nothing to look for
  */
-static gboolean
-cli_executable_lookup(
+gboolean
+ai_cli_client_executable_lookup(
     AiCliClient  *self,
     gchar       **out_explicit,
     gchar       **out_name,
@@ -2069,10 +2069,15 @@ cli_executable_lookup(
     return TRUE;
 }
 
+/* Defined with the other test seams, below; read without a lock. */
+static AiCliResolveHook cli_resolve_hook;
+static gpointer         cli_resolve_hook_data;
+
 /*
  * cli_executable_check:
  * @explicit_path: (nullable): the override from cli_executable_lookup()
  * @cli_path: (nullable): the name from cli_executable_lookup()
+ * @cancellable: (nullable): cancelled before any file test, after the hook
  * @error: return location for a #GError
  *
  * The half of resolving the executable that touches the filesystem: an
@@ -2081,12 +2086,23 @@ cli_executable_lookup(
  *
  * Returns: (transfer full) (nullable): the resolved path
  */
-static gchar *
-cli_executable_check(
+gchar *
+ai_cli_client_executable_check(
     const gchar  *explicit_path,
     const gchar  *cli_path,
+    GCancellable *cancellable,
     GError      **error
 ){
+    if (cli_resolve_hook != NULL)
+        cli_resolve_hook(cancellable, cli_resolve_hook_data);
+
+    /*
+     * A cancel during the hook is a cancelled lookup: do not stat or
+     * walk PATH, and do not hand back a path a caller could spawn.
+     */
+    if (g_cancellable_set_error_if_cancelled(cancellable, error))
+        return NULL;
+
     if (explicit_path != NULL)
     {
         if (g_file_test(explicit_path, G_FILE_TEST_IS_EXECUTABLE))
@@ -2097,6 +2113,17 @@ cli_executable_check(
         g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
                     "Specified CLI executable not found: %s",
                     explicit_path);
+        return NULL;
+    }
+
+    /*
+     * Lookup returns FALSE rather than a NULL name.  A caller that
+     * still hands one in must not reach g_path_is_absolute(NULL).
+     */
+    if (cli_path == NULL)
+    {
+        g_set_error(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND,
+                    "CLI executable path not configured");
         return NULL;
     }
 
@@ -2149,10 +2176,10 @@ ai_cli_client_resolve_executable(
 
     g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
 
-    if (!cli_executable_lookup(self, &explicit_path, &cli_path, error))
+    if (!ai_cli_client_executable_lookup(self, &explicit_path, &cli_path, error))
         return NULL;
 
-    return cli_executable_check(explicit_path, cli_path, error);
+    return ai_cli_client_executable_check(explicit_path, cli_path, NULL, error);
 }
 
 /*
@@ -2241,6 +2268,8 @@ static GPrivate cli_io_plan_key;
 
 static AiCliSpillHook cli_spill_hook;
 static gpointer       cli_spill_hook_data;
+static AiCliFsHook    cli_fs_hook;
+static gpointer       cli_fs_hook_data;
 
 #define CLI_SPILL_WORD_PREFIX "@@ai-glib-spill-"
 
@@ -2259,6 +2288,52 @@ ai_cli_client_set_spill_hook(
 ){
     cli_spill_hook = hook;
     cli_spill_hook_data = user_data;
+}
+
+/**
+ * ai_cli_client_set_resolve_hook: (skip)
+ * @hook: (nullable): called before the filesystem half of a lookup
+ * @user_data: passed to @hook
+ *
+ * Test seam, private.  See AiCliResolveHook.
+ */
+void
+ai_cli_client_set_resolve_hook(
+    AiCliResolveHook hook,
+    gpointer         user_data
+){
+    cli_resolve_hook = hook;
+    cli_resolve_hook_data = user_data;
+}
+
+/**
+ * ai_cli_client_set_fs_hook: (skip)
+ * @hook: (nullable): called before file I/O that is not a lookup
+ * @user_data: passed to @hook
+ *
+ * Test seam, private.  See AiCliFsHook.
+ */
+void
+ai_cli_client_set_fs_hook(
+    AiCliFsHook hook,
+    gpointer    user_data
+){
+    cli_fs_hook = hook;
+    cli_fs_hook_data = user_data;
+}
+
+/*
+ * ai_cli_client_invoke_fs_hook:
+ * @cancellable: (nullable): the operation's cancellable
+ *
+ * Runs the fs hook, if one is set.  Callers are workers about to do
+ * file I/O.
+ */
+void
+ai_cli_client_invoke_fs_hook(GCancellable *cancellable)
+{
+    if (cli_fs_hook != NULL)
+        cli_fs_hook(cancellable, cli_fs_hook_data);
 }
 
 static void
@@ -2285,7 +2360,9 @@ cli_unlink_thread(
     guint i;
 
     (void)source_object;
-    (void)cancellable;
+
+    /* The stall is on this worker.  A cancel does not keep the file. */
+    ai_cli_client_invoke_fs_hook(cancellable);
 
     for (i = 0; i < paths->len; i++)
         (void)g_unlink(g_ptr_array_index(paths, i));
@@ -2607,8 +2684,9 @@ cli_prepare_thread(
         return;
     }
 
-    prep->executable = cli_executable_check(prep->explicit_path,
-                                            prep->cli_path, &error);
+    prep->executable = ai_cli_client_executable_check(prep->explicit_path,
+                                                     prep->cli_path,
+                                                     cancellable, &error);
     if (prep->executable == NULL)
     {
         g_task_return_error(task, error);
@@ -2722,8 +2800,8 @@ ai_cli_client_prepare_argv_async(
     prep->client = g_object_ref(self);
     g_task_set_task_data(task, prep, cli_launch_prep_free);
 
-    if (!cli_executable_lookup(self, &prep->explicit_path, &prep->cli_path,
-                               &error))
+    if (!ai_cli_client_executable_lookup(self, &prep->explicit_path,
+                                        &prep->cli_path, &error))
     {
         g_task_return_error(task, g_steal_pointer(&error));
         g_object_unref(task);

@@ -812,7 +812,22 @@ static void
 finalize(GObject *object)
 {
     AiCodexCliClient *self = AI_CODEX_CLI_CLIENT(object);
-    clear_image_files(self);
+    GList *l;
+
+    /*
+     * Image files outlive a cancelled turn until here.  A worker unlinks
+     * each real path; finalize does not wait (VENTURE #322).
+     * clear_image_files() would unlink on this thread.  A placeholder
+     * left by a launch that never wrote the file is not a path.
+     */
+    for (l = self->image_files; l != NULL; l = l->next)
+    {
+        const gchar *path = l->data;
+
+        if (path != NULL && !ai_cli_client_is_spill_word(path))
+            ai_cli_unlink_in_background(path);
+    }
+    g_clear_list(&self->image_files, g_free);
     g_free(self->sandbox);
     g_free(self->additional_directories);
     g_free(self->profile);
@@ -1286,6 +1301,11 @@ codex_writable_root(AiCodexCliClient *self, const gchar *dir)
 			return NULL;
 	if (g_path_is_absolute(dir))
 		return g_strdup(dir);
+	/*
+	 * One getcwd, and only when the client has no working directory.
+	 * Left on this thread (VENTURE #322): it is not the file walk the
+	 * ticket moved, and build_argv already runs on the caller.
+	 */
 	base = cwd != NULL ? g_strdup(cwd) : g_get_current_dir();
 	return g_build_filename(base, dir, NULL);
 }

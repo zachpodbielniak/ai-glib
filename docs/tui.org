@@ -57,7 +57,7 @@ The Wayland path recognizes PNG, JPEG, GIF and WebP signatures and sends the ori
 
 HTTP images are sent inline, without public URLs or temporary files. Claude Code uses =--input-format stream-json= and =--output-format stream-json= whenever the projected prompt includes images; =--no-stream= callers still wait for completion and parse the final result envelope. CLI session resumes send only the relevant message slice, so historical images are not reattached to a native session on every turn. Image transport support does not guarantee that a particular model accepts every format.
 
-Codex requires files: ai-glib writes copies into a private temporary directory (0700) with file permissions 0600, holds them through the child invocation, and deletes them when the next invocation replaces them or the provider is finalized. Normal ai-tui shutdown releases its provider. An abrupt process kill can leave this temporary directory behind. Clipboard contents themselves are not added to command history or saved as standalone files by the other transports; providers may persist images in their own sessions.
+Codex requires files: ai-glib writes copies into a private temporary directory (0700) with file permissions 0600, holds them through the child invocation, and deletes them when the next invocation replaces them or, on a worker that finalize does not wait for, when the provider is finalized (VENTURE #322). Normal ai-tui shutdown releases its provider. An abrupt process kill can leave this temporary directory behind. Clipboard contents themselves are not added to command history or saved as standalone files by the other transports; providers may persist images in their own sessions.
 
 *** Building and verifying
 

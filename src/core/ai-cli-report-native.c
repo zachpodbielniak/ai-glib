@@ -6,6 +6,7 @@
 #include <glib/gstdio.h>
 #include <gio/gunixinputstream.h>
 #include "core/ai-cli-report-private.h"
+#include "core/ai-cli-client-private.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-error.h"
 #include "core/ai-enums.h"
@@ -396,24 +397,45 @@ normalize_grok(AiCliClient *client, AiCliReportKind kind, JsonObject *data, guin
 	return g_steal_pointer(&report);
 }
 
+/*
+ * Name on the caller of this function, filesystem half here.
+ * ai_cli_client_query_report_async() already runs that caller on a
+ * worker, so this does not nest prepare_argv_async(): a nested prepare
+ * would need a context this worker does not iterate.  The resolve hook
+ * runs inside the check, before any stat (VENTURE #322).  The
+ * synchronous query_report() still resolves on its own caller.
+ */
+static gchar *
+report_resolve(AiCliClient *client, GCancellable *cancel, GError **error)
+{
+	g_autofree gchar *explicit_path = NULL;
+	g_autofree gchar *cli_path = NULL;
+
+	if (!ai_cli_client_executable_lookup(client, &explicit_path, &cli_path, error))
+		return NULL;
+	return ai_cli_client_executable_check(explicit_path, cli_path, cancel, error);
+}
+
 /* Initialize the native transport, issue exactly one read-only report method,
  * then terminate our private process. This never attaches to a live turn. */
 static AiCliReport *
 query_rpc(AiCliClient *client, AiCliReportKind kind, guint limit, gboolean grok,
 	GCancellable *cancel, GError **error)
 {
-	g_autofree gchar *executable = ai_cli_client_resolve_executable(client, error);
+	g_autofree gchar *executable = report_resolve(client, cancel, error);
 	g_autoptr(GSubprocess) process = NULL;
 	g_autoptr(GString) pending = g_string_new(NULL);
 	g_autoptr(JsonNode) initialized = NULL;
 	g_autoptr(JsonNode) result = NULL;
 	ReportRpc rpc = { 0 };
 	AiCliReport *report = NULL;
-	const gchar *codex_args[] = { executable, "app-server", "--listen", "stdio://", NULL };
-	const gchar *grok_args[] = { executable, "agent", "--no-leader", "stdio", NULL };
 	if (executable == NULL) return NULL;
-	process = ai_cli_client_spawn(client, grok ? grok_args : codex_args,
+	{
+		const gchar *codex_args[] = { executable, "app-server", "--listen", "stdio://", NULL };
+		const gchar *grok_args[] = { executable, "agent", "--no-leader", "stdio", NULL };
+		process = ai_cli_client_spawn(client, grok ? grok_args : codex_args,
 		G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, error);
+	}
 	if (process == NULL) return NULL;
 	rpc.process = process; rpc.pending = pending; rpc.cancel = cancel;
 	rpc.deadline = g_get_monotonic_time() + (gint64)report_timeout(client) * 1000;
@@ -543,7 +565,7 @@ query_claude_usage(AiCliClient *client, gboolean *fallback, GCancellable *cancel
 			"Claude plan limits do not apply to ollama/ transport models");
 		return NULL;
 	}
-	executable = ai_cli_client_resolve_executable(client, error);
+	executable = report_resolve(client, cancel, error);
 	if (executable == NULL) return NULL;
 	{
 		const gchar *argv[] = { executable, "-p", "--input-format", "stream-json",
@@ -721,7 +743,7 @@ query_panel(AiCliClient *client, GCancellable *cancel, GError **error)
 	{
 		g_set_error_literal(error, AI_ERROR, AI_ERROR_CLI_NOT_FOUND, "tmux is required to read this provider's /usage panel"); return NULL;
 	}
-	executable = ai_cli_client_resolve_executable(client, error);
+	executable = report_resolve(client, cancel, error);
 	if (executable == NULL) return NULL;
 	dir = g_dir_make_tmp("ai-glib-report-XXXXXX", error);
 	if (dir == NULL) return NULL;

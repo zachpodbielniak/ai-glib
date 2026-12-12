@@ -284,7 +284,9 @@ are written, and the previous turn's removed, on a worker thread before
 =claude= is spawned, never on the caller's main loop (VENTURE #291): a
 large prompt or a slow disk could otherwise stall the daemon that started
 the turn.  =ai_cli_client_chat_sync()= writes them inline, being blocking
-already.  See [[file:../api-reference/ai-cli-client.org][AiCliClient]], "Launch preparation".
+already.  Finalize unlinks the files on a worker and does not wait
+(VENTURE #322); the next turn's removal stays on the preparation worker.
+See [[file:../api-reference/ai-cli-client.org][AiCliClient]], "Launch preparation".
 
 Unconditionally, not above a size threshold.  A branch that only runs
 past 128KB is exercised by nobody until the day it breaks --- which is

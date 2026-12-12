@@ -1364,7 +1364,8 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
 
 /*
  * acp_confine:
- * @run: the run
+ * @root: (nullable): realpath of the session directory
+ * @cwd: the session directory, for the error text
  * @path: (nullable): the path the agent named
  * @must_exist: a read (the file must exist) or a write (it may not yet)
  * @error: return location
@@ -1374,12 +1375,14 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
  * that exists is resolved through its symlinks and the rest appended, so
  * neither `..` nor a link can lead outside the session's cwd (realpath'd
  * when the run was planned).  The answer is the resolved path, which is
- * what is then read or replaced.
+ * what is then read or replaced.  @root and @cwd are copies: this runs
+ * on a worker and does not touch the run (VENTURE #322).
  *
  * Returns: (transfer full) (nullable): the confined path
  */
 static gchar *
-acp_confine(AcpRun *run, const gchar *path, gboolean must_exist, GError **error)
+acp_confine(const gchar *root, const gchar *cwd, const gchar *path,
+            gboolean must_exist, GError **error)
 {
 	g_autofree gchar *lexical = NULL;
 	g_autofree gchar *existing = NULL;
@@ -1388,10 +1391,11 @@ acp_confine(AcpRun *run, const gchar *path, gboolean must_exist, GError **error)
 	g_autofree gchar *full = NULL;
 	struct stat st;
 
-	if (run->root == NULL)
+	if (root == NULL)
 	{
 		g_set_error(error, AI_ERROR, AI_ERROR_PERMISSION_DENIED,
-		            "the session directory %s cannot be resolved", run->cwd);
+		            "the session directory %s cannot be resolved",
+		            cwd != NULL ? cwd : "(none)");
 		return NULL;
 	}
 	if (path == NULL || !g_path_is_absolute(path))
@@ -1433,12 +1437,13 @@ acp_confine(AcpRun *run, const gchar *path, gboolean must_exist, GError **error)
 	}
 	full = *suffix != '\0' ? g_build_filename(real, suffix, NULL) : g_strdup(real);
 
-	if (!g_str_equal(full, run->root) &&
-	    !(g_str_has_prefix(full, run->root) &&
-	      (g_str_equal(run->root, "/") || full[strlen(run->root)] == G_DIR_SEPARATOR)))
+	if (!g_str_equal(full, root) &&
+	    !(g_str_has_prefix(full, root) &&
+	      (g_str_equal(root, "/") || full[strlen(root)] == G_DIR_SEPARATOR)))
 	{
 		g_set_error(error, AI_ERROR, AI_ERROR_PERMISSION_DENIED,
-		            "%s is outside the session directory %s", path, run->cwd);
+		            "%s is outside the session directory %s", path,
+		            cwd != NULL ? cwd : root);
 		return NULL;
 	}
 	return (gchar *)g_steal_pointer(&full);
@@ -1446,15 +1451,13 @@ acp_confine(AcpRun *run, const gchar *path, gboolean must_exist, GError **error)
 
 /* fs/read_text_file {path, line?, limit?} -> {content}; line is 1-based. */
 static JsonNode *
-acp_read_file(AcpRun *run, JsonObject *params, GError **error)
+acp_read_file(const gchar *root, const gchar *cwd, const gchar *asked,
+              gint64 line, gint64 limit, GError **error)
 {
-	g_autofree gchar *path = acp_confine(run, ai_json_get_string(params, "path", NULL),
-	                                     TRUE, error);
+	g_autofree gchar *path = acp_confine(root, cwd, asked, TRUE, error);
 	g_autofree gchar *contents = NULL;
 	g_autoptr(JsonBuilder) builder = NULL;
 	g_autoptr(GString) slice = NULL;
-	gint64 line = ai_json_get_int(params, "line", 1);
-	gint64 limit = ai_json_get_int(params, "limit", -1);
 	GStatBuf st;
 	gsize length = 0;
 	const gchar *p;
@@ -1506,9 +1509,9 @@ acp_read_file(AcpRun *run, JsonObject *params, GError **error)
 
 /* fs/write_text_file {path, content} -> {}; creates missing directories. */
 static JsonNode *
-acp_write_file(AcpRun *run, JsonObject *params, GError **error)
+acp_write_file(const gchar *root, const gchar *cwd, const gchar *asked,
+               const gchar *content, GError **error)
 {
-	const gchar *content = ai_json_get_string(params, "content", NULL);
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *parent = NULL;
 	JsonNode *empty;
@@ -1519,7 +1522,7 @@ acp_write_file(AcpRun *run, JsonObject *params, GError **error)
 		            "fs/write_text_file needs text content of at most %d bytes", ACP_FILE_MAX);
 		return NULL;
 	}
-	path = acp_confine(run, ai_json_get_string(params, "path", NULL), FALSE, error);
+	path = acp_confine(root, cwd, asked, FALSE, error);
 	if (path == NULL)
 		return NULL;
 	parent = g_path_get_dirname(path);
@@ -1610,13 +1613,134 @@ acp_permission(AcpRun *run, JsonObject *params, GPtrArray *events)
 }
 
 /*
+ * One fs/read or fs/write, copied so the worker never touches the run.
+ * The reply line is written from the callback, on the run's context.
+ */
+typedef struct
+{
+	AcpRun   *run;
+	gchar    *root;
+	gchar    *cwd;
+	gchar    *path;
+	gchar    *content;
+	gint64    line_no;
+	gint64    limit;
+	gboolean  is_write;
+	JsonNode *id;
+} AcpFsJob;
+
+static void
+acp_fs_job_free(gpointer data)
+{
+	AcpFsJob *job = data;
+
+	acp_run_unref(job->run);
+	g_free(job->root);
+	g_free(job->cwd);
+	g_free(job->path);
+	g_free(job->content);
+	if (job->id != NULL)
+		json_node_unref(job->id);
+	g_free(job);
+}
+
+static void
+acp_fs_worker(
+	GTask        *task,
+	gpointer      source_object,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	AcpFsJob *job = task_data;
+	GError *error = NULL;
+	JsonNode *result = NULL;
+	gchar *line;
+
+	(void)source_object;
+
+	ai_cli_client_invoke_fs_hook(cancellable);
+	if (g_cancellable_set_error_if_cancelled(cancellable, &error))
+	{
+		line = acp_error_line(job->id, ACP_ERROR_INVALID_PARAMS, error->message);
+		g_error_free(error);
+		g_task_return_pointer(task, line, g_free);
+		return;
+	}
+
+	if (job->is_write)
+		result = acp_write_file(job->root, job->cwd, job->path, job->content, &error);
+	else
+		result = acp_read_file(job->root, job->cwd, job->path, job->line_no,
+		                       job->limit, &error);
+	line = result != NULL
+		? acp_result_line(job->id, result)
+		: acp_error_line(job->id, ACP_ERROR_INVALID_PARAMS,
+		                 error != NULL ? error->message : "fs");
+	g_clear_error(&error);
+	g_task_return_pointer(task, line, g_free);
+}
+
+static void
+acp_fs_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	AcpFsJob *job = g_task_get_task_data(G_TASK(result));
+	g_autofree gchar *line = NULL;
+
+	(void)source;
+	(void)user_data;
+
+	line = g_task_propagate_pointer(G_TASK(result), NULL);
+	/*
+	 * The run's context.  A run that finished or dropped its channel
+	 * has nobody left to answer.
+	 */
+	if (line != NULL && job->run->channel != NULL && !job->run->done)
+		ai_cli_steer_channel_write(job->run->channel, line);
+}
+
+static void
+acp_fs_schedule(AcpRun *run, JsonNode *id, gboolean is_write, JsonObject *params)
+{
+	AcpFsJob *job;
+	GMainContext *previous;
+	GTask *task;
+
+	job = g_new0(AcpFsJob, 1);
+	job->run = acp_run_ref(run);
+	job->root = g_strdup(run->root);
+	job->cwd = g_strdup(run->cwd);
+	job->path = g_strdup(ai_json_get_string(params, "path", NULL));
+	if (is_write)
+		job->content = g_strdup(ai_json_get_string(params, "content", NULL));
+	job->line_no = ai_json_get_int(params, "line", 1);
+	job->limit = ai_json_get_int(params, "limit", -1);
+	job->is_write = is_write;
+	job->id = id != NULL ? json_node_copy(id) : json_node_new(JSON_NODE_NULL);
+
+	/* The reply has to land on the run's context, not whichever this is. */
+	previous = g_main_context_ref_thread_default();
+	g_main_context_push_thread_default(run->context);
+	task = g_task_new(NULL, run->user, acp_fs_done, NULL);
+	g_main_context_pop_thread_default(previous);
+	g_main_context_unref(previous);
+
+	g_task_set_source_tag(task, acp_fs_schedule);
+	g_task_set_check_cancellable(task, FALSE);
+	g_task_set_task_data(task, job, acp_fs_job_free);
+	g_task_run_in_thread(task, acp_fs_worker);
+	g_object_unref(task);
+}
+
+/*
  * acp_answer_request:
  *
  * Every request the agent makes is answered, or it waits for ever.
  * Permission requests and the fs/ methods this run advertised are
  * served; the terminal/ methods (never advertised) and anything else get a JSON-RPC
  * "method not found".  A failed file request answers "invalid params"
- * with the reason, which is the agent's to report.
+ * with the reason, which is the agent's to report.  The file itself is
+ * read or written on a worker; the reply is written from that worker's
+ * callback (VENTURE #322).
  */
 static void
 acp_answer_request(AcpRun *run, JsonObject *obj, GPtrArray *events)
@@ -1625,7 +1749,6 @@ acp_answer_request(AcpRun *run, JsonObject *obj, GPtrArray *events)
 	const gchar *method = ai_json_get_string(obj, "method", "");
 	JsonObject *params = ai_json_get_object(obj, "params");
 	const gchar *session = ai_json_get_string(params, "sessionId", NULL);
-	g_autoptr(GError) error = NULL;
 	g_autofree gchar *line = NULL;
 	JsonNode *result = NULL;
 	gboolean served;
@@ -1643,17 +1766,20 @@ acp_answer_request(AcpRun *run, JsonObject *obj, GPtrArray *events)
 	{
 		line = acp_error_line(id, ACP_ERROR_INVALID_PARAMS, "unknown sessionId");
 	}
+	else if (g_str_equal(method, "session/request_permission"))
+	{
+		result = acp_permission(run, params, events);
+		line = acp_result_line(id, result);
+	}
 	else
 	{
-		if (g_str_equal(method, "session/request_permission"))
-			result = acp_permission(run, params, events);
-		else if (g_str_equal(method, "fs/read_text_file"))
-			result = acp_read_file(run, params, &error);
-		else
-			result = acp_write_file(run, params, &error);
-		line = result != NULL ? acp_result_line(id, result)
-		                      : acp_error_line(id, ACP_ERROR_INVALID_PARAMS,
-		                                       error != NULL ? error->message : method);
+		/*
+		 * fs/read_text_file and fs/write_text_file.  The reply is
+		 * written when the worker finishes, on this run's context.
+		 */
+		acp_fs_schedule(run, id,
+		                g_str_equal(method, "fs/write_text_file"), params);
+		return;
 	}
 	ai_cli_steer_channel_write(run->channel, line);
 }
@@ -2126,51 +2252,71 @@ acp_translate_server(const gchar *name, JsonObject *server, GPtrArray *skipped)
 }
 
 /*
- * endpoint_applied:
- * @client: the ACP client
- * @endpoint: (nullable): the granted endpoint, or %NULL on revocation
- * @error: return location
- *
- * An MCP endpoint is a Claude-schema `.mcp.json` file
- * (%AI_ENDPOINT_KIND_MCP_CONFIG, what ai_mcp_config_endpoint_for()
- * writes); its servers go to the agent in session/new's mcpServers.  The
- * file is read now and kept as a snapshot, so replacing or deleting it
- * cannot change a grant already applied.  Revocation clears it.
- *
- * Returns: whether the grant was accepted
+ * One MCP config read.  The worker stats the file, loads it and resolves
+ * each command on PATH.  The client is updated only from the caller.
  */
-static gboolean
-endpoint_applied(AiCliClient *client, const AiAgentEndpoint *endpoint, GError **error)
+typedef struct
 {
-	AiAcpClient *self = AI_ACP_CLIENT(client);
+	gchar     *path;
+	JsonNode  *servers;
+	GPtrArray *skipped;
+} AcpEndpointJob;
+
+static void
+acp_endpoint_job_free(gpointer data)
+{
+	AcpEndpointJob *job = data;
+
+	g_free(job->path);
+	g_clear_pointer(&job->servers, json_node_unref);
+	g_clear_pointer(&job->skipped, g_ptr_array_unref);
+	g_free(job);
+}
+
+static void
+acp_endpoint_worker(
+	GTask        *task,
+	gpointer      source_object,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	AcpEndpointJob *job = task_data;
 	const gchar *paths[2] = { NULL, NULL };
 	g_autoptr(JsonObject) servers = NULL;
-	g_autoptr(GPtrArray) skipped = NULL;
 	JsonArray *array;
 	GList *names;
 	GList *l;
+	GError *error = NULL;
 	GStatBuf st;
 
-	/* A failed replacement must not leave a revoked grant in force. */
-	g_clear_pointer(&self->mcp_servers, json_node_unref);
-	g_clear_pointer(&self->mcp_skipped, g_ptr_array_unref);
-	if (endpoint == NULL || g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG) != 0)
-		return TRUE;
+	(void)source_object;
 
-	if (endpoint->value == NULL || g_stat(endpoint->value, &st) != 0 ||
+	ai_cli_client_invoke_fs_hook(cancellable);
+	if (g_cancellable_set_error_if_cancelled(cancellable, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+
+	if (job->path == NULL || g_stat(job->path, &st) != 0 ||
 	    !S_ISREG(st.st_mode) || st.st_size > ACP_MCP_CONFIG_MAX)
 	{
-		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		g_set_error(&error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 		            "ACP MCP configuration must be a regular file of at most %d bytes: %s",
-		            ACP_MCP_CONFIG_MAX, endpoint->value != NULL ? endpoint->value : "(none)");
-		return FALSE;
+		            ACP_MCP_CONFIG_MAX, job->path != NULL ? job->path : "(none)");
+		g_task_return_error(task, error);
+		return;
 	}
-	paths[0] = endpoint->value;
-	servers = ai_mcp_config_load_servers(paths, error);
-	if (servers == NULL)
-		return FALSE;
 
-	skipped = g_ptr_array_new_with_free_func(g_free);
+	paths[0] = job->path;
+	servers = ai_mcp_config_load_servers(paths, &error);
+	if (servers == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+
+	job->skipped = g_ptr_array_new_with_free_func(g_free);
 	array = json_array_new();
 	names = g_list_sort(json_object_get_members(servers), acp_name_compare);
 	for (l = names; l != NULL; l = l->next)
@@ -2180,19 +2326,117 @@ endpoint_applied(AiCliClient *client, const AiAgentEndpoint *endpoint, GError **
 
 		if (server == NULL)
 		{
-			g_ptr_array_add(skipped, g_strdup_printf("%s left out: not a JSON object",
-			                                         (gchar *)l->data));
+			g_ptr_array_add(job->skipped, g_strdup_printf("%s left out: not a JSON object",
+			                                              (gchar *)l->data));
 			continue;
 		}
-		entry = acp_translate_server(l->data, server, skipped);
+		entry = acp_translate_server(l->data, server, job->skipped);
 		if (entry != NULL)
 			json_array_add_element(array, entry);
 	}
 	g_list_free(names);
 
-	self->mcp_servers = json_node_new(JSON_NODE_ARRAY);
-	json_node_take_array(self->mcp_servers, array);
-	self->mcp_skipped = g_steal_pointer(&skipped);
+	job->servers = json_node_new(JSON_NODE_ARRAY);
+	json_node_take_array(job->servers, array);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+acp_endpoint_commit(AiAcpClient *self, AcpEndpointJob *job)
+{
+	g_clear_pointer(&self->mcp_servers, json_node_unref);
+	g_clear_pointer(&self->mcp_skipped, g_ptr_array_unref);
+	self->mcp_servers = g_steal_pointer(&job->servers);
+	self->mcp_skipped = g_steal_pointer(&job->skipped);
+}
+
+/*
+ * endpoint_applied:
+ * @client: the ACP client
+ * @endpoint: (nullable): the granted endpoint, or %NULL on revocation
+ * @error: return location
+ *
+ * An MCP endpoint is a Claude-schema `.mcp.json` file
+ * (%AI_ENDPOINT_KIND_MCP_CONFIG, what ai_mcp_config_endpoint_for()
+ * writes); its servers go to the agent in session/new's mcpServers.  The
+ * file is read on a worker and kept as a snapshot, so replacing or
+ * deleting it cannot change a grant already applied.  Revocation clears
+ * it.  This joins the worker: apply is finished when it returns.  A loop
+ * that must keep dispatching uses ai_acp_client_prepare_endpoint_async().
+ *
+ * Returns: whether the grant was accepted
+ */
+static gboolean
+endpoint_applied(AiCliClient *client, const AiAgentEndpoint *endpoint, GError **error)
+{
+	AiAcpClient *self = AI_ACP_CLIENT(client);
+	AcpEndpointJob *job;
+	GTask *task;
+	gboolean ok;
+
+	/* A failed replacement must not leave a revoked grant in force. */
+	g_clear_pointer(&self->mcp_servers, json_node_unref);
+	g_clear_pointer(&self->mcp_skipped, g_ptr_array_unref);
+	if (endpoint == NULL || g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG) != 0)
+		return TRUE;
+
+	job = g_new0(AcpEndpointJob, 1);
+	job->path = g_strdup(endpoint->value);
+	task = g_task_new(NULL, NULL, NULL, NULL);
+	g_task_set_task_data(task, job, acp_endpoint_job_free);
+	g_task_run_in_thread_sync(task, acp_endpoint_worker);
+	ok = g_task_propagate_boolean(task, error);
+	if (ok)
+		acp_endpoint_commit(self, job);
+	g_object_unref(task);
+	return ok;
+}
+
+void
+ai_acp_client_prepare_endpoint_async(
+	AiCliClient         *self,
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	AcpEndpointJob *job;
+	GTask *task;
+
+	g_return_if_fail(AI_IS_ACP_CLIENT(self));
+	g_return_if_fail(path != NULL);
+
+	job = g_new0(AcpEndpointJob, 1);
+	job->path = g_strdup(path);
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, ai_acp_client_prepare_endpoint_async);
+	g_task_set_check_cancellable(task, FALSE);
+	g_task_set_task_data(task, job, acp_endpoint_job_free);
+	g_task_run_in_thread(task, acp_endpoint_worker);
+	g_object_unref(task);
+}
+
+gboolean
+ai_acp_client_prepare_endpoint_finish(
+	AiCliClient   *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	AcpEndpointJob *job;
+	gboolean ok;
+
+	g_return_val_if_fail(AI_IS_ACP_CLIENT(self), FALSE);
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+
+	job = g_task_get_task_data(G_TASK(result));
+	ok = g_task_propagate_boolean(G_TASK(result), error);
+	if (!ok)
+	{
+		g_clear_pointer(&AI_ACP_CLIENT(self)->mcp_servers, json_node_unref);
+		g_clear_pointer(&AI_ACP_CLIENT(self)->mcp_skipped, g_ptr_array_unref);
+		return FALSE;
+	}
+	acp_endpoint_commit(AI_ACP_CLIENT(self), job);
 	return TRUE;
 }
 

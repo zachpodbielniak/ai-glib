@@ -235,6 +235,18 @@ on_chat_done(GObject *source, GAsyncResult *result, gpointer user_data)
 	outcome->done = TRUE;
 }
 
+/* Finalize's unlink is a worker.  The file is gone once that worker runs. */
+static void
+wait_until_gone(const gchar *path)
+{
+	gint64 deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+
+	while (g_file_test(path, G_FILE_TEST_EXISTS) &&
+	       g_get_monotonic_time() < deadline)
+		g_usleep(1000);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+}
+
 /* Iterate the default context until @outcome is in, with a bound. */
 static void
 wait_for(TurnOutcome *outcome)
@@ -387,7 +399,8 @@ run_held_turn(gboolean streamed)
 	/* The file is the client's until the next turn or finalize. */
 	g_assert_true(g_file_test(probe.path, G_FILE_TEST_EXISTS));
 	g_clear_object(&client);
-	g_assert_false(g_file_test(probe.path, G_FILE_TEST_EXISTS));
+	/* Finalize unlinks on a worker and does not wait (VENTURE #322). */
+	wait_until_gone(probe.path);
 }
 
 static void
@@ -592,7 +605,8 @@ test_codex_images_spill_off_thread(void)
 	/* The client owns the file until its next turn or finalize. */
 	g_assert_true(g_file_test(probe.path, G_FILE_TEST_EXISTS));
 	g_clear_object(&client);
-	g_assert_false(g_file_test(probe.path, G_FILE_TEST_EXISTS));
+	/* Finalize unlinks on a worker and does not wait (VENTURE #322). */
+	wait_until_gone(probe.path);
 }
 
 int

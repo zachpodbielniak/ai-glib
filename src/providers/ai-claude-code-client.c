@@ -608,8 +608,9 @@ emit_repeated_flag(GPtrArray *args, const gchar *flag, const gchar *csv)
  *
  * Through ai_cli_client_retire_path(): inside an asynchronous launch the
  * unlink is done by the launch's worker, not on the caller's thread
- * (VENTURE #291).  At finalize, and on a synchronous launch, it is done
- * here.
+ * (VENTURE #291).  On a synchronous launch it is done here.  Finalize
+ * does not call this: it hands each real path to
+ * ai_cli_unlink_in_background() and does not wait (VENTURE #322).
  */
 static void
 clear_prompt_spills(AiClaudeCodeClient *self)
@@ -2978,8 +2979,19 @@ ai_claude_code_client_finalize(GObject *object)
      * directory.  Every ordinary path already removed them at the start
      * of the next turn; this is the client that ran one turn and was
      * dropped, which is every short-lived tool built on this library.
+     * The unlink is file I/O, so a worker does it and finalize does not
+     * wait (VENTURE #322).  A spill placeholder was never a file.
+     * clear_prompt_spills() would unlink on this thread.
      */
-    clear_prompt_spills(self);
+    if (self->system_prompt_path != NULL &&
+        !ai_cli_client_is_spill_word(self->system_prompt_path))
+        ai_cli_unlink_in_background(self->system_prompt_path);
+    g_clear_pointer(&self->system_prompt_path, g_free);
+
+    if (self->append_system_prompt_path != NULL &&
+        !ai_cli_client_is_spill_word(self->append_system_prompt_path))
+        ai_cli_unlink_in_background(self->append_system_prompt_path);
+    g_clear_pointer(&self->append_system_prompt_path, g_free);
 
     g_free(self->saved_mcp_config_path);
     G_OBJECT_CLASS(ai_claude_code_client_parent_class)->finalize(object);

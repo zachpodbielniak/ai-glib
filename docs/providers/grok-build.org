@@ -574,7 +574,7 @@ Appending a fragment that begins with a =[table]= header is always syntactically
 safe, because a table header ends whatever table preceded it. The one hazard is
 a duplicate table name --- name the server with a nonce.
 
-Revoking removes the overlay. =ai_grok_home_overlay_destroy()= refuses any path
+Revoking removes the overlay. The copy, the stamp check and the unlink run on a worker. The synchronous =endpoint_applied= joins that worker, so apply is finished when it returns; finalize only schedules the removal and does not restore =GROK_HOME= (VENTURE #322). =ai_grok_home_overlay_destroy()= refuses any path
 without the stamp file it writes, and unlinks entries rather than descending, so
 it can never damage the real home through a symlink.
 

@@ -285,4 +285,109 @@ ai_cli_client_set_spill_hook(
     gpointer       user_data
 );
 
+/*
+ * AiCliResolveHook:
+ * @cancellable: (nullable): the launch's cancellable
+ * @user_data: as given to ai_cli_client_set_resolve_hook()
+ *
+ * Called at the start of the filesystem half of executable resolution,
+ * on the thread that does it, before any g_file_test() or PATH walk
+ * (VENTURE #322).  Not in any public header or the GIR.  Set it around
+ * one asynchronous operation and clear it after: worker threads read it
+ * without a lock.  A synchronous ai_cli_client_resolve_executable() also
+ * runs it, on its caller.
+ */
+typedef void (*AiCliResolveHook)(GCancellable *cancellable,
+                                 gpointer      user_data);
+
+void
+ai_cli_client_set_resolve_hook(
+    AiCliResolveHook hook,
+    gpointer         user_data
+);
+
+/*
+ * AiCliFsHook:
+ * @cancellable: (nullable): the operation's cancellable
+ * @user_data: as given to ai_cli_client_set_fs_hook()
+ *
+ * Called on the worker that is about to do file I/O that is not an
+ * executable lookup: ACP fs/read and fs/write, an ACP or grok endpoint
+ * apply, and a background unlink (VENTURE #322).  Same lifetime rules
+ * as the resolve hook.
+ */
+typedef void (*AiCliFsHook)(GCancellable *cancellable,
+                            gpointer      user_data);
+
+void
+ai_cli_client_set_fs_hook(
+    AiCliFsHook hook,
+    gpointer    user_data
+);
+
+void
+ai_cli_client_invoke_fs_hook(GCancellable *cancellable);
+
+/*
+ * The two halves of ai_cli_client_resolve_executable().  Lookup reads
+ * the client and stays on the caller's thread.  Check touches the
+ * filesystem and may run on any thread; it runs the resolve hook, then
+ * refuses a cancelled @cancellable before any file test.
+ */
+gboolean
+ai_cli_client_executable_lookup(
+    AiCliClient  *self,
+    gchar       **out_explicit,
+    gchar       **out_name,
+    GError      **error
+);
+
+gchar *
+ai_cli_client_executable_check(
+    const gchar  *explicit_path,
+    const gchar  *cli_path,
+    GCancellable *cancellable,
+    GError      **error
+);
+
+/*
+ * Asynchronous forms of the two endpoint applies whose synchronous
+ * vfunc still joins its worker, so a caller that needs the snapshot
+ * before apply returns keeps that contract.  These do not: the callback
+ * runs on the thread-default context and is what a main loop calls.
+ * Finish applies the result to the client.  One apply at a time.
+ */
+void
+ai_acp_client_prepare_endpoint_async(
+    AiCliClient         *self,
+    const gchar         *path,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+);
+
+gboolean
+ai_acp_client_prepare_endpoint_finish(
+    AiCliClient   *self,
+    GAsyncResult  *result,
+    GError       **error
+);
+
+void
+ai_grok_build_client_prepare_overlay_async(
+    AiCliClient         *self,
+    const gchar         *fragment_path,
+    gboolean             revoke_only,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+);
+
+gboolean
+ai_grok_build_client_prepare_overlay_finish(
+    AiCliClient   *self,
+    GAsyncResult  *result,
+    GError       **error
+);
+
 G_END_DECLS

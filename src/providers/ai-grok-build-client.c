@@ -1448,6 +1448,157 @@ ai_grok_build_client_parse_stream_events(
 }
 
 /*
+ * Overlay I/O (VENTURE #322).
+ *
+ * Creating and destroying a GROK_HOME overlay reads and writes a
+ * directory.  The worker does that.  The caller, afterwards, is the
+ * only one that touches the client's env and the stored path.
+ * endpoint_applied() joins the worker so apply still finishes before it
+ * returns; the async entry below does not.
+ */
+typedef struct
+{
+    gchar *old_overlay;
+    gchar *source_home;
+    gchar *fragment;
+    gboolean revoke_only;
+    gchar *created;
+    gboolean host_granted;
+} GrokOverlayJob;
+
+static void
+grok_overlay_job_free(gpointer data)
+{
+    GrokOverlayJob *job = data;
+
+    g_free(job->old_overlay);
+    g_free(job->source_home);
+    g_free(job->fragment);
+    g_free(job->created);
+    g_free(job);
+}
+
+static GrokOverlayJob *
+grok_overlay_job_new(AiGrokBuildClient *self, const gchar *fragment,
+                     gboolean revoke_only)
+{
+    GrokOverlayJob *job = g_new0(GrokOverlayJob, 1);
+    AiCliClient *client = AI_CLI_CLIENT(self);
+
+    job->old_overlay = g_strdup(self->home_overlay);
+    /*
+     * While an overlay is installed, GROK_HOME is the overlay.  The
+     * next one is built from the home we saved, which is what a revoke
+     * restores.
+     */
+    if (self->home_overlay != NULL)
+        job->source_home = g_strdup(self->saved_grok_home);
+    else
+        job->source_home = g_strdup(ai_cli_client_get_env(client, "GROK_HOME"));
+    job->revoke_only = revoke_only;
+    if (!revoke_only)
+        job->fragment = g_strdup(fragment);
+    return job;
+}
+
+static void
+grok_overlay_worker(
+    GTask        *task,
+    gpointer      source_object,
+    gpointer      task_data,
+    GCancellable *cancellable
+){
+    GrokOverlayJob *job = task_data;
+    GError *error = NULL;
+    gboolean cancelled;
+
+    (void)source_object;
+
+    ai_cli_client_invoke_fs_hook(cancellable);
+    cancelled = g_cancellable_set_error_if_cancelled(cancellable, &error);
+    /* A directory we already own is removed even when the apply is cancelled. */
+    if (job->old_overlay != NULL)
+        ai_grok_home_overlay_destroy(job->old_overlay);
+    if (cancelled)
+    {
+        g_task_return_error(task, error);
+        return;
+    }
+    if (job->revoke_only)
+    {
+        g_task_return_boolean(task, TRUE);
+        return;
+    }
+
+    job->created = ai_grok_home_overlay_create(job->source_home, job->fragment,
+                                               &error);
+    if (job->created == NULL)
+    {
+        g_task_return_error(task, error);
+        return;
+    }
+    job->host_granted = ai_cli_client_mcp_config_has_host(job->fragment, TRUE);
+    g_task_return_boolean(task, TRUE);
+}
+
+/* The previous overlay's directory is already gone.  Restore its env. */
+static void
+grok_overlay_commit_old(AiGrokBuildClient *self, GrokOverlayJob *job)
+{
+    AiCliClient *client = AI_CLI_CLIENT(self);
+
+    if (job->old_overlay == NULL)
+        return;
+
+    g_clear_pointer(&self->home_overlay, g_free);
+    if (self->saved_grok_home != NULL)
+        ai_cli_client_set_env(client, "GROK_HOME", self->saved_grok_home);
+    else
+        ai_cli_client_unset_env(client, "GROK_HOME");
+    g_clear_pointer(&self->saved_grok_home, g_free);
+}
+
+static void
+grok_overlay_commit_new(AiGrokBuildClient *self, GrokOverlayJob *job)
+{
+    AiCliClient *client = AI_CLI_CLIENT(self);
+
+    if (job->created == NULL)
+        return;
+
+    self->saved_grok_home = g_strdup(job->source_home);
+    self->home_overlay = g_steal_pointer(&job->created);
+    ai_cli_client_set_env(client, "GROK_HOME", self->home_overlay);
+    self->host_mcp_granted = job->host_granted;
+}
+
+static void
+grok_overlay_destroy_thread(
+    GTask        *task,
+    gpointer      source_object,
+    gpointer      task_data,
+    GCancellable *cancellable
+){
+    (void)source_object;
+
+    ai_cli_client_invoke_fs_hook(cancellable);
+    ai_grok_home_overlay_destroy((const gchar *)task_data);
+    g_task_return_boolean(task, TRUE);
+}
+
+static void
+grok_overlay_destroy_in_background(const gchar *path)
+{
+    GTask *task;
+
+    task = g_task_new(NULL, NULL, NULL, NULL);
+    g_task_set_source_tag(task, grok_overlay_destroy_in_background);
+    g_task_set_task_data(task, g_strdup(path), g_free);
+    g_task_run_in_thread(task, grok_overlay_destroy_thread);
+    g_object_unref(task);
+}
+
+/*
  * Destructor — free instance data.
  */
 static void
@@ -1464,10 +1615,14 @@ ai_grok_build_client_finalize(GObject *object)
     g_free(self->agent);
     g_free(self->rules);
 
-    /* An overlay outliving the client would leak a directory per run. */
+    /*
+     * An overlay outliving the client would leak a directory per run.
+     * Destroying it is file I/O, so it goes to a worker; finalize does
+     * not wait (VENTURE #322).
+     */
     if (self->home_overlay != NULL)
     {
-        ai_grok_home_overlay_destroy(self->home_overlay);
+        grok_overlay_destroy_in_background(self->home_overlay);
         g_clear_pointer(&self->home_overlay, g_free);
     }
 
@@ -1499,40 +1654,77 @@ ai_grok_build_client_endpoint_applied(
     GError                **error
 ){
     AiGrokBuildClient *self = AI_GROK_BUILD_CLIENT(client);
+    gboolean revoke_only;
+    GrokOverlayJob *job;
+    GTask *task;
+    gboolean ok;
 
-    /* Revoke first, and unconditionally: an apply that replaces an
-     * earlier endpoint must not leak the previous overlay. */
+    /*
+     * Joins the worker.  apply() is still finished when it returns, which
+     * every current caller relies on.  A main loop that must keep
+     * dispatching uses ai_grok_build_client_prepare_overlay_async().
+     */
+    revoke_only = endpoint == NULL
+        || g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG_GROK) != 0;
     self->host_mcp_granted = FALSE;
-    if (self->home_overlay != NULL)
-    {
-        ai_grok_home_overlay_destroy(self->home_overlay);
-        g_clear_pointer(&self->home_overlay, g_free);
-        if (self->saved_grok_home != NULL)
-            ai_cli_client_set_env(client, "GROK_HOME", self->saved_grok_home);
-        else
-            ai_cli_client_unset_env(client, "GROK_HOME");
-        g_clear_pointer(&self->saved_grok_home, g_free);
-    }
+    job = grok_overlay_job_new(self,
+                               revoke_only ? NULL : endpoint->value,
+                               revoke_only);
+    task = g_task_new(NULL, NULL, NULL, NULL);
+    g_task_set_task_data(task, job, grok_overlay_job_free);
+    g_task_run_in_thread_sync(task, grok_overlay_worker);
+    ok = g_task_propagate_boolean(task, error);
+    grok_overlay_commit_old(self, job);
+    if (ok)
+        grok_overlay_commit_new(self, job);
+    g_object_unref(task);
+    return ok;
+}
 
-    if (endpoint == NULL
-        || g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG_GROK) != 0)
-    {
-        return TRUE;
-    }
+void
+ai_grok_build_client_prepare_overlay_async(
+    AiCliClient         *self,
+    const gchar         *fragment_path,
+    gboolean             revoke_only,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    AiGrokBuildClient *client = AI_GROK_BUILD_CLIENT(self);
+    GrokOverlayJob *job;
+    GTask *task;
 
-    self->saved_grok_home = g_strdup(ai_cli_client_get_env(client, "GROK_HOME"));
-    self->home_overlay = ai_grok_home_overlay_create(self->saved_grok_home, endpoint->value,
-                                                     error);
-    if (self->home_overlay == NULL)
-    {
-        g_clear_pointer(&self->saved_grok_home, g_free);
-        return FALSE;
-    }
+    g_return_if_fail(AI_IS_GROK_BUILD_CLIENT(self));
 
-    ai_cli_client_set_env(client, "GROK_HOME", self->home_overlay);
-    self->host_mcp_granted = ai_cli_client_mcp_config_has_host(endpoint->value, TRUE);
+    job = grok_overlay_job_new(client, fragment_path, revoke_only);
+    task = g_task_new(self, cancellable, callback, user_data);
+    g_task_set_source_tag(task, ai_grok_build_client_prepare_overlay_async);
+    g_task_set_check_cancellable(task, FALSE);
+    g_task_set_task_data(task, job, grok_overlay_job_free);
+    g_task_run_in_thread(task, grok_overlay_worker);
+    g_object_unref(task);
+}
 
-    return TRUE;
+gboolean
+ai_grok_build_client_prepare_overlay_finish(
+    AiCliClient   *self,
+    GAsyncResult  *result,
+    GError       **error
+){
+    AiGrokBuildClient *client = AI_GROK_BUILD_CLIENT(self);
+    GrokOverlayJob *job;
+    gboolean ok;
+
+    g_return_val_if_fail(AI_IS_GROK_BUILD_CLIENT(self), FALSE);
+    g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+
+    job = g_task_get_task_data(G_TASK(result));
+    ok = g_task_propagate_boolean(G_TASK(result), error);
+    client->host_mcp_granted = FALSE;
+    grok_overlay_commit_old(client, job);
+    if (ok)
+        grok_overlay_commit_new(client, job);
+    return ok;
 }
 
 /*
@@ -1993,38 +2185,27 @@ fallback:
 }
 
 /*
- * Attempt to re-prompt grok for a plain-text summary of its tool work.
- * Returns TRUE if the retry subprocess was spawned (task ownership
- * transferred to the retry callback), FALSE if it could not start.
- * Requires an active session ID to resume the conversation.
+ * The re-prompt's command line.  argv[0] is a placeholder; the
+ * preparation worker resolves the executable (VENTURE #322).
  */
-static gboolean
-attempt_text_retry(
-    AiGrokBuildClient *client,
-    GTask             *task,
-    const gchar       *tool_summary
+static gchar **
+build_retry_argv(
+    AiCliClient  *cli,
+    gpointer      data,
+    gchar       **out_stdin
 ){
-    g_autoptr(GError) err = NULL;
-    g_autofree gchar *exe = NULL;
+    AiGrokBuildClient *client = AI_GROK_BUILD_CLIENT(cli);
     g_autoptr(GPtrArray) rargs = NULL;
-    GSubprocess *rproc;
-    RetryAsyncData *retry;
     const gchar *model;
     const gchar *sid;
 
-    exe = ai_cli_client_resolve_executable(AI_CLI_CLIENT(client), &err);
-    if (exe == NULL)
-        return FALSE;
+    (void)data;
 
-    model = ai_cli_client_get_model(AI_CLI_CLIENT(client));
-    sid   = ai_cli_client_get_session_id(AI_CLI_CLIENT(client));
-
-    /* Can only re-prompt if we have a session to resume */
-    if (sid == NULL || sid[0] == '\0')
-        return FALSE;
+    model = ai_cli_client_get_model(cli);
+    sid = ai_cli_client_get_session_id(cli);
 
     rargs = g_ptr_array_new_with_free_func(g_free);
-    g_ptr_array_add(rargs, g_strdup(exe));
+    g_ptr_array_add(rargs, g_strdup("grok"));
     g_ptr_array_add(rargs, g_strdup("--prompt-file"));
     g_ptr_array_add(rargs, g_strdup(GROK_BUILD_PROMPT_FILE));
     g_ptr_array_add(rargs, g_strdup("--output-format"));
@@ -2039,31 +2220,100 @@ attempt_text_retry(
     g_ptr_array_add(rargs, g_strdup(sid));
     g_ptr_array_add(rargs, NULL);
 
-    rproc = ai_cli_client_spawn(
-        AI_CLI_CLIENT(client),
-        (const gchar *const *)rargs->pdata,
-        G_SUBPROCESS_FLAGS_STDIN_PIPE |
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-        G_SUBPROCESS_FLAGS_STDERR_PIPE,
-        &err);
+    *out_stdin = g_strdup(
+        "Provide a concise plain-text summary of what you just did. "
+        "Do NOT use any tools.");
 
-    if (rproc == NULL)
+    return (gchar **)g_ptr_array_free(g_steal_pointer(&rargs), FALSE);
+}
+
+static void
+retry_could_not_start(RetryAsyncData *retry)
+{
+    AiResponse *response;
+    g_autoptr(AiTextContent) tc = NULL;
+
+    g_debug("grok-build: re-prompt could not start, using fallback text");
+    response = ai_response_new("",
+        ai_cli_client_get_model(AI_CLI_CLIENT(retry->client)));
+    tc = ai_text_content_new(retry->tool_summary);
+    ai_response_add_content_block(response,
+        (AiContentBlock *)g_steal_pointer(&tc));
+    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+    g_task_return_pointer(retry->task, response, g_object_unref);
+    retry_async_data_free(retry);
+}
+
+static void
+on_retry_prepared(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
+){
+    RetryAsyncData *retry = user_data;
+    g_autoptr(GError) err = NULL;
+    g_auto(GStrv) argv = NULL;
+    g_autofree gchar *stdin_data = NULL;
+
+    argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(source), result,
+                                               &stdin_data, &err);
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        g_task_return_error(retry->task, g_steal_pointer(&err));
+        retry_async_data_free(retry);
+        return;
+    }
+
+    if (argv != NULL)
+        retry->subprocess = ai_cli_client_spawn(
+            AI_CLI_CLIENT(source),
+            (const gchar *const *)argv,
+            G_SUBPROCESS_FLAGS_STDIN_PIPE |
+            G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_PIPE,
+            &err);
+
+    if (retry->subprocess == NULL)
+    {
+        g_debug("grok-build: re-prompt: %s",
+                err != NULL ? err->message : "no command line");
+        retry_could_not_start(retry);
+        return;
+    }
+
+    g_debug("grok-build: no text in response, re-prompting for summary "
+            "(session=%s)",
+            ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
+    ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
+                                         NULL, on_retry_communicate_complete,
+                                         retry);
+}
+
+/*
+ * Returns TRUE once preparation is scheduled.  Requires a session to
+ * resume.  The lookup runs on the preparation worker (VENTURE #322).
+ */
+static gboolean
+attempt_text_retry(
+    AiGrokBuildClient *client,
+    GTask             *task,
+    const gchar       *tool_summary
+){
+    RetryAsyncData *retry;
+    const gchar *sid;
+
+    sid = ai_cli_client_get_session_id(AI_CLI_CLIENT(client));
+    if (sid == NULL || sid[0] == '\0')
         return FALSE;
 
     retry = g_slice_new0(RetryAsyncData);
-    retry->client       = g_object_ref(client);
-    retry->task         = task;
-    retry->subprocess   = rproc;   /* takes ownership */
+    retry->client = g_object_ref(client);
+    retry->task = task;
     retry->tool_summary = g_strdup(tool_summary);
 
-    g_debug("grok-build: no text in response, re-prompting for summary "
-              "(session=%s)", sid);
-
-    ai_subprocess_communicate_tail_async(
-        rproc,
-        "Provide a concise plain-text summary of what you just did. "
-        "Do NOT use any tools.",
-        NULL, on_retry_communicate_complete, retry);
+    ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
+                                     NULL, g_task_get_cancellable(task),
+                                     on_retry_prepared, retry);
 
     return TRUE;
 }

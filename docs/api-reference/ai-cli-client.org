@@ -468,13 +468,73 @@ a host may read as "start a turn".
 blocking entry point (=chat_sync= overrides, =ai_cli_client_resolve_executable()=)
 are blocking by contract and write their files on the calling thread.
 The spawn itself (=fork=/=exec= on the spawner thread, which the caller
-waits for) stays on the caller; GIO has no asynchronous spawn.
+waits for) stays on the caller; GIO has no asynchronous spawn.  File I/O
+that used to run after preparation returned is the next section.
 
 =tests/test-cli-spill.c= holds each write in a seam
 (=ai_cli_client_set_spill_hook()=, private) and checks that the caller's
 context keeps dispatching meanwhile, that the write is not on the thread
 that owns it, that the CLI finds the file under the path its argv names,
 and that a cancel during the write leaves no file.
+
+The paths that still did file I/O on the caller's context after that
+preparation are on a worker too (VENTURE #322, and the empty-text
+re-prompt subset VENTURE #345).
+
+An empty-text re-prompt of cursor, antigravity, opencode and grok-build,
+and opencode's =list_models_async()=, go through
+=ai_cli_client_prepare_argv_async()= the way claude-code's re-prompt
+already did.  The executable check (=g_file_test()=, the =PATH= walk) and
+any spill write run on that worker.  A cancel during the check answers
+=G_IO_ERROR_CANCELLED=, starts no CLI, and does not fall back to the
+previous turn's tool summary.  A prepare that fails for any other reason
+still falls back.  A CLI that exits non-zero is a failed run and is not
+re-prompted (VENTURE #344).
+
+Antigravity image generation looks the executable name up on the caller
+(that read does no file I/O; the client is not thread-safe) and checks
+the path on the image worker, which already spawned the CLI.  It does
+not nest another preparation task.
+
+=fs/read_text_file= and =fs/write_text_file= on an ACP run read and write
+on a worker, up to the 8 MiB cap, and send the JSON-RPC reply from the
+task callback on the run's context.  A cancelled read still answers, so
+the agent is not left waiting.  Permission requests stay on the run's
+context: they do no file I/O.
+
+Applying an ACP MCP config, or building and removing a grok-build
+=GROK_HOME= overlay, does that file I/O on a worker.  The public
+=endpoint_applied= vfunc stays synchronous: it joins the worker with
+=g_task_run_in_thread_sync()= and commits the client's environment and
+flags on the caller, so =ai_tool_endpoint_consumer_apply()= is finished
+when it returns.  A loop that must keep dispatching uses the private
+=ai_acp_client_prepare_endpoint_async()= or
+=ai_grok_build_client_prepare_overlay_async()=, which do not join.
+Finalizing a grok-build client removes a leftover overlay on a worker
+and does not restore =GROK_HOME=; the process is going away.
+
+Claude-code's prompt files and codex's image files are unlinked on a
+worker at finalize (=ai_cli_unlink_in_background()=).  Finalize does not
+wait.  The next turn still unlinks the previous turn's files on the
+preparation worker.
+
+A native usage query already ran on the report worker.  The executable
+check for =query_rpc=, =query_claude_usage= and =query_panel= now runs
+there too, with the report's cancellable, rather than nesting a
+preparation task.  =ai_cli_client_query_report()= is synchronous and
+still checks on its caller.  =query_panel= still unlinks its scratch
+directory and looks up =tmux= on that same worker.
+
+=codex_writable_root()= still calls =g_get_current_dir()= when the client
+has no working directory: one =getcwd= on the thread that builds argv.
+Codex's =endpoint_applied= still reads the granted config file on the
+caller of that synchronous vfunc.  That read is not part of this change.
+
+=tests/test-cli-offload.c= holds the check or the file step
+(=ai_cli_client_set_resolve_hook()=, =ai_cli_client_set_fs_hook()=,
+private) and checks that a 10 ms timeout on the caller's context keeps
+firing, and that cancelling a re-prompt's preparation starts no second
+CLI.
 
 Before this existed, claude-code, opencode and grok-build each carried their
 own copy of that loop --- around 250 lines apiece --- and they had drifted.

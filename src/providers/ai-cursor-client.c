@@ -1601,33 +1601,30 @@ fallback:
 	retry_async_data_free(data);
 }
 
-static gboolean
-attempt_text_retry(
-	AiCursorClient *client,
-	GTask          *task,
-	const gchar    *tool_summary
+/*
+ * The re-prompt's command line.  An AiCliArgvBuilder: it runs on the
+ * turn's thread under a spill plan, and argv[0] is a placeholder the
+ * preparation replaces after the executable lookup on its worker
+ * (VENTURE #322, the same split as #291).
+ */
+static gchar **
+build_retry_argv(
+	AiCliClient  *cli,
+	gpointer      data,
+	gchar       **out_stdin
 ){
-	g_autoptr(GError) err = NULL;
-	g_autofree gchar *exe = NULL;
+	AiCursorClient *client = AI_CURSOR_CLIENT(cli);
 	g_autoptr(GPtrArray) rargs = NULL;
-	GSubprocess *rproc;
-	RetryAsyncData *retry;
-	const gchar *sid;
 	g_autofree gchar *model_arg = NULL;
+	const gchar *sid;
 
-	exe = ai_cli_client_resolve_executable(AI_CLI_CLIENT(client), &err);
-	if (exe == NULL)
-		return FALSE;
+	(void)data;
 
-	sid = ai_cli_client_get_session_id(AI_CLI_CLIENT(client));
-	if (sid == NULL || sid[0] == '\0')
-		return FALSE;
-
-	model_arg = cursor_model_arg(client,
-		ai_cli_client_get_model(AI_CLI_CLIENT(client)));
+	sid = ai_cli_client_get_session_id(cli);
+	model_arg = cursor_model_arg(client, ai_cli_client_get_model(cli));
 
 	rargs = g_ptr_array_new_with_free_func(g_free);
-	g_ptr_array_add(rargs, g_strdup(exe));
+	g_ptr_array_add(rargs, g_strdup("cursor-agent"));
 	g_ptr_array_add(rargs, g_strdup("--print"));
 	g_ptr_array_add(rargs, g_strdup("--output-format"));
 	g_ptr_array_add(rargs, g_strdup("json"));
@@ -1638,31 +1635,109 @@ attempt_text_retry(
 	g_ptr_array_add(rargs, g_strdup(sid));
 	g_ptr_array_add(rargs, NULL);
 
-	rproc = ai_cli_client_spawn(
-		AI_CLI_CLIENT(client),
-		(const gchar *const *)rargs->pdata,
-		G_SUBPROCESS_FLAGS_STDIN_PIPE |
-		G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-		G_SUBPROCESS_FLAGS_STDERR_PIPE,
-		&err);
+	*out_stdin = g_strdup(
+		"Provide a concise plain-text summary of what you just did. "
+		"Do NOT use any tools.");
 
-	if (rproc == NULL)
+	return (gchar **)g_ptr_array_free(g_steal_pointer(&rargs), FALSE);
+}
+
+/* The re-prompt could not start: the tool summary stands in for text. */
+static void
+retry_could_not_start(RetryAsyncData *retry)
+{
+	AiResponse *response;
+	g_autoptr(AiTextContent) tc = NULL;
+
+	g_debug("cursor: re-prompt could not start, using fallback text");
+	response = ai_response_new("",
+		ai_cli_client_get_model(AI_CLI_CLIENT(retry->client)));
+	tc = ai_text_content_new(retry->tool_summary);
+	ai_response_add_content_block(response,
+		(AiContentBlock *)g_steal_pointer(&tc));
+	ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+	g_task_return_pointer(retry->task, response, g_object_unref);
+	retry_async_data_free(retry);
+}
+
+/* Back on the turn's context with the re-prompt's command line: spawn. */
+static void
+on_retry_prepared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	RetryAsyncData *retry = user_data;
+	g_autoptr(GError) err = NULL;
+	g_auto(GStrv) argv = NULL;
+	g_autofree gchar *stdin_data = NULL;
+
+	argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(source), result,
+						   &stdin_data, &err);
+	/*
+	 * Cancelled while the executable was being resolved: no CLI, and
+	 * not the summary fallback (VENTURE #345).
+	 */
+	if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		g_task_return_error(retry->task, g_steal_pointer(&err));
+		retry_async_data_free(retry);
+		return;
+	}
+
+	if (argv != NULL)
+		retry->subprocess = ai_cli_client_spawn(
+			AI_CLI_CLIENT(source),
+			(const gchar *const *)argv,
+			G_SUBPROCESS_FLAGS_STDIN_PIPE |
+			G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+			G_SUBPROCESS_FLAGS_STDERR_PIPE,
+			&err);
+
+	if (retry->subprocess == NULL)
+	{
+		g_debug("cursor: re-prompt: %s",
+			err != NULL ? err->message : "no command line");
+		retry_could_not_start(retry);
+		return;
+	}
+
+	g_debug("cursor: no text in response, re-prompting for summary "
+		"(session=%s)",
+		ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
+
+	ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
+					     NULL, on_retry_communicate_complete,
+					     retry);
+}
+
+/*
+ * Attempt to re-prompt Cursor for a plain-text summary of its tool work.
+ * Returns TRUE if preparation was scheduled (task ownership transferred),
+ * FALSE if there is no session to resume.  The executable lookup runs on
+ * the preparation worker (VENTURE #322).
+ */
+static gboolean
+attempt_text_retry(
+	AiCursorClient *client,
+	GTask          *task,
+	const gchar    *tool_summary
+){
+	RetryAsyncData *retry;
+	const gchar *sid;
+
+	sid = ai_cli_client_get_session_id(AI_CLI_CLIENT(client));
+	if (sid == NULL || sid[0] == '\0')
 		return FALSE;
 
 	retry = g_slice_new0(RetryAsyncData);
 	retry->client       = g_object_ref(client);
 	retry->task         = task;
-	retry->subprocess   = rproc;
 	retry->tool_summary = g_strdup(tool_summary);
 
-	g_debug("cursor: no text in response, re-prompting for summary "
-		"(session=%s)", sid);
-
-	ai_subprocess_communicate_tail_async(
-		rproc,
-		"Provide a concise plain-text summary of what you just did. "
-		"Do NOT use any tools.",
-		NULL, on_retry_communicate_complete, retry);
+	ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
+					 NULL, g_task_get_cancellable(task),
+					 on_retry_prepared, retry);
 
 	return TRUE;
 }
