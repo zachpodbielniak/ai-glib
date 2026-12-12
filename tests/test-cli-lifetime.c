@@ -26,8 +26,11 @@
 #include "core/ai-error.h"
 #include "core/ai-subprocess-util.h"
 
-#define LIFE_FILE_BOUND_MS 5000
-#define LIFE_GONE_BOUND_MS 8000
+/* Hang guards, not expectations: each wait ends as soon as its event does. */
+#define LIFE_FILE_BOUND_MS 30000
+#define LIFE_GONE_BOUND_MS 30000
+/* The read hook waits twice (the stop, then the reap) before it reports. */
+#define LIFE_HOOK_BOUND_MS 90000
 
 typedef struct
 {
@@ -1187,8 +1190,21 @@ static void
 reap_between_hook(GSubprocess *subprocess, pid_t pid)
 {
 	gint64 deadline;
+	gchar state;
 
-	reap_grand_was_stopped = proc_state_of(reap_grand_pid) == 'T';
+	/*
+	 * The freeze has sent SIGSTOP by now, but a process only enters T
+	 * once the scheduler runs it, so wait for the state itself.
+	 */
+	deadline = g_get_monotonic_time() + LIFE_FILE_BOUND_MS * 1000;
+	while ((state = proc_state_of(reap_grand_pid)) != 'T' && state != 0 &&
+	       g_get_monotonic_time() < deadline)
+		g_usleep(1000);
+
+	reap_grand_was_stopped = state == 'T';
+	if (!reap_grand_was_stopped)
+		g_test_message("the grandchild %d never stopped, state %c",
+		               (gint)reap_grand_pid, state != 0 ? state : '?');
 
 	if (pid <= 1)
 	{
@@ -1282,9 +1298,13 @@ test_reaped_between_freeze_and_walk(void)
 	ai_subprocess_kill_tree_async(proc, 300);
 
 	poll_id = g_timeout_add(20, on_reap_hook_ran, &ran);
-	(void)iterate_default_until(&ran, 10000);
+	(void)iterate_default_until(&ran, LIFE_HOOK_BOUND_MS);
 	if (!ran)
+	{
 		g_source_remove(poll_id);
+		g_test_message("the kill's read hook did not finish within %d ms",
+		               LIFE_HOOK_BOUND_MS);
+	}
 	ai_subprocess_set_read_hook(NULL);
 
 	wait_until_both_gone(&wait);

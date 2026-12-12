@@ -7,6 +7,13 @@
 
 static gchar *self_path;
 
+/*
+ * The process timeout for a query that is expected to be answered.  It is
+ * only a hang guard: a short one turns a busy machine into a TIMEOUT error.
+ * The stall cases, which want that error, set a short one of their own.
+ */
+#define REPORT_HANG_GUARD_MS 30000
+
 /* A real `get_usage` answer from Claude Code 2.1.283, trimmed. It keeps the
  * null windows, an unrecognised window and a disabled credit pool, because
  * those are what a normaliser has to ignore rather than report. */
@@ -119,7 +126,7 @@ client_new(gboolean grok, const gchar *result, const gchar *method)
 	ai_cli_client_set_executable_path(client, self_path);
 	ai_cli_client_set_env(client, "REPORT_TEST_RESULT", result);
 	ai_cli_client_set_env(client, "REPORT_TEST_METHOD", method);
-	ai_cli_client_set_process_timeout_ms(client, 1500);
+	ai_cli_client_set_process_timeout_ms(client, REPORT_HANG_GUARD_MS);
 	return client;
 }
 
@@ -204,7 +211,8 @@ test_failure(gconstpointer value)
 	g_autoptr(AiCliReport) report = NULL;
 	gint64 started = g_get_monotonic_time();
 	ai_cli_client_set_env(client, "REPORT_TEST_MODE", mode);
-	ai_cli_client_set_process_timeout_ms(client, 300);
+	if (g_str_equal(mode, "stall"))
+		ai_cli_client_set_process_timeout_ms(client, 300);
 	report = ai_cli_client_query_report(client, AI_CLI_REPORT_USAGE, 20, NULL, &error);
 	g_assert_null(report); g_assert_nonnull(error);
 	g_assert_null(strstr(error->message, "SECRET_MUST_NOT_LEAK"));
@@ -328,7 +336,7 @@ claude_new(gboolean tmux, const gchar *mode, const gchar *result)
 	ai_cli_client_set_executable_path(client, self_path);
 	ai_cli_client_set_env(client, "REPORT_TEST_MODE", mode);
 	ai_cli_client_set_env(client, "REPORT_TEST_RESULT", result);
-	ai_cli_client_set_process_timeout_ms(client, 1500);
+	ai_cli_client_set_process_timeout_ms(client, REPORT_HANG_GUARD_MS);
 	return client;
 }
 
@@ -390,7 +398,8 @@ test_claude_failure(gconstpointer value)
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AiCliReport) report = NULL;
 	gint64 started = g_get_monotonic_time();
-	ai_cli_client_set_process_timeout_ms(client, 400);
+	if (g_str_equal(mode, "stall"))
+		ai_cli_client_set_process_timeout_ms(client, 400);
 	report = ai_cli_client_query_report(client, AI_CLI_REPORT_USAGE, 20, NULL, &error);
 	g_assert_null(report); g_assert_nonnull(error);
 	g_assert_null(strstr(error->message, "SECRET_MUST_NOT_LEAK"));
@@ -431,7 +440,8 @@ main(int argc, char **argv)
 	if (argc > 1 && (g_str_equal(argv[1], "app-server") || g_str_equal(argv[1], "agent") ||
 	    g_str_equal(argv[1], "/usage") || g_str_equal(argv[1], "--prompt-interactive"))) return native_stub(argc, argv);
 	g_test_init(&argc, &argv, NULL);
-	alarm(30);
+	/* Above the per-query hang guard, so a hung query reports itself. */
+	alarm(120);
 	self_path = g_file_read_link("/proc/self/exe", NULL);
 	g_test_add_func("/cli-report/codex/usage", test_codex_usage);
 	g_test_add_func("/cli-report/codex/history", test_history);

@@ -1,6 +1,17 @@
 #include "voice-mocks.h"
 #include "voice-stalled-provider.h"
 
+/*
+ * What the test and the conversation worker thread share.  It is owned by
+ * the signal closure, not by the fixture: the worker can still be recording
+ * a cancelled turn while the test case is being torn down.
+ */
+typedef struct {
+	GMutex lock;
+	GCond cond;
+	GMainContext *worker; /* the worker's context, learnt on that thread */
+	gboolean synced;
+} History;
 typedef struct {
 	TestTransport *transport;
 	TestRecognizer *stt;
@@ -11,7 +22,71 @@ typedef struct {
 	AiVoiceSession *session;
 	GArray *states;
 	GPtrArray *speakers;
+	History *history; /* borrowed from the conversation set up() made */
 } Fixture;
+
+/* A hang guard for the waits below, not an expectation of speed. */
+#define VOICE_WAIT_US (30 * G_USEC_PER_SEC)
+
+/* Runs on the worker thread as it records a finished turn. */
+static void
+on_prepare(AiConversation *conversation, GPtrArray *batch, gpointer data)
+{
+	History *h = data;
+
+	g_mutex_lock(&h->lock);
+	if (h->worker == NULL)
+		h->worker = g_main_context_ref_thread_default();
+	g_cond_broadcast(&h->cond);
+	g_mutex_unlock(&h->lock);
+}
+static void
+history_free(gpointer data, GClosure *closure)
+{
+	History *h = data;
+
+	g_clear_pointer(&h->worker, g_main_context_unref);
+	g_mutex_clear(&h->lock);
+	g_cond_clear(&h->cond);
+	g_free(h);
+}
+static gboolean
+on_worker_barrier(gpointer data)
+{
+	History *h = data;
+
+	g_mutex_lock(&h->lock);
+	h->synced = TRUE;
+	g_cond_broadcast(&h->cond);
+	g_mutex_unlock(&h->lock);
+	return G_SOURCE_REMOVE;
+}
+/*
+ * The conversation's history belongs to the worker thread: what was spoken
+ * reaches it as a command queued there.  Wait until the worker has recorded
+ * the turn, then queue a barrier behind every command already sent.  Sources
+ * of one priority run in the order attached, so once the barrier has run the
+ * history is final and safe to read here.
+ */
+static void
+sync_history(Fixture *f)
+{
+	History *h = f->history;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
+	g_autoptr(GSource) barrier = g_idle_source_new();
+
+	g_mutex_lock(&h->lock);
+	while (h->worker == NULL)
+		if (!g_cond_wait_until(&h->cond, &h->lock, limit))
+			g_error("the conversation worker did not record the turn in 30 s");
+	h->synced = FALSE;
+	g_source_set_callback(barrier, on_worker_barrier, h, NULL);
+	g_source_attach(barrier, h->worker);
+	while (!h->synced)
+		if (!g_cond_wait_until(&h->cond, &h->lock, limit))
+			g_error("the conversation worker did not drain its queue in 30 s");
+	g_mutex_unlock(&h->lock);
+}
 static void
 on_state(AiVoiceSession *s, gint state, gpointer data)
 {
@@ -46,6 +121,11 @@ setup(Fixture *f, gconstpointer data)
 	g_array_append_val(f->states, initial);
 	g_signal_connect(f->session, "state-changed", G_CALLBACK(on_state), f);
 	g_signal_connect(f->session, "transcript", G_CALLBACK(on_transcript), f);
+	f->history = g_new0(History, 1);
+	g_mutex_init(&f->history->lock);
+	g_cond_init(&f->history->cond);
+	g_signal_connect_data(f->conversation, "prepare-messages", G_CALLBACK(on_prepare),
+						  f->history, history_free, 0);
 	g_signal_emit_by_name(f->transport, "participant-joined", "caller", "Caller");
 }
 static void
@@ -92,7 +172,7 @@ utterance(Fixture *f, const gchar *speaker)
 static void
 wait_replies(Fixture *f, guint n)
 {
-	gint64 limit = g_get_monotonic_time() + 3000000;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
 	while ((f->tts->texts->len < n ||
 			ai_voice_session_get_state(f->session) != AI_VOICE_LISTENING) &&
 		   g_get_monotonic_time() < limit) {
@@ -120,7 +200,7 @@ full_turn(Fixture *f, gconstpointer data)
 static void
 barge_in(Fixture *f, gconstpointer data)
 {
-	gint64 limit = g_get_monotonic_time() + 3000000;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
 	f->tts->hold_after = 2;
 	ai_mock_provider_push_text(f->provider, "First sentence. Unspoken ending.");
 	utterance(f, "caller");
@@ -143,6 +223,7 @@ barge_in(Fixture *f, gconstpointer data)
 	g_assert_true(g_cancellable_is_cancelled(g_task_get_cancellable(f->tts->held)));
 	g_assert_cmpuint(f->transport->flushes, ==, 1);
 	g_assert_cmpint(ai_voice_session_get_state(f->session), ==, AI_VOICE_TRANSCRIBING);
+	sync_history(f);
 	{
 		GList *messages = ai_conversation_get_messages(f->conversation);
 		g_autofree gchar *text = ai_message_get_text(g_list_last(messages)->data);
@@ -154,7 +235,7 @@ barge_in(Fixture *f, gconstpointer data)
 static void
 speak_and_hold(Fixture *f)
 {
-	gint64 limit = g_get_monotonic_time() + 3000000;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
 	f->tts->hold_after = 2;
 	ai_mock_provider_push_text(f->provider, "First sentence. Unspoken ending.");
 	utterance(f, "caller");
@@ -309,7 +390,7 @@ said_by(Fixture *f, const gchar *speaker, const gchar *text)
 static void
 wait_relevance(Relevance *r, guint n)
 {
-	gint64 limit = g_get_monotonic_time() + 3000000;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
 	while (r->count < n && g_get_monotonic_time() < limit) {
 		drain();
 		g_usleep(1000);
@@ -1090,6 +1171,9 @@ deadline_in_tool(Fixture *f, gconstpointer data)
 	g_assert_cmpstr(g_ptr_array_index(f->tts->texts, f->tts->texts->len - 1), ==,
 					"Sorry, that is taking too long. Please try again.");
 	settle(f);
+	/* Listening is not enough: the cancelled turn is still unwinding on the
+	 * worker, and sends one more request that would take the next reply. */
+	sync_history(f);
 	ai_mock_provider_push_text(f->provider, "Here I am.");
 	utterance(f, "caller");
 	wait_replies(f, f->tts->texts->len + 1);
@@ -1357,7 +1441,7 @@ said(Fixture *f, const gchar *text)
 static void
 settle(Fixture *f)
 {
-	gint64 limit = g_get_monotonic_time() + 3000000;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
 	do {
 		drain();
 		g_usleep(1000);
@@ -1513,7 +1597,7 @@ stop_during_notice(Fixture *f, gconstpointer data)
 {
 	g_autoptr(AiBrigade) brigade = ai_brigade_new();
 	g_autoptr(GObject) worker = g_object_new(test_agent_worker_get_type(), NULL);
-	gint64 limit = g_get_monotonic_time() + 3000000;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
 	guint i, notices = 0;
 	g_object_set(f->session, "voice-commands", TRUE, NULL);
 	ai_brigade_set_worker(brigade, AI_AGENT_WORKER(worker));
@@ -1598,7 +1682,7 @@ stalled_turn(Fixture *f, gconstpointer data)
 {
 	g_autoptr(GObject) provider = g_object_new(test_stalled_provider_get_type(), NULL);
 	TestStalledProvider *stalled = (TestStalledProvider *)provider;
-	gint64 limit = g_get_monotonic_time() + 3000000;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
 	ai_voice_session_stop(f->session);
 	g_clear_object(&f->session);
 	g_clear_object(&f->conversation);
@@ -1767,7 +1851,7 @@ iterate_for(guint milliseconds)
 static void
 completed_provider_playback(Fixture *f, gconstpointer data)
 {
-	gint64 until = g_get_monotonic_time() + 3000000;
+	gint64 until = g_get_monotonic_time() + VOICE_WAIT_US;
 	g_object_set(f->session, "turn-deadline-ms", 100, NULL);
 	f->tts->hold_after = 1;
 	ai_mock_provider_push_text(f->provider, "A complete long reply.");
@@ -1784,6 +1868,7 @@ completed_provider_playback(Fixture *f, gconstpointer data)
 	g_task_return_boolean(f->tts->held, TRUE);
 	g_clear_object(&f->tts->held);
 	wait_replies(f, 1);
+	sync_history(f);
 	{
 		GList *messages = ai_conversation_get_messages(f->conversation);
 		g_autofree gchar *text = ai_message_get_text(g_list_last(messages)->data);
@@ -1846,7 +1931,7 @@ static void
 streamed_segments(Fixture *f, gconstpointer data)
 {
 	g_autoptr(GObject) provider = g_object_new(test_stalled_provider_get_type(), NULL);
-	gint64 limit = g_get_monotonic_time() + 3000000;
+	gint64 limit = g_get_monotonic_time() + VOICE_WAIT_US;
 	guint i;
 	const gchar *const *deltas = data != NULL ? file_name_deltas : streamed_deltas;
 	const gchar *const *spoken = data != NULL ? file_name_spoken : streamed_spoken;
