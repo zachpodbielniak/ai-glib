@@ -3,6 +3,7 @@
 #include <gst/gst.h>
 #include <glib/gstdio.h>
 #include <math.h>
+#include <string.h>
 
 /* The local transport runs a voice session on this machine's microphone and
  * speaker: a small device next to someone, rather than a call. These tests
@@ -14,6 +15,7 @@ typedef struct {
 	gchar *speaker;
 	GError *error;
 	gboolean done;
+	gint64 at; /* monotonic time the join was answered */
 } Heard;
 
 static gboolean
@@ -44,6 +46,7 @@ joined(GObject *source, GAsyncResult *result, gpointer data)
 {
 	Heard *h = data;
 	ai_audio_transport_join_finish(AI_AUDIO_TRANSPORT(source), result, &h->error);
+	h->at = g_get_monotonic_time();
 	h->done = TRUE;
 }
 static void
@@ -411,6 +414,202 @@ test_rejoin_while_opening(void)
 	g_clear_error(&a.error);
 	stop(t);
 }
+/* ---- The pipeline is built off the main loop (VENTURE #338) ---- */
+
+/* A stand-in microphone: audiotestsrc, registered again as "aitestslowsrc"
+ * with an instance init that takes slow_build_ms to run, like a plugin
+ * loaded from disk the first time. It records the thread it was made on and
+ * whether that thread owned the main context, and slow_alive counts those
+ * not yet finalised: a pipeline that leaks keeps its source. */
+static gint slow_build_ms, slow_alive;
+static GThread *slow_made_on;
+static gboolean slow_made_owning_main;
+static GObjectClass *slow_parent_class;
+
+static void
+slow_src_finalize(GObject *object)
+{
+	g_atomic_int_add(&slow_alive, -1);
+	slow_parent_class->finalize(object);
+}
+static void
+slow_src_class_init(gpointer klass, gpointer data)
+{
+	slow_parent_class = g_type_class_peek_parent(klass);
+	G_OBJECT_CLASS(klass)->finalize = slow_src_finalize;
+}
+static void
+slow_src_init(GTypeInstance *instance, gpointer klass)
+{
+	g_atomic_int_inc(&slow_alive);
+	slow_made_on = g_thread_self();
+	slow_made_owning_main = g_main_context_is_owner(g_main_context_default());
+	if (g_atomic_int_get(&slow_build_ms) > 0)
+		g_usleep((gulong)g_atomic_int_get(&slow_build_ms) * 1000);
+}
+/* Registers the stand-in once; FALSE when audiotestsrc is not installed. */
+static gboolean
+slow_src_available(void)
+{
+	static GType type;
+	GstElementFactory *factory;
+	GstPluginFeature *loaded;
+	GTypeQuery query;
+	GTypeInfo info;
+	GType parent;
+	if (type != 0)
+		return TRUE;
+	if (!available())
+		return FALSE;
+	factory = gst_element_factory_find("audiotestsrc");
+	loaded = gst_plugin_feature_load(GST_PLUGIN_FEATURE(factory));
+	gst_object_unref(factory);
+	if (loaded == NULL)
+		return FALSE;
+	parent = gst_element_factory_get_element_type(GST_ELEMENT_FACTORY(loaded));
+	gst_object_unref(loaded);
+	g_type_query(parent, &query);
+	memset(&info, 0, sizeof(info));
+	info.class_size = (guint16)query.class_size;
+	info.class_init = slow_src_class_init;
+	info.instance_size = (guint16)query.instance_size;
+	info.instance_init = slow_src_init;
+	type = g_type_register_static(parent, "AiTestSlowSrc", &info, 0);
+	return gst_element_register(NULL, "aitestslowsrc", GST_RANK_NONE, type);
+}
+
+/* A 10 ms timeout on the main context: the longest it went without running
+ * is how long the main loop was blocked. */
+typedef struct {
+	gint64 last, longest;
+	guint ticks;
+} Heartbeat;
+
+static gboolean
+heartbeat(gpointer data)
+{
+	Heartbeat *h = data;
+	gint64 now = g_get_monotonic_time();
+	h->longest = MAX(h->longest, now - h->last);
+	h->last = now;
+	h->ticks++;
+	return G_SOURCE_CONTINUE;
+}
+
+/* Parsing the description loads each element's plugin from disk. With the
+ * stand-in microphone taking 600 ms to make, join_async() returns at once,
+ * the main loop keeps running throughout, and the microphone is made on a
+ * thread that is not the main context's owner. */
+static void
+test_build_off_main_loop(void)
+{
+	GMainContext *main_context = g_main_context_default();
+	Heartbeat beat_state = {0};
+	GSource *beat;
+	AiLocalAudioTransport *t;
+	Heard h = {0};
+	gint64 called, returned;
+	if (!slow_src_available()) {
+		g_test_skip("GStreamer test elements unavailable");
+		return;
+	}
+	/* The test thread owns the main context throughout, as a running
+	 * GMainLoop's thread does, so "is owner" means "on the main loop". */
+	g_assert_true(g_main_context_acquire(main_context));
+	t = g_object_new(AI_TYPE_LOCAL_AUDIO_TRANSPORT, "input",
+					 "aitestslowsrc is-live=true wave=silence", "output", "fakesink", NULL);
+	beat = g_timeout_source_new(10);
+	g_source_set_callback(beat, heartbeat, &beat_state, NULL);
+	g_source_attach(beat, main_context);
+	slow_made_on = NULL;
+	g_atomic_int_set(&slow_build_ms, 600);
+	called = beat_state.last = g_get_monotonic_time();
+	ai_audio_transport_join_async(AI_AUDIO_TRANSPORT(t), NULL, NULL, NULL, joined, &h);
+	returned = g_get_monotonic_time();
+	/* Bounded: a join that never finishes fails here, not by hanging. */
+	wait_for(&h.done, 5000);
+	g_atomic_int_set(&slow_build_ms, 0);
+	g_source_destroy(beat);
+	g_source_unref(beat);
+	g_test_message("join_async returned after %" G_GINT64_FORMAT " us; joined after %" G_GINT64_FORMAT
+				   " us; longest main-loop gap %" G_GINT64_FORMAT " us over %u ticks",
+				   returned - called, h.at - called, beat_state.longest, beat_state.ticks);
+	g_assert_true(h.done);
+	g_assert_no_error(h.error);
+	g_assert_nonnull(slow_made_on);
+	g_assert_true(slow_made_on != g_thread_self());
+	g_assert_false(slow_made_owning_main);
+	g_assert_cmpint(returned - called, <, 100000);
+	/* The build took 600 ms; the main loop never stopped for more than a
+	 * fraction of it. */
+	g_assert_cmpint(h.at - called, >=, 600000);
+	g_assert_cmpint(beat_state.longest, <, 300000);
+	g_assert_cmpuint(beat_state.ticks, >=, 20);
+	stop(t);
+	g_main_context_release(main_context);
+}
+
+typedef enum {
+	STOP_BY_CANCEL,
+	STOP_BY_LEAVE,
+	STOP_BY_DISPOSE,
+} StopHow;
+
+/* A join stopped while its pipeline is still being built -- by its
+ * cancellable, a leave, or dispose -- is answered CANCELLED once, and the
+ * half-built pipeline is released: no stand-in microphone is left alive. */
+static void
+test_stopped_while_building(gconstpointer data)
+{
+	StopHow how = (StopHow)GPOINTER_TO_INT(data);
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	AiLocalAudioTransport *t;
+	Heard h = {0};
+	gboolean left_done = FALSE;
+	gint before;
+	gint64 called, returned, limit;
+	if (!slow_src_available()) {
+		g_test_skip("GStreamer test elements unavailable");
+		return;
+	}
+	pump(100); /* earlier tests' pipelines let go */
+	before = g_atomic_int_get(&slow_alive);
+	t = g_object_new(AI_TYPE_LOCAL_AUDIO_TRANSPORT, "input",
+					 "aitestslowsrc is-live=true wave=silence", "output", "fakesink", NULL);
+	g_atomic_int_set(&slow_build_ms, 300);
+	called = g_get_monotonic_time();
+	ai_audio_transport_join_async(AI_AUDIO_TRANSPORT(t), NULL, NULL, cancel, joined, &h);
+	returned = g_get_monotonic_time();
+	/* Still building: the join must not have waited for the parse. */
+	g_assert_cmpint(returned - called, <, 100000);
+	pump(50);
+	g_assert_false(h.done);
+	if (how == STOP_BY_CANCEL)
+		g_cancellable_cancel(cancel);
+	else if (how == STOP_BY_LEAVE) {
+		ai_audio_transport_leave_async(AI_AUDIO_TRANSPORT(t), NULL, left, &left_done);
+		wait_for(&left_done, 2000);
+		g_assert_true(left_done);
+	} else
+		g_object_run_dispose(G_OBJECT(t));
+	wait_for(&h.done, 2000);
+	g_assert_true(h.done);
+	g_assert_error(h.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&h.error);
+	/* The build finishing afterwards does not answer the join again. */
+	h.done = FALSE;
+	pump(400);
+	g_assert_false(h.done);
+	g_object_unref(t);
+	/* The worker finishes its build, then the pipeline is released on
+	 * another worker. Wait for that, bounded. */
+	limit = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+	while (g_atomic_int_get(&slow_alive) != before && g_get_monotonic_time() < limit)
+		pump(10);
+	g_atomic_int_set(&slow_build_ms, 0);
+	g_assert_cmpint(g_atomic_int_get(&slow_alive), ==, before);
+	g_free(h.speaker);
+}
 int
 main(int argc, char **argv)
 {
@@ -427,5 +626,12 @@ main(int argc, char **argv)
 	g_test_add_func("/voice/local/bad-device", test_bad_device);
 	g_test_add_func("/voice/local/leave-while-opening", test_leave_while_opening);
 	g_test_add_func("/voice/local/rejoin-while-opening", test_rejoin_while_opening);
+	g_test_add_func("/voice/local/build-off-main-loop", test_build_off_main_loop);
+	g_test_add_data_func("/voice/local/building/cancelled", GINT_TO_POINTER(STOP_BY_CANCEL),
+						 test_stopped_while_building);
+	g_test_add_data_func("/voice/local/building/left", GINT_TO_POINTER(STOP_BY_LEAVE),
+						 test_stopped_while_building);
+	g_test_add_data_func("/voice/local/building/disposed", GINT_TO_POINTER(STOP_BY_DISPOSE),
+						 test_stopped_while_building);
 	return g_test_run();
 }
