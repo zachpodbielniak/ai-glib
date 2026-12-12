@@ -839,7 +839,7 @@ ai_call:
 sink works, including a test source for a machine with no sound card:
 =--call-set "local-input=audiotestsrc is-live=true wave=silence"=.
 
-Three things about the transport:
+What to know about the transport:
 
 - *A write completes when it has been heard*, not when it was queued. Speech
   is pushed 10 ms at a time, never more than 60 ms ahead of the clock, and a
@@ -859,6 +859,7 @@ Three things about the transport:
   its microphone hears its own replies.
 - *It initialises GStreamer itself.* A program whose only GStreamer user is
   this transport would otherwise crash parsing the first caps.
+- *It builds the pipeline on a worker thread*, never on the caller's main loop (VENTURE #338). GStreamer's first initialisation reads (and may rebuild) the plugin registry, and parsing =local-input= and =local-output= loads each element's plugin from disk. =join_async()= only formats the description from the properties; a worker runs =gst_init_check()= and =gst_parse_launch_full()= and takes its own references to the pipeline, the =appsrc= and the =appsink=. The finished pipeline comes back to the caller's context, where the capture callback, the bus watch and the 5 ms tick are attached and the speaker stream is primed with silence; the devices are then opened on another worker as before. A description that does not parse fails the join with =G_IO_ERROR_NOT_SUPPORTED= from the worker. Writes made while the pipeline is being built wait in the queue and are flushed if the build fails. A join cancelled, left or disposed during the build is answered =G_IO_ERROR_CANCELLED= once, at once, and the half-built pipeline is set to NULL and released on a worker when the build ends. Dispose now stops a running pipeline on a worker too, rather than closing the devices on the caller's thread. This is the same shape as the LiveKit transport's join (VENTURE #296).
 
 ** State file and mute toggle
 
