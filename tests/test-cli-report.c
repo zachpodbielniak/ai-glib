@@ -312,7 +312,12 @@ test_panel(gconstpointer value)
 	g_autofree gchar *json = NULL;
 	if (tmux == NULL) { g_test_skip("tmux unavailable"); return; }
 	ai_cli_client_set_executable_path(client, self_path);
-	ai_cli_client_set_process_timeout_ms(client, 3000);
+	/* Every panel case is answered -- a usage screen or the trust prompt --
+	 * so the deadline is only a hang guard.  At 3 s it covered starting a
+	 * tmux server, a get_usage refusal and two matching captures, and was
+	 * the last answered query here still on a short one after #323
+	 * (VENTURE #404). */
+	ai_cli_client_set_process_timeout_ms(client, REPORT_HANG_GUARD_MS);
 	/* Claude reaches the panel only when its CLI predates get_usage. */
 	ai_cli_client_set_env(client, "REPORT_TEST_MODE", "unsupported");
 	ai_cli_client_set_env(client, "REPORT_TEST_RESULT", trust ? "Do you trust the contents of this project?"
