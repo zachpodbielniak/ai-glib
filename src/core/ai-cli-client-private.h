@@ -351,6 +351,35 @@ ai_cli_client_executable_check(
 );
 
 /*
+ * How a subclass whose endpoint_applied does file I/O takes part in
+ * ai_tool_endpoint_consumer_apply_async() (VENTURE #413).
+ *
+ * @prepare_async starts the I/O on a worker and returns %TRUE, or returns
+ * %FALSE without starting anything when @endpoint needs no I/O (a revoke,
+ * an environment-only kind); the base then runs endpoint_applied inline.
+ * @prepare_finish runs on the caller's context and commits the client's
+ * own state, clearing it on failure, exactly as endpoint_applied would.
+ * The base stores the endpoint and notifies around it.  Registered from
+ * class_init; a subclass inherits its parent's.  AiCliClientClass has no
+ * room left for a vfunc, hence type data.
+ */
+typedef gboolean (*AiCliEndpointPrepareAsync)(AiCliClient           *self,
+                                              const AiAgentEndpoint *endpoint,
+                                              GCancellable          *cancellable,
+                                              GAsyncReadyCallback    callback,
+                                              gpointer               user_data);
+typedef gboolean (*AiCliEndpointPrepareFinish)(AiCliClient   *self,
+                                               GAsyncResult  *result,
+                                               GError       **error);
+
+void
+ai_cli_client_class_set_endpoint_prepare(
+    AiCliClientClass          *klass,
+    AiCliEndpointPrepareAsync  prepare_async,
+    AiCliEndpointPrepareFinish prepare_finish
+);
+
+/*
  * Asynchronous forms of the three endpoint applies whose synchronous
  * vfunc still joins its worker, so a caller that needs the snapshot
  * before apply returns keeps that contract.  These do not: the callback

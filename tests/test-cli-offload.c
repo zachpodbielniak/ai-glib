@@ -780,6 +780,187 @@ test_grok_overlay_ticks(void)
 	remove_dir(dir);
 }
 
+/* The public asynchronous apply (VENTURE #413). */
+static void
+on_apply(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	BoolOutcome *outcome = user_data;
+
+	outcome->ok = ai_tool_endpoint_consumer_apply_finish(
+		AI_TOOL_ENDPOINT_CONSUMER(source), result, &outcome->error);
+	outcome->done = TRUE;
+}
+
+typedef struct
+{
+	guint    count;
+	gboolean off_caller;
+} NotifySeen;
+
+static void
+on_tool_endpoint_notify(GObject *object, GParamSpec *pspec, gpointer user_data)
+{
+	NotifySeen *seen = user_data;
+
+	(void)object;
+	(void)pspec;
+	seen->count++;
+	if (!g_main_context_is_owner(g_main_context_default()))
+		seen->off_caller = TRUE;
+}
+
+static gboolean
+apply_async_wait(AiToolEndpointConsumer *consumer, const AiAgentEndpoint *endpoint,
+                 GError **error)
+{
+	BoolOutcome outcome = { FALSE, NULL, FALSE };
+
+	ai_tool_endpoint_consumer_apply_async(consumer, endpoint, NULL, on_apply, &outcome);
+	pump_until(&outcome.done);
+	if (outcome.error != NULL)
+		g_propagate_error(error, outcome.error);
+	return outcome.ok;
+}
+
+/*
+ * ai_tool_endpoint_consumer_apply_async() on each client whose apply
+ * reads a file: the read is held on a worker while the caller's 10 ms
+ * timer keeps firing, and the endpoint is stored and notified on the
+ * caller once.  Then a revoke, a refused grant (no endpoint left in
+ * force), and the synchronous apply on the same client, which still
+ * works and still blocks until it is done.
+ */
+static void
+test_public_apply_async(gconstpointer data)
+{
+	const gchar *which = data;
+	g_autofree gchar *dir = g_dir_make_tmp("ai-offload-XXXXXX", NULL);
+	g_autofree gchar *grant = NULL;
+	g_autofree gchar *missing = NULL;
+	g_autofree gchar *home = NULL;
+	g_autofree gchar *home_config = NULL;
+	g_autoptr(GObject) object = NULL;
+	g_autoptr(AiAgentEndpoint) endpoint = NULL;
+	g_autoptr(AiAgentEndpoint) refused = NULL;
+	g_autoptr(GError) error = NULL;
+	AiToolEndpointConsumer *consumer;
+	BoolOutcome outcome = { FALSE, NULL, FALSE };
+	NotifySeen seen = { 0, FALSE };
+	const gchar *kind;
+	GSource *timer;
+
+	g_assert_nonnull(dir);
+	grant = g_build_filename(dir, "grant", NULL);
+	missing = g_build_filename(dir, "no-such-grant", NULL);
+	if (g_str_equal(which, "acp"))
+	{
+		object = G_OBJECT(ai_acp_client_new());
+		kind = AI_ENDPOINT_KIND_MCP_CONFIG;
+		g_assert_true(g_file_set_contents(grant,
+			"{\"mcpServers\":{\"x\":{\"command\":\"true\"}}}", -1, NULL));
+	}
+	else if (g_str_equal(which, "codex"))
+	{
+		object = G_OBJECT(ai_codex_cli_client_new());
+		kind = AI_ENDPOINT_KIND_MCP_CONFIG_CODEX;
+		g_assert_true(g_file_set_contents(grant,
+			"mcp_servers.x.command = \"true\"\n", -1, NULL));
+	}
+	else
+	{
+		home = g_build_filename(dir, "home", NULL);
+		home_config = g_build_filename(home, "config.toml", NULL);
+		g_assert_cmpint(g_mkdir(home, 0700), ==, 0);
+		g_assert_true(g_file_set_contents(home_config, "model=\"saved\"\n", -1, NULL));
+		object = G_OBJECT(ai_grok_build_client_new());
+		ai_cli_client_set_env(AI_CLI_CLIENT(object), "GROK_HOME", home);
+		kind = AI_ENDPOINT_KIND_MCP_CONFIG_GROK;
+		g_assert_true(g_file_set_contents(grant,
+			"[mcp_servers.ai_host]\ncommand=\"true\"\n", -1, NULL));
+	}
+	consumer = AI_TOOL_ENDPOINT_CONSUMER(object);
+	endpoint = ai_agent_endpoint_new(kind, grant);
+	refused = ai_agent_endpoint_new(kind, missing);
+	g_signal_connect(object, "notify::tool-endpoint",
+	                 G_CALLBACK(on_tool_endpoint_notify), &seen);
+
+	/* Held on a worker; the caller keeps dispatching. */
+	probe_reset(1, 0);
+	ai_cli_client_set_fs_hook(on_fs, NULL);
+	timer = start_ticks();
+	ai_tool_endpoint_consumer_apply_async(consumer, endpoint, NULL, on_apply, &outcome);
+	g_assert_null(ai_tool_endpoint_consumer_get_endpoint(consumer));
+	pump_until(&outcome.done);
+	stop_ticks(timer);
+	ai_cli_client_set_fs_hook(NULL, NULL);
+
+	g_assert_no_error(outcome.error);
+	g_assert_true(outcome.ok);
+	assert_held_off_caller(1);
+	g_assert_nonnull(ai_tool_endpoint_consumer_get_endpoint(consumer));
+	g_assert_cmpstr(ai_tool_endpoint_consumer_get_endpoint(consumer)->value, ==, grant);
+	g_assert_cmpuint(seen.count, ==, 1);
+	g_assert_false(seen.off_caller);
+
+	/* Revoke. */
+	g_assert_true(apply_async_wait(consumer, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_null(ai_tool_endpoint_consumer_get_endpoint(consumer));
+
+	/* A refused grant leaves nothing in force. */
+	g_assert_true(apply_async_wait(consumer, endpoint, &error));
+	g_assert_false(apply_async_wait(consumer, refused, &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	g_assert_null(ai_tool_endpoint_consumer_get_endpoint(consumer));
+
+	/* An unsupported kind is refused before any work. */
+	{
+		g_autoptr(AiAgentEndpoint) wrong = ai_agent_endpoint_new("no-such-kind", grant);
+
+		g_assert_false(apply_async_wait(consumer, wrong, &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+		g_clear_error(&error);
+	}
+
+	/* The synchronous apply still works. */
+	g_assert_true(ai_tool_endpoint_consumer_apply(consumer, endpoint, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_tool_endpoint_consumer_get_endpoint(consumer)->value, ==, grant);
+	g_assert_true(ai_tool_endpoint_consumer_clear(consumer, &error));
+	g_assert_no_error(error);
+	g_assert_null(ai_tool_endpoint_consumer_get_endpoint(consumer));
+
+	g_signal_handlers_disconnect_by_data(object, &seen);
+	g_clear_object(&object);
+	g_unlink(grant);
+	if (home_config != NULL)
+	{
+		g_unlink(home_config);
+		g_rmdir(home);
+	}
+	remove_dir(dir);
+}
+
+/* A CLI with no file to read for its endpoint is applied inline, with the
+ * answer still delivered through the callback. */
+static void
+test_public_apply_async_inline(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(AiAgentEndpoint) endpoint =
+		ai_agent_endpoint_new(AI_ENDPOINT_KIND_MCP_CONFIG, "/nonexistent/mcp.json");
+	AiToolEndpointConsumer *consumer = AI_TOOL_ENDPOINT_CONSUMER(client);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(apply_async_wait(consumer, endpoint, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_claude_code_client_get_mcp_config_path(client), ==,
+	                "/nonexistent/mcp.json");
+	g_assert_true(apply_async_wait(consumer, NULL, &error));
+	g_assert_null(ai_tool_endpoint_consumer_get_endpoint(consumer));
+}
+
 typedef struct
 {
 	gboolean     done;
@@ -1085,6 +1266,10 @@ main(int argc, char **argv)
 	g_test_add_func("/cli-offload/acp/endpoint-ticks", test_acp_endpoint_ticks);
 	g_test_add_func("/cli-offload/acp/fs-ticks", test_acp_fs_ticks);
 	g_test_add_func("/cli-offload/codex/endpoint-ticks", test_codex_endpoint_ticks);
+	g_test_add_data_func("/cli-offload/apply-async/acp", "acp", test_public_apply_async);
+	g_test_add_data_func("/cli-offload/apply-async/codex", "codex", test_public_apply_async);
+	g_test_add_data_func("/cli-offload/apply-async/grok-build", "grok", test_public_apply_async);
+	g_test_add_func("/cli-offload/apply-async/inline", test_public_apply_async_inline);
 	g_test_add_func("/cli-offload/grok-build/overlay-ticks",
 	                test_grok_overlay_ticks);
 	g_test_add_func("/cli-offload/report/resolve-ticks", test_report_resolve_ticks);

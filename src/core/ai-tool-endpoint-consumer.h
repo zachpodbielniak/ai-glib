@@ -14,6 +14,7 @@
 #endif
 
 #include <glib-object.h>
+#include <gio/gio.h>
 
 #include "core/ai-tool-endpoint.h"
 
@@ -30,6 +31,11 @@ G_DECLARE_INTERFACE (AiToolEndpointConsumer, ai_tool_endpoint_consumer,
  * @get_supported_kinds: the #AiAgentEndpoint kinds this consumer accepts
  * @apply_endpoint: takes an endpoint, or %NULL to revoke the current one
  * @get_endpoint: the endpoint in force, or %NULL
+ * @apply_endpoint_async: starts what @apply_endpoint does without blocking
+ *   the caller; %NULL makes ai_tool_endpoint_consumer_apply_async() run
+ *   @apply_endpoint on the caller, which is right only for a consumer that
+ *   does no I/O to apply
+ * @apply_endpoint_finish: finishes @apply_endpoint_async
  * @_reserved: reserved for future expansion
  *
  * Implemented by a provider that can be pointed at tools it does not
@@ -64,8 +70,18 @@ struct _AiToolEndpointConsumerInterface
                                                     GError                 **error);
     const AiAgentEndpoint * (*get_endpoint)        (AiToolEndpointConsumer  *self);
 
+    /* Took two of the eight reserved slots, so the size is unchanged. */
+    void                    (*apply_endpoint_async)  (AiToolEndpointConsumer  *self,
+                                                      const AiAgentEndpoint   *endpoint,
+                                                      GCancellable            *cancellable,
+                                                      GAsyncReadyCallback      callback,
+                                                      gpointer                 user_data);
+    gboolean                (*apply_endpoint_finish) (AiToolEndpointConsumer  *self,
+                                                      GAsyncResult            *result,
+                                                      GError                 **error);
+
     /*< private >*/
-    gpointer _reserved[8];
+    gpointer _reserved[6];
 };
 
 const gchar * const *
@@ -81,6 +97,22 @@ gboolean
 ai_tool_endpoint_consumer_apply (
     AiToolEndpointConsumer *self,
     const AiAgentEndpoint  *endpoint,
+    GError                **error
+);
+
+void
+ai_tool_endpoint_consumer_apply_async (
+    AiToolEndpointConsumer *self,
+    const AiAgentEndpoint  *endpoint,
+    GCancellable           *cancellable,
+    GAsyncReadyCallback     callback,
+    gpointer                user_data
+);
+
+gboolean
+ai_tool_endpoint_consumer_apply_finish (
+    AiToolEndpointConsumer *self,
+    GAsyncResult           *result,
     GError                **error
 );
 
