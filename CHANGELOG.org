@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.22.3 - 2026-12-12
+
+** Added
+- =ai_tool_endpoint_consumer_apply_async()= and =ai_tool_endpoint_consumer_apply_finish()=, and =apply_endpoint_async= / =apply_endpoint_finish= in =AiToolEndpointConsumerInterface= (two of its reserved slots; the size is unchanged) (VENTURE #413).  The synchronous =ai_tool_endpoint_consumer_apply()= waits for the worker ACP, Codex and Grok Build read their grant or build their overlay on, so a host on a main loop blocked on that I/O; the asynchronous form runs it without waiting and stores the endpoint and emits =notify::tool-endpoint= on the caller's context when it is done.  =AiCliClient= dispatches to those three workers and applies every other client and kind inline; a consumer that implements only =apply_endpoint= is applied inline and answered through the callback.  The synchronous apply is now documented as never for a thread running a main loop.  Tests =/cli-offload/apply-async/{acp,codex,grok-build,inline}= and =/ai-glib/tool-endpoint/apply-async-falls-back=.  See =docs/tools.org=, "Applying from a main loop".
+
 * 0.22.2 - 2026-12-12
 
 ** Fixed

@@ -1727,6 +1727,26 @@ ai_grok_build_client_prepare_overlay_finish(
     return ok;
 }
 
+/* ai_tool_endpoint_consumer_apply_async()'s hook.  Always taken: even a
+ * revoke removes an overlay directory. */
+static gboolean
+grok_build_endpoint_prepare(
+    AiCliClient           *self,
+    const AiAgentEndpoint *endpoint,
+    GCancellable          *cancellable,
+    GAsyncReadyCallback    callback,
+    gpointer               user_data
+){
+    gboolean revoke_only = endpoint == NULL
+        || g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG_GROK) != 0;
+
+    ai_grok_build_client_prepare_overlay_async(self,
+                                               revoke_only ? NULL : endpoint->value,
+                                               revoke_only, cancellable,
+                                               callback, user_data);
+    return TRUE;
+}
+
 /*
  * What grok prints when it is limited, throttled or signed out.  Read out
  * of grok 1.0.77 (50ca579fa996), the binary's strings: the headless
@@ -1784,6 +1804,8 @@ ai_grok_build_client_class_init(AiGrokBuildClientClass *klass)
     /* Override virtual methods */
     cli_class->get_executable_path = ai_grok_build_client_get_executable_path;
     cli_class->endpoint_applied    = ai_grok_build_client_endpoint_applied;
+    ai_cli_client_class_set_endpoint_prepare(cli_class, grok_build_endpoint_prepare,
+                                             ai_grok_build_client_prepare_overlay_finish);
     cli_class->endpoint_kinds      = grok_build_endpoint_kinds;
     cli_class->config_dir_env = grok_build_config_dir_env;
     ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "grok", grok_build_limit_patterns);

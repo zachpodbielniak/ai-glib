@@ -2440,6 +2440,24 @@ ai_acp_client_prepare_endpoint_finish(
 	return TRUE;
 }
 
+/* ai_tool_endpoint_consumer_apply_async()'s hook: only an MCP config
+ * file has I/O to do; anything else is applied inline. */
+static gboolean
+acp_endpoint_prepare(
+	AiCliClient           *self,
+	const AiAgentEndpoint *endpoint,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	if (endpoint == NULL || endpoint->value == NULL ||
+	    g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG) != 0)
+		return FALSE;
+	ai_acp_client_prepare_endpoint_async(self, endpoint->value, cancellable,
+	                                     callback, user_data);
+	return TRUE;
+}
+
 static const gchar * const acp_endpoint_kinds[] = {
 	AI_ENDPOINT_KIND_ENV,
 	AI_ENDPOINT_KIND_MCP_CONFIG,
@@ -2539,6 +2557,8 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	cli->parse_stream_events = parse_events;
 	cli->chat_sync = chat_sync;
 	cli->endpoint_applied = endpoint_applied;
+	ai_cli_client_class_set_endpoint_prepare(cli, acp_endpoint_prepare,
+	                                         ai_acp_client_prepare_endpoint_finish);
 	cli->endpoint_kinds = acp_endpoint_kinds;
 	/* An agent that exits non-zero before answering says why on stderr. */
 	cli->check_exit_status = TRUE;

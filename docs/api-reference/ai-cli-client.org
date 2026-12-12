@@ -512,10 +512,14 @@ client's environment, flags or overrides on the caller, so
 the caller's thread is blocked while it runs.  A loop that must keep
 dispatching uses the private =ai_acp_client_prepare_endpoint_async()=,
 =ai_codex_cli_client_prepare_endpoint_async()= or
-=ai_grok_build_client_prepare_overlay_async()=, which do not join.  There
-is no public asynchronous apply yet, so a host on a main loop (libreclaw's
-session applies its MCP grant with =ai_tool_endpoint_consumer_apply()=)
-still waits for that worker.
+=ai_grok_build_client_prepare_overlay_async()=, which do not join.  The
+public form of that is =ai_tool_endpoint_consumer_apply_async()=
+(VENTURE #413): =AiCliClient= dispatches it to those three through a
+prepare hook each class registers, stores the endpoint and notifies on
+the caller when the worker is done, and applies every other client and
+kind inline, since they do no I/O.  A host on a main loop must use it;
+the synchronous apply is for threads that may wait.  See =docs/tools.org=,
+"Applying from a main loop".
 Finalizing a grok-build client removes a leftover overlay on a worker
 and does not restore =GROK_HOME=; the process is going away.
 

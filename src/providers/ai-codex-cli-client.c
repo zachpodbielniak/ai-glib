@@ -1133,6 +1133,24 @@ ai_codex_cli_client_prepare_endpoint_finish(
 	return TRUE;
 }
 
+/* ai_tool_endpoint_consumer_apply_async()'s hook: only a granted file
+ * has I/O to do; a revoke or the environment kind is applied inline. */
+static gboolean
+codex_endpoint_prepare(
+	AiCliClient           *self,
+	const AiAgentEndpoint *endpoint,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	if (endpoint == NULL || endpoint->value == NULL ||
+	    g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG_CODEX) != 0)
+		return FALSE;
+	ai_codex_cli_client_prepare_endpoint_async(self, endpoint->value,
+	                                           cancellable, callback, user_data);
+	return TRUE;
+}
+
 static const gchar * const endpoint_kinds[] = {
 	AI_ENDPOINT_KIND_ENV,
 	AI_ENDPOINT_KIND_MCP_CONFIG_CODEX,
@@ -2469,6 +2487,8 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
     object_class->finalize = finalize;
     cli->check_exit_status = TRUE;
     cli->endpoint_applied = endpoint_applied;
+    ai_cli_client_class_set_endpoint_prepare(cli, codex_endpoint_prepare,
+                                             ai_codex_cli_client_prepare_endpoint_finish);
     cli->endpoint_kinds = endpoint_kinds;
     cli->config_dir_env = codex_config_dir_env;
     ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "codex", codex_limit_patterns);

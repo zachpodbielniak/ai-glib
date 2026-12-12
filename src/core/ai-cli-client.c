@@ -4433,11 +4433,174 @@ ai_cli_client_endpoint_apply(
     return TRUE;
 }
 
+/*
+ * Asynchronous apply (VENTURE #413).
+ *
+ * The synchronous apply waits for the worker a subclass reads its grant
+ * on, so a host on a main loop -- libreclaw's sessions -- blocked on it.
+ * Here the subclass's registered prepare hook runs that worker without
+ * waiting, and the endpoint is stored and notified from the callback, on
+ * the caller's context.  A subclass with no hook, or an endpoint its hook
+ * says needs no I/O, is applied inline: that path touches no file.
+ */
+typedef struct
+{
+    AiCliEndpointPrepareAsync  prepare_async;
+    AiCliEndpointPrepareFinish prepare_finish;
+} CliEndpointPrepare;
+
+static GQuark
+cli_endpoint_prepare_quark(void)
+{
+    return g_quark_from_static_string("ai-cli-client-endpoint-prepare");
+}
+
+void
+ai_cli_client_class_set_endpoint_prepare(
+    AiCliClientClass          *klass,
+    AiCliEndpointPrepareAsync  prepare_async,
+    AiCliEndpointPrepareFinish prepare_finish
+){
+    CliEndpointPrepare *hooks;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT_CLASS(klass));
+    g_return_if_fail(prepare_async != NULL && prepare_finish != NULL);
+
+    /* Type data lives as long as the type, which is the process. */
+    hooks = g_new0(CliEndpointPrepare, 1);
+    hooks->prepare_async = prepare_async;
+    hooks->prepare_finish = prepare_finish;
+    g_type_set_qdata(G_TYPE_FROM_CLASS(klass), cli_endpoint_prepare_quark(), hooks);
+}
+
+static const CliEndpointPrepare *
+cli_endpoint_prepare_lookup(AiCliClient *self)
+{
+    GType type;
+
+    for (type = G_OBJECT_TYPE(self); type != 0 && type != AI_TYPE_CLI_CLIENT;
+         type = g_type_parent(type))
+    {
+        CliEndpointPrepare *hooks = g_type_get_qdata(type, cli_endpoint_prepare_quark());
+
+        if (hooks != NULL)
+            return hooks;
+    }
+    return NULL;
+}
+
+typedef struct
+{
+    AiAgentEndpoint          *endpoint;
+    const CliEndpointPrepare *hooks;
+} CliEndpointApply;
+
+static void
+cli_endpoint_apply_free(gpointer data)
+{
+    CliEndpointApply *apply = data;
+
+    g_clear_pointer(&apply->endpoint, ai_agent_endpoint_free);
+    g_free(apply);
+}
+
+/* Caller's context: the worker is done; commit, store and notify. */
+static void
+cli_endpoint_prepared(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    GTask *task = user_data;
+    AiCliClient *self = AI_CLI_CLIENT(source);
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    CliEndpointApply *apply = g_task_get_task_data(task);
+    GError *error = NULL;
+
+    /* Stored before the commit, as the synchronous apply does, so the
+     * subclass's commit can read the new endpoint back. */
+    g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
+    priv->tool_endpoint = g_steal_pointer(&apply->endpoint);
+
+    if (!apply->hooks->prepare_finish(self, result, &error))
+    {
+        g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
+        g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_TOOL_ENDPOINT]);
+        g_task_return_error(task, error);
+    }
+    else
+    {
+        g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_TOOL_ENDPOINT]);
+        g_task_return_boolean(task, TRUE);
+    }
+    g_object_unref(task);
+}
+
+static void
+ai_cli_client_endpoint_apply_async(
+    AiToolEndpointConsumer *consumer,
+    const AiAgentEndpoint  *endpoint,
+    GCancellable           *cancellable,
+    GAsyncReadyCallback     callback,
+    gpointer                user_data
+){
+    AiCliClient *self = AI_CLI_CLIENT(consumer);
+    const CliEndpointPrepare *hooks;
+    CliEndpointApply *apply;
+    GError *error = NULL;
+    GTask *task;
+
+    task = g_task_new(self, cancellable, callback, user_data);
+    g_task_set_source_tag(task, ai_cli_client_endpoint_apply_async);
+    /* The answer must describe the state committed, cancelled or not. */
+    g_task_set_check_cancellable(task, FALSE);
+
+    if (endpoint != NULL
+        && !ai_tool_endpoint_consumer_supports_kind(consumer, endpoint->kind))
+    {
+        g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                                "%s does not take a '%s' tool endpoint",
+                                G_OBJECT_TYPE_NAME(self),
+                                endpoint->kind != NULL ? endpoint->kind : "(none)");
+        g_object_unref(task);
+        return;
+    }
+
+    hooks = cli_endpoint_prepare_lookup(self);
+    if (hooks != NULL)
+    {
+        apply = g_new0(CliEndpointApply, 1);
+        apply->endpoint = endpoint != NULL ? ai_agent_endpoint_copy(endpoint) : NULL;
+        apply->hooks = hooks;
+        g_task_set_task_data(task, apply, cli_endpoint_apply_free);
+        if (hooks->prepare_async(self, endpoint, cancellable,
+                                 cli_endpoint_prepared, task))
+            return;   /* the task's reference rides with the worker */
+    }
+
+    /* Nothing to read or write: the inline apply does no I/O. */
+    if (!ai_cli_client_endpoint_apply(consumer, endpoint, &error))
+        g_task_return_error(task, error);
+    else
+        g_task_return_boolean(task, TRUE);
+    g_object_unref(task);
+}
+
+static gboolean
+ai_cli_client_endpoint_apply_finish(
+    AiToolEndpointConsumer *consumer,
+    GAsyncResult           *result,
+    GError                **error
+){
+    g_return_val_if_fail(g_task_is_valid(result, consumer), FALSE);
+
+    return g_task_propagate_boolean(G_TASK(result), error);
+}
+
 static void
 ai_cli_client_endpoint_consumer_init(AiToolEndpointConsumerInterface *iface)
 {
     iface->get_supported_kinds = ai_cli_client_endpoint_kinds;
     iface->apply_endpoint      = ai_cli_client_endpoint_apply;
+    iface->apply_endpoint_async  = ai_cli_client_endpoint_apply_async;
+    iface->apply_endpoint_finish = ai_cli_client_endpoint_apply_finish;
     iface->get_endpoint        = ai_cli_client_endpoint_get;
 }
 

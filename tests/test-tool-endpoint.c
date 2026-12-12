@@ -592,6 +592,135 @@ test_spawn_delivers_cwd_and_env(void)
 	spawn_and_check(cursor, "cursor");
 }
 
+/* ------------------------------------------------------------------ */
+/* The interface's own asynchronous fallback                           */
+/* ------------------------------------------------------------------ */
+
+/* A consumer outside AiCliClient that implements only the synchronous
+ * apply, as one written before apply_async existed does. */
+#define TEST_TYPE_PLAIN_CONSUMER (test_plain_consumer_get_type())
+G_DECLARE_FINAL_TYPE(TestPlainConsumer, test_plain_consumer, TEST, PLAIN_CONSUMER, GObject)
+
+struct _TestPlainConsumer
+{
+	GObject          parent_instance;
+	AiAgentEndpoint *endpoint;
+	guint            applies;
+};
+
+static const gchar * const plain_kinds[] = { AI_ENDPOINT_KIND_ENV, NULL };
+
+static const gchar * const *
+plain_kinds_get(AiToolEndpointConsumer *consumer)
+{
+	(void)consumer;
+	return plain_kinds;
+}
+
+static gboolean
+plain_apply(AiToolEndpointConsumer *consumer, const AiAgentEndpoint *endpoint,
+            GError **error)
+{
+	TestPlainConsumer *self = TEST_PLAIN_CONSUMER(consumer);
+
+	self->applies++;
+	if (endpoint != NULL && g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_ENV) != 0)
+	{
+		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST, "env only");
+		return FALSE;
+	}
+	g_clear_pointer(&self->endpoint, ai_agent_endpoint_free);
+	if (endpoint != NULL)
+		self->endpoint = ai_agent_endpoint_copy(endpoint);
+	return TRUE;
+}
+
+static const AiAgentEndpoint *
+plain_get(AiToolEndpointConsumer *consumer)
+{
+	return TEST_PLAIN_CONSUMER(consumer)->endpoint;
+}
+
+static void
+plain_iface_init(AiToolEndpointConsumerInterface *iface)
+{
+	iface->get_supported_kinds = plain_kinds_get;
+	iface->apply_endpoint = plain_apply;
+	iface->get_endpoint = plain_get;
+}
+
+G_DEFINE_TYPE_WITH_CODE(TestPlainConsumer, test_plain_consumer, G_TYPE_OBJECT,
+                        G_IMPLEMENT_INTERFACE(AI_TYPE_TOOL_ENDPOINT_CONSUMER,
+                                              plain_iface_init))
+
+static void
+test_plain_consumer_finalize(GObject *object)
+{
+	g_clear_pointer(&TEST_PLAIN_CONSUMER(object)->endpoint, ai_agent_endpoint_free);
+	G_OBJECT_CLASS(test_plain_consumer_parent_class)->finalize(object);
+}
+
+static void
+test_plain_consumer_class_init(TestPlainConsumerClass *klass)
+{
+	G_OBJECT_CLASS(klass)->finalize = test_plain_consumer_finalize;
+}
+
+static void
+test_plain_consumer_init(TestPlainConsumer *self)
+{
+	(void)self;
+}
+
+typedef struct
+{
+	gboolean done;
+	gboolean ok;
+	GError  *error;
+} ApplyOutcome;
+
+static void
+on_plain_applied(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	ApplyOutcome *out = user_data;
+
+	out->ok = ai_tool_endpoint_consumer_apply_finish(AI_TOOL_ENDPOINT_CONSUMER(source),
+	                                                 result, &out->error);
+	out->done = TRUE;
+}
+
+/*
+ * With no apply_endpoint_async, apply_async runs the synchronous apply
+ * and still answers through the callback, on a later iteration of the
+ * caller's context -- never from inside the call.
+ */
+static void
+test_apply_async_falls_back(void)
+{
+	g_autoptr(TestPlainConsumer) plain = g_object_new(TEST_TYPE_PLAIN_CONSUMER, NULL);
+	AiToolEndpointConsumer *consumer = AI_TOOL_ENDPOINT_CONSUMER(plain);
+	g_autoptr(AiAgentEndpoint) env = ai_agent_endpoint_new(AI_ENDPOINT_KIND_ENV, NULL);
+	g_autoptr(AiAgentEndpoint) other = ai_agent_endpoint_new(AI_ENDPOINT_KIND_MCP_CONFIG, "/x");
+	ApplyOutcome out = { FALSE, FALSE, NULL };
+
+	ai_tool_endpoint_consumer_apply_async(consumer, env, NULL, on_plain_applied, &out);
+	g_assert_false(out.done);
+	while (!out.done)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_no_error(out.error);
+	g_assert_true(out.ok);
+	g_assert_cmpuint(plain->applies, ==, 1);
+	g_assert_nonnull(ai_tool_endpoint_consumer_get_endpoint(consumer));
+
+	out.done = FALSE;
+	ai_tool_endpoint_consumer_apply_async(consumer, other, NULL, on_plain_applied, &out);
+	while (!out.done)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_false(out.ok);
+	g_assert_error(out.error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	g_clear_error(&out.error);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -631,6 +760,9 @@ main(int argc, char *argv[])
 	                test_conversation_refuses_an_http_provider);
 	g_test_add_func("/ai-glib/tool-endpoint/conversation-cli",
 	                test_conversation_hands_a_cli_provider_its_endpoint);
+
+	g_test_add_func("/ai-glib/tool-endpoint/apply-async-falls-back",
+	                test_apply_async_falls_back);
 
 	return g_test_run();
 }
