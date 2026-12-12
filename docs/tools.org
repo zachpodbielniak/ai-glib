@@ -147,6 +147,13 @@ cancel reaches it, without waiting for a provider that is slow to notice; a
 reply that arrives afterwards is dropped, and the executor is free for the
 next run in the meantime.
 
+A cancel made while a tool runs ends the run when the tool returns, before
+its result is sent: no further request goes to the provider, synchronously
+or asynchronously, and a run started with a cancellable already cancelled
+sends nothing at all.  Both answer =G_IO_ERROR_CANCELLED= (tests
+=/ai-glib/tool-executor/cancel-in-tool-sends-nothing/*= and
+=.../precancelled-sends-nothing/*=).
+
 The event handler that forwards the provider's stream events is disconnected
 at the same moment, so an abandoned request still streaming cannot reach the
 next run. A provider that ignores the cancel entirely keeps its own request

@@ -502,14 +502,20 @@ task callback on the run's context.  A cancelled read still answers, so
 the agent is not left waiting.  Permission requests stay on the run's
 context: they do no file I/O.
 
-Applying an ACP MCP config, or building and removing a grok-build
-=GROK_HOME= overlay, does that file I/O on a worker.  The public
-=endpoint_applied= vfunc stays synchronous: it joins the worker with
-=g_task_run_in_thread_sync()= and commits the client's environment and
-flags on the caller, so =ai_tool_endpoint_consumer_apply()= is finished
-when it returns.  A loop that must keep dispatching uses the private
-=ai_acp_client_prepare_endpoint_async()= or
-=ai_grok_build_client_prepare_overlay_async()=, which do not join.
+Applying an ACP MCP config or a Codex MCP grant, or building and
+removing a grok-build =GROK_HOME= overlay, does that file I/O on a
+worker; the Codex grant is read, bounded to 64 KiB and checked there
+(VENTURE #413).  The public =endpoint_applied= vfunc stays synchronous:
+it joins the worker with =g_task_run_in_thread_sync()= and commits the
+client's environment, flags or overrides on the caller, so
+=ai_tool_endpoint_consumer_apply()= is finished when it returns -- and
+the caller's thread is blocked while it runs.  A loop that must keep
+dispatching uses the private =ai_acp_client_prepare_endpoint_async()=,
+=ai_codex_cli_client_prepare_endpoint_async()= or
+=ai_grok_build_client_prepare_overlay_async()=, which do not join.  There
+is no public asynchronous apply yet, so a host on a main loop (libreclaw's
+session applies its MCP grant with =ai_tool_endpoint_consumer_apply()=)
+still waits for that worker.
 Finalizing a grok-build client removes a leftover overlay on a worker
 and does not restore =GROK_HOME=; the process is going away.
 
@@ -526,9 +532,8 @@ still checks on its caller.  =query_panel= still unlinks its scratch
 directory and looks up =tmux= on that same worker.
 
 =codex_writable_root()= still calls =g_get_current_dir()= when the client
-has no working directory: one =getcwd= on the thread that builds argv.
-Codex's =endpoint_applied= still reads the granted config file on the
-caller of that synchronous vfunc.  That read is not part of this change.
+has no working directory: one =getcwd= system call on the thread that
+builds argv, which reads no file and is left there on purpose.
 
 =tests/test-cli-offload.c= holds the check or the file step
 (=ai_cli_client_set_resolve_hook()=, =ai_cli_client_set_fs_hook()=,

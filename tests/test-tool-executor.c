@@ -843,6 +843,125 @@ test_executor_cancel_does_not_wait_for_provider (void)
     g_list_free (messages);
 }
 
+/* A tool that cancels the run it is part of, as a person pressing Stop
+ * while the tool works does. */
+static gchar *
+cancel_from_tool (
+    AiToolUse     *tool_use,
+    GCancellable  *cancellable,
+    GError       **error,
+    gpointer       user_data
+){
+    (void)tool_use;
+    (void)cancellable;
+    (void)error;
+
+    g_cancellable_cancel (G_CANCELLABLE (user_data));
+    return g_strdup ("stopped halfway");
+}
+
+/*
+ * A turn cancelled inside a tool sends the provider nothing more.
+ *
+ * The executor used to send the tool's result as the next request and
+ * only then notice the cancel and abandon the reply: a paid request
+ * nobody would read, and with a scripted provider the reply meant for the
+ * *next* turn was consumed by it (VENTURE #403).  The second scripted
+ * reply must still be queued afterwards -- the call count says no request
+ * went out -- and the run must end CANCELLED, both synchronously and
+ * asynchronously.
+ */
+static void
+test_executor_cancel_in_tool_sends_nothing (gconstpointer data)
+{
+    gboolean sync = GPOINTER_TO_INT (data);
+    g_autoptr (AiToolExecutor) exec = ai_tool_executor_new_empty ();
+    g_autoptr (AiMockProvider) mock = ai_mock_provider_new ();
+    g_autoptr (AiMessage) user = ai_message_new_user ("do the thing");
+    g_autoptr (GCancellable) cancel = g_cancellable_new ();
+    g_autoptr (AiTool) tool = ai_tool_new ("halt", "Stops the run");
+    g_autoptr (GError) error = NULL;
+    g_autofree gchar *reply = NULL;
+    GList *messages = g_list_append (NULL, user);
+
+    ai_tool_executor_register_callback (exec, tool, cancel_from_tool,
+                                        g_object_ref (cancel), g_object_unref);
+    ai_mock_provider_push_tool_use (mock, "halt", "{}");
+    ai_mock_provider_push_text (mock, "meant for the next turn");
+
+    if (sync)
+        reply = ai_tool_executor_run (exec, AI_PROVIDER (mock), messages, NULL,
+                                      0, cancel, &error);
+    else
+    {
+        g_autoptr (GMainLoop) loop = g_main_loop_new (NULL, FALSE);
+        AbandonRun run = { 0 };
+
+        run.loop = loop;
+        ai_tool_executor_run_async (exec, AI_PROVIDER (mock), messages, NULL,
+                                    0, 0, cancel, on_abandon_run, &run);
+        g_main_loop_run (loop);
+        reply = run.reply;
+        error = run.error;
+    }
+
+    g_assert_null (reply);
+    g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_assert_cmpuint (ai_mock_provider_get_call_count (mock), ==, 1);
+
+    /* The scripted reply is still there for the next run to take. */
+    g_clear_error (&error);
+    reply = ai_tool_executor_run (exec, AI_PROVIDER (mock), messages, NULL,
+                                  0, NULL, &error);
+    g_assert_no_error (error);
+    g_assert_cmpstr (reply, ==, "meant for the next turn");
+    g_assert_cmpuint (ai_mock_provider_get_call_count (mock), ==, 2);
+
+    g_list_free (messages);
+}
+
+/*
+ * A run started with a cancellable that is already cancelled makes no
+ * request at all, and still ends CANCELLED.
+ */
+static void
+test_executor_precancelled_sends_nothing (gconstpointer data)
+{
+    gboolean sync = GPOINTER_TO_INT (data);
+    g_autoptr (AiToolExecutor) exec = ai_tool_executor_new_empty ();
+    g_autoptr (AiMockProvider) mock = ai_mock_provider_new ();
+    g_autoptr (AiMessage) user = ai_message_new_user ("hello");
+    g_autoptr (GCancellable) cancel = g_cancellable_new ();
+    g_autoptr (GError) error = NULL;
+    g_autofree gchar *reply = NULL;
+    GList *messages = g_list_append (NULL, user);
+
+    ai_mock_provider_push_text (mock, "unasked");
+    g_cancellable_cancel (cancel);
+
+    if (sync)
+        reply = ai_tool_executor_run (exec, AI_PROVIDER (mock), messages, NULL,
+                                      0, cancel, &error);
+    else
+    {
+        g_autoptr (GMainLoop) loop = g_main_loop_new (NULL, FALSE);
+        AbandonRun run = { 0 };
+
+        run.loop = loop;
+        ai_tool_executor_run_async (exec, AI_PROVIDER (mock), messages, NULL,
+                                    0, 0, cancel, on_abandon_run, &run);
+        g_main_loop_run (loop);
+        reply = run.reply;
+        error = run.error;
+    }
+
+    g_assert_null (reply);
+    g_assert_error (error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_assert_cmpuint (ai_mock_provider_get_call_count (mock), ==, 0);
+
+    g_list_free (messages);
+}
+
 /*
  * ai_tool_executor_new_empty() must hand the model nothing at all.
  *
@@ -1408,6 +1527,18 @@ main (
                      test_executor_run_full_error_clears_out);
     g_test_add_func ("/ai-glib/tool-executor/cancel-does-not-wait-for-provider",
                      test_executor_cancel_does_not_wait_for_provider);
+    g_test_add_data_func ("/ai-glib/tool-executor/cancel-in-tool-sends-nothing/sync",
+                          GINT_TO_POINTER (TRUE),
+                          test_executor_cancel_in_tool_sends_nothing);
+    g_test_add_data_func ("/ai-glib/tool-executor/cancel-in-tool-sends-nothing/async",
+                          GINT_TO_POINTER (FALSE),
+                          test_executor_cancel_in_tool_sends_nothing);
+    g_test_add_data_func ("/ai-glib/tool-executor/precancelled-sends-nothing/sync",
+                          GINT_TO_POINTER (TRUE),
+                          test_executor_precancelled_sends_nothing);
+    g_test_add_data_func ("/ai-glib/tool-executor/precancelled-sends-nothing/async",
+                          GINT_TO_POINTER (FALSE),
+                          test_executor_precancelled_sends_nothing);
 
     return g_test_run ();
 }

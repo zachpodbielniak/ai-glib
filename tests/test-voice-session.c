@@ -339,8 +339,11 @@ deadline_in_tool_then_answers(Fixture *f, gconstpointer data)
 {
 	g_object_set(f->session, "turn-deadline-ms", 100, "deadline-message",
 				 "Custom deadline fallback", NULL);
+	/* No reply is scripted after the tool: the cancelled turn sends the
+	 * provider nothing more (VENTURE #403).  It used to send one more
+	 * request, which took a "Too late." scripted here for it -- and would
+	 * take "Still here." from the next turn if this test did not. */
 	ai_mock_provider_push_tool_use(f->provider, "bash", "{\"command\":\"sleep 5\"}");
-	ai_mock_provider_push_text(f->provider, "Too late.");
 	utterance(f, "caller");
 	wait_replies(f, 1);
 	g_assert_cmpstr(g_ptr_array_index(f->tts->texts, 0), ==, "Custom deadline fallback");
@@ -348,6 +351,8 @@ deadline_in_tool_then_answers(Fixture *f, gconstpointer data)
 	utterance(f, "caller");
 	wait_replies(f, 2);
 	g_assert_cmpstr(g_ptr_array_index(f->tts->texts, 1), ==, "Still here.");
+	/* The tool-use request and the second turn's: nothing in between. */
+	g_assert_cmpuint(ai_mock_provider_get_call_count(f->provider), ==, 2);
 }
 static void
 settle(Fixture *f);

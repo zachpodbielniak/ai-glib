@@ -312,9 +312,9 @@ ai_cli_client_set_resolve_hook(
  * @user_data: as given to ai_cli_client_set_fs_hook()
  *
  * Called on the worker that is about to do file I/O that is not an
- * executable lookup: ACP fs/read and fs/write, an ACP or grok endpoint
- * apply, and a background unlink (VENTURE #322).  Same lifetime rules
- * as the resolve hook.
+ * executable lookup: ACP fs/read and fs/write, an ACP, grok or Codex
+ * endpoint apply (VENTURE #413), and a background unlink (VENTURE #322).
+ * Same lifetime rules as the resolve hook.
  */
 typedef void (*AiCliFsHook)(GCancellable *cancellable,
                             gpointer      user_data);
@@ -351,7 +351,7 @@ ai_cli_client_executable_check(
 );
 
 /*
- * Asynchronous forms of the two endpoint applies whose synchronous
+ * Asynchronous forms of the three endpoint applies whose synchronous
  * vfunc still joins its worker, so a caller that needs the snapshot
  * before apply returns keeps that contract.  These do not: the callback
  * runs on the thread-default context and is what a main loop calls.
@@ -381,6 +381,22 @@ ai_grok_build_client_prepare_overlay_async(
     GCancellable        *cancellable,
     GAsyncReadyCallback  callback,
     gpointer             user_data
+);
+
+void
+ai_codex_cli_client_prepare_endpoint_async(
+    AiCliClient         *self,
+    const gchar         *path,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+);
+
+gboolean
+ai_codex_cli_client_prepare_endpoint_finish(
+    AiCliClient   *self,
+    GAsyncResult  *result,
+    GError       **error
 );
 
 gboolean

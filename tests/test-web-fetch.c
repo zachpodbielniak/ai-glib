@@ -692,13 +692,17 @@ raw_serve_http (
         "%s",
         status, reason, ctype, (gulong) strlen (body), body);
 
-    raw_send_all (conn, resp, strlen (resp));
-
+    /* Record the hit before answering it.  A client that has its answer
+     * reads the counters at once, and recorded after the send they raced
+     * the client: on a loaded machine the tool returned "hello from
+     * server" while http_hits was still 0 (VENTURE #401). */
     g_mutex_lock (&rs->lock);
     g_clear_pointer (&rs->last_request, g_free);
     rs->last_request = g_string_free (req, FALSE);   /* transfer to capture */
     rs->http_hits++;
     g_mutex_unlock (&rs->lock);
+
+    raw_send_all (conn, resp, strlen (resp));
 }
 
 static gpointer
@@ -721,7 +725,13 @@ raw_server_thread (gpointer data)
             break;
         }
 
-        g_socket_set_timeout (conn, 2);
+        /* Every client here sends as soon as it connects, and one that
+         * gives up closes the socket, which ends the wait at once; so this
+         * is only a guard against a client that hangs.  At 2 s it was a
+         * race: under load the https probe's ClientHello could arrive
+         * after the server had given up on it, the client fell back to
+         * http and tls_hits was 0 (VENTURE #401). */
+        g_socket_set_timeout (conn, 30);
 
         n = g_socket_receive (conn, first, 1, NULL, NULL);
         if (n == 1)

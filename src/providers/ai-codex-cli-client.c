@@ -840,49 +840,45 @@ finalize(GObject *object)
 }
 
 /*
- * endpoint_applied:
- * @client: the receiving CLI client
- * @endpoint: (nullable): the granted configuration file
- * @error: return location for a configuration error
- *
+ * One Codex MCP grant read (VENTURE #413).  The worker reads and checks
+ * the host's file and builds the -c overrides; the client is updated
+ * only from the caller, in codex_endpoint_commit().
+ */
+typedef struct
+{
+	gchar  *path;
+	gchar **overrides;
+} CodexEndpointJob;
+
+static void
+codex_endpoint_job_free(gpointer data)
+{
+	CodexEndpointJob *job = data;
+
+	g_free(job->path);
+	g_strfreev(job->overrides);
+	g_free(job);
+}
+
+/*
  * Accept only the small JSON/TOML intersection needed for stdio MCP
  * servers. This prevents a host fragment from changing sandbox or model
  * configuration, and rejects malformed values before launching Codex.
- * Keep an owned snapshot so deletion or replacement of the host's file
- * cannot change a grant after it has been applied.
+ * Pure: no I/O and no client state, so it runs on the worker.
  *
- * Returns: whether the grant was accepted
+ * Returns: (transfer full) (nullable): the NULL-terminated overrides, or
+ *   %NULL with @error set
  */
-static gboolean
-endpoint_applied(
-	AiCliClient           *client,
-	const AiAgentEndpoint *endpoint,
-	GError               **error
-){
-	AiCodexCliClient *self = AI_CODEX_CLI_CLIENT(client);
-	g_autofree gchar *contents = NULL;
+static gchar **
+codex_endpoint_parse(gchar *contents, gsize length, GError **error)
+{
 	g_auto(GStrv) lines = NULL;
 	g_autoptr(GPtrArray) overrides = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GHashTable) keys = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	g_autoptr(GFile) file = NULL;
-	g_autoptr(GFileInputStream) input = NULL;
 	GHashTableIter iter;
 	gpointer stored_key;
-	gsize length;
 	guint i;
 
-	/* Failed replacement must not leave a revoked grant active. */
-	g_clear_pointer(&self->mcp_overrides, g_strfreev);
-	if (endpoint == NULL || g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG_CODEX) != 0)
-		return TRUE;
-	if (endpoint->value == NULL || *endpoint->value == '\0')
-		goto invalid;
-	file = g_file_new_for_path(endpoint->value);
-	input = g_file_read(file, NULL, error);
-	if (input == NULL) return FALSE;
-	contents = g_malloc0(65538);
-	if (!g_input_stream_read_all(G_INPUT_STREAM(input), contents, 65537, &length, NULL, error))
-		return FALSE;
 	if (length > 65536 || strlen(contents) != length || !g_utf8_validate(contents, length, NULL))
 		goto invalid;
 	lines = g_strsplit(contents, "\n", -1);
@@ -961,13 +957,180 @@ endpoint_applied(
 		}
 	}
 	g_ptr_array_add(overrides, NULL);
-	self->mcp_overrides = (gchar **)g_ptr_array_free(g_steal_pointer(&overrides), FALSE);
-	return TRUE;
+	return (gchar **)g_ptr_array_free(g_steal_pointer(&overrides), FALSE);
 
 invalid:
 	g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 		"Invalid Codex MCP configuration: expected unique mcp_servers.NAME.command/args/required/default_tools_approval_mode JSON assignments (maximum 64 KiB)");
-	return FALSE;
+	return NULL;
+}
+
+/*
+ * Worker: read the grant file once, bounded, and parse it.  The snapshot
+ * taken here is what the client keeps, so deleting or replacing the
+ * host's file cannot change a grant after it has been applied.
+ */
+static void
+codex_endpoint_worker(
+	GTask        *task,
+	gpointer      source_object,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	CodexEndpointJob *job = task_data;
+	g_autofree gchar *contents = NULL;
+	g_autoptr(GFile) file = NULL;
+	g_autoptr(GFileInputStream) input = NULL;
+	GError *error = NULL;
+	gsize length;
+
+	(void)source_object;
+
+	ai_cli_client_invoke_fs_hook(cancellable);
+	if (g_cancellable_set_error_if_cancelled(cancellable, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+
+	file = g_file_new_for_path(job->path);
+	input = g_file_read(file, cancellable, &error);
+	if (input == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	contents = g_malloc0(65538);
+	if (!g_input_stream_read_all(G_INPUT_STREAM(input), contents, 65537, &length,
+	                             cancellable, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	job->overrides = codex_endpoint_parse(contents, length, &error);
+	if (job->overrides == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+/* Caller: the only place the client's grant is replaced. */
+static void
+codex_endpoint_commit(AiCodexCliClient *self, CodexEndpointJob *job)
+{
+	g_strfreev(self->mcp_overrides);
+	self->mcp_overrides = g_steal_pointer(&job->overrides);
+}
+
+static CodexEndpointJob *
+codex_endpoint_job_new(const gchar *path, GError **error)
+{
+	CodexEndpointJob *job;
+
+	if (path == NULL || *path == '\0')
+	{
+		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			"Invalid Codex MCP configuration: expected unique mcp_servers.NAME.command/args/required/default_tools_approval_mode JSON assignments (maximum 64 KiB)");
+		return NULL;
+	}
+	job = g_new0(CodexEndpointJob, 1);
+	job->path = g_strdup(path);
+	return job;
+}
+
+/*
+ * endpoint_applied:
+ * @client: the receiving CLI client
+ * @endpoint: (nullable): the granted configuration file
+ * @error: return location for a configuration error
+ *
+ * Delivers an %AI_ENDPOINT_KIND_MCP_CONFIG_CODEX grant as -c overrides.
+ * The file is read and checked on a worker (codex_endpoint_worker()) and
+ * kept as a snapshot.  This joins the worker, so apply is finished when
+ * it returns; a loop that must keep dispatching uses
+ * ai_codex_cli_client_prepare_endpoint_async().  Revocation clears it.
+ *
+ * Returns: whether the grant was accepted
+ */
+static gboolean
+endpoint_applied(
+	AiCliClient           *client,
+	const AiAgentEndpoint *endpoint,
+	GError               **error
+){
+	AiCodexCliClient *self = AI_CODEX_CLI_CLIENT(client);
+	CodexEndpointJob *job;
+	GTask *task;
+	gboolean ok;
+
+	/* Failed replacement must not leave a revoked grant active. */
+	g_clear_pointer(&self->mcp_overrides, g_strfreev);
+	if (endpoint == NULL || g_strcmp0(endpoint->kind, AI_ENDPOINT_KIND_MCP_CONFIG_CODEX) != 0)
+		return TRUE;
+	job = codex_endpoint_job_new(endpoint->value, error);
+	if (job == NULL)
+		return FALSE;
+
+	task = g_task_new(NULL, NULL, NULL, NULL);
+	g_task_set_task_data(task, job, codex_endpoint_job_free);
+	g_task_run_in_thread_sync(task, codex_endpoint_worker);
+	ok = g_task_propagate_boolean(task, error);
+	if (ok)
+		codex_endpoint_commit(self, job);
+	g_object_unref(task);
+	return ok;
+}
+
+void
+ai_codex_cli_client_prepare_endpoint_async(
+	AiCliClient         *self,
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GError) error = NULL;
+	CodexEndpointJob *job;
+	GTask *task;
+
+	g_return_if_fail(AI_IS_CODEX_CLI_CLIENT(self));
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, ai_codex_cli_client_prepare_endpoint_async);
+	g_task_set_check_cancellable(task, FALSE);
+	job = codex_endpoint_job_new(path, &error);
+	if (job == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	g_task_set_task_data(task, job, codex_endpoint_job_free);
+	g_task_run_in_thread(task, codex_endpoint_worker);
+	g_object_unref(task);
+}
+
+gboolean
+ai_codex_cli_client_prepare_endpoint_finish(
+	AiCliClient   *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	CodexEndpointJob *job;
+
+	g_return_val_if_fail(AI_IS_CODEX_CLI_CLIENT(self), FALSE);
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+
+	job = g_task_get_task_data(G_TASK(result));
+	if (!g_task_propagate_boolean(G_TASK(result), error))
+	{
+		g_clear_pointer(&AI_CODEX_CLI_CLIENT(self)->mcp_overrides, g_strfreev);
+		return FALSE;
+	}
+	codex_endpoint_commit(AI_CODEX_CLI_CLIENT(self), job);
+	return TRUE;
 }
 
 static const gchar * const endpoint_kinds[] = {
