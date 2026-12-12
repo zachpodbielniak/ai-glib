@@ -290,6 +290,13 @@ an error object and the parser is what catches it, which is why every
 subclass's =parse_json_output= should check for its CLI's error shape
 before anything else rather than trusting the status.
 
+A parsed answer on stdout does not make a non-zero exit a success, on any
+path.  =chat_sync=, =chat_async= and the streamed run of cursor and
+antigravity all answer the same =AI_ERROR_CLI_EXECUTION= for "a valid result
+line, then exit 3": =CLI failed (exit 3; stderr: <tail>)=, with no
+re-prompt and no response (VENTURE #344).  No CLI provider accepts a result
+on a failed exit; cursor's exit 1 is for failures with no JSON on stdout.
+
 *** Failure messages: the exit status and the tail of stderr
 Every CLI run that fails with a non-zero exit, or is killed by a signal, ends its =GError= message with what the exit says, on every path (=chat_sync=, every subclass's =chat_async=, and the shared streaming reader) and for every CLI provider (claude-code, codex, grok-build, opencode, cursor, antigravity):
 

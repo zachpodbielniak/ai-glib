@@ -1316,6 +1316,12 @@ ai_cursor_client_class_init(AiCursorClientClass *klass)
 	cli_class->parse_json_output   = ai_cursor_client_parse_json_output;
 	cli_class->parse_stream_line   = ai_cursor_client_parse_stream_line;
 	cli_class->parse_stream_events = ai_cursor_client_parse_stream_events;
+	/*
+	 * A non-zero exit fails a streamed turn too (VENTURE #344): the
+	 * result line the CLI printed before dying is not an answer, which
+	 * is what chat_sync and chat_async already decide.
+	 */
+	cli_class->check_exit_status   = TRUE;
 
 	properties[PROP_SKIP_PERMISSIONS] =
 		g_param_spec_boolean("skip-permissions",
@@ -1693,6 +1699,22 @@ on_chat_communicate_complete(
 
 		if (response != NULL)
 		{
+			/*
+			 * A parsed answer is not proof of success: a non-zero exit
+			 * is a failed run, as on the synchronous path and opencode
+			 * (VENTURE #344).  No re-prompt either -- the CLI died.
+			 */
+			if (!g_subprocess_get_successful(data->subprocess))
+			{
+				g_object_unref(response);
+				g_task_return_error(data->task,
+					ai_cli_client_new_exit_error(data->subprocess,
+								     AI_ERROR_CLI_EXECUTION,
+								     stderr_data, NULL));
+				chat_async_data_free(data);
+				return;
+			}
+
 			if (ai_response_get_content_blocks(response) == NULL &&
 			    data->client->last_tool_summary != NULL)
 			{

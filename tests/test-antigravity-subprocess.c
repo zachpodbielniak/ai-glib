@@ -713,6 +713,34 @@ test_exit_status_and_stderr(void)
 	}
 }
 
+/*
+ * A well-formed result on stdout does not make a failed run a success
+ * (VENTURE #344): with exit 3 and a reason on stderr the sync, async and
+ * streaming paths all answer the same CLI execution error carrying the
+ * exit status and the stderr tail, and none returns the parsed answer.
+ */
+static void
+test_result_with_failed_exit(void)
+{
+	gint mode;
+
+	for (mode = 0; mode < 3; mode++)
+	{
+		Stub *stub = stub_new();
+		g_autoptr(GError) error = NULL;
+
+		stub_set(stub, "stdout", STUB_JSON_OK);
+		stub_set(stub, "stderr", "crashed after answering\n");
+		stub_set(stub, "exit", "3\n");
+		error = run_failing_turn(stub, mode);
+
+		g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+		g_assert_nonnull(strstr(error->message, "exit 3"));
+		g_assert_nonnull(strstr(error->message, "crashed after answering"));
+		stub_free(stub);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -720,6 +748,8 @@ main(int argc, char *argv[])
 
 	g_test_add_func("/ai-glib/antigravity-subprocess/failure/error-object",
 			test_error_object_is_reported_bounded);
+	g_test_add_func("/ai-glib/antigravity-subprocess/failure/result-with-exit-3",
+					test_result_with_failed_exit);
 	g_test_add_func("/ai-glib/antigravity-subprocess/failure/exit-stderr",
 			test_exit_status_and_stderr);
 
