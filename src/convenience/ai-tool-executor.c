@@ -342,7 +342,7 @@ static AiProvider *executor_resolve_agent_provider (AiToolExecutor *self,
 static gchar *executor_first_line (const gchar *text, glong max_chars);
 
 /* Forward declaration */
-static void run_context_send (RunContext *ctx);
+static gboolean run_context_send (RunContext *ctx);
 
 /* ================================================================
  * Steering: the run's side
@@ -529,8 +529,9 @@ run_context_finish (RunContext *ctx)
  * that does not would otherwise hold the run -- and the conversation that
  * owns it, which refuses a second turn while one is in flight -- until its
  * reply finally arrives, however late that is. Only a run waiting on the
- * provider is abandoned here: inside a tool the run is on the stack, and it
- * notices the cancellation itself before sending again.
+ * provider is abandoned here: inside a tool the run is on the stack, and
+ * run_context_send() notices the cancellation before sending again, so
+ * no further request goes out.
  */
 static gboolean
 run_context_cancelled_idle (gpointer data)
@@ -1030,9 +1031,32 @@ on_run_stream_done (
     on_run_response_common (ctx, response);
 }
 
-static void
+/*
+ * Returns: %TRUE when a request went out, %FALSE when the run had already
+ * been cancelled and was finished as CANCELLED without one.
+ */
+static gboolean
 run_context_send (RunContext *ctx)
 {
+    /*
+     * A run cancelled before this request is built ends here, with nothing
+     * sent.  Inside a tool the cancel idle cannot run -- the run is on the
+     * stack -- so this is where a cancel made during a tool is noticed.
+     * It used to be noticed only after the tool's result had gone out as
+     * one more request, which was then abandoned: a paid request whose
+     * reply nobody read, and with a scripted provider the reply meant for
+     * the next turn (VENTURE #403).
+     */
+    if (g_cancellable_is_cancelled (ctx->cancellable))
+    {
+        g_debug ("ToolExecutor: run cancelled before its next request; "
+                 "not sending it");
+        ctx->error = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                          "Operation was cancelled");
+        run_context_finish (ctx);
+        return FALSE;
+    }
+
     ctx->in_flight = TRUE;
 
     /*
@@ -1076,14 +1100,17 @@ run_context_send (RunContext *ctx)
     }
 
     if (ctx->loop != NULL)
-        return;
+        return TRUE;
 
-    /* Cancelled before this call went out -- during a tool, most often,
-     * when the cancel idle could not run. Do not wait on the reply. */
+    /* Cancelled while the call was being made -- by a provider that
+     * cancels from inside its own chat_async, or by another thread --
+     * when the cancel idle may already have run and found nothing to
+     * abandon.  Do not wait on the reply. */
     if (!ctx->finished && ctx->waiting &&
         g_cancellable_is_cancelled (ctx->cancellable))
         run_context_cancelled_idle (ctx);
     run_context_unref (ctx);
+    return TRUE;
 }
 
 /* ================================================================
@@ -5802,8 +5829,10 @@ ai_tool_executor_run_full (
     ctx.in_flight     = FALSE;
     run_context_open_steering (&ctx);
 
-    run_context_send (&ctx);
-    g_main_loop_run (ctx.loop);
+    /* A run cancelled before it starts finishes inside the send, so the
+     * loop is entered only when a request actually went out. */
+    if (run_context_send (&ctx))
+        g_main_loop_run (ctx.loop);
     g_main_loop_unref (ctx.loop);
 
     self->active_provider = NULL;
