@@ -643,6 +643,68 @@ test_acp_endpoint_ticks(void)
 }
 
 static void
+on_codex_endpoint(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	BoolOutcome *outcome = user_data;
+
+	outcome->ok = ai_codex_cli_client_prepare_endpoint_finish(
+		AI_CLI_CLIENT(source), result, &outcome->error);
+	outcome->done = TRUE;
+}
+
+/*
+ * Codex reads its MCP grant file on a worker (VENTURE #413): the caller's
+ * loop keeps ticking while the read is held, a good file is accepted, and
+ * a malformed one is refused from the same worker.
+ */
+static void
+test_codex_endpoint_ticks(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("ai-offload-XXXXXX", NULL);
+	g_autofree gchar *grant = NULL;
+	g_autofree gchar *bad = NULL;
+	g_autoptr(AiCodexCliClient) client = ai_codex_cli_client_new();
+	BoolOutcome outcome = { FALSE, NULL, FALSE };
+	BoolOutcome refused = { FALSE, NULL, FALSE };
+	GSource *timer;
+
+	g_assert_nonnull(dir);
+	grant = g_build_filename(dir, "grant.toml", NULL);
+	g_assert_true(g_file_set_contents(grant,
+		"mcp_servers.x.command = \"true\"\n", -1, NULL));
+	bad = g_build_filename(dir, "bad.toml", NULL);
+	g_assert_true(g_file_set_contents(bad, "model = \"o3\"\n", -1, NULL));
+
+	probe_reset(1, 0);
+	ai_cli_client_set_fs_hook(on_fs, NULL);
+	timer = start_ticks();
+
+	ai_codex_cli_client_prepare_endpoint_async(AI_CLI_CLIENT(client), grant,
+	                                           NULL, on_codex_endpoint,
+	                                           &outcome);
+	pump_until(&outcome.done);
+
+	stop_ticks(timer);
+	ai_cli_client_set_fs_hook(NULL, NULL);
+
+	g_assert_no_error(outcome.error);
+	g_assert_true(outcome.ok);
+	assert_held_off_caller(1);
+
+	ai_codex_cli_client_prepare_endpoint_async(AI_CLI_CLIENT(client), bad,
+	                                           NULL, on_codex_endpoint,
+	                                           &refused);
+	pump_until(&refused.done);
+	g_assert_false(refused.ok);
+	g_assert_error(refused.error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	g_clear_error(&refused.error);
+
+	g_unlink(grant);
+	g_unlink(bad);
+	remove_dir(dir);
+}
+
+static void
 on_overlay(GObject *source, GAsyncResult *result, gpointer user_data)
 {
 	BoolOutcome *outcome = user_data;
@@ -1022,6 +1084,7 @@ main(int argc, char **argv)
 	                test_antigravity_image_ticks);
 	g_test_add_func("/cli-offload/acp/endpoint-ticks", test_acp_endpoint_ticks);
 	g_test_add_func("/cli-offload/acp/fs-ticks", test_acp_fs_ticks);
+	g_test_add_func("/cli-offload/codex/endpoint-ticks", test_codex_endpoint_ticks);
 	g_test_add_func("/cli-offload/grok-build/overlay-ticks",
 	                test_grok_overlay_ticks);
 	g_test_add_func("/cli-offload/report/resolve-ticks", test_report_resolve_ticks);
