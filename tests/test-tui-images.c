@@ -49,7 +49,14 @@ clipboard_done(GObject *source, GAsyncResult *result, gpointer data)
 }
 
 /* Success, invalid/empty input, nonzero exit, cancellation and both kinds
- * of timeout are tested without a real clipboard or network connection. */
+ * of timeout are tested without a real clipboard or network connection.
+ *
+ * Only the two hang modes are about the deadline, so only they get a
+ * short one.  Every other mode ends on its own event -- the owner exits,
+ * or the reader refuses the 5 MiB it has counted -- and its deadline is a
+ * hang guard.  At 500 ms for all of them, a loaded machine that took
+ * longer to spawn the owner and pipe 5.25 MiB through 64 KiB reads than
+ * that answered oversize with CANCELLED (VENTURE #401). */
 static void
 test_clipboard(gconstpointer data)
 {
@@ -57,12 +64,16 @@ test_clipboard(gconstpointer data)
 	const gchar *argv[] = { test_binary, "--clipboard-fixture", mode, NULL };
 	g_autoptr(GCancellable) cancel = g_cancellable_new();
 	ClipboardResult out = { FALSE, NULL, NULL };
+	gboolean hangs = g_str_has_prefix(mode, "hang");
 	gint64 start = g_get_monotonic_time();
 
-	tui_clipboard_read_async(argv, cancel, 500, clipboard_done, &out);
+	tui_clipboard_read_async(argv, cancel, hangs ? 500 : 60000, clipboard_done, &out);
 	if (g_str_equal(mode, "cancel")) g_cancellable_cancel(cancel);
 	while (!out.done) g_main_context_iteration(NULL, TRUE);
-	g_assert_cmpint(g_get_monotonic_time() - start, <, 3000000);
+	/* The deadline and a cancel end the read promptly, not when the
+	 * owner's ten-second sleep is over. */
+	if (hangs || g_str_equal(mode, "cancel"))
+		g_assert_cmpint(g_get_monotonic_time() - start, <, 3000000);
 	if (g_str_equal(mode, "png"))
 	{
 		g_autoptr(GBytes) expected = png_bytes();
