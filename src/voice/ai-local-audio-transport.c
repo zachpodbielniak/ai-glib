@@ -36,6 +36,9 @@ struct _AiLocalAudioTransport {
 	GMainContext *context;
 	GstElement *pipeline, *appsrc, *appsink;
 	GSource *bus_source, *clock;
+	/* The join whose pipeline a worker is building: owned, answered once,
+	 * either by built() or by detach(). NULL when no build is in flight. */
+	GTask *building;
 	GQueue playback;
 	/* The speaker path is one unbroken stream: speech or silence, stamped
 	 * from a sample count at the current rate, never from the time a buffer
@@ -329,12 +332,19 @@ flush(AiAudioTransport *transport)
 		output_free(o);
 	}
 }
-/* Detaches the pipeline from this object; the caller stops it. */
+/* Detaches the pipeline from this object; the caller stops it. A join whose
+ * pipeline is still being built is answered here: built() then finds it gone
+ * and releases what was built on a worker. */
 static GstElement *
 detach(AiLocalAudioTransport *self)
 {
 	self->generation++;
 	flush(AI_AUDIO_TRANSPORT(self));
+	if (self->building != NULL) {
+		g_autoptr(GTask) building = g_steal_pointer(&self->building);
+		g_task_return_new_error(building, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+								"Local audio stopped while opening");
+	}
 	if (self->clock != NULL) {
 		g_source_destroy(self->clock);
 		g_clear_pointer(&self->clock, g_source_unref);
@@ -348,45 +358,163 @@ detach(AiLocalAudioTransport *self)
 	self->appsrc_rate = 0;
 	return g_steal_pointer(&self->pipeline);
 }
+/* Any thread: stop a pipeline on a worker, since its state change to NULL
+ * closes the devices and may block. Takes the reference. */
 static void
-join_async(AiAudioTransport *transport, const gchar *room, const gchar *token,
-		   GCancellable *cancel, GAsyncReadyCallback callback, gpointer data)
+stop_on_worker(GstElement *pipeline)
 {
-	AiLocalAudioTransport *self = AI_LOCAL_AUDIO_TRANSPORT(transport);
-	GTask *task = g_task_new(self, cancel, callback, data);
-	g_autoptr(GTask) starter = NULL;
-	g_autoptr(GError) error = NULL;
-	g_autofree gchar *description = NULL;
-	GstAppSinkCallbacks callbacks;
-	GstBus *bus;
-	memset(&callbacks, 0, sizeof(callbacks));
-	callbacks.new_sample = new_sample;
-	if (self->pipeline != NULL) {
-		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_EXISTS, "Local audio already open");
-		g_object_unref(task);
-		return;
+	g_autoptr(GTask) task = g_task_new(NULL, NULL, NULL, NULL);
+	g_task_set_task_data(task, pipeline, (GDestroyNotify)gst_object_unref);
+	g_task_run_in_thread(task, stop_pipeline);
+}
+/*
+ * Building the pipeline
+ *
+ * Parsing the description is not cheap: the first gst_init_check() reads (and
+ * may rebuild) the plugin registry, and the first element made from a plugin
+ * dlopen()s its shared object. So join_async() never parses on the caller's
+ * thread. It hands a BuildSpec to a worker (build_pipeline()), and built()
+ * takes the result back on the caller's context, where the appsink callbacks,
+ * the bus watch and the tick source are attached and the stream is primed.
+ * This is the shape AiLivekitTransport's join has (VENTURE #296).
+ *
+ * Ownership:
+ * - BuildSpec is the builder task's task data: the description, made from
+ *   the properties on the caller's thread, and the join's generation. The
+ *   worker never reads the transport. Freed with the builder task.
+ * - Built is the builder's result. It holds the one strong (sunk) reference
+ *   to the pipeline and one reference each to the appsrc and appsink, taken
+ *   on the worker. built() moves all three into the transport. If the result
+ *   is never taken (the builder was cancelled, or the join was answered
+ *   meanwhile), built_free() releases the pipeline on another worker.
+ * - self->building owns the join task while the build runs. Whoever clears
+ *   it answers the join, exactly once: built(), or detach() (leave,
+ *   dispose). The builder's callback data is a second reference to the same
+ *   join task, so built() can tell whether the join it built for is still
+ *   the one in self->building.
+ * - The builder task holds a reference to the transport (its source object)
+ *   until built() has run, so the transport outlives the worker.
+ */
+typedef struct {
+	gchar *description;
+	guint64 generation;
+} BuildSpec;
+typedef struct {
+	GstElement *pipeline, *appsrc, *appsink;
+} Built;
+static void
+build_spec_free(gpointer data)
+{
+	BuildSpec *spec = data;
+	g_free(spec->description);
+	g_free(spec);
+}
+/* Worker side: drop a pipeline that never played. */
+static void
+release_pipeline_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+	gst_element_set_state(data, GST_STATE_NULL);
+	g_task_return_boolean(task, TRUE);
+}
+/* Any thread: a built pipeline nobody will use goes to a worker to be
+ * released, since its elements' state change and finalisation may block. */
+static void
+built_free(gpointer data)
+{
+	Built *b = data;
+	gst_clear_object(&b->appsrc);
+	gst_clear_object(&b->appsink);
+	if (b->pipeline != NULL) {
+		g_autoptr(GTask) task = g_task_new(NULL, NULL, NULL, NULL);
+		g_task_set_task_data(task, g_steal_pointer(&b->pipeline),
+							 (GDestroyNotify)gst_object_unref);
+		g_task_run_in_thread(task, release_pipeline_thread);
 	}
+	g_free(b);
+}
+/* Worker: everything that may touch the disk -- GStreamer's first
+ * initialisation and the parse, which looks up and loads each element's
+ * plugin. Returns a Built or an error; on cancellation what was built is
+ * released here. */
+static void
+build_pipeline(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+	BuildSpec *spec = data;
+	g_autoptr(GError) error = NULL;
+	GstElement *pipeline;
+	Built *b;
+	if (g_task_return_error_if_cancelled(task))
+		return;
 	/* A program whose only GStreamer user is this transport never called it. */
 	if (!gst_init_check(NULL, NULL, &error)) {
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
 								"GStreamer unavailable: %s", error->message);
-		g_object_unref(task);
 		return;
 	}
-	description = describe(self);
-	self->pipeline = gst_parse_launch_full(description, NULL, GST_PARSE_FLAG_FATAL_ERRORS, &error);
-	if (self->pipeline == NULL) {
+	pipeline = gst_parse_launch_full(spec->description, NULL, GST_PARSE_FLAG_FATAL_ERRORS,
+									 &error);
+	if (pipeline == NULL) {
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
 								"Local audio pipeline did not parse: %s", error->message);
-		g_object_unref(task);
 		return;
 	}
-	self->leaving = FALSE;
-	self->generation++;
-	self->appsrc = gst_bin_get_by_name(GST_BIN(self->pipeline), "voice-out");
-	self->appsink = gst_bin_get_by_name(GST_BIN(self->pipeline), "voice-in");
-	g_object_set_data(G_OBJECT(self->appsink), "voice-generation",
-					  GUINT_TO_POINTER((guint)self->generation));
+	pipeline = gst_object_ref_sink(pipeline);
+	if (g_cancellable_is_cancelled(cancel)) {
+		gst_element_set_state(pipeline, GST_STATE_NULL);
+		gst_object_unref(pipeline);
+		g_task_return_error_if_cancelled(task);
+		return;
+	}
+	b = g_new0(Built, 1);
+	b->pipeline = pipeline;
+	b->appsrc = gst_bin_get_by_name(GST_BIN(pipeline), "voice-out");
+	b->appsink = gst_bin_get_by_name(GST_BIN(pipeline), "voice-in");
+	/* The description names both; a NULL here would be used at once. */
+	if (b->appsrc == NULL || b->appsink == NULL) {
+		built_free(b);
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+								"Local audio pipeline has no voice-in or voice-out");
+		return;
+	}
+	g_object_set_data(G_OBJECT(b->appsink), "voice-generation",
+					  GUINT_TO_POINTER((guint)spec->generation));
+	g_task_return_pointer(task, b, built_free);
+}
+/* Caller's context: the worker has finished. Install its pipeline and start
+ * it, or answer the join with its error. A join already answered by detach()
+ * (leave, dispose) only has its pipeline released. */
+static void
+built(GObject *source, GAsyncResult *result, gpointer data)
+{
+	AiLocalAudioTransport *self = AI_LOCAL_AUDIO_TRANSPORT(source);
+	g_autoptr(GTask) join = data;
+	g_autoptr(GTask) owned = NULL;
+	g_autoptr(GTask) starter = NULL;
+	g_autoptr(GError) error = NULL;
+	GstAppSinkCallbacks callbacks;
+	GCancellable *cancel;
+	Built *b;
+	GstBus *bus;
+	/* With the builder cancelled this is NULL and CANCELLED, and GTask has
+	 * already passed any result to built_free(). */
+	b = g_task_propagate_pointer(G_TASK(result), &error);
+	if (self->building != join) {
+		g_clear_pointer(&b, built_free);
+		return;
+	}
+	owned = g_steal_pointer(&self->building);
+	if (b == NULL) {
+		/* Writes accepted while building would otherwise wait for ever. */
+		flush(AI_AUDIO_TRANSPORT(self));
+		g_task_return_error(owned, g_steal_pointer(&error));
+		return;
+	}
+	self->pipeline = g_steal_pointer(&b->pipeline);
+	self->appsrc = g_steal_pointer(&b->appsrc);
+	self->appsink = g_steal_pointer(&b->appsink);
+	g_free(b);
+	memset(&callbacks, 0, sizeof(callbacks));
+	callbacks.new_sample = new_sample;
 	{
 		GWeakRef *ref = g_new0(GWeakRef, 1);
 		g_weak_ref_init(ref, self);
@@ -394,6 +522,8 @@ join_async(AiAudioTransport *transport, const gchar *room, const gchar *token,
 								   weak_ref_free);
 	}
 	ai_pipeline_gate_attach(self->pipeline);
+	/* The bus watch and the tick are this context's: they run where the
+	 * caller's other callbacks do. */
 	bus = gst_element_get_bus(self->pipeline);
 	self->bus_source = gst_bus_create_watch(bus);
 	gst_object_unref(bus);
@@ -408,10 +538,39 @@ join_async(AiAudioTransport *transport, const gchar *room, const gchar *token,
 	self->samples = 0;
 	set_rate(self, 16000);
 	push_chunk(self, NULL);
-	starter = g_task_new(self, cancel, started, task);
+	/* started() owns the join from here and answers it. The cancellable
+	 * is read first: argument order is unspecified, and the steal would
+	 * otherwise leave nothing to read it from. */
+	cancel = g_task_get_cancellable(owned);
+	starter = g_task_new(self, cancel, started, g_steal_pointer(&owned));
 	g_task_set_task_data(starter, gst_object_ref(self->pipeline),
 						 (GDestroyNotify)gst_object_unref);
 	g_task_run_in_thread(starter, start_pipeline);
+}
+static void
+join_async(AiAudioTransport *transport, const gchar *room, const gchar *token,
+		   GCancellable *cancel, GAsyncReadyCallback callback, gpointer data)
+{
+	AiLocalAudioTransport *self = AI_LOCAL_AUDIO_TRANSPORT(transport);
+	g_autoptr(GTask) task = g_task_new(self, cancel, callback, data);
+	g_autoptr(GTask) builder = NULL;
+	BuildSpec *spec;
+	if (self->pipeline != NULL || self->building != NULL) {
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_EXISTS, "Local audio already open");
+		return;
+	}
+	self->leaving = FALSE;
+	self->generation++;
+	/* The description is only string formatting from the properties; the
+	 * parse, which reads the disk, is the worker's. */
+	spec = g_new0(BuildSpec, 1);
+	spec->description = describe(self);
+	spec->generation = self->generation;
+	self->building = g_steal_pointer(&task);
+	builder = g_task_new(self, cancel, built, g_object_ref(self->building));
+	g_task_set_source_tag(builder, build_pipeline);
+	g_task_set_task_data(builder, spec, build_spec_free);
+	g_task_run_in_thread(builder, build_pipeline);
 }
 static gboolean
 finish(AiAudioTransport *self, GAsyncResult *result, GError **error)
@@ -442,7 +601,9 @@ write_pcm_async(AiAudioTransport *transport, GBytes *pcm, guint sample_rate,
 	AiLocalAudioTransport *self = AI_LOCAL_AUDIO_TRANSPORT(transport);
 	GTask *task = g_task_new(self, cancel, callback, data);
 	Output *o;
-	if (self->pipeline == NULL || self->leaving) {
+	/* Writes made while the pipeline is still being built wait in the
+	 * queue, as they did when it was built before join_async() returned. */
+	if ((self->pipeline == NULL && self->building == NULL) || self->leaving) {
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
 								"Local audio is not open");
 		g_object_unref(task);
@@ -539,10 +700,9 @@ dispose(GObject *object)
 	GstElement *pipeline;
 	self->leaving = TRUE;
 	pipeline = detach(self);
-	if (pipeline != NULL) {
-		ai_pipeline_gate_stop(pipeline);
-		gst_object_unref(pipeline);
-	}
+	/* Closing the devices may block: a worker stops it. */
+	if (pipeline != NULL)
+		stop_on_worker(pipeline);
 	G_OBJECT_CLASS(ai_local_audio_transport_parent_class)->dispose(object);
 }
 static void
