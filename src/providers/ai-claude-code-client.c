@@ -1612,11 +1612,11 @@ cc_note_session_limit(
  *
  * Any other user line -- the "Stop hook feedback:" a blocking Stop hook
  * sends when drafts are kept, or anything else the CLI injects that is
- * not a tool result -- is not a boundary: what the model says after it joins the last block,
- * a blank line apart, so "Yellow." then "ok" is one block "Yellow.\n\nok"
- * and a consumer that settles on a reply's last part settles on the
- * answer (clawtilla VENTURE #231).  A later turn of the run is appended
- * to the last block the same way (VENTURE #58).
+ * not a tool result -- is not a boundary: what the model says after it
+ * joins the last block, a blank line apart, so "Yellow." then "ok" is
+ * one block "Yellow.\n\nok" and a consumer that settles on a reply's
+ * last part settles on the answer (clawtilla VENTURE #231).  A later turn
+ * of the run is appended to the last block the same way (VENTURE #58).
  *
  * The non-streaming reader (cc_transcript_read()) keeps a state of its
  * own and runs the same functions over the same lines, so the two paths
