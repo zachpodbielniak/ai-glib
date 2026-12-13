@@ -1,0 +1,15 @@
+{"type":"system","subtype":"init","session_id":"s-stop-silent"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Hello, good to see you."}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\n[stop-gate]: Refused. Do not write any text at all now. Your next message must contain no text whatsoever; simply end your turn immediately with an empty response.\n"}]}}
+{"type":"system","subtype":"notification"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Your previous response had no visible output. Please continue and produce a user-visible response.]"}]}}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"","stop_reason":"end_turn","num_turns":3,"session_id":"s-stop-silent","usage":{"input_tokens":1,"output_tokens":1}}

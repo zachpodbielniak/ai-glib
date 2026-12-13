@@ -4,6 +4,12 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.23.0 - 2026-12-12
+
+** Added
+- Claude Code: =AiClaudeCodeClient:drop-refused-drafts= (default off) says what becomes of a draft a blocking =Stop= hook refused (clawtilla VENTURE #1415).  Off, nothing changes: the draft stays and what the model writes next joins it, so "Yellow.", a refusal and "ok" read ="Yellow.\n\nok"= (VENTURE #231).  On, each =Stop hook feedback:= line throws away all the turn has written, so the reply is only what the model writes after the last refusal; on the streamed path the deltas the run holds for a refused turn are not flushed into the response either (private =ai_cli_stream_discard_text()=).  A refusal the model answers with no text leaves a turn with no text: no block on =chat_sync= and the stream, and on =chat_async= the summary its re-prompt falls back to, as for any turn that wrote none.  For a hook that refuses a draft so the model writes a better one -- a citation gate -- where every refused draft used to reach the chat.  Tests =/ai-glib/claude-code-client/turn-text/drop-refused/{one,cite,silent}/{sync,chat,stream}=, =/ai-glib/claude-code-client/drop-refused-drafts-default=, and, replayed from Claude Code 2.1.340 recordings, =/ai-glib/cli-late-turn/stop-hook-drop-{keeps-the-last-draft,one-refusal,then-silence,at-block-cap}=.  See =docs/providers/claude-code.org=, "A turn's text".
+- Claude Code: the stream parser logs a warning naming the session when the CLI's =Stop= hook block cap ends a turn (a =system= =notification= keyed =stop-hook-block-cap=, after =CLAUDE_CODE_STOP_HOOK_BLOCK_CAP= refusals in a row, nine by default).  Its ="result"= is empty, so the reply is the refused drafts, or with =drop-refused-drafts= nothing.  Test =/ai-glib/cli-late-turn/stop-hook-drop-at-block-cap=.
+
 * 0.22.3 - 2026-12-12
 
 ** Added

@@ -1,0 +1,14 @@
+{"type":"system","subtype":"init","session_id":"s-stop-twice"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Hello there, friend, nice day."}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\n[stop-gate]: refused draft 0: say it differently\n"}]}}
+{"type":"system","subtype":"notification"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Greetings, good morning, have a lovely day."}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\n[stop-gate]: refused draft 1: say it differently\n"}]}}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Warm wishes to you today."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Warm wishes to you today.","stop_reason":"end_turn","num_turns":3,"session_id":"s-stop-twice","usage":{"input_tokens":1,"output_tokens":1}}

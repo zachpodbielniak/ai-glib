@@ -414,6 +414,86 @@ test_stop_hook_keeps_the_answer(void)
     fixture_teardown(&fx);
 }
 
+static gchar *
+replay_dropping_drafts(Fixture *fx, const gchar *recording)
+{
+    g_autofree gchar *recorded = NULL;
+    g_autofree gchar *replay = NULL;
+    g_autoptr(GError) error = NULL;
+
+    g_assert_true(g_file_get_contents(recording, &recorded, NULL, &error));
+    g_assert_no_error(error);
+
+    fixture_setup(fx, "replay", FALSE);
+    g_object_set(fx->client, "drop-refused-drafts", TRUE, NULL);
+    replay = fixture_path(fx, "replay");
+    g_assert_true(g_file_set_contents(replay, recorded, -1, NULL));
+
+    return fixture_run(fx);
+}
+
+static void
+test_stop_hook_drop_keeps_the_last_draft(void)
+{
+    Fixture fx;
+    g_autofree gchar *text = NULL;
+
+    text = replay_dropping_drafts(&fx,
+        "tests/fixtures/claude-code-stop-hook-twice.jsonl");
+    g_assert_cmpstr(text, ==, "Warm wishes to you today.");
+    g_assert_cmpuint(g_list_length(ai_response_get_content_blocks(
+                         fx.response)), ==, 1);
+    fixture_teardown(&fx);
+}
+
+static void
+test_stop_hook_drop_one_refusal(void)
+{
+    Fixture fx;
+    g_autofree gchar *text = NULL;
+
+    text = replay_dropping_drafts(&fx,
+        "tests/fixtures/claude-code-stop-hook-block.jsonl");
+    g_assert_cmpstr(text, ==, "ok");
+    g_assert_cmpuint(g_list_length(ai_response_get_content_blocks(
+                         fx.response)), ==, 1);
+    fixture_teardown(&fx);
+}
+
+static void
+test_stop_hook_drop_then_silence(void)
+{
+    Fixture fx;
+    g_autofree gchar *text = NULL;
+
+    text = replay_dropping_drafts(&fx,
+        "tests/fixtures/claude-code-stop-hook-silent.jsonl");
+    g_assert_null(text);
+    g_assert_null(ai_response_get_content_blocks(fx.response));
+    fixture_teardown(&fx);
+}
+
+/*
+ * Claude Code 2.1.340, a hook refusing every draft: the last nine
+ * refusals (a tool call reset the count), then stop-hook-block-cap and
+ * an empty "result".
+ */
+static void
+test_stop_hook_drop_at_block_cap(void)
+{
+    Fixture fx;
+    g_autofree gchar *text = NULL;
+
+    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING,
+                          "*session s-stop-cap*stop-hook-block-cap*");
+    text = replay_dropping_drafts(&fx,
+        "tests/fixtures/claude-code-stop-hook-block-cap.jsonl");
+    g_test_assert_expected_messages();
+    g_assert_null(text);
+    g_assert_null(ai_response_get_content_blocks(fx.response));
+    fixture_teardown(&fx);
+}
+
 /*
  * With no hook, text, a tool call and more text is two blocks: what the
  * turn said before the tool call is not dropped for "result", which holds
@@ -663,6 +743,14 @@ main(int argc, char *argv[])
 
     g_test_add_func("/ai-glib/cli-late-turn/stop-hook-keeps-the-answer",
                     test_stop_hook_keeps_the_answer);
+    g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-keeps-the-last-draft",
+                    test_stop_hook_drop_keeps_the_last_draft);
+    g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-one-refusal",
+                    test_stop_hook_drop_one_refusal);
+    g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-then-silence",
+                    test_stop_hook_drop_then_silence);
+    g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-at-block-cap",
+                    test_stop_hook_drop_at_block_cap);
     g_test_add_func("/ai-glib/cli-late-turn/tool-turn-keeps-every-block",
                     test_tool_turn_keeps_every_block);
     g_test_add_func("/ai-glib/cli-late-turn/reaches-the-caller",
