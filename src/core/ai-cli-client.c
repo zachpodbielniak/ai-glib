@@ -268,6 +268,7 @@ typedef struct
      * credential wins over a general setting of the same name.
      */
     GHashTable      *environment;      /* utf8 -> utf8, caller's */
+    GStrv            base_environ;
     AiAgentEndpoint *tool_endpoint;    /* owned, may be NULL */
     gint      max_tokens;
     gint      process_timeout_ms;
@@ -505,6 +506,7 @@ ai_cli_client_finalize(GObject *object)
     g_clear_pointer(&priv->effort_level, g_free);
     g_clear_pointer(&priv->turn_suffix, g_free);
     g_clear_pointer(&priv->environment, g_hash_table_destroy);
+    g_clear_pointer(&priv->base_environ, g_strfreev);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     g_clear_pointer(&priv->config_dir, g_free);
     g_clear_pointer(&priv->cgroup_procs, cgroup_procs_release);
@@ -3463,6 +3465,10 @@ cli_child_setup(gpointer user_data)
  * A #GSubprocessLauncher with the working directory, the caller's
  * environment and the tool endpoint's environment already applied.
  *
+ * The child starts from the environment given to
+ * ai_cli_client_set_base_environ(), or from this process's own when
+ * none was given; the caller's and the endpoint's variables go on top.
+ *
  * Every spawn path must go through this, including a subclass override.
  * Hand-rolling a launcher is how the working directory came to be
  * silently ignored unless skip-permissions happened to be on: the
@@ -3529,6 +3535,11 @@ ai_cli_client_create_launcher(
     if (cwd != NULL && cwd[0] != '\0')
     {
         g_subprocess_launcher_set_cwd(launcher, cwd);
+    }
+
+    if (priv->base_environ != NULL)
+    {
+        g_subprocess_launcher_set_environ(launcher, priv->base_environ);
     }
 
     if (priv->environment != NULL)
@@ -3968,6 +3979,33 @@ ai_cli_client_set_environment(
     }
 
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ENVIRONMENT]);
+}
+
+/**
+ * ai_cli_client_set_base_environ:
+ * @self: an #AiCliClient
+ * @envp: (nullable) (array zero-terminated=1): the whole environment,
+ *   as `NAME=value` strings, copied
+ *
+ * Sets the environment a spawned CLI starts from, in place of this
+ * process's own.  A variable this process has but @envp lacks does not
+ * reach the child.  Variables from ai_cli_client_set_env(),
+ * ai_cli_client_set_config_dir() and a tool endpoint still apply on top.
+ *
+ * Pass %NULL to go back to inheriting this process's environment.
+ */
+void
+ai_cli_client_set_base_environ(
+    AiCliClient        *self,
+    const gchar *const *envp
+){
+    AiCliClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    priv = ai_cli_client_get_instance_private(self);
+    g_clear_pointer(&priv->base_environ, g_strfreev);
+    priv->base_environ = g_strdupv((gchar **)envp);
 }
 
 /* ── Accounts ────────────────────────────────────────────────────── */

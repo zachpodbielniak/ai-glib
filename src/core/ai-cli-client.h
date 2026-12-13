@@ -332,6 +332,12 @@ ai_cli_client_set_environment(
     GHashTable  *env
 );
 
+void
+ai_cli_client_set_base_environ(
+    AiCliClient        *self,
+    const gchar *const *envp
+);
+
 gboolean
 ai_cli_client_set_cgroup(
     AiCliClient  *self,
