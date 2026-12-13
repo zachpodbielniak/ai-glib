@@ -5570,6 +5570,21 @@ on_stream_background_timeout(gpointer user_data)
 }
 
 /*
+ * Drops the current streamed run's accumulated text so it is not flushed
+ * into the response.  A no-op outside a streamed run's parse.
+ */
+void
+ai_cli_stream_discard_text(void)
+{
+    StreamRun *run = g_private_get(&current_stream_run);
+
+    if (run == NULL || run->finished)
+        return;
+
+    g_string_truncate(run->accumulated_text, 0);
+}
+
+/*
  * ai_cli_stream_set_failure:
  * @error: (transfer none): why the run being parsed has failed
  *

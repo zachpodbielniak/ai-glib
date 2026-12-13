@@ -424,6 +424,24 @@ The reason the hook does not split (Zach, 2026-12-10): a consumer that
 settles on a reply's last part -- a clawtilla task, a Matrix bridge that
 shows the last message -- must settle on the answer, not on "ok".
 
+With =drop-refused-drafts= on, a =Stop hook feedback:= line is not joined
+to but throws away everything the turn has written: the hook refused it.
+The reply is only what the model writes after the last refusal, so
+"Yellow.", a refusal and "ok" is ="ok"=, and a draft, a refusal, a tool
+call, a second draft, a second refusal and the answer is the answer
+alone.  A refusal followed by no text leaves the turn with none (its
+="result"= is empty): no block on =chat_sync= and the stream, the
+re-prompt's summary on =chat_async=.  The streamed run does not flush the
+deltas it holds for a refused turn.  It is off by default; it is for a
+hook that refuses a draft so the model writes a better one, where every
+draft would otherwise reach the reader.
+
+When a hook refuses =CLAUDE_CODE_STOP_HOOK_BLOCK_CAP= drafts in a row (nine
+by default; a tool call resets the count), Claude Code ends the turn
+itself with a =system= =notification= keyed =stop-hook-block-cap= and an
+empty ="result"=.  The stream parser logs it as a warning naming the
+session.
+
 =structured_output= still wins over all of it.  The deltas
 (=AI_EVENT_TEXT_DELTA=, ::delta) are unchanged; because the parser has
 added the blocks, the run does not also flush its accumulated deltas.  A
@@ -692,6 +710,7 @@ without a flag per knob.
 | =include-partial-messages=   | =--include-partial-messages=  | Streaming only; gated on the output format because claude rejects it elsewhere |
 | =include-hook-events=        | =--include-hook-events=       | Streaming only                                     |
 | =forward-subagent-text=      | =--forward-subagent-text=     | Streaming only                                     |
+| =drop-refused-drafts=        | (none)                        | Leave a draft a =Stop= hook refused out of the reply. Off by default; see "A turn's text" |
 | =debug= / =debug-filter=     | =--debug [filter]=            | A filter enables debug on its own, e.g. ="api,hooks"= or ="!1p,!file"= |
 | =debug-file=                 | =--debug-file=                | Log to a file rather than stderr, so it does not disturb the parsed output |
 

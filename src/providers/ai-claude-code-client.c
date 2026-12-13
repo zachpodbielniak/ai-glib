@@ -96,6 +96,7 @@ struct _AiClaudeCodeClient
     gboolean include_partial_messages;
     gboolean include_hook_events;
     gboolean forward_subagent_text;
+    gboolean drop_refused_drafts;
     gboolean exclude_dynamic_system_prompt_sections;
     gboolean debug;
     gboolean bare;
@@ -177,6 +178,7 @@ enum
     PROP_INCLUDE_PARTIAL_MESSAGES,
     PROP_INCLUDE_HOOK_EVENTS,
     PROP_FORWARD_SUBAGENT_TEXT,
+    PROP_DROP_REFUSED_DRAFTS,
     PROP_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS,
     PROP_DEBUG,
     PROP_BARE,
@@ -293,6 +295,9 @@ ai_claude_code_client_get_property(
             break;
         case PROP_FORWARD_SUBAGENT_TEXT:
             g_value_set_boolean(value, self->forward_subagent_text);
+            break;
+        case PROP_DROP_REFUSED_DRAFTS:
+            g_value_set_boolean(value, self->drop_refused_drafts);
             break;
         case PROP_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS:
             g_value_set_boolean(value,
@@ -430,6 +435,9 @@ ai_claude_code_client_set_property(
             break;
         case PROP_FORWARD_SUBAGENT_TEXT:
             self->forward_subagent_text = g_value_get_boolean(value);
+            break;
+        case PROP_DROP_REFUSED_DRAFTS:
+            self->drop_refused_drafts = g_value_get_boolean(value);
             break;
         case PROP_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS:
             self->exclude_dynamic_system_prompt_sections =
@@ -1305,7 +1313,9 @@ cc_add_structured_output(
  */
 typedef struct _CcTranscript CcTranscript;
 
-static CcTranscript *cc_transcript_read(const gchar *output, GError **error);
+static CcTranscript *cc_transcript_read(const gchar *output,
+                                        gboolean drop_refused_drafts,
+                                        GError **error);
 static void cc_set_session_limit_error(GError **error, gint64 reset);
 static void cc_transcript_free(CcTranscript *transcript);
 static AiResponse *cc_response_from_transcript(AiClaudeCodeClient *self,
@@ -1343,7 +1353,8 @@ ai_claude_code_client_parse_json_output(
 ){
     g_autoptr(CcTranscript) transcript = NULL;
 
-    transcript = cc_transcript_read(json, error);
+    transcript = cc_transcript_read(
+        json, AI_CLAUDE_CODE_CLIENT(client)->drop_refused_drafts, error);
     if (transcript == NULL)
         return NULL;
 
@@ -1721,6 +1732,8 @@ cc_note_session_limit(
  * @stretch:      the text the turn has written since its last boundary
  *                (a tool call, a tool result, a result), not yet a block
  * @turn_texts:   the stretches of this turn already closed, in order
+ * @refused:      a Stop hook refused a draft of this turn, and the draft
+ *                was dropped (#AiClaudeCodeClient:drop-refused-drafts)
  *
  * The last two are how a turn's text is assembled (ai-glib #23): one
  * block per stretch of text, closed at each tool call (and the user line
@@ -1728,8 +1741,8 @@ cc_note_session_limit(
  * "result", which holds only the last message.
  *
  * Any other user line -- the "Stop hook feedback:" a blocking Stop hook
- * sends, or anything else the CLI injects that is not a tool result --
- * is not a boundary: what the model says after it joins the last block,
+ * sends when drafts are kept, or anything else the CLI injects that is
+ * not a tool result -- is not a boundary: what the model says after it joins the last block,
  * a blank line apart, so "Yellow." then "ok" is one block "Yellow.\n\nok"
  * and a consumer that settles on a reply's last part settles on the
  * answer (clawtilla VENTURE #231).  A later turn of the run is appended
@@ -1751,6 +1764,7 @@ typedef struct
     GString    *stretch;
     GPtrArray  *turn_texts;
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
+    gboolean    refused;
 } CcRunState;
 
 static void
@@ -1917,13 +1931,24 @@ cc_user_message_is_tool_result(JsonObject *msg_obj)
     return FALSE;
 }
 
+static gboolean
+cc_user_message_is_stop_hook_feedback(JsonObject *msg_obj)
+{
+    const gchar *text = cc_first_text(msg_obj);
+
+    return text != NULL && g_str_has_prefix(text, "Stop hook feedback:");
+}
+
 /*
  * One user line (not a replay of our own words), for the turn's text.
  *
  * A tool result closes the open stretch: the tool call before it already
  * did, so this only matters for a result whose call was not seen.
  *
- * Anything else -- the "Stop hook feedback:" of a blocking Stop hook --
+ * With @drop_refused_drafts, the "Stop hook feedback:" of a blocking Stop
+ * hook throws away all the turn has written and marks it refused.
+ *
+ * Anything else -- and the Stop hook's feedback when drafts are kept --
  * is not a boundary.  What the model says next joins the last block, a
  * blank line apart, exactly as it did before #23 (clawtilla VENTURE
  * #231): so when nothing is open the last closed block is reopened, and
@@ -1934,11 +1959,20 @@ cc_user_message_is_tool_result(JsonObject *msg_obj)
 static void
 cc_turn_note_user(
     CcRunState *state,
-    JsonObject *msg_obj
+    JsonObject *msg_obj,
+    gboolean    drop_refused_drafts
 ){
     if (cc_user_message_is_tool_result(msg_obj))
     {
         cc_turn_close_stretch(state);
+        return;
+    }
+
+    if (drop_refused_drafts && cc_user_message_is_stop_hook_feedback(msg_obj))
+    {
+        g_string_truncate(state->stretch, 0);
+        g_ptr_array_set_size(state->turn_texts, 0);
+        state->refused = TRUE;
         return;
     }
 
@@ -1971,6 +2005,7 @@ cc_turn_take_texts(
 
     texts = state->turn_texts;
     state->turn_texts = g_ptr_array_new_with_free_func(g_free);
+    state->refused = FALSE;
 
     if (texts->len == 0 && result_text != NULL && result_text[0] != '\0')
         g_ptr_array_add(texts, g_strdup(result_text));
@@ -2080,7 +2115,8 @@ static void
 cc_transcript_take_line(
     CcTranscript *transcript,
     CcRunState   *state,
-    JsonObject   *obj
+    JsonObject   *obj,
+    gboolean      drop_refused_drafts
 ){
     const gchar *type = ai_json_get_string(obj, "type", NULL);
 
@@ -2113,7 +2149,7 @@ cc_transcript_take_line(
 
         /* Our own words echoed back are not a boundary of the model's. */
         if (!ai_json_get_boolean(obj, "isReplay", FALSE) && msg_obj != NULL)
-            cc_turn_note_user(state, msg_obj);
+            cc_turn_note_user(state, msg_obj, drop_refused_drafts);
     }
     else if (g_strcmp0(type, "system") == 0)
     {
@@ -2178,7 +2214,8 @@ cc_transcript_take_line(
  * Reads a non-streaming run's stdout: one JSON object (a lone envelope),
  * a JSON array of lines, or stream-json -- one JSON object per line.
  * Never accepts a transcript with no result line in it: a run cut off
- * part way has no answer to give.
+ * part way has no answer to give.  @drop_refused_drafts: the client's
+ * #AiClaudeCodeClient:drop-refused-drafts.
  *
  * Thread-safe: reads @output and nothing else.
  *
@@ -2188,6 +2225,7 @@ cc_transcript_take_line(
 static CcTranscript *
 cc_transcript_read(
     const gchar *output,
+    gboolean     drop_refused_drafts,
     GError     **error
 ){
     g_autoptr(JsonParser) parser = json_parser_new();
@@ -2219,7 +2257,8 @@ cc_transcript_read(
 
             if (JSON_NODE_HOLDS_OBJECT(node))
                 cc_transcript_take_line(transcript, state,
-                                        json_node_get_object(node));
+                                        json_node_get_object(node),
+                                        drop_refused_drafts);
         }
     }
     else
@@ -2242,7 +2281,8 @@ cc_transcript_read(
             /* A bare `null` line has no root: ai_json_root_object() says so. */
             obj = ai_json_root_object(line_parser);
             if (obj != NULL)
-                cc_transcript_take_line(transcript, state, obj);
+                cc_transcript_take_line(transcript, state, obj,
+                                        drop_refused_drafts);
         }
     }
 
@@ -2815,6 +2855,17 @@ ai_claude_code_client_parse_stream_events(
             cc_run_state(response)->compact_pre_tokens =
                 cc_compact_pre_tokens(obj);
 
+        /*
+         * Claude Code ends the turn with an empty "result" after
+         * CLAUDE_CODE_STOP_HOOK_BLOCK_CAP (default nine) refusals in a row.
+         */
+        if (g_strcmp0(subtype, "notification") == 0 &&
+            g_strcmp0(ai_json_get_string(obj, "key", NULL),
+                      "stop-hook-block-cap") == 0)
+            g_warning("claude-code: session %s: stop-hook-block-cap: %s",
+                      session_id != NULL ? session_id : "(unknown)",
+                      ai_json_get_string(obj, "text", ""));
+
         cc_emit_system_status(obj, subtype, out_events);
     }
     else if (g_strcmp0(type, "assistant") == 0)
@@ -2879,9 +2930,11 @@ ai_claude_code_client_parse_stream_events(
              * and what it says next -- often "ok", the whole of "result"
              * -- joins the answer's block, so the answer is neither lost
              * nor followed by an "ok" of its own (clawtilla VENTURE #231).
+             * Unless refused drafts are dropped; see cc_turn_note_user().
              */
             if (response != NULL)
-                cc_turn_note_user(cc_run_state(response), msg_obj);
+                cc_turn_note_user(cc_run_state(response), msg_obj,
+                                  self->drop_refused_drafts);
 
             cc_note_turn_line(response, out_events);
             cc_note_tool_outputs(msg_obj, response);
@@ -2969,6 +3022,10 @@ ai_claude_code_client_parse_stream_events(
         {
             ai_cli_client_set_session_id(client, session_id);
         }
+
+        /* A refused draft's deltas are not the reply, even when nothing follows it. */
+        if (state->refused)
+            ai_cli_stream_discard_text();
 
         /*
          * The turn's text: every stretch it wrote, a block each and in
@@ -3598,6 +3655,24 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     properties[PROP_FORWARD_SUBAGENT_TEXT] =
         g_param_spec_boolean("forward-subagent-text", "Forward Subagent Text",
                              "Forward subagent output while streaming",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiClaudeCodeClient:drop-refused-drafts:
+     *
+     * What becomes of a draft a blocking Stop hook refused.  Off (the
+     * default), it stays in the reply and what the model writes next
+     * joins it, so "Yellow.", a refusal and "ok" read "Yellow.\n\nok"
+     * (clawtilla VENTURE #231).  On, it is dropped: the reply is only
+     * what the model writes after the last "Stop hook feedback:", for a
+     * hook that refuses a draft so the model writes a better one.
+     *
+     * Since: 0.23.0
+     */
+    properties[PROP_DROP_REFUSED_DRAFTS] =
+        g_param_spec_boolean("drop-refused-drafts", "Drop Refused Drafts",
+                             "Leave a draft a Stop hook refused out of the reply",
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
@@ -4255,15 +4330,13 @@ chat_turn_settle(
     chat_async_data_free(data);
 }
 
-/*
- * A turn's output on its way to a worker and back: the turn, and the
- * stderr the settle step still reads.  The stdout itself is the read
- * task's task data.
- */
+/* A turn's output on its way to a worker and back. */
 typedef struct
 {
     ChatAsyncData *data;
     gchar         *stderr_data;
+    gchar         *stdout_data;
+    gboolean       drop_refused_drafts;
 } ChatReadData;
 
 /*
@@ -4278,13 +4351,15 @@ chat_read_transcript_thread(
     gpointer      task_data,
     GCancellable *cancellable
 ){
+    ChatReadData *read = task_data;
     GError *error = NULL;
     CcTranscript *transcript;
 
     (void)source_object;
     (void)cancellable;
 
-    transcript = cc_transcript_read((const gchar *)task_data, &error);
+    transcript = cc_transcript_read(read->stdout_data,
+                                    read->drop_refused_drafts, &error);
     if (transcript == NULL)
         g_task_return_error(task, error);
     else
@@ -4309,6 +4384,7 @@ on_chat_transcript_read(
     chat_turn_settle(read->data, read->stderr_data, transcript, error, TRUE);
 
     g_free(read->stderr_data);
+    g_free(read->stdout_data);
     g_free(read);
 }
 
@@ -4351,10 +4427,12 @@ on_chat_communicate_complete(
     read = g_new0(ChatReadData, 1);
     read->data = data;
     read->stderr_data = g_steal_pointer(&stderr_data);
+    read->stdout_data = g_steal_pointer(&stdout_data);
+    read->drop_refused_drafts = data->client->drop_refused_drafts;
 
     read_task = g_task_new(NULL, NULL, on_chat_transcript_read, read);
     g_task_set_source_tag(read_task, on_chat_communicate_complete);
-    g_task_set_task_data(read_task, g_steal_pointer(&stdout_data), g_free);
+    g_task_set_task_data(read_task, read, NULL);
     g_task_run_in_thread(read_task, chat_read_transcript_thread);
     g_object_unref(read_task);
 }

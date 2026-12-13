@@ -2432,6 +2432,96 @@ test_turn_text_stop_hook_after_tool(gconstpointer data)
 	g_object_unref(result.response);
 }
 
+#define TURN_STOP_HOOK_LINE(why) \
+	"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Stop hook feedback:\\n" why "\"}]}}\n"
+
+#define TURN_TEXT_STOP_HOOK_CITE \
+	TURN_TEXT_INIT \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Draft one.\"}]}}\n" \
+	TURN_STOP_HOOK_LINE("cite-gate: refused") \
+	TURN_TEXT_TOOL \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Draft two.\"}]}}\n" \
+	TURN_STOP_HOOK_LINE("cite-gate: refused") \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m3\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"The answer [1].\"}]}}\n" \
+	TURN_TEXT_RESULT("The answer [1].")
+
+#define TURN_TEXT_STOP_HOOK_SILENT \
+	TURN_TEXT_INIT \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Draft one.\"}]}}\n" \
+	TURN_STOP_HOOK_LINE("cite-gate: refused") \
+	TURN_TEXT_RESULT("")
+
+typedef struct
+{
+	const gchar *path;
+	TurnMode     mode;
+	const gchar *transcript;
+	const gchar *reply;
+} DropTurn;
+
+static const DropTurn drop_turns[] = {
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/one/sync", TURN_SYNC,
+	  TURN_TEXT_STOP_HOOK, "ok" },
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/one/chat", TURN_CHAT,
+	  TURN_TEXT_STOP_HOOK, "ok" },
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/one/stream", TURN_STREAM,
+	  TURN_TEXT_STOP_HOOK, "ok" },
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/cite/sync", TURN_SYNC,
+	  TURN_TEXT_STOP_HOOK_CITE, "The answer [1]." },
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/cite/chat", TURN_CHAT,
+	  TURN_TEXT_STOP_HOOK_CITE, "The answer [1]." },
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/cite/stream", TURN_STREAM,
+	  TURN_TEXT_STOP_HOOK_CITE, "The answer [1]." },
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/silent/sync", TURN_SYNC,
+	  TURN_TEXT_STOP_HOOK_SILENT, NULL },
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/silent/chat", TURN_CHAT,
+	  TURN_TEXT_STOP_HOOK_SILENT,
+	  "(completed tool operations — no text summary was provided)" },
+	{ "/ai-glib/claude-code-client/turn-text/drop-refused/silent/stream", TURN_STREAM,
+	  TURN_TEXT_STOP_HOOK_SILENT, NULL }
+};
+
+static void
+test_turn_text_drop_refused(gconstpointer data)
+{
+	const DropTurn *turn = data;
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autoptr(GPtrArray) texts = NULL;
+
+	g_object_set(client, "drop-refused-drafts", TRUE, NULL);
+	run_fake_turn_on(client, turn->mode, turn->transcript, 0, &result);
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	texts = response_block_texts(result.response);
+	if (turn->reply == NULL)
+	{
+		g_assert_cmpuint(texts->len, ==, 0);
+	}
+	else
+	{
+		g_assert_cmpuint(texts->len, ==, 1);
+		g_assert_cmpstr(g_ptr_array_index(texts, 0), ==, turn->reply);
+	}
+	g_object_unref(result.response);
+}
+
+static void
+test_drop_refused_drafts_default(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	gboolean drop = TRUE;
+
+	g_object_get(client, "drop-refused-drafts", &drop, NULL);
+	g_assert_false(drop);
+}
+
 /*
  * The account's session limit on the non-streaming paths (ai-glib #23).
  * They read stream-json now, so they see the CLI's synthetic limit
@@ -2823,6 +2913,11 @@ main(
 		for (i = 0; i < G_N_ELEMENTS(result_turns); i++)
 			g_test_add_data_func(result_turns[i].path, &result_turns[i],
 			                     test_turn_text_result_when_none);
+		for (i = 0; i < G_N_ELEMENTS(drop_turns); i++)
+			g_test_add_data_func(drop_turns[i].path, &drop_turns[i],
+			                     test_turn_text_drop_refused);
+		g_test_add_func("/ai-glib/claude-code-client/drop-refused-drafts-default",
+		                test_drop_refused_drafts_default);
 		for (i = 0; i < G_N_ELEMENTS(stop_hook_turns); i++)
 			g_test_add_data_func(stop_hook_turns[i].path, &stop_hook_turns[i],
 			                     test_turn_text_stop_hook_after_tool);
