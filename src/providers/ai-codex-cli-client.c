@@ -2495,6 +2495,20 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
     cli->get_executable_path = get_executable;
     cli->build_argv = build_argv;
     /*
+     * can_confine_tools stays FALSE (decided for VENTURE #431).  Codex can
+     * turn its shell off (features.shell_tool=false) but nothing removes
+     * apply_patch, which edits files on this machine, and its bubblewrap
+     * sandbox fences writes, not reads: workspace-write and read-only both
+     * still read every file the user can, ~/.ssh included.  Pinning
+     * writable_roots to a checkout would leave the agent editing the host
+     * checkout and reading the host, which is the thing confinement is
+     * for not doing.  Refused rather than half-confined.
+     */
+    cli->confine_tools_refusal =
+        "codex has no switch that removes apply_patch, which edits files on "
+        "this machine, and its sandbox limits writes but still lets it read "
+        "every file the user can";
+    /*
      * can_disable_tools stays FALSE.  codex 0.164 has no switch that
      * turns every tool off: its tools come from ~130 feature flags, the
      * model catalog (apply_patch_tool_type) and MCP/plugin config, so a

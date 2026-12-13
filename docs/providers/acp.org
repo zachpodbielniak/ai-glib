@@ -123,3 +123,7 @@ The client accepts an =AI_ENDPOINT_KIND_MCP_CONFIG= endpoint (a Claude-schema =.
 * Tools off: not supported
 
 =ai_cli_client_can_disable_tools()= is =FALSE=, so with =tools-disabled= set every run is refused before the agent starts. The client side could be made tool-free (no =fs= or =terminal= capability, every =session/request_permission= rejected, an empty =mcpServers=), but an ACP agent runs its own tools inside its own process, and reading a file usually needs no permission request (grok's =read_file= and claude's =Read= do not ask by default). The protocol has no way to ask an agent for no tools, so ai-glib cannot guarantee it from the client. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client cannot honour =AiCliClient:confine-tools=: a run with it set is refused before anything starts, with the reason =ai_cli_client_get_confine_tools_refusal()= gives. See [[file:../confine-tools.org][confine-tools.org]].

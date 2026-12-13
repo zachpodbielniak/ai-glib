@@ -1305,6 +1305,15 @@ ai_cursor_client_class_init(AiCursorClientClass *klass)
 	cli_class->spawn               = ai_cursor_client_spawn;
 	cli_class->build_argv          = ai_cursor_client_build_argv;
 	/*
+	 * can_confine_tools stays FALSE: the same as tools off -- cursor-agent
+	 * has no switch that removes its shell or file tools, and its tool
+	 * list is chosen by Cursor's server.  Cursor's CLI was folded into
+	 * Grok Build (2026-11); run such an agent on grok-build instead.
+	 */
+	cli_class->confine_tools_refusal =
+		"cursor-agent has no switch that takes its shell and file tools "
+		"away (its tool list is chosen by Cursor's server); use grok-build";
+	/*
 	 * can_disable_tools stays FALSE: cursor-agent 2026.08.25 has no
 	 * tools-off switch (its --print help: "Has access to all tools,
 	 * including write and shell"; --mode ask is read-only, not

@@ -852,3 +852,7 @@ See [[file:../cli.org][CLI sandbox policies]] for provider differences and nativ
 | =--settings= with =permissions.deny= = =Read=, =Edit=, =Write=, =Bash=, =WebFetch=, =WebSearch= | merged into the caller's =settings= (JSON or file) and sandbox switch. =Read= is required: without it claude 2.1.345 expands an =@path= in the prompt into the file's contents, or a directory's listing, with no tool call, even under =--tools ""=. A deny rule beats every allow rule and =bypassPermissions= (0.20.0) |
 
 =--dangerously-skip-permissions=, =--permission-mode=, =--allowedTools= and the session's =--mcp-config= are not emitted. Checked against claude 2.1.345 with a loopback API stub: the request lists no tool, and an =@path= to a secret file no longer puts its contents in the request. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client honours =AiCliClient:confine-tools=: its own shell, file and web-fetch tools are taken away by its own flags while the MCP servers the session names stay. The exact flags, the CLI version they were checked against and the gaps are in [[file:../confine-tools.org][confine-tools.org]].

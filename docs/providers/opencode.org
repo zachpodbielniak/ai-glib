@@ -154,3 +154,7 @@ OpenCode has no =--max-tokens= flag, so =max_tokens= is not translated into a ru
 - refused before starting: a =run= whose last =--agent= is not ours (opencode would fall back to its default agent, with every tool), =attach= (a running server never reads this environment) and =command= (a command template can run shell commands).
 
 Why this is enough, checked against opencode 1.18.30 with a loopback provider: the model is offered no tool, and a tool call it makes anyway is answered "unavailable tool", with =--auto= too. Why an agent of our own, and a random name: rules merge by key, keeping the first file's key order, and an agent's rules are evaluated after the global ones, last match wins; a user or project config with ="*": "allow", "bash": "allow"= re-enabled =bash= over a top-level deny, and over an agent whose name it knew. =OPENCODE_CONFIG_CONTENT= is merged last and replaces a caller's own value. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client honours =AiCliClient:confine-tools=: its own shell, file and web-fetch tools are taken away by its own flags while the MCP servers the session names stay. The exact flags, the CLI version they were checked against and the gaps are in [[file:../confine-tools.org][confine-tools.org]].

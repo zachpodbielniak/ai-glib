@@ -2543,6 +2543,14 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	cli->get_executable_path = get_executable;
 	cli->build_argv = build_argv;
 	/*
+	 * can_confine_tools stays FALSE for the reason tools off does: an ACP
+	 * agent runs its own tools in its own process, and the protocol has
+	 * no way to ask it for fewer.
+	 */
+	cli->confine_tools_refusal =
+		"an ACP agent runs its own tools in its own process, and the "
+		"protocol has no way to ask it not to";
+	/*
 	 * can_disable_tools stays FALSE.  The client can advertise no fs or
 	 * terminal capability, refuse every session/request_permission and
 	 * pass no MCP server, but an ACP agent runs its own tools in its own

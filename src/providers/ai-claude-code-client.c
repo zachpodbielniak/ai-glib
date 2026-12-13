@@ -566,9 +566,109 @@ emit_permission_args(AiClaudeCodeClient *self, GPtrArray *args)
     }
     else
         emit_list_flag(args, "--allowedTools", self->allowed_tools);
+    if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * #AiCliClient:confine-tools: the built-in list is ours, not the
+         * caller's -- a caller's `tools` naming Bash would hand it back
+         * -- and the disallowed list is the caller's plus ours, since a
+         * longer deny list only ever takes more away.
+         */
+        g_autofree gchar *disallowed = g_strconcat(
+            self->disallowed_tools != NULL ? self->disallowed_tools : "",
+            ",", AI_CLAUDE_CONFINE_DISALLOWED, NULL);
+
+        if (self->tools != NULL && self->tools[0] != '\0')
+            g_message("claude-code: confine-tools is set; ignoring the "
+                      "tools property '%s'", self->tools);
+        emit_list_flag(args, "--disallowedTools", disallowed);
+        emit_list_flag(args, "--add-dir", self->additional_directories);
+        g_ptr_array_add(args, g_strdup("--tools"));
+        g_ptr_array_add(args, g_strdup(AI_CLAUDE_CONFINE_TOOLS));
+        return;
+    }
     emit_list_flag(args, "--disallowedTools", self->disallowed_tools);
     emit_list_flag(args, "--add-dir", self->additional_directories);
     emit_list_flag(args, "--tools", self->tools);
+}
+
+/*
+ * The MCP servers a confined session keeps (#AiCliClient:confine-tools):
+ * the working directory's `.mcp.json` -- which claude would otherwise
+ * find by itself, and --strict-mcp-config would drop -- and the client's
+ * own mcp-config-path.  Every other source (the user's ~/.claude.json,
+ * plugins, settings files) is dropped by --strict-mcp-config: a server
+ * there is a host process the operator configured for their own use,
+ * and its tools would reach the machine the confinement is keeping the
+ * agent off.  Checked against claude 2.1.346: the session lists exactly
+ * the servers named here.  Called on the turn's thread (the argv
+ * builder's), so the existence check is not on anybody's loop.
+ */
+static void
+emit_confined_mcp_args(AiClaudeCodeClient *self, GPtrArray *args)
+{
+    const gchar *cwd = ai_cli_client_get_working_directory(AI_CLI_CLIENT(self));
+    g_autofree gchar *workspace_mcp = g_build_filename(
+        cwd != NULL && cwd[0] != '\0' ? cwd : ".", ".mcp.json", NULL);
+
+    g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
+    if (g_file_test(workspace_mcp, G_FILE_TEST_IS_REGULAR))
+    {
+        g_ptr_array_add(args, g_strdup("--mcp-config"));
+        g_ptr_array_add(args, g_steal_pointer(&workspace_mcp));
+    }
+    if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
+    {
+        g_ptr_array_add(args, g_strdup("--mcp-config"));
+        g_ptr_array_add(args, g_strdup(self->mcp_config_path));
+    }
+}
+
+/*
+ * Everything that decides which tools the session has, for the one-shot
+ * turn and the re-prompt alike: tools off, confined, or the caller's own
+ * permission flags and MCP config.  One function, because the re-prompt
+ * used to emit the permission flags and the MCP config whatever the
+ * mode, and a retried turn is still a turn of the same session.
+ */
+static void
+emit_tool_access_args(AiClaudeCodeClient *self, GPtrArray *args)
+{
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * No tools at all (#AiCliClient:tools-disabled): `--tools ""`
+         * removes every built-in tool (Bash, the file tools, WebFetch,
+         * Task, ...), and --strict-mcp-config with no --mcp-config loads
+         * no MCP server from any settings file or plugin.  The permission
+         * flags and the session's own MCP config are left out entirely,
+         * so nothing re-grants a tool.  emit_session_args() adds the rest:
+         * --disable-slash-commands, and --settings carrying deny rules for
+         * Read and the other file, shell and web tools -- without the Read
+         * rule claude still reads a file named as `@path` in the prompt.
+         * Checked against claude 2.1.345 with a loopback API stub.
+         */
+        g_ptr_array_add(args, g_strdup("--tools"));
+        g_ptr_array_add(args, g_strdup(""));
+        g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
+        return;
+    }
+
+    /* Tool access: skip-permissions, or a permission mode and allow-lists. */
+    emit_permission_args(self, args);
+
+    if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        emit_confined_mcp_args(self, args);
+        return;
+    }
+
+    /* Extra MCP servers for this session. */
+    if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
+    {
+        g_ptr_array_add(args, g_strdup("--mcp-config"));
+        g_ptr_array_add(args, g_strdup(self->mcp_config_path));
+    }
 }
 
 /*
@@ -749,6 +849,23 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
         if (settings == NULL) return FALSE;
         emit_value_flag(args, "--settings", settings);
     }
+    else if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * Confined: the caller's settings (hooks included -- a host's
+         * PreToolUse policy hook stays a second layer) with the confine
+         * deny rules merged in.  The rules are what still holds if a
+         * later claude grows a built-in `--tools` does not know to drop.
+         */
+        g_autofree gchar *sandboxed = NULL;
+        g_autofree gchar *settings = NULL;
+
+        sandboxed = ai_claude_sandbox_settings(self->settings, self->sandbox, error);
+        if (sandboxed == NULL && error != NULL && *error != NULL) return FALSE;
+        settings = ai_claude_deny_settings(sandboxed, AI_CLAUDE_CONFINE_DENY, error);
+        if (settings == NULL) return FALSE;
+        emit_value_flag(args, "--settings", settings);
+    }
     else if (self->sandbox != NULL)
     {
         g_autofree gchar *settings = ai_claude_sandbox_settings(self->settings, self->sandbox, error);
@@ -778,7 +895,10 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
         g_ptr_array_add(args, g_strdup(buf));
     }
 
-    if (self->strict_mcp_config)
+    /* Tools off and confined emit it themselves (emit_tool_access_args). */
+    if (self->strict_mcp_config &&
+        !ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) &&
+        !ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
         g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
 
     /* Tools off also turns off every slash command and skill. */
@@ -878,36 +998,7 @@ ai_claude_code_client_build_argv(
     /* Print mode (required for non-interactive use) */
     g_ptr_array_add(args, g_strdup("--print"));
 
-    if (ai_cli_client_get_tools_disabled(client))
-    {
-        /*
-         * No tools at all (#AiCliClient:tools-disabled): `--tools ""`
-         * removes every built-in tool (Bash, the file tools, WebFetch,
-         * Task, ...), and --strict-mcp-config with no --mcp-config loads
-         * no MCP server from any settings file or plugin.  The permission
-         * flags and the session's own MCP config are left out entirely,
-         * so nothing re-grants a tool.  emit_session_args() adds the rest:
-         * --disable-slash-commands, and --settings carrying deny rules for
-         * Read and the other file, shell and web tools -- without the Read
-         * rule claude still reads a file named as `@path` in the prompt.
-         * Checked against claude 2.1.345 with a loopback API stub.
-         */
-        g_ptr_array_add(args, g_strdup("--tools"));
-        g_ptr_array_add(args, g_strdup(""));
-        g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
-    }
-    else
-    {
-        /* Tool access: skip-permissions, or a permission mode and allow-lists. */
-        emit_permission_args(self, args);
-
-        /* Extra MCP servers for this session. */
-        if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
-        {
-            g_ptr_array_add(args, g_strdup("--mcp-config"));
-            g_ptr_array_add(args, g_strdup(self->mcp_config_path));
-        }
-    }
+    emit_tool_access_args(self, args);
 
     /*
      * stream-json input for images, and for a streamed turn when the
@@ -3061,6 +3152,9 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     /* Claude Code defers MCP tools behind its own tool search. */
     cli_class->searches_tools = TRUE;
     cli_class->can_disable_tools = TRUE;
+    /* --tools, --disallowedTools, deny rules and --strict-mcp-config;
+     * see emit_tool_access_args(). */
+    cli_class->can_confine_tools = TRUE;
     /*
      * --fork-session, with --resume or --continue (Claude Code 2.1.337's
      * --help: "When resuming, create a new session ID instead of reusing
@@ -3763,12 +3857,7 @@ build_retry_argv(
     program = ai_claude_launch_executable_name(model);
     ai_claude_launch_emit_tokens(rargs, model, program);
     g_ptr_array_add(rargs, g_strdup("--print"));
-    emit_permission_args(client, rargs);
-    if (client->mcp_config_path != NULL && client->mcp_config_path[0] != '\0')
-    {
-        g_ptr_array_add(rargs, g_strdup("--mcp-config"));
-        g_ptr_array_add(rargs, g_strdup(client->mcp_config_path));
-    }
+    emit_tool_access_args(client, rargs);
     g_ptr_array_add(rargs, g_strdup("--output-format"));
     g_ptr_array_add(rargs, g_strdup("json"));
     /* claude's own --model is omitted in Ollama mode (see build_argv). */

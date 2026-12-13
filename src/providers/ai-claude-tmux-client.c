@@ -1876,6 +1876,10 @@ ai_claude_tmux_client_class_init(AiClaudeTmuxClientClass *klass)
      * and a guarded prompt.  See ai_claude_tmux_client_build_session_argv_full().
      */
     cli_class->can_disable_tools = TRUE;
+    /* The claude-code flags in the session argv, deny rules in the
+     * settings file and a guarded paste; see
+     * ai_claude_tmux_client_build_session_argv_full(). */
+    cli_class->can_confine_tools = TRUE;
     /*
      * Not the same answer as claude-code, though it is the same binary.
      * claude 2.1.337 does accept `--resume OLD --fork-session --session-id
@@ -2382,7 +2386,7 @@ ai_claude_tmux_client_build_session_argv(
     return ai_claude_tmux_client_build_session_argv_full(
         tmux_bin, socket_name, session_name, cwd, claude_exec_path,
         resuming_existing_session, session_id, settings_path, model, effort,
-        skip_permissions, mcp_config_path, permission_mode, FALSE);
+        skip_permissions, mcp_config_path, permission_mode, FALSE, FALSE);
 }
 
 /*
@@ -2409,7 +2413,8 @@ ai_claude_tmux_client_build_session_argv_full(
     gboolean     skip_permissions,
     const gchar *mcp_config_path,
     const gchar *permission_mode,
-    gboolean     tools_disabled
+    gboolean     tools_disabled,
+    gboolean     confine_tools
 ){
     GPtrArray *argv = g_ptr_array_new_with_free_func(g_free);
     g_autofree gchar *program = NULL;
@@ -2502,8 +2507,35 @@ ai_claude_tmux_client_build_session_argv_full(
         g_ptr_array_add(argv, g_strdup("--permission-mode"));
         g_ptr_array_add(argv, g_strdup(permission_mode));
     }
+    if (confine_tools)
+    {
+        /*
+         * Confined (#AiCliClient:confine-tools), as the claude-code
+         * client: the built-ins cut to ToolSearch and TodoWrite, the
+         * shell, file and fetch tools named again in --disallowedTools,
+         * and the MCP servers limited to the workspace's .mcp.json and
+         * the session's own config -- --strict-mcp-config drops the rest,
+         * the workspace file included, so it is named here.  The deny
+         * rules go in the settings file and the prompt through
+         * ai_claude_tmux_client_guard_prompt(), which keeps a pasted "!"
+         * from reaching the TUI's own shell.
+         */
+        g_autofree gchar *workspace_mcp = g_build_filename(
+            cwd != NULL && cwd[0] != '\0' ? cwd : ".", ".mcp.json", NULL);
+
+        g_ptr_array_add(argv, g_strdup("--tools"));
+        g_ptr_array_add(argv, g_strdup(AI_CLAUDE_CONFINE_TOOLS));
+        g_ptr_array_add(argv, g_strdup("--disallowedTools"));
+        g_ptr_array_add(argv, g_strdup(AI_CLAUDE_CONFINE_DISALLOWED));
+        g_ptr_array_add(argv, g_strdup("--strict-mcp-config"));
+        if (g_file_test(workspace_mcp, G_FILE_TEST_IS_REGULAR))
+        {
+            g_ptr_array_add(argv, g_strdup("--mcp-config"));
+            g_ptr_array_add(argv, g_steal_pointer(&workspace_mcp));
+        }
+    }
     /* Additive, like the claude-code client: no --strict-mcp-config, so
-     * the workspace's own servers survive. */
+     * the workspace's own servers survive (unless confined, above). */
     if (mcp_config_path != NULL && mcp_config_path[0] != '\0')
     {
         g_ptr_array_add(argv, g_strdup("--mcp-config"));
@@ -2839,9 +2871,11 @@ ai_claude_tmux_client_chat_sync_real(
         g_free(g_steal_pointer(&prompt_text));
         prompt_text = with_system;
     }
-    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) ||
+        ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
     {
-        /* Tools off: the pasted text must not drive the TUI itself. */
+        /* Tools off or confined: the pasted text must not drive the TUI
+         * itself -- "!" there is a shell no tool flag takes away. */
         gchar *guarded = ai_claude_tmux_client_guard_prompt(prompt_text);
 
         g_free(prompt_text);
@@ -2878,6 +2912,15 @@ ai_claude_tmux_client_chat_sync_real(
         /* Tools off: deny Read and the rest, so an `@path` in the prompt
          * is not expanded into the file (see ai_claude_no_tools_settings). */
         gchar *merged = ai_claude_no_tools_settings(settings_json, error);
+        if (merged == NULL) return NULL;
+        g_free(settings_json);
+        settings_json = merged;
+    }
+    else if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /* Confined: the shell and file tools denied in the settings too. */
+        gchar *merged = ai_claude_deny_settings(settings_json,
+                                                AI_CLAUDE_CONFINE_DENY, error);
         if (merged == NULL) return NULL;
         g_free(settings_json);
         settings_json = merged;
@@ -2957,7 +3000,8 @@ ai_claude_tmux_client_chat_sync_real(
             ai_cli_client_get_effort_level(AI_CLI_CLIENT(self)),
             self->skip_permissions,
             self->mcp_config_path, self->permission_mode,
-            ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)));
+            ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)),
+            ai_cli_client_confined_internal(AI_CLI_CLIENT(self)));
         {
             const AiAgentEndpoint *endpoint =
                 ai_cli_client_get_tool_endpoint(AI_CLI_CLIENT(self));
@@ -3704,7 +3748,8 @@ tmux_steer_blocking(
 
     /* Tools off: a steer is pasted into the same TUI, so it is guarded
      * the same way as the turn's prompt. */
-    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) ||
+        ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
     {
         guarded = ai_claude_tmux_client_guard_prompt(text);
         text = guarded;

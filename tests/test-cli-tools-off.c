@@ -307,7 +307,7 @@ test_claude_tmux_argv(void)
 		"/s.json", "sonnet", NULL, TRUE, "/mcp.json", "plan");
 	full_off = ai_claude_tmux_client_build_session_argv_full(
 		"tmux", "sock", "sess", "/w", "/usr/bin/claude", FALSE, "sid",
-		"/s.json", "sonnet", NULL, TRUE, "/mcp.json", "plan", FALSE);
+		"/s.json", "sonnet", NULL, TRUE, "/mcp.json", "plan", FALSE, FALSE);
 
 	/* tools-disabled FALSE builds exactly what it always did. */
 	g_assert_cmpuint(plain->len, ==, full_off->len);
@@ -319,7 +319,7 @@ test_claude_tmux_argv(void)
 	/* TRUE: the tools-off flags, and nothing that grants a tool. */
 	on = ai_claude_tmux_client_build_session_argv_full(
 		"tmux", "sock", "sess", "/w", "/usr/bin/claude", FALSE, "sid",
-		"/s.json", "sonnet", NULL, TRUE, "/mcp.json", "plan", TRUE);
+		"/s.json", "sonnet", NULL, TRUE, "/mcp.json", "plan", TRUE, FALSE);
 	argv = (gchar **)on->pdata;
 	g_assert_cmpstr(argv_value(argv, "--tools"), ==, "");
 	g_assert_cmpint(argv_index(argv, "--strict-mcp-config"), >=, 0);

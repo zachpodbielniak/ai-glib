@@ -279,6 +279,7 @@ typedef struct
     gchar    *config_dir;      /* the account's directory, or NULL */
     gint     *cgroup_procs;
     gboolean  tools_disabled;  /* run with no tools, or refuse to run */
+    gboolean  confine_tools;   /* no host shell/file tools, or refuse */
     /*
      * Strong refs on every subprocess spawn returned. Dispose steals
      * the array and kills the live ones from a worker. The lock covers
@@ -379,6 +380,7 @@ enum
     PROP_FORK_SESSION,
     PROP_TURN_SUFFIX,
     PROP_TOOLS_DISABLED,
+    PROP_CONFINE_TOOLS,
     N_PROPS
 };
 
@@ -572,6 +574,9 @@ ai_cli_client_get_property(
         case PROP_TOOLS_DISABLED:
             g_value_set_boolean(value, priv->tools_disabled);
             break;
+        case PROP_CONFINE_TOOLS:
+            g_value_set_boolean(value, priv->confine_tools);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
@@ -646,6 +651,10 @@ ai_cli_client_set_property(
         case PROP_TOOLS_DISABLED:
             ai_cli_client_set_tools_disabled(AI_CLI_CLIENT(object),
                                              g_value_get_boolean(value));
+            break;
+        case PROP_CONFINE_TOOLS:
+            ai_cli_client_set_confine_tools(AI_CLI_CLIENT(object),
+                                            g_value_get_boolean(value));
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -969,6 +978,41 @@ ai_cli_client_class_init(AiCliClientClass *klass)
         g_param_spec_boolean("tools-disabled",
                              "Tools Disabled",
                              "Run the CLI with no tools, or refuse to run it",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+                             G_PARAM_EXPLICIT_NOTIFY);
+
+    /**
+     * AiCliClient:confine-tools:
+     *
+     * Take away the CLI's own tools that act on this machine -- its
+     * shell, its file readers and writers, its subagents and its web
+     * fetch -- while leaving the MCP servers the host configured for
+     * the session.  A host that gives the agent a computer of its own
+     * (a container, a VM) and serves file and shell tools that run
+     * there sets this, so the agent's work happens in that computer and
+     * not on the machine the CLI runs on.
+     *
+     * Unlike #AiCliClient:tools-disabled the model keeps tools: the MCP
+     * servers named by the session (for Claude Code, the working
+     * directory's `.mcp.json` and the client's own MCP config; every
+     * other MCP source is dropped).  Each class maps the switch to its
+     * CLI's own static flags; docs/confine-tools.org lists them.
+     *
+     * Only a class that can guarantee it honours this
+     * (ai_cli_client_can_confine_tools()) runs with it set; any other
+     * refuses to start the CLI at all, with %AI_ERROR_INVALID_REQUEST
+     * and the reason from ai_cli_client_get_confine_tools_refusal(),
+     * rather than start it with its tools.  With tools-disabled also
+     * set, tools-disabled wins: no tools at all is stricter.
+     *
+     * Since: 0.23.0
+     */
+    properties[PROP_CONFINE_TOOLS] =
+        g_param_spec_boolean("confine-tools",
+                             "Confine Tools",
+                             "Run the CLI without its own host shell and "
+                             "file tools, or refuse to run it",
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
                              G_PARAM_EXPLICIT_NOTIFY);
@@ -6214,11 +6258,140 @@ ai_cli_client_check_tools_internal(
     AiCliClientPrivate *priv;
 
     priv = ai_cli_client_get_instance_private(self);
-    if (!priv->tools_disabled || AI_CLI_CLIENT_GET_CLASS(self)->can_disable_tools)
+    if (priv->tools_disabled)
+    {
+        /* Stricter than confinement, so it decides alone when set. */
+        if (AI_CLI_CLIENT_GET_CLASS(self)->can_disable_tools)
+            return TRUE;
+        g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                    "%s cannot be run with its tools turned off, so it was "
+                    "not started (tools-disabled is set)",
+                    G_OBJECT_TYPE_NAME(self));
+        return FALSE;
+    }
+    if (!priv->confine_tools || AI_CLI_CLIENT_GET_CLASS(self)->can_confine_tools)
         return TRUE;
     g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                "%s cannot be run with its tools turned off, so it was not "
-                "started (tools-disabled is set)",
-                G_OBJECT_TYPE_NAME(self));
+                "%s cannot confine its own tools, so it was not started "
+                "(confine-tools is set): %s",
+                G_OBJECT_TYPE_NAME(self),
+                ai_cli_client_get_confine_tools_refusal(self));
     return FALSE;
+}
+
+/**
+ * ai_cli_client_can_confine_tools:
+ * @self: an #AiCliClient
+ *
+ * Whether this CLI can be run with #AiCliClient:confine-tools in a way
+ * ai-glib can guarantee: its own shell, file and web-fetch tools taken
+ * away by the CLI's own static flags, MCP tools kept.  A class datum
+ * (#AiCliClientClass.can_confine_tools).
+ *
+ * Claude Code, claude-tmux, Grok Build and OpenCode can.  Codex, Cursor,
+ * Antigravity and ACP cannot; ai_cli_client_get_confine_tools_refusal()
+ * says why for each.  docs/confine-tools.org has the flags and the CLI
+ * versions they were checked against.
+ *
+ * Returns: %TRUE when confine-tools is honoured
+ *
+ * Since: 0.23.0
+ */
+gboolean
+ai_cli_client_can_confine_tools(AiCliClient *self)
+{
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+
+    return AI_CLI_CLIENT_GET_CLASS(self)->can_confine_tools;
+}
+
+/**
+ * ai_cli_client_get_confine_tools_refusal:
+ * @self: an #AiCliClient
+ *
+ * Why this CLI cannot honour #AiCliClient:confine-tools, in a sentence
+ * a person can act on.  A class datum
+ * (#AiCliClientClass.confine_tools_refusal).
+ *
+ * Returns: (transfer none) (nullable): the reason, or %NULL when
+ *   ai_cli_client_can_confine_tools() is %TRUE
+ *
+ * Since: 0.23.0
+ */
+const gchar *
+ai_cli_client_get_confine_tools_refusal(AiCliClient *self)
+{
+    AiCliClientClass *klass;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+
+    klass = AI_CLI_CLIENT_GET_CLASS(self);
+    if (klass->can_confine_tools)
+        return NULL;
+    /* A class that never said is refused all the same, with a reason. */
+    return klass->confine_tools_refusal != NULL
+        ? klass->confine_tools_refusal
+        : "ai-glib has no verified way to take this CLI's own tools away";
+}
+
+/**
+ * ai_cli_client_get_confine_tools:
+ * @self: an #AiCliClient
+ *
+ * Gets #AiCliClient:confine-tools.
+ *
+ * Returns: %TRUE when the CLI is to run without its own host tools
+ *
+ * Since: 0.23.0
+ */
+gboolean
+ai_cli_client_get_confine_tools(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->confine_tools;
+}
+
+/**
+ * ai_cli_client_set_confine_tools:
+ * @self: an #AiCliClient
+ * @confine: whether to take the CLI's own host tools away
+ *
+ * Sets #AiCliClient:confine-tools.  Setting it on a class that cannot
+ * honour it is allowed, and makes every later run fail before the CLI
+ * is started: the switch never silently does nothing.
+ *
+ * Since: 0.23.0
+ */
+void
+ai_cli_client_set_confine_tools(
+    AiCliClient *self,
+    gboolean     confine
+){
+    AiCliClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+    priv = ai_cli_client_get_instance_private(self);
+    confine = confine != FALSE;
+    if (priv->confine_tools == confine)
+        return;
+    priv->confine_tools = confine;
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_CONFINE_TOOLS]);
+}
+
+/*
+ * ai_cli_client_confined_internal:
+ *
+ * Whether a class's argv builder should apply its confine mapping: set,
+ * and not overridden by the stricter tools-disabled.
+ */
+gboolean
+ai_cli_client_confined_internal(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->confine_tools && !priv->tools_disabled;
 }

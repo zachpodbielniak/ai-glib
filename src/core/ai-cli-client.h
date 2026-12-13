@@ -260,6 +260,23 @@ struct _AiCliClientClass
      * LP64 (0.19.0 is a minor bump).  Since: 0.19.0
      */
     gboolean can_disable_tools;
+
+    /*
+     * Whether this CLI honours #AiCliClient:confine-tools: its own shell,
+     * file and web-fetch tools can be taken away by its own flags while
+     * MCP tools stay.  FALSE unless a class sets it; a FALSE class
+     * refuses to run with confine-tools set.  It sits in the padding
+     * after can_disable_tools on LP64 targets.  Since: 0.23.0
+     */
+    gboolean can_confine_tools;
+
+    /*
+     * Why a class that cannot confine its tools cannot, as a sentence for
+     * a person (static).  Read through
+     * ai_cli_client_get_confine_tools_refusal().  Appended, so the class
+     * grows by a word on LP64 (0.23.0 is a minor bump).  Since: 0.23.0
+     */
+    const gchar *confine_tools_refusal;
 };
 
 AiConfig *
@@ -270,6 +287,21 @@ ai_cli_client_can_disable_tools(AiCliClient *self);
 
 gboolean
 ai_cli_client_get_tools_disabled(AiCliClient *self);
+
+gboolean
+ai_cli_client_can_confine_tools(AiCliClient *self);
+
+const gchar *
+ai_cli_client_get_confine_tools_refusal(AiCliClient *self);
+
+gboolean
+ai_cli_client_get_confine_tools(AiCliClient *self);
+
+void
+ai_cli_client_set_confine_tools(
+    AiCliClient *self,
+    gboolean     confine
+);
 
 void
 ai_cli_client_set_tools_disabled(

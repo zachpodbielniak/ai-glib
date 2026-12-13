@@ -1,0 +1,102 @@
+#+title: Confined tools (AiCliClient:confine-tools)
+#+description: Taking a CLI agent's own host shell and file tools away while it keeps its MCP tools
+#+authors: ai-glib
+#+categories: providers, security
+#+created: 2026-12-13T00:00:00-05:00
+#+updated: 2026-12-13T00:00:00-05:00
+#+version: 0.23.0
+
+* What it is
+
+A CLI agent (Claude Code, Grok Build, OpenCode, ...) runs its own tools in its own process, on the machine the CLI runs on: its shell, its file readers and writers, its subagents, its web fetch. A host that gives the agent a computer of its own -- a container, a VM -- and serves file and shell tools that run *there* (as MCP tools) wants the agent to use those and nothing else. =AiCliClient:confine-tools= asks the CLI for exactly that: its own host tools taken away, the MCP servers the host configured for the session kept.
+
+It sits between the two existing modes:
+
+| Mode                       | Built-in shell and file tools | MCP tools                         | Permission mode            |
+|----------------------------+-------------------------------+-----------------------------------+----------------------------|
+| default                    | yes                           | every source the CLI reads        | the caller's               |
+| =confine-tools=            | no                            | the session's own servers         | the caller's (bypass kept) |
+| =tools-disabled=           | no                            | none                              | none emitted               |
+
+With both set, =tools-disabled= wins: no tools at all is stricter.
+
+* The API
+
+- =AiCliClient:confine-tools= (boolean, default =FALSE=), =ai_cli_client_get_confine_tools()=, =ai_cli_client_set_confine_tools()=.
+- =ai_cli_client_can_confine_tools()= -- a class datum (=AiCliClientClass.can_confine_tools=).
+- =ai_cli_client_get_confine_tools_refusal()= -- why a class cannot, as a sentence for a person (=AiCliClientClass.confine_tools_refusal=); =NULL= when it can.
+
+Setting the switch on a class that cannot honour it is allowed, and every later run then fails before anything is started, with =AI_ERROR_INVALID_REQUEST= naming the class and the reason ("AiCodexCliClient cannot confine its own tools, so it was not started (confine-tools is set): codex has no switch ..."). The check is made where =tools-disabled='s is: in =ai_cli_client_spawn()= and before a class's own =chat_sync= override. The switch never silently does nothing.
+
+A host should ask =ai_cli_client_can_confine_tools()= of every CLI an agent may run on -- its primary and every fallback -- before it starts the agent, and refuse there, where it can name the agent.
+
+* Per CLI
+
+** Claude Code (=claude-code=)
+
+Checked against claude 2.1.346 with a stub MCP server and the real model.
+
+- =--tools ToolSearch,TodoWrite=: every other built-in is removed from the model's tool list -- hidden, not refused. The caller's =tools= property is ignored (naming =Bash= there would hand it back). ToolSearch stays because it is how Claude Code reaches MCP tools it defers; with 121 MCP tools and =--tools ""= the session listed them directly, but a default that defers them would leave a confined agent unable to load its own tools.
+- =--disallowedTools= the caller's list plus =Bash,BashOutput,KillShell,Read,Write,Edit,MultiEdit,NotebookEdit,Glob,Grep,LS,Task,Agent,WebFetch,PowerShell,Monitor=. A flag, so an unknown name is harmless.
+- =--settings=: the caller's settings (hooks included) with deny rules for =Bash=, =Read=, =Write=, =Edit=, =NotebookEdit=, =Glob=, =Grep=, =WebFetch= and =Task= merged into =permissions.deny=. Kept to well-known names: claude ignores a settings file that fails validation, and that would take the caller's own hooks with it. The =Read= rule also stops an =@path= in a prompt from being expanded into the file.
+- =--strict-mcp-config=, then =--mcp-config <working-directory>/.mcp.json= (when it exists) and =--mcp-config <mcp-config-path>=. Claude finds the working directory's =.mcp.json= by itself, but strict mode drops it, so it is named. Every other source -- the user's =~/.claude.json=, plugins, settings files -- is dropped: a server there is a host process the operator configured for their own use.
+- The permission flags (=--dangerously-skip-permissions= for an unattended host) stay, so an MCP call does not wait on a prompt nobody answers. A deny rule beats every permission mode, bypass included.
+- The re-prompt (the "summarise what you did" retry) goes through the same function, =emit_tool_access_args()=. Before 0.23.0 it emitted the permission flags and MCP config whatever the mode, so a retried tools-off turn was not tools off.
+
+** claude-tmux
+
+The same flags in the session argv (=ai_claude_tmux_client_build_session_argv_full()=, new =confine_tools= argument), the same deny rules merged into the settings file, and the pasted prompt and every steer go through =ai_claude_tmux_client_guard_prompt()=. The TUI's own =!= runs a shell command directly, and no tool flag removes it; the guard puts a header line in front of a prompt that begins with =!= or =/=.
+
+** Grok Build (=grok-build=)
+
+Checked against grok 1.0.106 with a stub MCP server and the real model.
+
+- =--tools todo_write=: the model's tool list was =todo_write=, =search_tool= and =use_tool=. The last two are the MCP gateways =--tools= does not cover, so MCP tools stay reachable; =bash=, =read=, =edit= and =grep= are hidden, not refused. The caller's =tools= is ignored.
+- =--deny Bash --deny Read(/**) --deny Edit(/**) --deny Grep(/**) --deny WebFetch=, after the caller's own deny rules. Deny rules hold under =bypassPermissions=. Read and Grep are scoped to paths on purpose: =--deny Read= unscoped also refused =search_tool= ("deny rule on read"), and a confined agent then cannot find its own tools.
+- =--no-subagents=: a subagent is another set of the same tools.
+- The permission mode the caller set stays.
+- *Gap:* MCP servers in the user's own grok config (=$GROK_HOME/config.toml=, and the Claude-compatible =~/.claude.json=) are not removed; grok has no switch for that. Run confined agents on an account directory (=config-dir=) whose config names no host MCP server.
+
+** OpenCode (=opencode=)
+
+Not checked against a live opencode (none was installed where this was written); =tests/test-cli-confine-tools.c= pins the config. The shape is the tools-off one with lists in place of ="*"=:
+
+- =--agent ai-glib-confined-<32 hex>=, a fresh name each run, defined in =OPENCODE_CONFIG_CONTENT= at spawn: =tools= with =bash=, =edit=, =write=, =read=, =glob=, =grep=, =list=, =patch=, =multiedit=, =webfetch=, =task= and =lsp= false, and =permission= with =bash=, =edit=, =read=, =glob=, =grep=, =list=, =webfetch=, =task=, =external_directory= and =lsp= denied -- in the agent and at the top level. An agent's rules are evaluated after the global ones, last match wins, which is why the agent is ours: a configured agent of the caller's could re-grant bash in its own block.
+- =OPENCODE_PERMISSION= holds the same denials; =OPENCODE_DISABLE_PROJECT_CONFIG=1= keeps the working directory's =opencode.json= out; =--pure= keeps plugins (code that runs on this machine) out.
+- =--auto= stays, so MCP calls are approved. MCP servers come from =OPENCODE_CONFIG= (the tool endpoint), which is left alone; MCP tools are named =<server>_<tool>= and appear in neither list.
+- =--attach= and =--command= are refused, as with tools off.
+
+** Refused
+
+| CLI                    | Reason (=ai_cli_client_get_confine_tools_refusal()=)                                                                                                                         |
+|------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Codex (=codex-cli=)    | No switch removes =apply_patch=, which edits files on this machine, and its sandbox limits writes but still reads every file the user can.                                     |
+| Cursor (=cursor=)      | =cursor-agent= has no switch that takes its shell and file tools away (its tool list is chosen by Cursor's server); Cursor's CLI was folded into Grok Build -- use =grok-build=. |
+| Antigravity (=agy=)    | No verified tool list or deny rule; its documented permission settings are reported to be undone by =--dangerously-skip-permissions=.                                         |
+| ACP (=acp=)            | An ACP agent runs its own tools in its own process, and the protocol has no way to ask it not to.                                                                            |
+
+*** Codex, in more detail
+
+Codex can turn its shell off (=features.shell_tool=false=), and its bubblewrap sandbox is real. But =apply_patch= has no switch, and both sandbox modes that let it work (=workspace-write=, =read-only=) still let it read every file the user can. Pinning =writable_roots= to a task checkout would leave the agent editing a checkout on the host and reading the host, which is the thing confinement is for not doing. Refused rather than half-confined; revisit when codex can remove =apply_patch= or fence reads.
+
+* Hidden or refused
+
+Measured with the real CLIs:
+
+| CLI         | Shell             | File read / write | Web fetch |
+|-------------+-------------------+-------------------+-----------|
+| claude-code | hidden            | hidden            | hidden    |
+| grok-build  | hidden            | hidden            | hidden    |
+
+"Hidden" means the tool is not in the model's tool list (Claude Code's =init= event, grok's =init= event), so the model does not spend a turn on it. The deny rules are the second layer for a call a model makes anyway.
+
+* Tests
+
+=tests/test-cli-confine-tools.c=:
+
+- =/cli-confine-tools/can-confine=: the class table, and a reason for every class that cannot.
+- =/cli-confine-tools/refused=, =/refused-only-when-set=: Codex, Cursor, Antigravity and ACP refuse to start, with their own reason; unset, they run.
+- =/cli-confine-tools/claude-code/argv=: the built-in list, the disallowed list, the deny rules in the caller's settings, exactly two =--mcp-config= (workspace and session), one =--strict-mcp-config=, skip-permissions kept; nothing changes with the switch off.
+- =/cli-confine-tools/claude-code/tools-disabled-wins=, =/claude-tmux/argv=, =/grok-build/argv=, =/opencode/argv=, =/opencode/spawn=.
+
+See also [[file:effort-tools-local.org][effort-tools-local.org]] (tools off) and the provider pages under =docs/providers/=.
