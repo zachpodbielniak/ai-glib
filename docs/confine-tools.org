@@ -28,6 +28,8 @@ With both set, =tools-disabled= wins: no tools at all is stricter.
 
 Setting the switch on a class that cannot honour it is allowed, and every later run then fails before anything is started, with =AI_ERROR_INVALID_REQUEST= naming the class and the reason ("AiCodexCliClient cannot confine its own tools, so it was not started (confine-tools is set): codex has no switch ..."). The check is made where =tools-disabled='s is: in =ai_cli_client_spawn()= and before a class's own =chat_sync= override. The switch never silently does nothing.
 
+Inspect the confined command line with =ai -p claude-code --set confine-tools=true --dry-run "hi"= (or =-p grok-build=, =-p opencode=). A dry run prints the argv of a class that cannot confine as well; only a real run is refused.
+
 A host should ask =ai_cli_client_can_confine_tools()= of every CLI an agent may run on -- its primary and every fallback -- before it starts the agent, and refuse there, where it can name the agent.
 
 * Per CLI
