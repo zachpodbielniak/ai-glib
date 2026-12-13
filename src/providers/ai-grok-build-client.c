@@ -391,6 +391,53 @@ emit_permission_args(AiGrokBuildClient *self, GPtrArray *args)
         }
     }
 
+    if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * Confined (#AiCliClient:confine-tools).  Checked against grok
+         * 1.0.106 with a stub MCP server and the real model:
+         *
+         * - `--tools todo_write` leaves todo_write as the only built-in;
+         *   the model's tool list was todo_write, search_tool and
+         *   use_tool, the last two being the MCP gateways --tools does
+         *   not cover, so MCP tools stay reachable.  bash, read, edit and
+         *   grep are hidden, not refused.
+         * - The deny rules are the second layer, and they hold under
+         *   bypassPermissions.  Read and Grep are scoped to paths:
+         *   `--deny Read` unscoped also refused search_tool ("deny rule
+         *   on read"), which leaves a confined agent unable to find its
+         *   own tools.  Read scoped to the root ("/" and "**") did not.
+         * - --no-subagents: a subagent is another set of the same tools.
+         *
+         * The caller's `tools` is ignored -- naming bash there would hand
+         * it back -- and its allow and deny rules still apply; a deny
+         * rule beats any allow rule.  MCP servers in the user's own grok
+         * config (or ~/.claude.json) are not removed: grok has no switch
+         * for that, which docs/confine-tools.org states.
+         */
+        static const gchar * const confine_deny[] = {
+            "Bash", "Read(/**)", "Edit(/**)", "Grep(/**)", "WebFetch", NULL
+        };
+        guint i;
+
+        if (self->tools != NULL && self->tools[0] != '\0')
+            g_message("grok-build: confine-tools is set; ignoring the "
+                      "tools property '%s'", self->tools);
+        g_ptr_array_add(args, g_strdup("--tools"));
+        g_ptr_array_add(args, g_strdup("todo_write"));
+        emit_rule_flag(args, "--allow", self->allowed_tools);
+        if (self->host_mcp_granted)
+            emit_rule_flag(args, "--allow", "MCPTool(ai_host__*)");
+        emit_rule_flag(args, "--deny", self->disallowed_tools);
+        for (i = 0; confine_deny[i] != NULL; i++)
+        {
+            g_ptr_array_add(args, g_strdup("--deny"));
+            g_ptr_array_add(args, g_strdup(confine_deny[i]));
+        }
+        g_ptr_array_add(args, g_strdup("--no-subagents"));
+        return;
+    }
+
     if (self->tools != NULL) {
         g_ptr_array_add(args, g_strdup("--tools"));
         g_ptr_array_add(args, g_strdup(self->tools));
@@ -1817,6 +1864,9 @@ ai_grok_build_client_class_init(AiGrokBuildClientClass *klass)
     cli_class->searches_tools = TRUE;
     /* Tools off is honoured; see emit_permission_args(). */
     cli_class->can_disable_tools = TRUE;
+    /* --tools todo_write, deny rules and --no-subagents; see
+     * emit_permission_args(). */
+    cli_class->can_confine_tools = TRUE;
     cli_class->build_argv          = ai_grok_build_client_build_argv;
     cli_class->build_stdin         = ai_grok_build_client_build_stdin;
     cli_class->parse_json_output   = ai_grok_build_client_parse_json_output;

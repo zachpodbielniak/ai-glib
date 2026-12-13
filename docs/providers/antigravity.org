@@ -391,3 +391,7 @@ When the selected agent model ends in =-low=, =-medium= or =-high=, that encoded
 * Tools off: not supported
 
 =ai_cli_client_can_disable_tools()= is =FALSE=, so with =tools-disabled= set every run is refused before agy starts. agy 1.2.1 has no tool list, deny rule or no-MCP option: =--mode= takes =accept-edits= or =plan=, and plan mode still reads files. Its backend protocol cannot be checked against a local stub. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client cannot honour =AiCliClient:confine-tools=: a run with it set is refused before anything starts, with the reason =ai_cli_client_get_confine_tools_refusal()= gives. See [[file:../confine-tools.org][confine-tools.org]].

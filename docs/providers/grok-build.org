@@ -660,3 +660,7 @@ Two layers, each enough on its own against grok 1.0.106 with a loopback API stub
 - =--deny '*'= is a permission rule on every tool, MCP tools included; it wins over =--allow=, =--always-approve= and =bypassPermissions=, and stops grok expanding an =@path= in the prompt into the file.
 
 The first layer would fail open if =todo_write= were renamed (an unknown =--tools= name restricts nothing, with a warning); the deny rule would still hold. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client honours =AiCliClient:confine-tools=: its own shell, file and web-fetch tools are taken away by its own flags while the MCP servers the session names stay. The exact flags, the CLI version they were checked against and the gaps are in [[file:../confine-tools.org][confine-tools.org]].

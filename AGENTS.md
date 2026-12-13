@@ -762,6 +762,27 @@ reads it from a probe client. It occupies the LP64 padding after
 `check_exit_status`, so the class size is unchanged on 64-bit targets. Set it
 only after checking the CLI's current release; cite the evidence in a comment.
 
+### Confined tools (`confine-tools`)
+
+`AiCliClient:confine-tools` takes the CLI's own host shell, file and
+web-fetch tools away and keeps the MCP servers the session names
+(docs/confine-tools.org). It is the middle of three modes: default,
+confined, tools off; tools-disabled wins when both are set. Three rules:
+
+- **A class datum, with a reason.** `can_confine_tools` and
+  `confine_tools_refusal` sit on `AiCliClientClass`; a class that cannot
+  must say why, because a host shows the sentence to a person.
+  `ai_cli_client_check_tools_internal()` refuses both switches at every
+  launch, so neither silently does nothing.
+- **Hidden beats refused, and never cut the MCP gateways.** The built-in
+  allowlist (`--tools`) is the first layer; deny rules are the second. For
+  grok an unscoped `--deny Read` also refused `search_tool`, which left the
+  agent unable to find its own tools -- path-scope file rules.
+- **Strict MCP keeps the workspace file.** `--strict-mcp-config` drops the
+  `.mcp.json` claude would find by itself, so a confined claude names it
+  with `--mcp-config`. `emit_tool_access_args()` is the one place the
+  one-shot and re-prompt argv decide tool access.
+
 ### Usage limits, rate limits and sign-out (`ai-cli-limit-private.h`)
 
 A CLI provider other than claude-code registers a phrase table from its

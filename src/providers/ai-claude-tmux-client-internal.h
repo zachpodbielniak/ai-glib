@@ -64,7 +64,12 @@ ai_claude_tmux_client_build_session_argv(
 
 /*
  * As ai_claude_tmux_client_build_session_argv(); @tools_disabled emits
- * the tools-off flags in place of the permission and MCP flags.
+ * the tools-off flags in place of the permission and MCP flags, and
+ * @confine_tools (#AiCliClient:confine-tools, ignored when
+ * @tools_disabled is set) keeps the permission flags but limits the
+ * built-ins and the MCP servers: `--tools`, `--disallowedTools`,
+ * `--strict-mcp-config` and an explicit `--mcp-config` for @cwd's
+ * `.mcp.json` and @mcp_config_path.
  */
 GPtrArray *
 ai_claude_tmux_client_build_session_argv_full(
@@ -81,11 +86,13 @@ ai_claude_tmux_client_build_session_argv_full(
     gboolean     skip_permissions,
     const gchar *mcp_config_path,
     const gchar *permission_mode,
-    gboolean     tools_disabled
+    gboolean     tools_disabled,
+    gboolean     confine_tools
 );
 
-/* The prompt as pasted with tools off: no control characters, and never
- * beginning with a TUI command character ("!", "/"). */
+/* The prompt as pasted with tools off or confined: no control
+ * characters, and never beginning with a TUI command character ("!",
+ * "/") -- "!" is the TUI's own shell, which no tool flag removes. */
 gchar *
 ai_claude_tmux_client_guard_prompt(const gchar *text);
 

@@ -293,6 +293,178 @@ opencode_no_tools_config(const gchar *agent)
 }
 
 /*
+ * The built-in tools and permissions a confined opencode run takes away.
+ * The tool names are opencode's own (`tools:`), the permission names its
+ * permission keys; MCP tools are named <server>_<tool> and appear in
+ * neither list, so they keep the default (allowed, and approved by
+ * --auto).  external_directory is denied as well, so a file path outside
+ * the project is refused even by a tool this list missed.
+ */
+static const gchar * const AI_OPENCODE_CONFINE_TOOLS[] = {
+    "bash", "edit", "write", "read", "glob", "grep", "list", "patch",
+    "multiedit", "webfetch", "task", "lsp", NULL
+};
+
+static const gchar * const AI_OPENCODE_CONFINE_PERMISSIONS[] = {
+    "bash", "edit", "read", "glob", "grep", "list", "webfetch", "task",
+    "external_directory", "lsp", NULL
+};
+
+/*
+ * opencode_confine_config:
+ * @agent: the agent name from argv
+ *
+ * The OPENCODE_CONFIG_CONTENT of a confined run: @agent, a primary agent
+ * with each of AI_OPENCODE_CONFINE_TOOLS off and each permission in
+ * AI_OPENCODE_CONFINE_PERMISSIONS denied, and the same two at the top
+ * level -- the shape opencode_no_tools_config() uses, with lists in
+ * place of "*" so MCP tools stay.  An agent's rules are evaluated after
+ * the global ones and last match wins, which is why the agent is a
+ * fresh one of ours: a configured agent of the caller's could re-grant
+ * bash in its own block.
+ *
+ * Returns: (transfer full): the JSON
+ */
+static gchar *
+opencode_confine_config(const gchar *agent)
+{
+    g_autoptr(JsonBuilder) builder = json_builder_new();
+    g_autoptr(JsonNode) root = NULL;
+    gint pass;
+    guint i;
+
+    json_builder_begin_object(builder);
+    for (pass = 0; pass < 2; pass++)
+    {
+        /* pass 0: the top level; pass 1: inside agent.<name>. */
+        if (pass == 1)
+        {
+            json_builder_set_member_name(builder, "agent");
+            json_builder_begin_object(builder);
+            json_builder_set_member_name(builder, agent);
+            json_builder_begin_object(builder);
+            json_builder_set_member_name(builder, "mode");
+            json_builder_add_string_value(builder, "primary");
+        }
+        json_builder_set_member_name(builder, "tools");
+        json_builder_begin_object(builder);
+        for (i = 0; AI_OPENCODE_CONFINE_TOOLS[i] != NULL; i++)
+        {
+            json_builder_set_member_name(builder, AI_OPENCODE_CONFINE_TOOLS[i]);
+            json_builder_add_boolean_value(builder, FALSE);
+        }
+        json_builder_end_object(builder);
+        json_builder_set_member_name(builder, "permission");
+        json_builder_begin_object(builder);
+        for (i = 0; AI_OPENCODE_CONFINE_PERMISSIONS[i] != NULL; i++)
+        {
+            json_builder_set_member_name(builder, AI_OPENCODE_CONFINE_PERMISSIONS[i]);
+            json_builder_add_string_value(builder, "deny");
+        }
+        json_builder_end_object(builder);
+        if (pass == 1)
+        {
+            json_builder_end_object(builder);
+            json_builder_end_object(builder);
+        }
+    }
+    json_builder_end_object(builder);
+    root = json_builder_get_root(builder);
+    return json_to_string(root, FALSE);
+}
+
+/*
+ * opencode_confine_permission_env:
+ *
+ * OPENCODE_PERMISSION for a confined run: the denials alone, as a JSON
+ * object.  It replaces the caller's rules for this run; an allow rule
+ * could not have helped a confined agent, and a deny is the point.
+ *
+ * Returns: (transfer full): the JSON
+ */
+static gchar *
+opencode_confine_permission_env(void)
+{
+    g_autoptr(JsonBuilder) builder = json_builder_new();
+    g_autoptr(JsonNode) root = NULL;
+    guint i;
+
+    json_builder_begin_object(builder);
+    for (i = 0; AI_OPENCODE_CONFINE_PERMISSIONS[i] != NULL; i++)
+    {
+        json_builder_set_member_name(builder, AI_OPENCODE_CONFINE_PERMISSIONS[i]);
+        json_builder_add_string_value(builder, "deny");
+    }
+    json_builder_end_object(builder);
+    root = json_builder_get_root(builder);
+    return json_to_string(root, FALSE);
+}
+
+/*
+ * opencode_apply_confine:
+ * @self: an opencode client with #AiCliClient:confine-tools set
+ * @argv: the command about to run
+ * @launcher: its launcher
+ * @error: return location for a #GError
+ *
+ * As opencode_apply_no_tools(), for a confined run: the fresh agent
+ * emit_execution_args() named must be there, and is defined here in
+ * OPENCODE_CONFIG_CONTENT; OPENCODE_DISABLE_PROJECT_CONFIG keeps the
+ * working directory's opencode.json out.  The MCP servers come from
+ * OPENCODE_CONFIG (the tool endpoint), which this leaves alone.  --attach
+ * and --command are refused for the same reasons as with tools off.
+ *
+ * Returns: %TRUE when the launch may go ahead
+ */
+static gboolean
+opencode_apply_confine(
+    AiOpenCodeClient     *self,
+    const gchar * const  *argv,
+    GSubprocessLauncher  *launcher,
+    GError              **error
+){
+    g_autofree gchar *config = NULL;
+    g_autofree gchar *permission = NULL;
+    const gchar *agent = NULL;
+    guint i;
+
+    if (argv[0] == NULL || g_strcmp0(argv[1], "run") != 0)
+        return TRUE;
+    if (self->attach != NULL && self->attach[0] != '\0')
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+            "OpenCode --attach cannot be used with confine-tools: the running server does not read this run's confined config");
+        return FALSE;
+    }
+    if (self->command != NULL && self->command[0] != '\0')
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+            "OpenCode --command cannot be used with confine-tools: a command template can run shell commands");
+        return FALSE;
+    }
+
+    /* The last --agent wins in opencode; it must be ours. */
+    for (i = 1; argv[i] != NULL; i++)
+    {
+        if (g_strcmp0(argv[i], "--agent") == 0 && argv[i + 1] != NULL)
+            agent = argv[++i];
+    }
+    if (agent == NULL || !g_str_has_prefix(agent, AI_OPENCODE_CONFINED_AGENT_PREFIX))
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+            "OpenCode run with confine-tools lacks its confined agent, so it was not started");
+        return FALSE;
+    }
+
+    config = opencode_confine_config(agent);
+    permission = opencode_confine_permission_env();
+    g_subprocess_launcher_setenv(launcher, "OPENCODE_CONFIG_CONTENT", config, TRUE);
+    g_subprocess_launcher_setenv(launcher, "OPENCODE_PERMISSION", permission, TRUE);
+    g_subprocess_launcher_setenv(launcher, "OPENCODE_DISABLE_PROJECT_CONFIG", "1", TRUE);
+    return TRUE;
+}
+
+/*
  * opencode_apply_no_tools:
  * @self: an opencode client with #AiCliClient:tools-disabled set
  * @argv: the command about to run
@@ -403,6 +575,11 @@ ai_opencode_client_spawn(
     launcher = ai_cli_client_create_launcher(client, flags);
     if (ai_cli_client_get_tools_disabled(client) &&
         !opencode_apply_no_tools(self, argv, launcher, error))
+    {
+        return NULL;
+    }
+    if (ai_cli_client_confined_internal(client) &&
+        !opencode_apply_confine(self, argv, launcher, error))
     {
         return NULL;
     }
@@ -543,6 +720,25 @@ emit_execution_args(AiOpenCodeClient *self, GPtrArray *args)
         g_ptr_array_add(args, g_strdup("--agent"));
         g_ptr_array_add(args, g_strconcat(AI_OPENCODE_NO_TOOLS_AGENT_PREFIX, hex, NULL));
     }
+    else if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * Confined: an agent of our own, defined at spawn with the shell,
+         * file and fetch tools off and denied (opencode_confine_config()),
+         * fresh each time for the same reason as the tools-off agent.
+         */
+        g_autofree gchar *uuid = g_uuid_string_random();
+        g_autofree gchar *hex = NULL;
+        gchar **parts = g_strsplit(uuid, "-", -1);
+
+        hex = g_strjoinv("", parts);
+        g_strfreev(parts);
+        if (self->agent != NULL && self->agent[0] != '\0')
+            g_message("opencode: confine-tools is set; running as a "
+                      "confined agent instead of '%s'", self->agent);
+        g_ptr_array_add(args, g_strdup("--agent"));
+        g_ptr_array_add(args, g_strconcat(AI_OPENCODE_CONFINED_AGENT_PREFIX, hex, NULL));
+    }
     else if (self->agent != NULL && self->agent[0] != '\0')
     {
         g_ptr_array_add(args, g_strdup("--agent"));
@@ -601,8 +797,10 @@ emit_execution_args(AiOpenCodeClient *self, GPtrArray *args)
     }
 
     /* Global opencode flags; accepted after the `run` subcommand.  Tools
-     * off always runs --pure: no external plugin is loaded. */
-    if (self->pure || ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+     * off and confined always run --pure: no external plugin is loaded,
+     * and a plugin is code that runs on this machine. */
+    if (self->pure || ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) ||
+        ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
     {
         g_ptr_array_add(args, g_strdup("--pure"));
     }
@@ -1458,6 +1656,13 @@ ai_opencode_client_class_init(AiOpenCodeClientClass *klass)
      * See opencode_apply_no_tools().
      */
     cli_class->can_disable_tools = TRUE;
+    /*
+     * Confined is honoured the same way, with lists in place of "*" so
+     * MCP tools stay: see opencode_apply_confine().  Not checked against
+     * a live opencode on the machine this was written on (none was
+     * installed); tests/test-cli-confine-tools.c pins the config.
+     */
+    cli_class->can_confine_tools = TRUE;
 
     /**
      * AiOpenCodeClient:skip-permissions:

@@ -69,6 +69,10 @@ static const gchar * const AI_CLAUDE_NO_TOOLS_DENY[] = {
     "Read", "Edit", "Write", "Bash", "WebFetch", "WebSearch", NULL
 };
 
+static inline gchar *
+ai_claude_deny_settings(const gchar *settings, const gchar * const *rules,
+                        GError **error);
+
 /*
  * ai_claude_no_tools_settings:
  * @settings: (nullable): the --settings value: inline JSON, a file path,
@@ -84,6 +88,59 @@ static const gchar * const AI_CLAUDE_NO_TOOLS_DENY[] = {
  */
 static inline gchar *
 ai_claude_no_tools_settings(const gchar *settings, GError **error)
+{
+    return ai_claude_deny_settings(settings, AI_CLAUDE_NO_TOOLS_DENY, error);
+}
+
+/*
+ * #AiCliClient:confine-tools for claude (claude-code and claude-tmux).
+ *
+ * The built-ins left in the tool list.  ToolSearch is what reaches MCP
+ * tools Claude Code defers when a session has many (checked against
+ * claude 2.1.346: with 121 MCP tools and `--tools ""` the session still
+ * listed them directly, but a future default that defers them would
+ * leave a confined agent with no way to load its own tools).  Neither
+ * touches the machine.
+ */
+#define AI_CLAUDE_CONFINE_TOOLS "ToolSearch,TodoWrite"
+
+/*
+ * The built-ins named in --disallowedTools.  A flag, so an unknown or
+ * retired name is harmless; the list errs long.  `--tools` already
+ * removes every built-in it does not name, so this is the second layer.
+ */
+#define AI_CLAUDE_CONFINE_DISALLOWED \
+    "Bash,BashOutput,KillShell,Read,Write,Edit,MultiEdit,NotebookEdit," \
+    "Glob,Grep,LS,Task,Agent,WebFetch,PowerShell,Monitor"
+
+/*
+ * The deny rules merged into --settings.  Kept to names claude knows
+ * well: a settings file that fails validation is silently ignored, and
+ * that would take the caller's own hooks (a PreToolUse policy hook) down
+ * with it.  A deny rule beats every allow rule and every permission mode,
+ * bypassPermissions included, and Read also stops an `@path` in a prompt
+ * being expanded into the file.
+ */
+static const gchar * const AI_CLAUDE_CONFINE_DENY[] = {
+    "Bash", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep",
+    "WebFetch", "Task", NULL
+};
+
+/*
+ * ai_claude_deny_settings:
+ * @settings: (nullable): the --settings value: inline JSON, a file path,
+ *   or %NULL
+ * @rules: (array zero-terminated=1): deny rules to merge in
+ * @error: return location for a #GError
+ *
+ * Merges @rules into permissions.deny of @settings, keeping everything
+ * else (hooks, other permissions, sandbox).
+ *
+ * Returns: (transfer full) (nullable): inline JSON, or %NULL on error
+ */
+static inline gchar *
+ai_claude_deny_settings(const gchar *settings, const gchar * const *rules,
+                        GError **error)
 {
     g_autoptr(JsonParser) parser = json_parser_new();
     g_autofree gchar *contents = NULL;
@@ -134,7 +191,7 @@ ai_claude_no_tools_settings(const gchar *settings, GError **error)
     }
 
     /* Append each rule the caller's list does not already carry. */
-    for (i = 0; AI_CLAUDE_NO_TOOLS_DENY[i] != NULL; i++)
+    for (i = 0; rules[i] != NULL; i++)
     {
         gboolean present = FALSE;
 
@@ -143,11 +200,11 @@ ai_claude_no_tools_settings(const gchar *settings, GError **error)
             JsonNode *node = json_array_get_element(deny, j);
 
             if (JSON_NODE_HOLDS_VALUE(node) &&
-                g_strcmp0(json_node_get_string(node), AI_CLAUDE_NO_TOOLS_DENY[i]) == 0)
+                g_strcmp0(json_node_get_string(node), rules[i]) == 0)
                 present = TRUE;
         }
         if (!present)
-            json_array_add_string_element(deny, AI_CLAUDE_NO_TOOLS_DENY[i]);
+            json_array_add_string_element(deny, rules[i]);
     }
     return json_to_string(json_parser_get_root(parser), FALSE);
 }

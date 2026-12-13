@@ -1160,6 +1160,16 @@ ai_antigravity_client_class_init(AiAntigravityClientClass *klass)
 	ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "agy", agy_limit_patterns);
 	cli_class->build_argv          = ai_antigravity_client_build_argv;
 	/*
+	 * can_confine_tools stays FALSE: agy 1.2.1 has no tool list or deny
+	 * rule, and the permission settings later releases document are
+	 * reported to be defeated by --dangerously-skip-permissions (which an
+	 * unattended run needs).  Unverified, so refused.
+	 */
+	cli_class->confine_tools_refusal =
+		"agy has no verified tool list or deny rule, and its documented "
+		"permission settings are reported to be undone by "
+		"--dangerously-skip-permissions";
+	/*
 	 * can_disable_tools stays FALSE: agy 1.2.1 has no tool list, deny
 	 * rule or no-MCP switch (--mode plan still reads files), and its
 	 * backend protocol cannot be checked against a local stub.  See
