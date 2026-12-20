@@ -709,6 +709,17 @@ def main():
     except GLib.Error as e:
         assert "unknown key 'iteration'" in e.message
 
+    # A media job's result that is data, not a file, as a JsonNode.
+    gi.require_version("Json", "1.0")
+    from gi.repository import Json
+    job = AiGlib.MediaJob.new("print-analyze:1", AiGlib.MediaJobState.DONE)
+    assert job.get_output() is None
+    job.set_output(Json.from_string('{"printability": {"status": "healthy"}}'))
+    verdict = job.get_output().get_object().get_object_member("printability")
+    assert verdict.get_string_member("status") == "healthy"
+    job.set_output(None)
+    assert job.get_output() is None
+
     print("PASS: all GI binding smoke checks succeeded")
     print(f"  PyGObject {gi.__version__}, AiGlib 1.0 loaded from"
           f" {AiGlib.__path__ if hasattr(AiGlib, '__path__') else '(typelib)'}")

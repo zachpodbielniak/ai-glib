@@ -44,6 +44,18 @@ G_BEGIN_DECLS
 #define AI_MESHY_OPERATION_RESIZE "resize"
 #define AI_MESHY_OPERATION_RIG "rig"
 #define AI_MESHY_OPERATION_ANIMATE "animate"
+#define AI_MESHY_OPERATION_UV_UNWRAP "uv-unwrap"
+#define AI_MESHY_OPERATION_MODEL_EDIT "model-edit"
+#define AI_MESHY_OPERATION_RIG_CHECK "rig-check"
+#define AI_MESHY_OPERATION_TEXT_TO_MOTION "text-to-motion"
+#define AI_MESHY_OPERATION_VIDEO_TO_MOTION "video-to-motion"
+#define AI_MESHY_OPERATION_TEXT_TO_IMAGE "text-to-image"
+#define AI_MESHY_OPERATION_IMAGE_TO_IMAGE "image-to-image"
+#define AI_MESHY_OPERATION_PRINT_ANALYZE "print-analyze"
+#define AI_MESHY_OPERATION_PRINT_REPAIR "print-repair"
+#define AI_MESHY_OPERATION_PRINT_SPLIT "print-split"
+#define AI_MESHY_OPERATION_PRINT_MULTI_COLOR "print-multi-color"
+#define AI_MESHY_OPERATION_RELIEF "relief"
 
 #define AI_TYPE_MESHY_CLIENT (ai_meshy_client_get_type())
 
