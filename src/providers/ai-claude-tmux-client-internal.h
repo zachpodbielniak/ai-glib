@@ -96,6 +96,14 @@ ai_claude_tmux_client_build_session_argv_full(
 gchar *
 ai_claude_tmux_client_guard_prompt(const gchar *text);
 
+/* What is pasted into the TUI for a turn's prompt or a steer: the one
+ * place that decides whether ai_claude_tmux_client_guard_prompt() runs. */
+gchar *
+ai_claude_tmux_client_prompt_for_paste(
+    AiClaudeTmuxClient *self,
+    const gchar        *text
+);
+
 /*
  * Insert `-e VAR=VAL` for every entry of @caller_env then @endpoint_env
  * after `new-session` in an argv from build_session_argv().  Exposed so a

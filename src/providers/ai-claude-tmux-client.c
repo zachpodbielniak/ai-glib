@@ -2158,6 +2158,31 @@ ai_claude_tmux_client_guard_prompt(const gchar *text)
 }
 
 /*
+ * ai_claude_tmux_client_prompt_for_paste:
+ * @self: the client whose TUI the text is pasted into
+ * @text: a turn's prompt or a steer
+ *
+ * The one place that decides what is pasted into the TUI, for the turn's
+ * prompt and for every steer alike: guarded with
+ * ai_claude_tmux_client_guard_prompt() when tools are off or confined,
+ * unchanged otherwise.
+ *
+ * Returns: (transfer full): the text to paste
+ */
+gchar *
+ai_claude_tmux_client_prompt_for_paste(
+    AiClaudeTmuxClient *self,
+    const gchar        *text
+){
+    g_return_val_if_fail(AI_IS_CLAUDE_TMUX_CLIENT(self), NULL);
+
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) ||
+        ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+        return ai_claude_tmux_client_guard_prompt(text);
+    return g_strdup(text != NULL ? text : "");
+}
+
+/*
  * As ai_claude_tmux_client_build_prompt(), but ending with CLIENT's
  * turn suffix (AiCliClient:turn-suffix) instead of always the default.
  * CLIENT may be NULL, which means the default suffix.
@@ -2871,15 +2896,11 @@ ai_claude_tmux_client_chat_sync_real(
         g_free(g_steal_pointer(&prompt_text));
         prompt_text = with_system;
     }
-    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) ||
-        ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
     {
-        /* Tools off or confined: the pasted text must not drive the TUI
-         * itself -- "!" there is a shell no tool flag takes away. */
-        gchar *guarded = ai_claude_tmux_client_guard_prompt(prompt_text);
+        gchar *pasted = ai_claude_tmux_client_prompt_for_paste(self, prompt_text);
 
         g_free(prompt_text);
-        prompt_text = guarded;
+        prompt_text = pasted;
     }
     if (!write_prompt_file_atomic(prompt_path, prompt_text, error))
     {
@@ -3746,14 +3767,10 @@ tmux_steer_blocking(
         prompt_path = g_build_filename(live->runtime_dir, base, NULL);
     }
 
-    /* Tools off: a steer is pasted into the same TUI, so it is guarded
-     * the same way as the turn's prompt. */
-    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) ||
-        ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
-    {
-        guarded = ai_claude_tmux_client_guard_prompt(text);
-        text = guarded;
-    }
+    /* A steer is pasted into the same TUI as the turn's prompt, so it
+     * goes through the same door. */
+    guarded = ai_claude_tmux_client_prompt_for_paste(self, text);
+    text = guarded;
     if (!write_prompt_file_atomic(prompt_path, text, &local_error) ||
         !paste_prompt_into_tui(self, live->tmux_bin, live->socket_name,
                                live->session_name, paste_id, prompt_path,
