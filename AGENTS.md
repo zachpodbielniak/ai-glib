@@ -971,7 +971,10 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   a result; a parameter that mattered goes through for Meshy to refuse by
   name. The estimate runs the same translation, so both agree. The
   `text-to-3d:<preview>:<refine>` ids of 0.16 to 0.23 must keep resuming
-  (`/meshy/text-to-3d-old-ids`). `ms_models[]` is the price registration.
+  (`/meshy/text-to-3d-old-ids`). `ms_models[]` and
+  `ms_flat_prices[]` are the price registration. A result that is not a
+  file is `ai_media_job_get_output()`, the service's own JSON. Creative Lab
+  is not wrapped: it has no v2.
 - **`AiAcestepClient` (`src/providers/ai-acestep-client.{h,c}`) is local
   music on acestep.cpp's `ace-server`.** `operation` (`lm` or `synth`,
   default `synth`) picks `POST /lm` or `/synth` and is stripped; every

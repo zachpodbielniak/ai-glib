@@ -72,6 +72,18 @@ static const MsOperation ms_operations[] = {
 	{ AI_MESHY_OPERATION_RESIZE,            "openapi/v2/resize",            TRUE  },
 	{ AI_MESHY_OPERATION_RIG,               "openapi/v2/rigging",           TRUE  },
 	{ AI_MESHY_OPERATION_ANIMATE,           "openapi/v2/animations",        TRUE  },
+	{ AI_MESHY_OPERATION_UV_UNWRAP,         "openapi/v2/uv-unwrap",         TRUE  },
+	{ AI_MESHY_OPERATION_MODEL_EDIT,        "openapi/v2/model-edit",        TRUE  },
+	{ AI_MESHY_OPERATION_RIG_CHECK,         "openapi/v2/rigging/check",     TRUE  },
+	{ AI_MESHY_OPERATION_TEXT_TO_MOTION,    "openapi/v2/text-to-motion",    TRUE  },
+	{ AI_MESHY_OPERATION_VIDEO_TO_MOTION,   "openapi/v2/video-to-motion",   TRUE  },
+	{ AI_MESHY_OPERATION_TEXT_TO_IMAGE,     "openapi/v2/text-to-image",     TRUE  },
+	{ AI_MESHY_OPERATION_IMAGE_TO_IMAGE,    "openapi/v2/image-to-image",    TRUE  },
+	{ AI_MESHY_OPERATION_PRINT_ANALYZE,     "openapi/v2/print/analyze",     TRUE  },
+	{ AI_MESHY_OPERATION_PRINT_REPAIR,      "openapi/v2/print/repair",      TRUE  },
+	{ AI_MESHY_OPERATION_PRINT_SPLIT,       "openapi/v2/print/split",       TRUE  },
+	{ AI_MESHY_OPERATION_PRINT_MULTI_COLOR, "openapi/v2/print/multi-color", TRUE  },
+	{ AI_MESHY_OPERATION_RELIEF,            "openapi/v2/relief",            TRUE  },
 	{ NULL, NULL, FALSE }
 };
 
@@ -673,7 +685,7 @@ ms_check_body(
 ){
 	static const gchar * const members[] = {
 		"image_url", "image_urls", "texture_image_url", "texture_image_urls",
-		"image_style_url", "multiview_image_urls", NULL
+		"image_style_url", "multiview_image_urls", "reference_image_urls", NULL
 	};
 	guint i;
 
@@ -1073,6 +1085,9 @@ ms_collect_results(
 	static const struct { const gchar *member; const gchar *name; } output_members[] = {
 		{ "thumbnail_url", "thumbnail" },
 		{ "alpha_thumbnail_url", "thumbnail:alpha" },
+		/* Text and Video to Motion; Relief */
+		{ "motion_url", "motion" },
+		{ "depth_map_url", "depth_map" },
 		/* Rigging */
 		{ "rigged_character_glb_url", "rig:glb" },
 		{ "rigged_character_fbx_url", "rig:fbx" },
@@ -1152,6 +1167,21 @@ ms_collect_results(
 		g_list_free(names);
 	}
 
+	/* Text and Image to Image: the first is plain, the rest numbered. */
+	sets = ai_json_get_array(output, "image_urls");
+	for (i = 0; sets != NULL && i < json_array_get_length(sets); i++)
+	{
+		JsonNode *node = json_array_get_element(sets, i);
+		g_autofree gchar *name = NULL;
+
+		if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING)
+		{
+			continue;
+		}
+		name = (i == 0) ? g_strdup("image") : g_strdup_printf("image:%u", i);
+		ai_media_job_add_named_result(job, name, json_node_get_string(node));
+	}
+
 	/* Rigging's two free clips. */
 	nested = ai_json_get_object(output, "basic_animations");
 	for (i = 0; nested != NULL && basic_members[i].member != NULL; i++)
@@ -1182,6 +1212,7 @@ ms_job_from_task(
 	const gchar *status;
 	AiMediaJobState state;
 	JsonObject *task_error;
+	JsonObject *output;
 	gint64 credits;
 
 	status = ms_string(task, "status");
@@ -1215,7 +1246,13 @@ ms_job_from_task(
 	credits = ms_int(task, "consumed_credits");
 	ai_media_job_set_credits(job, (credits >= 0) ? credits : AI_MEDIA_COST_UNKNOWN);
 
-	ms_collect_results(job, ai_json_get_object(task, "output"));
+	output = ai_json_get_object(task, "output");
+	ms_collect_results(job, output);
+	if (output != NULL)
+	{
+		/* What no file says: a printability verdict, the low-poly model's id. */
+		ai_media_job_set_output(job, json_object_get_member(task, "output"));
+	}
 
 	/* Meshy bills in credits; their price in money depends on the plan. */
 	return (AiMediaJob *)g_steal_pointer(&job);
@@ -1558,6 +1595,67 @@ ms_model_lookup(const gchar *name)
 	return NULL;
 }
 
+/* The operations whose price is one number. */
+static const struct
+{
+	const gchar *operation;
+	gint64       credits;
+} ms_flat_prices[] = {
+	{ AI_MESHY_OPERATION_REMESH,            5 },
+	{ AI_MESHY_OPERATION_CONVERT,           1 },
+	{ AI_MESHY_OPERATION_RESIZE,            1 },
+	{ AI_MESHY_OPERATION_RIG,               5 },
+	{ AI_MESHY_OPERATION_UV_UNWRAP,         5 },
+	{ AI_MESHY_OPERATION_MODEL_EDIT,        20 },
+	{ AI_MESHY_OPERATION_RIG_CHECK,         1 },
+	{ AI_MESHY_OPERATION_PRINT_ANALYZE,     0 },    /* free, not unknown */
+	{ AI_MESHY_OPERATION_PRINT_REPAIR,      10 },
+	{ AI_MESHY_OPERATION_PRINT_SPLIT,       10 },
+	{ AI_MESHY_OPERATION_PRINT_MULTI_COLOR, 10 },
+	{ AI_MESHY_OPERATION_RELIEF,            20 },
+	{ NULL, 0 }
+};
+
+/*
+ * Text to Image and Image to Image, by image model.  The GPT Image models
+ * share one price, the only one that depends on the direction.
+ */
+static gint64
+ms_image_credits(
+	JsonObject   *body,
+	const gchar  *operation,
+	GError      **error
+){
+	static const struct { const gchar *model; gint64 credits; } prices[] = {
+		{ "nano-banana", 3 },
+		{ "nano-banana-2", 6 },
+		{ "nano-banana-2-lite", 3 },
+		{ "nano-banana-2-1", 4 },
+		{ "nano-banana-3", 4 },
+		{ "nano-banana-pro", 9 },
+		{ NULL, 0 }
+	};
+	const gchar *model = ms_body_string(body, "ai_model", "");
+	guint i;
+
+	for (i = 0; prices[i].model != NULL; i++)
+	{
+		if (g_strcmp0(prices[i].model, model) == 0)
+		{
+			return prices[i].credits;
+		}
+	}
+	if (g_str_has_prefix(model, "gpt-image-"))
+	{
+		return (g_strcmp0(operation, AI_MESHY_OPERATION_TEXT_TO_IMAGE) == 0) ? 9 : 12;
+	}
+
+	g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+	            "Meshy %s has no price for ai_model '%s'", operation,
+	            (model[0] != '\0') ? model : "(none; it is required)");
+	return -1;
+}
+
 /* The mesh price, with the Ultra geometry and low-poly surcharges. */
 static gboolean
 ms_mesh_credits(
@@ -1704,7 +1802,13 @@ ms_generate_credits(
  * - `retexture`: 10, or 15 at 8K.  `remesh`: 5.  `rig`: 5.  `convert`,
  *   `resize`: 1.
  * - `animate`: 3 per action (`action_ids`), or 3 for one `action_id` or
- *   `motion_task_id`.
+ *   `motion_task_id`.  `text-to-motion`: 10, or 3 in `swift` mode.
+ * - `text-to-image`, `image-to-image`: 3 to 12 by `ai_model`.
+ * - `uv-unwrap`: 5.  `model-edit`, `relief`: 20.  `rig-check`: 1.
+ *   `print-repair`, `print-split`, `print-multi-color`: 10.
+ *   `print-analyze`: 0, because it is free.
+ * - `video-to-motion` costs 5 a second, and nothing in the request says
+ *   how long the video is, so it is %AI_ERROR_NOT_SUPPORTED.
  *
  * Combinations Meshy marks as not supported are refused rather than
  * priced.
@@ -1719,6 +1823,7 @@ ai_meshy_estimate_credits(
 ){
 	g_autoptr(JsonObject) body = NULL;
 	gint64 credits = 0;
+	guint i;
 
 	g_return_val_if_fail(operation != NULL, -1);
 	g_return_val_if_fail(request == NULL || AI_IS_MEDIA_REQUEST(request), -1);
@@ -1771,15 +1876,28 @@ ai_meshy_estimate_credits(
 	{
 		return (g_strcmp0(ms_string(body, "texture_resolution"), "8k") == 0) ? 15 : 10;
 	}
-	if (g_strcmp0(operation, AI_MESHY_OPERATION_REMESH) == 0 ||
-	    g_strcmp0(operation, AI_MESHY_OPERATION_RIG) == 0)
+	for (i = 0; ms_flat_prices[i].operation != NULL; i++)
 	{
-		return 5;
+		if (g_strcmp0(ms_flat_prices[i].operation, operation) == 0)
+		{
+			return ms_flat_prices[i].credits;
+		}
 	}
-	if (g_strcmp0(operation, AI_MESHY_OPERATION_CONVERT) == 0 ||
-	    g_strcmp0(operation, AI_MESHY_OPERATION_RESIZE) == 0)
+	if (g_strcmp0(operation, AI_MESHY_OPERATION_TEXT_TO_IMAGE) == 0 ||
+	    g_strcmp0(operation, AI_MESHY_OPERATION_IMAGE_TO_IMAGE) == 0)
 	{
-		return 1;
+		return ms_image_credits(body, operation, error);
+	}
+	if (g_strcmp0(operation, AI_MESHY_OPERATION_TEXT_TO_MOTION) == 0)
+	{
+		return (g_strcmp0(ms_string(body, "mode"), "swift") == 0) ? 3 : 10;
+	}
+	if (g_strcmp0(operation, AI_MESHY_OPERATION_VIDEO_TO_MOTION) == 0)
+	{
+		g_set_error_literal(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED,
+		                    "Meshy video-to-motion costs 5 credits per second of video, and the "
+		                    "request does not say how long the video is");
+		return -1;
 	}
 	if (g_strcmp0(operation, AI_MESHY_OPERATION_ANIMATE) == 0)
 	{
@@ -1839,8 +1957,11 @@ ms_estimate_async(
 	task = ms_task_new(self, ms_estimate_async, "estimate", cancellable, callback, user_data);
 
 	body = ms_request_body(request, &operation, &error);
-	if (body == NULL || ai_meshy_estimate_credits(operation->name, request, &error) < 0)
+	if (body == NULL ||
+	    (ai_meshy_estimate_credits(operation->name, request, &error) < 0 &&
+	     !g_error_matches(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED)))
 	{
+		/* Not supported means the price is unknown, not that the request is wrong. */
 		g_task_return_error(task, (GError *)g_steal_pointer(&error));
 		return;
 	}

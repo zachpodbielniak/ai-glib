@@ -4,6 +4,12 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.25.0 - 2026-12-20
+
+** Added
+- Meshy: the rest of API v2's operations: =uv-unwrap=, =model-edit=, =rig-check=, =text-to-motion=, =video-to-motion=, =text-to-image=, =image-to-image=, =relief=, =print-analyze=, =print-repair=, =print-split= and =print-multi-color=, with the results =motion=, =image=, =image:<n>= and =depth_map= and their prices.  =video-to-motion= has no estimate, because Meshy bills it by the second.  Creative Lab has no v2 and is not wrapped.  Tests =/meshy/submit-bodies=, =/meshy/other-outputs=, =/meshy/estimate-credits=.  See =docs/providers/meshy.org=.
+- =ai_media_job_get_output()= and =ai_media_job_set_output()=: a finished job's result as the service wrote it, for what is not a file -- a printability verdict, a rigging check's reasons, the id of a low-poly model.  Meshy sets it.
+
 * 0.24.0 - 2026-12-20
 
 ** Changed

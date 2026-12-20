@@ -227,6 +227,36 @@ meshy_route(
 			media_mock_reply(msg, 200, reply);
 			return;
 		}
+		/* Outputs that are not a model. */
+		if (g_strcmp0(path, "/openapi/v2/tasks/analyzed") == 0)
+		{
+			media_mock_reply(msg, 200, "{\"id\":\"analyzed\",\"type\":\"print-analyze\","
+			                           "\"status\":\"SUCCEEDED\",\"progress\":100,\"created_at\":1,"
+			                           "\"consumed_credits\":0,\"output\":{\"printability\":{"
+			                           "\"status\":\"warning\",\"issue_count\":2}}}");
+			return;
+		}
+		if (g_strcmp0(path, "/openapi/v2/tasks/images") == 0)
+		{
+			media_mock_reply(msg, 200, "{\"id\":\"images\",\"status\":\"SUCCEEDED\",\"progress\":100,"
+			                           "\"created_at\":1,\"output\":{\"image_urls\":["
+			                           "\"https://x/0.png\",null,\"https://x/2.png\"]}}");
+			return;
+		}
+		if (g_strcmp0(path, "/openapi/v2/tasks/motion") == 0)
+		{
+			media_mock_reply(msg, 200, "{\"id\":\"motion\",\"status\":\"SUCCEEDED\",\"progress\":100,"
+			                           "\"created_at\":1,\"output\":{\"motion_url\":\"https://x/m.bvh\","
+			                           "\"motion_format\":\"bvh\",\"duration_ms\":3000,\"mode\":\"swift\"}}");
+			return;
+		}
+		if (g_strcmp0(path, "/openapi/v2/tasks/relief") == 0)
+		{
+			media_mock_reply(msg, 200, "{\"id\":\"relief\",\"status\":\"SUCCEEDED\",\"progress\":100,"
+			                           "\"created_at\":1,\"output\":{\"model_urls\":{},"
+			                           "\"depth_map_url\":\"https://x/d.png\",\"thumbnail_url\":null}}");
+			return;
+		}
 		if (g_str_has_prefix(path, "/openapi/v2/tasks/"))
 		{
 			const gchar *id = path + strlen("/openapi/v2/tasks/");
@@ -348,6 +378,18 @@ test_submit_bodies(void)
 		{ "resize", "/openapi/v2/resize", "resize:resize-1" },
 		{ "rig", "/openapi/v2/rigging", "rig:rigging-1" },
 		{ "animate", "/openapi/v2/animations", "animate:animations-1" },
+		{ "uv-unwrap", "/openapi/v2/uv-unwrap", "uv-unwrap:uv-unwrap-1" },
+		{ "model-edit", "/openapi/v2/model-edit", "model-edit:model-edit-1" },
+		{ "rig-check", "/openapi/v2/rigging/check", "rig-check:rigging-check-1" },
+		{ "text-to-motion", "/openapi/v2/text-to-motion", "text-to-motion:text-to-motion-1" },
+		{ "video-to-motion", "/openapi/v2/video-to-motion", "video-to-motion:video-to-motion-1" },
+		{ "text-to-image", "/openapi/v2/text-to-image", "text-to-image:text-to-image-1" },
+		{ "image-to-image", "/openapi/v2/image-to-image", "image-to-image:image-to-image-1" },
+		{ "print-analyze", "/openapi/v2/print/analyze", "print-analyze:print-analyze-1" },
+		{ "print-repair", "/openapi/v2/print/repair", "print-repair:print-repair-1" },
+		{ "print-split", "/openapi/v2/print/split", "print-split:print-split-1" },
+		{ "print-multi-color", "/openapi/v2/print/multi-color", "print-multi-color:print-multi-color-1" },
+		{ "relief", "/openapi/v2/relief", "relief:relief-1" },
 	};
 	g_autoptr(AiMeshyClient) client = new_client();
 	guint i;
@@ -713,6 +755,59 @@ test_named_results(void)
 	g_assert_cmpuint(ai_media_job_get_n_result_urls(job), ==, 12);
 }
 
+/* Images, motion clips and a relief have files; a verdict has only its output. */
+static void
+test_other_outputs(void)
+{
+	g_autoptr(AiMeshyClient) client = new_client();
+	g_autoptr(GError) error = NULL;
+	AiMediaJob *job;
+	JsonObject *output;
+
+	job = media_poll(AI_MEDIA_GENERATOR(client), "print-analyze:analyzed", &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
+	g_assert_cmpint(ai_media_job_get_credits(job), ==, 0);
+	g_assert_cmpuint(ai_media_job_get_n_result_urls(job), ==, 0);
+	output = json_node_get_object(ai_media_job_get_output(job));
+	output = json_object_get_object_member(output, "printability");
+	g_assert_cmpstr(json_object_get_string_member(output, "status"), ==, "warning");
+	g_assert_cmpint(json_object_get_int_member(output, "issue_count"), ==, 2);
+	g_clear_object(&job);
+
+	/* A position keeps its number when one before it is missing. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), "text-to-image:images", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_media_job_get_result_url(job, "image"), ==, "https://x/0.png");
+	g_assert_null(ai_media_job_get_result_url(job, "image:1"));
+	g_assert_cmpstr(ai_media_job_get_result_url(job, "image:2"), ==, "https://x/2.png");
+	g_clear_object(&job);
+
+	job = media_poll(AI_MEDIA_GENERATOR(client), "text-to-motion:motion", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_media_job_get_result_url(job, "motion"), ==, "https://x/m.bvh");
+	g_clear_object(&job);
+
+	job = media_poll(AI_MEDIA_GENERATOR(client), "relief:relief", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_media_job_get_result_url(job, "depth_map"), ==, "https://x/d.png");
+	g_assert_null(ai_media_job_get_result_url(job, "thumbnail"));
+	g_clear_object(&job);
+
+	/* The low-poly model's id, which Retexture takes; none while a task runs. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), "image-to-3d:image-to-3d-1", &error);
+	g_assert_no_error(error);
+	output = json_node_get_object(ai_media_job_get_output(job));
+	output = json_object_get_object_member(output, "low_poly");
+	g_assert_cmpstr(json_object_get_string_member(output, "id"), ==, "lp-1");
+	g_clear_object(&job);
+
+	job = media_poll(AI_MEDIA_GENERATOR(client), "image-to-3d:running", &error);
+	g_assert_no_error(error);
+	g_assert_null(ai_media_job_get_output(job));
+	g_clear_object(&job);
+}
+
 static void
 test_rig_and_animate(void)
 {
@@ -1004,6 +1099,25 @@ test_estimate_credits(void)
 		{ "remesh", "{}", 5 },
 		{ "convert", "{}", 1 },
 		{ "resize", "{}", 1 },
+		{ "uv-unwrap", "{}", 5 },
+		{ "model-edit", "{}", 20 },
+		{ "rig-check", "{}", 1 },
+		{ "relief", "{}", 20 },
+		{ "print-analyze", "{}", 0 },
+		{ "print-repair", "{}", 10 },
+		{ "print-split", "{}", 10 },
+		{ "print-multi-color", "{}", 10 },
+		{ "text-to-motion", "{}", 10 },
+		{ "text-to-motion", "{\"mode\":\"prime\"}", 10 },
+		{ "text-to-motion", "{\"mode\":\"swift\"}", 3 },
+		{ "text-to-image", "{\"ai_model\":\"nano-banana\"}", 3 },
+		{ "text-to-image", "{\"ai_model\":\"nano-banana-2\"}", 6 },
+		{ "text-to-image", "{\"ai_model\":\"nano-banana-2-lite\"}", 3 },
+		{ "image-to-image", "{\"ai_model\":\"nano-banana-2-1\"}", 4 },
+		{ "image-to-image", "{\"ai_model\":\"nano-banana-3\"}", 4 },
+		{ "image-to-image", "{\"ai_model\":\"nano-banana-pro\"}", 9 },
+		{ "text-to-image", "{\"ai_model\":\"gpt-image-2\"}", 9 },
+		{ "image-to-image", "{\"ai_model\":\"gpt-image-2-6-flare\"}", 12 },
 		/* v1 names price as what they become. */
 		{ "text-to-3d", "{\"should_texture\":false}", 20 },
 		{ "text-to-3d", "{\"model_type\":\"smart-topology\"}", 15 },
@@ -1033,6 +1147,8 @@ test_estimate_credits(void)
 		{ "text-to-3d", "{\"ai_model\":\"meshy-7\"}" },
 		{ "remesh", "{\"origin_at\":\"bottom\"}" },
 		{ "text-to-voxel", "{}" },
+		{ "text-to-image", "{}" },
+		{ "image-to-image", "{\"ai_model\":\"nano-banana-99\"}" },
 	};
 	guint i;
 
@@ -1076,6 +1192,25 @@ test_estimate_interface(void)
 	                                                 &micro_usd, &error));
 	g_assert_no_error(error);
 	g_assert_cmpint(micro_usd, ==, AI_MEDIA_COST_UNKNOWN);
+
+	/* Priced by the second of a video nobody here has measured: unknown, not wrong. */
+	{
+		g_autoptr(AiMediaRequest) video = request_for("video-to-motion", NULL);
+		g_autoptr(GAsyncResult) video_result = NULL;
+
+		g_assert_cmpint(ai_meshy_estimate_credits("video-to-motion", video, &error), ==, -1);
+		g_assert_error(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED);
+		g_clear_error(&error);
+
+		micro_usd = 0;
+		ai_media_generator_estimate_async(AI_MEDIA_GENERATOR(client), video, NULL,
+		                                  media_store_result, &video_result);
+		media_run_until(&video_result);
+		g_assert_true(ai_media_generator_estimate_finish(AI_MEDIA_GENERATOR(client), video_result,
+		                                                 &micro_usd, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(micro_usd, ==, AI_MEDIA_COST_UNKNOWN);
+	}
 
 	ai_media_request_set_param_string(bad, "ai_model", "meshy-6-lite");
 	ai_media_request_set_param_string(bad, "texture_resolution", "8k");
@@ -1194,6 +1329,7 @@ main(
 	g_test_add_func("/meshy/v1-parameters", test_v1_parameters);
 	g_test_add_func("/meshy/status-mapping", test_status_mapping);
 	g_test_add_func("/meshy/named-results", test_named_results);
+	g_test_add_func("/meshy/other-outputs", test_other_outputs);
 	g_test_add_func("/meshy/rig-and-animate", test_rig_and_animate);
 	g_test_add_func("/meshy/error-envelopes", test_error_envelopes);
 	g_test_add_func("/meshy/refused-locally", test_refused_locally);

@@ -73,11 +73,12 @@ A snapshot, not a live handle: each poll produces a new one.
 | =get_error_message= | why a failed job failed, if said |
 | =get_result_urls= / =get_n_result_urls= | =NULL=-terminated, service order |
 | =get_result_names= / =get_result_url(name)= | named outputs, where the service's files are not interchangeable |
+| =get_output= | the service's own result as a =JsonNode=, for what is not a file (a Meshy printability verdict), or =NULL= |
 | =get_cost_micro_usd= | the job's price, or =AI_MEDIA_COST_UNKNOWN= (-1) |
 | =get_credits= | the price in the service's own unit (Meshy credits, PixelLab generations), or =AI_MEDIA_COST_UNKNOWN= |
 | =get_expires_at= | ISO 8601 time the files are deleted, if said |
 
-=AI_MEDIA_COST_UNKNOWN= is never "free": zero is a real price. Setters (=set_provider_status=, =set_error_message=, =add_result_url=, =add_named_result=, =set_cost_micro_usd=, =set_credits=, =set_expires_at=) exist for implementations.
+=AI_MEDIA_COST_UNKNOWN= is never "free": zero is a real price. Setters (=set_provider_status=, =set_error_message=, =add_result_url=, =add_named_result=, =set_output=, =set_cost_micro_usd=, =set_credits=, =set_expires_at=) exist for implementations.
 
 ** Named results
 

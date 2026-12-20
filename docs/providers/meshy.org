@@ -64,6 +64,22 @@ The request's =operation= parameter names the operation; without one, its model 
 | =resize= | =openapi/v2/resize= | =input_task_id= or =model_url=; =resize_height=, =resize_longest_side= or =auto_size=; =origin_at= |
 | =rig= | =openapi/v2/rigging= | =input_task_id= or =model_url=; =animation_type= |
 | =animate= | =openapi/v2/animations= | =rig_task_id= and one of =action_id=, =action_ids= (1-10), =motion_task_id= |
+| =rig-check= | =openapi/v2/rigging/check= | =input_task_id= |
+| =text-to-motion= | =openapi/v2/text-to-motion= | =prompt=, =duration= (2-10 s); =mode= =prime= (FBX) or =swift= (BVH) |
+| =video-to-motion= | =openapi/v2/video-to-motion= | =video_url= (2-60 s, at most 200 MB) |
+| =uv-unwrap= | =openapi/v2/uv-unwrap= | =input_task_id= or =model_url= |
+| =model-edit= | =openapi/v2/model-edit= | =input_task_id= or =model_url=; =prompt=, =selection_face_indices= |
+| =text-to-image= | =openapi/v2/text-to-image= | =ai_model= (an image model, required), =prompt= |
+| =image-to-image= | =openapi/v2/image-to-image= | =ai_model=, =prompt=; =reference_image_urls= or =input_task_id= |
+| =relief= | =openapi/v2/relief= | =image_url=; =variant=, =size_mm=, =should_generate_model= |
+| =print-analyze= | =openapi/v2/print/analyze= | =input_task_id= or =model_url=; =printer_type= and a size |
+| =print-repair= | =openapi/v2/print/repair= | the same |
+| =print-split= | =openapi/v2/print/split= | =input_task_id=; =mode=, =layout=, =connectors= |
+| =print-multi-color= | =openapi/v2/print/multi-color= | =input_task_id= or =model_url=; =max_colors= |
+
+Not wrapped: Creative Lab (keychains, figures, keycaps and so on), which has no v2, and Meshy's webhooks and event streams.
+
+A motion clip goes on a rigged character through =animate=, with its task as =motion_task_id=. =text-to-image= and =image-to-image= return a transparent background unless =background= is =opaque=. Meshy does not offer the =prime= motion mode in the European Union, the United Kingdom or South Korea.
 
 #+begin_src C
 g_autoptr(AiMediaRequest) request = ai_media_request_new(AI_MESHY_OPERATION_IMAGE_TO_3D, NULL);
@@ -76,7 +92,7 @@ ai_media_request_set_param_string(request, "texture_resolution", "4k");
 ai_media_generator_submit_async(AI_MEDIA_GENERATOR(client), request, NULL, on_submitted, NULL);
 #+end_src
 
-The client refuses, before sending anything: an operation it does not know (naming the ones it does), an inline image over 20 MB in =image_url=, =image_urls=, =texture_image_url=, =texture_image_urls=, or =multiview_image_urls=, resizing or format parameters on =remesh= (see below), and a webhook or retention on the request -- Meshy registers webhooks on the account and keeps files three days, so either would be silently ignored.
+The client refuses, before sending anything: an operation it does not know (naming the ones it does), an inline image over 20 MB in =image_url=, =image_urls=, =texture_image_url=, =texture_image_urls=, =multiview_image_urls= or =reference_image_urls=, resizing or format parameters on =remesh= (see below), and a webhook or retention on the request -- Meshy registers webhooks on the account and keeps files three days, so either would be silently ignored.
 
 ** Text to 3D
 
@@ -132,7 +148,19 @@ Every output becomes a *named result* (=ai_media_job_get_result_url(job, name)=;
 | =anim:walking=, =anim:running= | Rigging's free walk and run clips (GLB) |
 | =anim:walking:fbx=, =anim:walking:armature=, =anim:running:fbx=, =anim:running:armature= | the same clips as FBX and armature GLB |
 | =anim:glb=, =anim:fbx= | Animation's =animation_glb_url=, =animation_fbx_url= |
+| =motion= | Text and Video to Motion's =motion_url= |
+| =image=, =image:<n>= | Text and Image to Image's =image_urls=: the first, then index n |
+| =depth_map= | Relief's =depth_map_url= |
 | =anim:usdz=, =anim:armature-fbx=, =anim:fps-fbx= | Animation's post-processed files |
+
+Some results are not files. =ai_media_job_get_output(job)= is a finished task's =output= exactly as Meshy wrote it, as a =JsonNode=:
+
+| Operation | Read |
+|---+---|
+| =print-analyze= | =printability=: =status= (=healthy=, =warning=, =error=, =unknown=), =issue_count=, =metrics=, =thin_walls= |
+| =rig-check= | =riggable=, =animation_type=, =animatable=, =reasons= |
+| =print-repair=, =print-split= | =print_repair_report=, =part_count= |
+| any with =add_low_poly= | =low_poly.id=, the =input_task_id= for colouring it with =retexture= |
 
 Other job fields: =get_provider_status()= is Meshy's word (prefixed for a two-task Text to 3D job); =get_error_message()= is =task_error.message=; =get_expires_at()= is =expires_at= as ISO 8601 (none until the task succeeds); =get_credits()= is =consumed_credits=; =get_cost_micro_usd()= is always =AI_MEDIA_COST_UNKNOWN=, because a credit's price depends on the plan.
 
@@ -150,7 +178,14 @@ Meshy has no estimate endpoint. =ai_meshy_estimate_credits(operation, request, &
 | Low-poly companion (=add_low_poly=) | +10, =meshy-7.5= and =latest= only |
 | Retexture | 10; 15 at 8K |
 | Remesh, Rigging | 5 |
-| Convert, Resize | 1 |
+| UV unwrap | 5 |
+| Convert, Resize, Rigging check | 1 |
+| Model edit, Relief | 20 |
+| Print repair, split, multi-colour | 10 |
+| Print analyze | 0: it is free |
+| Text to Motion | 10, or 3 with =mode: swift= |
+| Text to Image / Image to Image | =nano-banana= and =nano-banana-2-lite= 3; =nano-banana-2-1= and =nano-banana-3= 4; =nano-banana-2= 6; =nano-banana-pro= 9; the GPT Image models 9 / 12 |
+| Video to Motion | 5 per second of video: no estimate (=AI_ERROR_NOT_SUPPORTED=), because the request does not say how long it is |
 | Animation | 3 per action (=action_ids=), or 3 for one =action_id= or =motion_task_id= |
 
 A =text-to-3d= job is priced as mesh plus texture (30 by default); an explicit =mode= prices that step alone. Combinations Meshy does not support are refused with =AI_ERROR_INVALID_REQUEST= rather than priced: 4K or 8K from the =meshy-n1= or =meshy-6-lite= texture models (=meshy-6-lite= meshes use the latter unless told otherwise, except on Multi-Image), =add_low_poly= with either, =meshy-6-lite= textures or a Smart Topology mesh (=meshy-t2=, =meshy-t2.5=, =meshy-t3-preview=) on Multi-Image, and an unknown =ai_model=. The table is only for estimates: a model it does not know still submits.
@@ -202,7 +237,7 @@ ai_meshy_client_list_animations_async(client, "WalkAndRun", NULL, NULL, on_libra
 
 * Tests
 
-=tests/test-meshy.c= runs against a loopback mock on its own thread and context (=tests/media-mock.h=): the request body of every operation (=operation= stripped, parameters as written), Text to 3D as one task resumed by a fresh client, every form of job id from before 0.24.0, each v1 parameter as it reaches the wire, the remesh refusals, every status word and an unknown one, every result name, rig and animation outputs through the wait loop, the 402, both 429s, 503 and an echoing 401 (redacted), local refusals, cancel and its 409, downloads (no key to storage, =data:= decoded, =file:= refused), every cell of the credit table and every refused combination, balance and the library query, and =ai_meshy_image_data_uri()= on a PNG with the wrong extension, a text file and a sparse 21 MB file. The last test checks that the key is in no log line the run produced.
+=tests/test-meshy.c= runs against a loopback mock on its own thread and context (=tests/media-mock.h=): the request body of every operation (=operation= stripped, parameters as written), Text to 3D as one task resumed by a fresh client, every form of job id from before 0.24.0, each v1 parameter as it reaches the wire, the remesh refusals, every status word and an unknown one, every result name, outputs that are data or other files, rig and animation outputs through the wait loop, the 402, both 429s, 503 and an echoing 401 (redacted), local refusals, cancel and its 409, downloads (no key to storage, =data:= decoded, =file:= refused), every cell of the credit table and every refused combination, balance and the library query, and =ai_meshy_image_data_uri()= on a PNG with the wrong extension, a text file and a sparse 21 MB file. The last test checks that the key is in no log line the run produced.
 
 * See also
 
