@@ -963,6 +963,14 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   submit. Write PixelLab code from its OpenAPI document only: its Python
   client has no licence. See `docs/providers/meshy.org`,
   `docs/providers/pixellab.org`.
+- **Music and a sound effect are different operations with different
+  result names** in `AiPixellabClient` (`music` / `music:1` from
+  `PL_RESULT_MUSIC`, `sound` from `PL_RESULT_SOUND`), never one "audio"
+  bucket: a song is two takes with loop points, a sound is one clip. A
+  music job id carries both song ids (`music:<a>,<b>:-:<job>`), and one
+  failed take does not fail the job. `character-8`'s endpoint has left
+  PixelLab's OpenAPI document though it still answers; `character-v3` is
+  the documented one.
 - **Meshy is API v2 only** (v1 stops on 2027-03-15): every create answers
   with the task object, every task is read and deleted at
   `openapi/v2/tasks/<id>`, and results are in `output`. v2 answers 400 for

@@ -4,6 +4,12 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.25.1 - 2026-12-20
+
+** Added
+- PixelLab: music and sound effects, as separate operations with separately named results.  =music= makes two takes of a song (=music=, =music:1=), =music-loop= makes a take repeat without a seam (and =loop-files=), and =sound-effect= makes one short clip (=sound=).  =music-style= and =music-lyrics= write the text a =music= request takes.  Song ids, loop points and lengths are in =ai_media_job_get_output()=.  Tests =/pixellab/music=, =/pixellab/music-loop=, =/pixellab/sound-effect=, =/pixellab/music-text=.  See =docs/providers/pixellab.org=, "Music and sound effects".
+- PixelLab: =character-v3=.  PixelLab's API document no longer lists the endpoint =character-8= uses, which still answers; =character-v3= is the documented way to make an eight-direction character.  Test =/pixellab/character-v3=.
+
 * 0.25.0 - 2026-12-20
 
 ** Added

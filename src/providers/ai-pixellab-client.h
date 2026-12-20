@@ -42,6 +42,35 @@ G_BEGIN_DECLS
 #define AI_PIXELLAB_OPERATION_TILESET_SIDESCROLLER "tileset-sidescroller"
 #define AI_PIXELLAB_OPERATION_ISOMETRIC_TILE "isometric-tile"
 #define AI_PIXELLAB_OPERATION_MAP_OBJECT "map-object"
+#define AI_PIXELLAB_OPERATION_CHARACTER_V3 "character-v3"
+
+/*
+ * Audio.  Music and a sound effect are different things made by different
+ * endpoints -- a song in two takes, or one short clip -- so they are
+ * different operations with differently named results.
+ */
+#define AI_PIXELLAB_OPERATION_MUSIC "music"
+#define AI_PIXELLAB_OPERATION_MUSIC_LOOP "music-loop"
+#define AI_PIXELLAB_OPERATION_SOUND_EFFECT "sound-effect"
+
+/* Text for a `music` request, answered in the response itself. */
+#define AI_PIXELLAB_OPERATION_MUSIC_STYLE "music-style"
+#define AI_PIXELLAB_OPERATION_MUSIC_LYRICS "music-lyrics"
+
+/**
+ * AI_PIXELLAB_RESULT_MUSIC:
+ *
+ * The named result of a `music` or `music-loop` job: the first take, an
+ * MP3.  The second is `music:1`.
+ */
+#define AI_PIXELLAB_RESULT_MUSIC "music"
+
+/**
+ * AI_PIXELLAB_RESULT_SOUND:
+ *
+ * The named result of a `sound-effect` job: one clip, a WAV.
+ */
+#define AI_PIXELLAB_RESULT_SOUND "sound"
 
 /**
  * AI_PIXELLAB_MODEL_PIXEN:
