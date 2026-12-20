@@ -562,6 +562,29 @@ test_session_new_is_guarded (void)
 }
 
 /*
+ * Every session ai-glib makes has libsoup's connection idle timer off.
+ * libsoup 3.8 disconnects a connection a request has just taken from the
+ * pool when the timer falls due in the same main-loop iteration, which
+ * hangs the request or aborts the process (VENTURE #765).  The default is
+ * 60 seconds; a session built by the helper must report 0.  A client's
+ * own session is checked too, since that is the long-lived one every
+ * request of a provider reuses.
+ */
+static void
+test_session_new_has_no_idle_timer (void)
+{
+    g_autoptr(SoupSession) session = ai_http_session_new ();
+    g_autoptr(SoupSession) bare = soup_session_new ();
+    g_autoptr(AiOpenAIClient) client = ai_openai_client_new ();
+
+    /* The control: libsoup's own default is a live timer. */
+    g_assert_cmpuint (soup_session_get_idle_timeout (bare), >, 0);
+    g_assert_cmpuint (soup_session_get_idle_timeout (session), ==, 0);
+    g_assert_cmpuint (soup_session_get_idle_timeout (
+        ai_client_get_soup_session (AI_CLIENT (client))), ==, 0);
+}
+
+/*
  * A provider's requests are declared from what its own add_auth_headers()
  * attaches: credentialed with a key, keyless without one.  A new provider
  * whose header the detector misses would fail here, not in production.
@@ -692,6 +715,7 @@ main (int argc, char **argv)
     g_test_add_func ("/ai-glib/redirect/constructor/public-url", test_constructor_public_url);
     g_test_add_func ("/ai-glib/redirect/constructor/bad-url", test_constructor_bad_url);
     g_test_add_func ("/ai-glib/redirect/session-new", test_session_new_is_guarded);
+    g_test_add_func ("/ai-glib/redirect/session-new-no-idle-timer", test_session_new_has_no_idle_timer);
     g_test_add_func ("/ai-glib/redirect/client-credentials/openai-compatible", test_compatible_http_credentials);
     g_test_add_func ("/ai-glib/redirect/site/generated-image", test_generated_image_follows);
     g_test_add_func ("/ai-glib/redirect/site/duckduckgo", test_duckduckgo_stays_on_origin);

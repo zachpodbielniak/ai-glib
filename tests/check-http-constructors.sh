@@ -19,6 +19,15 @@
 # some sessions, and twenty-odd constructors kept building messages the
 # guard never saw.
 #
+# ai_http_session_new() also switches libsoup's connection idle timer off.
+# libsoup 3.8's idle_timeout() disconnects a connection a request has just
+# taken from the pool when both land in one main-loop iteration, and the
+# request then hangs for ever or the process aborts (VENTURE #765, the
+# same defect as clawtilla's VENTURE #396).  So a session made any other
+# way -- g_object_new(SOUP_TYPE_SESSION, ...) included -- and a timer
+# re-armed with soup_session_set_idle_timeout() or an "idle-timeout"
+# property are refused here too.
+#
 # A unit test cannot see this: test-http-redirect exercises the helper
 # and passes whatever the call sites do.  So the rule is checked, not
 # remembered.
@@ -41,7 +50,11 @@
 
 set -euo pipefail
 
-PATTERN='\bsoup_(message_new(_from_uri|_from_encoded_form|_from_multipart|_options_ping)?|session_new(_with_options)?)[[:space:]]*\('
+PATTERN='\bsoup_(message_new(_from_uri|_from_encoded_form|_from_multipart|_options_ping)?|session_new(_with_options)?|session_set_idle_timeout)[[:space:]]*\(|\bSOUP_TYPE_SESSION\b'
+
+# Matched with string literals kept (comments are still blanked): a
+# property name is only ever a string.
+LITERAL_PATTERN='"idle-timeout"'
 
 usage () {
     cat <<'EOF'
@@ -67,17 +80,19 @@ EOF
 
 # Blanks /* */ and // comments and the contents of "..." and '...'
 # literals, one character at a time, keeping every newline so the line
-# numbers it reports are the file's.
+# numbers it reports are the file's.  With a second argument of 1 the
+# literals are kept and only the comments are blanked.
 strip_comments_and_strings () {
-    if [[ $# -ne 1 ]]
+    if [[ $# -lt 1 || $# -gt 2 ]]
     then
-        echo 'strip_comments_and_strings() requires 1 positional argument' >&2
+        echo 'strip_comments_and_strings() requires 1 or 2 positional arguments' >&2
         exit 2
     fi
 
     local file="${1}"
+    local keep_strings="${2:-0}"
 
-    awk '
+    awk -v keep="${keep_strings}" '
     BEGIN { state = 0 }   # 0 code, 1 block comment, 2 string, 3 char
     {
         line = $0
@@ -94,9 +109,9 @@ strip_comments_and_strings () {
                 else           { out = out " "; i++ }
             } else if (state == 2 || state == 3) {
                 q = (state == 2) ? "\"" : "\047"
-                if (c == "\\")   { out = out "  "; i += 2 }
+                if (c == "\\")   { out = out (keep ? d : "  "); i += 2 }
                 else if (c == q) { state = 0; out = out c; i++ }
-                else             { out = out " "; i++ }
+                else             { out = out (keep ? c : " "); i++ }
             } else if (d == "/*") {
                 state = 1; out = out "  "; i += 2
             } else if (d == "//") {
@@ -149,7 +164,9 @@ check_tree () {
     do
         # Line numbers come from the blanked copy; the lines printed are
         # the file's own, so the report shows the literal arguments.
-        hits=$(strip_comments_and_strings "${file}" | grep -nE "${PATTERN}" | cut -d: -f1 || true)
+        hits=$( { strip_comments_and_strings "${file}" | grep -nE "${PATTERN}" || true
+                  strip_comments_and_strings "${file}" 1 | grep -nE "${LITERAL_PATTERN}" || true
+                } | cut -d: -f1 | sort -un)
 
         if [[ -n "${hits}" ]]
         then
@@ -171,8 +188,9 @@ http-constructors: build the message with ai_http_message_new() or
 http-constructors: ai_http_message_new_from_uri() from
 http-constructors: core/ai-http-redirect-private.h and say what it carries
 http-constructors: (AI_HTTP_CARRIES_CREDENTIALS never follows a redirect), and
-http-constructors: the session with ai_http_session_new(); turn a refused
-http-constructors: redirect into an error with ai_http_redirect_refused().
+http-constructors: the session with ai_http_session_new(), whose connection
+http-constructors: idle timer is off and must stay off (VENTURE #765); turn
+http-constructors: a refused redirect into an error with ai_http_redirect_refused().
 EOF
         return 1
     fi
@@ -183,6 +201,11 @@ EOF
        ! grep -q 'ai_http_guard_session(session)' "${root}/src/core/ai-http-redirect.c"
     then
         echo 'http-constructors: src/core/ai-http-redirect.c no longer sets SOUP_MESSAGE_NO_REDIRECT or guards its sessions' >&2
+        return 1
+    fi
+    if ! grep -q 'soup_session_set_idle_timeout(session, 0)' "${root}/src/core/ai-http-redirect.c"
+    then
+        echo 'http-constructors: src/core/ai-http-redirect.c no longer switches the session idle timer off (VENTURE #765)' >&2
         return 1
     fi
 
@@ -204,6 +227,7 @@ self_test () {
     mkdir -p "${tmp}/clean/src/core"
     printf '%s\n' \
         'session = soup_session_new(); ai_http_guard_session(session);' \
+        'soup_session_set_idle_timeout(session, 0);' \
         'soup_message_add_flags(m, SOUP_MESSAGE_NO_REDIRECT);' \
         > "${tmp}/clean/src/core/ai-http-redirect.c"
 
@@ -217,6 +241,9 @@ static const char *name = "soup_session_new()";
 // soup_message_new ("GET", url)
 msg = ai_http_message_new ("GET", url, AI_HTTP_NO_CREDENTIALS);
 x = my_soup_message_new_wrapper (y);
+/* g_object_set (s, "idle-timeout", 30, NULL) is refused too. */
+static const char *help = "set no idle-timeout here";
+t = MY_SOUP_TYPE_SESSION_THING;
 EOF
 
     if ! check_tree "${tmp}/clean" 2>/dev/null
@@ -237,6 +264,11 @@ EOF
         's = soup_session_new_with_options ("timeout", 30, NULL);'
         'h = "*/*"; msg = soup_message_new("GET", u); /* */'
         '/* a comment */ msg = soup_message_new("GET", u);'
+        's = g_object_new (SOUP_TYPE_SESSION, NULL);'
+        's = g_object_new (SOUP_TYPE_SESSION, "timeout", 30, NULL);'
+        'soup_session_set_idle_timeout (s, 60);'
+        'g_object_set (s, "idle-timeout", 60, NULL);'
+        'g_object_set (s, "timeout", 5, "idle-timeout", 60, NULL);'
     )
     local i
     local dir
@@ -280,13 +312,27 @@ EOF
         failures=1
     fi
 
+    # So is a helper that guards but leaves the idle timer on.
+    probe="${tmp}/probe-idle"
+    cp -r "${tmp}/clean" "${probe}"
+    printf '%s\n' \
+        'session = soup_session_new(); ai_http_guard_session(session);' \
+        'soup_message_add_flags(m, SOUP_MESSAGE_NO_REDIRECT);' \
+        > "${probe}/src/core/ai-http-redirect.c"
+
+    if check_tree "${probe}" 2>/dev/null
+    then
+        echo 'http-constructors self-test: a helper that keeps the idle timer passed' >&2
+        failures=1
+    fi
+
     if [[ "${failures}" -ne 0 ]]
     then
         echo 'http-constructors self-test: FAILED' >&2
         return 1
     fi
 
-    echo "http-constructors self-test: OK (${#probes[@]} probes and 3 tree probes caught, decoys passed)"
+    echo "http-constructors self-test: OK (${#probes[@]} probes and 4 tree probes caught, decoys passed)"
 }
 
 main () {
@@ -325,7 +371,7 @@ main () {
     esac
 
     check_tree "${root}"
-    echo 'http-constructors: OK (every SoupMessage and SoupSession decided where it may be redirected)'
+    echo 'http-constructors: OK (every SoupMessage and SoupSession decided where it may be redirected; no session idle timer)'
 }
 
 main "$@"

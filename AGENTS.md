@@ -818,7 +818,14 @@ proves it still catches probes) fails on one anywhere in `src/`, `bin/` or
   `providers` table in `tests/test-http-redirect.c`.
 - Build every session with `ai_http_session_new()` (set "timeout" with
   `g_object_set()` afterwards); it is guarded, so a message built elsewhere
-  is still judged by its headers when queued.
+  is still judged by its headers when queued.  It also switches libsoup's
+  connection idle timer off: libsoup 3.8's `idle_timeout()` disconnects a
+  connection a request has just taken from the pool when both land in one
+  main-loop iteration, and the request hangs for ever or the process
+  aborts (VENTURE #765, clawtilla's #396).  The check refuses
+  `g_object_new(SOUP_TYPE_SESSION, ...)`, `soup_session_set_idle_timeout()`
+  and an `"idle-timeout"` property anywhere outside the helper, and
+  `/ai-glib/redirect/session-new-no-idle-timer` asserts the helper's 0.
 - Turn the 3xx into an error with `ai_http_redirect_refused()`.
 
 The decision must be made before the request is sent: setting
