@@ -14,6 +14,7 @@
 
 #include "config.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "providers/ai-grok-build-client.h"
@@ -718,6 +719,59 @@ grok_apply_usage(JsonObject *obj, AiResponse *response)
 }
 
 /*
+ * grok_cost_micros:
+ * @obj: a result object (--output-format json, or the stream's result line)
+ * @zero_is_unknown: TRUE for streaming-messages-json
+ *
+ * The cost grok reports for this invocation, in micro-dollars, or -1.
+ *
+ * grok's headless documentation (user-guide/14-headless-mode.md, grok
+ * 1.0.112) is what decides each rule here:
+ *
+ * - total_cost_usd covers the invocation -- every turn the run made --
+ *   and "summing per-invocation ticks matches the server's usage export".
+ *   It is not a session running total as Claude Code's is, so it is the
+ *   turn's cost (VENTURE #833, which asked whether it was).
+ * - total_cost_usd_ticks is the same figure in exact integer ticks, 10^10
+ *   to the dollar; it is preferred when present.
+ * - cost_is_partial or usage_is_incomplete true means the figure misses
+ *   some calls.  The json format then omits the floats; reading only
+ *   them, a figure grok still wrote would be taken as complete.
+ * - In streaming-messages-json an unknown cost "falls back to 0", and the
+ *   field stays present and 0 when partial, so 0 there is unknown, never
+ *   free.
+ */
+static gint64
+grok_cost_micros(JsonObject *obj, gboolean zero_is_unknown)
+{
+    gdouble ticks;
+    gint64 micros;
+
+    if (ai_json_get_boolean(obj, "cost_is_partial", FALSE) ||
+        ai_json_get_boolean(obj, "usage_is_incomplete", FALSE))
+        return -1;
+
+    ticks = ai_json_get_double(obj, "total_cost_usd_ticks", -1.0);
+    if (isfinite(ticks) && ticks >= 0.0)
+    {
+        /* 10^4 ticks to the micro-dollar; clamped before the cast. */
+        if (ticks / 10000.0 >= (gdouble)G_MAXINT64)
+            micros = G_MAXINT64;
+        else
+            micros = (gint64)(ticks / 10000.0 + 0.5);
+    }
+    else
+    {
+        micros = ai_cli_client_cost_micros(
+            ai_json_get_double(obj, "total_cost_usd", -1.0));
+    }
+
+    if (zero_is_unknown && micros == 0)
+        return -1;
+    return micros;
+}
+
+/*
  * Turn an error-shaped object into a GError.
  *
  * Two shapes reach here: the standalone {"type":"error","message":...} grok
@@ -972,12 +1026,20 @@ ai_grok_build_client_parse_json_output(
     /* Usage */
     grok_apply_usage(obj, response);
 
-    /* Total cost; a figure that is no cost leaves the last one standing. */
+    /*
+     * The invocation's cost (see grok_cost_micros()), on the response as
+     * the streamed path puts it there: this path used to keep it only in
+     * total-cost, so a non-streaming caller saw -1 (VENTURE #833).  A
+     * figure that is no cost leaves the last total-cost standing.
+     */
     {
-        gdouble cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
+        gint64 micros = grok_cost_micros(obj, FALSE);
 
-        if (ai_cli_client_cost_micros(cost) >= 0)
-            self->total_cost = cost;
+        if (micros >= 0)
+        {
+            self->total_cost = (gdouble)micros / 1000000.0;
+            ai_response_set_cost_micros(response, micros);
+        }
     }
 
     return (AiResponse *)g_steal_pointer(&response);
@@ -1461,16 +1523,16 @@ ai_grok_build_client_parse_stream_events(
          */
         {
             AiUsage *usage = ai_response_get_usage(response);
-            gdouble cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
-            gint64 micros = ai_cli_client_cost_micros(cost);
+            /* This stream writes 0 for an unknown or partial cost. */
+            gint64 micros = grok_cost_micros(obj, TRUE);
 
             g_ptr_array_add(out_events, ai_event_new_usage(usage, micros));
 
-            /* Same reasoning as the claude-code backend: the CLI's own
-             * total is the one that accounts for everything it billed. */
+            /* The CLI's own figure is the one that accounts for everything
+             * it billed (cache reads included); it is this invocation's. */
             if (micros >= 0)
             {
-                self->total_cost = cost;
+                self->total_cost = (gdouble)micros / 1000000.0;
                 ai_response_set_cost_micros(response, micros);
             }
         }

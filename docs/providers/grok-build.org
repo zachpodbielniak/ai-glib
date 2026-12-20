@@ -268,6 +268,13 @@ This is the cost of the *last* response, refreshed on every parse — not a
 running total across the session. Read it in the completion callback if you
 want to accumulate it yourself.
 
+The same figure is on the response as =ai_response_get_cost_micros()=, on the streaming and the non-streaming path alike (before 0.23.1 the non-streaming path left the response at -1; VENTURE #833). grok's headless documentation (=user-guide/14-headless-mode.md=, grok 1.0.112) decides how it is read:
+
+- =total_cost_usd= covers the invocation -- every turn that run made -- and "summing per-invocation ticks matches the server's usage export". It is the turn's cost, not a session running total as Claude Code's is, so =ai_response_get_session_cost_micros()= stays -1.
+- =total_cost_usd_ticks= (10^10 to the dollar) is the exact form and is preferred when present.
+- =cost_is_partial= or =usage_is_incomplete= true makes the cost unknown (-1).
+- In =streaming-messages-json= grok writes 0 when the cost is unknown or partial, so a 0 there is -1, never free. In =json= the field is omitted instead, so a 0 there is taken as written.
+
 *** From Bindings
 The client is fully introspectable; nothing about it needs C:
 

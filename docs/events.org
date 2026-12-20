@@ -52,7 +52,8 @@ Three things that table is really saying:
   [[file:tool-executor.org][AiToolExecutor]] --- runs it and reports the result, and it publishes on the
   same stream. So an HTTP provider plus an executor gives you the full
   picture; the provider alone gives you half of it by design.
-- *Cost is rare.* =grok-build= reports =total_cost_usd= for the turn.
+- *Cost is rare.* =grok-build= reports =total_cost_usd= for the turn (the
+  invocation; a streamed 0 is unknown, see [[file:providers/grok-build.org][grok-build]]).
   =claude-code= reports it too, but there it is the running total of the
   whole CLI session, so its usage event carries -1 and the response has
   the total in =ai_response_get_session_cost_micros()=. =acp= is the same:

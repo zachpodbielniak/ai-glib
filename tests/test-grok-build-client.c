@@ -2103,6 +2103,85 @@ test_grok_build_parse_stream_unusable_cost(void)
 	}
 }
 
+/*
+ * Cost semantics, from grok's own headless documentation (VENTURE #833):
+ * total_cost_usd is the invocation's cost, so it lands on the response as
+ * the turn's on the non-streaming path too (it used to stay in total-cost
+ * only, and a non-streaming caller saw -1); the exact
+ * total_cost_usd_ticks wins when present; cost_is_partial or
+ * usage_is_incomplete makes it unknown; and in streaming-messages-json a
+ * 0 is grok's fallback for unknown, never free.
+ */
+static void
+test_grok_build_cost_semantics(void)
+{
+	static const struct
+	{
+		gboolean     stream;
+		const gchar *members;
+		gint64       micros;
+	} cases[] = {
+		{ FALSE, "\"total_cost_usd\":0.0072114", 7211 },
+		{ FALSE, "\"total_cost_usd\":0.01268905,\"total_cost_usd_ticks\":126890500", 12689 },
+		{ FALSE, "\"total_cost_usd\":0.5,\"cost_is_partial\":true", -1 },
+		{ FALSE, "\"total_cost_usd\":0.5,\"usage_is_incomplete\":true", -1 },
+		{ FALSE, "\"total_cost_usd_ticks\":1e400,\"total_cost_usd\":0.25", 250000 },
+		{ FALSE, "\"total_cost_usd\":0", 0 },
+		{ TRUE,  "\"total_cost_usd\":0", -1 },
+		{ TRUE,  "\"total_cost_usd\":0.0,\"cost_is_partial\":true", -1 },
+		{ TRUE,  "\"total_cost_usd\":0.5,\"usage_is_incomplete\":true", -1 },
+		{ TRUE,  "\"total_cost_usd\":0.0068,\"total_cost_usd_ticks\":68000000", 6800 },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+		AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+		g_autoptr(GError) error = NULL;
+		g_autoptr(AiResponse) resp = NULL;
+
+		if (cases[i].stream)
+		{
+			g_autoptr(GPtrArray) events =
+				g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
+			g_autofree gchar *line = g_strdup_printf(
+				"{\"type\":\"result\",\"result\":\"ok\","
+				"\"usage\":{\"input_tokens\":1,\"output_tokens\":1},%s}",
+				cases[i].members);
+			guint j;
+			guint usage_events = 0;
+
+			resp = ai_response_new("", "grok-4.6");
+			g_assert_true(klass->parse_stream_events(AI_CLI_CLIENT(client), line,
+			                                         resp, events, &error));
+			g_assert_no_error(error);
+			for (j = 0; j < events->len; j++)
+			{
+				AiEvent *e = g_ptr_array_index(events, j);
+
+				if (ai_event_get_kind(e) != AI_EVENT_USAGE)
+					continue;
+				usage_events++;
+				g_assert_cmpint(ai_event_get_cost_micros(e), ==, cases[i].micros);
+			}
+			g_assert_cmpuint(usage_events, ==, 1);
+		}
+		else
+		{
+			g_autofree gchar *json = g_strdup_printf(
+				"{\"text\":\"ok\",\"sessionId\":\"s\",%s}", cases[i].members);
+
+			resp = parse_json(client, json, &error);
+			g_assert_no_error(error);
+		}
+		g_assert_nonnull(resp);
+		g_assert_cmpint(ai_response_get_cost_micros(resp), ==, cases[i].micros);
+		/* Never a session total: grok states the invocation's cost. */
+		g_assert_cmpint(ai_response_get_session_cost_micros(resp), ==, -1);
+	}
+}
+
 /* The whole-output parser keeps the last usable total. */
 static void
 test_grok_build_parse_json_unusable_cost(void)
@@ -2336,6 +2415,8 @@ main(
 	                test_grok_build_parse_stream_unusable_cost);
 	g_test_add_func("/ai-glib/grok-build-client/parse/unusable-cost",
 	                test_grok_build_parse_json_unusable_cost);
+	g_test_add_func("/ai-glib/grok-build-client/parse/cost-semantics",
+	                test_grok_build_cost_semantics);
 
 	return g_test_run();
 }
