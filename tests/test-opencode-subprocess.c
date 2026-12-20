@@ -337,6 +337,28 @@ retry(Fixture *f, gconstpointer data)
 	g_assert_null(strstr(args, "--command"));
 }
 
+/*
+ * The summary re-prompt is another paid step of the same turn, so the
+ * turn's cost is the sum of both runs -- and unknown when either run's
+ * is, rather than the half that was priced (VENTURE #833).
+ */
+static void
+retry_cost(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiResponse) response = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean first_priced = GPOINTER_TO_INT(data) != 0;
+	stage(f, "stdout.1", first_priced
+		? TOOL "{\"type\":\"step_finish\",\"part\":{\"tokens\":{\"input\":1,\"output\":1},\"cost\":0.125}}\n"
+		: TOOL "{\"type\":\"step_finish\",\"part\":{\"tokens\":{\"input\":1,\"output\":1}}}\n");
+	stage(f, "stdout.2", ANSWER
+		"{\"type\":\"step_finish\",\"part\":{\"tokens\":{\"input\":1,\"output\":1},\"cost\":0.25}}\n");
+	response = run(f, 1, "hi", NULL, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(response);
+	g_assert_cmpint(ai_response_get_cost_micros(response), ==, (first_priced ? 375000 : -1));
+}
+
 static void
 command(Fixture *f, gconstpointer unused)
 {
@@ -408,6 +430,8 @@ main(int argc, char **argv)
 	g_test_add("/ai-glib/opencode-spawn/retry", Fixture, NULL, setup, retry, teardown);
 	g_test_add("/ai-glib/opencode-spawn/retry-timeout", Fixture, GINT_TO_POINTER(1), setup, retry, teardown);
 	g_test_add("/ai-glib/opencode-spawn/retry-cancel", Fixture, GINT_TO_POINTER(2), setup, retry, teardown);
+	g_test_add("/ai-glib/opencode-spawn/retry-cost/priced", Fixture, GINT_TO_POINTER(1), setup, retry_cost, teardown);
+	g_test_add("/ai-glib/opencode-spawn/retry-cost/unpriced-first", Fixture, NULL, setup, retry_cost, teardown);
 	g_test_add("/ai-glib/opencode-spawn/command", Fixture, NULL, setup, command, teardown);
 	g_test_add("/ai-glib/opencode-spawn/models", Fixture, NULL, setup, models, teardown);
 	return g_test_run();

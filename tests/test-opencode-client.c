@@ -1551,6 +1551,55 @@ test_opencode_property_round_trip(void)
 	g_assert_true(share && fork && cont && thinking && pure && print_logs);
 }
 
+/*
+ * A step with no cost makes the turn's cost unknown, on both parsers, and
+ * a priced step after it does not make the sum whole again (VENTURE #833).
+ * It used to count as $0, so an unpriced step and a $0.25 one reported
+ * $0.25 as the whole turn.
+ */
+static void
+test_unpriced_step_unknown(void)
+{
+	static const gchar * const turns[][4] = {
+		{
+			"{\"type\":\"step_finish\",\"part\":{\"tokens\":{\"input\":1,\"output\":1}}}",
+			"{\"type\":\"step_finish\",\"part\":{\"tokens\":{\"input\":1,\"output\":1},\"cost\":0.25}}",
+			NULL, NULL
+		},
+		{
+			"{\"type\":\"step_finish\",\"part\":{\"tokens\":{\"input\":1,\"output\":1},\"cost\":0.25}}",
+			"{\"type\":\"step_finish\",\"part\":{\"tokens\":{\"input\":1,\"output\":1},\"cost\":\"n/a\"}}",
+			"{\"type\":\"step_finish\",\"part\":{\"tokens\":{\"input\":1,\"output\":1},\"cost\":0.5}}",
+			NULL
+		},
+	};
+	guint t;
+
+	for (t = 0; t < G_N_ELEMENTS(turns); t++)
+	{
+		g_autoptr(AiOpenCodeClient) client = ai_opencode_client_new();
+		g_autoptr(AiResponse) streamed = ai_response_new("", "test");
+		g_autoptr(AiResponse) parsed = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GPtrArray) events = g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
+		g_autoptr(GString) output = g_string_new("");
+		AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+		guint i;
+
+		for (i = 0; turns[t][i] != NULL; i++)
+		{
+			g_string_append_printf(output, "%s\n", turns[t][i]);
+			g_assert_true(klass->parse_stream_events(AI_CLI_CLIENT(client), turns[t][i],
+			                                         streamed, events, &error));
+			g_assert_no_error(error);
+		}
+		parsed = call_parse_json_output(client, output->str, &error);
+		g_assert_no_error(error);
+		g_assert_cmpint(ai_response_get_cost_micros(parsed), ==, -1);
+		g_assert_cmpint(ai_response_get_cost_micros(streamed), ==, -1);
+	}
+}
+
 /* Whole-output and incremental parsers must agree on step-local accounting. */
 static void
 test_current_events(void)
@@ -1657,6 +1706,7 @@ main(
 {
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/ai-glib/opencode-client/current-events", test_current_events);
+	g_test_add_func("/ai-glib/opencode-client/unpriced-step-unknown", test_unpriced_step_unknown);
 	g_test_add_func("/ai-glib/opencode-client/current-properties", test_current_properties);
 	g_test_add_func("/ai-glib/opencode-client/error-without-detail", test_error_without_detail);
 

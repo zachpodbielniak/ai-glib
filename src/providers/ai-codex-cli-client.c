@@ -455,22 +455,37 @@ usage_tokens(JsonObject *usage, const gchar *name)
  * registration: a model with no row stays unpriced (-1), never $0.
  * Rates are dollars per million tokens; one token at $N/Mtok is
  * exactly N micro-dollars, so the product is the cost with no float.
+ *
+ * Codex's input count *includes* its cached input (exec's
+ * cached_input_tokens, app-server's cachedInputTokens), and cached
+ * input is billed at its own rate -- gpt-6-astra's is $1/MTok, a tenth
+ * of fresh input (OpenAI's pricing page, Flagship models, standard
+ * tier).  Pricing every input token at the fresh rate overstated a turn
+ * with a warm context by up to ten times its input cost (VENTURE #833).
  */
 typedef struct
 {
     const gchar *model;
     gint64       input_per_mtok;
+    gint64       cached_input_per_mtok;
     gint64       output_per_mtok;
 } CodexPrice;
 
 static const CodexPrice CODEX_PRICES[] = {
-    { AI_CODEX_CLI_MODEL_GPT_6_ASTRA, 10, 50 },
+    { AI_CODEX_CLI_MODEL_GPT_6_ASTRA, 10, 1, 50 },
 };
 
+/*
+ * @input_tokens is codex's input count, cached included; @cached_tokens
+ * is the cached part of it (clamped to it, so a malformed line cannot
+ * make the fresh part negative).
+ */
 static gint64
-codex_cost_micros(const gchar *model, gint input_tokens, gint output_tokens)
+codex_cost_micros(const gchar *model, gint input_tokens, gint cached_tokens,
+                  gint output_tokens)
 {
     guint i;
+    gint cached = CLAMP(cached_tokens, 0, MAX(input_tokens, 0));
 
     if (model == NULL || *model == '\0')
         return -1;
@@ -478,7 +493,8 @@ codex_cost_micros(const gchar *model, gint input_tokens, gint output_tokens)
     {
         if (g_ascii_strcasecmp(CODEX_PRICES[i].model, model) != 0)
             continue;
-        return (gint64)input_tokens * CODEX_PRICES[i].input_per_mtok
+        return (gint64)(input_tokens - cached) * CODEX_PRICES[i].input_per_mtok
+             + (gint64)cached * CODEX_PRICES[i].cached_input_per_mtok
              + (gint64)output_tokens * CODEX_PRICES[i].output_per_mtok;
     }
     return -1;
@@ -675,9 +691,11 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
         if (u != NULL)
         {
             gint input_tokens = usage_tokens(u, "input_tokens");
+            gint cached_tokens = usage_tokens(u, "cached_input_tokens");
             gint output_tokens = usage_tokens(u, "output_tokens");
             gint64 cost = codex_cost_micros(ai_cli_client_get_model(client),
-                                            input_tokens, output_tokens);
+                                            input_tokens, cached_tokens,
+                                            output_tokens);
             g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
 
             ai_response_set_usage(response, usage);
@@ -1283,6 +1301,7 @@ typedef struct
 
 	GHashTable *streamed_items;    /* item ids that already sent deltas */
 	gint64      input_tokens;
+	gint64      cached_input_tokens; /* the cached part of input_tokens */
 	gint64      output_tokens;
 	gboolean    have_usage;
 } CodexRpc;
@@ -2107,9 +2126,10 @@ codex_turn_completed(AiCodexCliClient *self, AiCliSteerChannel *channel, CodexRp
 	if (rpc->have_usage)
 	{
 		gint input_tokens = (gint)CLAMP(rpc->input_tokens, 0, G_MAXINT);
+		gint cached_tokens = (gint)CLAMP(rpc->cached_input_tokens, 0, G_MAXINT);
 		gint output_tokens = (gint)CLAMP(rpc->output_tokens, 0, G_MAXINT);
 		gint64 cost = codex_cost_micros(ai_cli_client_get_model(AI_CLI_CLIENT(self)),
-		                                input_tokens, output_tokens);
+		                                input_tokens, cached_tokens, output_tokens);
 		g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
 
 		ai_response_set_usage(response, usage);
@@ -2204,6 +2224,7 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 		{
 			rpc->have_usage = TRUE;
 			rpc->input_tokens += MAX(0, ai_json_get_int(last, "inputTokens", 0));
+			rpc->cached_input_tokens += MAX(0, ai_json_get_int(last, "cachedInputTokens", 0));
 			rpc->output_tokens += MAX(0, ai_json_get_int(last, "outputTokens", 0));
 		}
 	}

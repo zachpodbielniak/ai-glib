@@ -115,8 +115,12 @@ cache counter or reasoning-token counter.
 
 Codex exec reports token counts and no =total_cost_usd=. Known models are
 priced from published rates; anything else stays unpriced (=-1=), never
-=$0=. =gpt-6-astra= is =$10= per million input tokens and =$50= per million
-output tokens. That figure is also stored on =AiResponse= so a buffered
+=$0=. =gpt-6-astra= is =$10= per million input tokens, =$1= per million cached
+input tokens and =$50= per million output tokens. Codex's input count includes
+its cached input (=cached_input_tokens= from exec, =cachedInputTokens= from
+app-server), so the cached part is priced at the cached rate and the rest at
+the input rate; before 0.23.1 every input token was priced fresh (VENTURE
+#833). That figure is also stored on =AiResponse= so a buffered
 caller sees the same number as the usage event.
 
 Unknown =item.*= kinds are dropped. They are not turned into

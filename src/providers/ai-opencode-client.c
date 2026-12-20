@@ -1010,8 +1010,16 @@ ai_opencode_client_build_stdin(
     return g_string_free(prompt, FALSE);
 }
 
+/* Set on a response once one of its steps came with no usable cost. */
+#define OC_COST_UNKNOWN_KEY "ai-opencode-cost-unknown"
+
 /* Add step-local accounting to the turn, without overflowing AiUsage's ints.
- * Cost is supplied by OpenCode in dollars, independently of token pricing. */
+ * Cost is supplied by OpenCode in dollars, independently of token pricing.
+ *
+ * A step with no usable cost makes the whole turn's cost unknown (-1), and
+ * it stays unknown for the turn's later steps.  It used to count as 0: a
+ * turn whose first step was unpriced and whose second cost $0.02 reported
+ * $0.02 as if that were all of it (VENTURE #833). */
 static void
 oc_finish_step(JsonObject *part, AiResponse *response)
 {
@@ -1033,12 +1041,21 @@ oc_finish_step(JsonObject *part, AiResponse *response)
 		usage = ai_usage_new((gint)MIN(input, G_MAXINT), (gint)MIN(output, G_MAXINT));
 		ai_response_set_usage(response, usage);
 	}
-	if (isfinite(cost) && cost >= 0 && cost < (gdouble)G_MAXINT64 / 1000000.0)
+	if (g_object_get_data(G_OBJECT(response), OC_COST_UNKNOWN_KEY) != NULL)
+	{
+		/* An earlier step was unpriced: nothing later makes the sum whole. */
+	}
+	else if (isfinite(cost) && cost >= 0 && cost < (gdouble)G_MAXINT64 / 1000000.0)
 	{
 		gint64 micros = (gint64)(cost * 1000000.0);
 		gint64 previous_cost = MAX(ai_response_get_cost_micros(response), 0);
 		ai_response_set_cost_micros(response,
 			micros > G_MAXINT64 - previous_cost ? G_MAXINT64 : previous_cost + micros);
+	}
+	else
+	{
+		g_object_set_data(G_OBJECT(response), OC_COST_UNKNOWN_KEY, GINT_TO_POINTER(1));
+		ai_response_set_cost_micros(response, -1);
 	}
 	ai_response_set_stop_reason(response,
 		g_str_equal(reason, "length") ? AI_STOP_REASON_MAX_TOKENS :
@@ -2126,9 +2143,12 @@ on_retry_communicate_complete(
 			total = ai_usage_new((gint)MIN(input, G_MAXINT), (gint)MIN(output, G_MAXINT));
 			ai_response_set_usage(response, total);
 		}
+		/* Either half unpriced is the whole unpriced, not the other half. */
 		if (first_cost >= 0 && second_cost >= 0)
 			ai_response_set_cost_micros(response,
 				first_cost > G_MAXINT64 - second_cost ? G_MAXINT64 : first_cost + second_cost);
+		else
+			ai_response_set_cost_micros(response, -1);
         /* Re-prompt succeeded — return the synthesized text */
         g_task_return_pointer(data->task, response, g_object_unref);
         retry_async_data_free(data);

@@ -87,8 +87,13 @@ static void test_parse(void)
     g_assert_cmpstr(ai_cli_client_get_session_id(cli), ==, "thread-test");
     g_assert_cmpint(ai_usage_get_input_tokens(ai_response_get_usage(response)), ==, 20);
     g_assert_cmpint(ai_usage_get_output_tokens(ai_response_get_usage(response)), ==, 3);
-    /* gpt-6-astra is $10/M input, $50/M output: 20*10 + 3*50 micro-dollars. */
-    g_assert_cmpint(ai_response_get_cost_micros(response), ==, 350);
+    /*
+     * gpt-6-astra is $10/M input, $1/M cached input, $50/M output, and
+     * codex's 20 input tokens include the 10 cached ones:
+     * 10*10 + 10*1 + 3*50 micro-dollars.  It was 350 while every input
+     * token was priced fresh (VENTURE #833).
+     */
+    g_assert_cmpint(ai_response_get_cost_micros(response), ==, 260);
 }
 
 static void test_astra_usage_event_cost(void)
@@ -530,8 +535,8 @@ static void test_event_translation(void)
     g_assert_cmpstr(ai_tool_use_get_id(ai_event_get_tool_use(g_ptr_array_index(events, 2))), ==, "c");
     g_assert_cmpstr(ai_tool_result_get_content(ai_event_get_tool_result(g_ptr_array_index(events, 3))), ==, "/tmp");
     g_assert_false(ai_tool_result_get_is_error(ai_event_get_tool_result(g_ptr_array_index(events, 3))));
-    g_assert_cmpint(ai_event_get_cost_micros(g_ptr_array_index(events, 5)), ==, 350);
-    g_assert_cmpint(ai_response_get_cost_micros(response), ==, 350);
+    g_assert_cmpint(ai_event_get_cost_micros(g_ptr_array_index(events, 5)), ==, 260);
+    g_assert_cmpint(ai_response_get_cost_micros(response), ==, 260);
 }
 
 static void test_tool_variants(void)

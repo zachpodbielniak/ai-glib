@@ -385,6 +385,35 @@ test_fails_closed(void)
  * The protocol
  * ================================================================ */
 
+/*
+ * app-server prices cached input at its own rate too (VENTURE #833).
+ * Two usage updates: 100 input of which 60 cached, then 50 of which 40
+ * cached, with 10 and 4 output.  gpt-6-astra: fresh 50*10, cached
+ * 100*1, output 14*50 micro-dollars = 1300.  Priced all fresh it was
+ * 150*10 + 14*50 = 2200.
+ */
+#define CACHED_USAGE \
+    "send {'method':'item/completed','params':{'threadId':'thr-1','turnId':'turn-1','completedAtMs':3,'item':{'type':'agentMessage','id':'msg-1','text':'Hello'}}}\n" \
+    "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':100,'outputTokens':10,'cachedInputTokens':60,'reasoningOutputTokens':0,'totalTokens':110}}}}\n" \
+    "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':50,'outputTokens':4,'cachedInputTokens':40,'reasoningOutputTokens':0,'totalTokens':54}}}}\n"
+
+static void
+test_cached_input_priced(void)
+{
+    Fixture fx;
+    AiUsage *usage;
+
+    fixture_setup(&fx, HANDSHAKE CACHED_USAGE COMPLETED);
+    fixture_run(&fx);
+    g_assert_no_error(fx.stream_error);
+    usage = ai_response_get_usage(fx.response);
+    g_assert_nonnull(usage);
+    /* The count stays codex's, cached included. */
+    g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 150);
+    g_assert_cmpint(ai_response_get_cost_micros(fx.response), ==, 1300);
+    fixture_teardown(&fx);
+}
+
 static void
 test_handshake_and_turn(void)
 {
@@ -855,6 +884,7 @@ main(int argc, char *argv[])
     g_test_add_func("/ai-glib/codex-app-server/exec-is-the-default", test_exec_is_the_default);
     g_test_add_func("/ai-glib/codex-app-server/fails-closed", test_fails_closed);
     g_test_add_func("/ai-glib/codex-app-server/handshake-and-turn", test_handshake_and_turn);
+    g_test_add_func("/ai-glib/codex-app-server/cached-input-priced", test_cached_input_priced);
     g_test_add_func("/ai-glib/codex-app-server/resume-thread", test_resume_thread);
     g_test_add_func("/ai-glib/codex-app-server/config-overrides", test_config_overrides);
     g_test_add_func("/ai-glib/codex-app-server/tool-items", test_tool_items);
