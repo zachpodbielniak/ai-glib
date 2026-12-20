@@ -84,7 +84,7 @@ A snapshot, not a live handle: each poll produces a new one.
 
 A 3D model comes with its thumbnail and texture maps; a sprite comes in eight directions. A position in a list cannot say which file is which, so an implementation may record each output under a name with =ai_media_job_add_named_result(job, name, url)=, and a caller asks =ai_media_job_get_result_url(job, "glb")=. =ai_media_job_get_result_names()= lists the names in the order they were first added. A named result is also appended to the plain list, so code that only reads =get_result_urls()= sees every file, and an implementation that only lists URLs (Higgsfield, ComfyUI) is unchanged. Names are unique: adding one again points it at the new URL, while the plain list keeps both.
 
-The names are each provider's vocabulary, documented on its page: [[file:../providers/meshy.org][Meshy]] (=glb=, =thumbnail=, =texture:base_color=, =rig:fbx=, =anim:walking=, ...) and [[file:../providers/pixellab.org][PixelLab]] (=image=, =frame:0=, =south=, =spritesheet=, =sheet=, ...) and [[file:../providers/acestep.org][ACE-Step]] (=plan=, =audio=).
+The names are each provider's vocabulary, documented on its page: [[file:../providers/meshy.org][Meshy]] (=glb=, =thumbnail=, =texture:base_color=, =rig:fbx=, =anim:walking=, ...) and [[file:../providers/pixellab.org][PixelLab]] (=image=, =frame:0=, =south=, =spritesheet=, =sheet=, =music=, =sound=, ...) and [[file:../providers/acestep.org][ACE-Step]] (=plan=, =audio=).
 
 A result URL may be a =data:= URL when the service sent the bytes inline (PixelLab's synchronous endpoints); =download= decodes it without a request.
 

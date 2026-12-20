@@ -165,7 +165,38 @@ pixellab_route(
 			                                     tiny_png_b64, tiny_png_b64));
 			return;
 		}
-		if (g_strcmp0(path, "/create-character-with-8-directions") == 0 ||
+		/* Audio: a song is two takes, a sound effect is one clip. */
+		if (g_strcmp0(path, "/music") == 0 || g_strcmp0(path, "/music/song-1/loop") == 0)
+		{
+			gboolean loop = g_str_has_suffix(path, "/loop");
+
+			reply_json(msg, 202, g_strdup_printf(
+				"{\"background_job_id\":\"bg-%s\",\"status\":\"processing\",\"usage\":null,"
+				"\"songs\":[{\"id\":\"%s-1\",\"status\":\"pending\"},{\"id\":\"%s-2\","
+				"\"status\":\"pending\"}],\"quoted_generations\":10}",
+				loop ? "loop" : "song", loop ? "loop" : "song", loop ? "loop" : "song"));
+			return;
+		}
+		if (g_strcmp0(path, "/sound-effects") == 0)
+		{
+			media_mock_reply(msg, 202, "{\"background_job_id\":\"bg-sfx\",\"status\":\"processing\","
+			                           "\"sound_effect\":{\"id\":\"sfx-1\",\"status\":\"pending\"},"
+			                           "\"quoted_generations\":1,\"quoted_credits_usd\":0.0027}");
+			return;
+		}
+		if (g_strcmp0(path, "/music/improve-style") == 0)
+		{
+			media_mock_reply(msg, 200, "{\"style\":\"Slow marimba over frogs.\",\"usage\":"
+			                           "{\"type\":\"usd\",\"usd\":0.002}}");
+			return;
+		}
+		if (g_strcmp0(path, "/music/lyrics") == 0)
+		{
+			media_mock_reply(msg, 200, "{\"lyrics\":[\"[Verse]\\nStand\",\"[Verse]\\nFall\"]}");
+			return;
+		}
+		if (g_strcmp0(path, "/create-character-v3") == 0 ||
+		    g_strcmp0(path, "/create-character-with-8-directions") == 0 ||
 		    g_strcmp0(path, "/create-character-with-4-directions") == 0)
 		{
 			media_mock_reply(msg, 200, "{\"background_job_id\":\"bg-c8\",\"character_id\":\"char-1\","
@@ -242,7 +273,54 @@ pixellab_route(
 				                           "{\"character_id\":\"char-1\"}}");
 			return;
 		}
-		if (g_strcmp0(path, "/background-jobs/bg-a1") == 0 ||
+		if (g_strcmp0(path, "/background-jobs/bg-song") == 0)
+		{
+			media_mock_reply(msg, 200, (hit == 1)
+				? "{\"id\":\"bg-song\",\"status\":\"processing\",\"created_at\":\"x\"}"
+				: "{\"id\":\"bg-song\",\"status\":\"completed\",\"created_at\":\"x\","
+				  "\"usage\":{\"type\":\"generations\",\"generations\":10}}");
+			return;
+		}
+		/* A song is pending once after its job completes, then has its audio. */
+		if (g_strcmp0(path, "/music/song-1") == 0 && hit == 1)
+		{
+			media_mock_reply(msg, 200, "{\"id\":\"song-1\",\"status\":\"running\",\"audio_url\":null}");
+			return;
+		}
+		if (g_strcmp0(path, "/music/song-1") == 0 || g_strcmp0(path, "/music/song-2") == 0)
+		{
+			reply_json(msg, 200, g_strdup_printf(
+				"{\"id\":\"%s\",\"status\":\"completed\",\"error\":null,\"audio_url\":"
+				"\"%s/storage/%s.mp3\",\"duration_ms\":61000,\"loop_files_url\":null}",
+				path + 7, media_mock->base_url, path + 7));
+			return;
+		}
+		/* A loop whose first take failed. */
+		if (g_strcmp0(path, "/music/loop-1") == 0 || g_strcmp0(path, "/music/bad") == 0)
+		{
+			media_mock_reply(msg, 200, "{\"id\":\"loop-1\",\"status\":\"failed\",\"error\":"
+			                           "\"No seam found\",\"audio_url\":null}");
+			return;
+		}
+		if (g_strcmp0(path, "/music/loop-2") == 0)
+		{
+			reply_json(msg, 200, g_strdup_printf(
+				"{\"id\":\"loop-2\",\"status\":\"completed\",\"audio_url\":\"%s/storage/l.mp3\","
+				"\"loop_start_s\":4.5,\"loop_end_s\":52.25,\"loop_files_url\":\"%s/storage/l.zip\"}",
+				media_mock->base_url, media_mock->base_url));
+			return;
+		}
+		if (g_strcmp0(path, "/sound-effects/sfx-1") == 0)
+		{
+			reply_json(msg, 200, g_strdup_printf(
+				"{\"id\":\"sfx-1\",\"status\":\"completed\",\"audio_url\":\"%s/storage/s.wav\","
+				"\"duration_ms\":1000,\"prompt\":\"a sword slash\",\"seconds\":1}",
+				media_mock->base_url));
+			return;
+		}
+		if (g_strcmp0(path, "/background-jobs/bg-loop") == 0 ||
+		    g_strcmp0(path, "/background-jobs/bg-sfx") == 0 ||
+		    g_strcmp0(path, "/background-jobs/bg-a1") == 0 ||
 		    g_strcmp0(path, "/background-jobs/bg-t") == 0 ||
 		    g_strcmp0(path, "/background-jobs/bg-i") == 0 ||
 		    g_strcmp0(path, "/background-jobs/bg-m2") == 0)
@@ -630,6 +708,215 @@ test_character(void)
 	g_clear_object(&job);
 }
 
+/* PixelLab's documented eight-direction endpoint; same character, same results. */
+static void
+test_character_v3(void)
+{
+	g_autoptr(AiPixellabClient) client = new_client();
+	g_autoptr(AiMediaRequest) request = request_for("character-v3", "a knight in plate", 0, 0);
+	g_autoptr(AiMediaRequest) tiny = request_for("character-v3", "a knight in plate", 16, 16);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autofree gchar *job_id = NULL;
+
+	job_id = media_submit(AI_MEDIA_GENERATOR(client), request, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(job_id, ==, "character-v3:char-1:-:bg-c8");
+	body = media_mock_body_object("POST /create-character-v3");
+	g_assert_cmpstr(json_object_get_string_member(body, "description"), ==, "a knight in plate");
+
+	g_assert_null(media_submit(AI_MEDIA_GENERATOR(client), tiny, &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	g_assert_nonnull(strstr(error->message, "32 to 256"));
+}
+
+/* A song: two takes in one job, resumable, neither called a sound. */
+static void
+test_music(void)
+{
+	g_autoptr(AiPixellabClient) client = new_client();
+	g_autoptr(AiPixellabClient) fresh = new_client();
+	g_autoptr(AiMediaRequest) request = request_for("music", "slow marimba, a swamp at night", 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autoptr(GBytes) mp3 = NULL;
+	g_autofree gchar *job_id = NULL;
+	g_autofree gchar *auth = NULL;
+	JsonArray *songs;
+	AiMediaJob *job;
+
+	ai_media_request_set_param_int(request, "bpm", 80);
+	job_id = media_submit(AI_MEDIA_GENERATOR(client), request, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(job_id, ==, "music:song-1,song-2:-:bg-song");
+	body = media_mock_body_object("POST /music");
+	g_assert_cmpstr(json_object_get_string_member(body, "style"), ==, "slow marimba, a swamp at night");
+	g_assert_cmpint(json_object_get_int_member(body, "bpm"), ==, 80);
+	g_assert_false(json_object_has_member(body, "prompt"));
+
+	job = media_poll(AI_MEDIA_GENERATOR(client), job_id, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_RUNNING);
+	g_clear_object(&job);
+
+	/* The job is complete but a take is not stored yet: still running. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), job_id, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_RUNNING);
+	g_clear_object(&job);
+
+	/* A fresh process has only the id. */
+	job = media_poll(AI_MEDIA_GENERATOR(fresh), job_id, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
+	g_assert_cmpint(ai_media_job_get_credits(job), ==, 10);
+	g_assert_true(g_str_has_suffix(ai_media_job_get_result_url(job, AI_PIXELLAB_RESULT_MUSIC), "/song-1.mp3"));
+	g_assert_true(g_str_has_suffix(ai_media_job_get_result_url(job, "music:1"), "/song-2.mp3"));
+	g_assert_null(ai_media_job_get_result_url(job, AI_PIXELLAB_RESULT_SOUND));
+	g_assert_null(ai_media_job_get_result_url(job, "loop-files"));
+	songs = json_object_get_array_member(json_node_get_object(ai_media_job_get_output(job)), "songs");
+	g_assert_cmpuint(json_array_get_length(songs), ==, 2);
+	g_assert_cmpstr(json_object_get_string_member(json_array_get_object_element(songs, 1), "id"),
+	                ==, "song-2");
+
+	/* The audio is public: fetched without the token. */
+	mp3 = media_download(AI_MEDIA_GENERATOR(client),
+	                     ai_media_job_get_result_url(job, AI_PIXELLAB_RESULT_MUSIC), &error);
+	g_assert_no_error(error);
+	auth = media_mock_header("GET /storage/song-1.mp3", "authorization");
+	g_assert_null(auth);
+	g_clear_object(&job);
+}
+
+static void
+test_music_loop(void)
+{
+	g_autoptr(AiPixellabClient) client = new_client();
+	g_autoptr(AiMediaRequest) request = request_for("music-loop", NULL, 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autofree gchar *job_id = NULL;
+	JsonObject *take;
+	AiMediaJob *job;
+
+	/* Without the song, with one that is a path, or with anything else. */
+	g_assert_null(media_submit(AI_MEDIA_GENERATOR(client), request, &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	g_assert_nonnull(strstr(error->message, "song_id"));
+	g_clear_error(&error);
+	ai_media_request_set_param_string(request, "song_id", "../balance");
+	g_assert_null(media_submit(AI_MEDIA_GENERATOR(client), request, &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	g_clear_error(&error);
+	{
+		g_autoptr(AiMediaRequest) extra = request_for("music-loop", NULL, 0, 0);
+
+		ai_media_request_set_param_string(extra, "song_id", "song-1");
+		ai_media_request_set_param_int(extra, "bpm", 90);
+		g_assert_null(media_submit(AI_MEDIA_GENERATOR(client), extra, &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+		g_clear_error(&error);
+	}
+
+	ai_media_request_set_param_string(request, "song_id", "song-1");
+	job_id = media_submit(AI_MEDIA_GENERATOR(client), request, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(job_id, ==, "music-loop:loop-1,loop-2:-:bg-loop");
+	body = media_mock_body_object("POST /music/song-1/loop");
+	g_assert_cmpuint(json_object_get_size(body), ==, 0);
+
+	/* One take failed: the other is the job, under its own number. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), job_id, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
+	g_assert_null(ai_media_job_get_result_url(job, "music"));
+	g_assert_nonnull(ai_media_job_get_result_url(job, "music:1"));
+	g_assert_nonnull(ai_media_job_get_result_url(job, "loop-files:1"));
+	take = json_node_get_object(ai_media_job_get_output(job));
+	take = json_array_get_object_element(json_object_get_array_member(take, "songs"), 1);
+	g_assert_cmpfloat(json_object_get_double_member(take, "loop_start_s"), ==, 4.5);
+	g_assert_cmpfloat(json_object_get_double_member(take, "loop_end_s"), ==, 52.25);
+	g_clear_object(&job);
+
+	/* Both failed: so did the job, and it says why. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), "music:bad,loop-1:-:bg-loop", &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_FAILED);
+	g_assert_cmpstr(ai_media_job_get_error_message(job), ==, "No seam found");
+	g_clear_object(&job);
+}
+
+/* A sound effect: one clip, its own endpoint, its own result. */
+static void
+test_sound_effect(void)
+{
+	g_autoptr(AiPixellabClient) client = new_client();
+	g_autoptr(AiMediaRequest) request = request_for("sound-effect", "a sword slash", 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autofree gchar *job_id = NULL;
+	AiMediaJob *job;
+
+	ai_media_request_set_param_int(request, "seconds", 1);
+	job_id = media_submit(AI_MEDIA_GENERATOR(client), request, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(job_id, ==, "sound-effect:sfx-1:-:bg-sfx");
+	/* The one endpoint whose own field is `prompt`. */
+	body = media_mock_body_object("POST /sound-effects");
+	g_assert_cmpstr(json_object_get_string_member(body, "prompt"), ==, "a sword slash");
+	g_assert_cmpuint(json_object_get_size(body), ==, 2);
+
+	job = media_poll(AI_MEDIA_GENERATOR(client), job_id, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
+	g_assert_true(g_str_has_suffix(ai_media_job_get_result_url(job, AI_PIXELLAB_RESULT_SOUND), "/s.wav"));
+	g_assert_null(ai_media_job_get_result_url(job, AI_PIXELLAB_RESULT_MUSIC));
+	g_assert_cmpuint(ai_media_job_get_n_result_urls(job), ==, 1);
+	g_assert_cmpint(json_object_get_int_member(json_node_get_object(ai_media_job_get_output(job)),
+	                                           "duration_ms"), ==, 1000);
+	g_clear_object(&job);
+
+	/* Only music has two objects in its id. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), "sound-effect:sfx-1,sfx-2:-:bg-sfx", &error);
+	g_assert_null(job);
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+}
+
+static void
+test_music_text(void)
+{
+	g_autoptr(AiPixellabClient) client = new_client();
+	g_autoptr(AiMediaRequest) idea = request_for("music-style", "spooky swamp", 0, 0);
+	g_autoptr(AiMediaRequest) topic = request_for("music-lyrics", "a knight's last stand", 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autoptr(GBytes) text = NULL;
+	g_autofree gchar *style_id = NULL;
+	g_autofree gchar *lyrics_id = NULL;
+	AiMediaJob *job;
+
+	style_id = media_submit(AI_MEDIA_GENERATOR(client), idea, &error);
+	g_assert_no_error(error);
+	job = media_poll(AI_MEDIA_GENERATOR(client), style_id, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_cost_micro_usd(job), ==, 2000);
+	text = media_download(AI_MEDIA_GENERATOR(client), ai_media_job_get_result_url(job, "style"), &error);
+	g_assert_no_error(error);
+	g_assert_cmpmem(g_bytes_get_data(text, NULL), g_bytes_get_size(text), "Slow marimba over frogs.", 24);
+	g_clear_object(&job);
+
+	lyrics_id = media_submit(AI_MEDIA_GENERATOR(client), topic, &error);
+	g_assert_no_error(error);
+	body = media_mock_body_object("POST /music/lyrics");
+	g_assert_cmpstr(json_object_get_string_member(body, "topic"), ==, "a knight's last stand");
+	job = media_poll(AI_MEDIA_GENERATOR(client), lyrics_id, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(ai_media_job_get_result_url(job, "lyrics"));
+	g_assert_nonnull(ai_media_job_get_result_url(job, "lyrics:1"));
+	g_assert_nonnull(ai_media_job_get_output(job));
+	g_clear_object(&job);
+}
+
 static void
 test_character_animate(void)
 {
@@ -960,6 +1247,11 @@ main(
 	g_test_add_func("/pixellab/size-limits", test_size_limits);
 	g_test_add_func("/pixellab/prompt-routing", test_prompt_routing);
 	g_test_add_func("/pixellab/character", test_character);
+	g_test_add_func("/pixellab/character-v3", test_character_v3);
+	g_test_add_func("/pixellab/music", test_music);
+	g_test_add_func("/pixellab/music-loop", test_music_loop);
+	g_test_add_func("/pixellab/sound-effect", test_sound_effect);
+	g_test_add_func("/pixellab/music-text", test_music_text);
 	g_test_add_func("/pixellab/character-animate", test_character_animate);
 	g_test_add_func("/pixellab/tileset", test_tileset);
 	g_test_add_func("/pixellab/isometric-locked", test_isometric_locked);

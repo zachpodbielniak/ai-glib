@@ -8,8 +8,8 @@
  *
  * PixelLab is a hosted, closed, prepaid service for pixel art: images,
  * eight-direction characters and their animations, tilesets, isometric
- * tiles and map objects.  Written from its OpenAPI document
- * (https://api.pixellab.ai/v2/openapi.json, checked 2026-11-23) and
+ * tiles and map objects, and for game music and sound effects.  Written from its OpenAPI document
+ * (https://api.pixellab.ai/v2/openapi.json, checked 2026-12-20) and
  * nothing else -- its Python client carries no licence, so it was not
  * read.  docs/providers/pixellab.org records the facts relied on here.
  *
@@ -21,11 +21,13 @@
  *   at once, and its results are `data:` URLs that download decodes
  *   locally.  The id is `sync:<uuid>` and lives as long as the client.
  * - Asynchronous endpoints (characters, character animations, tilesets,
- *   isometric tiles, map objects) return background job ids and the id of
+ *   isometric tiles, map objects, music, sound effects) return background job ids and the id of
  *   the thing being made.  Poll asks GET /background-jobs/{id} for each,
  *   and once all are complete fetches the thing itself for its files.  The
  *   job id carries everything that takes -- `<operation>:<object>:<group>:
  *   <job>[,<job>...]` -- so a fresh process can resume it.
+ *   Music is made two takes at a time, so its <object> is two song ids
+ *   with a comma between them.
  *
  * The token goes to the API origin and nowhere else, never follows a
  * redirect, and is redacted from every error.  Nothing is read from the
@@ -56,6 +58,9 @@
 /* One character animation is one background job per direction. */
 #define PL_MAX_BACKGROUND_JOBS (16)
 
+/* A music request makes two takes; the rest leaves room. */
+#define PL_MAX_OBJECTS (4)
+
 /* The job-id prefix of a job that finished at submit. */
 #define PL_SYNC_PREFIX "sync:"
 
@@ -67,7 +72,10 @@ typedef enum
 	PL_RESULT_ANIMATION,    /* GET characters/{id}: one animation's frames */
 	PL_RESULT_TILESET,      /* GET tilesets[-sidescroller]/{id}: sheet + data */
 	PL_RESULT_ISOMETRIC,    /* GET isometric-tiles/{id}: "image" */
-	PL_RESULT_MAP_OBJECT    /* GET map-objects/{id}: download_url */
+	PL_RESULT_MAP_OBJECT,   /* GET map-objects/{id}: download_url */
+	PL_RESULT_MUSIC,        /* GET music/{id} per take: "music", "music:<n>" */
+	PL_RESULT_SOUND,        /* GET sound-effects/{id}: "sound" */
+	PL_RESULT_TEXT          /* a string, or an array of them, in the reply */
 } PlResult;
 
 typedef struct
@@ -80,7 +88,7 @@ typedef struct
 	gint         size_min;          /* 0: no image_size to check */
 	gint         size_max;
 	gint         size_multiple;
-	const gchar *resource_member;   /* the made object's id in the submit reply */
+	const gchar *resource_member;   /* the made object in the submit reply */
 	const gchar *resource_path;     /* where to fetch it */
 	PlResult     result;
 } PlOperation;
@@ -117,6 +125,19 @@ static const PlOperation pl_operations[] = {
 	  TRUE, 16, 64, 1, "tile_id", "isometric-tiles", PL_RESULT_ISOMETRIC },
 	{ AI_PIXELLAB_OPERATION_MAP_OBJECT, "map-objects", TRUE, "description",
 	  FALSE, 32, 400, 1, "object_id", "map-objects", PL_RESULT_MAP_OBJECT },
+	{ AI_PIXELLAB_OPERATION_CHARACTER_V3, "create-character-v3", TRUE, "description",
+	  FALSE, 32, 256, 1, "character_id", "characters", PL_RESULT_CHARACTER },
+	{ AI_PIXELLAB_OPERATION_MUSIC, "music", TRUE, "style",
+	  FALSE, 0, 0, 0, "songs", "music", PL_RESULT_MUSIC },
+	/* The song to loop goes in the path: see pl_submit_path(). */
+	{ AI_PIXELLAB_OPERATION_MUSIC_LOOP, "music/{song_id}/loop", TRUE, NULL,
+	  FALSE, 0, 0, 0, "songs", "music", PL_RESULT_MUSIC },
+	{ AI_PIXELLAB_OPERATION_SOUND_EFFECT, "sound-effects", TRUE, "prompt",
+	  FALSE, 0, 0, 0, "sound_effect", "sound-effects", PL_RESULT_SOUND },
+	{ AI_PIXELLAB_OPERATION_MUSIC_STYLE, "music/improve-style", FALSE, "style",
+	  FALSE, 0, 0, 0, "style", NULL, PL_RESULT_TEXT },
+	{ AI_PIXELLAB_OPERATION_MUSIC_LYRICS, "music/lyrics", FALSE, "topic",
+	  FALSE, 0, 0, 0, "lyrics", NULL, PL_RESULT_TEXT },
 	{ NULL, NULL, FALSE, NULL, FALSE, 0, 0, 0, NULL, NULL, PL_RESULT_IMAGE }
 };
 
@@ -593,7 +614,10 @@ pl_request_body(
 			json_object_set_string_member(body, (*operation)->prompt_field, prompt);
 		}
 	}
-	json_object_remove_member(body, "prompt");
+	if (g_strcmp0((*operation)->prompt_field, "prompt") != 0)
+	{
+		json_object_remove_member(body, "prompt");
+	}
 
 	if (!pl_check_size(*operation, body, error))
 	{
@@ -604,13 +628,15 @@ pl_request_body(
 
 /*
  * A background job id: `<operation>:<object>:<group>:<job>[,<job>...]`.
- * <group> is a character animation's group id, or "-".  Every part is
- * spliced into a URL path, so every part is checked.
+ * <group> is a character animation's group id, or "-".  <object> is a
+ * comma-separated list for music, whose request makes two takes.  Every
+ * part is spliced into a URL path, so every part is checked.
  */
 typedef struct
 {
 	const PlOperation *operation;
-	gchar             *object_id;
+	gchar             *object_id;   /* the first, and for all but music the only one */
+	gchar            **object_ids;
 	gchar             *group_id;    /* NULL for "-" */
 	gchar            **job_ids;
 } PlJobId;
@@ -619,8 +645,32 @@ static void
 pl_job_id_clear(PlJobId *id)
 {
 	g_clear_pointer(&id->object_id, g_free);
+	g_clear_pointer(&id->object_ids, g_strfreev);
 	g_clear_pointer(&id->group_id, g_free);
 	g_clear_pointer(&id->job_ids, g_strfreev);
+}
+
+/* A comma-separated list of 1 to @max ids, or NULL if any part is not one. */
+static gchar **
+pl_parse_id_list(
+	const gchar *text,
+	guint        max
+){
+	g_auto(GStrv) ids = g_strsplit(text, ",", (gint)max + 1);
+	guint i;
+
+	if (ids[0] == NULL || g_strv_length(ids) > max)
+	{
+		return NULL;
+	}
+	for (i = 0; ids[i] != NULL; i++)
+	{
+		if (!ai_media_shared_id_is_valid(ids[i], PL_MAX_ID))
+		{
+			return NULL;
+		}
+	}
+	return (gchar **)g_steal_pointer(&ids);
 }
 
 static gboolean
@@ -629,10 +679,10 @@ pl_parse_job_id(
 	PlJobId     *id
 ){
 	g_auto(GStrv) parts = NULL;
-	guint i;
 
 	memset(id, 0, sizeof *id);
-	if (text == NULL || strlen(text) > (PL_MAX_BACKGROUND_JOBS + 4) * (PL_MAX_ID + 1))
+	if (text == NULL ||
+	    strlen(text) > (PL_MAX_BACKGROUND_JOBS + PL_MAX_OBJECTS + 4) * (PL_MAX_ID + 1))
 	{
 		return FALSE;
 	}
@@ -644,28 +694,21 @@ pl_parse_job_id(
 
 	id->operation = pl_operation_lookup(parts[0]);
 	if (id->operation == NULL || !id->operation->async ||
-	    !ai_media_shared_id_is_valid(parts[1], PL_MAX_ID) ||
 	    (g_strcmp0(parts[2], "-") != 0 && !ai_media_shared_id_is_valid(parts[2], PL_MAX_ID)))
 	{
 		return FALSE;
 	}
 
-	id->job_ids = g_strsplit(parts[3], ",", PL_MAX_BACKGROUND_JOBS + 1);
-	if (g_strv_length(id->job_ids) == 0 || g_strv_length(id->job_ids) > PL_MAX_BACKGROUND_JOBS)
+	id->object_ids = pl_parse_id_list(parts[1], (id->operation->result == PL_RESULT_MUSIC)
+	                                                ? PL_MAX_OBJECTS : 1);
+	id->job_ids = pl_parse_id_list(parts[3], PL_MAX_BACKGROUND_JOBS);
+	if (id->object_ids == NULL || id->job_ids == NULL)
 	{
 		pl_job_id_clear(id);
 		return FALSE;
 	}
-	for (i = 0; id->job_ids[i] != NULL; i++)
-	{
-		if (!ai_media_shared_id_is_valid(id->job_ids[i], PL_MAX_ID))
-		{
-			pl_job_id_clear(id);
-			return FALSE;
-		}
-	}
 
-	id->object_id = g_strdup(parts[1]);
+	id->object_id = g_strdup(id->object_ids[0]);
 	id->group_id = (g_strcmp0(parts[2], "-") != 0) ? g_strdup(parts[2]) : NULL;
 	return TRUE;
 }
@@ -688,6 +731,8 @@ typedef struct
 	gchar             *request_object_id;   /* the object a request names, if any */
 	PlJobId            id;
 	guint              index;       /* the background job being asked about */
+	guint              object_index;    /* the song being asked about */
+	JsonArray         *clips;       /* the songs or the sound effect read so far */
 	gboolean           any_processing;
 	gboolean           any_queued;
 	gboolean           failed;
@@ -705,6 +750,7 @@ pl_op_free(gpointer data)
 	g_free(op->job_id);
 	g_free(op->request_object_id);
 	pl_job_id_clear(&op->id);
+	g_clear_pointer(&op->clips, json_array_unref);
 	g_free(op->fail_message);
 	g_free(op);
 }
@@ -893,6 +939,59 @@ pl_send_api(
 /* Submit                                                                 */
 /* ---------------------------------------------------------------------- */
 
+/*
+ * Adds a text reply -- one string, or an array of them -- as `<name>`,
+ * `<name>:1` and so on, each a data:text/plain URL that download decodes.
+ */
+static guint
+pl_add_text(
+	AiMediaJob  *job,
+	JsonObject  *object,
+	const gchar *name
+){
+	JsonArray *many = pl_array(object, name);
+	const gchar *one = pl_string(object, name);
+	guint count = (many != NULL) ? json_array_get_length(many) : 1;
+	guint added = 0;
+	guint i;
+
+	for (i = 0; i < count; i++)
+	{
+		const gchar *text = one;
+		g_autofree gchar *numbered = NULL;
+		g_autofree gchar *url = NULL;
+
+		if (many != NULL)
+		{
+			JsonNode *node = json_array_get_element(many, i);
+
+			text = (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING)
+			           ? json_node_get_string(node) : NULL;
+		}
+		if (text == NULL || text[0] == '\0')
+		{
+			continue;
+		}
+		numbered = (i == 0) ? g_strdup(name) : g_strdup_printf("%s:%u", name, i);
+		url = ai_media_shared_data_url("text/plain", text, strlen(text));
+		ai_media_job_add_named_result(job, numbered, url);
+		added++;
+	}
+	return added;
+}
+
+/* Keeps the service's own reply on the job. */
+static void
+pl_set_output(
+	AiMediaJob *job,
+	JsonObject *output
+){
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_OBJECT);
+
+	json_node_set_object(node, output);
+	ai_media_job_set_output(job, node);
+}
+
 /* A synchronous answer: the finished job, kept for poll. */
 static void
 pl_submit_sync_reply(
@@ -945,6 +1044,11 @@ pl_submit_sync_reply(
 			}
 		}
 	}
+	else if (op->operation->result == PL_RESULT_TEXT)
+	{
+		added = pl_add_text(job, object, op->operation->resource_member);
+		pl_set_output(job, object);
+	}
 	else
 	{
 		g_autofree gchar *url = pl_image_data_url(json_object_get_member(object, "image"));
@@ -959,8 +1063,10 @@ pl_submit_sync_reply(
 	{
 		g_task_return_error(task,
 		                    pl_error_new(self, AI_ERROR_INVALID_RESPONSE,
-		                                 g_strdup_printf("PixelLab %s returned no usable base64 "
-		                                                 "image", op->what)));
+		                                 g_strdup_printf("PixelLab %s returned no usable %s",
+		                                                 op->what,
+		                                                 (op->operation->result == PL_RESULT_TEXT)
+		                                                     ? "text" : "base64 image")));
 		return;
 	}
 
@@ -972,6 +1078,53 @@ pl_submit_sync_reply(
 	g_mutex_unlock(&self->lock);
 
 	g_task_return_pointer(task, g_steal_pointer(&job_id), g_free);
+}
+
+/*
+ * The id or ids of what an asynchronous reply is making: `<thing>_id` for
+ * most, `songs[].id` for music, `sound_effect.id` for a sound.  NULL if
+ * there is none, or one that could not go in a path.
+ */
+static gchar *
+pl_reply_object_ids(
+	PlOp       *op,
+	JsonObject *object
+){
+	const gchar *member = op->operation->resource_member;
+	const gchar *id;
+
+	if (op->operation->result == PL_RESULT_MUSIC)
+	{
+		JsonArray *songs = pl_array(object, member);
+		g_autoptr(GString) ids = g_string_new(NULL);
+		guint i;
+
+		for (i = 0; songs != NULL && i < json_array_get_length(songs); i++)
+		{
+			JsonNode *node = json_array_get_element(songs, i);
+
+			id = JSON_NODE_HOLDS_OBJECT(node) ? pl_string(json_node_get_object(node), "id") : NULL;
+			if (i >= PL_MAX_OBJECTS || !ai_media_shared_id_is_valid(id, PL_MAX_ID))
+			{
+				return NULL;
+			}
+			g_string_append_printf(ids, "%s%s", (i > 0) ? "," : "", id);
+		}
+		return (ids->len > 0) ? g_strdup(ids->str) : NULL;
+	}
+
+	/*
+	 * Most replies name the object they are making.  A character
+	 * animation's does not (CreateCharacterAnimationResponse has no
+	 * character_id): the character is the one the request named.
+	 */
+	id = (op->operation->result == PL_RESULT_SOUND) ? pl_string(pl_object(object, member), "id")
+	                                                : pl_string(object, member);
+	if (id == NULL)
+	{
+		id = op->request_object_id;
+	}
+	return ai_media_shared_id_is_valid(id, PL_MAX_ID) ? g_strdup(id) : NULL;
 }
 
 /* An asynchronous answer: background job ids and the object being made. */
@@ -986,7 +1139,7 @@ pl_submit_async_reply(
 	g_autoptr(JsonObject) object = NULL;
 	GString *jobs = NULL;
 	GError *error = NULL;
-	const gchar *object_id;
+	g_autofree gchar *object_id = NULL;
 	const gchar *group_id;
 	const gchar *single;
 	JsonArray *many;
@@ -1033,18 +1186,8 @@ pl_submit_async_reply(
 		count++;
 	}
 
-	/*
-	 * Most replies name the object they are making.  A character
-	 * animation's does not (CreateCharacterAnimationResponse has no
-	 * character_id): the character is the one the request named.
-	 */
-	object_id = pl_string(object, op->operation->resource_member);
-	if (object_id == NULL)
-	{
-		object_id = op->request_object_id;
-	}
-	if (count == 0 || count > PL_MAX_BACKGROUND_JOBS ||
-	    !ai_media_shared_id_is_valid(object_id, PL_MAX_ID))
+	object_id = pl_reply_object_ids(op, object);
+	if (count == 0 || count > PL_MAX_BACKGROUND_JOBS || object_id == NULL)
 	{
 		g_string_free(jobs, TRUE);
 		g_task_return_error(task,
@@ -1076,6 +1219,38 @@ pl_submit_async_reply(
 	g_task_return_pointer(task, g_strdup(op->job_id), g_free);
 }
 
+/*
+ * The path a submit posts to.  Looping is the one operation whose object
+ * is in the path: `song_id` is taken out of the body for it, and nothing
+ * may be left, because the endpoint takes no body and would ignore it.
+ */
+static gchar *
+pl_submit_path(
+	const PlOperation  *operation,
+	JsonObject         *body,
+	GError            **error
+){
+	const gchar *song_id;
+	gchar *path;
+
+	if (g_strcmp0(operation->name, AI_PIXELLAB_OPERATION_MUSIC_LOOP) != 0)
+	{
+		return g_strdup(operation->path);
+	}
+
+	song_id = pl_string(body, "song_id");
+	if (!ai_media_shared_id_is_valid(song_id, PL_MAX_ID) || json_object_get_size(body) != 1)
+	{
+		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		                    "PixelLab music-loop takes one parameter, song_id: the id of a "
+		                    "finished instrumental take (from a music job's output)");
+		return NULL;
+	}
+	path = g_strdup_printf("music/%s/loop", song_id);
+	json_object_remove_member(body, "song_id");
+	return path;
+}
+
 static void
 pl_submit_async(
 	AiMediaGenerator    *generator,
@@ -1088,6 +1263,7 @@ pl_submit_async(
 	g_autoptr(GTask) task = NULL;
 	g_autoptr(JsonObject) body = NULL;
 	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
 	PlOp *op;
 
 	task = pl_task_new(self, pl_submit_async, "submit", cancellable, callback, user_data);
@@ -1103,7 +1279,8 @@ pl_submit_async(
 	}
 
 	body = pl_request_body(request, &op->operation, &error);
-	if (body == NULL)
+	path = (body != NULL) ? pl_submit_path(op->operation, body, &error) : NULL;
+	if (path == NULL)
 	{
 		g_task_return_error(task, (GError *)g_steal_pointer(&error));
 		return;
@@ -1114,7 +1291,7 @@ pl_submit_async(
 		op->request_object_id = g_strdup(pl_string(body, op->operation->resource_member));
 	}
 
-	pl_send_api(task, "POST", op->operation->path, NULL, body,
+	pl_send_api(task, "POST", path, NULL, body,
 	            op->operation->async ? pl_submit_async_reply : pl_submit_sync_reply);
 }
 
@@ -1404,13 +1581,143 @@ pl_poll_object_reply(
 			break;
 		}
 
+		case PL_RESULT_MUSIC:
+		case PL_RESULT_SOUND:
+			/* Read by pl_poll_clip_reply(). */
+			break;
+
 		case PL_RESULT_IMAGE:
 		case PL_RESULT_FRAMES:
+		case PL_RESULT_TEXT:
 			/* Synchronous: never polled here. */
 			break;
 	}
 
 	pl_return_job(task, g_steal_pointer(&job));
+}
+
+static void pl_poll_clip_next(GTask *task);
+
+/*
+ * Every take, or the one sound effect, has been read: the job.  A clip
+ * still being stored keeps the job running.  Music is two takes, and one
+ * that failed does not spoil the other; the job fails when all did.  A
+ * take keeps its number, so `music:1` is always the second.
+ */
+static void
+pl_poll_clips_settle(GTask *task)
+{
+	AiPixellabClient *self = g_task_get_source_object(task);
+	PlOp *op = g_task_get_task_data(task);
+	gboolean music = op->id.operation->result == PL_RESULT_MUSIC;
+	const gchar *name = music ? AI_PIXELLAB_RESULT_MUSIC : AI_PIXELLAB_RESULT_SOUND;
+	const gchar *why = NULL;
+	g_autoptr(AiMediaJob) job = NULL;
+	guint ready = 0;
+	guint i;
+
+	job = pl_job_new(self, op, AI_MEDIA_JOB_STATE_DONE, "completed");
+	for (i = 0; i < json_array_get_length(op->clips); i++)
+	{
+		JsonObject *clip = json_array_get_object_element(op->clips, i);
+		const gchar *url = pl_string(clip, "audio_url");
+		const gchar *files = pl_string(clip, "loop_files_url");
+		g_autofree gchar *numbered = (i == 0) ? g_strdup(name) : g_strdup_printf("%s:%u", name, i);
+
+		if (g_strcmp0(pl_string(clip, "status"), "failed") == 0)
+		{
+			why = (why != NULL) ? why : pl_string(clip, "error");
+			continue;
+		}
+		if (url == NULL)
+		{
+			pl_return_job(task, pl_job_new(self, op, AI_MEDIA_JOB_STATE_RUNNING, "processing"));
+			return;
+		}
+		ai_media_job_add_named_result(job, numbered, url);
+		if (files != NULL)
+		{
+			g_autofree gchar *zip = (i == 0) ? g_strdup("loop-files")
+			                                 : g_strdup_printf("loop-files:%u", i);
+
+			ai_media_job_add_named_result(job, zip, files);
+		}
+		ready++;
+	}
+
+	if (ready == 0)
+	{
+		g_autofree gchar *clean = ai_media_shared_redact(
+			g_strdup((why != NULL) ? why : "Generation failed"), self->api_key);
+
+		g_clear_object(&job);
+		job = pl_job_new(self, op, AI_MEDIA_JOB_STATE_FAILED, "failed");
+		ai_media_job_set_error_message(job, clean);
+	}
+
+	/* Song ids, loop points, lyrics and lengths: what the files do not say. */
+	if (music)
+	{
+		g_autoptr(JsonObject) output = json_object_new();
+
+		json_object_set_array_member(output, "songs", json_array_ref(op->clips));
+		pl_set_output(job, output);
+	}
+	else
+	{
+		pl_set_output(job, json_array_get_object_element(op->clips, 0));
+	}
+	pl_return_job(task, g_steal_pointer(&job));
+}
+
+static void
+pl_poll_clip_reply(
+	GTask  *task,
+	guint   status,
+	GBytes *body
+){
+	AiPixellabClient *self = g_task_get_source_object(task);
+	PlOp *op = g_task_get_task_data(task);
+	JsonObject *object;
+	GError *error = NULL;
+
+	if (!SOUP_STATUS_IS_SUCCESSFUL(status))
+	{
+		g_task_return_error(task, pl_status_error(self, op->what, status, body,
+		                                          op->message, TRUE));
+		return;
+	}
+	object = pl_parse_object(self, op->what, body, &error);
+	if (object == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	json_array_add_object_element(op->clips, object);
+	op->object_index++;
+	pl_poll_clip_next(task);
+}
+
+/* Asks for the next take, or settles once all have been read. */
+static void
+pl_poll_clip_next(GTask *task)
+{
+	PlOp *op = g_task_get_task_data(task);
+	g_autofree gchar *path = NULL;
+
+	if (op->clips == NULL)
+	{
+		op->clips = json_array_new();
+	}
+	if (op->id.object_ids[op->object_index] == NULL)
+	{
+		pl_poll_clips_settle(task);
+		return;
+	}
+	path = g_strdup_printf("%s/%s", op->id.operation->resource_path,
+	                       op->id.object_ids[op->object_index]);
+	op->what = "result";
+	pl_send_api(task, "GET", path, NULL, NULL, pl_poll_clip_reply);
 }
 
 /* Every background job has answered: decide, or fetch the object. */
@@ -1437,6 +1744,12 @@ pl_poll_settle(GTask *task)
 		                               op->any_queued ? AI_MEDIA_JOB_STATE_QUEUED
 		                                              : AI_MEDIA_JOB_STATE_RUNNING,
 		                               "processing"));
+		return;
+	}
+
+	if (op->id.operation->result == PL_RESULT_MUSIC || op->id.operation->result == PL_RESULT_SOUND)
+	{
+		pl_poll_clip_next(task);
 		return;
 	}
 

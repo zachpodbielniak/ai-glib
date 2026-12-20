@@ -1,14 +1,14 @@
 #+title: PixelLab
-#+description: AiPixellabClient: PixelLab's hosted pixel-art API (v2) -- images, eight-direction characters and their animations, tilesets, isometric tiles, map objects -- as an AiMediaGenerator
+#+description: AiPixellabClient: PixelLab's hosted pixel-art API (v2) -- images, eight-direction characters and their animations, tilesets, isometric tiles, map objects, music and sound effects -- as an AiMediaGenerator
 #+authors: ai-glib contributors
 #+categories: providers media image pixel-art
 #+created: 2026-11-23T00:00:00-05:00
-#+updated: 2026-11-23T00:00:00-05:00
-#+version: 1
+#+updated: 2026-12-20T00:00:00-05:00
+#+version: 2
 
 * Overview
 
-=AiPixellabClient= drives [[https://www.pixellab.ai][PixelLab]]'s v2 API, a hosted, closed, prepaid service for game pixel art: single images, characters drawn in four or eight directions, walk and attack animations for them, Wang tilesets for top-down maps and platformers, isometric tiles and map objects. It is a plain =GObject= implementing [[file:../api-reference/ai-media-generator.org][AiMediaGenerator]], like [[file:meshy.org][AiMeshyClient]] and [[file:higgsfield.org][AiHiggsfieldClient]].
+=AiPixellabClient= drives [[https://www.pixellab.ai][PixelLab]]'s v2 API, a hosted, closed, prepaid service for game pixel art: single images, characters drawn in four or eight directions, walk and attack animations for them, Wang tilesets for top-down maps and platformers, isometric tiles and map objects. It also makes game music and sound effects. It is a plain =GObject= implementing [[file:../api-reference/ai-media-generator.org][AiMediaGenerator]], like [[file:meshy.org][AiMeshyClient]] and [[file:higgsfield.org][AiHiggsfieldClient]].
 
 The client is written from PixelLab's OpenAPI document alone. PixelLab's Python client carries no licence, so it was not read, and nothing here derives from it.
 
@@ -20,16 +20,18 @@ The client is written from PixelLab's OpenAPI document alone. PixelLab's Python 
 | Base URL | =https://api.pixellab.ai/v2= (=AI_PIXELLAB_DEFAULT_BASE_URL=) |
 | Auth | =Authorization: Bearer <token>=, set by the caller; never read from the environment |
 | Cost | micro-USD from =usage.usd=; subscription generations as the job's credits |
-| Results | named: =image=, =frame:0=, =south=, =spritesheet=, =south:0=, =sheet=, =tileset=, ... |
+| Results | named: =image=, =frame:0=, =south=, =spritesheet=, =south:0=, =sheet=, =tileset=, =music=, =sound=, ... |
 | Header | =<ai-glib.h>= (=src/providers/ai-pixellab-client.h=) |
 
 * Facts this client relies on
 
-From [[https://api.pixellab.ai/v2/openapi.json][the v2 OpenAPI document]], checked on 2026-11-23. Re-check before relying on a limit that matters; the service adds endpoints often.
+From [[https://api.pixellab.ai/v2/openapi.json][the v2 OpenAPI document]], checked on 2026-12-20. Re-check before relying on a limit that matters; the service adds endpoints often.
 
 - *Two kinds of endpoint.* Some answer in the response itself with base64 PNGs (={"image": {"type": "base64", "base64": "...", "format": "png"}}= or ={"images": [...]}=). The =base64= member is sometimes a bare payload and sometimes already a =data:image/png;base64,...= URL. Others start a *background job* and answer at once with =background_job_id= (or =background_job_ids=) and the id of the object being made.
 - *Background jobs*: =GET /background-jobs/{id}= answers =processing=, =completed= or =failed=, with =last_response= holding the latest data -- =queue_position= and =estimated_wait_seconds= while waiting for a GPU. Jobs are "automatically cleaned up after completion", so one may answer =404= once it is done. =DELETE /background-jobs/{id}= cancels one: =400= if it already finished, =409= if it finished while the cancel was applied.
 - *The objects*: =GET /characters/{id}= (rotation URLs, null until the character is complete; animations with per-direction frame URLs -- all public storage), =GET /characters/{id}/spritesheet= (a ZIP of one sheet PNG and its layout JSON; no authentication, the random character id is the access key; =423= while generating), =GET /tilesets/{id}= and =/tilesets-sidescroller/{id}= (=?layout= is needed for the whole sheet; =423= while generating), =GET /isometric-tiles/{id}=, =GET /map-objects/{id}= (=423= while generating, =410= when it failed for good; map objects are deleted eight hours after creation).
+- *The audio*: =GET /music/{id}= and =GET /sound-effects/{id}= answer with a =status= (=pending=, =running=, =completed=, =failed=), an =error=, and once completed a public =audio_url= and =duration_ms=. A music request always makes two takes, each its own song.
+- *=create-character-with-8-directions= is no longer in the OpenAPI document*, which lists =create-character-v3= for the job instead. On 2026-12-20 the old path still existed (an unauthenticated request got =401=, where an unknown path gets =404=), so =character-8= still uses it. Prefer =character-v3= for new work.
 - *A character animation's reply names no =character_id=* (=CreateCharacterAnimationResponse=): the character is the one the request named.
 - *Usage* is ={"type": "usd", "usd": 0.01}= on a credit balance or ={"type": "generations", "generations": 1}= on a subscription.
 - *Errors*: =401= invalid token, =402= insufficient credits, =422= validation (FastAPI's ={"detail": [{"loc", "msg"}]}=), =429= too many requests, =529= rate limit exceeded.
@@ -59,11 +61,17 @@ The request's =operation= parameter names the operation; without one, its model 
 | =animate= | =animate-with-text= | at once | =description= | required, exactly 64x64 |
 | =character-4= | =create-character-with-4-directions= | background | =description= | required, 16-128 |
 | =character-8= | =create-character-with-8-directions= | background | =description= | required, 16-128 |
+| =character-v3= | =create-character-v3= | background | =description= | optional, 32-256 |
 | =character-animate= | =characters/animations= | background, one job per direction | =action_description= | (the character's) |
 | =tileset-topdown= | =create-tileset= | background | (refused: use =lower_description=, =upper_description=) | (=tile_size=) |
 | =tileset-sidescroller= | =create-tileset-sidescroller= | background | (refused: use =lower_description=) | (=tile_size=) |
 | =isometric-tile= | =create-isometric-tile= | background | =description= | required, 16-64 |
 | =map-object= | =map-objects= | background | =description= | optional, 32-400 |
+| =music= | =music= | background, two takes | =style= | |
+| =music-loop= | =music/{song_id}/loop= | background, two takes | (refused) | |
+| =sound-effect= | =sound-effects= | background | =prompt= | |
+| =music-style= | =music/improve-style= | at once | =style= | |
+| =music-lyrics= | =music/lyrics= | at once | =topic= | |
 
 The size limits are the OpenAPI document's, checked *before* anything is sent: a request outside them is refused with =AI_ERROR_INVALID_REQUEST= naming the endpoint and the range, rather than costing a round trip to a =422=. A prompt on an endpoint with no description field is refused rather than silently dropped.
 
@@ -87,6 +95,35 @@ ai_media_request_set_param_json(request, "reference_image", frame);
 
 PixelLab recommends running user-supplied art through its =/unzoom= endpoint first; that is not wrapped here.
 
+** Music and sound effects
+
+They are separate operations because they are separate things: a song is a composition of up to six minutes, made two takes at a time, with a tempo, optional vocals and loop points; a sound effect is one short clip of a hit, a click or an ambience. The results are named apart as well, so code that wants one cannot pick up the other.
+
+| | =music= | =sound-effect= |
+|---+---+---|
+| Describe | the style: instruments, mood, how it ends | the sound: =a heavy sword slash hitting metal armor= |
+| Length | =length_s= 10-360, or left to the service | =seconds= 0.5-30, default 2 |
+| Other parameters | =instrumental= (default true), =lyrics= or =auto_lyrics= with =about=, =voice=, =bpm= 60-180, =exclude=, =style_weight=, =restyle_song_id=, =name= | =name= |
+| Result | =music= and =music:1=, MP3 | =sound=, WAV |
+| Price | 10 generations, or $0.08, for both takes | 1 generation up to 1.6 s, 4 for 6 s, 19 for 30 s; $0.0027 a second |
+| Plan | tier 2 or higher | tier 1 or higher |
+
+#+begin_src C
+g_autoptr(AiMediaRequest) hit = ai_media_request_new(AI_PIXELLAB_OPERATION_SOUND_EFFECT,
+                                                     "a heavy sword slash hitting metal armor");
+g_autoptr(AiMediaRequest) song = ai_media_request_new(AI_PIXELLAB_OPERATION_MUSIC,
+                                                      "Slow marimba over low strings, a swamp at night");
+
+ai_media_request_set_param_int(hit, "seconds", 1);
+ai_media_request_set_param_int(song, "bpm", 80);
+#+end_src
+
+=music-loop= makes a finished instrumental take repeat without a seam (4 generations, or $0.033, for two takes). Its one parameter is =song_id=, which is =songs[n].id= in the music job's =ai_media_job_get_output()=. Play a loop to =loop_end_s=, then jump back to =loop_start_s=; both are in the output. For an engine with no loop points, =loop-files= is a ZIP of the intro, loop and outro as Ogg files.
+
+=music-style= writes a short idea out as a full style, and =music-lyrics= drafts two sets of lyrics; send either to =music=. Each costs about $0.002.
+
+The prices are PixelLab's, from its OpenAPI document; this client gives no estimate. For music made on your own machine, see [[file:acestep.org][ACE-Step]].
+
 * Jobs and ids
 
 ** Answered at once
@@ -95,13 +132,14 @@ Submit returns =sync:<uuid>=. The job is already finished: the client keeps the 
 
 ** Background jobs
 
-Submit returns =<operation>:<object id>:<group>:<job id>[,<job id>...]=: everything a poll needs, so a fresh process resumes from the id alone. =<group>= is a character animation's =animation_group_id=, or =-=.
+Submit returns =<operation>:<object id>:<group>:<job id>[,<job id>...]=: everything a poll needs, so a fresh process resumes from the id alone. For music =<object id>= is both takes' song ids, with a comma between them. =<group>= is a character animation's =animation_group_id=, or =-=.
 
 A poll asks =GET /background-jobs/{id}= for each job, then:
 
 - any =failed= -> =FAILED=, with the job's =last_response= =error=/=message=/=detail= as the message;
 - any =processing= -> =QUEUED= when a job reports a =queue_position= above 0, else =RUNNING=;
 - all =completed= (or =404=, cleaned up) -> the object is fetched, and the job is =DONE= with its files -- or still =RUNNING= while the object answers =423= or has no files yet; a map object answering =410= is =FAILED=;
+- for music, each take is read: the job is =RUNNING= until none is pending, =DONE= if at least one take completed, and =FAILED= only if all did;
 - any other word -> =AI_ERROR_INVALID_RESPONSE=, never a guess.
 
 The provider status is =processing=, =completed= or =failed=.
@@ -112,11 +150,18 @@ The provider status is =processing=, =completed= or =failed=.
 |---+---|
 | =image=, =bitforge=, =rotate=, =inpaint= | =image= (a =data:= URL) |
 | =animate= | =frame:0=, =frame:1=, ... (=data:= URLs) |
-| =character-4=, =character-8= | one per direction (=south=, =east=, =north=, =west=, and =south-east=, =north-east=, =north-west=, =south-west= for eight), public PNG URLs; =spritesheet= |
+| =character-4=, =character-8=, =character-v3= | one per direction (=south=, =east=, =north=, =west=, and =south-east=, =north-east=, =north-west=, =south-west= for eight), public PNG URLs; =spritesheet= |
 | =character-animate= | =<direction>:<n>= for each frame of this animation (=south:0=, =south:1=, ...); =spritesheet=. With no group id in the job id, every animation of the character, as =<animation type>:<direction>:<n>= |
 | =tileset-topdown=, =tileset-sidescroller= | =sheet= (the whole sheet, =layout=tileset15=, as a =data:= URL) and =tileset= (the full reply -- tiles, corners, 4x4 patterns, metadata -- as =data:application/json;base64,...=) |
 | =isometric-tile= | =image= (a =data:= URL) |
 | =map-object= | =image= (its =download_url=; fetch it within eight hours) |
+| =music= | =music= and =music:1=, the two takes (public MP3 URLs). A take keeps its number when the other failed |
+| =music-loop= | the same, and =loop-files=, =loop-files:1= (ZIP) |
+| =sound-effect= | =sound= (a public WAV URL) |
+| =music-style= | =style= (a =data:text/plain= URL) |
+| =music-lyrics= | =lyrics=, =lyrics:1= (the same) |
+
+The audio and text operations also set =ai_media_job_get_output()= to PixelLab's own JSON: ={"songs": [...]}= for music, the sound effect's object for a sound, the reply for text.
 
 =spritesheet= is =<base-url>/characters/{id}/spritesheet=: a ZIP holding the sheet PNG (row 0 the rotations, then one row per animation direction, every cell the same size, centred) and a layout JSON. It is fetched without the token, as PixelLab documents.
 
@@ -156,12 +201,17 @@ There is no estimate: PixelLab prices only its pro-flash endpoints in advance (=
 | other 5xx | =SERVER_ERROR= | |
 | 3xx | =INVALID_RESPONSE= | not followed, so the token stays on the API origin |
 
+* Not wrapped
+
+PixelLab has many more endpoints than this client uses. Left out: the Pro and Pro Flash image generators and editors, objects (one and eight directions) and their animations and states, character states, equipment and portraits, skeleton and v3 animation, talking portraits and lip sync, VFX, =create-tiles-pro=, rooms, UI assets, fonts, the image tools (=unzoom=, =remove-background=, =resize=, =reduce-colors=, =normal-map=, =image-to-pixelart=), the prompt enhancers, and listing, renaming, deleting and exporting what the library holds.
+
 * Tests
 
-=tests/test-pixellab.c= runs against a loopback mock on its own thread and context (=tests/media-mock.h=) that answers in the OpenAPI document's shapes: the pixflux body (prompt as =description=, no =prompt= or =operation=), both base64 spellings decoded to the same bytes, pixen chosen by model, subscription billing as credits, animate's frames, every size refusal and that none of them was sent, prompt routing (refused on =rotate=, =action_description= for an animation, an explicit =description= winning), a character through queued, running and done with its eight directions, the spritesheet fetched without the token, an animation from two direction jobs with one cleaned up (=404=), with and without a group, a tileset with its =layout= query, =sheet= and =tileset= JSON, an isometric tile through =423=, a failed job and a =410=, an unknown status, the 402, 429 with =Retry-After=, 529, a 422 validation list and an echoing 401 (redacted), cancel and its refusals, the balance, =ai_pixellab_image_node_new()=, and that the token is in no log line.
+=tests/test-pixellab.c= runs against a loopback mock on its own thread and context (=tests/media-mock.h=) that answers in the OpenAPI document's shapes: the pixflux body (prompt as =description=, no =prompt= or =operation=), both base64 spellings decoded to the same bytes, pixen chosen by model, subscription billing as credits, animate's frames, every size refusal and that none of them was sent, prompt routing (refused on =rotate=, =action_description= for an animation, an explicit =description= winning), a character through queued, running and done with its eight directions, the spritesheet fetched without the token, =character-v3= and its size range, a song's two takes through running and done in a fresh client, a loop with one failed take and one with both, what =music-loop= refuses, a sound effect's single =sound= and its id, styles and lyrics decoded as text, an animation from two direction jobs with one cleaned up (=404=), with and without a group, a tileset with its =layout= query, =sheet= and =tileset= JSON, an isometric tile through =423=, a failed job and a =410=, an unknown status, the 402, 429 with =Retry-After=, 529, a 422 validation list and an echoing 401 (redacted), cancel and its refusals, the balance, =ai_pixellab_image_node_new()=, and that the token is in no log line.
 
 * See also
 
 - [[file:../api-reference/ai-media-generator.org][AiMediaGenerator]] -- the interface, waiting, =AiMediaJob= and named results
+- [[file:acestep.org][ACE-Step]] -- music on your own machine, free
 - [[file:meshy.org][Meshy]] -- rigged and animated 3D models through the same interface
 - [[file:higgsfield.org][Higgsfield]], [[file:comfyui.org][ComfyUI]]
