@@ -4,6 +4,17 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.24.0 - 2026-12-20
+
+** Changed
+- Meshy: =AiMeshyClient= uses API v2 only; Meshy switches v1 off on 2027-03-15.  Tasks are read and deleted at =openapi/v2/tasks/<id>= and results come from =output=, under the same result names.  Job ids stored by earlier versions still resume, the two-task =text-to-3d:<preview>:<refine>= ones included.  Tests =/meshy/text-to-3d-old-ids=, =/meshy/named-results=.
+- Meshy: =text-to-3d= is one request and one task, so nothing about a job is held in memory and any process can resume it.  Its id no longer changes while it runs, its provider status has no =preview:= or =refine:= prefix, and =should_texture: false= now makes the mesh alone.  Test =/meshy/text-to-3d-one-call=.
+- Meshy (breaking): the defaults are v2's.  Image to 3D, Multi-Image to 3D and Retexture return only a GLB unless =target_formats= asks for more, Retexture keeps usable UVs, and Rigging uses the =mixamo= skeleton.  =remesh= with a resize, origin or =convert_format_only= parameter is refused before sending; use =resize= or =convert=.  See =docs/providers/meshy.org=, "Defaults that changed with v2".
+- Meshy: v1 parameter names with an exact v2 equivalent are rewritten, and =texture_model=, which v2 requires, is filled in with the one v1 used.  The estimate applies the same rules.  Test =/meshy/v1-parameters=.
+
+** Added
+- Meshy: the =convert= and =resize= operations, the results =low_poly:*= and =thumbnail:front= / =right= / =back= / =left=, and Meshy's error =code= in error messages.
+
 * 0.23.4 - 2026-12-20
 
 ** Added
