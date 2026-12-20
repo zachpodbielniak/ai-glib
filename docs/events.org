@@ -96,6 +96,13 @@ Three things that table is really saying:
 - =AI_EVENT_STREAM_START= precedes any content; =AI_EVENT_STREAM_END= follows
   all of it. A turn that fails may end with =AI_EVENT_ERROR= and no
   =STREAM_END=.
+- *A CLI turn is answered only once it has unwound* (since 0.25.1, VENTURE
+  #888). When a streamed CLI run fails --- cancelled, past its deadline, a
+  read error --- its stdout and stderr reads and the wait for the child are
+  cancelled, and their callbacks come in on the context the run started
+  on. The answer waits for them, a few dispatches. So a caller that drives
+  the turn on a private context and drops it at the answer leaks nothing;
+  before, every failed run leaked with that context.
 - An event is immutable once published and is shared between subscribers.
   Keep one past the emission by taking a reference.
 - *=AI_EVENT_TOOL_STARTED= may be emitted more than once for the same

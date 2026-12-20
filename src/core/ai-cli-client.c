@@ -5059,6 +5059,14 @@ typedef struct
      * through ai_cli_stream_set_failure().  NULL for none.
      */
     GError           *parser_failure;
+
+    /*
+     * The answer, held from stream_run_finish_once() until the run has
+     * nothing outstanding (stream_run_maybe_free()).  Exactly one is set
+     * once @finished is.
+     */
+    AiResponse       *answer_response;
+    GError           *answer_error;
 } StreamRun;
 
 /*
@@ -5136,6 +5144,8 @@ stream_run_free(StreamRun *run)
         g_clear_pointer(&run->background_source, g_source_unref);
     }
     g_clear_error(&run->parser_failure);
+    g_clear_error(&run->answer_error);
+    g_clear_object(&run->answer_response);
     g_clear_pointer(&run->background_what, g_free);
 
     if (run->cancel_id != 0)
@@ -5162,12 +5172,45 @@ stream_run_free(StreamRun *run)
     g_slice_free(StreamRun, run);
 }
 
+/*
+ * Answers the task and frees the run once it is finished and nothing it
+ * started is outstanding.
+ *
+ * The task used to be answered in stream_run_finish_once(), at once.  A
+ * run that failed -- a cancel above all -- then had its stdout and
+ * stderr reads and the child's wait still in flight, cancelled; their
+ * callbacks free the run, and they are dispatched on the context the
+ * run was started on.  A caller driving a private context for the turn
+ * (libreclaw's streamed turns do, on a worker) quits it when the answer
+ * comes and never iterates it again, so every failed streamed run
+ * leaked with that context: the run, its streams, its response and its
+ * subprocess (VENTURE #888).  Answered here, the caller hears only once
+ * the run has unwound, and whatever it does with its context afterwards
+ * costs nothing.  A cancelled read or wait completes on the next
+ * iteration, so a failure is answered within a few dispatches.
+ */
 static void
 stream_run_maybe_free(StreamRun *run)
 {
-    if (run->finished && !run->read_pending && !run->stderr_pending &&
-        !run->wait_pending && !run->write_pending)
-        stream_run_free(run);
+    GTask *task;
+
+    if (!run->finished || run->read_pending || run->stderr_pending ||
+        run->wait_pending || run->write_pending)
+        return;
+
+    task = g_steal_pointer(&run->task);
+    if (task != NULL)
+    {
+        if (run->answer_error != NULL)
+            g_task_return_error(task, g_steal_pointer(&run->answer_error));
+        else
+            g_task_return_pointer(task,
+                                  g_steal_pointer(&run->answer_response),
+                                  g_object_unref);
+    }
+
+    stream_run_free(run);
+    g_clear_object(&task);
 }
 
 /*
@@ -5230,14 +5273,22 @@ stream_run_finish_once(
                                 error == NULL ? response : NULL);
     run->fork_turn = NULL;
 
+    /* Nor is the deadline: the run is over, whatever is left of it */
+    if (run->timeout_source != NULL)
+    {
+        g_source_destroy(run->timeout_source);
+        g_clear_pointer(&run->timeout_source, g_source_unref);
+    }
+
+    /* Held until the run has unwound: see stream_run_maybe_free(). */
     if (error != NULL)
     {
-        g_task_return_error(run->task, error);
+        run->answer_error = error;
         g_clear_object(&response);
     }
     else
     {
-        g_task_return_pointer(run->task, response, g_object_unref);
+        run->answer_response = response;
     }
 
     stream_run_maybe_free(run);

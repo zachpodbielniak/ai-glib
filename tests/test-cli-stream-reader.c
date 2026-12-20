@@ -897,6 +897,99 @@ test_cancellation(void)
 	stub_free(stub);
 }
 
+/*
+ * A run that fails leaves nothing alive once its caller has the answer
+ * (VENTURE #888).  The task was answered the moment the run failed,
+ * while its cancelled stdout and stderr reads and the child's wait were
+ * still to call back -- and those callbacks free the run, on the
+ * context it started on.  A caller that runs the turn on a private
+ * context and stops iterating it at the answer (libreclaw does, on a
+ * worker) leaked the run, its streams, its response and its client
+ * reference on every failed turn.  The run holds a reference to the
+ * client, so the client being ours alone when the loop returns is the
+ * run being gone.  Covered for a cancel and for the deadline.
+ */
+typedef struct {
+	GMainLoop *loop;
+	GError    *error;
+} PrivateRun;
+
+static void
+on_private_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	PrivateRun *pr = user_data;
+	AiResponse *response;
+
+	response = ai_streamable_chat_stream_finish(AI_STREAMABLE(source),
+	                                            result, &pr->error);
+	g_assert_null(response);
+	g_main_loop_quit(pr->loop);
+}
+
+static void
+failed_run_leaves_nothing(gboolean by_cancel)
+{
+	Stub *stub = stub_new();
+	TestCli *client;
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	g_autoptr(AiMessage) msg = ai_message_new_user("go");
+	GList *messages = g_list_append(NULL, msg);
+	GMainContext *context = g_main_context_new();
+	PrivateRun pr = { NULL, NULL };
+
+	stub_set(stub, "sleep", "30");
+	stub_set(stub, "stdout", "t:too late\n");
+	client = client_for(stub);
+
+	g_main_context_push_thread_default(context);
+	pr.loop = g_main_loop_new(context, FALSE);
+
+	if (by_cancel) {
+		GSource *soon = g_timeout_source_new(150);
+
+		g_source_set_callback(soon, cancel_soon, cancellable, NULL);
+		g_source_attach(soon, context);
+		g_source_unref(soon);
+	} else {
+		ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(client), 250);
+	}
+
+	ai_streamable_chat_stream_async(AI_STREAMABLE(client), messages, NULL,
+	                                1024, NULL, cancellable,
+	                                on_private_done, &pr);
+	g_main_loop_run(pr.loop);
+
+	if (by_cancel)
+		g_assert_error(pr.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	else
+		g_assert_error(pr.error, AI_ERROR, AI_ERROR_TIMEOUT);
+
+	/* the answer is in: nothing of the run may still hold the client */
+	g_assert_cmpuint(G_OBJECT(client)->ref_count, ==, 1);
+
+	/* as the caller does: the context is dropped, never iterated again */
+	g_main_loop_unref(pr.loop);
+	g_main_context_pop_thread_default(context);
+	g_main_context_unref(context);
+
+	g_object_unref(client);
+	g_clear_error(&pr.error);
+	g_list_free(messages);
+	stub_free(stub);
+}
+
+static void
+test_cancelled_run_leaves_nothing(void)
+{
+	failed_run_leaves_nothing(TRUE);
+}
+
+static void
+test_timed_out_run_leaves_nothing(void)
+{
+	failed_run_leaves_nothing(FALSE);
+}
+
 static void
 test_legacy_parse_stream_line_fallback(void)
 {
@@ -1017,6 +1110,10 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/cli-stream/timeout-zero-disables",
 	                test_timeout_zero_disables);
 	g_test_add_func("/ai-glib/cli-stream/cancellation", test_cancellation);
+	g_test_add_func("/ai-glib/cli-stream/cancelled-run-leaves-nothing",
+	                test_cancelled_run_leaves_nothing);
+	g_test_add_func("/ai-glib/cli-stream/timed-out-run-leaves-nothing",
+	                test_timed_out_run_leaves_nothing);
 	g_test_add_func("/ai-glib/cli-stream/legacy-fallback",
 	                test_legacy_parse_stream_line_fallback);
 	g_test_add_func("/ai-glib/cli-stream/missing-executable",
