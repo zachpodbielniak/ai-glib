@@ -4300,11 +4300,16 @@ ai_cli_client_fork_turn_end(
  *
  * A tool endpoint already in force is revoked and re-applied around the
  * change, because a CLI such as grok builds its endpoint from the very
- * variable this moves.
+ * variable this moves.  When it cannot be re-applied under the new
+ * account, the change is undone: the previous account is put back and
+ * the endpoint re-applied to it, so a %FALSE return leaves the client on
+ * the account it had.  If even that re-apply fails the endpoint stays
+ * off, and the error says so.
  *
  * Returns: %TRUE on success; %FALSE with %AI_ERROR_NOT_SUPPORTED when the
  *   CLI keeps its login where no variable reaches (cursor-agent and
- *   antigravity read `$HOME`)
+ *   antigravity read `$HOME`), or with the endpoint's error when it
+ *   cannot follow the account
  */
 gboolean
 ai_cli_client_set_config_dir(
@@ -4316,6 +4321,7 @@ ai_cli_client_set_config_dir(
     AiCliClientClass       *klass;
     const AiAgentEndpoint  *endpoint;
     AiAgentEndpoint        *held = NULL;
+    gchar                  *previous;
     gboolean                ok   = TRUE;
 
     g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
@@ -4350,18 +4356,49 @@ ai_cli_client_set_config_dir(
         }
     }
 
+    previous = g_steal_pointer(&priv->config_dir);
     apply_config_dir_env(self, klass->config_dir_env, NULL);
-    g_free(priv->config_dir);
     priv->config_dir = g_strdup(config_dir);
     if (config_dir != NULL)
         apply_config_dir_env(self, klass->config_dir_env, config_dir);
 
     if (held != NULL)
     {
-        ok = ai_tool_endpoint_consumer_apply(AI_TOOL_ENDPOINT_CONSUMER(self), held, error);
+        g_autoptr(GError) local_error = NULL;
+
+        ok = ai_tool_endpoint_consumer_apply(AI_TOOL_ENDPOINT_CONSUMER(self), held,
+                                             &local_error);
+        if (!ok)
+        {
+            g_autoptr(GError) restore_error = NULL;
+
+            /*
+             * Failing here used to leave the client on the new account with
+             * the endpoint gone, and report FALSE as if nothing had changed
+             * (VENTURE #833).  Undo the move, and give the endpoint back to
+             * the account it was working on.
+             */
+            apply_config_dir_env(self, klass->config_dir_env, NULL);
+            g_free(priv->config_dir);
+            priv->config_dir = g_steal_pointer(&previous);
+            if (priv->config_dir != NULL)
+                apply_config_dir_env(self, klass->config_dir_env, priv->config_dir);
+
+            if (!ai_tool_endpoint_consumer_apply(AI_TOOL_ENDPOINT_CONSUMER(self), held,
+                                                 &restore_error))
+                g_prefix_error(&local_error,
+                               "the account was not changed, and its tool endpoint "
+                               "could not be restored (%s): ",
+                               restore_error->message);
+            else
+                g_prefix_error(&local_error,
+                               "the account was not changed: ");
+            g_propagate_error(error, g_steal_pointer(&local_error));
+        }
         ai_agent_endpoint_free(held);
     }
 
+    g_free(previous);
     return ok;
 }
 

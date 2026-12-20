@@ -751,7 +751,10 @@ which is the point -- a CLI that keys its login on `$HOME` must not accept a
 directory and then spend the default account. Anything a subclass derives
 from one of those variables (grok's MCP overlay from `GROK_HOME`) is
 rebuilt by the base revoking and re-applying the endpoint around the change.
-claude-tmux is the trap: its claude is the shared tmux server's child, so
+A re-apply that fails under the new account undoes the change -- the old
+account back, the endpoint re-applied to it -- so `FALSE` means the client
+is still on the account it had (VENTURE #833,
+`/cli/config-dir/failed-switch-undone`). claude-tmux is the trap: its claude is the shared tmux server's child, so
 client variables reach it only through `tmux new-session -e`.
 
 ### Tool search (`searches_tools`)

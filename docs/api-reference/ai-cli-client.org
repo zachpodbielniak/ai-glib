@@ -53,7 +53,7 @@ streaming mode.
 | cursor, antigravity | refused with =AI_ERROR_NOT_SUPPORTED=: they keep their login under =$HOME= |
 
 - The directory is not created. Run the CLI's own login once with the same variable set (=CLAUDE_CONFIG_DIR=dir claude=, =CODEX_HOME=dir codex login=, ...).
-- An endpoint in force is revoked and re-applied around the change, so grok's overlay follows the account.
+- An endpoint in force is revoked and re-applied around the change, so grok's overlay follows the account. If it cannot be re-applied under the new account the change is undone: the old account is put back and the endpoint re-applied to it, and the call returns =FALSE= with the endpoint's error, prefixed "the account was not changed". Should the endpoint fail on the old account too, it stays off and the error says that as well (since 0.23.1, VENTURE #833; before, the client was left on the new account with no endpoint).
 - =NULL= returns to the default account and removes exactly the variables it set.
 - =ai_cli_client_supports_config_dir()= answers whether a class can do this at all.
 - =AiQuota= keys its cache on the account too: two accounts on one model are two allowances.

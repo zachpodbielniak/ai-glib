@@ -150,6 +150,96 @@ test_grok_endpoint_follows_account(void)
 	g_assert_cmpint(g_unlink(fragment), ==, 0);
 }
 
+/*
+ * A CLI whose endpoint cannot be applied under one account: it refuses
+ * an endpoint while its account variable names "/acct/broken".  Stands in
+ * for a real failure such as grok's overlay not being buildable from the
+ * new GROK_HOME.
+ */
+typedef struct { AiCliClient parent_instance; guint applied; } AccountCli;
+typedef struct { AiCliClientClass parent_class; } AccountCliClass;
+GType account_cli_get_type(void);
+G_DEFINE_TYPE_WITH_CODE(AccountCli, account_cli, AI_TYPE_CLI_CLIENT,
+	G_IMPLEMENT_INTERFACE(AI_TYPE_PROVIDER, NULL))
+
+static gboolean
+account_cli_endpoint_applied(AiCliClient *client, const AiAgentEndpoint *endpoint, GError **error)
+{
+	if (endpoint == NULL)
+		return TRUE;
+	if (g_strcmp0(ai_cli_client_get_env(client, "FAKE_ACCOUNT"), "/acct/broken") == 0)
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "no overlay for this account");
+		return FALSE;
+	}
+	((AccountCli *)client)->applied++;
+	return TRUE;
+}
+
+static void
+account_cli_class_init(AccountCliClass *klass)
+{
+	static const gchar * const kinds[] = { AI_ENDPOINT_KIND_ENV, AI_ENDPOINT_KIND_MCP_CONFIG_CODEX, NULL };
+	static const gchar * const env[] = { "FAKE_ACCOUNT", NULL };
+
+	AI_CLI_CLIENT_CLASS(klass)->endpoint_kinds = kinds;
+	AI_CLI_CLIENT_CLASS(klass)->endpoint_applied = account_cli_endpoint_applied;
+	AI_CLI_CLIENT_CLASS(klass)->config_dir_env = env;
+}
+
+static void
+account_cli_init(AccountCli *self)
+{
+	(void)self;
+}
+
+/*
+ * A switch whose endpoint cannot follow it is undone (VENTURE #833).  It
+ * used to leave the client on the new account with its endpoint gone and
+ * report FALSE, so the caller believed nothing had changed while the next
+ * run went out under the other login with no tools.
+ */
+static void
+test_failed_switch_is_undone(void)
+{
+	AccountCli *cli = g_object_new(account_cli_get_type(), NULL);
+	AiCliClient *client = AI_CLI_CLIENT(cli);
+	g_autoptr(AiAgentEndpoint) endpoint =
+		ai_agent_endpoint_new(AI_ENDPOINT_KIND_MCP_CONFIG_CODEX, "/frag.toml");
+	g_autoptr(GError) error = NULL;
+	const AiAgentEndpoint *now;
+
+	g_assert_true(ai_cli_client_set_config_dir(client, "/acct/good", &error));
+	g_assert_no_error(error);
+	g_assert_true(ai_tool_endpoint_consumer_apply(AI_TOOL_ENDPOINT_CONSUMER(cli), endpoint, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(cli->applied, ==, 1);
+
+	g_assert_false(ai_cli_client_set_config_dir(client, "/acct/broken", &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+
+	/* Still the old account, with its endpoint back on it. */
+	g_assert_cmpstr(ai_cli_client_get_config_dir(client), ==, "/acct/good");
+	g_assert_cmpstr(ai_cli_client_get_env(client, "FAKE_ACCOUNT"), ==, "/acct/good");
+	now = ai_cli_client_get_tool_endpoint(client);
+	g_assert_nonnull(now);
+	g_assert_cmpstr(now->kind, ==, AI_ENDPOINT_KIND_MCP_CONFIG_CODEX);
+	g_assert_cmpstr(now->value, ==, "/frag.toml");
+	g_assert_cmpuint(cli->applied, ==, 2);
+
+	/* The error says both what failed and that nothing changed. */
+	g_assert_nonnull(strstr(error->message, "the account was not changed"));
+	g_assert_nonnull(strstr(error->message, "no overlay for this account"));
+	g_clear_error(&error);
+
+	/* And a switch that can follow still does. */
+	g_assert_true(ai_cli_client_set_config_dir(client, "/acct/other", &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_cli_client_get_env(client, "FAKE_ACCOUNT"), ==, "/acct/other");
+	g_assert_nonnull(ai_cli_client_get_tool_endpoint(client));
+	g_object_unref(cli);
+}
+
 /* The pane's claude is the tmux server's child: -e is the only road in. */
 static void
 test_tmux_session_env(void)
@@ -229,6 +319,7 @@ main(gint argc, gchar **argv)
 	g_test_add_func("/cli/config-dir/clear", test_clear_restores_default);
 	g_test_add_func("/cli/config-dir/home-keyed-refuses", test_home_keyed_cli_refuses);
 	g_test_add_func("/cli/config-dir/grok-endpoint-follows", test_grok_endpoint_follows_account);
+	g_test_add_func("/cli/config-dir/failed-switch-undone", test_failed_switch_is_undone);
 	g_test_add_func("/cli/config-dir/tmux-session-env", test_tmux_session_env);
 	g_test_add_func("/cli/config-dir/tmux-settings-merge", test_tmux_settings_merge);
 
