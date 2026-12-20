@@ -96,7 +96,7 @@ Three things that table is really saying:
 - =AI_EVENT_STREAM_START= precedes any content; =AI_EVENT_STREAM_END= follows
   all of it. A turn that fails may end with =AI_EVENT_ERROR= and no
   =STREAM_END=.
-- *A CLI turn is answered only once it has unwound* (since 0.25.1, VENTURE
+- *A CLI turn is answered only once it has unwound* (since 0.25.3, VENTURE
   #888). When a streamed CLI run fails --- cancelled, past its deadline, a
   read error --- its stdout and stderr reads and the wait for the child are
   cancelled, and their callbacks come in on the context the run started

@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.25.3 - 2026-12-20
+
+** Fixed
+- A failed streamed CLI run (cancelled, or past its deadline) is answered only once it has unwound: the cancelled reads and the child's wait have called back and the run is freed, so a caller that drops its context after the answer leaks nothing.  The deadline timer is also removed when the run finishes.  VENTURE #888.  Tests =/ai-glib/cli-stream/cancelled-run-leaves-nothing=, =/ai-glib/cli-stream/timed-out-run-leaves-nothing=.  See =docs/events.org=.
+
 * 0.25.2 - 2026-12-20
 
 ** Added
