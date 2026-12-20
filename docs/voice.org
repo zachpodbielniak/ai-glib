@@ -104,6 +104,8 @@ failure of the fallback cannot recursively generate more fallbacks.
 It cancels recognition, speech and the conversation worker. The embedding host
 owns asynchronous transport leave and any external room-membership cleanup.
 
+Stopping cancels the turn, and the tool executor abandons a provider call it is waiting on rather than wait for it. That call's reply still arrives, on the worker's private context, so the worker thread keeps dispatching that context until every such reply is in and dropped, for at most 30 seconds, before it lets the context go. It used to let it go at once, and a late reply then attached its completion to a context nobody held: the context, the source and the task -- with the provider, the response and the run under them -- kept each other alive (VENTURE #837, test =/voice/session/stop-with-reply-out=). A provider that ignores its cancellable and never answers keeps only that thread waiting until the bound.
+
 ** Context and ownership
 
 The session takes references to all five components. It exclusively borrows

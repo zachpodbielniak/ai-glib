@@ -1,0 +1,31 @@
+/*
+ * ai-tool-executor-private.h - AiToolExecutor internals shared within ai-glib
+ *
+ * Copyright (C) 2026
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of ai-glib.
+ */
+
+#pragma once
+
+#include <glib.h>
+#include "convenience/ai-tool-executor.h"
+
+G_BEGIN_DECLS
+
+/*
+ * How many provider calls this executor's asynchronous runs have made
+ * whose reply has not come back yet -- including calls a cancelled run
+ * abandoned (run_context_cancelled_idle()), whose replies still arrive,
+ * on the context the run was started on, and are dropped there.
+ *
+ * Whoever owns that context must keep iterating it until this is 0
+ * before letting the context go: a reply that completes onto a context
+ * nobody holds any more attaches its GTask completion to it, and the
+ * context, the source and the task then hold each other for ever
+ * (VENTURE #837).  Any thread.
+ */
+guint ai_tool_executor_get_pending_replies(AiToolExecutor *self);
+
+G_END_DECLS

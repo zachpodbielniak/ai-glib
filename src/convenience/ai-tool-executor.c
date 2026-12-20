@@ -24,6 +24,7 @@
 #include <libxml/uri.h>
 
 #include "convenience/ai-tool-executor.h"
+#include "convenience/ai-tool-executor-private.h"
 #include <glib/gstdio.h>
 #include "core/ai-event.h"
 #include "core/ai-event-source.h"
@@ -132,6 +133,10 @@ struct _AiToolExecutor
      * only state here touched from other threads, hence the lock. */
     GMutex            steer_lock;
     GPtrArray        *steer_slots;
+
+    /* Provider calls whose reply has not arrived, abandoned ones
+     * included; see ai_tool_executor_get_pending_replies().  Atomic. */
+    gint              pending_replies;
 };
 
 static void
@@ -578,6 +583,7 @@ run_context_reply_arrived (RunContext *ctx)
     if (ctx->loop != NULL)
         return TRUE;
 
+    g_atomic_int_dec_and_test (&ctx->executor->pending_replies);
     ctx->waiting = FALSE;
     if (ctx->finished)
     {
@@ -1068,6 +1074,7 @@ run_context_send (RunContext *ctx)
     if (ctx->loop == NULL)
     {
         ctx->waiting = TRUE;
+        g_atomic_int_inc (&ctx->executor->pending_replies);
         run_context_ref (ctx);   /* the call's */
         run_context_ref (ctx);   /* ours, across the call */
     }
@@ -6100,4 +6107,17 @@ ai_tool_executor_run_full_finish (
 
     run_result_free (run_result);
     return text;
+}
+
+/*
+ * ai_tool_executor_get_pending_replies:
+ *
+ * See the private header.
+ */
+guint
+ai_tool_executor_get_pending_replies (AiToolExecutor *self)
+{
+    g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), 0);
+
+    return (guint)MAX (g_atomic_int_get (&self->pending_replies), 0);
 }
