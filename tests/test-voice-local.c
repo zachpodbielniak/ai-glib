@@ -109,6 +109,25 @@ test_capture(gconstpointer data)
 		g_test_skip("GStreamer test elements unavailable");
 		return;
 	}
+#if defined(__SANITIZE_ADDRESS__)
+	/*
+	 * Not under ASan (VENTURE #837).  GStreamer's own webrtcechoprobe leaks
+	 * a latency query every time the pipeline's latency is set:
+	 * gst_webrtc_echo_probe_src_event() calls gst_query_new_latency() and
+	 * gst_pad_query() and never unrefs the query -- the function has no
+	 * call to gst_mini_object_unref() in libgstwebrtcdsp.so from
+	 * gstreamer1-plugins-bad-free 1.28.9.  That is 456 bytes in two
+	 * allocations made and owned inside the plugin, which ai-glib never
+	 * sees and cannot free, so LeakSanitizer fails the binary at exit.
+	 * The release build still runs this case; the plain capture case
+	 * above still runs under ASan.
+	 */
+	if (echo_cancel) {
+		g_test_skip("GStreamer's webrtcechoprobe leaks a latency query (plugin bug, "
+					"not ai-glib memory); echo cancel is tested in the release build");
+		return;
+	}
+#endif
 	t = start("audiotestsrc is-live=true wave=sine freq=440 volume=0.5", "fakesink",
 			  echo_cancel, &h);
 	g_assert_cmpstr(h.speaker, ==, "local");
