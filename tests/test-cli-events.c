@@ -573,6 +573,112 @@ test_cc_system_compact_and_shutdown_are_status(void)
 	parsed_free(p);
 }
 
+/*
+ * context-compacted fires on the CLI's compact_boundary line and on
+ * nothing else (VENTURE #827).  It used to be inferred from input_tokens
+ * dropping between two results; that count is a turn's uncached input
+ * summed over its model calls, so it drops on most ordinary turns and
+ * libreclaw ran its compaction hook on them.
+ */
+typedef struct
+{
+	guint fired;
+	gint  previous;
+	gint  current;
+} Compactions;
+
+static void
+on_compacted(AiClaudeCodeClient *client, gint previous, gint current, gpointer data)
+{
+	Compactions *c = data;
+
+	(void)client;
+	c->fired++;
+	c->previous = previous;
+	c->current = current;
+}
+
+#define CC_RESULT(input) \
+	"{\"type\":\"result\",\"result\":\"ok\",\"session_id\":\"s1\"," \
+	"\"usage\":{\"input_tokens\":" #input ",\"output_tokens\":5}}"
+
+/* Stream path: a drop with no boundary is an ordinary turn. */
+static void
+test_cc_compaction_needs_boundary_stream(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	Compactions c = { 0, 0, 0 };
+	static const gchar * const compacted[] = {
+		"{\"type\":\"system\",\"subtype\":\"compact_boundary\","
+		"\"compact_metadata\":{\"trigger\":\"auto\",\"pre_tokens\":150000}}",
+		CC_RESULT(300),
+		CC_RESULT(100),  /* a later turn of the same run */
+		NULL
+	};
+	Parsed *p;
+
+	g_signal_connect(client, "context-compacted", G_CALLBACK(on_compacted), &c);
+
+	p = parse_line(AI_CLI_CLIENT(client), CC_RESULT(9000));
+	parsed_free(p);
+	p = parse_line(AI_CLI_CLIENT(client), CC_RESULT(120));
+	parsed_free(p);
+	g_assert_cmpuint(c.fired, ==, 0);
+
+	/* The CLI saying so is a compaction, with its own figure, reported
+	 * once: the run's later turn is ordinary. */
+	p = parse_lines(AI_CLI_CLIENT(client), compacted);
+	g_assert_true(p->ok);
+	parsed_free(p);
+	g_assert_cmpuint(c.fired, ==, 1);
+	g_assert_cmpint(c.previous, ==, 150000);
+	g_assert_cmpint(c.current, ==, 300);
+}
+
+/* Non-streaming path: the same rule over a whole transcript. */
+static void
+test_cc_compaction_needs_boundary_sync(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+	Compactions c = { 0, 0, 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiResponse) first = NULL;
+	g_autoptr(AiResponse) second = NULL;
+	g_autoptr(AiResponse) third = NULL;
+
+	g_signal_connect(client, "context-compacted", G_CALLBACK(on_compacted), &c);
+
+	first = klass->parse_json_output(AI_CLI_CLIENT(client), CC_RESULT(9000) "\n", &error);
+	g_assert_no_error(error);
+	second = klass->parse_json_output(AI_CLI_CLIENT(client), CC_RESULT(120) "\n", &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(second);
+	g_assert_cmpuint(c.fired, ==, 0);
+
+	/* The JSONL spelling of the size is read too. */
+	g_clear_object(&third);
+	third = klass->parse_json_output(AI_CLI_CLIENT(client),
+		"{\"type\":\"system\",\"subtype\":\"compact_boundary\","
+		"\"compactMetadata\":{\"trigger\":\"auto\",\"preTokens\":968774}}\n"
+		CC_RESULT(70) "\n", &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(c.fired, ==, 1);
+	g_assert_cmpint(c.previous, ==, 968774);
+	g_assert_cmpint(c.current, ==, 70);
+	g_clear_object(&third);
+
+	/* A boundary with no size: the previous result's count stands in. */
+	third = klass->parse_json_output(AI_CLI_CLIENT(client),
+		"{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n"
+		CC_RESULT(80) "\n", &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(third);
+	g_assert_cmpuint(c.fired, ==, 2);
+	g_assert_cmpint(c.previous, ==, 70);
+	g_assert_cmpint(c.current, ==, 80);
+}
+
 static void
 test_cc_session_persistence_off(void)
 {
@@ -1421,6 +1527,10 @@ main(int argc, char *argv[])
 	                test_junk_before_real_content);
 
 	g_test_add_func("/ai-glib/cli-events/cc/content-array", test_cc_content_array);
+	g_test_add_func("/ai-glib/cli-events/cc/compaction-needs-boundary/stream",
+	                test_cc_compaction_needs_boundary_stream);
+	g_test_add_func("/ai-glib/cli-events/cc/compaction-needs-boundary/sync",
+	                test_cc_compaction_needs_boundary_sync);
 	g_test_add_func("/ai-glib/cli-events/cc/flat-text", test_cc_flat_text_shape);
 	g_test_add_func("/ai-glib/cli-events/cc/text-thinking-tool",
 	                test_cc_text_thinking_and_tool_together);

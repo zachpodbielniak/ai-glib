@@ -198,6 +198,11 @@ on_chat_complete(GObject *source, GAsyncResult *result, gpointer user_data)
 }
 #+end_src
 
+*** Context compaction
+=AiClaudeCodeClient::context-compacted= is emitted when the CLI says it compacted the context: a ={"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":N}}= line on the stream-json output, which the streaming and the non-streaming path both read. It is emitted with the run's result: =previous_tokens= is =pre_tokens= (the previous result's =input_tokens= when the line has none, -1 if there was none), =current_tokens= is the result's =input_tokens=. A run with several turns reports it once.
+
+Until 0.23.1 it was inferred from =input_tokens= dropping between two results (VENTURE #827). That count is a turn's uncached input summed over every model call it made, so it drops whenever a turn makes fewer calls or reads more from the cache than the one before -- most turns -- and libreclaw ran its compaction hook on ordinary ones. Tests =/ai-glib/cli-events/cc/compaction-needs-boundary/{stream,sync}=.
+
 *** Streaming
 Claude Code supports streaming responses:
 

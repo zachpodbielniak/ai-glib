@@ -43,7 +43,7 @@ struct _AiClaudeCodeClient
     gchar   *mcp_config_path;    /* nullable: --mcp-config <path> */
     gchar   *saved_mcp_config_path;
     gboolean endpoint_config_active;
-    gint     last_input_tokens;  /* tracks input tokens for compaction detection */
+    gint     last_input_tokens;  /* the last result's input_tokens, -1 before any */
 
     /*
      * The account's session limit, seen in this run's output.
@@ -1205,24 +1205,63 @@ ai_claude_code_client_build_stdin(
 }
 
 /*
+ * cc_compact_pre_tokens:
+ * @obj: a {"type":"system","subtype":"compact_boundary"} line
+ *
+ * What the CLI says the context held before it compacted:
+ * compact_metadata.pre_tokens, as stream-json spells it, or
+ * compactMetadata.preTokens, as the session's own JSONL does.
+ *
+ * Returns: that count, or 0 when the line does not carry a usable one --
+ *   still a compaction, with the size unknown
+ */
+static gint
+cc_compact_pre_tokens(JsonObject *obj)
+{
+    JsonObject *meta = ai_json_get_object(obj, "compact_metadata");
+    gint64 pre = ai_json_get_int(meta, "pre_tokens", 0);
+
+    if (pre <= 0)
+    {
+        meta = ai_json_get_object(obj, "compactMetadata");
+        pre = ai_json_get_int(meta, "preTokens", 0);
+    }
+    return (gint)CLAMP(pre, 0, G_MAXINT);
+}
+
+/*
  * check_and_emit_compaction:
  * @self: an #AiClaudeCodeClient
+ * @pre_tokens: compact_metadata.pre_tokens of a compact_boundary line
+ *   seen in this result's run, 0 when that line gave no size, or -1 when
+ *   the run had no compact_boundary line
  * @input_tokens: the input token count from the current response
  *
- * Compares the current input token count against the previously
- * stored value. If the count has dropped, a context window
- * compaction is inferred and the "context-compacted" signal is
- * emitted. The stored value is always updated afterwards.
+ * Emits "context-compacted" when, and only when, the CLI said it
+ * compacted: a compact_boundary line, which Claude Code writes on the
+ * stream-json output both paths read.
+ *
+ * It used to infer compaction from input_tokens dropping between two
+ * results (VENTURE #827).  That count is the turn's uncached input
+ * summed over every model call the turn made, so it falls whenever a
+ * turn makes fewer calls than the one before, or reads more from the
+ * cache -- most turns -- and libreclaw ran its compaction hook on
+ * ordinary ones.
+ *
+ * The previous count is @pre_tokens, or the last result's input_tokens
+ * when the line gave none (-1 when there was no earlier result).
  */
 static void
 check_and_emit_compaction(
     AiClaudeCodeClient *self,
+    gint                pre_tokens,
     gint                input_tokens
 ){
-    if (self->last_input_tokens > 0 && input_tokens < self->last_input_tokens)
+    if (pre_tokens >= 0)
     {
         g_signal_emit(self, cc_signals[SIGNAL_CONTEXT_COMPACTED], 0,
-                      self->last_input_tokens, input_tokens);
+                      pre_tokens > 0 ? pre_tokens : self->last_input_tokens,
+                      input_tokens);
     }
     self->last_input_tokens = input_tokens;
 }
@@ -1711,6 +1750,7 @@ typedef struct
     gboolean    steered;
     GString    *stretch;
     GPtrArray  *turn_texts;
+    gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
 } CcRunState;
 
 static void
@@ -1742,6 +1782,7 @@ cc_run_state_new(void)
     state->finished = g_string_new(NULL);
     state->stretch = g_string_new(NULL);
     state->turn_texts = g_ptr_array_new_with_free_func(g_free);
+    state->compact_pre_tokens = -1;
     return state;
 }
 
@@ -2007,6 +2048,7 @@ struct _CcTranscript
     GPtrArray *texts;
     gboolean   session_limited;
     gint64     session_limit_reset;
+    gint       compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
 };
 
 static void
@@ -2072,6 +2114,13 @@ cc_transcript_take_line(
         /* Our own words echoed back are not a boundary of the model's. */
         if (!ai_json_get_boolean(obj, "isReplay", FALSE) && msg_obj != NULL)
             cc_turn_note_user(state, msg_obj);
+    }
+    else if (g_strcmp0(type, "system") == 0)
+    {
+        /* The CLI saying it compacted; reported with the result. */
+        if (g_strcmp0(ai_json_get_string(obj, "subtype", NULL),
+                      "compact_boundary") == 0)
+            transcript->compact_pre_tokens = cc_compact_pre_tokens(obj);
     }
     else if (g_strcmp0(type, "result") == 0)
     {
@@ -2148,6 +2197,7 @@ cc_transcript_read(
 
     transcript = g_new0(CcTranscript, 1);
     transcript->texts = g_ptr_array_new_with_free_func(g_free);
+    transcript->compact_pre_tokens = -1;
     state = cc_run_state_new();
 
     if (json_parser_load_from_data(parser, output, -1, NULL))
@@ -2364,7 +2414,8 @@ cc_response_from_transcript(
                                                     output_tokens);
 
             ai_response_set_usage(response, usage);
-            check_and_emit_compaction(self, input_tokens);
+            check_and_emit_compaction(self, transcript->compact_pre_tokens,
+                                      input_tokens);
         }
     }
 
@@ -2756,6 +2807,11 @@ ai_claude_code_client_parse_stream_events(
             g_strcmp0(subtype, "task_notification") == 0)
             cc_note_task_line(obj, subtype, response);
 
+        /* The CLI saying it compacted; reported with the result. */
+        if (g_strcmp0(subtype, "compact_boundary") == 0)
+            cc_run_state(response)->compact_pre_tokens =
+                cc_compact_pre_tokens(obj);
+
         cc_emit_system_status(obj, subtype, out_events);
     }
     else if (g_strcmp0(type, "assistant") == 0)
@@ -2981,7 +3037,10 @@ ai_claude_code_client_parse_stream_events(
             g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
 
             ai_response_set_usage(response, usage);
-            check_and_emit_compaction(self, input_tokens);
+            check_and_emit_compaction(self, state->compact_pre_tokens,
+                                      input_tokens);
+            /* A later turn of the run reports only its own. */
+            state->compact_pre_tokens = -1;
 
             g_ptr_array_add(out_events, ai_event_new_usage(usage, -1));
         }
@@ -3647,10 +3706,17 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
      * @previous_tokens: the input token count before compaction
      * @current_tokens: the input token count after compaction
      *
-     * Emitted when the context window appears to have been compacted.
-     * Detected by inference: input_tokens dropped between consecutive
-     * calls on the same session. This fires during both synchronous
-     * and streaming chat calls, from within the response parsing path.
+     * Emitted when the CLI reports that it compacted the context: a
+     * `{"type":"system","subtype":"compact_boundary"}` line in the run,
+     * reported when the run's result arrives.  @previous_tokens is the
+     * line's compact_metadata.pre_tokens, or the previous result's
+     * input_tokens when the line gives none (-1 if there was none);
+     * @current_tokens is this result's input_tokens.  This fires during
+     * both synchronous and streaming chat calls, from within the
+     * response parsing path.
+     *
+     * Before 0.23.1 it was inferred from input_tokens dropping between
+     * two results, which happens on most ordinary turns (VENTURE #827).
      */
     cc_signals[SIGNAL_CONTEXT_COMPACTED] =
         g_signal_new("context-compacted",
