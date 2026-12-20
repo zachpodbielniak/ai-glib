@@ -4,6 +4,23 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.23.1 - 2026-12-19
+
+** Fixed
+- HTTP: every =SoupSession= ai-glib makes has libsoup's connection idle timer switched off (VENTURE #765).  libsoup 3.8's =idle_timeout()= disconnects a pooled connection without checking that a request has just taken it, so a request picking up a connection in the main-loop iteration its timer fell due hung for ever, or aborted the process in =soup_message_io_get_response_istream()= (clawtilla VENTURE #396).  =ai_http_session_new()= sets the timeout to 0; =tests/check-http-constructors.sh= now also refuses =g_object_new(SOUP_TYPE_SESSION, ...)=, =soup_session_set_idle_timeout()= and an ="idle-timeout"= property outside the helper.  Test =/ai-glib/redirect/session-new-no-idle-timer=.  See =docs/providers/index.org=, "Redirects and credentials".
+- ACP: an agent's =usage_update= cost is the session's cumulative cost, so it is now =ai_response_get_session_cost_micros()=, and the turn's cost and the usage event's are -1 (VENTURE #825).  It was stored as the turn's cost, so a caller adding up turns counted every earlier turn again.  Test =/acp/turn=.
+- claude-tmux: the prompt and every steer are passed through =ai_claude_tmux_client_guard_prompt()= with tools on as well (VENTURE #826).  A pasted =!cmd= is the TUI's bash mode, which runs with no model and no permission check whatever the tool flags, and =/export= writes a file; the guard ran only with tools off or confined.  A message that deliberately begins with a slash command now reaches the model as text.  Test =/cli-tools-off/claude-tmux-paste-always-guarded=.  See =docs/providers/claude-code-tmux.org=.
+- Claude Code: =context-compacted= is emitted only when the run carries a =compact_boundary= line, with its =pre_tokens= as the previous count (VENTURE #827).  It was inferred from =input_tokens= dropping between two results, which happens on most ordinary turns.  Tests =/ai-glib/cli-events/cc/compaction-needs-boundary/{stream,sync}=.  See =docs/providers/claude-code.org=, "Context compaction".
+- grok-build: the non-streaming path puts the invocation's cost on the response (it was -1 there), and both paths follow grok's headless documentation: =total_cost_usd_ticks= is preferred, =cost_is_partial= or =usage_is_incomplete= makes the cost unknown, and a 0 in =streaming-messages-json= is unknown, not free (VENTURE #833).  =total_cost_usd= is the invocation's cost, not a session total.  Test =/ai-glib/grok-build-client/parse/cost-semantics=.
+- =ai_cli_client_set_config_dir()=: when the tool endpoint cannot be re-applied under the new account the switch is undone -- the old account back, its endpoint re-applied -- so =FALSE= leaves the client as it was (VENTURE #833).  Test =/cli/config-dir/failed-switch-undone=.
+- opencode: a step with no usable cost makes the turn's cost unknown, and so does an unpriced summary re-prompt; it counted as $0 (VENTURE #833).  Tests =/ai-glib/opencode-client/unpriced-step-unknown=, =/ai-glib/opencode-spawn/retry-cost/*=.
+- Codex: cached input is priced at its own rate (=gpt-6-astra=: $1/M against $10/M), on exec and app-server; every input token was priced fresh (VENTURE #833).  Test =/ai-glib/codex-app-server/cached-input-priced=.
+
+* 0.23.0 - 2026-12-13
+
+** Added
+- =AiCliClient:confine-tools= takes a CLI's own host tools away while the MCP servers its session names stay; each class says whether it can confine and why not, and one that cannot is refused at launch (VENTURE #431).  Minor: =AiCliClientClass= grew.  See =docs/confine-tools.org=.  (This heading was missing from the 0.23.0 release and is added with 0.23.1.)
+
 * 0.22.3 - 2026-12-12
 
 ** Added
