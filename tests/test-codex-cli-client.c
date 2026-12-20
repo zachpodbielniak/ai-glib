@@ -106,14 +106,54 @@ static void test_astra_usage_event_cost(void)
 
     g_assert_true(AI_CLI_CLIENT_GET_CLASS(c)->parse_stream_events(
         AI_CLI_CLIENT(c),
-        "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":1000000}}",
+        "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":200000,\"output_tokens\":1000000}}",
         response, events, &error));
     g_assert_no_error(error);
     g_assert_cmpuint(events->len, ==, 1);
     event = g_ptr_array_index(events, 0);
     g_assert_cmpint(ai_event_get_kind(event), ==, AI_EVENT_USAGE);
-    g_assert_cmpint(ai_event_get_cost_micros(event), ==, 60000000);
-    g_assert_cmpint(ai_response_get_cost_micros(response), ==, 60000000);
+    /* 200000 * $10/M + 1000000 * $50/M, under the long-context threshold. */
+    g_assert_cmpint(ai_event_get_cost_micros(event), ==, 52000000);
+    g_assert_cmpint(ai_response_get_cost_micros(response), ==, 52000000);
+}
+
+/*
+ * exec reports a turn's usage summed over every request the turn made,
+ * and the long-context tier is per request: more than 272,000 input
+ * tokens (cached included) prices that whole request at 2x input and
+ * cache, 1.5x output (VENTURE #838).  A sum at or under the threshold has
+ * no long request in it and is exact; a sum over it may be several short
+ * requests or one long one, so it is unknown (-1), not the base price.
+ */
+static void test_exec_long_context_unknown(void)
+{
+    static const struct
+    {
+        const gchar *usage;
+        gint64       micros;
+    } cases[] = {
+        { "\"input_tokens\":272000,\"cached_input_tokens\":72000,\"output_tokens\":100", 2077000 },
+        { "\"input_tokens\":272001,\"cached_input_tokens\":72000,\"output_tokens\":100", -1 },
+        { "\"input_tokens\":1000000,\"output_tokens\":10", -1 },
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autoptr(AiCodexCliClient) c = ai_codex_cli_client_new();
+        g_autoptr(AiResponse) response = ai_response_new("", AI_CODEX_CLI_MODEL_GPT_6_ASTRA);
+        g_autoptr(GPtrArray) events = g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
+        g_autoptr(GError) error = NULL;
+        g_autofree gchar *line = g_strdup_printf(
+            "{\"type\":\"turn.completed\",\"usage\":{%s}}", cases[i].usage);
+
+        g_assert_true(AI_CLI_CLIENT_GET_CLASS(c)->parse_stream_events(
+            AI_CLI_CLIENT(c), line, response, events, &error));
+        g_assert_no_error(error);
+        g_assert_cmpuint(events->len, ==, 1);
+        g_assert_cmpint(ai_event_get_cost_micros(g_ptr_array_index(events, 0)), ==, cases[i].micros);
+        g_assert_cmpint(ai_response_get_cost_micros(response), ==, cases[i].micros);
+    }
 }
 
 static void test_unpriced_model_omits_cost(void)
@@ -842,6 +882,7 @@ int main(int argc, char **argv)
     g_test_add_func("/codex/argv", test_argv);
     g_test_add_func("/codex/parse", test_parse);
     g_test_add_func("/codex/astra-cost", test_astra_usage_event_cost);
+    g_test_add_func("/codex/exec-long-context-unknown", test_exec_long_context_unknown);
     g_test_add_func("/codex/unpriced", test_unpriced_model_omits_cost);
     g_test_add_func("/codex/malformed", test_malformed);
     g_test_add_data_func("/codex/process/sync", GINT_TO_POINTER(0), test_subprocess);

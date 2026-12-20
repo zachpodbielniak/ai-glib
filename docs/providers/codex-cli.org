@@ -120,7 +120,20 @@ input tokens and =$50= per million output tokens. Codex's input count includes
 its cached input (=cached_input_tokens= from exec, =cachedInputTokens= from
 app-server), so the cached part is priced at the cached rate and the rest at
 the input rate; before 0.23.1 every input token was priced fresh (VENTURE
-#833). That figure is also stored on =AiResponse= so a buffered
+#833).
+
+A request with more than 272,000 input tokens, cached input included, is
+priced at the long-context rates for all of its input and output: =$20=,
+=$2= cached and =$75= per million (2x input and cache, 1.5x output, per
+OpenAI's pricing page). The rule is per request, so each protocol is priced
+as far as its usage allows (VENTURE #838). app-server reports every model
+response's usage (=thread/tokenUsage/updated=, =last=), so each response is
+priced on its own and the turn's cost is their sum. exec reports only the
+turn's sum over all its requests: a sum at or under 272,000 has no long
+request in it and is priced exactly, while a larger sum could be several
+short requests or one long one, and is reported as unknown (=-1=) rather
+than guessed. Batch, Flex and Fast pricing are not modelled; the CLI's
+tier is not in its output. That figure is also stored on =AiResponse= so a buffered
 caller sees the same number as the usage event.
 
 Unknown =item.*= kinds are dropped. They are not turned into

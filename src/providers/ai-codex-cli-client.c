@@ -462,6 +462,14 @@ usage_tokens(JsonObject *usage, const gchar *name)
  * of fresh input (OpenAI's pricing page, Flagship models, standard
  * tier).  Pricing every input token at the fresh rate overstated a turn
  * with a warm context by up to ten times its input cost (VENTURE #833).
+ *
+ * A request with more than long_threshold input tokens, cached input
+ * included, is priced at the long-context rates, for all of its input
+ * and output: "Above 272,000 input tokens, Long rates apply to all input
+ * and output tokens in that request" (OpenAI pricing page; the model page
+ * gives the same as 2x input and cache rates, 1.5x output).  The rule is
+ * per *request*, and that decides what each protocol can be priced at
+ * (VENTURE #838): see codex_cost_micros().
  */
 typedef struct
 {
@@ -469,20 +477,35 @@ typedef struct
     gint64       input_per_mtok;
     gint64       cached_input_per_mtok;
     gint64       output_per_mtok;
+    gint64       long_threshold;          /* input tokens; 0 means no long tier */
+    gint64       long_input_per_mtok;
+    gint64       long_cached_input_per_mtok;
+    gint64       long_output_per_mtok;
 } CodexPrice;
 
 static const CodexPrice CODEX_PRICES[] = {
-    { AI_CODEX_CLI_MODEL_GPT_6_ASTRA, 10, 1, 50 },
+    { AI_CODEX_CLI_MODEL_GPT_6_ASTRA, 10, 1, 50, 272000, 20, 2, 75 },
 };
 
 /*
+ * The cost of usage codex reported, or -1.
+ *
  * @input_tokens is codex's input count, cached included; @cached_tokens
  * is the cached part of it (clamped to it, so a malformed line cannot
- * make the fresh part negative).
+ * make the fresh part negative).  @one_request says the counts are one
+ * model request's (app-server's per-response "last" figures), so the
+ * long-context rule can be applied to them.
+ *
+ * Without @one_request they are a turn's sum over every request it made
+ * (exec's turn.completed).  A sum no larger than the threshold has no
+ * request above it, so it is priced exactly at the base rates.  A larger
+ * sum cannot be priced: it may be several short requests or one long one,
+ * and the two differ by up to 2x.  That is -1, unknown, rather than a
+ * figure that is wrong in a direction nobody can tell (VENTURE #838).
  */
 static gint64
 codex_cost_micros(const gchar *model, gint input_tokens, gint cached_tokens,
-                  gint output_tokens)
+                  gint output_tokens, gboolean one_request)
 {
     guint i;
     gint cached = CLAMP(cached_tokens, 0, MAX(input_tokens, 0));
@@ -491,11 +514,21 @@ codex_cost_micros(const gchar *model, gint input_tokens, gint cached_tokens,
         return -1;
     for (i = 0; i < G_N_ELEMENTS(CODEX_PRICES); i++)
     {
-        if (g_ascii_strcasecmp(CODEX_PRICES[i].model, model) != 0)
+        const CodexPrice *p = &CODEX_PRICES[i];
+        gboolean is_long;
+
+        if (g_ascii_strcasecmp(p->model, model) != 0)
             continue;
-        return (gint64)(input_tokens - cached) * CODEX_PRICES[i].input_per_mtok
-             + (gint64)cached * CODEX_PRICES[i].cached_input_per_mtok
-             + (gint64)output_tokens * CODEX_PRICES[i].output_per_mtok;
+        is_long = p->long_threshold > 0 && (gint64)input_tokens > p->long_threshold;
+        if (is_long && !one_request)
+            return -1;
+        if (is_long)
+            return (gint64)(input_tokens - cached) * p->long_input_per_mtok
+                 + (gint64)cached * p->long_cached_input_per_mtok
+                 + (gint64)output_tokens * p->long_output_per_mtok;
+        return (gint64)(input_tokens - cached) * p->input_per_mtok
+             + (gint64)cached * p->cached_input_per_mtok
+             + (gint64)output_tokens * p->output_per_mtok;
     }
     return -1;
 }
@@ -695,7 +728,7 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
             gint output_tokens = usage_tokens(u, "output_tokens");
             gint64 cost = codex_cost_micros(ai_cli_client_get_model(client),
                                             input_tokens, cached_tokens,
-                                            output_tokens);
+                                            output_tokens, FALSE);
             g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
 
             ai_response_set_usage(response, usage);
@@ -1301,7 +1334,8 @@ typedef struct
 
 	GHashTable *streamed_items;    /* item ids that already sent deltas */
 	gint64      input_tokens;
-	gint64      cached_input_tokens; /* the cached part of input_tokens */
+	gint64      cost_micros;       /* summed per response; see codex_cost_micros() */
+	gboolean    cost_unknown;      /* a response could not be priced */
 	gint64      output_tokens;
 	gboolean    have_usage;
 } CodexRpc;
@@ -2126,10 +2160,10 @@ codex_turn_completed(AiCodexCliClient *self, AiCliSteerChannel *channel, CodexRp
 	if (rpc->have_usage)
 	{
 		gint input_tokens = (gint)CLAMP(rpc->input_tokens, 0, G_MAXINT);
-		gint cached_tokens = (gint)CLAMP(rpc->cached_input_tokens, 0, G_MAXINT);
 		gint output_tokens = (gint)CLAMP(rpc->output_tokens, 0, G_MAXINT);
-		gint64 cost = codex_cost_micros(ai_cli_client_get_model(AI_CLI_CLIENT(self)),
-		                                input_tokens, cached_tokens, output_tokens);
+		/* Priced one response at a time as they came: the long-context
+		 * rule is per request (VENTURE #838). */
+		gint64 cost = rpc->cost_unknown ? -1 : rpc->cost_micros;
 		g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
 
 		ai_response_set_usage(response, usage);
@@ -2222,10 +2256,22 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 
 		if (last != NULL)
 		{
+			gint64 input = CLAMP(ai_json_get_int(last, "inputTokens", 0), 0, G_MAXINT);
+			gint64 cached = CLAMP(ai_json_get_int(last, "cachedInputTokens", 0), 0, G_MAXINT);
+			gint64 output = CLAMP(ai_json_get_int(last, "outputTokens", 0), 0, G_MAXINT);
+			/* "last" is one model response's usage, so it is priced as one
+			 * request, long-context tier included. */
+			gint64 cost = codex_cost_micros(ai_cli_client_get_model(AI_CLI_CLIENT(self)),
+			                                (gint)input, (gint)cached, (gint)output, TRUE);
+
 			rpc->have_usage = TRUE;
-			rpc->input_tokens += MAX(0, ai_json_get_int(last, "inputTokens", 0));
-			rpc->cached_input_tokens += MAX(0, ai_json_get_int(last, "cachedInputTokens", 0));
-			rpc->output_tokens += MAX(0, ai_json_get_int(last, "outputTokens", 0));
+			rpc->input_tokens += input;
+			rpc->output_tokens += output;
+			if (cost < 0)
+				rpc->cost_unknown = TRUE;
+			else
+				rpc->cost_micros = cost > G_MAXINT64 - rpc->cost_micros
+					? G_MAXINT64 : rpc->cost_micros + cost;
 		}
 	}
 	else if (g_str_equal(method, "error"))

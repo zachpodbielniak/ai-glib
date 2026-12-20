@@ -59,7 +59,9 @@ Three things that table is really saying:
   the total in =ai_response_get_session_cost_micros()=. =acp= is the same:
   an agent's =usage_update= cost is the session's cumulative cost.
   =codex-cli= does not; it prices =gpt-6-astra= from published rates
-  ($10/M input, $1/M cached input, $50/M output) and leaves every other model unpriced.
+  ($10/M input, $1/M cached input, $50/M output; a request over 272K
+  input tokens at the long-context rates, and an exec turn whose sum is
+  over that is unknown) and leaves every other model unpriced.
   Everywhere else =ai_event_get_cost_micros()= is *-1*, meaning
   "unknown" --- not zero, which would read as free.
 - *=claude-tmux= reports nothing yet.* It drives =claude= through a tmux
