@@ -890,6 +890,29 @@ typedef struct
     gboolean         in_tool_block;
 } StreamAsyncData;
 
+/*
+ * Forgets the content block being assembled, if any: a block that is
+ * stopped has been handed on already, and one that is not is dropped.
+ */
+static void
+stream_clear_block(StreamAsyncData *data)
+{
+    if (data->current_text != NULL)
+    {
+        g_string_free(data->current_text, TRUE);
+        data->current_text = NULL;
+    }
+    if (data->current_tool_input != NULL)
+    {
+        g_string_free(data->current_tool_input, TRUE);
+        data->current_tool_input = NULL;
+    }
+    g_clear_pointer(&data->current_tool_id, g_free);
+    g_clear_pointer(&data->current_tool_name, g_free);
+    data->in_text_block = FALSE;
+    data->in_tool_block = FALSE;
+}
+
 static void
 stream_async_data_free(StreamAsyncData *data)
 {
@@ -1021,7 +1044,11 @@ process_stream_event(
     }
     else if (g_strcmp0(event_type, "content_block_start") == 0)
     {
-        /* Start of a new content block */
+        /*
+         * Start of a new content block.  One that was never stopped is
+         * dropped here: overwriting its state leaked it (VENTURE #913).
+         */
+        stream_clear_block(data);
         {
             JsonObject *block_obj = ai_json_get_object(obj, "content_block");
             const gchar *type = ai_json_get_string(block_obj, "type", "");
@@ -1274,20 +1301,35 @@ on_line_read(
      * data: <json-data>
      * <blank line>
      */
-    if (g_str_has_prefix(line, "event: "))
+    /*
+     * A field's value follows its colon and at most one space, and the
+     * data lines of one event are joined with a newline (the SSE spec, as
+     * the OpenAI parser reads it).  `data:` with no space was ignored and
+     * multi-line data was run together (VENTURE #913).
+     */
+    if (g_str_has_prefix(line, "event:"))
     {
+        const gchar *value = line + 6;
+
+        if (*value == ' ')
+            value++;
         g_clear_pointer(&data->current_event_type, g_free);
-        data->current_event_type = g_strdup(line + 7);
+        data->current_event_type = g_strdup(value);
     }
-    else if (g_str_has_prefix(line, "data: "))
+    else if (g_str_has_prefix(line, "data:"))
     {
+        const gchar *value = line + 5;
+
+        if (*value == ' ')
+            value++;
         if (data->current_event_data == NULL)
         {
-            data->current_event_data = g_string_new(line + 6);
+            data->current_event_data = g_string_new(value);
         }
         else
         {
-            g_string_append(data->current_event_data, line + 6);
+            g_string_append_c(data->current_event_data, '\n');
+            g_string_append(data->current_event_data, value);
         }
     }
     else if (length == 0 || line[0] == '\0')

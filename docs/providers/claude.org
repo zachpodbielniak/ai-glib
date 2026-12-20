@@ -180,7 +180,7 @@ int main(void)
 
 ** Features
 - *Chat Completion*: Full support
-- *Streaming*: Full support via =AiStreamable= interface
+- *Streaming*: Full support via =AiStreamable= interface. The SSE reader follows the spec rather than Anthropic's exact spacing: =event:= and =data:= take an optional space after the colon, the data lines of one event are joined with newlines, and a content block started again before its stop is dropped rather than leaked (VENTURE #913).
 - *Tool Use*: Full support for function calling
 - *Vision*: Supported on all Claude 3+ models
 - *System Prompts*: Full support
