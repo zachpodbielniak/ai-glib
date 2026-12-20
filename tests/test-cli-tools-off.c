@@ -363,6 +363,47 @@ test_claude_tmux_guard(void)
 	}
 }
 
+/*
+ * What reaches the TUI is guarded whatever the tool settings (VENTURE
+ * #826).  A pasted "!cmd" is the TUI's bash mode and runs with no model
+ * and no permission check, so turning tools *on* opens no gate in front
+ * of it; "/export" writes a file.  It used to be guarded only with tools
+ * off or confined, which left a tools-on agent's prompt -- assembled from
+ * whatever messages the host relays -- able to run a shell command that
+ * ignored every permission rule the caller set.
+ */
+static void
+test_claude_tmux_paste_always_guarded(void)
+{
+	static const gchar * const commands[] = { "!touch /tmp/x", "/export /tmp/x", " /login" };
+	g_autoptr(AiClaudeTmuxClient) client = ai_claude_tmux_client_new();
+	guint mode;
+	guint i;
+
+	for (mode = 0; mode < 3; mode++)
+	{
+		/* 0: tools on (the default), 1: tools off, 2: confined. */
+		ai_cli_client_set_tools_disabled(AI_CLI_CLIENT(client), mode == 1);
+		if (mode == 2)
+			ai_cli_client_set_confine_tools(AI_CLI_CLIENT(client), TRUE);
+
+		for (i = 0; i < G_N_ELEMENTS(commands); i++)
+		{
+			g_autofree gchar *pasted = ai_claude_tmux_client_prompt_for_paste(client, commands[i]);
+			g_autofree gchar *want = g_strconcat("Prompt:\n", commands[i], NULL);
+
+			g_assert_cmpstr(pasted, ==, want);
+		}
+
+		/* Ordinary text is pasted as it is. */
+		{
+			g_autofree gchar *plain = ai_claude_tmux_client_prompt_for_paste(client, "fix the build");
+
+			g_assert_cmpstr(plain, ==, "fix the build");
+		}
+	}
+}
+
 /* ---- opencode -------------------------------------------------------- */
 
 /*
@@ -701,6 +742,7 @@ main(int argc, char **argv)
 	g_test_add_func("/cli-tools-off/claude-code", test_claude_code);
 	g_test_add_func("/cli-tools-off/claude-tmux-argv", test_claude_tmux_argv);
 	g_test_add_func("/cli-tools-off/claude-tmux-guard", test_claude_tmux_guard);
+	g_test_add_func("/cli-tools-off/claude-tmux-paste-always-guarded", test_claude_tmux_paste_always_guarded);
 	g_test_add_func("/cli-tools-off/opencode-argv", test_opencode_argv);
 	g_test_add_func("/cli-tools-off/opencode-spawn", test_opencode_spawn);
 	g_test_add_func("/cli-tools-off/grok-build", test_grok_build);

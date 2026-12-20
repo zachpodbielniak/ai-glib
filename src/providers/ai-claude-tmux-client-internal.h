@@ -90,14 +90,14 @@ ai_claude_tmux_client_build_session_argv_full(
     gboolean     confine_tools
 );
 
-/* The prompt as pasted with tools off or confined: no control
+/* The prompt as pasted (always, whatever the tool settings): no control
  * characters, and never beginning with a TUI command character ("!",
  * "/") -- "!" is the TUI's own shell, which no tool flag removes. */
 gchar *
 ai_claude_tmux_client_guard_prompt(const gchar *text);
 
-/* What is pasted into the TUI for a turn's prompt or a steer: the one
- * place that decides whether ai_claude_tmux_client_guard_prompt() runs. */
+/* What is pasted into the TUI for a turn's prompt or a steer: always
+ * ai_claude_tmux_client_guard_prompt()'s output (VENTURE #826). */
 gchar *
 ai_claude_tmux_client_prompt_for_paste(
     AiClaudeTmuxClient *self,

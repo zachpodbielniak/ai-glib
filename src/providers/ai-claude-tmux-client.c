@@ -2117,7 +2117,8 @@ ai_claude_tmux_client_build_prompt(GList *messages)
  * ai_claude_tmux_client_guard_prompt:
  * @text: the prompt about to be pasted into the claude TUI
  *
- * The prompt as it is pasted when tools are turned off.  The TUI reads
+ * The prompt as it is pasted, whatever the tool settings (see
+ * ai_claude_tmux_client_prompt_for_paste()).  The TUI reads
  * some input as its own commands rather than as a prompt, and those run
  * with no tool and no permission check: a pasted "!cmd" runs cmd in a
  * shell even with `--tools ""` and a Bash deny rule, and "/export <path>"
@@ -2163,9 +2164,22 @@ ai_claude_tmux_client_guard_prompt(const gchar *text)
  * @text: a turn's prompt or a steer
  *
  * The one place that decides what is pasted into the TUI, for the turn's
- * prompt and for every steer alike: guarded with
- * ai_claude_tmux_client_guard_prompt() when tools are off or confined,
- * unchanged otherwise.
+ * prompt and for every steer alike: always through
+ * ai_claude_tmux_client_guard_prompt(), whatever the tool settings.
+ *
+ * It used to guard only with tools off or confined (VENTURE #826), on
+ * the reasoning that with tools on the agent has a shell anyway.  It does
+ * not have *this* one.  A pasted "!cmd" is the TUI's bash mode: it runs
+ * cmd directly, with no model deciding to and no permission check, so it
+ * ignores --permission-mode, --disallowedTools and every deny rule the
+ * caller configured -- the guard exists because that was observed with
+ * `--tools ""` and a Bash deny rule (claude 2.1.345), and turning tools
+ * on adds no gate in front of it.  "/export <path>" writes a file and
+ * the other slash commands change the session (permissions, directories,
+ * the login).  The text is assembled from conversation messages, which
+ * may come from anybody the host relays, so its first character must not
+ * be a command to the TUI.  The cost is that a message deliberately
+ * starting with a slash command reaches the model as text.
  *
  * Returns: (transfer full): the text to paste
  */
@@ -2176,10 +2190,7 @@ ai_claude_tmux_client_prompt_for_paste(
 ){
     g_return_val_if_fail(AI_IS_CLAUDE_TMUX_CLIENT(self), NULL);
 
-    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) ||
-        ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
-        return ai_claude_tmux_client_guard_prompt(text);
-    return g_strdup(text != NULL ? text : "");
+    return ai_claude_tmux_client_guard_prompt(text);
 }
 
 /*
