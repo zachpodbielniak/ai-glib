@@ -4,6 +4,15 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.23.2 - 2026-12-19
+
+** Fixed
+- Voice: a stopped session's worker thread waits, at most 30 seconds, for the replies to provider calls its last turn abandoned before it lets its context go (VENTURE #837).  The executor abandons a call it is waiting on when the turn is cancelled, and the reply still completes onto the worker's context; dropped at once, that context, the reply's completion source and its task held each other for ever, with the provider and the response under them.  The executor counts outstanding replies (=ai_tool_executor_get_pending_replies()=, private).  Test =/voice/session/stop-with-reply-out=; =test-voice-session= is clean under ASan.
+- Codex: a request with more than 272,000 input tokens, cached included, is priced at the long-context rates ($20/M input, $2/M cached, $75/M output) for all its tokens (VENTURE #838).  app-server is priced per model response; an exec turn whose summed input is over the threshold cannot be split into requests and is reported as unknown (-1).  Tests =/ai-glib/codex-app-server/long-context-priced=, =/codex/exec-long-context-unknown=.  See =docs/providers/codex-cli.org=.
+
+** Tests
+- =/voice/local/capture-echo-cancel= is skipped under ASan (VENTURE #837): GStreamer's =webrtcechoprobe= (gstreamer1-plugins-bad-free 1.28.9) never unrefs the latency query its =src_event= makes, so LeakSanitizer fails the binary on the plugin's own memory.  It still runs in the release build.
+
 * 0.23.1 - 2026-12-19
 
 ** Fixed
