@@ -1631,13 +1631,43 @@ ms_download_finish(
 /* Estimate                                                               */
 /* ---------------------------------------------------------------------- */
 
+/* What a mesh model can do beyond its base price. */
 typedef enum
 {
-	MS_MODEL_FULL,      /* meshy-7.1, meshy-7, latest */
-	MS_MODEL_SIX,       /* meshy-6 */
-	MS_MODEL_LITE,      /* meshy-6-lite */
-	MS_MODEL_T2         /* meshy-t2, meshy-t2.5 */
-} MsModelClass;
+	MS_MODEL_MULTI    = 1 << 0,   /* takes Multi-Image to 3D */
+	MS_MODEL_ULTRA    = 1 << 1,   /* geometry_resolution 2k and 4k */
+	MS_MODEL_ULTRA_4K_MULTI = 1 << 2,   /* 4k on Multi-Image too */
+	MS_MODEL_LOW_POLY = 1 << 3,   /* add_low_poly */
+	MS_MODEL_LITE_TEXTURE = 1 << 4    /* textures with meshy-6-lite by default */
+} MsModelFlags;
+
+typedef struct
+{
+	const gchar  *name;
+	gint64        mesh_credits;
+	MsModelFlags  flags;
+} MsModel;
+
+#define MS_MODEL_NEWEST (MS_MODEL_MULTI | MS_MODEL_ULTRA | MS_MODEL_ULTRA_4K_MULTI | \
+                         MS_MODEL_LOW_POLY)
+
+/*
+ * The mesh models and their prices (docs.meshy.ai/api/pricing, 2026-12-20).
+ * This table is the registration: a model missing here still submits, it
+ * only has no estimate.
+ */
+static const MsModel ms_models[] = {
+	{ "latest",           20, MS_MODEL_NEWEST },
+	{ "meshy-7.5",        20, MS_MODEL_NEWEST },
+	{ "meshy-7.1",        20, MS_MODEL_MULTI | MS_MODEL_ULTRA },
+	{ "meshy-7",          20, MS_MODEL_MULTI | MS_MODEL_ULTRA },   /* retires 2026-12-31 */
+	{ "meshy-6",          20, MS_MODEL_MULTI },                    /* retires 2027-01-28 */
+	{ "meshy-6-lite",      5, MS_MODEL_MULTI | MS_MODEL_LITE_TEXTURE },
+	{ "meshy-t2",          5, 0 },
+	{ "meshy-t2.5",        5, 0 },
+	{ "meshy-t3-preview", 10, 0 },
+	{ NULL, 0, 0 }
+};
 
 static const gchar *
 ms_body_string(
@@ -1666,24 +1696,19 @@ ms_body_boolean(
 	return json_node_get_boolean(node);
 }
 
-static gboolean
-ms_model_class(
-	const gchar   *model,
-	MsModelClass  *klass
-){
-	if (g_strcmp0(model, "latest") == 0 || g_strcmp0(model, "meshy-7.1") == 0 ||
-	    g_strcmp0(model, "meshy-7") == 0)
-		*klass = MS_MODEL_FULL;
-	else if (g_strcmp0(model, "meshy-6") == 0)
-		*klass = MS_MODEL_SIX;
-	else if (g_strcmp0(model, "meshy-6-lite") == 0)
-		*klass = MS_MODEL_LITE;
-	else if (g_strcmp0(model, "meshy-t2") == 0 || g_strcmp0(model, "meshy-t2.5") == 0)
-		*klass = MS_MODEL_T2;
-	else
-		return FALSE;
+static const MsModel *
+ms_model_lookup(const gchar *name)
+{
+	guint i;
 
-	return TRUE;
+	for (i = 0; ms_models[i].name != NULL; i++)
+	{
+		if (g_strcmp0(ms_models[i].name, name) == 0)
+		{
+			return &ms_models[i];
+		}
+	}
+	return NULL;
 }
 
 /* 2k, 4k or 8k; `hd_texture: true` is the deprecated spelling of 4k. */
@@ -1699,25 +1724,32 @@ ms_texture_resolution(JsonObject *body)
 	return ms_body_boolean(body, "hd_texture", FALSE) ? "4k" : "2k";
 }
 
-/* The mesh price, the Ultra geometry surcharge included. */
+/* The mesh price, with the Ultra geometry and low-poly surcharges. */
 static gboolean
 ms_mesh_credits(
 	JsonObject    *body,
-	MsModelClass   klass,
+	const MsModel *model,
 	const gchar   *what,
+	gboolean       multi,
 	gint64        *credits,
 	GError       **error
 ){
 	const gchar *geometry = ms_body_string(body, "geometry_resolution", "standard");
 
-	*credits = (klass == MS_MODEL_FULL || klass == MS_MODEL_SIX) ? 20 : 5;
+	*credits = model->mesh_credits;
 	if (g_strcmp0(geometry, "2k") == 0 || g_strcmp0(geometry, "4k") == 0)
 	{
-		if (klass != MS_MODEL_FULL)
+		if ((model->flags & MS_MODEL_ULTRA) == 0)
 		{
 			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 			            "Meshy %s: Ultra geometry (geometry_resolution '%s') needs "
-			            "ai_model meshy-7.1", what, geometry);
+			            "ai_model meshy-7.5 or meshy-7.1", what, geometry);
+			return FALSE;
+		}
+		if (multi && geometry[0] == '4' && (model->flags & MS_MODEL_ULTRA_4K_MULTI) == 0)
+		{
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			            "Meshy %s: geometry_resolution '4k' needs ai_model meshy-7.5", what);
 			return FALSE;
 		}
 		*credits += 5;
@@ -1729,40 +1761,53 @@ ms_mesh_credits(
 		            what, geometry);
 		return FALSE;
 	}
+
+	if (ms_body_boolean(body, "add_low_poly", FALSE))
+	{
+		if ((model->flags & MS_MODEL_LOW_POLY) == 0)
+		{
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			            "Meshy %s: add_low_poly needs ai_model meshy-7.5", what);
+			return FALSE;
+		}
+		*credits += 10;
+	}
 	return TRUE;
 }
 
 /*
- * Image to 3D and Multi-Image to 3D: the mesh, plus texturing at the
- * Retexture price (10, 15 at 8K), which is how Meshy's tables add up for
- * every pairing they list.  The pairs they mark "not supported" are
- * refused, so an estimate never prices a request Meshy will reject.
+ * Text, Image and Multi-Image to 3D: the mesh, plus -- when @textured --
+ * texturing at the Retexture price (10, 15 at 8K), which is how Meshy's
+ * tables add up for every pairing they list.  The pairs they mark "not
+ * supported" are refused, so an estimate never prices a request Meshy
+ * will reject.
  */
 static gboolean
-ms_image_to_3d_credits(
+ms_generate_credits(
 	JsonObject    *body,
 	const gchar   *what,
 	gboolean       multi,
+	gboolean       textured,
 	gint64        *credits,
 	GError       **error
 ){
-	const gchar *model = ms_body_string(body, "ai_model", "latest");
+	const gchar *name = ms_body_string(body, "ai_model", "latest");
 	const gchar *texture_model = ms_string(body, "texture_model");
+	const MsModel *model = ms_model_lookup(name);
 	const gchar *resolution;
-	MsModelClass klass;
-	gboolean high;
+	gboolean small;
 
-	if (!ms_model_class(model, &klass) || (multi && klass == MS_MODEL_T2))
+	if (model == NULL || (multi && (model->flags & MS_MODEL_MULTI) == 0))
 	{
 		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-		            "Meshy %s has no price for ai_model '%s'", what, model);
+		            "Meshy %s has no price for ai_model '%s'", what, name);
 		return FALSE;
 	}
-	if (!ms_mesh_credits(body, klass, what, credits, error))
+	if (!ms_mesh_credits(body, model, what, multi, credits, error))
 	{
 		return FALSE;
 	}
-	if (!ms_body_boolean(body, "should_texture", TRUE))
+	if (!textured)
 	{
 		return TRUE;
 	}
@@ -1775,16 +1820,33 @@ ms_image_to_3d_credits(
 		            "Meshy %s: texture_resolution '%s' is not 2k, 4k or 8k", what, resolution);
 		return FALSE;
 	}
-	high = g_strcmp0(resolution, "2k") != 0;
 
-	/* meshy-n1 and meshy-6-lite texture at 2K only; so does a lite mesh by default. */
-	if (high && (g_strcmp0(texture_model, "meshy-n1") == 0 ||
-	             g_strcmp0(texture_model, "meshy-6-lite") == 0 ||
-	             (klass == MS_MODEL_LITE && texture_model == NULL)))
+	/* A lite mesh textures with meshy-6-lite by default, but not on Multi-Image. */
+	if (texture_model == NULL && !multi && (model->flags & MS_MODEL_LITE_TEXTURE) != 0)
+	{
+		texture_model = "meshy-6-lite";
+	}
+	if (multi && g_strcmp0(texture_model, "meshy-6-lite") == 0)
 	{
 		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-		            "Meshy %s: %s textures at 2K only", what,
-		            (texture_model != NULL) ? texture_model : model);
+		            "Meshy %s takes texture_model meshy-7 or meshy-n1, not meshy-6-lite", what);
+		return FALSE;
+	}
+
+	/* meshy-n1 and meshy-6-lite: 2K only, and never beside a low-poly model. */
+	small = g_strcmp0(texture_model, "meshy-n1") == 0 ||
+	        g_strcmp0(texture_model, "meshy-6-lite") == 0;
+	if (small && g_strcmp0(resolution, "2k") != 0)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "Meshy %s: %s textures at 2K only", what, texture_model);
+		return FALSE;
+	}
+	if (small && ms_body_boolean(body, "add_low_poly", FALSE))
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "Meshy %s: add_low_poly on a textured model needs texture_model "
+		            "meshy-7, not %s", what, texture_model);
 		return FALSE;
 	}
 
@@ -1799,16 +1861,17 @@ ms_image_to_3d_credits(
  * @error: return location for a #GError
  *
  * What a request will cost in Meshy credits, from the price table in
- * Meshy's documentation (checked 2026-11-23; see docs/providers/meshy.org).
+ * Meshy's documentation (checked 2026-12-20; see docs/providers/meshy.org).
  * Meshy has no estimate endpoint, so this is arithmetic, not a quote.
  *
- * - `text-to-3d`: preview 20 (meshy-7.1, meshy-7, meshy-6) or 5
+ * - `text-to-3d`, `image-to-3d`, `multi-image-to-3d`: the mesh, 20
+ *   (meshy-7.5, meshy-7.1, meshy-7, meshy-6), 10 (meshy-t3-preview) or 5
  *   (meshy-6-lite, meshy-t2, meshy-t2.5), plus 5 for Ultra geometry
- *   (`geometry_resolution` 2k or 4k, meshy-7.1 only), plus the refine:
- *   10, or 15 at an 8K `texture_resolution`.  `mode` `preview` or `refine`
- *   prices that step alone.
- * - `image-to-3d`, `multi-image-to-3d`: the mesh (as above), plus 10 for
- *   textures at 2K or 4K or 15 at 8K unless `should_texture` is false.
+ *   (`geometry_resolution` 2k or 4k), plus 10 for `add_low_poly`
+ *   (meshy-7.5 only), plus the texture: 10, or 15 at an 8K
+ *   `texture_resolution`.
+ * - `text-to-3d` with `mode` `preview` or `refine` prices that step alone;
+ *   `should_texture` false leaves the texture out of the other two.
  * - `retexture`: 10, or 15 at 8K.  `remesh`: 5.  `rig`: 5.
  * - `animate`: 3 per action (`action_ids`), or 3 for one `action_id` or
  *   `motion_task_id`.
@@ -1845,32 +1908,22 @@ ai_meshy_estimate_credits(
 	    g_strcmp0(operation, MS_TEXT_TO_3D_STEP) == 0)
 	{
 		const gchar *mode = ms_string(body, "mode");
-		const gchar *model = ms_body_string(body, "ai_model", "latest");
-		MsModelClass klass;
-		gint64 refine = (g_strcmp0(ms_texture_resolution(body), "8k") == 0) ? 15 : 10;
 
 		if (g_strcmp0(mode, "refine") == 0)
 		{
-			return refine;
+			return (g_strcmp0(ms_texture_resolution(body), "8k") == 0) ? 15 : 10;
 		}
-		if (!ms_model_class(model, &klass))
-		{
-			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			            "Meshy text-to-3d has no price for ai_model '%s'", model);
-			return -1;
-		}
-		if (!ms_mesh_credits(body, klass, "text-to-3d", &credits, error))
-		{
-			return -1;
-		}
-		return (g_strcmp0(mode, "preview") == 0) ? credits : credits + refine;
+		return ms_generate_credits(body, "text-to-3d", FALSE, g_strcmp0(mode, "preview") != 0,
+		                           &credits, error) ? credits : -1;
 	}
 	if (g_strcmp0(operation, AI_MESHY_OPERATION_IMAGE_TO_3D) == 0 ||
 	    g_strcmp0(operation, AI_MESHY_OPERATION_MULTI_IMAGE_TO_3D) == 0)
 	{
 		gboolean multi = g_strcmp0(operation, AI_MESHY_OPERATION_MULTI_IMAGE_TO_3D) == 0;
 
-		return ms_image_to_3d_credits(body, operation, multi, &credits, error) ? credits : -1;
+		return ms_generate_credits(body, operation, multi,
+		                           ms_body_boolean(body, "should_texture", TRUE),
+		                           &credits, error) ? credits : -1;
 	}
 	if (g_strcmp0(operation, AI_MESHY_OPERATION_RETEXTURE) == 0)
 	{

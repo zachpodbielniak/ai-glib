@@ -849,6 +849,20 @@ test_estimate_credits(void)
 		{ "image-to-3d", "{\"geometry_resolution\":\"2k\"}", 35 },
 		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-6\",\"texture_resolution\":\"8k\"}", 35 },
 		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-6-lite\"}", 15 },
+		/* Meshy 7.5 and its extras, and the T3 preview. */
+		{ "text-to-3d", "{\"ai_model\":\"meshy-7.5\"}", 30 },
+		{ "text-to-3d", "{\"ai_model\":\"meshy-t3-preview\"}", 20 },
+		{ "text-to-3d", "{\"mode\":\"preview\",\"ai_model\":\"meshy-7.5\",\"add_low_poly\":true}", 30 },
+		{ "image-to-3d", "{\"ai_model\":\"meshy-7.5\",\"texture_resolution\":\"8k\"}", 35 },
+		{ "image-to-3d", "{\"ai_model\":\"meshy-7.5\",\"geometry_resolution\":\"4k\","
+		                 "\"add_low_poly\":true}", 45 },
+		{ "image-to-3d", "{\"add_low_poly\":true,\"should_texture\":false}", 30 },
+		{ "image-to-3d", "{\"ai_model\":\"meshy-t3-preview\",\"should_texture\":false}", 10 },
+		{ "image-to-3d", "{\"ai_model\":\"meshy-t3-preview\",\"texture_resolution\":\"8k\"}", 25 },
+		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-7.5\",\"geometry_resolution\":\"4k\"}", 35 },
+		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-7.1\",\"geometry_resolution\":\"2k\"}", 35 },
+		/* A lite mesh on Multi-Image textures with meshy-7, so it takes 4K. */
+		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-6-lite\",\"texture_resolution\":\"4k\"}", 15 },
 		/* Fixed prices. */
 		{ "retexture", "{}", 10 },
 		{ "retexture", "{\"texture_resolution\":\"8k\"}", 15 },
@@ -866,6 +880,12 @@ test_estimate_credits(void)
 		{ "image-to-3d", "{\"texture_model\":\"meshy-n1\",\"texture_resolution\":\"8k\"}" },
 		{ "image-to-3d", "{\"ai_model\":\"meshy-6\",\"geometry_resolution\":\"2k\"}" },
 		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-t2\"}" },
+		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-t3-preview\"}" },
+		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-7.1\",\"geometry_resolution\":\"4k\"}" },
+		{ "multi-image-to-3d", "{\"texture_model\":\"meshy-6-lite\"}" },
+		{ "image-to-3d", "{\"ai_model\":\"meshy-7.1\",\"add_low_poly\":true}" },
+		{ "image-to-3d", "{\"add_low_poly\":true,\"texture_model\":\"meshy-n1\"}" },
+		{ "text-to-3d", "{\"ai_model\":\"meshy-6-lite\",\"texture_resolution\":\"8k\"}" },
 		{ "text-to-3d", "{\"ai_model\":\"meshy-99\"}" },
 		{ "animate", "{\"action_ids\":[1,2,3,4,5,6,7,8,9,10,11]}" },
 		{ "convert", "{}" },

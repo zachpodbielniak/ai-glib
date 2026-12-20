@@ -4,6 +4,20 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.23.4 - 2026-12-20
+
+** Added
+- Meshy: =ai_meshy_estimate_credits()= prices =meshy-7.5= (now what =latest= means), =meshy-t3-preview= and =add_low_poly=.  See =docs/providers/meshy.org=, which also lists the models Meshy is retiring: =meshy-7= meshes on 2026-12-31 and =meshy-6= on 2027-01-28.
+
+** Fixed
+- Meshy: the estimate refuses what Meshy does: 4K geometry on Multi-Image from anything but =meshy-7.5=, =meshy-6-lite= textures on Multi-Image, and 4K or 8K textures from the 2K-only texture models on Text to 3D.  It no longer refuses 4K textures on a =meshy-6-lite= Multi-Image mesh, which =meshy-7= textures.  Test =/meshy/estimate-credits=.
+
+* 0.23.3 - 2026-12-20
+
+** Fixed
+- ACP: an agent's file requests are served beneath the session directory by descriptor, not by the name just checked (VENTURE #913).
+- Claude: the stream reader frees a block that never got its stop event, and reads SSE as the specification writes it (VENTURE #913).  (This heading was missing from the 0.23.3 release and is added with 0.23.4.)
+
 * 0.23.2 - 2026-12-19
 
 ** Fixed
