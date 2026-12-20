@@ -444,6 +444,7 @@ test_unusable_cost(void)
         fixture_run(&fx);
         g_assert_no_error(fx.error);
         g_assert_cmpint(ai_response_get_cost_micros(fx.response), ==, -1);
+        g_assert_cmpint(ai_response_get_session_cost_micros(fx.response), ==, -1);
         fixture_teardown(&fx);
     }
 }
@@ -477,7 +478,10 @@ test_turn(void)
     g_assert_nonnull(usage);
     g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 5);
     g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 7);
-    g_assert_cmpint(ai_response_get_cost_micros(fx.response), ==, 250000);
+    /* ACP's usage_update cost is the session's cumulative cost: it is the
+     * session total, and the turn's own cost is unknown (VENTURE #825). */
+    g_assert_cmpint(ai_response_get_session_cost_micros(fx.response), ==, 250000);
+    g_assert_cmpint(ai_response_get_cost_micros(fx.response), ==, -1);
 
     /* The narration. */
     g_assert_cmpuint(fx.texts->len, ==, 3);

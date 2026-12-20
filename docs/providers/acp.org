@@ -74,7 +74,7 @@ Every answer is also a status event ("ACP agent asked permission for Write notes
 | =tool_call=                 | =AI_EVENT_TOOL_STARTED=, named =acp_<kind>= (=acp_execute=, =acp_edit=, ...), input ={title, kind, name, rawInput, locations}= |
 | =tool_call_update=          | merged into the call; started again when its title or =rawInput= arrives late; =AI_EVENT_TOOL_FINISHED= at =completed= or =failed= (failed is an error result), output from its text content, a line per diff or terminal, else =rawOutput= |
 | =plan=                      | =AI_EVENT_STATUS=: "Plan:" and a line per entry, =[x]= done, =[>]= running, =[ ]= to do |
-| =usage_update=              | its =cost= when in USD becomes the response's cost |
+| =usage_update=              | its =cost= when in USD becomes the response's session total (=ai_response_get_session_cost_micros()=): ACP defines it as the session's cumulative cost, so the turn's own cost stays -1 |
 | anything else               | dropped (user message chunks, commands, modes, session info) |
 
 Updates before the prompt is sent (a =session/load= replay) and updates for another session are dropped. Usage tokens are read from the =session/prompt= result's =usage= ={inputTokens, outputTokens}= when an agent sends it (not part of v1; some agents do), and emitted as =AI_EVENT_USAGE=. The =acp_*= tool styles are registered in =ai-tool-style.c= with the title as their target.

@@ -191,7 +191,7 @@ typedef struct
 	gint64             input_tokens;
 	gint64             output_tokens;
 	gboolean           have_usage;
-	gint64             cost_micros; /* -1 while unknown */
+	gint64             session_cost_micros; /* the session's running total; -1 while unknown */
 } AcpRun;
 
 static void
@@ -224,7 +224,7 @@ acp_run_new(void)
 	run->mcp_skipped = g_ptr_array_new_with_free_func(g_free);
 	run->text = g_string_new(NULL);
 	run->tools = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_tool_free);
-	run->cost_micros = -1;
+	run->session_cost_micros = -1;
 	return run;
 }
 
@@ -1262,7 +1262,13 @@ acp_session_update(AcpRun *run, JsonObject *params, AiResponse *response,
 	}
 	else if (g_str_equal(kind, "usage_update"))
 	{
-		/* {used, size, cost?: {amount, currency}}: only a dollar cost is kept. */
+		/*
+		 * {used, size, cost?: {amount, currency}}: only a dollar cost is
+		 * kept.  ACP defines cost as the *cumulative* cost of the session,
+		 * not of this turn (VENTURE #825), so it is the session total:
+		 * stored as the turn's cost, a caller adding up turns counted every
+		 * earlier turn again on each later one.
+		 */
 		JsonObject *cost = ai_json_get_object(update, "cost");
 
 		if (cost != NULL && g_strcmp0(ai_json_get_string(cost, "currency", NULL), "USD") == 0)
@@ -1272,7 +1278,7 @@ acp_session_update(AcpRun *run, JsonObject *params, AiResponse *response,
 
 			/* Rounded here; a clamped figure has nothing to round. */
 			if (micros >= 0)
-				run->cost_micros = micros < G_MAXINT64 ?
+				run->session_cost_micros = micros < G_MAXINT64 ?
 					(gint64)(amount * 1000000.0 + 0.5) : micros;
 		}
 	}
@@ -1320,10 +1326,11 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
 		                                          (gint)CLAMP(run->output_tokens, 0, G_MAXINT));
 
 		ai_response_set_usage(response, counted);
-		g_ptr_array_add(events, ai_event_new_usage(counted, run->cost_micros));
+		/* -1: the agent states the session's total, never the turn's. */
+		g_ptr_array_add(events, ai_event_new_usage(counted, -1));
 	}
-	if (run->cost_micros >= 0)
-		ai_response_set_cost_micros(response, run->cost_micros);
+	if (run->session_cost_micros >= 0)
+		ai_response_set_session_cost_micros(response, run->session_cost_micros);
 
 	if (failure != NULL)
 		acp_failure(failure, "session/prompt", &run->outcome);

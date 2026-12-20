@@ -120,7 +120,9 @@ Two of those are easy to misread:
   output because the CLI never sends a USD total.
   Claude Code's usage events carry -1 as well: its =total_cost_usd= is the
   running total of the CLI session, not the cost of the turn, so the
-  response holds it as =ai_response_get_session_cost_micros()=.
+  response holds it as =ai_response_get_session_cost_micros()=. An ACP
+  agent's =usage_update= cost is cumulative for the session too, and is
+  held the same way.
 - =timestamp= is monotonic rather than wall-clock. The only thing anybody asks
   of it is how long a tool took, and a clock adjustment mid-run must not
   answer that with a negative number.
