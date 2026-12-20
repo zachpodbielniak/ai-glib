@@ -65,6 +65,15 @@ The request's =operation= parameter names the operation; without one, its model 
 | =character-animate= | =characters/animations= | background, one job per direction | =action_description= | (the character's) |
 | =tileset-topdown= | =create-tileset= | background | (refused: use =lower_description=, =upper_description=) | (=tile_size=) |
 | =tileset-sidescroller= | =create-tileset-sidescroller= | background | (refused: use =lower_description=) | (=tile_size=) |
+| =remove-background= | =remove-background= | at once | =text=, a hint about the subject | required, 1-400 |
+| =animate-v3= | =animate-with-text-v3= | background | =action= | (the =first_frame='s, at most 256) |
+| =object-1= | =create-1-direction-object= | background | =description= | (=size=, 16-256) |
+| =object-8= | =create-8-direction-object= | background | =description= | (=size=, 24-168) |
+| =object-animate= | =objects/{object_id}/animations= | background, one job per direction | =animation_description= | (the object's) |
+| =object-state= | =objects/{object_id}/states= | background | =edit_description= | (the object's) |
+| =object-expand= | =objects/{object_id}/expand-rotations= | background | =description=, optional | (the object's) |
+| =object-select= | =objects/{object_id}/select-frames= | at once | (refused) | |
+| =object-dismiss= | =objects/{object_id}/dismiss-review= | at once | (refused) | |
 | =isometric-tile= | =create-isometric-tile= | background | =description= | required, 16-64 |
 | =map-object= | =map-objects= | background | =description= | optional, 32-400 |
 | =music= | =music= | background, two takes | =style= | |
@@ -94,6 +103,25 @@ ai_media_request_set_param_json(request, "reference_image", frame);
 #+end_src
 
 PixelLab recommends running user-supplied art through its =/unzoom= endpoint first; that is not wrapped here.
+
+An operation with ={object_id}= or ={song_id}= in its endpoint takes that as a parameter; it is checked, moved into the path and never sent in the body.
+
+** Objects
+
+An object is a thing rather than a character: a barrel, a potion, a door. =object-8= draws it from eight angles. =object-1= draws it from one, and at small sizes draws several at once (64 up to 42 pixels, 16 up to 85, 4 up to 170), which come back as a *review*: the job is =DONE=, its provider status is =review=, and the pictures are =candidate:0=, =candidate:1= and so on. Then:
+
+- =object-select= with =indices= keeps those; each becomes an object of its own. The new ids are =created_object_ids= in =ai_media_job_get_output()=.
+- =object-dismiss= deletes the whole pack. It takes no parameter but =object_id=, and refuses a request that has another.
+
+=object-expand= draws the seven missing directions of a one-direction object (=existing_direction= says which way it faces now). It also ends in a question: provider status =review-expansion=, with the proposed directions as results and the object unchanged. =object-select= without =indices= keeps them, =object-dismiss= discards them.
+
+=object-state= makes a variant (=covered in moss=) as a new object. =object-animate= animates each direction as a job of its own, in v3 mode unless =mode= says otherwise. When the account's queue is full, PixelLab queues some directions and drops the rest; the job covers the ones it queued. Submit again with the same =animation_group_id= (the third part of the job id) and no =directions= to fill in what is missing.
+
+Objects cost 10 to 25 generations each, by size, and =mode: pro= animation that much per direction.
+
+** Animation from a frame
+
+=animate-v3= animates any picture up to 256x256 from =first_frame= and an action, 4 to 16 frames (an even number, 8 by default), optionally towards a =last_frame=. Prefer it to =animate=, which takes only 64x64. *The frames exist only in PixelLab's background job, which it deletes some time after completing*, so poll the job to the end and download at once. The client that saw it finish keeps the frames as long as it lives; after that, a deleted job is an error and not an empty result.
 
 ** Music and sound effects
 
@@ -132,7 +160,7 @@ Submit returns =sync:<uuid>=. The job is already finished: the client keeps the 
 
 ** Background jobs
 
-Submit returns =<operation>:<object id>:<group>:<job id>[,<job id>...]=: everything a poll needs, so a fresh process resumes from the id alone. For music =<object id>= is both takes' song ids, with a comma between them. =<group>= is a character animation's =animation_group_id=, or =-=.
+Submit returns =<operation>:<object id>:<group>:<job id>[,<job id>...]=: everything a poll needs, so a fresh process resumes from the id alone. =animate-v3= makes no object, so its =<object id>= is =-=. For music =<object id>= is both takes' song ids, with a comma between them. =<group>= is a character animation's =animation_group_id=, or =-=.
 
 A poll asks =GET /background-jobs/{id}= for each job, then:
 
@@ -150,6 +178,12 @@ The provider status is =processing=, =completed= or =failed=.
 |---+---|
 | =image=, =bitforge=, =rotate=, =inpaint= | =image= (a =data:= URL) |
 | =animate= | =frame:0=, =frame:1=, ... (=data:= URLs) |
+| =remove-background= | =image= (a =data:= URL) |
+| =animate-v3= | =frame:0=, =frame:1=, ... (=data:= URLs) |
+| =object-8=, =object-state=, =object-expand= | one per direction, as for a character, or =image= when the object has one direction; =spritesheet= once it is completed |
+| =object-1= | =image= and =spritesheet=, or =candidate:<n>= while it waits for a choice |
+| =object-animate= | =<direction>:<n>= for each frame of this animation, or =frame:<n>= for a one-direction object |
+| =object-select=, =object-dismiss= | none: read =ai_media_job_get_output()= |
 | =character-4=, =character-8=, =character-v3= | one per direction (=south=, =east=, =north=, =west=, and =south-east=, =north-east=, =north-west=, =south-west= for eight), public PNG URLs; =spritesheet= |
 | =character-animate= | =<direction>:<n>= for each frame of this animation (=south:0=, =south:1=, ...); =spritesheet=. With no group id in the job id, every animation of the character, as =<animation type>:<direction>:<n>= |
 | =tileset-topdown=, =tileset-sidescroller= | =sheet= (the whole sheet, =layout=tileset15=, as a =data:= URL) and =tileset= (the full reply -- tiles, corners, 4x4 patterns, metadata -- as =data:application/json;base64,...=) |
@@ -161,9 +195,9 @@ The provider status is =processing=, =completed= or =failed=.
 | =music-style= | =style= (a =data:text/plain= URL) |
 | =music-lyrics= | =lyrics=, =lyrics:1= (the same) |
 
-The audio and text operations also set =ai_media_job_get_output()= to PixelLab's own JSON: ={"songs": [...]}= for music, the sound effect's object for a sound, the reply for text.
+The object, audio and text operations also set =ai_media_job_get_output()= to PixelLab's own JSON: ={"songs": [...]}= for music, the sound effect's object for a sound, the object's record for an object, the reply for text.
 
-=spritesheet= is =<base-url>/characters/{id}/spritesheet=: a ZIP holding the sheet PNG (row 0 the rotations, then one row per animation direction, every cell the same size, centred) and a layout JSON. It is fetched without the token, as PixelLab documents.
+=spritesheet= is =<base-url>/characters/{id}/spritesheet=: a ZIP holding the sheet PNG (row 0 the rotations, then one row per animation direction, every cell the same size, centred) and a layout JSON. It is fetched without the token, as PixelLab documents. An object's, =<base-url>/objects/{id}/spritesheet=, does need the token: =download= sends it for exactly that path under the base URL, and for no other URL.
 
 =get_cost_micro_usd()= is the summed =usage.usd= of the background jobs, or of the synchronous reply; when the jobs report none it is the submit's, remembered by the client that submitted (unknown in a fresh process). =get_credits()= is the subscription generations charged, rounded, when billing was in generations.
 
@@ -203,11 +237,11 @@ There is no estimate: PixelLab prices only its pro-flash endpoints in advance (=
 
 * Not wrapped
 
-PixelLab has many more endpoints than this client uses. Left out: the Pro and Pro Flash image generators and editors, objects (one and eight directions) and their animations and states, character states, equipment and portraits, skeleton and v3 animation, talking portraits and lip sync, VFX, =create-tiles-pro=, rooms, UI assets, fonts, the image tools (=unzoom=, =remove-background=, =resize=, =reduce-colors=, =normal-map=, =image-to-pixelart=), the prompt enhancers, and listing, renaming, deleting and exporting what the library holds.
+PixelLab has many more endpoints than this client uses. Left out: the Pro and Pro Flash image generators and editors, character states, equipment and portraits, skeleton and PixMiniMax animation from a picture, interpolation and animation editing, talking portraits and lip sync, VFX, =create-tiles-pro=, rooms, UI assets, fonts, the image tools (=unzoom=, =resize=, =reduce-colors=, =normal-map=, =image-to-pixelart=), the prompt enhancers, and listing, renaming, deleting and exporting what the library holds.
 
 * Tests
 
-=tests/test-pixellab.c= runs against a loopback mock on its own thread and context (=tests/media-mock.h=) that answers in the OpenAPI document's shapes: the pixflux body (prompt as =description=, no =prompt= or =operation=), both base64 spellings decoded to the same bytes, pixen chosen by model, subscription billing as credits, animate's frames, every size refusal and that none of them was sent, prompt routing (refused on =rotate=, =action_description= for an animation, an explicit =description= winning), a character through queued, running and done with its eight directions, the spritesheet fetched without the token, =character-v3= and its size range, a song's two takes through running and done in a fresh client, a loop with one failed take and one with both, what =music-loop= refuses, a sound effect's single =sound= and its id, styles and lyrics decoded as text, an animation from two direction jobs with one cleaned up (=404=), with and without a group, a tileset with its =layout= query, =sheet= and =tileset= JSON, an isometric tile through =423=, a failed job and a =410=, an unknown status, the 402, 429 with =Retry-After=, 529, a 422 validation list and an echoing 401 (redacted), cancel and its refusals, the balance, =ai_pixellab_image_node_new()=, and that the token is in no log line.
+=tests/test-pixellab.c= runs against a loopback mock on its own thread and context (=tests/media-mock.h=) that answers in the OpenAPI document's shapes: the pixflux body (prompt as =description=, no =prompt= or =operation=), both base64 spellings decoded to the same bytes, pixen chosen by model, subscription billing as credits, animate's frames, every size refusal and that none of them was sent, prompt routing (refused on =rotate=, =action_description= for an animation, an explicit =description= winning), a character through queued, running and done with its eight directions, the spritesheet fetched without the token, =character-v3= and its size range, an eight-direction object and a state of it, its spritesheet with the token and a look-alike URL without, a review's candidates kept and discarded, an expansion through its review, an animation with one direction left out of the queue, v3 frames kept by the client that saw them and refused once PixelLab deleted the job, background removal, a song's two takes through running and done in a fresh client, a loop with one failed take and one with both, what =music-loop= refuses, a sound effect's single =sound= and its id, styles and lyrics decoded as text, an animation from two direction jobs with one cleaned up (=404=), with and without a group, a tileset with its =layout= query, =sheet= and =tileset= JSON, an isometric tile through =423=, a failed job and a =410=, an unknown status, the 402, 429 with =Retry-After=, 529, a 422 validation list and an echoing 401 (redacted), cancel and its refusals, the balance, =ai_pixellab_image_node_new()=, and that the token is in no log line.
 
 * See also
 

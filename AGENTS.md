@@ -955,7 +955,8 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   unchanged. Job ids carry what a poll needs (`<operation>:<task>` for
   Meshy; `<operation>:<object>:<group>:<jobs>` for PixelLab's background
   jobs) so a fresh process resumes -- except PixelLab's synchronous
-  results (`sync:<uuid>`), held by the client that made them on purpose.
+  results (`sync:<uuid>`), held by the client that made them on purpose,
+  and `animate-v3`'s once PixelLab has deleted the job.
   Shared plumbing -- redaction, error envelopes, USD parsing, data URLs --
   is `src/providers/ai-media-shared.{h,c}` (private). Meshy bills credits
   (`ai_media_job_get_credits()`, `ai_meshy_estimate_credits()` from one
@@ -963,6 +964,14 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   submit. Write PixelLab code from its OpenAPI document only: its Python
   client has no licence. See `docs/providers/meshy.org`,
   `docs/providers/pixellab.org`.
+- **PixelLab results that live in one place are kept.** `animate-v3`'s
+  frames are only in a background job PixelLab deletes, so the client that
+  sees it finish keeps the job (`pl_keep_job()`) and a 404 for it is an
+  error, where a 404 for any other background job means "done, ask the
+  object". An object's `review` / `review-expansion` status is DONE with
+  that word as the provider status: generating is over and the caller must
+  decide. `pl_object_sheet_path()` is the only download that carries the
+  token; keep it an exact match on the base URL.
 - **Music and a sound effect are different operations with different
   result names** in `AiPixellabClient` (`music` / `music:1` from
   `PL_RESULT_MUSIC`, `sound` from `PL_RESULT_SOUND`), never one "audio"

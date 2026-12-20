@@ -4,6 +4,13 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.25.2 - 2026-12-20
+
+** Added
+- PixelLab objects: =object-1=, =object-8=, =object-animate=, =object-state= and =object-expand=, and =object-select= / =object-dismiss= to settle the reviews that the first and last can end in (a =DONE= job whose provider status is =review= or =review-expansion=).  =download= sends the token for an object's spritesheet, which needs it, and for no other URL.  Tests =/pixellab/object-8=, =/pixellab/object-review=, =/pixellab/object-expand=, =/pixellab/object-animate=.  See =docs/providers/pixellab.org=, "Objects".
+- PixelLab: =animate-v3=, animation from any frame up to 256x256.  Its frames exist only in a background job PixelLab deletes, so the client keeps them once it has seen them.  Test =/pixellab/animate-v3=.
+- PixelLab: =remove-background=.  Test =/pixellab/remove-background=.
+
 * 0.25.1 - 2026-12-20
 
 ** Added

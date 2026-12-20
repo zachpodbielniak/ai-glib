@@ -33,6 +33,7 @@ G_BEGIN_DECLS
 #define AI_PIXELLAB_OPERATION_ROTATE "rotate"
 #define AI_PIXELLAB_OPERATION_INPAINT "inpaint"
 #define AI_PIXELLAB_OPERATION_ANIMATE "animate"
+#define AI_PIXELLAB_OPERATION_REMOVE_BACKGROUND "remove-background"
 
 /* Operations run as background jobs. */
 #define AI_PIXELLAB_OPERATION_CHARACTER_4 "character-4"
@@ -43,6 +44,20 @@ G_BEGIN_DECLS
 #define AI_PIXELLAB_OPERATION_ISOMETRIC_TILE "isometric-tile"
 #define AI_PIXELLAB_OPERATION_MAP_OBJECT "map-object"
 #define AI_PIXELLAB_OPERATION_CHARACTER_V3 "character-v3"
+#define AI_PIXELLAB_OPERATION_ANIMATE_V3 "animate-v3"
+
+/*
+ * Objects: things rather than characters, seen from one direction or
+ * eight.  `object-select` and `object-dismiss` settle a review and are
+ * answered in the response itself; the others are background jobs.
+ */
+#define AI_PIXELLAB_OPERATION_OBJECT_1 "object-1"
+#define AI_PIXELLAB_OPERATION_OBJECT_8 "object-8"
+#define AI_PIXELLAB_OPERATION_OBJECT_ANIMATE "object-animate"
+#define AI_PIXELLAB_OPERATION_OBJECT_STATE "object-state"
+#define AI_PIXELLAB_OPERATION_OBJECT_EXPAND "object-expand"
+#define AI_PIXELLAB_OPERATION_OBJECT_SELECT "object-select"
+#define AI_PIXELLAB_OPERATION_OBJECT_DISMISS "object-dismiss"
 
 /*
  * Audio.  Music and a sound effect are different things made by different
