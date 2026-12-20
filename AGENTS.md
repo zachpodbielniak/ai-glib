@@ -487,6 +487,10 @@ Load-bearing rules, each with a test in `tests/test-acp-client.c`:
   preceded by a permission request. Every path goes through
   `acp_confine()`: absolute, `..` folded, deepest existing part realpath'd,
   must stay under realpath(cwd). Do not add a file method that skips it.
+  The check is by name while the agent runs, so the I/O after it goes
+  through `ai_acp_fs_read_beneath()` / `_write_beneath()`
+  (`ai-acp-fs-private.h`): a descriptor of the session directory and
+  `openat2(RESOLVE_BENEATH)`, never the checked name again (VENTURE #913).
 - **The caller's cancellable never reaches the subprocess.** The run owns
   a `kill` cancellable; a cancel becomes `session/cancel` plus
   `shutdown-timeout-ms` of grace (an immediate kill before the prompt is

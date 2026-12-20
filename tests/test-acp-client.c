@@ -32,6 +32,7 @@
 
 #include "ai-glib.h"
 #include "core/ai-steerable.h"
+#include "providers/ai-acp-fs-private.h"
 
 /* ================================================================
  * Script fragments
@@ -994,6 +995,110 @@ test_fs_write(void)
     fixture_teardown(&fx);
 }
 
+/*
+ * The I/O after acp_confine() resolves beneath the session directory, so
+ * a link the agent swaps in after the check cannot lead out (VENTURE
+ * #913).  Each case is the tree as it stands once the swap has happened,
+ * handed to the stage that runs after the check approved the name.
+ */
+static void
+test_fs_swapped_after_check(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *dir = g_dir_make_tmp("acp-fs-XXXXXX", &error);
+    g_autofree gchar *work = NULL;
+    g_autofree gchar *root = NULL;
+    g_autofree gchar *outside = NULL;
+    g_autofree gchar *secret = NULL;
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *contents = NULL;
+    g_autofree gchar *read = NULL;
+    GDir *listing;
+    gsize length = 0;
+    guint entries = 0;
+
+    g_assert_no_error(error);
+    work = g_build_filename(dir, "work", NULL);
+    outside = g_build_filename(dir, "outside", NULL);
+    g_assert_cmpint(g_mkdir(work, 0700), ==, 0);
+    g_assert_cmpint(g_mkdir(outside, 0700), ==, 0);
+    root = realpath(work, NULL);
+    g_assert_nonnull(root);
+    secret = g_build_filename(outside, "secret.txt", NULL);
+    g_assert_true(g_file_set_contents(secret, "SECRET", -1, NULL));
+
+    path = g_build_filename(root, "inside.txt", NULL);
+    g_assert_true(g_file_set_contents(path, "hello", -1, NULL));
+    g_clear_pointer(&path, g_free);
+    path = g_build_filename(root, "escape", NULL);
+    g_assert_cmpint(symlink(secret, path), ==, 0);
+    g_clear_pointer(&path, g_free);
+    path = g_build_filename(root, "sub", NULL);
+    g_assert_cmpint(symlink(outside, path), ==, 0);
+    g_clear_pointer(&path, g_free);
+    path = g_build_filename(root, "pipe", NULL);
+    g_assert_cmpint(mkfifo(path, 0600), ==, 0);
+    g_clear_pointer(&path, g_free);
+
+    /* an ordinary file reads, and the cap holds */
+    read = ai_acp_fs_read_beneath(root, "inside.txt", 64, &length, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(read, ==, "hello");
+    g_assert_cmpuint(length, ==, 5);
+    g_clear_pointer(&read, g_free);
+    read = ai_acp_fs_read_beneath(root, "inside.txt", 2, &length, &error);
+    g_assert_null(read);
+    g_clear_error(&error);
+
+    /* a file or a directory swapped for a link out is refused */
+    read = ai_acp_fs_read_beneath(root, "escape", 64, &length, &error);
+    g_assert_null(read);
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    read = ai_acp_fs_read_beneath(root, "sub/secret.txt", 64, &length, &error);
+    g_assert_null(read);
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+
+    /* a fifo is refused without waiting for a writer */
+    read = ai_acp_fs_read_beneath(root, "pipe", 64, &length, &error);
+    g_assert_null(read);
+    g_clear_error(&error);
+
+    /* a write through a directory link out is refused and leaves nothing */
+    g_assert_false(ai_acp_fs_write_beneath(root, "sub/new.txt", "no", &error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    listing = g_dir_open(outside, 0, NULL);
+    g_assert_nonnull(listing);
+    while (g_dir_read_name(listing) != NULL)
+        entries++;
+    g_dir_close(listing);
+    g_assert_cmpuint(entries, ==, 1);
+
+    /* a write to a file link replaces the link, never what it points at */
+    g_assert_true(ai_acp_fs_write_beneath(root, "escape", "mine", &error));
+    g_assert_no_error(error);
+    g_assert_true(g_file_get_contents(secret, &contents, NULL, NULL));
+    g_assert_cmpstr(contents, ==, "SECRET");
+    g_clear_pointer(&contents, g_free);
+    path = g_build_filename(root, "escape", NULL);
+    g_assert_false(g_file_test(path, G_FILE_TEST_IS_SYMLINK));
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    g_assert_cmpstr(contents, ==, "mine");
+    g_clear_pointer(&contents, g_free);
+    g_clear_pointer(&path, g_free);
+
+    /* missing directories are made beneath the root */
+    g_assert_true(ai_acp_fs_write_beneath(root, "a/b/c.txt", "deep", &error));
+    g_assert_no_error(error);
+    path = g_build_filename(root, "a", "b", "c.txt", NULL);
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    g_assert_cmpstr(contents, ==, "deep");
+
+    remove_tree(dir);
+}
+
 /* client-fs off: nothing is offered and nothing is served. */
 static void
 test_fs_off(void)
@@ -1267,6 +1372,7 @@ main(int argc, char *argv[])
     g_test_add_func("/acp/exit-before-answer", test_exit_before_answer);
     g_test_add_func("/acp/fs/read", test_fs_read);
     g_test_add_func("/acp/fs/write", test_fs_write);
+    g_test_add_func("/acp/fs/swapped-after-check", test_fs_swapped_after_check);
     g_test_add_func("/acp/fs/off", test_fs_off);
     g_test_add_func("/acp/mcp", test_mcp_servers);
     g_test_add_func("/acp/session/persisted", test_session_persisted);
