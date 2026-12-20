@@ -10,7 +10,8 @@
  * own thread (tests/media-mock.h).  The mock answers each operation's
  * create, retrieve and delete, the balance and the animation library, and
  * the documented error envelopes.  The bodies, statuses and shapes are
- * from Meshy's OpenAPI document (docs.meshy.ai/openapi.json, 2026-11-23);
+ * from Meshy's v2 OpenAPI document (docs.meshy.ai/api/v2/openapi.json,
+ * 2026-12-20);
  * no request ever reaches Meshy, and Meshy's shared test key has been
  * retired since 2026-09-16 in any case.
  *
@@ -52,12 +53,16 @@ full_outputs(const gchar *id)
 	return g_strdup_printf(
 		"{\"id\":\"%s\",\"status\":\"SUCCEEDED\",\"progress\":100,\"created_at\":1,"
 		"\"expires_at\":1764000000000,\"consumed_credits\":10,\"task_error\":null,"
-		"\"model_urls\":{\"glb\":\"%s/cdn/m.glb\",\"fbx\":\"%s/cdn/m.fbx\","
+		"\"input\":{\"model_urls\":{\"glb\":\"https://x/not-a-result.glb\"}},"
+		"\"output\":{\"model_urls\":{\"glb\":\"%s/cdn/m.glb\",\"fbx\":\"%s/cdn/m.fbx\","
 		"\"obj\":\"%s/cdn/m.obj\",\"usdz\":\"%s/cdn/m.usdz\",\"stl\":\"\"},"
 		"\"thumbnail_url\":\"%s/cdn/t.png\",\"alpha_thumbnail_url\":\"%s/cdn/ta.png\","
+		"\"thumbnail_urls\":{\"front\":\"%s/cdn/front.png\",\"back\":\"%s/cdn/back.png\"},"
+		"\"low_poly\":{\"id\":\"lp-1\",\"status\":\"SUCCEEDED\",\"thumbnail_url\":null,"
+		"\"model_urls\":{\"glb\":\"%s/cdn/lp.glb\"},\"task_error\":null},"
 		"\"texture_urls\":[{\"base_color\":\"%s/cdn/bc.png\",\"normal\":\"%s/cdn/n.png\"},"
-		"{\"base_color\":\"%s/cdn/bc2.png\"}]}",
-		id, b, b, b, b, b, b, b, b, b);
+		"{\"base_color\":\"%s/cdn/bc2.png\",\"metallic\":null}]}}",
+		id, b, b, b, b, b, b, b, b, b, b, b, b);
 }
 
 static void
@@ -114,27 +119,21 @@ meshy_route(
 			media_mock_reply(msg, 503, "{\"message\":\"Temporarily unavailable\"}");
 			return;
 		}
-		if (g_strcmp0(path, "/openapi/v2/text-to-3d") == 0)
+		/* The v2 envelope: an unknown parameter is refused by name. */
+		if (strstr(body, "\"typo\"") != NULL)
 		{
-			/* Recorded per mode too: preview and refine share the path. */
-			g_autofree gchar *key = g_strdup_printf("POST %s %s", path,
-			                                        strstr(body, "\"refine\"") ? "refine" : "preview");
+			media_mock_reply(msg, 400, "{\"type\":\"invalid_input\",\"code\":\"parameter_unknown\","
+			                           "\"message\":\"Unknown parameter \\\"typo\\\"\",\"doc_url\":null}");
+			return;
+		}
+		/* Every create answers with the task object; `<endpoint>-1` is its id. */
+		if (g_str_has_prefix(path, "/openapi/v2/") && !g_str_has_prefix(path, "/openapi/v2/tasks"))
+		{
+			g_autofree gchar *id = g_strdelimit(g_strdup(path + strlen("/openapi/v2/")), "/", '-');
 
-			g_mutex_lock(&media_mock->lock);
-			g_hash_table_insert(media_mock->bodies, g_strdup(key), g_strdup(body));
-			g_mutex_unlock(&media_mock->lock);
-			media_mock_reply(msg, 202, strstr(body, "\"refine\"") ? "{\"result\":\"rf-1\"}"
-			                                                      : "{\"result\":\"pv-1\"}");
-			return;
-		}
-		if (g_strcmp0(path, "/openapi/v1/image-to-3d") == 0)
-		{
-			media_mock_reply(msg, 202, "{\"result\":\"it-1\"}");
-			return;
-		}
-		if (g_str_has_prefix(path, "/openapi/v1/"))
-		{
-			reply = g_strdup_printf("{\"result\":\"%s-1\"}", path + strlen("/openapi/v1/"));
+			reply = g_strdup_printf("{\"id\":\"%s-1\",\"status\":\"PENDING\",\"progress\":0,"
+			                        "\"created_at\":1,\"started_at\":null,\"expires_at\":null,"
+			                        "\"task_error\":null,\"input\":{},\"output\":null}", id);
 			media_mock_reply(msg, 202, reply);
 			return;
 		}
@@ -156,43 +155,81 @@ meshy_route(
 
 	if (g_strcmp0(method, "GET") == 0)
 	{
-		if (g_strcmp0(path, "/openapi/v1/balance") == 0)
+		if (g_strcmp0(path, "/openapi/v2/balance") == 0)
 		{
 			media_mock_reply(msg, 200, "{\"balance\":1234,\"monthly_credits\":1000,"
 			                           "\"permanent_credits\":234,\"monthly_resets_at\":null}");
 			return;
 		}
-		if (g_strcmp0(path, "/openapi/v1/animations/library") == 0)
+		if (g_strcmp0(path, "/openapi/v2/animations/library") == 0)
 		{
 			media_mock_reply(msg, 200, "[{\"action_id\":1,\"name\":\"Walk\",\"key\":\"walk\","
 			                           "\"category\":\"WalkAndRun\",\"sub_category\":\"Walk\","
 			                           "\"preview_url\":\"https://x/1.gif\",\"rig_type\":\"biped\"}]");
 			return;
 		}
-		/* A chained Text to 3D job: the preview runs once, then succeeds. */
-		if (g_strcmp0(path, "/openapi/v2/text-to-3d/pv-1") == 0 ||
-		    g_strcmp0(path, "/openapi/v2/text-to-3d/pv-lost") == 0)
+		/* What v2 says of the two halves of a job submitted before 0.24.0. */
+		if (g_strcmp0(path, "/openapi/v2/tasks/pv-1") == 0)
 		{
-			if (hit == 1 && g_str_has_suffix(path, "pv-1"))
-			{
-				media_mock_reply(msg, 200, "{\"id\":\"pv-1\",\"status\":\"IN_PROGRESS\","
-				                           "\"progress\":40,\"created_at\":1}");
-				return;
-			}
-			media_mock_reply(msg, 200, "{\"id\":\"pv-1\",\"status\":\"SUCCEEDED\","
-			                           "\"progress\":100,\"created_at\":1,\"consumed_credits\":20,"
-			                           "\"model_urls\":{\"glb\":\"https://x/preview.glb\"}}");
+			media_mock_reply(msg, 200, "{\"id\":\"pv-1\",\"type\":\"text-to-3d-preview\","
+			                           "\"status\":\"SUCCEEDED\",\"progress\":100,\"created_at\":1,"
+			                           "\"consumed_credits\":20,\"output\":{\"model_urls\":"
+			                           "{\"glb\":\"https://x/preview.glb\"}}}");
 			return;
 		}
-		if (g_strcmp0(path, "/openapi/v2/text-to-3d/rf-1") == 0)
+		if (g_strcmp0(path, "/openapi/v2/tasks/pv-running") == 0)
 		{
-			reply = full_outputs("rf-1");
+			media_mock_reply(msg, 200, "{\"id\":\"pv-running\",\"type\":\"text-to-3d-preview\","
+			                           "\"status\":\"IN_PROGRESS\",\"progress\":40,\"created_at\":1,"
+			                           "\"output\":null}");
+			return;
+		}
+		if (g_strcmp0(path, "/openapi/v2/tasks/rf-running") == 0)
+		{
+			media_mock_reply(msg, 200, "{\"id\":\"rf-running\",\"type\":\"text-to-3d-refine\","
+			                           "\"status\":\"IN_PROGRESS\",\"progress\":40,\"created_at\":1,"
+			                           "\"output\":null}");
+			return;
+		}
+		if (g_strcmp0(path, "/openapi/v2/tasks/rf-1") == 0 ||
+		    g_strcmp0(path, "/openapi/v2/tasks/text-to-3d-1") == 0)
+		{
+			reply = full_outputs(path + strlen("/openapi/v2/tasks/"));
 			media_mock_reply(msg, 200, reply);
 			return;
 		}
-		if (g_str_has_prefix(path, "/openapi/v1/image-to-3d/"))
+		if (g_strcmp0(path, "/openapi/v2/tasks/rigging-1") == 0)
 		{
-			const gchar *id = path + strlen("/openapi/v1/image-to-3d/");
+			const gchar *b = media_mock->base_url;
+
+			if (hit == 1)
+			{
+				media_mock_reply(msg, 200, "{\"id\":\"rigging-1\",\"status\":\"PENDING\","
+				                           "\"progress\":0,\"created_at\":1}");
+				return;
+			}
+			reply = g_strdup_printf(
+				"{\"id\":\"rigging-1\",\"status\":\"SUCCEEDED\",\"progress\":100,\"created_at\":1,"
+				"\"consumed_credits\":5,\"output\":{\"rigged_character_glb_url\":\"%s/cdn/r.glb\","
+				"\"rigged_character_fbx_url\":\"%s/cdn/r.fbx\",\"basic_animations\":{"
+				"\"walking_glb_url\":\"%s/cdn/w.glb\",\"walking_fbx_url\":\"%s/cdn/w.fbx\","
+				"\"running_glb_url\":\"%s/cdn/run.glb\"}}}", b, b, b, b, b);
+			media_mock_reply(msg, 200, reply);
+			return;
+		}
+		if (g_strcmp0(path, "/openapi/v2/tasks/animations-1") == 0)
+		{
+			reply = g_strdup_printf(
+				"{\"id\":\"animations-1\",\"status\":\"SUCCEEDED\",\"progress\":100,\"created_at\":1,"
+				"\"consumed_credits\":6,\"output\":{\"animation_glb_url\":\"%s/cdn/a.glb\","
+				"\"animation_fbx_url\":\"%s/cdn/a.fbx\"}}",
+				media_mock->base_url, media_mock->base_url);
+			media_mock_reply(msg, 200, reply);
+			return;
+		}
+		if (g_str_has_prefix(path, "/openapi/v2/tasks/"))
+		{
+			const gchar *id = path + strlen("/openapi/v2/tasks/");
 
 			if (g_strcmp0(id, "pending") == 0)
 				reply = g_strdup("{\"id\":\"pending\",\"status\":\"PENDING\",\"progress\":0,\"created_at\":1}");
@@ -206,42 +243,13 @@ meshy_route(
 				reply = g_strdup("{\"id\":\"canceled\",\"status\":\"CANCELED\",\"progress\":0,\"created_at\":1}");
 			else if (g_strcmp0(id, "weird") == 0)
 				reply = g_strdup("{\"id\":\"weird\",\"status\":\"TELEPORTING\",\"progress\":0,\"created_at\":1}");
-			else if (g_strcmp0(id, "it-1") == 0)
-				reply = full_outputs("it-1");
+			else if (g_strcmp0(id, "image-to-3d-1") == 0)
+				reply = full_outputs("image-to-3d-1");
 			else
 			{
-				media_mock_reply(msg, 404, "{\"message\":\"Task not found\"}");
+				media_mock_reply(msg, 404, "{\"type\":\"not_found\",\"code\":\"task_not_found\",\"message\":\"Task not found\",\"doc_url\":null}");
 				return;
 			}
-			media_mock_reply(msg, 200, reply);
-			return;
-		}
-		if (g_strcmp0(path, "/openapi/v1/rigging/rigging-1") == 0)
-		{
-			const gchar *b = media_mock->base_url;
-
-			if (hit == 1)
-			{
-				media_mock_reply(msg, 200, "{\"id\":\"rigging-1\",\"status\":\"PENDING\","
-				                           "\"progress\":0,\"created_at\":1}");
-				return;
-			}
-			reply = g_strdup_printf(
-				"{\"id\":\"rigging-1\",\"status\":\"SUCCEEDED\",\"progress\":100,\"created_at\":1,"
-				"\"consumed_credits\":5,\"result\":{\"rigged_character_glb_url\":\"%s/cdn/r.glb\","
-				"\"rigged_character_fbx_url\":\"%s/cdn/r.fbx\",\"basic_animations\":{"
-				"\"walking_glb_url\":\"%s/cdn/w.glb\",\"walking_fbx_url\":\"%s/cdn/w.fbx\","
-				"\"running_glb_url\":\"%s/cdn/run.glb\"}}}", b, b, b, b, b);
-			media_mock_reply(msg, 200, reply);
-			return;
-		}
-		if (g_strcmp0(path, "/openapi/v1/animations/animations-1") == 0)
-		{
-			reply = g_strdup_printf(
-				"{\"id\":\"animations-1\",\"status\":\"SUCCEEDED\",\"progress\":100,\"created_at\":1,"
-				"\"consumed_credits\":6,\"result\":{\"animation_glb_url\":\"%s/cdn/a.glb\","
-				"\"animation_fbx_url\":\"%s/cdn/a.fbx\"}}",
-				media_mock->base_url, media_mock->base_url);
 			media_mock_reply(msg, 200, reply);
 			return;
 		}
@@ -332,12 +340,14 @@ test_submit_bodies(void)
 		const gchar *path;
 		const gchar *job_id;
 	} cases[] = {
-		{ "image-to-3d", "/openapi/v1/image-to-3d", "image-to-3d:it-1" },
-		{ "multi-image-to-3d", "/openapi/v1/multi-image-to-3d", "multi-image-to-3d:multi-image-to-3d-1" },
-		{ "retexture", "/openapi/v1/retexture", "retexture:retexture-1" },
-		{ "remesh", "/openapi/v1/remesh", "remesh:remesh-1" },
-		{ "rig", "/openapi/v1/rigging", "rig:rigging-1" },
-		{ "animate", "/openapi/v1/animations", "animate:animations-1" },
+		{ "image-to-3d", "/openapi/v2/image-to-3d", "image-to-3d:image-to-3d-1" },
+		{ "multi-image-to-3d", "/openapi/v2/multi-image-to-3d", "multi-image-to-3d:multi-image-to-3d-1" },
+		{ "retexture", "/openapi/v2/retexture", "retexture:retexture-1" },
+		{ "remesh", "/openapi/v2/remesh", "remesh:remesh-1" },
+		{ "convert", "/openapi/v2/convert", "convert:convert-1" },
+		{ "resize", "/openapi/v2/resize", "resize:resize-1" },
+		{ "rig", "/openapi/v2/rigging", "rig:rigging-1" },
+		{ "animate", "/openapi/v2/animations", "animate:animations-1" },
 	};
 	g_autoptr(AiMeshyClient) client = new_client();
 	guint i;
@@ -387,110 +397,233 @@ test_submit_bodies(void)
 		ai_media_request_set_image_url(request, "https://example.com/chair.png");
 		job_id = media_submit(AI_MEDIA_GENERATOR(client), request, &error);
 		g_assert_no_error(error);
-		g_assert_cmpstr(job_id, ==, "image-to-3d:it-1");
+		g_assert_cmpstr(job_id, ==, "image-to-3d:image-to-3d-1");
 	}
 }
 
+/* One call, one task, the mesh and texture parameters together. */
 static void
-test_text_to_3d_chain(void)
+test_text_to_3d_one_call(void)
 {
 	g_autoptr(AiMeshyClient) client = new_client();
 	g_autoptr(AiMediaRequest) request = request_for("text-to-3d", "a carved wooden owl");
+	g_autoptr(AiMediaRequest) staged = request_for("text-to-3d", "a carved wooden owl");
 	g_autoptr(GError) error = NULL;
-	g_autoptr(JsonObject) preview = NULL;
-	g_autoptr(JsonObject) refine = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autoptr(JsonObject) staged_body = NULL;
 	g_autofree gchar *job_id = NULL;
+	g_autofree gchar *staged_id = NULL;
 	AiMediaJob *job;
 
-	ai_media_request_set_param_string(request, "ai_model", "meshy-7.1");
-	ai_media_request_set_param_string(request, "texture_resolution", "4k");
-	ai_media_request_set_param_string(request, "texture_prompt", "weathered oak");
-	ai_media_request_set_param_string(request, "texture_model", "meshy-6");
-	ai_media_request_set_param_boolean(request, "enable_pbr", TRUE);
+	ai_media_request_set_param_string(request, "ai_model", "meshy-7.5");
+	ai_media_request_set_param_string(request, "texture_model", "meshy-7");
 	ai_media_request_set_param_string(request, "topology", "quad");
+	ai_media_request_set_param_boolean(request, "add_low_poly", TRUE);
 
 	job_id = media_submit(AI_MEDIA_GENERATOR(client), request, &error);
 	g_assert_no_error(error);
-	g_assert_cmpstr(job_id, ==, "text-to-3d:pv-1");
+	g_assert_cmpstr(job_id, ==, "text-to-3d:text-to-3d-1");
 
-	/* The preview gets the mesh parameters, and none a preview refuses. */
-	preview = media_mock_body_object("POST /openapi/v2/text-to-3d preview");
-	g_assert_cmpstr(json_object_get_string_member(preview, "mode"), ==, "preview");
-	g_assert_cmpstr(json_object_get_string_member(preview, "prompt"), ==, "a carved wooden owl");
-	g_assert_cmpstr(json_object_get_string_member(preview, "ai_model"), ==, "meshy-7.1");
-	g_assert_cmpstr(json_object_get_string_member(preview, "topology"), ==, "quad");
-	g_assert_false(json_object_has_member(preview, "texture_resolution"));
-	g_assert_false(json_object_has_member(preview, "texture_model"));
+	body = media_mock_body_object("POST /openapi/v2/text-to-3d");
+	g_assert_false(json_object_has_member(body, "mode"));
+	g_assert_cmpstr(json_object_get_string_member(body, "prompt"), ==, "a carved wooden owl");
+	g_assert_cmpstr(json_object_get_string_member(body, "ai_model"), ==, "meshy-7.5");
+	g_assert_cmpstr(json_object_get_string_member(body, "texture_model"), ==, "meshy-7");
+	g_assert_cmpstr(json_object_get_string_member(body, "topology"), ==, "quad");
+	g_assert_true(json_object_get_boolean_member(body, "add_low_poly"));
 
-	/* First poll: the preview is running. */
-	job = media_poll(AI_MEDIA_GENERATOR(client), job_id, &error);
-	g_assert_no_error(error);
-	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_RUNNING);
-	g_assert_cmpstr(ai_media_job_get_provider_status(job), ==, "preview:IN_PROGRESS");
-	g_clear_object(&job);
-
-	/* Second: it succeeded, so the refine is created, once. */
-	job = media_poll(AI_MEDIA_GENERATOR(client), job_id, &error);
-	g_assert_no_error(error);
-	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_QUEUED);
-	g_assert_cmpstr(ai_media_job_get_id(job), ==, "text-to-3d:pv-1:rf-1");
-	g_assert_cmpstr(ai_media_job_get_provider_status(job), ==, "refine:PENDING");
-	g_clear_object(&job);
-
-	refine = media_mock_body_object("POST /openapi/v2/text-to-3d refine");
-	g_assert_cmpstr(json_object_get_string_member(refine, "mode"), ==, "refine");
-	g_assert_cmpstr(json_object_get_string_member(refine, "preview_task_id"), ==, "pv-1");
-	g_assert_cmpstr(json_object_get_string_member(refine, "texture_resolution"), ==, "4k");
-	g_assert_cmpstr(json_object_get_string_member(refine, "texture_prompt"), ==, "weathered oak");
-	g_assert_cmpstr(json_object_get_string_member(refine, "ai_model"), ==, "meshy-6");
-	g_assert_true(json_object_get_boolean_member(refine, "enable_pbr"));
-	g_assert_false(json_object_has_member(refine, "prompt"));
-	g_assert_false(json_object_has_member(refine, "topology"));
-
-	/* The preview-only id now reaches the refine, with both tasks' credits. */
-	job = media_poll(AI_MEDIA_GENERATOR(client), job_id, &error);
-	g_assert_no_error(error);
-	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
-	g_assert_cmpstr(ai_media_job_get_id(job), ==, "text-to-3d:pv-1:rf-1");
-	g_assert_cmpstr(ai_media_job_get_provider_status(job), ==, "refine:SUCCEEDED");
-	g_assert_cmpint(ai_media_job_get_credits(job), ==, 30);
-	g_assert_cmpint(ai_media_job_get_cost_micro_usd(job), ==, AI_MEDIA_COST_UNKNOWN);
-	g_assert_nonnull(ai_media_job_get_result_url(job, "glb"));
-	g_clear_object(&job);
-	g_assert_cmpuint(media_mock_hits("POST /openapi/v2/text-to-3d"), ==, 2);
-
-	/* Polled again once done, the preview-only id still reaches the refine. */
-	job = media_poll(AI_MEDIA_GENERATOR(client), job_id, &error);
-	g_assert_no_error(error);
-	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
-	g_clear_object(&job);
-
-	/* A fresh client resumes from the two-task id. */
+	/* A fresh client, as after a restart: nothing about the job is in memory. */
 	{
 		g_autoptr(AiMeshyClient) fresh = new_client();
 
-		job = media_poll(AI_MEDIA_GENERATOR(fresh), "text-to-3d:pv-1:rf-1", &error);
+		job = media_poll(AI_MEDIA_GENERATOR(fresh), job_id, &error);
 		g_assert_no_error(error);
 		g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
+		g_assert_cmpstr(ai_media_job_get_provider_status(job), ==, "SUCCEEDED");
+		g_assert_cmpstr(ai_media_job_get_id(job), ==, job_id);
+		g_assert_cmpint(ai_media_job_get_credits(job), ==, 10);
 		g_clear_object(&job);
 	}
-	g_assert_cmpuint(media_mock_hits("POST /openapi/v2/text-to-3d"), ==, 2);
+
+	/* An explicit mode is the caller's own staging, passed as written. */
+	ai_media_request_set_param_string(staged, "mode", "preview");
+	ai_media_request_set_param_boolean(staged, "hd_texture", TRUE);
+	staged_id = media_submit(AI_MEDIA_GENERATOR(client), staged, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(staged_id, ==, "text-to-3d.step:text-to-3d-1");
+	staged_body = media_mock_body_object("POST /openapi/v2/text-to-3d");
+	g_assert_cmpstr(json_object_get_string_member(staged_body, "mode"), ==, "preview");
+	g_assert_true(json_object_has_member(staged_body, "hd_texture"));
+	g_assert_false(json_object_has_member(staged_body, "texture_model"));
 }
 
-/* A preview this process did not submit is not refined blind. */
+/* Ids stored by ai-glib before 0.24.0, when the job was two tasks. */
 static void
-test_text_to_3d_lost_plan(void)
+test_text_to_3d_old_ids(void)
 {
 	g_autoptr(AiMeshyClient) client = new_client();
 	g_autoptr(GError) error = NULL;
 	AiMediaJob *job;
 	guint before = media_mock_hits("POST /openapi/v2/text-to-3d");
 
-	job = media_poll(AI_MEDIA_GENERATOR(client), "text-to-3d:pv-lost", &error);
+	/* Both tasks: the refine is the job, and it cost what both did. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), "text-to-3d:pv-1:rf-1", &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
+	g_assert_cmpstr(ai_media_job_get_id(job), ==, "text-to-3d:pv-1:rf-1");
+	g_assert_cmpstr(ai_media_job_get_provider_status(job), ==, "refine:SUCCEEDED");
+	g_assert_cmpint(ai_media_job_get_credits(job), ==, 30);
+	g_assert_nonnull(ai_media_job_get_result_url(job, "glb"));
+	g_clear_object(&job);
+
+	job = media_poll(AI_MEDIA_GENERATOR(client), "text-to-3d:pv-1:rf-running", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_media_job_get_provider_status(job), ==, "refine:IN_PROGRESS");
+	g_clear_object(&job);
+
+	/* The preview alone: followed while it runs, never passed off as textured. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), "text-to-3d:pv-running", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_media_job_get_provider_status(job), ==, "preview:IN_PROGRESS");
+	g_clear_object(&job);
+
+	job = media_poll(AI_MEDIA_GENERATOR(client), "text-to-3d:pv-1", &error);
 	g_assert_null(job);
 	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
-	g_assert_nonnull(strstr(error->message, "preview_task_id"));
+	g_assert_nonnull(strstr(error->message, "input_task_id 'pv-1'"));
+	g_clear_error(&error);
+
+	/* ...but the mesh is there for whoever asks for the step. */
+	job = media_poll(AI_MEDIA_GENERATOR(client), "text-to-3d.step:pv-1", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_media_job_get_result_url(job, "glb"), ==, "https://x/preview.glb");
+	g_clear_object(&job);
+
 	g_assert_cmpuint(media_mock_hits("POST /openapi/v2/text-to-3d"), ==, before);
+}
+
+/* A request from JSON parameters, as estimate() builds them. */
+static AiMediaRequest *
+request_from_json(
+	const gchar *operation,
+	const gchar *json_params
+){
+	AiMediaRequest *request = ai_media_request_new(operation, NULL);
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonObject *params;
+	GList *names;
+	GList *iter;
+
+	g_assert_true(json_parser_load_from_data(parser, json_params, -1, NULL));
+	params = json_node_get_object(json_parser_get_root(parser));
+	names = json_object_get_members(params);
+	for (iter = names; iter != NULL; iter = iter->next)
+	{
+		/* set_param_json() copies the node. */
+		ai_media_request_set_param_json(request, iter->data,
+		                                json_object_get_member(params, iter->data));
+	}
+	g_list_free(names);
+
+	return request;
+}
+
+/* v1 names reach the wire as their v2 equivalents, and nothing else changes. */
+static void
+test_v1_parameters(void)
+{
+	static const struct
+	{
+		const gchar *operation;
+		const gchar *sent;
+		const gchar *wire;
+	} cases[] = {
+		/* The texture model v1 chose, named. */
+		{ "image-to-3d", "{}", "{\"texture_model\":\"meshy-7\"}" },
+		{ "image-to-3d", "{\"ai_model\":\"meshy-6-lite\"}",
+		  "{\"ai_model\":\"meshy-6-lite\",\"texture_model\":\"meshy-6-lite\"}" },
+		{ "multi-image-to-3d", "{\"ai_model\":\"meshy-6-lite\"}",
+		  "{\"ai_model\":\"meshy-6-lite\",\"texture_model\":\"meshy-7\"}" },
+		{ "text-to-3d", "{\"ai_model\":\"meshy-6-lite\"}",
+		  "{\"ai_model\":\"meshy-6-lite\",\"texture_model\":\"meshy-6-lite\"}" },
+		{ "image-to-3d", "{\"should_texture\":false}", "{\"should_texture\":false}" },
+		/* Renamed flags; the caller's own v2 value wins. */
+		{ "image-to-3d", "{\"hd_texture\":true,\"ultra_mode\":true,\"texture_model\":\"meshy-7\"}",
+		  "{\"texture_model\":\"meshy-7\",\"texture_resolution\":\"4k\","
+		  "\"geometry_resolution\":\"2k\"}" },
+		{ "image-to-3d", "{\"hd_texture\":true,\"texture_resolution\":\"8k\"}",
+		  "{\"texture_resolution\":\"8k\",\"texture_model\":\"meshy-7\"}" },
+		{ "image-to-3d", "{\"hd_texture\":false,\"should_texture\":false}",
+		  "{\"should_texture\":false}" },
+		/* Smart Topology is a model now, not a type. */
+		{ "image-to-3d", "{\"model_type\":\"smart-topology\",\"should_texture\":false}",
+		  "{\"ai_model\":\"meshy-smart-topology-latest\",\"should_texture\":false}" },
+		{ "image-to-3d", "{\"model_type\":\"smart-topology\",\"ai_model\":\"meshy-t2\","
+		                 "\"should_texture\":false}",
+		  "{\"ai_model\":\"meshy-t2\",\"should_texture\":false}" },
+		/* No effect on v1: dropped.  An alpha thumbnail is still Text to 3D's. */
+		{ "image-to-3d", "{\"symmetry_mode\":\"auto\",\"alpha_thumbnail\":true,"
+		                 "\"should_texture\":false}", "{\"should_texture\":false}" },
+		{ "text-to-3d", "{\"negative_prompt\":\"x\",\"alpha_thumbnail\":true,"
+		                "\"should_texture\":false}",
+		  "{\"alpha_thumbnail\":true,\"should_texture\":false}" },
+		/* An effect v2 cannot give is not dropped: Meshy refuses it by name. */
+		{ "image-to-3d", "{\"is_a_t_pose\":true,\"should_texture\":false}",
+		  "{\"is_a_t_pose\":true,\"should_texture\":false}" },
+		/* Retexture. */
+		{ "retexture", "{}", "{\"texture_model\":\"meshy-7\"}" },
+		{ "retexture", "{\"text_style_prompt\":\"oak\",\"ai_model\":\"meshy-n1\","
+		               "\"enable_original_uv\":true}",
+		  "{\"texture_prompt\":\"oak\",\"texture_model\":\"meshy-n1\",\"uv_mode\":\"preserve\"}" },
+		{ "retexture", "{\"image_style_url\":\"https://x/s.png\",\"ai_model\":\"latest\","
+		               "\"enable_original_uv\":false,\"hd_texture\":true}",
+		  "{\"texture_image_url\":\"https://x/s.png\",\"texture_model\":\"meshy-7\","
+		  "\"uv_mode\":\"regenerate\",\"texture_resolution\":\"4k\"}" },
+		{ "remesh", "{\"target_polycount\":5000,\"alpha_thumbnail\":true}",
+		  "{\"target_polycount\":5000}" },
+		{ "resize", "{\"resize_height\":2}", "{\"resize_height\":2}" },
+	};
+	g_autoptr(AiMeshyClient) client = new_client();
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiMediaRequest) request = request_from_json(cases[i].operation, cases[i].sent);
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *job_id = media_submit(AI_MEDIA_GENERATOR(client), request, &error);
+		g_autofree gchar *key = g_strdup_printf("POST /openapi/v2/%s", cases[i].operation);
+		g_autoptr(JsonObject) body = NULL;
+		g_autoptr(JsonNode) got = json_node_new(JSON_NODE_OBJECT);
+		g_autoptr(JsonNode) want = json_from_string(cases[i].wire, NULL);
+		g_autofree gchar *text = NULL;
+
+		g_assert_no_error(error);
+		g_assert_nonnull(job_id);
+		body = media_mock_body_object(key);
+		json_node_set_object(got, body);
+		text = json_to_string(got, FALSE);
+		if (!json_node_equal(got, want))
+		{
+			g_error("%s %s sent %s, not %s", cases[i].operation, cases[i].sent, text, cases[i].wire);
+		}
+	}
+
+	/* Remesh lost its resizing: refused here, naming the operation that has it. */
+	{
+		g_autoptr(AiMediaRequest) sized = request_from_json("remesh", "{\"resize_height\":null}");
+		g_autoptr(AiMediaRequest) format = request_from_json("remesh", "{\"convert_format_only\":true}");
+		g_autoptr(GError) error = NULL;
+		guint before = media_mock_hits("POST /openapi/v2/remesh");
+
+		g_assert_null(media_submit(AI_MEDIA_GENERATOR(client), sized, &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+		g_assert_nonnull(strstr(error->message, "'resize'"));
+		g_clear_error(&error);
+		g_assert_null(media_submit(AI_MEDIA_GENERATOR(client), format, &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+		g_assert_nonnull(strstr(error->message, "'convert'"));
+		g_assert_cmpuint(media_mock_hits("POST /openapi/v2/remesh"), ==, before);
+	}
 }
 
 /* ---------------------------------------------------------------------- */
@@ -510,7 +643,7 @@ test_status_mapping(void)
 		{ "image-to-3d:running", AI_MEDIA_JOB_STATE_RUNNING, "IN_PROGRESS" },
 		{ "image-to-3d:failed", AI_MEDIA_JOB_STATE_FAILED, "FAILED" },
 		{ "image-to-3d:canceled", AI_MEDIA_JOB_STATE_CANCELLED, "CANCELED" },
-		{ "image-to-3d:it-1", AI_MEDIA_JOB_STATE_DONE, "SUCCEEDED" },
+		{ "image-to-3d:image-to-3d-1", AI_MEDIA_JOB_STATE_DONE, "SUCCEEDED" },
 	};
 	g_autoptr(AiMeshyClient) client = new_client();
 	g_autoptr(GError) error = NULL;
@@ -554,7 +687,7 @@ test_named_results(void)
 	g_autoptr(AiMediaJob) job = NULL;
 	g_autofree gchar *glb = NULL;
 
-	job = media_poll(AI_MEDIA_GENERATOR(client), "image-to-3d:it-1", &error);
+	job = media_poll(AI_MEDIA_GENERATOR(client), "image-to-3d:image-to-3d-1", &error);
 	g_assert_no_error(error);
 
 	glb = g_strdup_printf("%s/cdn/m.glb", media_mock->base_url);
@@ -567,12 +700,17 @@ test_named_results(void)
 	g_assert_nonnull(ai_media_job_get_result_url(job, "texture:base_color"));
 	g_assert_nonnull(ai_media_job_get_result_url(job, "texture:normal"));
 	g_assert_nonnull(ai_media_job_get_result_url(job, "texture:base_color:1"));
-	/* An empty string is not a file. */
+	g_assert_nonnull(ai_media_job_get_result_url(job, "thumbnail:front"));
+	g_assert_nonnull(ai_media_job_get_result_url(job, "thumbnail:back"));
+	g_assert_nonnull(ai_media_job_get_result_url(job, "low_poly:glb"));
+	/* Null is not a file, and neither is an empty string. */
+	g_assert_null(ai_media_job_get_result_url(job, "texture:metallic:1"));
+	g_assert_null(ai_media_job_get_result_url(job, "low_poly:thumbnail"));
 	g_assert_null(ai_media_job_get_result_url(job, "stl"));
 	g_assert_cmpint(ai_media_job_get_credits(job), ==, 10);
 	/* Unix milliseconds, as ISO 8601. */
 	g_assert_true(g_str_has_prefix(ai_media_job_get_expires_at(job), "2025-11-24T16:00:00"));
-	g_assert_cmpuint(ai_media_job_get_n_result_urls(job), ==, 9);
+	g_assert_cmpuint(ai_media_job_get_n_result_urls(job), ==, 12);
 }
 
 static void
@@ -653,6 +791,18 @@ test_error_envelopes(void)
 	g_assert_error(error, AI_ERROR, AI_ERROR_SERVICE_UNAVAILABLE);
 	g_error_free(error);
 
+	/* v2's code is what a person searches the error reference for. */
+	{
+		g_autoptr(AiMediaRequest) request = request_for("rig", NULL);
+
+		error = NULL;
+		ai_media_request_set_param_string(request, "typo", "x");
+		g_assert_null(media_submit(AI_MEDIA_GENERATOR(client), request, &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+		g_assert_nonnull(strstr(error->message, "HTTP 400, parameter_unknown"));
+		g_error_free(error);
+	}
+
 	/* A 401 that echoes the key the client sent: redacted on the way out. */
 	ai_meshy_client_set_base_url(wrong, media_mock->base_url);
 	ai_meshy_client_set_api_key(wrong, TEST_KEY "-x");
@@ -671,7 +821,7 @@ test_refused_locally(void)
 	g_autofree gchar *job_id = NULL;
 	g_autofree gchar *huge = NULL;
 	AiMediaJob *job;
-	guint before = media_mock_hits("POST /openapi/v1/image-to-3d");
+	guint before = media_mock_hits("POST /openapi/v2/image-to-3d");
 
 	/* An operation Meshy does not have, named in full. */
 	{
@@ -712,7 +862,7 @@ test_refused_locally(void)
 		g_assert_nonnull(strstr(error->message, "20 MB"));
 		g_clear_error(&error);
 	}
-	g_assert_cmpuint(media_mock_hits("POST /openapi/v1/image-to-3d"), ==, before);
+	g_assert_cmpuint(media_mock_hits("POST /openapi/v2/image-to-3d"), ==, before);
 
 	/* Ids are spliced into paths: anything else is refused. */
 	job = media_poll(AI_MEDIA_GENERATOR(client), "image-to-3d:../balance", &error);
@@ -749,7 +899,7 @@ test_cancel(void)
 	g_assert_true(ai_media_generator_can_cancel(AI_MEDIA_GENERATOR(client)));
 	g_assert_true(media_cancel(AI_MEDIA_GENERATOR(client), "image-to-3d:pending", &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(media_mock_hits("DELETE /openapi/v1/image-to-3d/pending"), ==, 1);
+	g_assert_cmpuint(media_mock_hits("DELETE /openapi/v2/tasks/pending"), ==, 1);
 
 	/* Meshy does not delete a task whose credits are spent; the error says so. */
 	g_assert_false(media_cancel(AI_MEDIA_GENERATOR(client), "image-to-3d:running", &error));
@@ -793,22 +943,7 @@ estimate(
 	const gchar *json_params,
 	GError     **error
 ){
-	g_autoptr(AiMediaRequest) request = ai_media_request_new(operation, NULL);
-	g_autoptr(JsonParser) parser = json_parser_new();
-	JsonObject *params;
-	GList *names;
-	GList *iter;
-
-	g_assert_true(json_parser_load_from_data(parser, json_params, -1, NULL));
-	params = json_node_get_object(json_parser_get_root(parser));
-	names = json_object_get_members(params);
-	for (iter = names; iter != NULL; iter = iter->next)
-	{
-		/* set_param_json() copies the node. */
-		ai_media_request_set_param_json(request, iter->data,
-		                                json_object_get_member(params, iter->data));
-	}
-	g_list_free(names);
+	g_autoptr(AiMediaRequest) request = request_from_json(operation, json_params);
 
 	return ai_meshy_estimate_credits(operation, request, error);
 }
@@ -867,6 +1002,13 @@ test_estimate_credits(void)
 		{ "retexture", "{}", 10 },
 		{ "retexture", "{\"texture_resolution\":\"8k\"}", 15 },
 		{ "remesh", "{}", 5 },
+		{ "convert", "{}", 1 },
+		{ "resize", "{}", 1 },
+		/* v1 names price as what they become. */
+		{ "text-to-3d", "{\"should_texture\":false}", 20 },
+		{ "text-to-3d", "{\"model_type\":\"smart-topology\"}", 15 },
+		{ "image-to-3d", "{\"ultra_mode\":true}", 35 },
+		{ "image-to-3d", "{\"ai_model\":\"meshy-standard-latest\",\"add_low_poly\":true}", 40 },
 		{ "rig", "{}", 5 },
 		{ "animate", "{\"action_id\":12}", 3 },
 		{ "animate", "{\"action_ids\":[1,2,3,4]}", 12 },
@@ -888,7 +1030,9 @@ test_estimate_credits(void)
 		{ "text-to-3d", "{\"ai_model\":\"meshy-6-lite\",\"texture_resolution\":\"8k\"}" },
 		{ "text-to-3d", "{\"ai_model\":\"meshy-99\"}" },
 		{ "animate", "{\"action_ids\":[1,2,3,4,5,6,7,8,9,10,11]}" },
-		{ "convert", "{}" },
+		{ "text-to-3d", "{\"ai_model\":\"meshy-7\"}" },
+		{ "remesh", "{\"origin_at\":\"bottom\"}" },
+		{ "text-to-voxel", "{}" },
 	};
 	guint i;
 
@@ -975,7 +1119,7 @@ test_balance_and_library(void)
 	first = json_array_get_object_element(json_node_get_array(library), 0);
 	g_assert_cmpint(json_object_get_int_member(first, "action_id"), ==, 1);
 
-	query = media_mock_query("GET /openapi/v1/animations/library");
+	query = media_mock_query("GET /openapi/v2/animations/library");
 	g_assert_cmpstr(query, ==, "category=WalkAndRun&search=slow%20walk");
 }
 
@@ -1045,8 +1189,9 @@ main(
 
 	g_test_add_func("/media/job-named-results", test_job_named_results);
 	g_test_add_func("/meshy/submit-bodies", test_submit_bodies);
-	g_test_add_func("/meshy/text-to-3d-chain", test_text_to_3d_chain);
-	g_test_add_func("/meshy/text-to-3d-lost-plan", test_text_to_3d_lost_plan);
+	g_test_add_func("/meshy/text-to-3d-one-call", test_text_to_3d_one_call);
+	g_test_add_func("/meshy/text-to-3d-old-ids", test_text_to_3d_old_ids);
+	g_test_add_func("/meshy/v1-parameters", test_v1_parameters);
 	g_test_add_func("/meshy/status-mapping", test_status_mapping);
 	g_test_add_func("/meshy/named-results", test_named_results);
 	g_test_add_func("/meshy/rig-and-animate", test_rig_and_animate);

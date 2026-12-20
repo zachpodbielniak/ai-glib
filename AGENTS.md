@@ -954,11 +954,8 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   appended to the plain URL list so Higgsfield and ComfyUI callers are
   unchanged. Job ids carry what a poll needs (`<operation>:<task>` for
   Meshy; `<operation>:<object>:<group>:<jobs>` for PixelLab's background
-  jobs) so a fresh process resumes -- except two things held in memory on
-  purpose: a Meshy Text to 3D refine's parameters between preview and
-  refine (a lost plan is refused, never refined blind or twice; the
-  two-task id from a later poll resumes anywhere), and PixelLab's
-  synchronous results (`sync:<uuid>`, kept by the client that made them).
+  jobs) so a fresh process resumes -- except PixelLab's synchronous
+  results (`sync:<uuid>`), held by the client that made them on purpose.
   Shared plumbing -- redaction, error envelopes, USD parsing, data URLs --
   is `src/providers/ai-media-shared.{h,c}` (private). Meshy bills credits
   (`ai_media_job_get_credits()`, `ai_meshy_estimate_credits()` from one
@@ -966,6 +963,15 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   submit. Write PixelLab code from its OpenAPI document only: its Python
   client has no licence. See `docs/providers/meshy.org`,
   `docs/providers/pixellab.org`.
+- **Meshy is API v2 only** (v1 stops on 2027-03-15): every create answers
+  with the task object, every task is read and deleted at
+  `openapi/v2/tasks/<id>`, and results are in `output`. v2 answers 400 for
+  a parameter it does not define, so `ms_translate_v1()` rewrites the v1
+  names that have an *exact* equivalent and drops only what never changed
+  a result; a parameter that mattered goes through for Meshy to refuse by
+  name. The estimate runs the same translation, so both agree. The
+  `text-to-3d:<preview>:<refine>` ids of 0.16 to 0.23 must keep resuming
+  (`/meshy/text-to-3d-old-ids`). `ms_models[]` is the price registration.
 - **`AiAcestepClient` (`src/providers/ai-acestep-client.{h,c}`) is local
   music on acestep.cpp's `ace-server`.** `operation` (`lm` or `synth`,
   default `synth`) picks `POST /lm` or `/synth` and is stripped; every

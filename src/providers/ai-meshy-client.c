@@ -8,25 +8,21 @@
  *
  * Meshy is a hosted, closed, credit-billed service that turns text and
  * images into textured, rigged and animated 3D models.  Every operation
- * is a task: POST a JSON body to the operation's path, get a task id back
- * (`{"result": "<id>"}`), GET `<path>/<id>` until the status is terminal,
- * then fetch the signed result URLs from its CDN within three days.
- * docs/providers/meshy.org records every fact this file relies on, with
- * the page it was checked against.
+ * is a task: POST a JSON body to the operation's path, get the task
+ * object back, GET `openapi/v2/tasks/<id>` until its status is terminal,
+ * then fetch the signed URLs in its `output` from Meshy's CDN within
+ * three days.  docs/providers/meshy.org records every fact this file
+ * relies on, with the page it was checked against.
  *
  * Shape of the code:
  *
- * - One AiMediaGenerator job is one Meshy task, except Text to 3D, which
- *   Meshy splits into a preview (the mesh) and a refine (the texture).  A
- *   `text-to-3d` job without an explicit `mode` runs both: the poll that
- *   sees the preview succeed creates the refine, and from then on the job
- *   id names both tasks (`text-to-3d:<preview>:<refine>`), so a caller
- *   that stores the id from the last poll can resume after a restart.  The
- *   refine's parameters are only held in memory between the two, so a
- *   preview-only id polled by a fresh process is refused rather than
- *   refined with the wrong texture or refined twice.
- * - The job id carries the operation (`<operation>:<task id>`), because
- *   Meshy has no single status endpoint: each operation polls its own path.
+ * - One AiMediaGenerator job is one Meshy task, and the job id carries the
+ *   operation (`<operation>:<task id>`) so a caller can tell what it was.
+ * - Until 0.24.0 a `text-to-3d` job was two tasks, a preview and a refine,
+ *   with the id `text-to-3d:<preview>:<refine>`.  Those ids still resume:
+ *   v2 reads every task v1 made.
+ * - v2 refuses a parameter it does not define, so ms_translate_v1() turns
+ *   the v1 names that have an exact equivalent into it.
  * - The credential goes to the API origin and nowhere else, never follows
  *   a redirect, and never appears in an error (ms_error_new() redacts).
  *   Nothing is read from the environment.
@@ -44,6 +40,7 @@
 #include "providers/ai-media-shared.h"
 #include "core/ai-error.h"
 #include "core/ai-http-redirect-private.h"
+#include "core/ai-json-util.h"
 
 /* Default whole-request timeout, in seconds. */
 #define MS_DEFAULT_TIMEOUT (60)
@@ -54,17 +51,8 @@
 /* The job-id prefix for a Text to 3D task the caller staged themselves. */
 #define MS_TEXT_TO_3D_STEP "text-to-3d.step"
 
-/* What Text to 3D's refine stage accepts, copied from the request. */
-static const gchar * const ms_refine_keys[] = {
-	"enable_pbr", "texture_resolution", "hd_texture", "texture_prompt",
-	"texture_image_url", "moderation", "remove_lighting", "target_formats",
-	"alpha_thumbnail", "name", NULL
-};
-
-/* What a preview refuses ("A preview with this parameter returns 400"). */
-static const gchar * const ms_refine_only_keys[] = {
-	"texture_resolution", "hd_texture", "texture_model", NULL
-};
+/* Every task is read and deleted here, whichever operation made it. */
+#define MS_TASKS_PATH "openapi/v2/tasks"
 
 typedef struct
 {
@@ -76,26 +64,16 @@ typedef struct
 static const MsOperation ms_operations[] = {
 	{ AI_MESHY_OPERATION_TEXT_TO_3D,        "openapi/v2/text-to-3d",        TRUE  },
 	{ MS_TEXT_TO_3D_STEP,                   "openapi/v2/text-to-3d",        FALSE },
-	{ AI_MESHY_OPERATION_IMAGE_TO_3D,       "openapi/v1/image-to-3d",       TRUE  },
-	{ AI_MESHY_OPERATION_MULTI_IMAGE_TO_3D, "openapi/v1/multi-image-to-3d", TRUE  },
-	{ AI_MESHY_OPERATION_RETEXTURE,         "openapi/v1/retexture",         TRUE  },
-	{ AI_MESHY_OPERATION_REMESH,            "openapi/v1/remesh",            TRUE  },
-	{ AI_MESHY_OPERATION_RIG,               "openapi/v1/rigging",           TRUE  },
-	{ AI_MESHY_OPERATION_ANIMATE,           "openapi/v1/animations",        TRUE  },
+	{ AI_MESHY_OPERATION_IMAGE_TO_3D,       "openapi/v2/image-to-3d",       TRUE  },
+	{ AI_MESHY_OPERATION_MULTI_IMAGE_TO_3D, "openapi/v2/multi-image-to-3d", TRUE  },
+	{ AI_MESHY_OPERATION_RETEXTURE,         "openapi/v2/retexture",         TRUE  },
+	{ AI_MESHY_OPERATION_REMESH,            "openapi/v2/remesh",            TRUE  },
+	{ AI_MESHY_OPERATION_CONVERT,           "openapi/v2/convert",           TRUE  },
+	{ AI_MESHY_OPERATION_RESIZE,            "openapi/v2/resize",            TRUE  },
+	{ AI_MESHY_OPERATION_RIG,               "openapi/v2/rigging",           TRUE  },
+	{ AI_MESHY_OPERATION_ANIMATE,           "openapi/v2/animations",        TRUE  },
 	{ NULL, NULL, FALSE }
 };
-
-/*
- * What a chained Text to 3D job still has to do after its preview.  Held
- * per preview id, under the client's lock: two polls of one job can be in
- * flight at once, and only one of them may create the refine.
- */
-typedef struct
-{
-	gchar    *refine_json;      /* the refine body, without mode or preview id */
-	gchar    *refine_id;        /* once created */
-	gboolean  refine_pending;   /* a POST is in flight */
-} MsPlan;
 
 struct _AiMeshyClient
 {
@@ -108,9 +86,6 @@ struct _AiMeshyClient
 	/* See the note in ai-higgsfield-client.c: a session belongs to its context. */
 	SoupSession  *session;
 	GMainContext *session_context;
-
-	GMutex        lock;
-	GHashTable   *plans;        /* preview id -> MsPlan */
 };
 
 static void media_generator_iface_init(AiMediaGeneratorInterface *iface);
@@ -128,16 +103,6 @@ enum
 };
 
 static GParamSpec *properties[N_PROPS];
-
-static void
-ms_plan_free(gpointer data)
-{
-	MsPlan *plan = data;
-
-	g_free(plan->refine_json);
-	g_free(plan->refine_id);
-	g_free(plan);
-}
 
 /* ---------------------------------------------------------------------- */
 /* Errors                                                                 */
@@ -174,6 +139,9 @@ ms_status_error(
 	gboolean       job_scoped
 ){
 	g_autofree gchar *detail = ai_media_shared_error_detail(body);
+	g_autofree gchar *why = NULL;
+	g_autoptr(JsonObject) envelope = ai_media_shared_parse_object(body, &why);
+	const gchar *error_code = ai_json_get_string(envelope, "code", NULL);
 	const gchar *retry_after = NULL;
 	const gchar *hint = "";
 	gint code;
@@ -206,7 +174,7 @@ ms_status_error(
 			code = AI_ERROR_INVALID_REQUEST;
 			if (job_scoped)
 			{
-				hint = " -- no such task; Meshy deletes tasks three days after they finish";
+				hint = " -- no such task; Meshy deletes most tasks three days after they finish";
 			}
 			break;
 		case 409:
@@ -237,8 +205,10 @@ ms_status_error(
 	}
 
 	return ms_error_new(self, code,
-	                    g_strdup_printf("Meshy %s failed (HTTP %u)%s%s%s%s%s%s",
+	                    g_strdup_printf("Meshy %s failed (HTTP %u%s%s)%s%s%s%s%s%s",
 	                                    what, status,
+	                                    (error_code != NULL) ? ", " : "",
+	                                    (error_code != NULL) ? error_code : "",
 	                                    (detail != NULL) ? ": " : "",
 	                                    (detail != NULL) ? detail : "",
 	                                    hint,
@@ -397,7 +367,7 @@ ms_parse_job_id(
 	{
 		return FALSE;
 	}
-	/* Only a chained Text to 3D job has a second task. */
+	/* Only a Text to 3D job from before 0.24.0 has a second task. */
 	if (n == 3 && (g_strcmp0((*operation)->name, AI_MESHY_OPERATION_TEXT_TO_3D) != 0 ||
 	               !ai_media_shared_id_is_valid(parts[2], MS_MAX_TASK_ID)))
 	{
@@ -424,7 +394,7 @@ typedef struct
 
 	const MsOperation *operation;
 	gchar             *task_id;     /* the task the job id names first */
-	gchar             *refine_id;   /* a chained Text to 3D job's refine */
+	gchar             *refine_id;   /* a pre-0.24 Text to 3D job's refine */
 	JsonObject        *refine_task; /* the refine, while its preview is fetched */
 } MsOp;
 
@@ -717,25 +687,158 @@ ms_check_body(
 	return TRUE;
 }
 
+/* Moves @from to @to, unless the caller already sent @to as well. */
+static void
+ms_rename_member(
+	JsonObject  *body,
+	const gchar *from,
+	const gchar *to
+){
+	if (json_object_has_member(body, from) && !json_object_has_member(body, to))
+	{
+		json_object_set_member(body, to, json_node_copy(json_object_get_member(body, from)));
+		json_object_remove_member(body, from);
+	}
+}
+
+/*
+ * Replaces the boolean @from by `@to: @value` when it is true, and drops
+ * it when it is not.  A caller's own @to wins.
+ */
+static void
+ms_replace_flag(
+	JsonObject  *body,
+	const gchar *from,
+	const gchar *to,
+	const gchar *value
+){
+	if (ai_json_get_boolean(body, from, FALSE) && !json_object_has_member(body, to))
+	{
+		json_object_set_string_member(body, to, value);
+	}
+	json_object_remove_member(body, from);
+}
+
+/*
+ * Rewrites the v1 parameters that have an exact v2 equivalent, because v2
+ * answers 400 for a parameter it does not define where v1 ignored it.
+ * The mapping is Meshy's own (docs.meshy.ai/api/migrate-to-v2/reference).
+ * Only what cannot change a result is dropped; anything else v2 removed
+ * (art_style, is_a_t_pose, Rigging's texture_image_url) goes through, and
+ * Meshy's message says what to send instead.
+ *
+ * It also names the texture model, which v2 requires and v1 chose: the
+ * same one v1 would have used.
+ */
+static gboolean
+ms_translate_v1(
+	JsonObject   *body,
+	const gchar  *operation,
+	GError      **error
+){
+	static const gchar * const no_effect[] = {
+		"symmetry_mode", "negative_prompt", "texture_richness", "surface_mode", "name", NULL
+	};
+	static const gchar * const not_remesh[] = {
+		"resize_height", "resize_longest_side", "origin_at", "auto_size",
+		"convert_format_only", NULL
+	};
+	gboolean text = g_strcmp0(operation, AI_MESHY_OPERATION_TEXT_TO_3D) == 0;
+	gboolean image = g_strcmp0(operation, AI_MESHY_OPERATION_IMAGE_TO_3D) == 0;
+	gboolean multi = g_strcmp0(operation, AI_MESHY_OPERATION_MULTI_IMAGE_TO_3D) == 0;
+	gboolean retexture = g_strcmp0(operation, AI_MESHY_OPERATION_RETEXTURE) == 0;
+	guint i;
+
+	if (g_strcmp0(operation, AI_MESHY_OPERATION_REMESH) == 0)
+	{
+		for (i = 0; not_remesh[i] != NULL; i++)
+		{
+			if (json_object_has_member(body, not_remesh[i]))
+			{
+				g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+				            "Meshy remesh no longer takes '%s': submit a '%s' request with "
+				            "the finished task as input_task_id", not_remesh[i],
+				            (i == 4) ? AI_MESHY_OPERATION_CONVERT : AI_MESHY_OPERATION_RESIZE);
+				return FALSE;
+			}
+		}
+		json_object_remove_member(body, "alpha_thumbnail");
+		return TRUE;
+	}
+
+	/* A staged Text to 3D request keeps v1's rules until Meshy drops `mode`. */
+	if ((!text && !image && !multi && !retexture) ||
+	    (text && json_object_has_member(body, "mode")))
+	{
+		return TRUE;
+	}
+
+	for (i = 0; no_effect[i] != NULL; i++)
+	{
+		json_object_remove_member(body, no_effect[i]);
+	}
+	if (!text)
+	{
+		/* thumbnail_url is already a PNG with a transparent background. */
+		json_object_remove_member(body, "alpha_thumbnail");
+	}
+	ms_replace_flag(body, "hd_texture", "texture_resolution", "4k");
+
+	if (retexture)
+	{
+		const gchar *model = ai_json_get_string(body, "ai_model", NULL);
+
+		ms_rename_member(body, "text_style_prompt", "texture_prompt");
+		ms_rename_member(body, "image_style_url", "texture_image_url");
+		if (json_object_has_member(body, "enable_original_uv"))
+		{
+			gboolean keep = ai_json_get_boolean(body, "enable_original_uv", FALSE);
+
+			if (!json_object_has_member(body, "uv_mode"))
+			{
+				json_object_set_string_member(body, "uv_mode", keep ? "preserve" : "regenerate");
+			}
+			json_object_remove_member(body, "enable_original_uv");
+		}
+		if (g_strcmp0(model, "latest") == 0 || g_strcmp0(model, "meshy-standard-latest") == 0)
+		{
+			json_object_remove_member(body, "ai_model");
+		}
+		ms_rename_member(body, "ai_model", "texture_model");
+		if (!json_object_has_member(body, "texture_model"))
+		{
+			json_object_set_string_member(body, "texture_model", "meshy-7");
+		}
+		return TRUE;
+	}
+
+	ms_replace_flag(body, "ultra_mode", "geometry_resolution", "2k");
+
+	/* The mesh model alone picks Smart Topology now. */
+	if (!multi)
+	{
+		if (g_strcmp0(ai_json_get_string(body, "model_type", NULL), "smart-topology") == 0 &&
+		    !json_object_has_member(body, "ai_model"))
+		{
+			json_object_set_string_member(body, "ai_model", "meshy-smart-topology-latest");
+		}
+		json_object_remove_member(body, "model_type");
+	}
+
+	if (ai_json_get_boolean(body, "should_texture", TRUE) &&
+	    !json_object_has_member(body, "texture_model"))
+	{
+		gboolean lite = !multi && g_strcmp0(ai_json_get_string(body, "ai_model", NULL),
+		                                    "meshy-6-lite") == 0;
+
+		json_object_set_string_member(body, "texture_model", lite ? "meshy-6-lite" : "meshy-7");
+	}
+	return TRUE;
+}
+
 /* ---------------------------------------------------------------------- */
 /* Submit                                                                 */
 /* ---------------------------------------------------------------------- */
-
-typedef struct
-{
-	gchar *prefix;          /* the job-id operation */
-	gchar *refine_json;     /* a chained Text to 3D job's refine body */
-} MsSubmit;
-
-static void
-ms_submit_free(gpointer data)
-{
-	MsSubmit *submit = data;
-
-	g_free(submit->prefix);
-	g_free(submit->refine_json);
-	g_free(submit);
-}
 
 static void
 ms_submit_reply(
@@ -745,7 +848,6 @@ ms_submit_reply(
 ){
 	AiMeshyClient *self = g_task_get_source_object(task);
 	MsOp *op = g_task_get_task_data(task);
-	MsSubmit *submit = g_object_get_data(G_OBJECT(task), "ms-submit");
 	g_autoptr(JsonObject) object = NULL;
 	GError *error = NULL;
 	const gchar *task_id;
@@ -764,28 +866,17 @@ ms_submit_reply(
 		return;
 	}
 
-	task_id = json_object_get_string_member_with_default(object, "result", NULL);
+	task_id = ai_json_get_string(object, "id", NULL);
 	if (!ai_media_shared_id_is_valid(task_id, MS_MAX_TASK_ID))
 	{
 		g_task_return_error(task,
 		                    ms_error_new(self, AI_ERROR_INVALID_RESPONSE,
 		                                 g_strdup("Meshy submit returned no usable task id "
-		                                          "in 'result'")));
+		                                          "in 'id'")));
 		return;
 	}
 
-	/* The refine is created by the poll that sees this preview succeed. */
-	if (submit->refine_json != NULL)
-	{
-		MsPlan *plan = g_new0(MsPlan, 1);
-
-		plan->refine_json = g_steal_pointer(&submit->refine_json);
-		g_mutex_lock(&self->lock);
-		g_hash_table_replace(self->plans, g_strdup(task_id), plan);
-		g_mutex_unlock(&self->lock);
-	}
-
-	g_task_return_pointer(task, g_strdup_printf("%s:%s", submit->prefix, task_id), g_free);
+	g_task_return_pointer(task, g_strdup_printf("%s:%s", op->operation->name, task_id), g_free);
 }
 
 static void
@@ -801,7 +892,7 @@ ms_submit_async(
 	g_autoptr(JsonObject) body = NULL;
 	g_autoptr(GError) error = NULL;
 	const MsOperation *operation = NULL;
-	MsSubmit *submit;
+	MsOp *op;
 
 	task = ms_task_new(self, ms_submit_async, "submit", cancellable, callback, user_data);
 
@@ -816,58 +907,20 @@ ms_submit_async(
 	}
 
 	body = ms_request_body(request, &operation, &error);
-	if (body == NULL || !ms_check_body(body, &error))
+	if (body == NULL || !ms_translate_v1(body, operation->name, &error) ||
+	    !ms_check_body(body, &error))
 	{
 		g_task_return_error(task, (GError *)g_steal_pointer(&error));
 		return;
 	}
 
-	submit = g_new0(MsSubmit, 1);
-	g_object_set_data_full(G_OBJECT(task), "ms-submit", submit, ms_submit_free);
-	submit->prefix = g_strdup(operation->name);
-
-	/*
-	 * Text to 3D with no mode runs preview and refine as one job.  The
-	 * refine's parameters are lifted out of the request now, because a
-	 * preview refuses the texture-only ones.
-	 */
-	if (g_strcmp0(operation->name, AI_MESHY_OPERATION_TEXT_TO_3D) == 0)
+	/* A caller who stages Text to 3D with `mode` gets that one task. */
+	op = g_task_get_task_data(task);
+	op->operation = operation;
+	if (g_strcmp0(operation->name, AI_MESHY_OPERATION_TEXT_TO_3D) == 0 &&
+	    json_object_has_member(body, "mode"))
 	{
-		if (json_object_has_member(body, "mode"))
-		{
-			g_free(submit->prefix);
-			submit->prefix = g_strdup(MS_TEXT_TO_3D_STEP);
-		}
-		else
-		{
-			g_autoptr(JsonObject) refine = json_object_new();
-			g_autoptr(JsonNode) root = json_node_new(JSON_NODE_OBJECT);
-			guint i;
-
-			for (i = 0; ms_refine_keys[i] != NULL; i++)
-			{
-				if (json_object_has_member(body, ms_refine_keys[i]))
-				{
-					json_object_set_member(refine, ms_refine_keys[i],
-					                       json_node_copy(json_object_get_member(body,
-					                                                             ms_refine_keys[i])));
-				}
-			}
-			/* The refine's `ai_model` is a texture model; the preview's is a mesh model. */
-			if (json_object_has_member(body, "texture_model"))
-			{
-				json_object_set_member(refine, "ai_model",
-				                       json_node_copy(json_object_get_member(body, "texture_model")));
-			}
-			for (i = 0; ms_refine_only_keys[i] != NULL; i++)
-			{
-				json_object_remove_member(body, ms_refine_only_keys[i]);
-			}
-			json_object_set_string_member(body, "mode", "preview");
-
-			json_node_set_object(root, refine);
-			submit->refine_json = json_to_string(root, FALSE);
-		}
+		op->operation = ms_operation_lookup(MS_TEXT_TO_3D_STEP, TRUE);
 	}
 
 	ms_send_api(task, "POST", operation->path, NULL, body, ms_submit_reply);
@@ -1007,17 +1060,19 @@ ms_add_members(
 }
 
 /*
- * The named outputs of a finished task.  The three families of response
- * each name their files differently; the result names here are ai-glib's,
- * documented in docs/providers/meshy.org, so a caller asks for "glb" or
- * "rig:fbx" without knowing which family produced it.
+ * The named outputs of a finished task, from its `output`.  Each family
+ * of task names its files differently; the result names here are
+ * ai-glib's, documented in docs/providers/meshy.org, so a caller asks for
+ * "glb" or "rig:fbx" without knowing which family produced it.
  */
 static void
 ms_collect_results(
 	AiMediaJob *job,
-	JsonObject *task
+	JsonObject *output
 ){
-	static const struct { const gchar *member; const gchar *name; } result_members[] = {
+	static const struct { const gchar *member; const gchar *name; } output_members[] = {
+		{ "thumbnail_url", "thumbnail" },
+		{ "alpha_thumbnail_url", "thumbnail:alpha" },
 		/* Rigging */
 		{ "rigged_character_glb_url", "rig:glb" },
 		{ "rigged_character_fbx_url", "rig:fbx" },
@@ -1038,70 +1093,70 @@ ms_collect_results(
 		{ "running_armature_glb_url", "anim:running:armature" },
 		{ NULL, NULL }
 	};
-	JsonObject *result;
-	JsonNode *textures;
+	JsonObject *nested;
+	JsonArray *sets;
 	const gchar *url;
 	guint i;
 
-	/* Text to 3D, Image to 3D, Multi-Image to 3D, Retexture, Remesh. */
-	ms_add_members(job, ms_object(task, "model_urls"), "");
-	if ((url = ms_string(task, "thumbnail_url")) != NULL)
+	if (output == NULL)
 	{
-		ai_media_job_add_named_result(job, "thumbnail", url);
+		return;
 	}
-	if ((url = ms_string(task, "alpha_thumbnail_url")) != NULL)
+
+	ms_add_members(job, ai_json_get_object(output, "model_urls"), "");
+	for (i = 0; output_members[i].member != NULL; i++)
 	{
-		ai_media_job_add_named_result(job, "thumbnail:alpha", url);
+		if ((url = ms_string(output, output_members[i].member)) != NULL)
+		{
+			ai_media_job_add_named_result(job, output_members[i].name, url);
+		}
+	}
+	/* front, right, back and left, when multi_view_thumbnails asked for them. */
+	ms_add_members(job, ai_json_get_object(output, "thumbnail_urls"), "thumbnail:");
+
+	/* add_low_poly's second model; its members are null if Meshy could not make it. */
+	nested = ai_json_get_object(output, "low_poly");
+	ms_add_members(job, ai_json_get_object(nested, "model_urls"), "low_poly:");
+	if ((url = ms_string(nested, "thumbnail_url")) != NULL)
+	{
+		ai_media_job_add_named_result(job, "low_poly:thumbnail", url);
 	}
 
 	/* One texture set per material; the first is plain, the rest numbered. */
-	textures = json_object_get_member(task, "texture_urls");
-	if (textures != NULL && JSON_NODE_HOLDS_ARRAY(textures))
+	sets = ai_json_get_array(output, "texture_urls");
+	for (i = 0; sets != NULL && i < json_array_get_length(sets); i++)
 	{
-		JsonArray *sets = json_node_get_array(textures);
+		JsonObject *set = ai_json_array_get_object(sets, i);
+		GList *names;
+		GList *iter;
 
-		for (i = 0; i < json_array_get_length(sets); i++)
+		if (set == NULL)
 		{
-			JsonNode *set = json_array_get_element(sets, i);
-			GList *names;
-			GList *iter;
+			continue;
+		}
+		names = json_object_get_members(set);
+		for (iter = names; iter != NULL; iter = iter->next)
+		{
+			const gchar *kind = iter->data;
+			g_autofree gchar *name = NULL;
 
-			if (!JSON_NODE_HOLDS_OBJECT(set))
+			url = ms_string(set, kind);
+			if (url == NULL)
 			{
 				continue;
 			}
-			names = json_object_get_members(json_node_get_object(set));
-			for (iter = names; iter != NULL; iter = iter->next)
-			{
-				const gchar *kind = iter->data;
-				g_autofree gchar *name = NULL;
-
-				url = ms_string(json_node_get_object(set), kind);
-				if (url == NULL)
-				{
-					continue;
-				}
-				name = (i == 0) ? g_strdup_printf("texture:%s", kind)
-				                : g_strdup_printf("texture:%s:%u", kind, i);
-				ai_media_job_add_named_result(job, name, url);
-			}
-			g_list_free(names);
+			name = (i == 0) ? g_strdup_printf("texture:%s", kind)
+			                : g_strdup_printf("texture:%s:%u", kind, i);
+			ai_media_job_add_named_result(job, name, url);
 		}
+		g_list_free(names);
 	}
 
-	/* Rigging and Animation nest theirs in `result`. */
-	result = ms_object(task, "result");
-	for (i = 0; result != NULL && result_members[i].member != NULL; i++)
+	/* Rigging's two free clips. */
+	nested = ai_json_get_object(output, "basic_animations");
+	for (i = 0; nested != NULL && basic_members[i].member != NULL; i++)
 	{
-		if ((url = ms_string(result, result_members[i].member)) != NULL)
-		{
-			ai_media_job_add_named_result(job, result_members[i].name, url);
-		}
-	}
-	result = ms_object(result, "basic_animations");
-	for (i = 0; result != NULL && basic_members[i].member != NULL; i++)
-	{
-		if ((url = ms_string(result, basic_members[i].member)) != NULL)
+		if ((url = ms_string(nested, basic_members[i].member)) != NULL)
 		{
 			ai_media_job_add_named_result(job, basic_members[i].name, url);
 		}
@@ -1111,7 +1166,7 @@ ms_collect_results(
 /*
  * An AiMediaJob from one task object.  @stage ("preview", "refine" or
  * NULL) prefixes the provider status, so a caller can tell which half of
- * a chained Text to 3D job a status word describes.
+ * a pre-0.24 Text to 3D job a status word describes.
  */
 static AiMediaJob *
 ms_job_from_task(
@@ -1160,7 +1215,7 @@ ms_job_from_task(
 	credits = ms_int(task, "consumed_credits");
 	ai_media_job_set_credits(job, (credits >= 0) ? credits : AI_MEDIA_COST_UNKNOWN);
 
-	ms_collect_results(job, task);
+	ms_collect_results(job, ai_json_get_object(task, "output"));
 
 	/* Meshy bills in credits; their price in money depends on the plan. */
 	return (AiMediaJob *)g_steal_pointer(&job);
@@ -1223,27 +1278,44 @@ ms_poll_single_reply(
 	guint   status,
 	GBytes *body
 ){
+	AiMeshyClient *self = g_task_get_source_object(task);
 	MsOp *op = g_task_get_task_data(task);
 	g_autoptr(JsonObject) object = ms_reply_object(task, status, body);
 	g_autofree gchar *job_id = NULL;
+	const gchar *stage = NULL;
 
 	if (object == NULL)
 	{
 		return;
 	}
-	job_id = g_strdup_printf("%s:%s", op->operation->name, op->task_id);
-	ms_return_job(task, job_id, object, NULL);
-}
 
-/* A chained job whose preview failed or was cancelled needs no plan. */
-static void
-ms_forget_plan(
-	AiMeshyClient *self,
-	const gchar   *preview_id
-){
-	g_mutex_lock(&self->lock);
-	g_hash_table_remove(self->plans, preview_id);
-	g_mutex_unlock(&self->lock);
+	/*
+	 * A `text-to-3d` id can name the preview of a job submitted before
+	 * 0.24.0 whose refine was never created.  Its mesh is not the textured
+	 * model that was asked for, so it is not reported as that.
+	 */
+	if (g_strcmp0(op->operation->name, AI_MESHY_OPERATION_TEXT_TO_3D) == 0 &&
+	    g_strcmp0(ms_string(object, "type"), "text-to-3d-preview") == 0)
+	{
+		if (g_strcmp0(ms_string(object, "status"), "SUCCEEDED") == 0)
+		{
+			g_task_return_error(task,
+			                    ms_error_new(self, AI_ERROR_INVALID_REQUEST,
+			                                 g_strdup_printf("Meshy task %s is the untextured "
+			                                                 "preview of a job submitted before "
+			                                                 "ai-glib 0.24.0; submit a retexture "
+			                                                 "request with input_task_id '%s' to "
+			                                                 "texture it, or poll '%s:%s' for "
+			                                                 "the mesh alone",
+			                                                 op->task_id, op->task_id,
+			                                                 MS_TEXT_TO_3D_STEP, op->task_id)));
+			return;
+		}
+		stage = "preview";
+	}
+
+	job_id = g_strdup_printf("%s:%s", op->operation->name, op->task_id);
+	ms_return_job(task, job_id, object, stage);
 }
 
 /* The preview was fetched after its refine finished, for its credits. */
@@ -1264,19 +1336,18 @@ ms_poll_preview_credits_reply(
 		return;
 	}
 
-	/* A chained job cost both tasks; one unknown makes the sum unknown. */
-	preview_credits = ms_int(preview, "consumed_credits");
-	refine_credits = ms_int(op->refine_task, "consumed_credits");
+	/* The job cost both tasks; one unknown makes the sum unknown. */
+	preview_credits = ai_json_get_int(preview, "consumed_credits", -1);
+	refine_credits = ai_json_get_int(op->refine_task, "consumed_credits", -1);
 	json_object_set_int_member(op->refine_task, "consumed_credits",
 	                           (preview_credits >= 0 && refine_credits >= 0)
 	                               ? preview_credits + refine_credits : -1);
 
-	job_id = g_strdup_printf("%s:%s:%s", AI_MESHY_OPERATION_TEXT_TO_3D,
-	                         op->task_id, op->refine_id);
+	job_id = g_strdup_printf("%s:%s:%s", op->operation->name, op->task_id, op->refine_id);
 	ms_return_job(task, job_id, op->refine_task, "refine");
 }
 
-/* A chained job's refine. */
+/* The refine of a two-task job submitted before 0.24.0. */
 static void
 ms_poll_refine_reply(
 	GTask  *task,
@@ -1286,206 +1357,23 @@ ms_poll_refine_reply(
 	MsOp *op = g_task_get_task_data(task);
 	g_autoptr(JsonObject) refine = ms_reply_object(task, status, body);
 	g_autofree gchar *job_id = NULL;
-	g_autofree gchar *path = NULL;
-	const gchar *word;
-	AiMediaJobState state;
 
 	if (refine == NULL)
 	{
 		return;
 	}
 
-	word = ms_string(refine, "status");
-	if (ms_state_from_status(word, &state) && state == AI_MEDIA_JOB_STATE_DONE)
+	if (g_strcmp0(ms_string(refine, "status"), "SUCCEEDED") == 0)
 	{
+		g_autofree gchar *path = g_strdup_printf("%s/%s", MS_TASKS_PATH, op->task_id);
+
 		op->refine_task = json_object_ref(refine);
-		op->what = "status";
-		path = g_strdup_printf("%s/%s", op->operation->path, op->task_id);
 		ms_send_api(task, "GET", path, NULL, NULL, ms_poll_preview_credits_reply);
 		return;
 	}
 
-	job_id = g_strdup_printf("%s:%s:%s", AI_MESHY_OPERATION_TEXT_TO_3D,
-	                         op->task_id, op->refine_id);
+	job_id = g_strdup_printf("%s:%s:%s", op->operation->name, op->task_id, op->refine_id);
 	ms_return_job(task, job_id, refine, "refine");
-}
-
-/* The refine was created: the job is now running under a two-task id. */
-static void
-ms_poll_refine_created_reply(
-	GTask  *task,
-	guint   status,
-	GBytes *body
-){
-	AiMeshyClient *self = g_task_get_source_object(task);
-	MsOp *op = g_task_get_task_data(task);
-	g_autoptr(JsonObject) object = NULL;
-	g_autoptr(AiMediaJob) job = NULL;
-	g_autofree gchar *job_id = NULL;
-	GError *error = NULL;
-	const gchar *refine_id = NULL;
-	MsPlan *plan;
-
-	if (SOUP_STATUS_IS_SUCCESSFUL(status))
-	{
-		object = ms_parse_object(self, op->what, body, &error);
-		if (object != NULL)
-		{
-			refine_id = json_object_get_string_member_with_default(object, "result", NULL);
-			if (!ai_media_shared_id_is_valid(refine_id, MS_MAX_TASK_ID))
-			{
-				refine_id = NULL;
-				error = ms_error_new(self, AI_ERROR_INVALID_RESPONSE,
-				                     g_strdup("Meshy refine returned no usable task id in 'result'"));
-			}
-		}
-	}
-	else
-	{
-		error = ms_status_error(self, op->what, status, body, op->message, FALSE);
-	}
-
-	/* Success or not, the POST is no longer in flight. */
-	g_mutex_lock(&self->lock);
-	plan = g_hash_table_lookup(self->plans, op->task_id);
-	if (plan != NULL)
-	{
-		plan->refine_pending = FALSE;
-		if (refine_id != NULL)
-		{
-			/*
-			 * Keep the refine's id, so the preview-only id still reaches
-			 * it, but not its parameters, which are spent.
-			 */
-			g_set_str(&plan->refine_id, refine_id);
-			g_clear_pointer(&plan->refine_json, g_free);
-		}
-	}
-	g_mutex_unlock(&self->lock);
-
-	if (refine_id == NULL)
-	{
-		g_task_return_error(task, error);
-		return;
-	}
-
-	job_id = g_strdup_printf("%s:%s:%s", AI_MESHY_OPERATION_TEXT_TO_3D, op->task_id, refine_id);
-	job = ai_media_job_new(job_id, AI_MEDIA_JOB_STATE_QUEUED);
-	ai_media_job_set_provider_status(job, "refine:PENDING");
-	g_task_return_pointer(task, g_steal_pointer(&job), g_object_unref);
-}
-
-/* A chained job's preview, before there is a refine. */
-static void
-ms_poll_preview_reply(
-	GTask  *task,
-	guint   status,
-	GBytes *body
-){
-	AiMeshyClient *self = g_task_get_source_object(task);
-	MsOp *op = g_task_get_task_data(task);
-	g_autoptr(JsonObject) preview = ms_reply_object(task, status, body);
-	g_autoptr(JsonObject) refine = NULL;
-	g_autoptr(AiMediaJob) job = NULL;
-	g_autofree gchar *job_id = NULL;
-	const gchar *word;
-	AiMediaJobState state;
-	MsPlan *plan;
-	gboolean pending = FALSE;
-	gchar *refine_id = NULL;
-
-	if (preview == NULL)
-	{
-		return;
-	}
-
-	job_id = g_strdup_printf("%s:%s", AI_MESHY_OPERATION_TEXT_TO_3D, op->task_id);
-	word = ms_string(preview, "status");
-	if (!ms_state_from_status(word, &state) || state != AI_MEDIA_JOB_STATE_DONE)
-	{
-		/* Not done yet, failed, cancelled or unknown: the preview is the job. */
-		if (ms_state_from_status(word, &state) && ai_media_job_state_is_finished(state))
-		{
-			ms_forget_plan(self, op->task_id);
-		}
-		ms_return_job(task, job_id, preview, "preview");
-		return;
-	}
-
-	/*
-	 * The preview succeeded: create the refine, once.  Claim the plan under
-	 * the lock, so a second poll in flight sees the claim and reports the
-	 * job running rather than creating -- and billing -- a second refine.
-	 */
-	g_mutex_lock(&self->lock);
-	plan = g_hash_table_lookup(self->plans, op->task_id);
-	if (plan != NULL)
-	{
-		if (plan->refine_id != NULL)
-		{
-			refine_id = g_strdup(plan->refine_id);
-		}
-		else if (plan->refine_pending)
-		{
-			pending = TRUE;
-		}
-		else
-		{
-			plan->refine_pending = TRUE;
-			refine = ai_media_shared_object_from_text(plan->refine_json);
-		}
-	}
-	g_mutex_unlock(&self->lock);
-
-	if (plan == NULL)
-	{
-		g_task_return_error(task,
-		                    ms_error_new(self, AI_ERROR_INVALID_REQUEST,
-		                                 g_strdup_printf("Meshy preview %s succeeded, but this "
-		                                                 "process never submitted it, so it does "
-		                                                 "not hold its refine parameters; submit "
-		                                                 "a text-to-3d request with mode 'refine' "
-		                                                 "and preview_task_id '%s' to texture it",
-		                                                 op->task_id, op->task_id)));
-		return;
-	}
-	if (refine_id != NULL)
-	{
-		/* Another poll created it after this one started: read it. */
-		g_autofree gchar *path = g_strdup_printf("%s/%s", op->operation->path, refine_id);
-
-		op->refine_id = refine_id;
-		ms_send_api(task, "GET", path, NULL, NULL, ms_poll_refine_reply);
-		return;
-	}
-	if (pending)
-	{
-		job = ai_media_job_new(job_id, AI_MEDIA_JOB_STATE_RUNNING);
-		ai_media_job_set_provider_status(job, "preview:SUCCEEDED");
-		g_task_return_pointer(task, g_steal_pointer(&job), g_object_unref);
-		return;
-	}
-
-	if (refine == NULL)
-	{
-		refine = json_object_new();
-	}
-	json_object_set_string_member(refine, "mode", "refine");
-	json_object_set_string_member(refine, "preview_task_id", op->task_id);
-	op->what = "refine";
-	ms_send_api(task, "POST", op->operation->path, NULL, refine, ms_poll_refine_created_reply);
-
-	/* A build failure returned on the task above must not leave the claim. */
-	if (g_task_had_error(task))
-	{
-		g_mutex_lock(&self->lock);
-		plan = g_hash_table_lookup(self->plans, op->task_id);
-		if (plan != NULL)
-		{
-			plan->refine_pending = FALSE;
-		}
-		g_mutex_unlock(&self->lock);
-	}
 }
 
 static void
@@ -1511,36 +1399,10 @@ ms_poll_async(
 		return;
 	}
 
-	if (g_strcmp0(op->operation->name, AI_MESHY_OPERATION_TEXT_TO_3D) != 0)
-	{
-		path = g_strdup_printf("%s/%s", op->operation->path, op->task_id);
-		ms_send_api(task, "GET", path, NULL, NULL, ms_poll_single_reply);
-		return;
-	}
-
-	/* A chained job: the refine if there is one, known from the id or memory. */
-	if (op->refine_id == NULL)
-	{
-		MsPlan *plan;
-
-		g_mutex_lock(&self->lock);
-		plan = g_hash_table_lookup(self->plans, op->task_id);
-		if (plan != NULL && plan->refine_id != NULL)
-		{
-			op->refine_id = g_strdup(plan->refine_id);
-		}
-		g_mutex_unlock(&self->lock);
-	}
-
-	if (op->refine_id != NULL)
-	{
-		path = g_strdup_printf("%s/%s", op->operation->path, op->refine_id);
-		ms_send_api(task, "GET", path, NULL, NULL, ms_poll_refine_reply);
-		return;
-	}
-
-	path = g_strdup_printf("%s/%s", op->operation->path, op->task_id);
-	ms_send_api(task, "GET", path, NULL, NULL, ms_poll_preview_reply);
+	path = g_strdup_printf("%s/%s", MS_TASKS_PATH,
+	                       (op->refine_id != NULL) ? op->refine_id : op->task_id);
+	ms_send_api(task, "GET", path, NULL, NULL,
+	            (op->refine_id != NULL) ? ms_poll_refine_reply : ms_poll_single_reply);
 }
 
 static AiMediaJob *
@@ -1637,8 +1499,7 @@ typedef enum
 	MS_MODEL_MULTI    = 1 << 0,   /* takes Multi-Image to 3D */
 	MS_MODEL_ULTRA    = 1 << 1,   /* geometry_resolution 2k and 4k */
 	MS_MODEL_ULTRA_4K_MULTI = 1 << 2,   /* 4k on Multi-Image too */
-	MS_MODEL_LOW_POLY = 1 << 3,   /* add_low_poly */
-	MS_MODEL_LITE_TEXTURE = 1 << 4    /* textures with meshy-6-lite by default */
+	MS_MODEL_LOW_POLY = 1 << 3    /* add_low_poly */
 } MsModelFlags;
 
 typedef struct
@@ -1658,11 +1519,13 @@ typedef struct
  */
 static const MsModel ms_models[] = {
 	{ "latest",           20, MS_MODEL_NEWEST },
+	{ "meshy-standard-latest", 20, MS_MODEL_NEWEST },
 	{ "meshy-7.5",        20, MS_MODEL_NEWEST },
 	{ "meshy-7.1",        20, MS_MODEL_MULTI | MS_MODEL_ULTRA },
 	{ "meshy-7",          20, MS_MODEL_MULTI | MS_MODEL_ULTRA },   /* retires 2026-12-31 */
 	{ "meshy-6",          20, MS_MODEL_MULTI },                    /* retires 2027-01-28 */
-	{ "meshy-6-lite",      5, MS_MODEL_MULTI | MS_MODEL_LITE_TEXTURE },
+	{ "meshy-6-lite",      5, MS_MODEL_MULTI },
+	{ "meshy-smart-topology-latest", 5, 0 },
 	{ "meshy-t2",          5, 0 },
 	{ "meshy-t2.5",        5, 0 },
 	{ "meshy-t3-preview", 10, 0 },
@@ -1680,22 +1543,6 @@ ms_body_string(
 	return (value != NULL) ? value : fallback;
 }
 
-static gboolean
-ms_body_boolean(
-	JsonObject  *body,
-	const gchar *member,
-	gboolean     fallback
-){
-	JsonNode *node = json_object_get_member(body, member);
-
-	if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
-	    json_node_get_value_type(node) != G_TYPE_BOOLEAN)
-	{
-		return fallback;
-	}
-	return json_node_get_boolean(node);
-}
-
 static const MsModel *
 ms_model_lookup(const gchar *name)
 {
@@ -1709,19 +1556,6 @@ ms_model_lookup(const gchar *name)
 		}
 	}
 	return NULL;
-}
-
-/* 2k, 4k or 8k; `hd_texture: true` is the deprecated spelling of 4k. */
-static const gchar *
-ms_texture_resolution(JsonObject *body)
-{
-	const gchar *resolution = ms_string(body, "texture_resolution");
-
-	if (resolution != NULL)
-	{
-		return resolution;
-	}
-	return ms_body_boolean(body, "hd_texture", FALSE) ? "4k" : "2k";
 }
 
 /* The mesh price, with the Ultra geometry and low-poly surcharges. */
@@ -1762,7 +1596,7 @@ ms_mesh_credits(
 		return FALSE;
 	}
 
-	if (ms_body_boolean(body, "add_low_poly", FALSE))
+	if (ai_json_get_boolean(body, "add_low_poly", FALSE))
 	{
 		if ((model->flags & MS_MODEL_LOW_POLY) == 0)
 		{
@@ -1812,7 +1646,7 @@ ms_generate_credits(
 		return TRUE;
 	}
 
-	resolution = ms_texture_resolution(body);
+	resolution = ms_body_string(body, "texture_resolution", "2k");
 	if (g_strcmp0(resolution, "2k") != 0 && g_strcmp0(resolution, "4k") != 0 &&
 	    g_strcmp0(resolution, "8k") != 0)
 	{
@@ -1821,11 +1655,6 @@ ms_generate_credits(
 		return FALSE;
 	}
 
-	/* A lite mesh textures with meshy-6-lite by default, but not on Multi-Image. */
-	if (texture_model == NULL && !multi && (model->flags & MS_MODEL_LITE_TEXTURE) != 0)
-	{
-		texture_model = "meshy-6-lite";
-	}
 	if (multi && g_strcmp0(texture_model, "meshy-6-lite") == 0)
 	{
 		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
@@ -1842,7 +1671,7 @@ ms_generate_credits(
 		            "Meshy %s: %s textures at 2K only", what, texture_model);
 		return FALSE;
 	}
-	if (small && ms_body_boolean(body, "add_low_poly", FALSE))
+	if (small && ai_json_get_boolean(body, "add_low_poly", FALSE))
 	{
 		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 		            "Meshy %s: add_low_poly on a textured model needs texture_model "
@@ -1870,9 +1699,10 @@ ms_generate_credits(
  *   (`geometry_resolution` 2k or 4k), plus 10 for `add_low_poly`
  *   (meshy-7.5 only), plus the texture: 10, or 15 at an 8K
  *   `texture_resolution`.
- * - `text-to-3d` with `mode` `preview` or `refine` prices that step alone;
- *   `should_texture` false leaves the texture out of the other two.
- * - `retexture`: 10, or 15 at 8K.  `remesh`: 5.  `rig`: 5.
+ *   `should_texture` false leaves the texture out; `text-to-3d` with
+ *   `mode` `preview` or `refine` prices that step alone.
+ * - `retexture`: 10, or 15 at 8K.  `remesh`: 5.  `rig`: 5.  `convert`,
+ *   `resize`: 1.
  * - `animate`: 3 per action (`action_ids`), or 3 for one `action_id` or
  *   `motion_task_id`.
  *
@@ -1903,6 +1733,10 @@ ai_meshy_estimate_credits(
 	{
 		body = json_object_new();
 	}
+	if (!ms_translate_v1(body, operation, error))
+	{
+		return -1;
+	}
 
 	if (g_strcmp0(operation, AI_MESHY_OPERATION_TEXT_TO_3D) == 0 ||
 	    g_strcmp0(operation, MS_TEXT_TO_3D_STEP) == 0)
@@ -1911,9 +1745,17 @@ ai_meshy_estimate_credits(
 
 		if (g_strcmp0(mode, "refine") == 0)
 		{
-			return (g_strcmp0(ms_texture_resolution(body), "8k") == 0) ? 15 : 10;
+			return (g_strcmp0(ms_string(body, "texture_resolution"), "8k") == 0) ? 15 : 10;
 		}
-		return ms_generate_credits(body, "text-to-3d", FALSE, g_strcmp0(mode, "preview") != 0,
+		if (mode == NULL && g_strcmp0(ms_string(body, "ai_model"), "meshy-7") == 0)
+		{
+			g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			                    "Meshy text-to-3d does not take ai_model meshy-7; send meshy-7.5");
+			return -1;
+		}
+		return ms_generate_credits(body, "text-to-3d", FALSE,
+		                           (mode == NULL) ? ai_json_get_boolean(body, "should_texture", TRUE)
+		                                          : g_strcmp0(mode, "preview") != 0,
 		                           &credits, error) ? credits : -1;
 	}
 	if (g_strcmp0(operation, AI_MESHY_OPERATION_IMAGE_TO_3D) == 0 ||
@@ -1922,17 +1764,22 @@ ai_meshy_estimate_credits(
 		gboolean multi = g_strcmp0(operation, AI_MESHY_OPERATION_MULTI_IMAGE_TO_3D) == 0;
 
 		return ms_generate_credits(body, operation, multi,
-		                           ms_body_boolean(body, "should_texture", TRUE),
+		                           ai_json_get_boolean(body, "should_texture", TRUE),
 		                           &credits, error) ? credits : -1;
 	}
 	if (g_strcmp0(operation, AI_MESHY_OPERATION_RETEXTURE) == 0)
 	{
-		return (g_strcmp0(ms_texture_resolution(body), "8k") == 0) ? 15 : 10;
+		return (g_strcmp0(ms_string(body, "texture_resolution"), "8k") == 0) ? 15 : 10;
 	}
 	if (g_strcmp0(operation, AI_MESHY_OPERATION_REMESH) == 0 ||
 	    g_strcmp0(operation, AI_MESHY_OPERATION_RIG) == 0)
 	{
 		return 5;
+	}
+	if (g_strcmp0(operation, AI_MESHY_OPERATION_CONVERT) == 0 ||
+	    g_strcmp0(operation, AI_MESHY_OPERATION_RESIZE) == 0)
+	{
+		return 1;
 	}
 	if (g_strcmp0(operation, AI_MESHY_OPERATION_ANIMATE) == 0)
 	{
@@ -2048,8 +1895,8 @@ ms_cancel_reply(
 /*
  * Meshy's DELETE is its cancel: it removes a task that is still PENDING
  * and refunds it, and answers 409 for one that is IN_PROGRESS, because
- * the credits for started work are spent.  For a chained Text to 3D job
- * the stage that is current is the one deleted.
+ * the credits for started work are spent.  For a two-task Text to 3D job
+ * from before 0.24.0 the refine is the one deleted.
  */
 static void
 ms_cancel_async(
@@ -2074,21 +1921,7 @@ ms_cancel_async(
 		return;
 	}
 
-	if (op->refine_id == NULL &&
-	    g_strcmp0(op->operation->name, AI_MESHY_OPERATION_TEXT_TO_3D) == 0)
-	{
-		MsPlan *plan;
-
-		g_mutex_lock(&self->lock);
-		plan = g_hash_table_lookup(self->plans, op->task_id);
-		if (plan != NULL && plan->refine_id != NULL)
-		{
-			op->refine_id = g_strdup(plan->refine_id);
-		}
-		g_mutex_unlock(&self->lock);
-	}
-
-	path = g_strdup_printf("%s/%s", op->operation->path,
+	path = g_strdup_printf("%s/%s", MS_TASKS_PATH,
 	                       (op->refine_id != NULL) ? op->refine_id : op->task_id);
 	ms_send_api(task, "DELETE", path, NULL, NULL, ms_cancel_reply);
 }
@@ -2177,7 +2010,7 @@ ms_balance_reply(
  * @user_data: data for @callback
  *
  * Asks how many credits the account has left (`GET
- * /openapi/v1/balance`).
+ * /openapi/v2/balance`).
  */
 void
 ai_meshy_client_balance_async(
@@ -2192,7 +2025,7 @@ ai_meshy_client_balance_async(
 
 	task = ms_task_new(self, ai_meshy_client_balance_async, "balance",
 	                   cancellable, callback, user_data);
-	ms_send_api(task, "GET", "openapi/v1/balance", NULL, NULL, ms_balance_reply);
+	ms_send_api(task, "GET", "openapi/v2/balance", NULL, NULL, ms_balance_reply);
 }
 
 /**
@@ -2283,7 +2116,7 @@ ms_animations_reply(
  * @callback: (scope async): called with the library
  * @user_data: data for @callback
  *
- * Lists Meshy's animation library (`GET /openapi/v1/animations/library`):
+ * Lists Meshy's animation library (`GET /openapi/v2/animations/library`):
  * the preset actions whose `action_id` an `animate` request takes.  The
  * ids are data, not constants: Meshy says they are stable but not
  * contiguous, so read them from here rather than hard-coding them.
@@ -2320,7 +2153,7 @@ ai_meshy_client_list_animations_async(
 	}
 	query_text = g_string_free(query, FALSE);
 
-	ms_send_api(task, "GET", "openapi/v1/animations/library",
+	ms_send_api(task, "GET", "openapi/v2/animations/library",
 	            (query_text[0] != '\0') ? query_text : NULL, NULL, ms_animations_reply);
 }
 
@@ -2422,8 +2255,6 @@ ai_meshy_client_finalize(GObject *object)
 
 	g_clear_object(&self->session);
 	g_clear_pointer(&self->session_context, g_main_context_unref);
-	g_clear_pointer(&self->plans, g_hash_table_unref);
-	g_mutex_clear(&self->lock);
 	g_free(self->base_url);
 	ai_media_shared_wipe_free(self->api_key);
 
@@ -2515,8 +2346,6 @@ ai_meshy_client_init(AiMeshyClient *self)
 {
 	self->base_url = g_strdup(AI_MESHY_DEFAULT_BASE_URL);
 	self->timeout = MS_DEFAULT_TIMEOUT;
-	g_mutex_init(&self->lock);
-	self->plans = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, ms_plan_free);
 }
 
 /**

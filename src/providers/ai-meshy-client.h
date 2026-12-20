@@ -40,6 +40,8 @@ G_BEGIN_DECLS
 #define AI_MESHY_OPERATION_MULTI_IMAGE_TO_3D "multi-image-to-3d"
 #define AI_MESHY_OPERATION_RETEXTURE "retexture"
 #define AI_MESHY_OPERATION_REMESH "remesh"
+#define AI_MESHY_OPERATION_CONVERT "convert"
+#define AI_MESHY_OPERATION_RESIZE "resize"
 #define AI_MESHY_OPERATION_RIG "rig"
 #define AI_MESHY_OPERATION_ANIMATE "animate"
 
