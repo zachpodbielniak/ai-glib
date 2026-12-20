@@ -66,7 +66,7 @@ g_autoptr(AiMediaRequest) request = ai_media_request_new(AI_MESHY_OPERATION_IMAG
 g_autofree gchar *image = ai_meshy_image_data_uri("chair.png", &error);
 
 ai_media_request_set_image_url(request, image);
-ai_media_request_set_param_string(request, "ai_model", "meshy-6");
+ai_media_request_set_param_string(request, "ai_model", "meshy-7.5");
 ai_media_request_set_param_string(request, "texture_resolution", "2k");
 ai_media_generator_submit_async(AI_MEDIA_GENERATOR(client), request, NULL, on_submitted, NULL);
 #+end_src
@@ -109,19 +109,28 @@ Other job fields: =get_provider_status()= is Meshy's word (prefixed for a chaine
 
 * Credits and the estimate
 
-Meshy has no estimate endpoint. =ai_meshy_estimate_credits(operation, request, &error)= prices a request from the table on Meshy's pricing page (checked 2026-11-23):
+Meshy has no estimate endpoint. =ai_meshy_estimate_credits(operation, request, &error)= prices a request from the table on [[https://docs.meshy.ai/api/pricing][Meshy's pricing page]] (checked 2026-12-20):
 
 | Operation | Credits |
 |---+---|
-| Text to 3D preview | 20 (=meshy-7.1=, =meshy-7=, =latest=, =meshy-6=); 5 (=meshy-6-lite=, =meshy-t2=, =meshy-t2.5=) |
-| Text to 3D refine | 10; 15 at an 8K =texture_resolution= |
-| Image / Multi-Image to 3D | the mesh (20 or 5, as above) plus, unless =should_texture= is false, 10 for 2K or 4K textures or 15 for 8K |
-| Ultra geometry (=geometry_resolution= 2k or 4k) | +5, =meshy-7.1= only |
+| Mesh (Text, Image and Multi-Image to 3D) | 20 (=meshy-7.5=, =latest=, =meshy-7.1=, =meshy-7=, =meshy-6=); 10 (=meshy-t3-preview=); 5 (=meshy-6-lite=, =meshy-t2=, =meshy-t2.5=) |
+| Its texture, unless =should_texture= is false | +10 at 2K or 4K, +15 at 8K |
+| Ultra geometry (=geometry_resolution= 2k or 4k) | +5; =meshy-7.5=, =meshy-7.1=, =meshy-7= and =latest= only, and 4k on Multi-Image needs =meshy-7.5= |
+| Low-poly companion (=add_low_poly=) | +10, =meshy-7.5= and =latest= only |
 | Retexture | 10; 15 at 8K |
 | Remesh, Rigging | 5 |
 | Animation | 3 per action (=action_ids=), or 3 for one =action_id= or =motion_task_id= |
 
-A chained =text-to-3d= job prices both steps (30 by default). Combinations the table marks "not supported" are refused with =AI_ERROR_INVALID_REQUEST= rather than priced: 4K or 8K textures from =meshy-6-lite= (without =texture_model: meshy-7=), =meshy-n1= or =meshy-6-lite= texture models; Ultra geometry on any model but =meshy-7.1=; =meshy-t2= for Multi-Image; an unknown =ai_model=. The arithmetic reproduces every cell of Meshy's tables, including the =texture_model= pairs (mesh price plus the Retexture price).
+A =text-to-3d= job is priced as mesh plus texture (30 by default); an explicit =mode= prices that step alone. Combinations Meshy does not support are refused with =AI_ERROR_INVALID_REQUEST= rather than priced: 4K or 8K from the =meshy-n1= or =meshy-6-lite= texture models (=meshy-6-lite= meshes use the latter unless told otherwise, except on Multi-Image), =add_low_poly= with either, =meshy-6-lite= textures or a Smart Topology mesh (=meshy-t2=, =meshy-t2.5=, =meshy-t3-preview=) on Multi-Image, and an unknown =ai_model=. The table is only for estimates: a model it does not know still submits.
+
+** Models being retired
+
+| Model | Gone on | Use instead |
+|---+---+---|
+| =meshy-7= as a mesh model | 2026-12-31 | =meshy-7.5= or =meshy-7.1= (it stays as a texture model) |
+| =meshy-6=, mesh and texture | 2027-01-28 | =meshy-7.5= for the mesh, =meshy-7= for the texture |
+
+=latest= is =meshy-7.5= as of 2026-12-20 and moves when Meshy releases a newer one; name a version for results that stay the same. Meshy 7.5 files are often two to three times the size of 7.1's.
 
 The interface's =estimate_async= runs the same check -- so an unsupported request fails before any credit is spent -- and answers =AI_MEDIA_COST_UNKNOWN= micro-USD. Use =ai_meshy_estimate_credits()= for the number.
 
