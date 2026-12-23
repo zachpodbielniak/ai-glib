@@ -30,7 +30,7 @@ G_DECLARE_FINAL_TYPE(AiAntigravityClient, ai_antigravity_client,
  *
  * The default model for Antigravity clients.
  */
-#define AI_ANTIGRAVITY_DEFAULT_MODEL "gemini-3.7-flash-high"
+#define AI_ANTIGRAVITY_DEFAULT_MODEL "gemini-4-neon-high"
 
 /*
  * Model IDs accepted by the `agy` CLI's --model argument.
@@ -39,7 +39,13 @@ G_DECLARE_FINAL_TYPE(AiAntigravityClient, ai_antigravity_client,
  * ids rather than falling back.
  */
 
-/* Gemini 3.7 Flash */
+/* Gemini 4 Neon */
+#define AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_XHIGH     "gemini-4-neon-xhigh"
+#define AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_HIGH      "gemini-4-neon-high"
+#define AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_MEDIUM    "gemini-4-neon-medium"
+#define AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_LOW       "gemini-4-neon-low"
+
+/* Gemini 3.7 Flash; agy 1.6.2 no longer has it */
 #define AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_HIGH   "gemini-3.7-flash-high"
 #define AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_MEDIUM "gemini-3.7-flash-medium"
 #define AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_LOW    "gemini-3.7-flash-low"

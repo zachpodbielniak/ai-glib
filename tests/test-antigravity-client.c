@@ -409,6 +409,7 @@ test_antigravity_argv_effort_levels(void)
 		g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
 		g_auto(GStrv) argv = NULL;
 
+		ai_cli_client_set_model(AI_CLI_CLIENT(client), "gemini-3.7-flash");
 		ai_cli_client_set_effort_level(AI_CLI_CLIENT(client), levels[i]);
 		argv = build_argv_for(client, NULL, FALSE);
 
@@ -422,6 +423,7 @@ test_antigravity_argv_effort_max_clamped(void)
 	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
 	g_auto(GStrv) argv = NULL;
 
+	ai_cli_client_set_model(AI_CLI_CLIENT(client), "gemini-3.7-flash");
 	ai_cli_client_set_effort_level(AI_CLI_CLIENT(client), "max");
 	argv = build_argv_for(client, NULL, FALSE);
 
@@ -434,10 +436,23 @@ test_antigravity_argv_effort_xhigh_clamped(void)
 	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
 	g_auto(GStrv) argv = NULL;
 
+	ai_cli_client_set_model(AI_CLI_CLIENT(client), "gemini-3.7-flash");
 	ai_cli_client_set_effort_level(AI_CLI_CLIENT(client), "xhigh");
 	argv = build_argv_for(client, NULL, FALSE);
 
 	g_assert_cmpstr(argv_value_after(argv, "--effort"), ==, "high");
+}
+
+/* agy refuses --effort with a model id that names one, as the default does. */
+static void
+test_antigravity_argv_effort_in_model(void)
+{
+	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
+	g_auto(GStrv) argv = NULL;
+
+	argv = build_argv_for(client, NULL, FALSE);
+
+	g_assert_cmpint(argv_index_of(argv, "--effort"), ==, -1);
 }
 
 static void
@@ -446,6 +461,7 @@ test_antigravity_argv_effort_invalid(void)
 	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
 	g_auto(GStrv) argv = NULL;
 
+	ai_cli_client_set_model(AI_CLI_CLIENT(client), "gemini-3.7-flash");
 	ai_cli_client_set_effort_level(AI_CLI_CLIENT(client), "turbo");
 
 	g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE,
@@ -942,6 +958,8 @@ main(int argc, char *argv[])
 			test_antigravity_argv_effort_xhigh_clamped);
 	g_test_add_func("/ai-glib/antigravity-client/build-argv/effort-invalid",
 			test_antigravity_argv_effort_invalid);
+	g_test_add_func("/ai-glib/antigravity-client/build-argv/effort-in-model",
+			test_antigravity_argv_effort_in_model);
 
 	g_test_add_func("/ai-glib/antigravity-client/stdin",
 			test_antigravity_stdin);

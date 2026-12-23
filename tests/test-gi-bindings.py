@@ -239,7 +239,7 @@ def main():
     agy = AiGlib.AntigravityClient.new()
     assert isinstance(agy, AiGlib.AntigravityClient)
     assert isinstance(agy, AiGlib.CliClient)
-    assert agy.props.model == "gemini-3.7-flash-high"
+    assert agy.props.model == "gemini-4-neon-high"
     agy.props.skip_permissions = True
     agy.props.mode = "plan"
     agy.props.sandbox = True

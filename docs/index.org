@@ -21,7 +21,7 @@ ai-glib provides a unified interface to multiple AI providers through a GObject-
 | [[file:providers/claude-code-tmux.org][Claude Code (tmux)]] | Claude Code CLI via an interactive tmux session | sonnet                          |
 | [[file:providers/opencode.org][OpenCode]]            | Multi-provider CLI (Anthropic, OpenAI, Google) | anthropic/claude-sonnet-5          |
 | [[file:providers/grok-build.org][Grok Build]]        | xAI's =grok= coding agent CLI (headless)       | grok-4.7                           |
-| [[file:providers/antigravity.org][Antigravity]]      | Google's =agy= coding agent CLI (headless)     | gemini-3.7-flash-high              |
+| [[file:providers/antigravity.org][Antigravity]]      | Google's =agy= coding agent CLI (headless)     | gemini-4-neon-high              |
 | [[file:providers/cursor.org][Cursor]]            | Cursor's =cursor-agent= CLI (headless)         | auto                               |
 | [[file:providers/codex-cli.org][Codex CLI]] | OpenAI =codex exec= CLI (headless) | gpt-6-astra |
 | [[file:providers/acp.org][ACP agent]] | Any Agent Client Protocol agent (JSON-RPC over stdio) | default (the agent's own) |

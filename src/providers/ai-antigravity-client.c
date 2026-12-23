@@ -253,6 +253,18 @@ mode_is_valid(const gchar *mode)
 }
 
 /*
+ * Whether a model id names its effort, as "gemini-3.7-flash-high" does.  agy
+ * refuses such an id together with --effort, and the default model is one.
+ */
+static gboolean
+agy_model_names_effort(const gchar *model)
+{
+	return g_str_has_suffix(model, "-high") || g_str_has_suffix(model, "-xhigh") ||
+	       g_str_has_suffix(model, "-medium") ||
+	       g_str_has_suffix(model, "-low");
+}
+
+/*
  * Map an #AiCliClient:effort-level string onto what agy accepts.
  *
  * agy takes exactly low/medium/high. #AiEffortLevel also has "xhigh"
@@ -584,7 +596,8 @@ ai_antigravity_client_build_argv(
 		g_ptr_array_add(args, g_strdup("--continue"));
 	}
 
-	effort = agy_effort_arg(ai_cli_client_get_effort_level(client));
+	effort = agy_model_names_effort(model) ? NULL :
+		agy_effort_arg(ai_cli_client_get_effort_level(client));
 	if (effort != NULL)
 	{
 		g_ptr_array_add(args, g_strdup("--effort"));
@@ -1947,6 +1960,10 @@ ai_antigravity_client_chat_finish(
 
 /* One agent model registry serves chat discovery and image orchestration. */
 static const gchar * const agy_models[] = {
+	AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_XHIGH,
+	AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_HIGH,
+	AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_MEDIUM,
+	AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_LOW,
 	AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_HIGH,
 	AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_MEDIUM,
 	AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_LOW,
@@ -2473,8 +2490,7 @@ agy_generate_image_async(
 	/* agy rejects a model's encoded effort plus a conflicting --effort.
 	 * In particular our default high model conflicts with AiCliClient's
 	 * default medium effort. The explicit model id already selects it. */
-	if (!g_str_has_suffix(model, "-high") && !g_str_has_suffix(model, "-medium") &&
-		!g_str_has_suffix(model, "-low"))
+	if (!agy_model_names_effort(model))
 		emit_value_flag(args, "--effort", agy_effort_arg(ai_cli_client_get_effort_level(client)));
 	emit_print_timeout(self, args, client);
 	emit_session_args(self, args);
