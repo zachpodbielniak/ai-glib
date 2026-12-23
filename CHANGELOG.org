@@ -4,6 +4,16 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.25.8 - 2026-12-23
+
+** Added
+- =AiClaudeCodeClient:drop-refused-drafts= leaves a draft a blocking =Stop= hook refused out of the reply.  Off by default: a refused draft stays in the reply, as before.  From Ben Doty.
+- =AI_EVENT_DRAFT_REFUSED= and =ai_event_new_draft_refused()=: the prose streamed so far in this turn was refused.  Sent only when that property is on.
+
+** Fixed
+- Claude Code: text on a =user= line, such as Stop hook feedback, is no longer emitted as =AI_EVENT_TEXT_DELTA=.
+- Claude Code: a turn ended by the Stop hook block cap is logged, with its session.
+
 * 0.25.7 - 2026-12-23
 
 ** Changed
