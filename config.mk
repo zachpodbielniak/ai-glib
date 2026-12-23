@@ -7,7 +7,7 @@
 PROJECT_NAME = ai-glib
 VERSION_MAJOR = 0
 VERSION_MINOR = 25
-VERSION_MICRO = 8
+VERSION_MICRO = 9
 VERSION = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 PACKAGE_BUGREPORT = https://gitlab.com/zachpodbielniak/ai-glib/-/issues
 

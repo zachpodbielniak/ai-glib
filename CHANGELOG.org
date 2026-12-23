@@ -4,7 +4,7 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
-* Unreleased
+* 0.25.9 - 2026-12-23
 
 ** Added
 - =AiResponse:stop-hook-capped= and =ai_response_get_stop_hook_capped()=: Claude Code ended a turn of the run itself because a =Stop= hook had refused too many drafts in a row (VENTURE #975).  With =drop-refused-drafts= on, a capped response with no text is a turn whose every draft was refused.
@@ -606,7 +606,7 @@ Room mode, chiming in and speaker naming for a voice device shared by a room (Fo
   deadline. Antigravity still emits =--print-timeout 168h= when the
   deadline is disabled, because =agy= otherwise stops at five minutes.
 
-* Unreleased
+* 0.25.9 - 2026-12-23
 
 ** Added
 - =ai_tool_executor_is_builtin()=: whether a call by name runs a built-in
