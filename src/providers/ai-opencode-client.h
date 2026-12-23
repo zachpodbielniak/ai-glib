@@ -38,9 +38,16 @@ G_DECLARE_FINAL_TYPE(AiOpenCodeClient, ai_opencode_client, AI, OPENCODE_CLIENT, 
  */
 
 /* Anthropic models — Claude 5 (current) */
+#define AI_OPENCODE_MODEL_CLAUDE_FABLE_5_2  "anthropic/claude-fable-5-2"
+#define AI_OPENCODE_MODEL_CLAUDE_FABLE_5_1  "anthropic/claude-fable-5-1"
 #define AI_OPENCODE_MODEL_CLAUDE_FABLE_5    "anthropic/claude-fable-5"
+#define AI_OPENCODE_MODEL_CLAUDE_OPUS_5_6   "anthropic/claude-opus-5-6"
+#define AI_OPENCODE_MODEL_CLAUDE_OPUS_5_5   "anthropic/claude-opus-5-5"
 #define AI_OPENCODE_MODEL_CLAUDE_OPUS_5     "anthropic/claude-opus-5"
+#define AI_OPENCODE_MODEL_CLAUDE_SONNET_5_6 "anthropic/claude-sonnet-5-6"
+#define AI_OPENCODE_MODEL_CLAUDE_SONNET_5_5 "anthropic/claude-sonnet-5-5"
 #define AI_OPENCODE_MODEL_CLAUDE_SONNET_5   "anthropic/claude-sonnet-5"
+#define AI_OPENCODE_MODEL_CLAUDE_HAIKU_5_5  "anthropic/claude-haiku-5-5"
 #define AI_OPENCODE_MODEL_CLAUDE_HAIKU_4_5  "anthropic/claude-haiku-4-5"
 
 /*

@@ -65,6 +65,14 @@ G_DECLARE_FINAL_TYPE(AiAntigravityClient, ai_antigravity_client,
 #define AI_ANTIGRAVITY_MODEL_GEMINI_3_1_PRO_LOW      "gemini-3.1-pro-low"
 
 /* Anthropic, via Antigravity */
+#define AI_ANTIGRAVITY_MODEL_CLAUDE_OPUS_5_5_HIGH    "claude-opus-5-5-high"
+#define AI_ANTIGRAVITY_MODEL_CLAUDE_OPUS_5_5_MEDIUM  "claude-opus-5-5-medium"
+#define AI_ANTIGRAVITY_MODEL_CLAUDE_OPUS_5_5_LOW     "claude-opus-5-5-low"
+#define AI_ANTIGRAVITY_MODEL_CLAUDE_SONNET_5_5_HIGH  "claude-sonnet-5-5-high"
+#define AI_ANTIGRAVITY_MODEL_CLAUDE_SONNET_5_5_MEDIUM "claude-sonnet-5-5-medium"
+#define AI_ANTIGRAVITY_MODEL_CLAUDE_SONNET_5_5_LOW   "claude-sonnet-5-5-low"
+
+/* agy 1.6.2 no longer has these two */
 #define AI_ANTIGRAVITY_MODEL_CLAUDE_SONNET_4_6       "claude-sonnet-4-6"
 #define AI_ANTIGRAVITY_MODEL_CLAUDE_OPUS_4_6_THINKING "claude-opus-4-6-thinking"
 

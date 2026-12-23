@@ -900,6 +900,38 @@ test_parse_stream_failed_tool_and_subagent(void)
 	}
 }
 
+static void
+agy_models_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	const gchar *expected[] = {
+		"claude-opus-5-5-high", "claude-opus-5-5-medium", "claude-opus-5-5-low",
+		"claude-sonnet-5-5-high", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-low"
+	};
+	g_autoptr(GError) error = NULL;
+	GList *models = ai_provider_list_models_finish(AI_PROVIDER(source), result, &error);
+	guint i;
+
+	g_assert_no_error(error);
+	for (i = 0; i < G_N_ELEMENTS(expected); i++)
+		g_assert_nonnull(g_list_find_custom(models, expected[i], (GCompareFunc)g_strcmp0));
+	g_list_free_full(models, g_free);
+	g_main_loop_quit(user_data);
+}
+
+/* The Claude models agy 1.6.2 offers are offered here too. */
+static void
+test_lists_claude_5_5(void)
+{
+	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
+	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+
+	ai_provider_list_models_async(AI_PROVIDER(client), NULL, agy_models_done, loop);
+	g_main_loop_run(loop);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -974,6 +1006,8 @@ main(int argc, char *argv[])
 			test_antigravity_parse_json_error_status);
 	g_test_add_func("/ai-glib/antigravity-client/parse-json/stream-result",
 			test_antigravity_parse_json_stream_result);
+	g_test_add_func("/ai-glib/antigravity-client/lists-claude-5-5",
+			test_lists_claude_5_5);
 	g_test_add_func("/ai-glib/antigravity-client/parse-json/empty",
 			test_antigravity_parse_json_empty_response);
 	g_test_add_func("/ai-glib/antigravity-client/parse-json/garbage",

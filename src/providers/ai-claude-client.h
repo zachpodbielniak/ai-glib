@@ -40,9 +40,16 @@ G_DECLARE_FINAL_TYPE(AiClaudeClient, ai_claude_client, AI, CLAUDE_CLIENT, AiClie
  * suffix to these IDs. Max output is 128K tokens (streaming required at
  * that size). Fable is the most capable tier, above Opus.
  */
+#define AI_CLAUDE_MODEL_FABLE_5_2       "claude-fable-5-2"
+#define AI_CLAUDE_MODEL_FABLE_5_1       "claude-fable-5-1"
 #define AI_CLAUDE_MODEL_FABLE_5         "claude-fable-5"
+#define AI_CLAUDE_MODEL_OPUS_5_6        "claude-opus-5-6"
+#define AI_CLAUDE_MODEL_OPUS_5_5        "claude-opus-5-5"
 #define AI_CLAUDE_MODEL_OPUS_5          "claude-opus-5"
+#define AI_CLAUDE_MODEL_SONNET_5_6      "claude-sonnet-5-6"
+#define AI_CLAUDE_MODEL_SONNET_5_5      "claude-sonnet-5-5"
 #define AI_CLAUDE_MODEL_SONNET_5        "claude-sonnet-5"
+#define AI_CLAUDE_MODEL_HAIKU_5_5       "claude-haiku-5-5"
 
 /*
  * Claude 4.7 Models
@@ -94,7 +101,7 @@ G_DECLARE_FINAL_TYPE(AiClaudeClient, ai_claude_client, AI, CLAUDE_CLIENT, AiClie
 /*
  * Convenience aliases
  *
- * HAIKU stays on 4.5: there is no Haiku 5.
+ * These stay on 5.0 and Haiku 4.5; name a 5.5 or 5.6 define to get one.
  */
 #define AI_CLAUDE_MODEL_FABLE           AI_CLAUDE_MODEL_FABLE_5
 #define AI_CLAUDE_MODEL_OPUS            AI_CLAUDE_MODEL_OPUS_5

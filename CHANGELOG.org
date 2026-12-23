@@ -4,6 +4,12 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.25.5 - 2026-12-23
+
+** Added
+- Claude 5.1, 5.2, 5.5 and 5.6 models: Opus 5.6, Sonnet 5.6 and 5.5, Haiku 5.5, Fable 5.2 and 5.1.  =ai_provider_list_models()= reports them for Claude Code and claude-tmux, newest first in each tier, and =AI_CLAUDE_MODEL_*= and =AI_OPENCODE_MODEL_CLAUDE_*= have them too.  Default models and the floating =AI_CLAUDE_MODEL_OPUS=, =_SONNET=, =_HAIKU= and =_FABLE= defines do not move.
+- Antigravity lists Claude Opus 5.5 and Sonnet 5.5 (=-high=, =-medium=, =-low=), which agy 1.6.2 offers.  Test =/ai-glib/antigravity-client/lists-claude-5-5=.
+
 * 0.25.4 - 2026-12-22
 
 ** Added

@@ -42,17 +42,24 @@ G_DECLARE_FINAL_TYPE(AiClaudeCodeClient, ai_claude_code_client, AI, CLAUDE_CODE_
 #define AI_CLAUDE_CODE_MODEL_HAIKU      "haiku"
 
 /*
- * Claude 5 and 5.5 model IDs, also valid --model arguments.
+ * Claude 5 generation model IDs (5 to 5.6), also valid --model arguments.
  *
  * Use these to pin a generation instead of floating with the aliases above.
  * 1M context is the default and the maximum for this generation, so no
- * "[1m]"/"-1m" suffix exists or is accepted. Opus 5.5's CLI id is
- * "claude-opus-5-5" (hyphen, not a dot).
+ * "[1m]"/"-1m" suffix exists or is accepted. The minor version follows a
+ * hyphen, not a dot: "claude-opus-5-6". Haiku went from 4.5 to 5.5; there
+ * is no "claude-haiku-5".
  */
+#define AI_CLAUDE_CODE_MODEL_FABLE_5_2  "claude-fable-5-2"
+#define AI_CLAUDE_CODE_MODEL_FABLE_5_1  "claude-fable-5-1"
 #define AI_CLAUDE_CODE_MODEL_FABLE_5    "claude-fable-5"
+#define AI_CLAUDE_CODE_MODEL_OPUS_5_6   "claude-opus-5-6"
 #define AI_CLAUDE_CODE_MODEL_OPUS_5_5   "claude-opus-5-5"
 #define AI_CLAUDE_CODE_MODEL_OPUS_5     "claude-opus-5"
+#define AI_CLAUDE_CODE_MODEL_SONNET_5_6 "claude-sonnet-5-6"
+#define AI_CLAUDE_CODE_MODEL_SONNET_5_5 "claude-sonnet-5-5"
 #define AI_CLAUDE_CODE_MODEL_SONNET_5   "claude-sonnet-5"
+#define AI_CLAUDE_CODE_MODEL_HAIKU_5_5  "claude-haiku-5-5"
 
 
 AiClaudeCodeClient *

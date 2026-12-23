@@ -32,13 +32,20 @@ requires streaming at that size.
 
 Fable is the most capable tier, above Opus.
 
-| Define                      | Model ID         | Description                          |
-|-----------------------------+------------------+--------------------------------------|
-| =AI_CLAUDE_MODEL_FABLE_5=   | claude-fable-5   | Most capable; hardest reasoning      |
-| =AI_CLAUDE_MODEL_OPUS_5=    | claude-opus-5    | Flagship; agentic coding             |
-| =AI_CLAUDE_MODEL_SONNET_5=  | claude-sonnet-5  | Balanced (default)                   |
+| Define                       | Model ID          | Description                     |
+|------------------------------+-------------------+---------------------------------|
+| =AI_CLAUDE_MODEL_FABLE_5_2=  | claude-fable-5-2  | Most capable; hardest reasoning |
+| =AI_CLAUDE_MODEL_FABLE_5_1=  | claude-fable-5-1  | Earlier Fable                   |
+| =AI_CLAUDE_MODEL_FABLE_5=    | claude-fable-5    | Earlier Fable                   |
+| =AI_CLAUDE_MODEL_OPUS_5_6=   | claude-opus-5-6   | Current Opus; agentic coding    |
+| =AI_CLAUDE_MODEL_OPUS_5_5=   | claude-opus-5-5   | Earlier Opus                    |
+| =AI_CLAUDE_MODEL_OPUS_5=     | claude-opus-5     | Earlier Opus                    |
+| =AI_CLAUDE_MODEL_SONNET_5_6= | claude-sonnet-5-6 | Current Sonnet                  |
+| =AI_CLAUDE_MODEL_SONNET_5_5= | claude-sonnet-5-5 | Earlier Sonnet                  |
+| =AI_CLAUDE_MODEL_SONNET_5=   | claude-sonnet-5   | Balanced (default)              |
+| =AI_CLAUDE_MODEL_HAIKU_5_5=  | claude-haiku-5-5  | Current Haiku; fast and cheap   |
 
-There is no Haiku 5; =AI_CLAUDE_MODEL_HAIKU= still points at Haiku 4.5.
+There is no Haiku 5: Haiku went from 4.5 to 5.5.
 
 *** Claude 4.7 Models
 Starting with Claude 4.6, Anthropic model IDs are dateless but still pinned snapshots --- no date suffix is required.
@@ -87,16 +94,14 @@ Starting with Claude 4.6, Anthropic model IDs are dateless but still pinned snap
 | =AI_CLAUDE_MODEL_HAIKU_3= | claude-3-haiku-20240307 | Fast responses |
 
 *** Convenience Aliases
-These are re-pointed at the newest tier on each model refresh, so they float
-across generations. Pin an explicit =*_5= define instead if you need a fixed
-model.
+These move with a model refresh, so pin a versioned define if you need a fixed model. They are still on 5.0 (and Haiku 4.5): name a 5.5 or 5.6 define to get one.
 
 | Define                   | Points To                   | Description                  |
 |--------------------------+-----------------------------+------------------------------|
-| =AI_CLAUDE_MODEL_FABLE=  | =AI_CLAUDE_MODEL_FABLE_5=   | Latest Fable (most capable)  |
-| =AI_CLAUDE_MODEL_OPUS=   | =AI_CLAUDE_MODEL_OPUS_5=    | Latest Opus                  |
-| =AI_CLAUDE_MODEL_SONNET= | =AI_CLAUDE_MODEL_SONNET_5=  | Latest Sonnet (default)      |
-| =AI_CLAUDE_MODEL_HAIKU=  | =AI_CLAUDE_MODEL_HAIKU_4_5= | Latest Haiku (no Haiku 5)    |
+| =AI_CLAUDE_MODEL_FABLE=  | =AI_CLAUDE_MODEL_FABLE_5=   | Fable 5                      |
+| =AI_CLAUDE_MODEL_OPUS=   | =AI_CLAUDE_MODEL_OPUS_5=    | Opus 5                       |
+| =AI_CLAUDE_MODEL_SONNET= | =AI_CLAUDE_MODEL_SONNET_5=  | Sonnet 5 (default)           |
+| =AI_CLAUDE_MODEL_HAIKU=  | =AI_CLAUDE_MODEL_HAIKU_4_5= | Haiku 4.5                    |
 
 Note: =g-ir-scanner= skips a =#define= whose value is another =#define=, so
 these four aliases are *not* exported to GObject Introspection. Bindings
