@@ -94,14 +94,14 @@ Starting with Claude 4.6, Anthropic model IDs are dateless but still pinned snap
 | =AI_CLAUDE_MODEL_HAIKU_3= | claude-3-haiku-20240307 | Fast responses |
 
 *** Convenience Aliases
-These move with a model refresh, so pin a versioned define if you need a fixed model. They are still on 5.0 (and Haiku 4.5): name a 5.5 or 5.6 define to get one.
+Each is the newest model of its tier and moves with a model refresh, so pin a versioned define if you need a fixed model. =AI_CLAUDE_DEFAULT_MODEL= (=claude-sonnet-5=) does not follow them. Opus 5.6 and Fable 5.2 need an organization with 30-day data retention.
 
 | Define                   | Points To                   | Description                  |
 |--------------------------+-----------------------------+------------------------------|
-| =AI_CLAUDE_MODEL_FABLE=  | =AI_CLAUDE_MODEL_FABLE_5=   | Fable 5                      |
-| =AI_CLAUDE_MODEL_OPUS=   | =AI_CLAUDE_MODEL_OPUS_5=    | Opus 5                       |
-| =AI_CLAUDE_MODEL_SONNET= | =AI_CLAUDE_MODEL_SONNET_5=  | Sonnet 5 (default)           |
-| =AI_CLAUDE_MODEL_HAIKU=  | =AI_CLAUDE_MODEL_HAIKU_4_5= | Haiku 4.5                    |
+| =AI_CLAUDE_MODEL_FABLE=  | =AI_CLAUDE_MODEL_FABLE_5_2= | Fable 5.2 (most capable)     |
+| =AI_CLAUDE_MODEL_OPUS=   | =AI_CLAUDE_MODEL_OPUS_5_6=  | Opus 5.6                     |
+| =AI_CLAUDE_MODEL_SONNET= | =AI_CLAUDE_MODEL_SONNET_5_6= | Sonnet 5.6                  |
+| =AI_CLAUDE_MODEL_HAIKU=  | =AI_CLAUDE_MODEL_HAIKU_5_5= | Haiku 5.5                    |
 
 Note: =g-ir-scanner= skips a =#define= whose value is another =#define=, so
 these four aliases are *not* exported to GObject Introspection. Bindings
@@ -205,4 +205,4 @@ On [[file:../events.org][the event stream]] this provider reports text, thinking
 
 * Reasoning effort (0.19.0)
 
-=ai_client_set_effort_level()= turns on extended thinking for =claude-3-7= and later, with a =budget_tokens= of 1024 (low) to 64000 (max); =max_tokens= grows by the budget and the temperature is left out. See [[file:../effort-tools-local.org][effort-tools-local.org]].
+=ai_client_set_effort_level()= sets how hard the model thinks. Opus 4.7, 4.8 and every Claude 5 model get =output_config.effort= with adaptive thinking; =claude-3-7= to 4.6 get a =budget_tokens= of 1024 (low) to 64000 (max). Either way =max_tokens= grows to leave room for it. The newer models refuse a temperature, so none is sent to them. A reply the API refused has the stop reason =AI_STOP_REASON_CONTENT_FILTER=. See [[file:../effort-tools-local.org][effort-tools-local.org]].

@@ -22,6 +22,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
+#include <libsoup/soup.h>
 
 #include "ai-glib.h"
 #include "providers/ai-claude-code-client-internal.h"
@@ -175,6 +176,173 @@ test_claude_thinking(void)
 	g_assert_false(json_object_has_member(b, "thinking"));
 	g_assert_cmpint(json_object_get_int_member(b, "max_tokens"), ==, 4096);
 	g_assert_true(json_object_has_member(b, "temperature"));
+}
+
+/*
+ * Opus 4.7 and later take an effort level and answer 400 to a thinking
+ * budget or a temperature.  The older ones know only the budget.
+ */
+static void
+test_claude_adaptive(void)
+{
+	static const gchar *const adaptive[] = {
+		AI_CLAUDE_MODEL_OPUS, AI_CLAUDE_MODEL_SONNET, AI_CLAUDE_MODEL_HAIKU,
+		AI_CLAUDE_MODEL_FABLE, AI_CLAUDE_DEFAULT_MODEL, AI_CLAUDE_MODEL_OPUS_5,
+		AI_CLAUDE_MODEL_OPUS_4_7, "claude-opus-4-8", "claude-mythos-5-2",
+		"anthropic/claude-sonnet-5-5", "claude-opus-6"
+	};
+	static const gchar *const budget[] = {
+		AI_CLAUDE_MODEL_OPUS_4_6, AI_CLAUDE_MODEL_SONNET_4_6,
+		AI_CLAUDE_MODEL_HAIKU_4_5, AI_CLAUDE_MODEL_OPUS_4,
+		AI_CLAUDE_MODEL_SONNET_3_7, "some-local-model"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(adaptive); i++)
+	{
+		g_autoptr(AiClient) client = client_for(AI_PROVIDER_CLAUDE, adaptive[i], "xhigh");
+		g_autoptr(JsonObject) with = NULL;
+		g_autoptr(JsonObject) without = NULL;
+		JsonObject *thinking;
+
+		g_test_message("%s", adaptive[i]);
+		ai_client_set_temperature(client, 0.3);
+		with = request_for(client);
+		thinking = json_object_get_object_member(with, "thinking");
+		g_assert_cmpstr(json_object_get_string_member(thinking, "type"), ==, "adaptive");
+		g_assert_cmpstr(json_object_get_string_member(thinking, "display"), ==, "summarized");
+		g_assert_false(json_object_has_member(thinking, "budget_tokens"));
+		g_assert_cmpstr(json_object_get_string_member(
+			json_object_get_object_member(with, "output_config"), "effort"), ==, "xhigh");
+		g_assert_cmpint(json_object_get_int_member(with, "max_tokens"), ==, 32000 + 4096);
+		g_assert_false(json_object_has_member(with, "temperature"));
+
+		/* With no effort the model's own default applies, and still no temperature. */
+		ai_client_set_effort_level(client, NULL);
+		without = request_for(client);
+		g_assert_false(json_object_has_member(without, "thinking"));
+		g_assert_false(json_object_has_member(without, "output_config"));
+		g_assert_false(json_object_has_member(without, "temperature"));
+		g_assert_cmpint(json_object_get_int_member(without, "max_tokens"), ==, 4096);
+	}
+	for (i = 0; i < G_N_ELEMENTS(budget); i++)
+	{
+		g_autoptr(AiClient) client = client_for(AI_PROVIDER_CLAUDE, budget[i], "low");
+		g_autoptr(JsonObject) with = request_for(client);
+		JsonObject *thinking = json_object_get_object_member(with, "thinking");
+
+		g_test_message("%s", budget[i]);
+		g_assert_cmpstr(json_object_get_string_member(thinking, "type"), ==, "enabled");
+		g_assert_cmpint(json_object_get_int_member(thinking, "budget_tokens"), ==, 1024);
+		g_assert_false(json_object_has_member(with, "output_config"));
+	}
+}
+
+/* What the loopback server saw, and how the client's stream ended. */
+typedef struct
+{
+	GMainLoop  *loop;
+	JsonObject *request;
+	AiResponse *response;
+	GError     *error;
+} StreamSeen;
+
+/* Keeps the request body and answers with a reply the API refused. */
+static void
+on_stream_request(
+	SoupServer        *server,
+	SoupServerMessage *message,
+	const char        *path,
+	GHashTable        *query,
+	gpointer           user_data
+){
+	static const gchar reply[] =
+		"event: message_start\n"
+		"data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-5-6\"}}\n\n"
+		"event: message_delta\n"
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n"
+		"event: message_stop\n"
+		"data: {\"type\":\"message_stop\"}\n\n";
+	StreamSeen *seen = user_data;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	SoupMessageBody *body = soup_server_message_get_request_body(message);
+
+	(void)server; (void)path; (void)query;
+	g_assert_true(json_parser_load_from_data(parser, body->data, (gssize)body->length, NULL));
+	seen->request = json_object_ref(json_node_get_object(json_parser_get_root(parser)));
+	soup_server_message_set_status(message, 200, NULL);
+	soup_server_message_set_response(message, "text/event-stream", SOUP_MEMORY_STATIC,
+	                                 reply, sizeof(reply) - 1);
+}
+
+static void
+on_stream_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	StreamSeen *seen = user_data;
+
+	seen->response = ai_streamable_chat_stream_finish(AI_STREAMABLE(source), result, &seen->error);
+	g_main_loop_quit(seen->loop);
+}
+
+/* The streaming request is built by its own function; it says the same. */
+static void
+test_claude_adaptive_stream(void)
+{
+	g_autoptr(SoupServer) server = soup_server_new(NULL, NULL);
+	g_autoptr(AiConfig) config = ai_config_new_empty();
+	g_autoptr(AiClaudeClient) client = NULL;
+	g_autoptr(AiMessage) msg = ai_message_new_user("hello");
+	g_autofree gchar *base = NULL;
+	StreamSeen seen = { NULL, NULL, NULL, NULL };
+	GSList *uris;
+	GList *list;
+	JsonObject *thinking;
+
+	soup_server_add_handler(server, NULL, on_stream_request, &seen, NULL);
+	g_assert_true(soup_server_listen_local(server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, NULL));
+	uris = soup_server_get_uris(server);
+	base = g_strdup_printf("http://127.0.0.1:%d", g_uri_get_port(uris->data));
+	g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+
+	ai_config_set_api_key(config, AI_PROVIDER_CLAUDE, "test-key");
+	ai_config_set_base_url(config, AI_PROVIDER_CLAUDE, base);
+	client = ai_claude_client_new_with_config(config);
+	ai_client_set_model(AI_CLIENT(client), AI_CLAUDE_MODEL_OPUS);
+	ai_client_set_effort_level(AI_CLIENT(client), "max");
+	ai_client_set_temperature(AI_CLIENT(client), 0.3);
+
+	seen.loop = g_main_loop_new(NULL, FALSE);
+	list = g_list_append(NULL, msg);
+	ai_streamable_chat_stream_async(AI_STREAMABLE(client), list, NULL, 100000, NULL,
+	                                NULL, on_stream_done, &seen);
+	g_main_loop_run(seen.loop);
+	g_list_free(list);
+
+	g_assert_no_error(seen.error);
+	g_assert_true(json_object_get_boolean_member(seen.request, "stream"));
+	thinking = json_object_get_object_member(seen.request, "thinking");
+	g_assert_cmpstr(json_object_get_string_member(thinking, "type"), ==, "adaptive");
+	g_assert_false(json_object_has_member(thinking, "budget_tokens"));
+	g_assert_cmpstr(json_object_get_string_member(
+		json_object_get_object_member(seen.request, "output_config"), "effort"), ==, "max");
+	/* 100000 plus room to think would pass the model's limit. */
+	g_assert_cmpint(json_object_get_int_member(seen.request, "max_tokens"), ==, 128000);
+	g_assert_false(json_object_has_member(seen.request, "temperature"));
+	g_assert_cmpint(ai_response_get_stop_reason(seen.response), ==, AI_STOP_REASON_CONTENT_FILTER);
+
+	json_object_unref(seen.request);
+	g_object_unref(seen.response);
+	g_main_loop_unref(seen.loop);
+}
+
+/* A refused reply says so, instead of passing for an empty answer. */
+static void
+test_claude_refusal(void)
+{
+	g_assert_cmpint(ai_stop_reason_from_string("refusal"), ==, AI_STOP_REASON_CONTENT_FILTER);
 }
 
 /* ---- OpenAI and Grok -------------------------------------------------- */
@@ -488,6 +656,9 @@ main(int argc, char **argv)
 	g_test_add_func("/effort/property", test_effort_property);
 	g_test_add_func("/effort/ollama-think", test_ollama_think);
 	g_test_add_func("/effort/claude-thinking", test_claude_thinking);
+	g_test_add_func("/effort/claude-adaptive", test_claude_adaptive);
+	g_test_add_func("/effort/claude-adaptive-stream", test_claude_adaptive_stream);
+	g_test_add_func("/effort/claude-refusal", test_claude_refusal);
 	g_test_add_func("/effort/openai-reasoning", test_openai_reasoning);
 	g_test_add_func("/effort/grok-reasoning", test_grok_reasoning);
 	g_test_add_func("/effort/gemini-thinking", test_gemini_thinking);

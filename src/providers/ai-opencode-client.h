@@ -67,7 +67,7 @@ G_DECLARE_FINAL_TYPE(AiOpenCodeClient, ai_opencode_client, AI, OPENCODE_CLIENT, 
  * Unversioned Anthropic alias, retargeted to the newest tier on each
  * model refresh. Previously pointed at the now-retired Haiku 3.5.
  */
-#define AI_OPENCODE_MODEL_CLAUDE_HAIKU      AI_OPENCODE_MODEL_CLAUDE_HAIKU_4_5
+#define AI_OPENCODE_MODEL_CLAUDE_HAIKU      AI_OPENCODE_MODEL_CLAUDE_HAIKU_5_5
 
 /* OpenAI models */
 #define AI_OPENCODE_MODEL_GPT_4O            "openai/gpt-4o"

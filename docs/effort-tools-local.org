@@ -37,7 +37,8 @@ The CLI wrappers had their own =effort-level= property already (=AiCliClient=); 
 | Ollama             | =gpt-oss=                                                                                | low, medium, high    | ="think": "<level>"=                                  |
 | Ollama             | =qwen3=, =deepseek-r1=, =qwq=, =magistral=, =cogito=, =phi4-reasoning=, =granite3.3=, =deepseek-v3.1= | low, high            | ="think": false= (low) or =true= (high)               |
 | Ollama             | anything else                                                                            | none                 | nothing                                               |
-| Claude             | =claude-3-7= and later (not =claude-2=, =claude-3-*= before 3.7)                          | low … max            | ="thinking": {"type": "enabled", "budget_tokens": N}= |
+| Claude             | Opus 4.7, 4.8 and every Claude 5 model                                                    | low … max            | ="output_config": {"effort": "<level>"}= with ="thinking": {"type": "adaptive"}= |
+| Claude             | =claude-3-7= to 4.6 (not =claude-2=, =claude-3-*= before 3.7)                             | low … max            | ="thinking": {"type": "enabled", "budget_tokens": N}= |
 | OpenAI             | =o1=, =o3=, =o4=, =gpt-5= families                                                        | low, medium, high    | ="reasoning_effort"=                                  |
 | Grok               | =grok-3-mini=                                                                            | low, high            | ="reasoning_effort"=                                  |
 | Gemini             | =gemini-2.5=, =gemini-3=, =gemini-*-latest=                                               | low … max            | =generationConfig.thinkingConfig.thinkingBudget=      |
@@ -55,7 +56,9 @@ When the chosen level is not one the model takes, the request carries the neares
 
 ** Side effects on the request
 
-- Claude: the thinking budget is spent out of =max_tokens=, so =max_tokens= becomes budget + the answer the caller asked for. The budgets are low 1024, medium 4096, high 16000, xhigh 32000, max 64000. Thinking refuses any temperature but 1, so =temperature= is left out while thinking is on. Thinking blocks in the reply are skipped; the text is unchanged.
+- Claude: thinking is spent out of =max_tokens=, so with an effort =max_tokens= becomes the answer the caller asked for plus room to think: low 1024, medium 4096, high 16000, xhigh 32000, max 64000. That room is also the =budget_tokens= of the models up to 4.6. For the newer ones =max_tokens= stops at 128000, their limit. Thinking blocks in the reply are skipped; the text is unchanged.
+- Claude and temperature: a thinking budget refuses any temperature but 1, so =temperature= is left out beside one. Opus 4.7, 4.8 and every Claude 5 model refuse it always, so for them it is never sent, whatever =ai_client_set_temperature()= was given.
+- Claude 5 with no effort set: the model thinks anyway, at its own default level, and that comes out of the caller's =max_tokens= unchanged. A very small =max_tokens= can be used up before any text; set an effort (="low"=) to get room for it.
 - OpenAI reasoning models take =max_completion_tokens= instead of =max_tokens= and refuse a temperature, so both change with the effort. =xhigh= and =max= are sent as ="high"=.
 - Gemini: budgets low 1024, medium 4096, high 16384, xhigh 24576, max 32768.
 - Ollama: thinking models return their reasoning separately; the response text is unchanged.

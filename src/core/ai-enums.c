@@ -255,7 +255,7 @@ ai_stop_reason_from_string(const gchar *str)
     {
         return AI_STOP_REASON_TOOL_USE;
     }
-    else if (g_strcmp0(str, "content_filter") == 0)
+    else if (g_strcmp0(str, "content_filter") == 0 || g_strcmp0(str, "refusal") == 0)
     {
         return AI_STOP_REASON_CONTENT_FILTER;
     }

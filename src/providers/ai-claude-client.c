@@ -9,6 +9,8 @@
 
 #include "config.h"
 
+#include <string.h>
+
 #include "providers/ai-claude-client.h"
 #include "core/ai-json-util.h"
 #include "core/ai-error.h"
@@ -107,15 +109,56 @@ ai_claude_client_set_property(
     }
 }
 
+/* The most output tokens an adaptive-thinking model may be asked for. */
+#define CLAUDE_ADAPTIVE_MAX_TOKENS (128000)
+
 /*
- * claude_thinking_budget:
+ * claude_model_is_adaptive:
  *
- * The `thinking.budget_tokens` for an effort level.  The API's floor is
- * 1024, and the budget counts against max_tokens, so the caller raises
- * max_tokens above it (claude_effective_max_tokens()).
+ * Whether @model decides for itself how much to think.  Claude Opus 4.7
+ * and 4.8 and every model of the Claude 5 generation take an effort level
+ * and refuse, with a 400, both `thinking.budget_tokens` and a temperature
+ * other than 1.  The models up to 4.6 take a budget.
+ *
+ * The older models are the ones listed, so a Claude released after this
+ * was written is treated as a new one.  A name that is not Claude's (a
+ * compatible server behind another base URL) keeps the budget.
+ */
+static gboolean
+claude_model_is_adaptive(const gchar *model)
+{
+    static const gchar *const budget_models[] = {
+        "claude-2", "claude-instant", "claude-3",
+        "claude-opus-4", "claude-sonnet-4", "claude-haiku-4", NULL
+    };
+    const gchar *name;
+    guint i;
+
+    /* A gateway may put something in front: "anthropic/claude-...". */
+    name = model != NULL ? strstr(model, "claude-") : NULL;
+    if (name == NULL)
+        return FALSE;
+    if (g_str_has_prefix(name, "claude-opus-4-7") ||
+        g_str_has_prefix(name, "claude-opus-4-8"))
+        return TRUE;
+    for (i = 0; budget_models[i] != NULL; i++)
+    {
+        if (g_str_has_prefix(name, budget_models[i]))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/*
+ * claude_thinking_tokens:
+ *
+ * How many tokens of thinking to allow for at an effort level: the
+ * `thinking.budget_tokens` of a model that takes one, and the room left
+ * for thinking in max_tokens for every model.  The API's floor for a
+ * budget is 1024.
  */
 static gint
-claude_thinking_budget(AiEffortLevel level)
+claude_thinking_tokens(AiEffortLevel level)
 {
     switch (level)
     {
@@ -131,11 +174,12 @@ claude_thinking_budget(AiEffortLevel level)
 /*
  * claude_add_max_tokens_and_thinking:
  *
- * Writes max_tokens and, when an effort applies to @model, the thinking
- * object.  With thinking on, max_tokens is the budget plus the answer the
- * caller asked for, since the budget is spent out of max_tokens.  Returns
- * whether thinking was enabled, because the API then refuses a
- * temperature other than 1.
+ * Writes max_tokens and, when an effort applies to @model, how hard to
+ * think: `thinking.budget_tokens` for the older models, adaptive thinking
+ * with `output_config.effort` for the newer ones.  Thinking is spent out
+ * of max_tokens on both, so with an effort max_tokens is the answer the
+ * caller asked for plus room to think.  Returns whether an effort was
+ * sent.
  */
 static gboolean
 claude_add_max_tokens_and_thinking(
@@ -145,8 +189,9 @@ claude_add_max_tokens_and_thinking(
     gint         max_tokens
 ){
     AiEffortLevel level;
+    gboolean adaptive;
     gint answer;
-    gint budget;
+    gint room;
 
     answer = max_tokens > 0 ? max_tokens : 4096;
     if (!ai_client_effort_for_request_internal(client, model, &level))
@@ -156,18 +201,63 @@ claude_add_max_tokens_and_thinking(
         return FALSE;
     }
 
-    budget = claude_thinking_budget(level);
+    adaptive = claude_model_is_adaptive(model);
+    room = claude_thinking_tokens(level);
     json_builder_set_member_name(builder, "max_tokens");
-    json_builder_add_int_value(builder, budget + answer);
+    /* Never past the model's limit, unless the caller already was. */
+    if (adaptive && room > CLAUDE_ADAPTIVE_MAX_TOKENS - answer)
+        json_builder_add_int_value(builder, MAX(answer, CLAUDE_ADAPTIVE_MAX_TOKENS));
+    else
+        json_builder_add_int_value(builder, room + answer);
 
     json_builder_set_member_name(builder, "thinking");
     json_builder_begin_object(builder);
     json_builder_set_member_name(builder, "type");
-    json_builder_add_string_value(builder, "enabled");
-    json_builder_set_member_name(builder, "budget_tokens");
-    json_builder_add_int_value(builder, budget);
+    json_builder_add_string_value(builder, adaptive ? "adaptive" : "enabled");
+    if (adaptive)
+    {
+        /* Left out, the thinking arrives as empty text. */
+        json_builder_set_member_name(builder, "display");
+        json_builder_add_string_value(builder, "summarized");
+    }
+    else
+    {
+        json_builder_set_member_name(builder, "budget_tokens");
+        json_builder_add_int_value(builder, room);
+    }
     json_builder_end_object(builder);
+
+    if (adaptive)
+    {
+        json_builder_set_member_name(builder, "output_config");
+        json_builder_begin_object(builder);
+        json_builder_set_member_name(builder, "effort");
+        json_builder_add_string_value(builder, ai_effort_level_to_string(level));
+        json_builder_end_object(builder);
+    }
     return TRUE;
+}
+
+/*
+ * claude_add_temperature:
+ *
+ * Writes the temperature when the request may carry one: not beside a
+ * thinking budget, and never to an adaptive model.
+ */
+static void
+claude_add_temperature(
+    JsonBuilder *builder,
+    AiClient    *client,
+    const gchar *model,
+    gboolean     thinking
+){
+    gdouble temperature;
+
+    temperature = ai_client_get_temperature(client);
+    if (temperature == 1.0 || thinking || claude_model_is_adaptive(model))
+        return;
+    json_builder_set_member_name(builder, "temperature");
+    json_builder_add_double_value(builder, temperature);
 }
 
 /*
@@ -201,7 +291,7 @@ ai_claude_client_build_request(
     json_builder_set_member_name(builder, "model");
     json_builder_add_string_value(builder, model);
 
-    /* Max tokens, and the thinking budget when an effort applies */
+    /* Max tokens, and how hard to think when an effort applies */
     thinking = claude_add_max_tokens_and_thinking(builder, client, model, max_tokens);
 
     /* System prompt */
@@ -242,15 +332,7 @@ ai_claude_client_build_request(
         json_builder_end_array(builder);
     }
 
-    /* Temperature (thinking requires the default of 1) */
-    {
-        gdouble temp = ai_client_get_temperature(client);
-        if (temp != 1.0 && !thinking)
-        {
-            json_builder_set_member_name(builder, "temperature");
-            json_builder_add_double_value(builder, temp);
-        }
-    }
+    claude_add_temperature(builder, client, model, thinking);
 
     json_builder_end_object(builder);
 
@@ -1440,7 +1522,7 @@ ai_claude_client_build_stream_request(
     json_builder_set_member_name(builder, "model");
     json_builder_add_string_value(builder, model);
 
-    /* Max tokens, and the thinking budget when an effort applies */
+    /* Max tokens, and how hard to think when an effort applies */
     thinking = claude_add_max_tokens_and_thinking(builder, client, model, max_tokens);
 
     /* Enable streaming */
@@ -1485,15 +1567,7 @@ ai_claude_client_build_stream_request(
         json_builder_end_array(builder);
     }
 
-    /* Temperature (thinking requires the default of 1) */
-    {
-        gdouble temp = ai_client_get_temperature(client);
-        if (temp != 1.0 && !thinking)
-        {
-            json_builder_set_member_name(builder, "temperature");
-            json_builder_add_double_value(builder, temp);
-        }
-    }
+    claude_add_temperature(builder, client, model, thinking);
 
     json_builder_end_object(builder);
 

@@ -101,12 +101,14 @@ G_DECLARE_FINAL_TYPE(AiClaudeClient, ai_claude_client, AI, CLAUDE_CLIENT, AiClie
 /*
  * Convenience aliases
  *
- * These stay on 5.0 and Haiku 4.5; name a 5.5 or 5.6 define to get one.
+ * Each is the newest model of its tier and moves with a model refresh;
+ * AI_CLAUDE_DEFAULT_MODEL does not follow them. Opus 5.6 and Fable 5.2 need
+ * an organization with 30-day data retention.
  */
-#define AI_CLAUDE_MODEL_FABLE           AI_CLAUDE_MODEL_FABLE_5
-#define AI_CLAUDE_MODEL_OPUS            AI_CLAUDE_MODEL_OPUS_5
-#define AI_CLAUDE_MODEL_SONNET          AI_CLAUDE_MODEL_SONNET_5
-#define AI_CLAUDE_MODEL_HAIKU           AI_CLAUDE_MODEL_HAIKU_4_5
+#define AI_CLAUDE_MODEL_FABLE           AI_CLAUDE_MODEL_FABLE_5_2
+#define AI_CLAUDE_MODEL_OPUS            AI_CLAUDE_MODEL_OPUS_5_6
+#define AI_CLAUDE_MODEL_SONNET          AI_CLAUDE_MODEL_SONNET_5_6
+#define AI_CLAUDE_MODEL_HAIKU           AI_CLAUDE_MODEL_HAIKU_5_5
 
 /**
  * AI_CLAUDE_API_VERSION:
