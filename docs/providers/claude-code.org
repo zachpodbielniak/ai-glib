@@ -449,8 +449,13 @@ When a hook refuses =CLAUDE_CODE_STOP_HOOK_BLOCK_CAP= drafts in a row (nine
 by default; a tool call resets the count), Claude Code ends the turn
 itself with a =system= =notification= keyed =stop-hook-block-cap= and an
 empty ="result"=.  With =drop-refused-drafts= that turn has no text at
-all, since no draft was accepted.  Both the streamed and
-the non-streaming path log it as a message naming the session.
+all, since no draft was accepted, and the asynchronous path does not
+re-prompt for a summary.  Every path logs it as a message naming the
+session, and sets =AiResponse:stop-hook-capped= (since 0.25.9), so a
+consumer with no text to send can say why: check
+=ai_response_get_stop_hook_capped()= and that the response has no text.
+With drafts kept the property is set too, and the drafts are the reply.
+A sub-agent's own cap (a line with =parent_tool_use_id=) is only logged.
 
 Text on a =user= line is the CLI's or a hook's, never the model's, so it is
 not emitted as =AI_EVENT_TEXT_DELTA= (it was until 0.25.8: a watcher read

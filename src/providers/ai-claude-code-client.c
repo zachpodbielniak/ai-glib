@@ -1861,8 +1861,14 @@ cc_run_state(AiResponse *response)
  * then has no reply at all, so it is said out loud, on every path; a
  * message, not a warning, because a hook that never accepts is the
  * caller's setup, not a bug here.
+ *
+ * A line with parent_tool_use_id set is a sub-agent's hook: it is logged,
+ * and says nothing about the reply the main turn is writing.
+ *
+ * Returns: %TRUE when @obj says this turn was ended that way, for the
+ *          response's #AiResponse:stop-hook-capped
  */
-static void
+static gboolean
 cc_note_block_cap(
     JsonObject  *obj,
     const gchar *subtype
@@ -1870,11 +1876,13 @@ cc_note_block_cap(
     if (g_strcmp0(subtype, "notification") != 0 ||
         g_strcmp0(ai_json_get_string(obj, "key", NULL),
                   "stop-hook-block-cap") != 0)
-        return;
+        return FALSE;
 
     g_message("claude-code: session %s: stop-hook-block-cap: %s",
               ai_json_get_string(obj, "session_id", "(unknown)"),
               ai_json_get_string(obj, "text", ""));
+
+    return ai_json_get_string(obj, "parent_tool_use_id", NULL) == NULL;
 }
 
 /*
@@ -2157,6 +2165,8 @@ cc_response_add_texts(
  *            (cc_message_is_session_limit()), as cc_note_session_limit()
  *            notes it on the stream
  * @session_limit_reset: its reset, Unix seconds, or 0 when not stated
+ * @stop_hook_capped: a Stop hook's refusals ended a turn
+ *            (cc_note_block_cap())
  *
  * Built by cc_transcript_read(), which touches nothing but the output it
  * is given, so it can run on a worker thread: a transcript holds every
@@ -2169,6 +2179,7 @@ struct _CcTranscript
     GPtrArray *texts;
     gboolean   session_limited;
     gint64     session_limit_reset;
+    gboolean   stop_hook_capped;
     gint       compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
 };
 
@@ -2239,7 +2250,8 @@ cc_transcript_take_line(
     }
     else if (g_strcmp0(type, "system") == 0)
     {
-        cc_note_block_cap(obj, ai_json_get_string(obj, "subtype", NULL));
+        if (cc_note_block_cap(obj, ai_json_get_string(obj, "subtype", NULL)))
+            transcript->stop_hook_capped = TRUE;
 
         /* The CLI saying it compacted; reported with the result. */
         if (g_strcmp0(ai_json_get_string(obj, "subtype", NULL),
@@ -2490,6 +2502,7 @@ cc_response_from_transcript(
     session_id = ai_json_get_string(obj, "session_id", "");
     response = ai_response_new(session_id, ai_cli_client_get_model(client));
     ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+    ai_response_set_stop_hook_capped(response, transcript->stop_hook_capped);
 
     /* Store session ID for continuity - ONLY if persistence is enabled */
     if (session_id[0] != '\0' && ai_cli_client_get_session_persistence(client))
@@ -2943,7 +2956,8 @@ ai_claude_code_client_parse_stream_events(
             cc_run_state(response)->compact_pre_tokens =
                 cc_compact_pre_tokens(obj);
 
-        cc_note_block_cap(obj, subtype);
+        if (cc_note_block_cap(obj, subtype) && response != NULL)
+            ai_response_set_stop_hook_capped(response, TRUE);
         cc_emit_system_status(obj, subtype, out_events);
     }
     else if (g_strcmp0(type, "assistant") == 0)
@@ -4383,8 +4397,13 @@ chat_turn_settle(
      * If the AI only made tool calls without synthesizing text, attempt
      * a follow-up prompt asking it to summarize; fall back to the generic
      * tool_summary message if the retry can't start.
+     *
+     * Not for a turn whose every draft a Stop hook refused: it did write
+     * text, and a summary of it, or a line saying there was none, would
+     * put words in the reply that the hook never accepted (VENTURE #975).
      */
     if (ai_response_get_content_blocks(response) == NULL &&
+        !ai_response_get_stop_hook_capped(response) &&
         data->client->last_tool_summary != NULL)
     {
         if (attempt_text_retry(data->client, data->task,

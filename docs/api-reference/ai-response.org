@@ -249,6 +249,49 @@ Sets the session total. Providers call this; consumers read it.
 - =self=: an AiResponse
 - =session_cost_micros=: the session total in micro-dollars, or *-1*
 
+--------------
+
+*** ai_response_get_stop_hook_capped
+#+begin_src C
+gboolean
+ai_response_get_stop_hook_capped(AiResponse *self);
+#+end_src
+
+Whether the CLI ended a turn of this run itself, because a =Stop= hook had
+refused as many drafts in a row as it allows. Only =AiClaudeCodeClient=
+reports it. It says how a turn ended, not that there is no reply: with
+=drop-refused-drafts= on, a capped response that has no text is a turn
+whose every draft was refused, and text it does have was accepted in
+another turn of the same run. Also the property =stop-hook-capped=.
+
+*Parameters:*
+
+- =self=: an AiResponse
+
+*Returns:* =TRUE= if the hook's refusals ended a turn
+
+/Since 0.25.9./
+
+--------------
+
+*** ai_response_set_stop_hook_capped
+#+begin_src C
+void
+ai_response_set_stop_hook_capped(
+    AiResponse *self,
+    gboolean    stop_hook_capped
+);
+#+end_src
+
+Records it. The client that parses the run calls this; consumers read it.
+
+*Parameters:*
+
+- =self=: an AiResponse
+- =stop_hook_capped=: whether a =Stop= hook's refusals ended a turn
+
+/Since 0.25.9./
+
 ** Example
 #+begin_src C
 #include <ai-glib.h>

@@ -2539,6 +2539,96 @@ test_drop_refused_drafts_block_cap_sync(void)
 	g_object_unref(result.response);
 }
 
+/*
+ * The cap is data on the response, on every path (VENTURE #975): a
+ * consumer that sends nothing for an empty reply can say why.
+ */
+typedef struct
+{
+	const gchar *path;
+	TurnMode mode;
+	gboolean drop;
+} CapTurn;
+
+static const CapTurn cap_turns[] = {
+	{ "/ai-glib/claude-code-client/stop-hook-capped/drop/sync", TURN_SYNC, TRUE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/drop/chat", TURN_CHAT, TRUE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/drop/stream", TURN_STREAM, TRUE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/keep/sync", TURN_SYNC, FALSE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/keep/chat", TURN_CHAT, FALSE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/keep/stream", TURN_STREAM, FALSE }
+};
+
+static void
+test_stop_hook_capped(gconstpointer data)
+{
+	const CapTurn *turn = data;
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autofree gchar *recording = NULL;
+	g_autofree gchar *text = NULL;
+	guint runs;
+
+	g_assert_true(g_file_get_contents(
+		"tests/fixtures/claude-code-stop-hook-block-cap.jsonl",
+		&recording, NULL, NULL));
+
+	g_object_set(client, "drop-refused-drafts", turn->drop, NULL);
+	runs = run_fake_turn_on(client, turn->mode, recording, 0, &result);
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	g_assert_true(ai_response_get_stop_hook_capped(result.response));
+
+	/* Kept, the drafts are the reply; dropped, there is none, and the
+	 * asynchronous path asks for no summary of them (one run). */
+	text = ai_response_get_text(result.response);
+	if (turn->drop)
+		g_assert_null(text);
+	else
+		g_assert_nonnull(text);
+	g_assert_cmpuint(runs, ==, 1);
+	g_object_unref(result.response);
+}
+
+/*
+ * A refusal that was answered is no cap, and neither is a sub-agent's
+ * own hook giving up: that is not about this reply.
+ */
+static void
+test_stop_hook_not_capped(gconstpointer data)
+{
+	const TextTurn *turn = data;
+	const gchar *transcripts[] = {
+		TURN_TEXT_STOP_HOOK,
+		TURN_TEXT_INIT
+		"{\"type\":\"system\",\"subtype\":\"notification\","
+		"\"key\":\"stop-hook-block-cap\",\"text\":\"inner\","
+		"\"parent_tool_use_id\":\"toolu_9\"}\n"
+		TURN_TEXT_RESULT("")
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(transcripts); i++)
+	{
+		g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+		TurnResult result = { FALSE, NULL, NULL };
+
+		g_object_set(client, "drop-refused-drafts", TRUE, NULL);
+		run_fake_turn_on(client, turn->mode, transcripts[i], 0, &result);
+
+		g_assert_no_error(result.error);
+		g_assert_nonnull(result.response);
+		g_assert_false(ai_response_get_stop_hook_capped(result.response));
+		g_object_unref(result.response);
+	}
+}
+
+static const TextTurn not_capped_turns[] = {
+	{ "/ai-glib/claude-code-client/stop-hook-capped/not/sync", TURN_SYNC },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/not/stream", TURN_STREAM }
+};
+
 static void
 test_drop_refused_drafts_default(void)
 {
@@ -2945,6 +3035,13 @@ main(
 			                     test_turn_text_drop_refused);
 		g_test_add_func("/ai-glib/claude-code-client/drop-refused-drafts-block-cap-sync",
 		                test_drop_refused_drafts_block_cap_sync);
+		for (i = 0; i < G_N_ELEMENTS(cap_turns); i++)
+			g_test_add_data_func(cap_turns[i].path, &cap_turns[i],
+			                     test_stop_hook_capped);
+		for (i = 0; i < G_N_ELEMENTS(not_capped_turns); i++)
+			g_test_add_data_func(not_capped_turns[i].path,
+			                     &not_capped_turns[i],
+			                     test_stop_hook_not_capped);
 		g_test_add_func("/ai-glib/claude-code-client/drop-refused-drafts-default",
 		                test_drop_refused_drafts_default);
 		for (i = 0; i < G_N_ELEMENTS(stop_hook_turns); i++)

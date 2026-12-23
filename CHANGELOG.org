@@ -4,6 +4,14 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* Unreleased
+
+** Added
+- =AiResponse:stop-hook-capped= and =ai_response_get_stop_hook_capped()=: Claude Code ended a turn of the run itself because a =Stop= hook had refused too many drafts in a row (VENTURE #975).  With =drop-refused-drafts= on, a capped response with no text is a turn whose every draft was refused.
+
+** Fixed
+- Claude Code: =ai_provider_chat_async()= no longer asks for a summary, nor answers "(completed tool operations ...)", when a =Stop= hook refused every draft and =drop-refused-drafts= is on.  Like the other two paths it returns no text.
+
 * 0.25.8 - 2026-12-23
 
 ** Added

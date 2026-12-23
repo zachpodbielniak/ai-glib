@@ -120,6 +120,15 @@ ai_response_set_session_cost_micros(
     gint64      session_cost_micros
 );
 
+gboolean
+ai_response_get_stop_hook_capped(AiResponse *self);
+
+void
+ai_response_set_stop_hook_capped(
+    AiResponse *self,
+    gboolean    stop_hook_capped
+);
+
 GList *
 ai_response_get_content_blocks(AiResponse *self);
 
