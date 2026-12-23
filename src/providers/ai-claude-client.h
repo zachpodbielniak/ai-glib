@@ -29,7 +29,7 @@ G_DECLARE_FINAL_TYPE(AiClaudeClient, ai_claude_client, AI, CLAUDE_CLIENT, AiClie
  *
  * The default model for Claude clients.
  */
-#define AI_CLAUDE_DEFAULT_MODEL "claude-sonnet-5"
+#define AI_CLAUDE_DEFAULT_MODEL "claude-sonnet-5-6"
 
 /*
  * Claude 5 Models (Latest)
@@ -101,9 +101,9 @@ G_DECLARE_FINAL_TYPE(AiClaudeClient, ai_claude_client, AI, CLAUDE_CLIENT, AiClie
 /*
  * Convenience aliases
  *
- * Each is the newest model of its tier and moves with a model refresh;
- * AI_CLAUDE_DEFAULT_MODEL does not follow them. Opus 5.6 and Fable 5.2 need
- * an organization with 30-day data retention.
+ * Each is the newest model of its tier and moves with a model refresh, and
+ * AI_CLAUDE_DEFAULT_MODEL with them. Opus 5.6 and Fable 5.2 need an
+ * organization with 30-day data retention.
  */
 #define AI_CLAUDE_MODEL_FABLE           AI_CLAUDE_MODEL_FABLE_5_2
 #define AI_CLAUDE_MODEL_OPUS            AI_CLAUDE_MODEL_OPUS_5_6

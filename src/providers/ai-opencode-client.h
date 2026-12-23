@@ -29,7 +29,7 @@ G_DECLARE_FINAL_TYPE(AiOpenCodeClient, ai_opencode_client, AI, OPENCODE_CLIENT, 
  *
  * The default model for OpenCode clients.
  */
-#define AI_OPENCODE_DEFAULT_MODEL "anthropic/claude-sonnet-5"
+#define AI_OPENCODE_DEFAULT_MODEL "anthropic/claude-sonnet-5-6"
 
 /*
  * OpenCode CLI model identifiers.
