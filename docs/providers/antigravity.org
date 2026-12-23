@@ -9,7 +9,7 @@ permissions and sandbox.
 |---------------+--------------------------------|
 | Type          | =AI_PROVIDER_ANTIGRAVITY=      |
 | Name          | "Antigravity"                  |
-| Default Model | =gemini-3.7-flash-high=        |
+| Default Model | =gemini-4-neon-high=           |
 | Interface     | CLI (subprocess)               |
 | Binary        | =agy=                          |
 | Aliases       | =antigravity=, =agy=           |
@@ -31,6 +31,7 @@ rather than falling back.
 
 | Define                                          | Model ID                   |
 |-------------------------------------------------+----------------------------|
+| =AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_HIGH=       | =gemini-4-neon-high=       |
 | =AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_HIGH=    | =gemini-3.7-flash-high=    |
 | =AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_MEDIUM=  | =gemini-3.7-flash-medium=  |
 | =AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_LOW=     | =gemini-3.7-flash-low=     |
@@ -89,7 +90,7 @@ Inherited from [[../api-reference/ai-cli-client.org][=AiCliClient=]]:
 | Property              | Type    | Default                    | Effect                                                  |
 |-----------------------+---------+----------------------------+---------------------------------------------------------|
 | =config=              | object  | NULL                       | An =AiConfig= to construct from                         |
-| =model=               | string  | =gemini-3.7-flash-high=    | =--model=                                               |
+| =model=               | string  | =gemini-4-neon-high=       | =--model=                                               |
 | =system-prompt=       | string  | NULL                       | Inlined into stdin on a fresh session                   |
 | =max-tokens=          | int     | 4096                       | *Ignored* — agy has no such flag                        |
 | =executable-path=     | string  | NULL                       | Explicit binary path; overrides =AGY_PATH= and =$PATH=  |
@@ -386,11 +387,11 @@ A terminal chat status of =SUCCESS= alone is insufficient: the image tool may ha
 
 The protocol follows [[https://antigravity.google/docs/cli/headless/][Antigravity's headless mode documentation]]; artifact behavior was checked against the locally installed CLI on 2026-09-11.
 
-When the selected agent model ends in =-low=, =-medium= or =-high=, that encoded effort takes precedence and the adapter omits =--effort=. This avoids agy rejecting the high default model together with the base client's medium default. For other model names, the normal =effort-level= property is forwarded.
+When the selected agent model ends in =-low=, =-medium=, =-high= or =-xhigh=, that encoded effort takes precedence and the adapter omits =--effort=. This avoids agy rejecting the high default model together with the base client's medium default. For other model names, the normal =effort-level= property is forwarded.
 
 * Tools off: not supported
 
-=ai_cli_client_can_disable_tools()= is =FALSE=, so with =tools-disabled= set every run is refused before agy starts. agy 1.2.1 has no tool list, deny rule or no-MCP option: =--mode= takes =accept-edits= or =plan=, and plan mode still reads files. Its backend protocol cannot be checked against a local stub. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+=ai_cli_client_can_disable_tools()= is =TRUE= from agy 1.6.2. With =tools-disabled= set, agy runs as a generated agent whose tool list is empty, and settings with deny rules back that up. An older agy refuses the options and does not start. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
 
 * Confined tools (=confine-tools=, Since 0.23.0)
 

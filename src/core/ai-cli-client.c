@@ -6266,10 +6266,12 @@ ai_cli_user_event(GList *messages, const gchar *text, const gchar *uuid)
  * --strict-mcp-config --disable-slash-commands` and a Read deny rule;
  * claude-tmux also guards the pasted prompt), OpenCode (an agent of its
  * own with every tool off and every permission denied) and Grok Build
- * (an emptied tool list and `--deny '*'`).  Codex, Cursor, Antigravity
- * and ACP either have no switch that removes every tool or run tools the
- * client is not asked about, so they answer %FALSE, and a host that
- * needs tools off should not offer them.  docs/effort-tools-local.org
+ * (an emptied tool list and `--deny '*'`).  Since 0.26.0 Codex (a model
+ * catalog that declares no tool, and every tool feature disabled) and
+ * Antigravity (an agent whose tool list is empty, plus deny rules) do
+ * too.  Cursor and ACP either have no switch that removes every tool or
+ * run tools the client is not asked about, so they answer %FALSE, and a
+ * host that needs tools off should not offer them.  docs/effort-tools-local.org
  * has the flags, the CLI versions they were checked against, and why.
  *
  * Returns: %TRUE when tools-disabled is honoured

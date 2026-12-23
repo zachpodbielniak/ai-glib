@@ -29,7 +29,7 @@ These implement =AiMediaGenerator= rather than =AiProvider=: no chat, a queued j
 | [[file:claude-code-tmux.org][Claude Code (tmux)]] | =AiClaudeTmuxClient= | =CLAUDE_CODE_PATH= (optional) | sonnet                             |
 | [[file:opencode.org][OpenCode]]                   | =AiOpenCodeClient=   | =OPENCODE_PATH= (optional)    | anthropic/claude-sonnet-5          |
 | [[file:grok-build.org][Grok Build]]              | =AiGrokBuildClient=  | =GROK_PATH= (optional)        | grok-4.7                           |
-| [[file:antigravity.org][Antigravity]]            | =AiAntigravityClient= | =AGY_PATH= (optional)        | gemini-3.7-flash-high              |
+| [[file:antigravity.org][Antigravity]]            | =AiAntigravityClient= | =AGY_PATH= (optional)        | gemini-4-neon-high              |
 | [[file:cursor.org][Cursor]]                  | =AiCursorClient=      | =CURSOR_AGENT_PATH= / =CURSOR_PATH= | auto                          |
 | [[file:codex-cli.org][Codex CLI]]                | =AiCodexCliClient=    | =CODEX_PATH= (optional)       | gpt-6-astra                        |
 | [[file:acp.org][ACP agent]]                   | =AiAcpClient=         | =AI_ACP_COMMAND= (or =command=) | default (the agent's own)        |

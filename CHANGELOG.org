@@ -4,6 +4,20 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.25.4 - 2026-12-22
+
+** Added
+- Codex and Antigravity can run with every tool off: =ai_cli_client_can_disable_tools()= is now =TRUE= for both.  Codex (0.180.0 or later) gets a generated model catalog that declares no tool, plus every tool feature disabled; agy (1.6.2 or later) runs as an agent with an empty tool list, with deny rules behind it.  Tests in =tests/test-cli-tools-off.c=.  See =docs/effort-tools-local.org=, "Tools-off CLI agents".
+- =ai_usage_set_cache_tokens()=, =ai_usage_get_cache_read_tokens()= and =ai_usage_get_cache_write_tokens()=: the cached part of a run's input, -1 when the CLI did not report it.  Codex's input count includes its cached input; Claude Code's does not.
+- The Antigravity models =gemini-4-neon-xhigh=, =-high=, =-medium= and =-low=.
+
+** Changed
+- Antigravity's default model is =gemini-4-neon-high=.  agy 1.6.2 no longer has =gemini-3.7-flash-high=, so a client with no model set failed.
+
+** Fixed
+- Antigravity: no =--effort= is sent with a model id that names its effort (=...-high=), which agy refuses.  Test =test_antigravity_argv_effort_in_model=.
+- Refused and sub-agent tool steps of Antigravity are emitted as events.
+
 * 0.25.3 - 2026-12-20
 
 ** Fixed

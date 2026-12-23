@@ -26,6 +26,7 @@
 
 #include "providers/ai-antigravity-client.h"
 #include "providers/ai-antigravity-client-internal.h"
+#include "core/ai-cli-tools-off-private.h"
 #include "core/ai-cli-client-private.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-json-util.h"
@@ -73,6 +74,9 @@ struct _AiAntigravityClient
 	/* Cached summary for the re-prompt fallback when the model
 	 * produces no text (empty "response" with tool use only). */
 	gchar   *last_tool_summary;
+
+	/* tools-disabled: the agent a tool-free run is started as. */
+	AiCliToolsOff tools_off;
 };
 
 /*
@@ -249,6 +253,18 @@ mode_is_valid(const gchar *mode)
 }
 
 /*
+ * Whether a model id names its effort, as "gemini-3.7-flash-high" does.  agy
+ * refuses such an id together with --effort, and the default model is one.
+ */
+static gboolean
+agy_model_names_effort(const gchar *model)
+{
+	return g_str_has_suffix(model, "-high") || g_str_has_suffix(model, "-xhigh") ||
+	       g_str_has_suffix(model, "-medium") ||
+	       g_str_has_suffix(model, "-low");
+}
+
+/*
  * Map an #AiCliClient:effort-level string onto what agy accepts.
  *
  * agy takes exactly low/medium/high. #AiEffortLevel also has "xhigh"
@@ -366,14 +382,29 @@ emit_print_timeout(AiAntigravityClient *self, GPtrArray *args,
 	g_ptr_array_add(args, g_strdup(value));
 }
 
+/* Every kind of permission rule agy 1.6.2 has.  It ignores a rule of a
+ * kind it does not know, with a warning. */
+#define AGY_NO_TOOLS_SETTINGS \
+	"{\"permissions\":{\"allow\":[],\"deny\":[\"command(*)\"," \
+	"\"read_file(*)\",\"write_file(*)\",\"mcp(*)\",\"read_url(*)\"," \
+	"\"execute_url(*)\"]}}"
+
 /*
  * Session-independent knobs shared by the one-shot and re-prompt argv
  * builders. A retry that dropped --sandbox or --agent would run under
  * different rules than the turn it is summarising.
  */
-static void
+static gboolean
+emit_no_tools_args(AiAntigravityClient *self, GPtrArray *args);
+
+static gboolean
 emit_session_args(AiAntigravityClient *self, GPtrArray *args)
 {
+	/* The caller's directories, agent, mode and permissions are what a
+	 * tools-off run must not have, so none of them is emitted. */
+	if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+		return emit_no_tools_args(self, args);
+
 	if (self->skip_permissions)
 		g_ptr_array_add(args, g_strdup("--dangerously-skip-permissions"));
 
@@ -406,6 +437,71 @@ emit_session_args(AiAntigravityClient *self, GPtrArray *args)
 
 	if (self->disable_slash_commands)
 		g_ptr_array_add(args, g_strdup("--disable-slash-commands"));
+	return TRUE;
+}
+
+/*
+ * The flags of a tools-off run (#AiCliClient:tools-disabled).
+ *
+ * agy has no tools-off flag, but a custom agent's `tools` list decides
+ * what the model is offered, and ours is empty.  The agent lives in a
+ * private directory given with --add-dir, under a random name: agy refuses
+ * to start when the named agent does not exist, and no agent file of the
+ * user's or the project's can already have the name.
+ *
+ * The deny rules are the second layer.  They bind even where the tool list
+ * would not, and agy documents that a deny rule beats every allow rule.
+ * They are not enough alone: web search and sub-agents have no rule.
+ *
+ * What is left is `manage_task`, which agy adds to every agent.  It can
+ * only look at background tasks, and a run with no other tool has none.
+ *
+ * --no-server keeps the run in its own process: a shared server started
+ * earlier was given other settings.
+ *
+ * Returns: %FALSE when the agent could not be written, and then nothing
+ *   may be started
+ */
+static gboolean
+emit_no_tools_args(AiAntigravityClient *self, GPtrArray *args)
+{
+	g_autofree gchar *agent = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (!ai_cli_tools_off_prepare(&self->tools_off, ".agents/agents", ".md", &error))
+	{
+		g_warning("antigravity: no tool-free agent: %s", error->message);
+		return FALSE;
+	}
+	agent = g_strdup_printf(
+		"---\n"
+		"name: %s\n"
+		"description: Text-only conversation with no tools\n"
+		"mainAgent: true\n"
+		"subagent: false\n"
+		"inheritMcp: false\n"
+		"tools: []\n"
+		"---\n\n"
+		"# System Prompt\n\n"
+		"You are in a text-only conversation. You have no tools and no access "
+		"to any file, command or network. Answer in plain text.\n",
+		self->tools_off.name);
+	if (!ai_cli_tools_off_write(&self->tools_off, agent, &error))
+	{
+		g_warning("antigravity: no tool-free agent: %s", error->message);
+		return FALSE;
+	}
+
+	g_ptr_array_add(args, g_strdup("--no-server"));
+	g_ptr_array_add(args, g_strdup("--add-dir"));
+	g_ptr_array_add(args, g_strdup(self->tools_off.dir));
+	g_ptr_array_add(args, g_strdup("--agent"));
+	g_ptr_array_add(args, g_strdup(self->tools_off.name));
+	g_ptr_array_add(args, g_strdup("--settings"));
+	g_ptr_array_add(args, g_strdup(AGY_NO_TOOLS_SETTINGS));
+	g_ptr_array_add(args, g_strdup("--disable-slash-commands"));
+	emit_value_flag(args, "--log-file", self->log_file);
+	return TRUE;
 }
 
 static gchar *
@@ -480,7 +576,12 @@ ai_antigravity_client_build_argv(
 	g_ptr_array_add(args, g_strdup("--model"));
 	g_ptr_array_add(args, g_strdup(model));
 
-	emit_session_args(self, args);
+	if (!emit_session_args(self, args))
+	{
+		g_ptr_array_set_free_func(args, g_free);
+		g_ptr_array_unref(args);
+		return NULL;
+	}
 
 	/* Session management — an explicit id wins over --continue. */
 	persist = ai_cli_client_get_session_persistence(client);
@@ -495,7 +596,8 @@ ai_antigravity_client_build_argv(
 		g_ptr_array_add(args, g_strdup("--continue"));
 	}
 
-	effort = agy_effort_arg(ai_cli_client_get_effort_level(client));
+	effort = agy_model_names_effort(model) ? NULL :
+		agy_effort_arg(ai_cli_client_get_effort_level(client));
 	if (effort != NULL)
 	{
 		g_ptr_array_add(args, g_strdup("--effort"));
@@ -764,6 +866,10 @@ agy_apply_usage(JsonObject *obj, AiResponse *response)
 	usage = ai_usage_new((gint)ai_json_get_int(usage_obj, "input_tokens", 0),
 			     (gint)ai_json_get_int(usage_obj, "output_tokens", 0));
 
+	ai_usage_set_cache_tokens(usage,
+		(gint)ai_json_get_int(usage_obj, "cache_read_tokens", -1),
+		(gint)ai_json_get_int(usage_obj, "cache_write_tokens", -1));
+
 	ai_response_set_usage(response, usage);
 }
 
@@ -915,7 +1021,10 @@ agy_emit_tool_started(JsonObject *step, GPtrArray *out_events)
 	if (name == NULL || name[0] == '\0')
 		return;
 
-	parameters = ai_json_get_node(info, "parameters");
+	parameters = info != NULL ? ai_json_get_node(info, "parameters") : NULL;
+	/* A sub-agent step says what it was asked in its own member. */
+	if (parameters == NULL)
+		parameters = ai_json_get_node(step, "subagent_info");
 
 	id = agy_tool_id(step);
 	tool_use = ai_tool_use_new(id, name, parameters);
@@ -951,6 +1060,9 @@ agy_emit_tool_finished(JsonObject *step, GPtrArray *out_events)
 			g_string_append_c(text, '\n');
 		g_string_append(text, err_msg);
 	}
+
+	if (g_strcmp0(ai_json_get_string(step, "state", NULL), "ERROR") == 0)
+		is_error = TRUE;
 
 	result = ai_tool_result_new(id, text->str, is_error);
 	g_string_free(text, TRUE);
@@ -1028,13 +1140,17 @@ ai_antigravity_client_parse_stream_events(
 			g_ptr_array_add(out_events,
 					ai_event_new_text_delta(text_delta));
 
-		if (g_strcmp0(step_type, "tool") == 0)
+		/* A sub-agent is a tool the model called, under its own step type. */
+		if (g_strcmp0(step_type, "tool") == 0 ||
+		    g_strcmp0(step_type, "subagent") == 0)
 		{
 			if (g_strcmp0(state, "ACTIVE") == 0)
 			{
 				agy_emit_tool_started(step, out_events);
 			}
-			else if (g_strcmp0(state, "DONE") == 0)
+			/* ERROR is how a refused or failed call ends. */
+			else if (g_strcmp0(state, "DONE") == 0 ||
+			         g_strcmp0(state, "ERROR") == 0)
 			{
 				agy_emit_tool_started(step, out_events);
 				agy_emit_tool_finished(step, out_events);
@@ -1102,6 +1218,7 @@ ai_antigravity_client_finalize(GObject *object)
 	g_free(self->project);
 	g_free(self->turn_system_prompt);
 	g_free(self->last_tool_summary);
+	ai_cli_tools_off_clear(&self->tools_off);
 
 	G_OBJECT_CLASS(ai_antigravity_client_parent_class)->finalize(object);
 }
@@ -1170,11 +1287,13 @@ ai_antigravity_client_class_init(AiAntigravityClientClass *klass)
 		"permission settings are reported to be undone by "
 		"--dangerously-skip-permissions";
 	/*
-	 * can_disable_tools stays FALSE: agy 1.2.1 has no tool list, deny
-	 * rule or no-MCP switch (--mode plan still reads files), and its
-	 * backend protocol cannot be checked against a local stub.  See
-	 * docs/effort-tools-local.org.
+	 * tools-disabled: an agent of our own whose tool list is empty, plus
+	 * deny rules for every kind of permission (emit_no_tools_args).
+	 * Checked against agy 1.6.2 with real turns: no file, shell, web,
+	 * MCP or sub-agent tool is offered.  An older agy refuses --settings
+	 * and does not start.  See docs/effort-tools-local.org.
 	 */
+	cli_class->can_disable_tools   = TRUE;
 	cli_class->build_stdin         = ai_antigravity_client_build_stdin;
 	cli_class->parse_json_output   = ai_antigravity_client_parse_json_output;
 	cli_class->parse_stream_line   = ai_antigravity_client_parse_stream_line;
@@ -1526,7 +1645,8 @@ build_retry_argv(
 	g_ptr_array_add(rargs,
 		g_strdup((model != NULL && model[0] != '\0')
 			 ? model : AI_ANTIGRAVITY_DEFAULT_MODEL));
-	emit_session_args(client, rargs);
+	if (!emit_session_args(client, rargs))
+		return NULL;
 	g_ptr_array_add(rargs, g_strdup("--conversation"));
 	g_ptr_array_add(rargs, g_strdup(sid));
 	g_ptr_array_add(rargs, NULL);
@@ -1840,6 +1960,10 @@ ai_antigravity_client_chat_finish(
 
 /* One agent model registry serves chat discovery and image orchestration. */
 static const gchar * const agy_models[] = {
+	AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_XHIGH,
+	AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_HIGH,
+	AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_MEDIUM,
+	AI_ANTIGRAVITY_MODEL_GEMINI_4_NEON_LOW,
 	AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_HIGH,
 	AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_MEDIUM,
 	AI_ANTIGRAVITY_MODEL_GEMINI_3_7_FLASH_LOW,
@@ -2366,8 +2490,7 @@ agy_generate_image_async(
 	/* agy rejects a model's encoded effort plus a conflicting --effort.
 	 * In particular our default high model conflicts with AiCliClient's
 	 * default medium effort. The explicit model id already selects it. */
-	if (!g_str_has_suffix(model, "-high") && !g_str_has_suffix(model, "-medium") &&
-		!g_str_has_suffix(model, "-low"))
+	if (!agy_model_names_effort(model))
 		emit_value_flag(args, "--effort", agy_effort_arg(ai_cli_client_get_effort_level(client)));
 	emit_print_timeout(self, args, client);
 	emit_session_args(self, args);

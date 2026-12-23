@@ -9,6 +9,7 @@
 #include <glib/gstdio.h>
 #include "model/ai-image-content.h"
 #include "providers/ai-codex-cli-client.h"
+#include "core/ai-cli-tools-off-private.h"
 #include "core/ai-cli-client-private.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
@@ -42,6 +43,8 @@ struct _AiCodexCliClient
 	/* app-server: the plan of the run being started, until its channel
 	 * takes it on the first line codex writes (see CodexRpc). */
 	gpointer pending_rpc;
+	/* tools-disabled: the model catalog a tool-free run is given. */
+	AiCliToolsOff tools_off;
 };
 
 static void provider_init(AiProviderInterface *iface);
@@ -308,6 +311,150 @@ codex_effort_valid(const gchar *effort)
 	return effort == NULL || *effort == '\0' || g_strv_contains(valid, effort);
 }
 
+/*
+ * What a tools-off run turns off by name.  The model catalog below takes
+ * away the shell, apply_patch, code mode, search and sub-agents; these are
+ * the tools codex adds whatever the catalog says.  codex refuses to start
+ * on a name it does not know, so a release that renames one fails the run
+ * instead of quietly offering the tool again.
+ */
+static const gchar * const codex_no_tools_features[] = {
+	"shell_tool", "unified_exec", "view_image", "goals", "apps", "plugins",
+	"multi_agent", "image_generation", "browser_use", "computer_use",
+	"hooks", "tool_suggest", "sleep_tool", "code_mode_host"
+};
+
+static const gchar * const codex_no_tools_config[] = {
+	"tools.experimental_request_user_input.enabled=false",
+	"tools.update_plan.enabled=false",
+	/* No AGENTS.md: a text-only run reads nothing from the machine. */
+	"project_doc_max_bytes=0"
+};
+
+/*
+ * codex_no_tools_catalog:
+ * @model: the model the run asks for
+ *
+ * A model catalog with one entry, for @model, that has no tool.
+ *
+ * codex takes a model's tools from its catalog entry, and gives a model it
+ * has no entry for its *fallback* entry, which has a shell.  So the entry
+ * is always written for the exact model asked for, never looked up.
+ *
+ * Returns: (transfer full): the catalog, as JSON
+ */
+static gchar *
+codex_no_tools_catalog(const gchar *model)
+{
+	const gchar *efforts[] = { "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" };
+	g_autoptr(JsonBuilder) b = json_builder_new();
+	g_autoptr(JsonNode) root = NULL;
+	guint i;
+
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "models");
+	json_builder_begin_array(b);
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "slug");
+	json_builder_add_string_value(b, model);
+	json_builder_set_member_name(b, "display_name");
+	json_builder_add_string_value(b, model);
+	json_builder_set_member_name(b, "supported_reasoning_levels");
+	json_builder_begin_array(b);
+	for (i = 0; i < G_N_ELEMENTS(efforts); i++)
+	{
+		json_builder_begin_object(b);
+		json_builder_set_member_name(b, "effort");
+		json_builder_add_string_value(b, efforts[i]);
+		json_builder_set_member_name(b, "description");
+		json_builder_add_string_value(b, efforts[i]);
+		json_builder_end_object(b);
+	}
+	json_builder_end_array(b);
+	json_builder_set_member_name(b, "supports_reasoning_summaries");
+	json_builder_add_boolean_value(b, TRUE);
+	/* The tools, all of them absent. */
+	json_builder_set_member_name(b, "shell_type");
+	json_builder_add_string_value(b, "disabled");
+	json_builder_set_member_name(b, "apply_patch_tool_type");
+	json_builder_add_null_value(b);
+	json_builder_set_member_name(b, "tool_mode");
+	json_builder_add_null_value(b);
+	json_builder_set_member_name(b, "multi_agent_version");
+	json_builder_add_null_value(b);
+	json_builder_set_member_name(b, "supports_search_tool");
+	json_builder_add_boolean_value(b, FALSE);
+	json_builder_set_member_name(b, "node_repl_disabled");
+	json_builder_add_boolean_value(b, TRUE);
+	json_builder_set_member_name(b, "experimental_supported_tools");
+	json_builder_begin_array(b);
+	json_builder_end_array(b);
+	json_builder_set_member_name(b, "visibility");
+	json_builder_add_string_value(b, "list");
+	json_builder_set_member_name(b, "supported_in_api");
+	json_builder_add_boolean_value(b, TRUE);
+	json_builder_set_member_name(b, "priority");
+	json_builder_add_int_value(b, 1);
+	json_builder_set_member_name(b, "support_verbosity");
+	json_builder_add_boolean_value(b, FALSE);
+	json_builder_set_member_name(b, "truncation_policy");
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "mode");
+	json_builder_add_string_value(b, "tokens");
+	json_builder_set_member_name(b, "limit");
+	json_builder_add_int_value(b, 10000);
+	json_builder_end_object(b);
+	json_builder_set_member_name(b, "base_instructions");
+	json_builder_add_string_value(b,
+		"You are in a text-only conversation. You have no tools and no "
+		"access to any file, command or network. Answer in plain text.");
+	json_builder_end_object(b);
+	json_builder_end_array(b);
+	json_builder_end_object(b);
+	root = json_builder_get_root(b);
+	return json_to_string(root, FALSE);
+}
+
+/*
+ * The flags of a tools-off exec run (#AiCliClient:tools-disabled).
+ *
+ * Returns: %FALSE when the catalog could not be written, and then nothing
+ *   may be started
+ */
+static gboolean
+append_no_tools_args(AiCodexCliClient *self, GPtrArray *args)
+{
+	const gchar *model = ai_cli_client_get_model(AI_CLI_CLIENT(self));
+	g_autofree gchar *catalog = NULL;
+	g_autofree gchar *quoted = NULL;
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_VALUE);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	if (model == NULL || *model == '\0')
+		return FALSE;
+	catalog = codex_no_tools_catalog(model);
+	if (!ai_cli_tools_off_prepare(&self->tools_off, NULL, ".json", &error) ||
+	    !ai_cli_tools_off_write(&self->tools_off, catalog, &error))
+	{
+		g_warning("codex: no tool-free model catalog: %s", error->message);
+		return FALSE;
+	}
+
+	arg(args, "--ignore-user-config");
+	arg(args, "--web-search"); arg(args, "disabled");
+	/* A JSON string is a TOML basic string for any path. */
+	json_node_set_string(node, self->tools_off.file);
+	quoted = json_to_string(node, FALSE);
+	arg(args, "-c");
+	g_ptr_array_add(args, g_strconcat("model_catalog_json=", quoted, NULL));
+	for (i = 0; i < G_N_ELEMENTS(codex_no_tools_config); i++)
+	{ arg(args, "-c"); arg(args, codex_no_tools_config[i]); }
+	for (i = 0; i < G_N_ELEMENTS(codex_no_tools_features); i++)
+	{ arg(args, "--disable"); arg(args, codex_no_tools_features[i]); }
+	return TRUE;
+}
+
 static gchar **build_app_server_argv(AiCodexCliClient *self, const gchar *system_prompt);
 
 static gchar **
@@ -320,6 +467,7 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
     const gchar *effort = ai_cli_client_get_effort_level(client);
     gboolean persist = ai_cli_client_get_session_persistence(client);
     gboolean resume = persist && ((session != NULL && *session) || self->continue_session);
+    gboolean no_tools = ai_cli_client_get_tools_disabled(client);
     (void)messages; (void)max_tokens; (void)streaming;
 
     /* Invalid policy must fail closed, including when set through GObject. */
@@ -327,6 +475,8 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
         return NULL;
     if (codex_uses_app_server(self))
     {
+        /* Only exec's tools-off flags were checked; app-server is refused. */
+        if (no_tools) return NULL;
         if (!write_image_files(self, messages)) return NULL;
         return build_app_server_argv(self, system_prompt);
     }
@@ -338,11 +488,11 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
     arg(args, "codex");
     /* Global flags precede exec; exec-only flags precede resume. */
     arg(args, "--ask-for-approval"); arg(args, "never");
-    if (self->search) arg(args, "--search");
-    if (self->profile != NULL && *self->profile)
+    if (self->search && !no_tools) arg(args, "--search");
+    if (self->profile != NULL && *self->profile && !no_tools)
     { arg(args, "--profile"); arg(args, self->profile); }
     arg(args, "exec");
-    if (self->mcp_overrides != NULL)
+    if (self->mcp_overrides != NULL && !no_tools)
     {
         guint i;
         /* Keep all -c overrides at exec scope. Codex's subcommand parser
@@ -352,7 +502,13 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
     }
     arg(args, "--json");
     arg(args, "--skip-git-repo-check");
-    if (self->skip_permissions)
+    if (no_tools)
+    {
+        /* Belt and braces: nothing is left that a sandbox would hold. */
+        arg(args, "--sandbox"); arg(args, "read-only");
+        if (!append_no_tools_args(self, args)) return NULL;
+    }
+    else if (self->skip_permissions)
         arg(args, "--dangerously-bypass-approvals-and-sandbox");
     else
     {
@@ -368,7 +524,7 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
         arg(args, "-c");
         g_ptr_array_add(args, g_strdup_printf("model_reasoning_effort=\"%s\"", effort));
     }
-    if (self->additional_directories != NULL)
+    if (self->additional_directories != NULL && !no_tools)
     {
         g_auto(GStrv) dirs = g_strsplit(self->additional_directories, ",", -1);
         guint i;
@@ -731,6 +887,11 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
                                             output_tokens, FALSE);
             g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
 
+            ai_usage_set_cache_tokens(usage,
+                json_object_has_member(u, "cached_input_tokens") ? cached_tokens : -1,
+                json_object_has_member(u, "cache_write_input_tokens")
+                    ? usage_tokens(u, "cache_write_input_tokens") : -1);
+
             ai_response_set_usage(response, usage);
             /* -1, not 0, when the model has no published rate: zero would
              * paint the turn as free. A priced model also lands on the
@@ -762,14 +923,18 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
             }
         }
         else if (g_str_equal(kind, "command_execution") || g_str_equal(kind, "file_change") ||
-                 g_str_equal(kind, "mcp_tool_call") || g_str_equal(kind, "web_search"))
+                 g_str_equal(kind, "mcp_tool_call") || g_str_equal(kind, "web_search") ||
+                 g_str_equal(kind, "tool_call"))
         {
             const gchar *id = ai_json_get_string(item, "id", NULL);
+            /* "tool_call" is every tool without a kind of its own; it names it. */
+            const gchar *name = g_str_equal(kind, "tool_call")
+                ? ai_json_get_string(item, "tool", kind) : kind;
             g_autoptr(AiToolUse) tool = NULL;
             if (id == NULL) goto malformed;
             if (completed && g_str_equal(kind, "file_change"))
                 capture_file_changes(client, item);
-            tool = ai_tool_use_new(id, kind, ai_json_get_node(obj, "item"));
+            tool = ai_tool_use_new(id, name, ai_json_get_node(obj, "item"));
             if (g_str_equal(type, "item.started"))
                 g_ptr_array_add(events, ai_event_new_tool_started(tool));
             if (completed)
@@ -779,7 +944,7 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
                 gboolean failed = g_strcmp0(ai_json_get_string(item, "status", ""), "failed") == 0 ||
                                   ai_json_get_int(item, "exit_code", 0) != 0 ||
                                   ai_json_get_node(item, "error") != NULL;
-                g_autoptr(AiToolResult) result = ai_tool_result_new_with_name(id, kind, output, failed);
+                g_autoptr(AiToolResult) result = ai_tool_result_new_with_name(id, name, output, failed);
                 g_ptr_array_add(events, ai_event_new_tool_finished(tool, result));
             }
         }
@@ -887,6 +1052,7 @@ finalize(GObject *object)
     g_free(self->last_error);
     g_free(self->transport);
     g_clear_pointer(&self->pending_rpc, codex_rpc_free);
+    ai_cli_tools_off_clear(&self->tools_off);
     G_OBJECT_CLASS(ai_codex_cli_client_parent_class)->finalize(object);
 }
 
@@ -2576,15 +2742,14 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
         "this machine, and its sandbox limits writes but still lets it read "
         "every file the user can";
     /*
-     * can_disable_tools stays FALSE.  codex 0.164 has no switch that
-     * turns every tool off: its tools come from ~130 feature flags, the
-     * model catalog (apply_patch_tool_type) and MCP/plugin config, so a
-     * tools-off run would be a deny list of today's names that a new
-     * release silently outgrows -- with shell_tool, unified_exec,
-     * view_image and goals off and web_search disabled, apply_patch is
-     * still offered and no config key removes it.  --sandbox read-only
-     * still reads every file.  See docs/effort-tools-local.org.
+     * tools-disabled: a one-entry model catalog with no tool in it, plus
+     * --disable for the tools codex adds by itself (append_no_tools_args).
+     * Checked against codex 0.180.0 and a loopback Responses stub: the
+     * request offers no tool, and a call the model makes anyway is
+     * answered "unsupported call".  An older codex refuses --web-search
+     * and does not start.  See docs/effort-tools-local.org.
      */
+    cli->can_disable_tools = TRUE;
     cli->build_stdin = build_stdin;
     cli->parse_json_output = parse_output;
     cli->parse_stream_line = parse_line;

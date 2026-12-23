@@ -3,7 +3,7 @@
 
 * Overview
 
-ai-glib 0.19.0 adds four pieces that an application embedding ai-glib uses to stay in control of what a model is asked and where the request goes. lattice (the Matrix client) is the first user: it summarises chat messages, which are untrusted text from other people. 0.20.0 extends tools-off from Claude Code to claude-tmux, OpenCode and Grok Build, hardens Claude Code's, and documents why Codex, Cursor, Antigravity and ACP cannot have it.
+ai-glib 0.19.0 adds four pieces that an application embedding ai-glib uses to stay in control of what a model is asked and where the request goes. lattice (the Matrix client) is the first user: it summarises chat messages, which are untrusted text from other people. 0.20.0 extends tools-off from Claude Code to claude-tmux, OpenCode and Grok Build, hardens Claude Code's, and documents why Cursor and ACP cannot have it. 0.26.0 adds Codex and Antigravity.
 
 | Piece                      | API                                                                  | Answers                                              |
 |----------------------------+----------------------------------------------------------------------+------------------------------------------------------|
@@ -84,9 +84,9 @@ ai_cli_client_set_tools_disabled(AI_CLI_CLIENT(agent), TRUE);
 | claude-tmux | yes                 | 0.20.0 |
 | OpenCode    | yes                 | 0.20.0 |
 | Grok Build  | yes                 | 0.20.0 |
-| Codex CLI   | no                  |        |
+| Codex CLI   | yes                 | 0.26.0 |
 | Cursor      | no                  |        |
-| Antigravity | no                  |        |
+| Antigravity | yes                 | 0.26.0 |
 | ACP         | no                  |        |
 
 *** Claude Code (=claude -p=)
@@ -142,17 +142,40 @@ Two layers, each enough on its own against grok 1.0.106 (checked with a loopback
 
 The first layer alone fails open: an unknown =--tools= name restricts nothing (grok warns "names no tool, so other tools stay available"), so if =todo_write= is ever renamed, the deny rule is what still holds. Not emitted: =--permission-mode=, =--always-approve=, =--allow=, the caller's =tools=. MCP servers in the user's config are still started; none can be called.
 
-*** Codex CLI: not supported
+*** Codex CLI (=codex exec=)
 
-codex 0.164.0 has no switch that turns every tool off. Its tools come from about 130 feature flags (=codex features list=), from the model catalog (=apply_patch_tool_type=, =web_search_tool_type=) and from MCP, plugin and app config. Captured with a loopback provider: the default run offers =exec_command=, =write_stdin=, =request_user_input=, =apply_patch=, =view_image=, the goal tools, =tool_search= and =web_search=; with =--disable shell_tool --disable unified_exec --disable view_image --disable goals -c web_search="disabled"= and apps, plugins and multi-agent off, =apply_patch= is still offered and no config key removes it (=include_apply_patch_tool= is unknown to =--strict-config=). Any tools-off run would be a deny list of today's names that a new release silently outgrows. =--sandbox read-only= is not a substitute: it still lets the model read every file and run read-only commands.
+#+begin_example
+codex exec ... --sandbox read-only --ignore-user-config --web-search disabled -c model_catalog_json="/tmp/ai-glib-.../catalog.json" -c tools.update_plan.enabled=false -c tools.experimental_request_user_input.enabled=false -c project_doc_max_bytes=0 --disable shell_tool --disable unified_exec ...
+#+end_example
+
+codex has no single tools-off flag either. What a model is offered is decided in two places, and both are emptied. Checked against codex 0.180.0 with a loopback Responses stub, on the first turn and on =resume=:
+
+- the model catalog. =model_catalog_json= replaces the built-in one with a file ai-glib writes, which holds one entry, for the model being run, with =shell_type= "disabled" and no =apply_patch=, no code mode, no sub-agents and no experimental tool. This is what removes =apply_patch=, which no feature flag does. The entry is always for the exact model asked for, because codex gives a model missing from the catalog a fallback entry that has a shell;
+- the feature flags. =view_image=, the goal tools, apps, plugins, multi-agent and the rest are turned off with =--disable=. The list and the reason for each is =codex_no_tools_features= in =src/providers/ai-codex-cli-client.c=;
+- =--ignore-user-config= keeps the user's MCP servers out, and =project_doc_max_bytes=0= keeps =AGENTS.md= in the working directory out of the prompt.
+
+The captured request then lists no tool, and a call the model makes anyway (=exec_command=, =shell=, =apply_patch=, =exec=) is answered "unsupported call" and does nothing. An =@path= in the prompt is not expanded. It fails closed: a missing catalog file and an unknown feature name are both an error before any request. What it cannot see is a tool a /later/ codex adds under a new feature that defaults to on, so repeat the check on a new minor release. =--sandbox read-only= is there for that case only.
+
+A model is required, because the catalog entry is named after it; ai-glib's default is used when the caller sets none. The app-server transport was not checked and is refused. Not emitted: =--dangerously-bypass-approvals-and-sandbox=, =--search=, =--profile=, =--add-dir=, MCP config.
 
 *** Cursor: not supported
 
 cursor-agent 2026.08.25 has no tools-off switch. Its help for =--print= says it "Has access to all tools, including write and shell"; =--mode ask= and =--mode plan= are read-only, not tool-free. The tool list is chosen by Cursor's server over its own protocol, so it cannot be checked against a local stub, and its permission settings are per-tool glob lists.
 
-*** Antigravity: not supported
+*** Antigravity (=agy --print=)
 
-agy 1.2.1 has no tool list, deny rule or no-MCP option (=--mode= is =accept-edits= or =plan=, and plan mode still reads files), and it talks to its backend over a protocol that cannot be checked against a local stub.
+#+begin_example
+agy ... --no-server --add-dir /tmp/ai-glib-... --agent ai-glib-no-tools-<uuid> --settings '{"permissions":{"allow":[],"deny":["command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)"]}}' --disable-slash-commands
+#+end_example
+
+Its backend cannot be pointed at a local stub, so this was checked against agy 1.6.2 with real, small prompts that asked for each kind of tool against a canary file:
+
+- the deny rules alone are not enough. They stopped =read_file= and =run_command=, but =search_web= and =invoke_subagent= have no rule type and ran;
+- so the run uses an agent of its own, written to a private directory that =--add-dir= names, with =tools: []= and =inheritMcp: false=. With it nothing was read, run, searched or spawned, and =@path= was not expanded. A resumed conversation behaves the same, which is why one client keeps one agent for its lifetime;
+- one tool is left, =manage_task=. It lists and stops the background tasks of the conversation, of which there are none, and cannot touch the machine. =disallowedTools= does not remove it;
+- it fails closed: an agent name agy cannot find is an error before any request.
+
+Not emitted: =--dangerously-skip-permissions=, =--mode=, the caller's =agent= and =additional-directories=.
 
 *** ACP: not supported
 
@@ -164,7 +187,7 @@ Setting =tools-disabled= on a class that cannot honour it is allowed, and every 
 
 ** How the claims were checked
 
-No real model was called. Each CLI was pointed at a small HTTP server on 127.0.0.1 (=ANTHROPIC_BASE_URL= for claude, a custom provider for codex and opencode, =GROK_XAI_API_BASE_URL= and a fake key for grok) that logged each request body, which lists the tools the model is offered, and, for opencode and grok, answered with a tool call (=bash= / =run_terminal_command= touching a marker file, =read_file= of a secret file, an MCP tool of a fake stdio MCP server) to see whether the CLI would run it. claude-tmux was driven in a private tmux server the same way it is in production (bracketed paste, Enter). Versions: claude 2.1.345, opencode 1.18.30, grok 1.0.106, codex 0.164.0, cursor-agent 2026.08.25, agy 1.2.1. A new release of a CLI can change any of this; re-run the same checks before trusting a new major version.
+No real model was called. Each CLI was pointed at a small HTTP server on 127.0.0.1 (=ANTHROPIC_BASE_URL= for claude, a custom provider for codex and opencode, =GROK_XAI_API_BASE_URL= and a fake key for grok) that logged each request body, which lists the tools the model is offered, and, for opencode and grok, answered with a tool call (=bash= / =run_terminal_command= touching a marker file, =read_file= of a secret file, an MCP tool of a fake stdio MCP server) to see whether the CLI would run it. claude-tmux was driven in a private tmux server the same way it is in production (bracketed paste, Enter). Antigravity is the exception: see its section. Versions: claude 2.1.345, opencode 1.18.30, grok 1.0.106, codex 0.180.0, cursor-agent 2026.08.25, agy 1.6.2. A new release of a CLI can change any of this; re-run the same checks before trusting a new major version.
 
 * Hermetic configuration
 
@@ -194,12 +217,13 @@ ai_config_set_api_key(config, AI_PROVIDER_CLAUDE, key_from_my_secret_store);
 - the supported-levels table;
 - =ai_url_is_loopback()= and =ai_provider_is_local()= including the names that only look local;
 - a hermetic config ignoring a poisoned =config.yaml= and environment while =ai_config_new()= sees both;
-- Claude Code's argv with tools off (=--tools ""=, =--strict-mcp-config=, no skip-permissions, no =--mcp-config=), and Codex refusing to start with tools off.
+- Claude Code's argv with tools off (=--tools ""=, =--strict-mcp-config=, no skip-permissions, no =--mcp-config=), and Cursor refusing to start with tools off.
 
 =tests/test-cli-tools-off.c= (0.20.0) covers every CLI agent:
 
 - =/cli-tools-off/can-disable-tools=: the table above, class by class;
-- =/cli-tools-off/refused=: Codex, Cursor, Antigravity and ACP refuse to start with tools off;
+- =/cli-tools-off/refused=: Cursor and ACP refuse to start with tools off;
+- =/cli-tools-off/codex= and =/cli-tools-off/antigravity= (0.26.0): the argv, the catalog and the agent file, that nothing of the caller's that grants is emitted, and that the files go with the client;
 - =/cli-tools-off/claude-no-tools-settings=: the deny rules merged into nothing, into the caller's JSON (kept, not doubled) and into a settings file, and a malformed =deny= refused;
 - =/cli-tools-off/claude-code=: the full tools-off argv, and the caller's settings untouched when tools are on;
 - =/cli-tools-off/claude-tmux-argv= and =/cli-tools-off/claude-tmux-guard=: the session command line both ways, and the prompt guard ("!", "/", leading white space, "@", control characters and the end-of-paste sequence);
