@@ -24,7 +24,8 @@ typedef enum
     AI_EVENT_ERROR,
     AI_EVENT_STREAM_END,
     AI_EVENT_TURN_CONTINUED,
-    AI_EVENT_BACKGROUND_ABANDONED
+    AI_EVENT_BACKGROUND_ABANDONED,
+    AI_EVENT_DRAFT_REFUSED
 } AiEventKind;
 #+end_src
 
@@ -42,9 +43,12 @@ typedef enum
 | =AI_EVENT_STREAM_END=       | ---                                        | no further events for this turn                  |
 | =AI_EVENT_TURN_CONTINUED=   | =text=                                     | the CLI started another turn by itself in the same run; =text= says why (since 0.16.1) |
 | =AI_EVENT_BACKGROUND_ABANDONED= | =text=                                 | the run stopped waiting for background work the CLI left open; =text= names it (since 0.16.1) |
+| =AI_EVENT_DRAFT_REFUSED=    | =text=                                     | the prose streamed so far in this turn was refused by a =Stop= hook and is not part of the reply; =text= is what the hook said (since 0.25.8) |
 
-The last two are appended so every earlier value keeps its number. Only
-=claude-code= emits them today; see [[file:../providers/claude-code.org][Background work and late turns]].
+The last three are appended so every earlier value keeps its number. Only
+=claude-code= emits them today; see [[file:../providers/claude-code.org][Background work and late turns]], and
+"A turn's text" there for =AI_EVENT_DRAFT_REFUSED=, which is emitted only
+with =drop-refused-drafts= on.
 
 The set is deliberately small and provider-neutral. Each provider speaks a
 different wire format --- Anthropic SSE, Claude Code's NDJSON, opencode's
@@ -85,6 +89,7 @@ AiEvent *ai_event_new_status       (const gchar *text);
 AiEvent *ai_event_new_error        (const GError *error);
 AiEvent *ai_event_new_turn_continued (const gchar *reason);
 AiEvent *ai_event_new_background_abandoned (const gchar *text);
+AiEvent *ai_event_new_draft_refused (const gchar *feedback);
 #+end_src
 
 =ai_event_new_usage()= copies its =AiUsage= and =ai_event_new_error()= copies

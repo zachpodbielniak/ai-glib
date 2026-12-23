@@ -149,6 +149,9 @@ The classification is a pure function, =ai_claude_tmux_client_jsonl_has_accepted
 
 When the Stop hook fires, the turn is not over while a steered line is still queued: claude would run it the moment it stops, so the client removes the sentinel and waits for the next Stop rather than killing the session with the words inside. See [[file:../steering.org][Steering]].
 
+*** A blocking =Stop= hook of your own
+A =Stop= hook in the user's or caller's settings that refuses a reply (exit 2) does not work as a gate here. Claude runs it beside this client's own =Stop= hook, and the turn is judged over at that /first/ stop: the reply is the refused draft, and the session is torn down before the corrected one is written. =AiClaudeCodeClient:drop-refused-drafts= has no counterpart on this client. Use [[file:claude-code.org][=AiClaudeCodeClient=]] for a hook that must see an answer before anybody else does.
+
 *** Resume-mode picker
 When a session is resumed, claude's TUI can stop on an interactive picker asking whether to resume "with a summary", "as-is", or "clear". Because this client always kills the tmux session at the end of a turn (claude never exits cleanly on its own), every resumed session looks "interrupted" to claude --- which is what triggers the picker. There is no CLI flag or settings-file key to suppress it.
 

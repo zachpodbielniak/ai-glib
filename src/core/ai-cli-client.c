@@ -5402,6 +5402,15 @@ stream_run_dispatch_event(
             }
             break;
 
+        case AI_EVENT_DRAFT_REFUSED:
+            /*
+             * The deltas so far are a refused draft.  Dropped as soon as
+             * it is refused, not at the result line: a run that ends with
+             * no result flushes what is held here into the reply.
+             */
+            g_string_truncate(run->accumulated_text, 0);
+            break;
+
         default:
             break;
     }
@@ -5567,21 +5576,6 @@ on_stream_background_timeout(gpointer user_data)
     stream_run_complete(run);
 
     return G_SOURCE_REMOVE;
-}
-
-/*
- * Drops the current streamed run's accumulated text so it is not flushed
- * into the response.  A no-op outside a streamed run's parse.
- */
-void
-ai_cli_stream_discard_text(void)
-{
-    StreamRun *run = g_private_get(&current_stream_run);
-
-    if (run == NULL || run->finished)
-        return;
-
-    g_string_truncate(run->accumulated_text, 0);
 }
 
 /*

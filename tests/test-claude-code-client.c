@@ -2512,6 +2512,33 @@ test_turn_text_drop_refused(gconstpointer data)
 	g_object_unref(result.response);
 }
 
+/*
+ * The hook that refuses every draft: with drafts dropped the turn has no
+ * reply, and the non-streaming path says why too.
+ */
+static void
+test_drop_refused_drafts_block_cap_sync(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autofree gchar *recording = NULL;
+
+	g_assert_true(g_file_get_contents(
+		"tests/fixtures/claude-code-stop-hook-block-cap.jsonl",
+		&recording, NULL, NULL));
+
+	g_object_set(client, "drop-refused-drafts", TRUE, NULL);
+	g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE,
+	                      "*session s-stop-cap*stop-hook-block-cap*");
+	run_fake_turn_on(client, TURN_SYNC, recording, 0, &result);
+	g_test_assert_expected_messages();
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	g_assert_null(ai_response_get_content_blocks(result.response));
+	g_object_unref(result.response);
+}
+
 static void
 test_drop_refused_drafts_default(void)
 {
@@ -2916,6 +2943,8 @@ main(
 		for (i = 0; i < G_N_ELEMENTS(drop_turns); i++)
 			g_test_add_data_func(drop_turns[i].path, &drop_turns[i],
 			                     test_turn_text_drop_refused);
+		g_test_add_func("/ai-glib/claude-code-client/drop-refused-drafts-block-cap-sync",
+		                test_drop_refused_drafts_block_cap_sync);
 		g_test_add_func("/ai-glib/claude-code-client/drop-refused-drafts-default",
 		                test_drop_refused_drafts_default);
 		for (i = 0; i < G_N_ELEMENTS(stop_hook_turns); i++)

@@ -95,6 +95,8 @@ typedef struct
     guint               abandoned;
     gchar              *abandoned_text;
     guint               stream_ends;
+    guint               refused;     /* AI_EVENT_DRAFT_REFUSED seen */
+    GString            *shown;       /* deltas, forgotten when refused */
 } Fixture;
 
 static gboolean
@@ -136,6 +138,7 @@ fixture_setup(Fixture *fx, const gchar *mode, gboolean steerable)
     g_autofree gchar *mode_path = NULL;
 
     memset(fx, 0, sizeof(*fx));
+    fx->shown = g_string_new(NULL);
     fx->dir = g_dir_make_tmp("ai-glib-late-turn-XXXXXX", &error);
     g_assert_no_error(error);
 
@@ -176,6 +179,7 @@ fixture_teardown(Fixture *fx)
     g_clear_error(&fx->error);
     g_free(fx->continued_text);
     g_free(fx->abandoned_text);
+    g_string_free(fx->shown, TRUE);
 }
 
 static void
@@ -187,6 +191,16 @@ on_event(AiEventSource *source, AiEvent *event, gpointer user_data)
 
     switch ((gint)ai_event_get_kind(event))
     {
+        case AI_EVENT_TEXT_DELTA:
+            g_string_append(fx->shown, ai_event_get_text(event));
+            break;
+        case AI_EVENT_DRAFT_REFUSED:
+            fx->refused++;
+            g_assert_nonnull(ai_event_get_text(event));
+            g_assert_true(g_str_has_prefix(ai_event_get_text(event),
+                                           "Stop hook feedback:"));
+            g_string_truncate(fx->shown, 0);
+            break;
 #ifdef AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS
         case AI_EVENT_TURN_CONTINUED:
             fx->continued++;
@@ -411,25 +425,106 @@ test_stop_hook_keeps_the_answer(void)
     g_assert_cmpuint(ai_response_get_content_blocks(fx.response) != NULL
                      ? g_list_length(ai_response_get_content_blocks(
                            fx.response)) : 0, ==, 1);
+
+    /*
+     * Kept drafts announce no refusal, and what the hook said was never
+     * the model's prose: it went out as a text delta between the two.
+     */
+    g_assert_cmpuint(fx.refused, ==, 0);
+    g_assert_cmpstr(fx.shown->str, ==, "Yellow.ok");
     fixture_teardown(&fx);
+}
+
+/* One streamed run over @lines with refused drafts dropped. */
+static gchar *
+replay_lines_dropping_drafts(Fixture *fx, const gchar *lines)
+{
+    g_autofree gchar *replay = NULL;
+
+    fixture_setup(fx, "replay", FALSE);
+    g_object_set(fx->client, "drop-refused-drafts", TRUE, NULL);
+    replay = fixture_path(fx, "replay");
+    g_assert_true(g_file_set_contents(replay, lines, -1, NULL));
+
+    return fixture_run(fx);
 }
 
 static gchar *
 replay_dropping_drafts(Fixture *fx, const gchar *recording)
 {
     g_autofree gchar *recorded = NULL;
-    g_autofree gchar *replay = NULL;
     g_autoptr(GError) error = NULL;
 
     g_assert_true(g_file_get_contents(recording, &recorded, NULL, &error));
     g_assert_no_error(error);
 
-    fixture_setup(fx, "replay", FALSE);
-    g_object_set(fx->client, "drop-refused-drafts", TRUE, NULL);
-    replay = fixture_path(fx, "replay");
-    g_assert_true(g_file_set_contents(replay, recorded, -1, NULL));
+    return replay_lines_dropping_drafts(fx, recorded);
+}
 
-    return fixture_run(fx);
+#define DROP_INIT \
+    "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-drop\"}\n"
+#define DROP_SAY(text) \
+    "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":" \
+    "[{\"type\":\"text\",\"text\":\"" text "\"}]}}\n"
+#define DROP_RESULT(text) \
+    "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false," \
+    "\"result\":\"" text "\",\"session_id\":\"s-drop\"}\n"
+
+/*
+ * A sub-agent's own refusal, forwarded with its parent_tool_use_id, says
+ * nothing about the draft the main turn is writing.
+ */
+static void
+test_stop_hook_drop_ignores_a_sub_agents(void)
+{
+    Fixture fx;
+    g_autofree gchar *text = NULL;
+
+    text = replay_lines_dropping_drafts(&fx,
+        DROP_INIT DROP_SAY("The answer.")
+        "{\"type\":\"user\",\"parent_tool_use_id\":\"t-1\",\"message\":"
+        "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":"
+        "\"Stop hook feedback:\\nsub-agent: no\"}]}}\n"
+        DROP_RESULT("The answer."));
+    g_assert_cmpstr(text, ==, "The answer.");
+    g_assert_cmpuint(fx.refused, ==, 0);
+    fixture_teardown(&fx);
+}
+
+/* The refusal as a plain string, the other shape a user line's content has. */
+static void
+test_stop_hook_drop_string_content(void)
+{
+    Fixture fx;
+    g_autofree gchar *text = NULL;
+
+    text = replay_lines_dropping_drafts(&fx,
+        DROP_INIT DROP_SAY("Draft.")
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":"
+        "\"Stop hook feedback:\\ncite it\"}}\n"
+        DROP_SAY("Answer [1].") DROP_RESULT("Answer [1]."));
+    g_assert_cmpstr(text, ==, "Answer [1].");
+    g_assert_cmpuint(fx.refused, ==, 1);
+    fixture_teardown(&fx);
+}
+
+/*
+ * A run that ends with no result line falls back to the deltas it held.
+ * A refused draft must not be among them.
+ */
+static void
+test_stop_hook_drop_without_a_result(void)
+{
+    Fixture fx;
+    g_autofree gchar *text = NULL;
+
+    text = replay_lines_dropping_drafts(&fx,
+        DROP_INIT DROP_SAY("Draft.")
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":"
+        "[{\"type\":\"text\",\"text\":\"Stop hook feedback:\\nno\"}]}}\n"
+        DROP_SAY("Better."));
+    g_assert_cmpstr(text, ==, "Better.");
+    fixture_teardown(&fx);
 }
 
 static void
@@ -441,6 +536,10 @@ test_stop_hook_drop_keeps_the_last_draft(void)
     text = replay_dropping_drafts(&fx,
         "tests/fixtures/claude-code-stop-hook-twice.jsonl");
     g_assert_cmpstr(text, ==, "Warm wishes to you today.");
+
+    /* A watcher is told of each refusal, and is left with the reply. */
+    g_assert_cmpuint(fx.refused, ==, 2);
+    g_assert_cmpstr(fx.shown->str, ==, "Warm wishes to you today.");
     g_assert_cmpuint(g_list_length(ai_response_get_content_blocks(
                          fx.response)), ==, 1);
     fixture_teardown(&fx);
@@ -484,7 +583,7 @@ test_stop_hook_drop_at_block_cap(void)
     Fixture fx;
     g_autofree gchar *text = NULL;
 
-    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING,
+    g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE,
                           "*session s-stop-cap*stop-hook-block-cap*");
     text = replay_dropping_drafts(&fx,
         "tests/fixtures/claude-code-stop-hook-block-cap.jsonl");
@@ -749,6 +848,12 @@ main(int argc, char *argv[])
                     test_stop_hook_drop_one_refusal);
     g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-then-silence",
                     test_stop_hook_drop_then_silence);
+    g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-ignores-a-sub-agents",
+                    test_stop_hook_drop_ignores_a_sub_agents);
+    g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-string-content",
+                    test_stop_hook_drop_string_content);
+    g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-without-a-result",
+                    test_stop_hook_drop_without_a_result);
     g_test_add_func("/ai-glib/cli-late-turn/stop-hook-drop-at-block-cap",
                     test_stop_hook_drop_at_block_cap);
     g_test_add_func("/ai-glib/cli-late-turn/tool-turn-keeps-every-block",

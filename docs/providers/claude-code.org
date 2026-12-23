@@ -412,6 +412,7 @@ joins the last block, a blank line apart:
 | =assistant=, a =tool_use= / =server_tool_use= block  | closes the stretch: the text before it is one block         |
 | =user= with a =tool_result= block                    | closes the stretch (already closed by its =tool_use=)       |
 | =user= without one (=Stop hook feedback:=, any other) | not a boundary: the next text joins the last block (it is reopened if a tool call had closed it) |
+| =user= with =Stop hook feedback:=, =drop-refused-drafts= on | the turn's text so far is thrown away                    |
 | =user= with =isReplay= (a steer's echo)              | nothing: our own words, not a boundary of the model's       |
 | =assistant= with =parent_tool_use_id= set            | nothing: a sub-agent's text (=forward-subagent-text=)        |
 | =result= (the first)                                 | the closed stretches become the blocks; ="result"= only if there are none |
@@ -431,16 +432,29 @@ The reply is only what the model writes after the last refusal, so
 call, a second draft, a second refusal and the answer is the answer
 alone.  A refusal followed by no text leaves the turn with none (its
 ="result"= is empty): no block on =chat_sync= and the stream, the
-re-prompt's summary on =chat_async=.  The streamed run does not flush the
-deltas it holds for a refused turn.  It is off by default; it is for a
+re-prompt's summary on =chat_async=.  It is off by default; it is for a
 hook that refuses a draft so the model writes a better one, where every
-draft would otherwise reach the reader.
+draft would otherwise reach the reader.  A sub-agent's own refusal (a line
+with =parent_tool_use_id=) drops nothing: it is not about this reply.
+
+A streamed run cannot know that a draft will be refused, so its
+=AI_EVENT_TEXT_DELTA= events have gone out by then.  At the refusal it
+forgets the deltas it holds, and emits =AI_EVENT_DRAFT_REFUSED= with what
+the hook said: whoever shows or collects the deltas forgets the turn's
+text there.  With drafts kept there is no such event.  =AiConversation=
+does not act on it; its transcript shows the refused draft, and only the
+response leaves it out.
 
 When a hook refuses =CLAUDE_CODE_STOP_HOOK_BLOCK_CAP= drafts in a row (nine
 by default; a tool call resets the count), Claude Code ends the turn
 itself with a =system= =notification= keyed =stop-hook-block-cap= and an
-empty ="result"=.  The stream parser logs it as a warning naming the
-session.
+empty ="result"=.  With =drop-refused-drafts= that turn has no text at
+all, since no draft was accepted.  Both the streamed and
+the non-streaming path log it as a message naming the session.
+
+Text on a =user= line is the CLI's or a hook's, never the model's, so it is
+not emitted as =AI_EVENT_TEXT_DELTA= (it was until 0.25.8: a watcher read
+the hook's feedback as the model's prose).
 
 =structured_output= still wins over all of it.  The deltas
 (=AI_EVENT_TEXT_DELTA=, ::delta) are unchanged; because the parser has

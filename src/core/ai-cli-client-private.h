@@ -143,9 +143,6 @@ void
 ai_cli_stream_set_failure(const GError *error);
 
 void
-ai_cli_stream_discard_text(void);
-
-void
 ai_cli_stream_append_turn_text(
     AiResponse  *response,
     const gchar *text

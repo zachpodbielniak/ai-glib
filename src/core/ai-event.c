@@ -343,6 +343,28 @@ ai_event_new_background_abandoned(const gchar *text)
 }
 
 /**
+ * ai_event_new_draft_refused:
+ * @feedback: (nullable): what the hook said, for a human
+ *
+ * Creates an %AI_EVENT_DRAFT_REFUSED event: the prose the turn has
+ * streamed so far was refused and is not part of the reply.
+ *
+ * Returns: (transfer full): a new #AiEvent
+ *
+ * Since: 0.25.8
+ */
+AiEvent *
+ai_event_new_draft_refused(const gchar *feedback)
+{
+    AiEvent *self;
+
+    self = ai_event_alloc(AI_EVENT_DRAFT_REFUSED);
+    self->text = g_strdup(feedback);
+
+    return self;
+}
+
+/**
  * ai_event_ref:
  * @self: (nullable): an #AiEvent
  *
@@ -415,8 +437,9 @@ ai_event_get_kind(const AiEvent *self)
  * The text payload: prose for %AI_EVENT_TEXT_DELTA, reasoning for
  * %AI_EVENT_THINKING_DELTA, the argument fragment for
  * %AI_EVENT_TOOL_INPUT_DELTA, the message for %AI_EVENT_STATUS and
- * %AI_EVENT_ERROR, the reason for %AI_EVENT_TURN_CONTINUED and what was
- * left running for %AI_EVENT_BACKGROUND_ABANDONED.
+ * %AI_EVENT_ERROR, the reason for %AI_EVENT_TURN_CONTINUED, what was
+ * left running for %AI_EVENT_BACKGROUND_ABANDONED and what the hook said
+ * for %AI_EVENT_DRAFT_REFUSED.
  *
  * Returns: (transfer none) (nullable): the text, or %NULL
  */
@@ -601,6 +624,7 @@ ai_event_kind_to_string(AiEventKind kind)
         case AI_EVENT_STREAM_END:       return "stream-end";
         case AI_EVENT_TURN_CONTINUED:   return "turn-continued";
         case AI_EVENT_BACKGROUND_ABANDONED: return "background-abandoned";
+        case AI_EVENT_DRAFT_REFUSED:    return "draft-refused";
         default:                        return "unknown";
     }
 }

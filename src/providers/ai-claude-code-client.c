@@ -1480,6 +1480,40 @@ cc_emit_message_content(
 }
 
 /*
+ * The tool results of a user line, as events.
+ *
+ * Only those.  Any text on such a line was written by the CLI or a hook
+ * -- "Stop hook feedback:", a sub-agent's prompt -- and went out as a
+ * text delta, so whoever was watching the turn read a hook's refusal as
+ * the model's own words (VENTURE #930).
+ */
+static void
+cc_emit_tool_results(
+    JsonObject *message,
+    GPtrArray  *out_events
+){
+    JsonArray *blocks;
+    guint n;
+    guint i;
+
+    blocks = ai_json_get_array(message, "content");
+
+    if (blocks == NULL)
+        return;
+
+    n = json_array_get_length(blocks);
+
+    for (i = 0; i < n; i++)
+    {
+        JsonObject *block = ai_json_array_get_object(blocks, i);
+
+        if (g_strcmp0(ai_json_get_string(block, "type", NULL),
+                      "tool_result") == 0)
+            cc_emit_content_block(block, out_events);
+    }
+}
+
+/*
  * The first text block of a message, borrowed.
  *
  * A limit message carries exactly one, but the shape is a content array
@@ -1732,8 +1766,6 @@ cc_note_session_limit(
  * @stretch:      the text the turn has written since its last boundary
  *                (a tool call, a tool result, a result), not yet a block
  * @turn_texts:   the stretches of this turn already closed, in order
- * @refused:      a Stop hook refused a draft of this turn, and the draft
- *                was dropped (#AiClaudeCodeClient:drop-refused-drafts)
  *
  * The last two are how a turn's text is assembled (ai-glib #23): one
  * block per stretch of text, closed at each tool call (and the user line
@@ -1742,10 +1774,12 @@ cc_note_session_limit(
  *
  * Any other user line -- the "Stop hook feedback:" a blocking Stop hook
  * sends when drafts are kept, or anything else the CLI injects that is
- * not a tool result -- is not a boundary: what the model says after it joins the last block,
- * a blank line apart, so "Yellow." then "ok" is one block "Yellow.\n\nok"
- * and a consumer that settles on a reply's last part settles on the
- * answer (clawtilla VENTURE #231).  A later turn of the run is appended
+ * not a tool result -- is not a boundary: what the model says after it
+ * joins the last block, a blank line apart, so "Yellow." then "ok" is
+ * one block "Yellow.\n\nok" and a consumer that settles on a reply's
+ * last part settles on the answer (clawtilla VENTURE #231).  With
+ * #AiClaudeCodeClient:drop-refused-drafts that feedback throws away
+ * @stretch and @turn_texts instead: see cc_turn_note_user().  A later turn of the run is appended
  * to the last block the same way (VENTURE #58).
  *
  * The non-streaming reader (cc_transcript_read()) keeps a state of its
@@ -1764,7 +1798,6 @@ typedef struct
     GString    *stretch;
     GPtrArray  *turn_texts;
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
-    gboolean    refused;
 } CcRunState;
 
 static void
@@ -1819,6 +1852,29 @@ cc_run_state(AiResponse *response)
     }
 
     return state;
+}
+
+/*
+ * Claude Code ends a turn with an empty "result" once a Stop hook has
+ * refused CLAUDE_CODE_STOP_HOOK_BLOCK_CAP (default nine) drafts in a row,
+ * and says so in a notification.  With refused drafts dropped the turn
+ * then has no reply at all, so it is said out loud, on every path; a
+ * message, not a warning, because a hook that never accepts is the
+ * caller's setup, not a bug here.
+ */
+static void
+cc_note_block_cap(
+    JsonObject  *obj,
+    const gchar *subtype
+){
+    if (g_strcmp0(subtype, "notification") != 0 ||
+        g_strcmp0(ai_json_get_string(obj, "key", NULL),
+                  "stop-hook-block-cap") != 0)
+        return;
+
+    g_message("claude-code: session %s: stop-hook-block-cap: %s",
+              ai_json_get_string(obj, "session_id", "(unknown)"),
+              ai_json_get_string(obj, "text", ""));
 }
 
 /*
@@ -1931,12 +1987,33 @@ cc_user_message_is_tool_result(JsonObject *msg_obj)
     return FALSE;
 }
 
-static gboolean
-cc_user_message_is_stop_hook_feedback(JsonObject *msg_obj)
-{
-    const gchar *text = cc_first_text(msg_obj);
+/*
+ * What a blocking Stop hook said, when @line is the user line Claude Code
+ * hands its refusal to the model in; NULL for any other line.
+ *
+ * A line with parent_tool_use_id set is a sub-agent's own refusal: it
+ * says nothing about the reply the main turn is writing.  The content is
+ * an array of blocks, or a plain string, which the CLI also writes for a
+ * user line.
+ */
+static const gchar *
+cc_stop_hook_feedback(
+    JsonObject *line,
+    JsonObject *msg_obj
+){
+    const gchar *text;
 
-    return text != NULL && g_str_has_prefix(text, "Stop hook feedback:");
+    if (ai_json_get_string(line, "parent_tool_use_id", NULL) != NULL)
+        return NULL;
+
+    text = cc_first_text(msg_obj);
+    if (text == NULL)
+        text = ai_json_get_string(msg_obj, "content", NULL);
+
+    if (text == NULL || !g_str_has_prefix(text, "Stop hook feedback:"))
+        return NULL;
+
+    return text;
 }
 
 /*
@@ -1946,7 +2023,7 @@ cc_user_message_is_stop_hook_feedback(JsonObject *msg_obj)
  * did, so this only matters for a result whose call was not seen.
  *
  * With @drop_refused_drafts, the "Stop hook feedback:" of a blocking Stop
- * hook throws away all the turn has written and marks it refused.
+ * hook throws away all the turn has written.
  *
  * Anything else -- and the Stop hook's feedback when drafts are kept --
  * is not a boundary.  What the model says next joins the last block, a
@@ -1955,25 +2032,33 @@ cc_user_message_is_stop_hook_feedback(JsonObject *msg_obj)
  * the "ok" lands after the answer rather than as a block of its own.  A
  * line that no text follows changes nothing: the reopened block closes
  * again as it was.
+ *
+ * Returns: (transfer none) (nullable): what the hook said when the line
+ *          refused a draft that was dropped, borrowed from @msg_obj
  */
-static void
+static const gchar *
 cc_turn_note_user(
     CcRunState *state,
+    JsonObject *line,
     JsonObject *msg_obj,
     gboolean    drop_refused_drafts
 ){
     if (cc_user_message_is_tool_result(msg_obj))
     {
         cc_turn_close_stretch(state);
-        return;
+        return NULL;
     }
 
-    if (drop_refused_drafts && cc_user_message_is_stop_hook_feedback(msg_obj))
+    if (drop_refused_drafts)
     {
-        g_string_truncate(state->stretch, 0);
-        g_ptr_array_set_size(state->turn_texts, 0);
-        state->refused = TRUE;
-        return;
+        const gchar *feedback = cc_stop_hook_feedback(line, msg_obj);
+
+        if (feedback != NULL)
+        {
+            g_string_truncate(state->stretch, 0);
+            g_ptr_array_set_size(state->turn_texts, 0);
+            return feedback;
+        }
     }
 
     if (state->stretch->len == 0 && state->turn_texts->len > 0)
@@ -1984,6 +2069,8 @@ cc_turn_note_user(
                         g_ptr_array_index(state->turn_texts, last));
         g_ptr_array_remove_index(state->turn_texts, last);
     }
+
+    return NULL;
 }
 
 /*
@@ -2005,7 +2092,6 @@ cc_turn_take_texts(
 
     texts = state->turn_texts;
     state->turn_texts = g_ptr_array_new_with_free_func(g_free);
-    state->refused = FALSE;
 
     if (texts->len == 0 && result_text != NULL && result_text[0] != '\0')
         g_ptr_array_add(texts, g_strdup(result_text));
@@ -2149,10 +2235,12 @@ cc_transcript_take_line(
 
         /* Our own words echoed back are not a boundary of the model's. */
         if (!ai_json_get_boolean(obj, "isReplay", FALSE) && msg_obj != NULL)
-            cc_turn_note_user(state, msg_obj, drop_refused_drafts);
+            cc_turn_note_user(state, obj, msg_obj, drop_refused_drafts);
     }
     else if (g_strcmp0(type, "system") == 0)
     {
+        cc_note_block_cap(obj, ai_json_get_string(obj, "subtype", NULL));
+
         /* The CLI saying it compacted; reported with the result. */
         if (g_strcmp0(ai_json_get_string(obj, "subtype", NULL),
                       "compact_boundary") == 0)
@@ -2855,17 +2943,7 @@ ai_claude_code_client_parse_stream_events(
             cc_run_state(response)->compact_pre_tokens =
                 cc_compact_pre_tokens(obj);
 
-        /*
-         * Claude Code ends the turn with an empty "result" after
-         * CLAUDE_CODE_STOP_HOOK_BLOCK_CAP (default nine) refusals in a row.
-         */
-        if (g_strcmp0(subtype, "notification") == 0 &&
-            g_strcmp0(ai_json_get_string(obj, "key", NULL),
-                      "stop-hook-block-cap") == 0)
-            g_warning("claude-code: session %s: stop-hook-block-cap: %s",
-                      session_id != NULL ? session_id : "(unknown)",
-                      ai_json_get_string(obj, "text", ""));
-
+        cc_note_block_cap(obj, subtype);
         cc_emit_system_status(obj, subtype, out_events);
     }
     else if (g_strcmp0(type, "assistant") == 0)
@@ -2923,6 +3001,8 @@ ai_claude_code_client_parse_stream_events(
 
         if (msg_obj != NULL)
         {
+            const gchar *feedback = NULL;
+
             /*
              * Tool results are a boundary in the turn's text (ai-glib
              * #23).  The "Stop hook feedback:" a blocking Stop hook sends
@@ -2933,12 +3013,16 @@ ai_claude_code_client_parse_stream_events(
              * Unless refused drafts are dropped; see cc_turn_note_user().
              */
             if (response != NULL)
-                cc_turn_note_user(cc_run_state(response), msg_obj,
-                                  self->drop_refused_drafts);
+                feedback = cc_turn_note_user(cc_run_state(response), obj,
+                                             msg_obj,
+                                             self->drop_refused_drafts);
 
             cc_note_turn_line(response, out_events);
+            if (feedback != NULL)
+                g_ptr_array_add(out_events,
+                                ai_event_new_draft_refused(feedback));
             cc_note_tool_outputs(msg_obj, response);
-            cc_emit_message_content(msg_obj, out_events);
+            cc_emit_tool_results(msg_obj, out_events);
         }
     }
     else if (g_strcmp0(type, "stream_event") == 0)
@@ -3022,10 +3106,6 @@ ai_claude_code_client_parse_stream_events(
         {
             ai_cli_client_set_session_id(client, session_id);
         }
-
-        /* A refused draft's deltas are not the reply, even when nothing follows it. */
-        if (state->refused)
-            ai_cli_stream_discard_text();
 
         /*
          * The turn's text: every stretch it wrote, a block each and in
@@ -3666,9 +3746,10 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
      * joins it, so "Yellow.", a refusal and "ok" read "Yellow.\n\nok"
      * (clawtilla VENTURE #231).  On, it is dropped: the reply is only
      * what the model writes after the last "Stop hook feedback:", for a
-     * hook that refuses a draft so the model writes a better one.
+     * hook that refuses a draft so the model writes a better one.  A
+     * streamed turn then says so with %AI_EVENT_DRAFT_REFUSED.
      *
-     * Since: 0.23.0
+     * Since: 0.25.8
      */
     properties[PROP_DROP_REFUSED_DRAFTS] =
         g_param_spec_boolean("drop-refused-drafts", "Drop Refused Drafts",
@@ -4330,7 +4411,10 @@ chat_turn_settle(
     chat_async_data_free(data);
 }
 
-/* A turn's output on its way to a worker and back. */
+/*
+ * A turn's output on its way to a worker and back: the turn, what the
+ * worker reads, and the stderr the settle step still reads.
+ */
 typedef struct
 {
     ChatAsyncData *data;

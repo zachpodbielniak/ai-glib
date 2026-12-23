@@ -83,6 +83,11 @@ Three things that table is really saying:
   =AI_EVENT_BACKGROUND_ABANDONED= if the run stops waiting for the work
   at =AiCliClient:background-wait-ms= and stops the CLI and the jobs it
   started. The response carries every turn's text. See [[file:providers/claude-code.org][Background work and late turns]].
+- *A refused draft is taken back.* With
+  =AiClaudeCodeClient:drop-refused-drafts= on, =claude-code= emits
+  =AI_EVENT_DRAFT_REFUSED= when a blocking =Stop= hook refuses what the
+  turn has written: the deltas so far are not part of the reply, and a
+  consumer that shows them drops them. See [[file:providers/claude-code.org][A turn's text]].
 - *The other CLI wrappers do not emit STATUS for chatter either.*
   =cursor=, =grok-build=, =opencode= and =antigravity= ignore system /
   unknown progress lines. =codex-cli= drops unknown =item.*= kinds rather
