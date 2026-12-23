@@ -43,6 +43,15 @@ test_usage_copy(void)
 	g_assert_true(usage != copy);
 	g_assert_cmpint(ai_usage_get_input_tokens(copy), ==, 200);
 	g_assert_cmpint(ai_usage_get_output_tokens(copy), ==, 100);
+	/* Not reported is -1, never 0. */
+	g_assert_cmpint(ai_usage_get_cache_read_tokens(copy), ==, -1);
+	g_assert_cmpint(ai_usage_get_cache_write_tokens(copy), ==, -1);
+
+	g_clear_pointer(&copy, ai_usage_free);
+	ai_usage_set_cache_tokens(usage, 40, 0);
+	copy = ai_usage_copy(usage);
+	g_assert_cmpint(ai_usage_get_cache_read_tokens(copy), ==, 40);
+	g_assert_cmpint(ai_usage_get_cache_write_tokens(copy), ==, 0);
 }
 
 static void

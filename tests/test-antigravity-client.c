@@ -849,6 +849,41 @@ test_antigravity_parse_stream_tool(void)
 			==, AI_EVENT_TOOL_FINISHED);
 }
 
+/* A refused call ends in ERROR, and a sub-agent has a step type of its
+ * own; a host that watches for tool calls must see both. */
+static void
+test_parse_stream_failed_tool_and_subagent(void)
+{
+	const gchar *lines[] = {
+		"{\"event\":\"step_update\",\"step_update\":{\"step_index\":3,\"state\":\"ERROR\","
+		"\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\","
+		"\"parameters\":{\"CommandLine\":\"ls\"},\"error\":{\"message\":\"denied\"}}}}",
+		"{\"event\":\"step_update\",\"step_update\":{\"step_index\":6,\"state\":\"DONE\","
+		"\"step_type\":\"subagent\",\"tool_name\":\"invoke_subagent\",\"subagent_info\":{\"subagents\":[]}}}"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(lines); i++)
+	{
+		g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
+		g_autoptr(AiResponse) response = ai_response_new("", "m");
+		g_autoptr(GPtrArray) events =
+			g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(AI_CLI_CLIENT_GET_CLASS(client)->parse_stream_events(
+			AI_CLI_CLIENT(client), lines[i], response, events, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(events->len, ==, 2);
+		g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(events, 0)), ==,
+				AI_EVENT_TOOL_STARTED);
+		g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(events, 1)), ==,
+				AI_EVENT_TOOL_FINISHED);
+		g_assert_cmpint(ai_tool_result_get_is_error(ai_event_get_tool_result(
+			g_ptr_array_index(events, 1))), ==, i == 0);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -942,6 +977,8 @@ main(int argc, char *argv[])
 			test_antigravity_parse_stream_error_result);
 	g_test_add_func("/ai-glib/antigravity-client/parse-stream/noise",
 			test_antigravity_parse_stream_noise);
+	g_test_add_func("/ai-glib/antigravity-client/parse-stream/failed-tool-and-subagent",
+			test_parse_stream_failed_tool_and_subagent);
 	g_test_add_func("/ai-glib/antigravity-client/parse-stream/tool",
 			test_antigravity_parse_stream_tool);
 

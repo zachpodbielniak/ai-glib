@@ -151,9 +151,9 @@ test_can_disable_tools(void)
 		{ AI_TYPE_CLAUDE_TMUX_CLIENT, TRUE },
 		{ AI_TYPE_OPENCODE_CLIENT,    TRUE },
 		{ AI_TYPE_GROK_BUILD_CLIENT,  TRUE },
-		{ AI_TYPE_CODEX_CLI_CLIENT,   FALSE },
+		{ AI_TYPE_CODEX_CLI_CLIENT,   TRUE },
 		{ AI_TYPE_CURSOR_CLIENT,      FALSE },
-		{ AI_TYPE_ANTIGRAVITY_CLIENT, FALSE },
+		{ AI_TYPE_ANTIGRAVITY_CLIENT, TRUE },
 		{ AI_TYPE_ACP_CLIENT,         FALSE },
 	};
 	guint i;
@@ -174,9 +174,7 @@ static void
 test_refused(void)
 {
 	GType types[] = {
-		AI_TYPE_CODEX_CLI_CLIENT,
 		AI_TYPE_CURSOR_CLIENT,
-		AI_TYPE_ANTIGRAVITY_CLIENT,
 		AI_TYPE_ACP_CLIENT,
 	};
 	const gchar *argv[] = { "/bin/true", NULL };
@@ -725,6 +723,133 @@ test_grok_build(void)
 	g_assert_cmpuint(argv_count(on, "--disable-web-search"), ==, 1);
 }
 
+/* ---- codex ------------------------------------------------------------ */
+
+static void
+test_codex(void)
+{
+	const gchar *no_value[] = { "shell_type", "apply_patch_tool_type", "tool_mode", "multi_agent_version" };
+	AiCodexCliClient *client = ai_codex_cli_client_new();
+	g_auto(GStrv) off = NULL;
+	g_auto(GStrv) on = NULL;
+	g_auto(GStrv) resumed = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autoptr(JsonNode) value = NULL;
+	g_autoptr(GError) error = NULL;
+	JsonObject *entry;
+	JsonArray *models;
+	gint i;
+
+	g_object_set(client, "skip-permissions", TRUE, "search", TRUE,
+	             "additional-directories", "/etc", "model", "some-new-model", NULL);
+	off = build_argv(AI_CLI_CLIENT(client));
+	g_assert_cmpint(argv_index(off, "--dangerously-bypass-approvals-and-sandbox"), >=, 0);
+	g_assert_cmpint(argv_index(off, "--disable"), <, 0);
+
+	/* On: nothing of the caller's that grants, and the tool-free catalog. */
+	ai_cli_client_set_tools_disabled(AI_CLI_CLIENT(client), TRUE);
+	on = build_argv(AI_CLI_CLIENT(client));
+	g_assert_cmpint(argv_index(on, "--dangerously-bypass-approvals-and-sandbox"), <, 0);
+	g_assert_cmpint(argv_index(on, "--search"), <, 0);
+	g_assert_cmpint(argv_index(on, "--add-dir"), <, 0);
+	g_assert_cmpint(argv_index(on, "--ignore-user-config"), >=, 0);
+	g_assert_cmpstr(argv_value(on, "--sandbox"), ==, "read-only");
+	g_assert_cmpstr(argv_value(on, "--web-search"), ==, "disabled");
+	g_assert_cmpuint(argv_count(on, "--disable"), >=, 10);
+
+	for (i = 0; on[i] != NULL; i++)
+	{
+		if (g_str_has_prefix(on[i], "model_catalog_json="))
+		{
+			value = json_from_string(on[i] + strlen("model_catalog_json="), &error);
+			g_assert_no_error(error);
+			path = json_node_dup_string(value);
+		}
+	}
+	g_assert_nonnull(path);
+	g_assert_true(json_parser_load_from_file(parser, path, &error));
+	g_assert_no_error(error);
+	models = json_object_get_array_member(
+		json_node_get_object(json_parser_get_root(parser)), "models");
+	g_assert_cmpuint(json_array_get_length(models), ==, 1);
+	entry = json_array_get_object_element(models, 0);
+	/* Codex gives a model with no entry a shell, so it must be this one. */
+	g_assert_cmpstr(json_object_get_string_member(entry, "slug"), ==, "some-new-model");
+	g_assert_cmpstr(json_object_get_string_member(entry, no_value[0]), ==, "disabled");
+	for (i = 1; i < (gint)G_N_ELEMENTS(no_value); i++)
+		g_assert_true(json_object_get_null_member(entry, no_value[i]));
+	g_assert_cmpuint(json_array_get_length(
+		json_object_get_array_member(entry, "experimental_supported_tools")), ==, 0);
+
+	/* A resumed run has every flag again. */
+	ai_cli_client_set_session_persistence(AI_CLI_CLIENT(client), TRUE);
+	ai_cli_client_set_session_id(AI_CLI_CLIENT(client), "thread-1");
+	resumed = build_argv(AI_CLI_CLIENT(client));
+	g_assert_cmpint(argv_index(resumed, "resume"), >, argv_index(resumed, "--web-search"));
+	g_assert_cmpuint(argv_count(resumed, "--disable"), ==, argv_count(on, "--disable"));
+
+	/* app-server's tools were never checked, so it is refused. */
+	g_object_set(client, "transport", "app-server", NULL);
+	g_assert_null(AI_CLI_CLIENT_GET_CLASS(client)->build_argv(
+		AI_CLI_CLIENT(client), NULL, NULL, 0, TRUE));
+
+	/* The catalog goes with the client. */
+	dir = g_path_get_dirname(path);
+	g_object_unref(client);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+}
+
+/* ---- antigravity ------------------------------------------------------- */
+
+static void
+test_antigravity(void)
+{
+	const gchar *rules[] = { "command(*)", "read_file(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)" };
+	AiAntigravityClient *client = ai_antigravity_client_new();
+	g_auto(GStrv) on = NULL;
+	g_auto(GStrv) again = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *name;
+	guint i;
+
+	g_object_set(client, "skip-permissions", TRUE, "agent", "builder",
+	             "mode", "accept-edits", "additional-directories", "/etc", NULL);
+	ai_cli_client_set_tools_disabled(AI_CLI_CLIENT(client), TRUE);
+	on = build_argv(AI_CLI_CLIENT(client));
+	g_assert_cmpint(argv_index(on, "--dangerously-skip-permissions"), <, 0);
+	g_assert_cmpint(argv_index(on, "--mode"), <, 0);
+	g_assert_cmpint(argv_index(on, "--no-server"), >=, 0);
+	g_assert_cmpint(argv_index(on, "--disable-slash-commands"), >=, 0);
+	for (i = 0; i < G_N_ELEMENTS(rules); i++)
+		g_assert_true(deny_has(argv_value(on, "--settings"), rules[i]));
+
+	/* One directory and one agent: ours, and the agent has no tool. */
+	g_assert_cmpuint(argv_count(on, "--add-dir"), ==, 1);
+	g_assert_cmpuint(argv_count(on, "--agent"), ==, 1);
+	name = argv_value(on, "--agent");
+	g_assert_true(g_str_has_prefix(name, "ai-glib-no-tools-"));
+	dir = g_strdup(argv_value(on, "--add-dir"));
+	base = g_strconcat(name, ".md", NULL);
+	path = g_build_filename(dir, ".agents", "agents", base, NULL);
+	g_assert_true(g_file_get_contents(path, &text, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(text, "\ntools: []\n"));
+	g_assert_nonnull(strstr(text, "\ninheritMcp: false\n"));
+
+	/* The next turn is the same agent, which a resumed session needs. */
+	again = build_argv(AI_CLI_CLIENT(client));
+	g_assert_cmpstr(argv_value(again, "--agent"), ==, name);
+
+	g_object_unref(client);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -738,6 +863,8 @@ main(int argc, char **argv)
 
 	g_test_add_func("/cli-tools-off/can-disable-tools", test_can_disable_tools);
 	g_test_add_func("/cli-tools-off/refused", test_refused);
+	g_test_add_func("/cli-tools-off/codex", test_codex);
+	g_test_add_func("/cli-tools-off/antigravity", test_antigravity);
 	g_test_add_func("/cli-tools-off/claude-no-tools-settings", test_claude_no_tools_settings);
 	g_test_add_func("/cli-tools-off/claude-code", test_claude_code);
 	g_test_add_func("/cli-tools-off/claude-tmux-argv", test_claude_tmux_argv);

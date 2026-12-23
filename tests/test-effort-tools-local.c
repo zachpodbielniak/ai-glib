@@ -457,24 +457,24 @@ test_claude_code_tools_disabled(void)
 static void
 test_tools_disabled_refused(void)
 {
-	g_autoptr(AiCodexCliClient) codex = ai_codex_cli_client_new();
+	g_autoptr(AiCursorClient) cursor = ai_cursor_client_new();
 	g_autoptr(GSubprocess) process = NULL;
 	g_autoptr(GError) error = NULL;
 	const gchar *argv[] = { "/bin/true", NULL };
 
-	g_assert_false(ai_cli_client_can_disable_tools(AI_CLI_CLIENT(codex)));
+	g_assert_false(ai_cli_client_can_disable_tools(AI_CLI_CLIENT(cursor)));
 
 	/* Off, it starts. */
-	process = ai_cli_client_spawn(AI_CLI_CLIENT(codex), argv, G_SUBPROCESS_FLAGS_NONE, &error);
+	process = ai_cli_client_spawn(AI_CLI_CLIENT(cursor), argv, G_SUBPROCESS_FLAGS_NONE, &error);
 	g_assert_no_error(error);
 	g_assert_nonnull(process);
 	g_assert_true(g_subprocess_wait(process, NULL, NULL));
 	g_clear_object(&process);
 
 	/* On, a class that cannot honour it refuses before anything runs. */
-	ai_cli_client_set_tools_disabled(AI_CLI_CLIENT(codex), TRUE);
-	g_assert_true(ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(codex)));
-	process = ai_cli_client_spawn(AI_CLI_CLIENT(codex), argv, G_SUBPROCESS_FLAGS_NONE, &error);
+	ai_cli_client_set_tools_disabled(AI_CLI_CLIENT(cursor), TRUE);
+	g_assert_true(ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(cursor)));
+	process = ai_cli_client_spawn(AI_CLI_CLIENT(cursor), argv, G_SUBPROCESS_FLAGS_NONE, &error);
 	g_assert_null(process);
 	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
 	g_assert_nonnull(strstr(error->message, "tools turned off"));

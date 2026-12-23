@@ -2413,6 +2413,9 @@ cc_response_from_transcript(
             g_autoptr(AiUsage) usage = ai_usage_new(input_tokens,
                                                     output_tokens);
 
+            ai_usage_set_cache_tokens(usage,
+                (gint)ai_json_get_int(usage_obj, "cache_read_input_tokens", -1),
+                (gint)ai_json_get_int(usage_obj, "cache_creation_input_tokens", -1));
             ai_response_set_usage(response, usage);
             check_and_emit_compaction(self, transcript->compact_pre_tokens,
                                       input_tokens);
@@ -3036,6 +3039,9 @@ ai_claude_code_client_parse_stream_events(
             gint output_tokens = (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
             g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
 
+            ai_usage_set_cache_tokens(usage,
+                (gint)ai_json_get_int(usage_obj, "cache_read_input_tokens", -1),
+                (gint)ai_json_get_int(usage_obj, "cache_creation_input_tokens", -1));
             ai_response_set_usage(response, usage);
             check_and_emit_compaction(self, state->compact_pre_tokens,
                                       input_tokens);

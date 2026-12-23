@@ -581,7 +581,7 @@ static void test_event_translation(void)
 
 static void test_tool_variants(void)
 {
-    const gchar *kinds[] = { "command_execution", "file_change", "mcp_tool_call", "web_search" };
+    const gchar *kinds[] = { "command_execution", "file_change", "mcp_tool_call", "web_search", "tool_call" };
     guint i;
     for (i = 0; i < G_N_ELEMENTS(kinds); i++)
     {
