@@ -459,6 +459,25 @@ test_session_gone(void)
 		}
 }
 
+/*
+ * A CLI killed after its tools did their work leaves the last lines it
+ * printed as the error, and those name the session.  Started over, the
+ * turn would do that work twice.
+ */
+static void
+test_session_still_there(void)
+{
+	Run run = { "claude",
+	            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":"
+	            "\"tool_result\",\"tool_use_id\":\"t\",\"content\":"
+	            "\"chat not found\"}]},\"session_id\":\"" GONE_ID "\"}\n",
+	            NULL, "", 1, AI_ERROR_CLI_EXECUTION };
+	gint mode;
+
+	for (mode = RUN_CHAT; mode <= RUN_SYNC; mode++)
+		run_resuming(&run, mode, GONE_ID);
+}
+
 /* Near misses: a wrong yes would end a conversation that is still there. */
 static void
 test_session_gone_only_ours(void)
@@ -471,6 +490,14 @@ test_session_gone_only_ours(void)
 		"Model gpt-9 not found (session " GONE_ID ")",
 		"You hit your weekly limit. (session " GONE_ID ")",
 		"network error in " GONE_ID "\nthe parent session not found\n",
+		/* a tool's answer, on a line that carries the id as they all do */
+		"CLI failed (exit 1; stdout: {\"type\":\"user\",\"message\":"
+		"{\"content\":[{\"type\":\"tool_result\",\"content\":"
+		"\"Bad Request: chat not found\"}]},\"session_id\":\"" GONE_ID "\"}",
+		"{\"session_id\":\"" GONE_ID "\",\"result\":\"session not found\"}",
+		"Error: telegram: session not found",
+		"CLI failed (exit 1; stderr: Error: Chat not found)",
+		"CLI failed (exit 1; stdout: session not found)",
 		""
 	};
 	guint i;
@@ -487,6 +514,13 @@ test_session_gone_only_ours(void)
 		"CLI failed (exit 1; stderr: Session not found.)", GONE_ID));
 	g_assert_true(ai_cli_limit_is_session_gone(
 		"CLI error: Session not found (exit 1; stderr: bye)", GONE_ID));
+	g_assert_true(ai_cli_limit_is_session_gone(
+		"CLI error: NotFoundError: Session not found", GONE_ID));
+	g_assert_true(ai_cli_limit_is_session_gone(
+		GONE_ID ": no such conversation", GONE_ID));
+	g_assert_true(ai_cli_limit_is_session_gone(
+		"{\"type\":\"error\",\"message\":\"No session found with ID: "
+		GONE_ID ". Sessions saved\"}", GONE_ID));
 	g_assert_true(ai_cli_limit_is_session_gone(
 		"Session '" GONE_ID "' not found locally and not remotely", GONE_ID));
 }
@@ -546,6 +580,8 @@ main(int argc, char *argv[])
 	g_test_add_func("/cli-limit/unregistered", test_unregistered_cli_is_untouched);
 	g_test_add_func("/cli-limit/session-limit-shape", test_session_limit_shape);
 	g_test_add_func("/cli-limit/session-gone", test_session_gone);
+	g_test_add_func("/cli-limit/session-still-there",
+	                test_session_still_there);
 	g_test_add_func("/cli-limit/session-gone-only-ours",
 	                test_session_gone_only_ours);
 	g_test_add_func("/cli-limit/searches-tools", test_searches_tools);

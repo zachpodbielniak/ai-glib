@@ -203,10 +203,10 @@ static const gchar * const session_gone_phrases[] = {
 /*
  * @line with @session_id, terminal escapes and quoting left out and each
  * run of whitespace one space, so "Session `x-1` not found" and "session
- * not found" are the same words.
+ * not found" are the same words.  @id_at gets where each id was.
  */
 static gchar *
-bare_words(const gchar *line, const gchar *session_id)
+bare_words(const gchar *line, const gchar *session_id, GArray *id_at)
 {
     GString *out = g_string_new(NULL);
     gsize id_len = strlen(session_id);
@@ -214,6 +214,7 @@ bare_words(const gchar *line, const gchar *session_id)
 
     while (*p != '\0') {
         if (strncmp(p, session_id, id_len) == 0) {
+            g_array_append_val(id_at, out->len);
             p += id_len;
             continue;
         }
@@ -237,29 +238,84 @@ bare_words(const gchar *line, const gchar *session_id)
         p++;
     }
 
-    return g_strstrip(g_string_free(out, FALSE));
+    return g_string_free(out, FALSE);
 }
 
 /*
- * Whether @words is @phrase and nothing more: "error: ", which every CLI
- * leads with, a full stop, and our own "cli failed (exit 1; stderr: ...)"
- * around it or " (exit 1; ...)" after it are not more.
+ * Whether one of the ids at @id_at is what the phrase at @start to @end
+ * of @words is about: inside it, just before it, or after it with only a
+ * few words of the kind " with session id: " between.  Being on the same
+ * line is not enough.  A stream-json line carries the session's id
+ * whatever it says, a tool's "chat not found" included, and a run that
+ * dies with nothing on stderr is reported by the last lines it printed.
+ */
+static gboolean
+phrase_is_about(const gchar *words, gsize start, gsize end,
+                const GArray *id_at)
+{
+    guint i;
+
+    for (i = 0; i < id_at->len; i++) {
+        gsize at = g_array_index(id_at, gsize, i);
+        gsize from = MIN(at, end);
+
+        if (at > start && at < end)
+            return TRUE;
+
+        if (at <= start) {
+            if (strspn(words + at, ": ") >= start - at)
+                return TRUE;
+            continue;
+        }
+
+        if (at - from <= 32 &&
+            strspn(words + from, "abcdefghijklmnopqrstuvwxyz :#=_-")
+                >= at - from)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/*
+ * Whether @words is @phrase and nothing more: "error: " or
+ * "notfounderror: ", which a CLI leads with, a full stop, and our own
+ * "cli failed (exit 1; stderr: ...)" around it or " (exit 1; ...)" after
+ * it are not more.  Anything else in front, "search: ", is somebody
+ * else's session.
  */
 static gboolean
 is_only_phrase(const gchar *words, const gchar *phrase)
 {
     const gchar *said = strstr(words, phrase);
+    const gchar *p = words;
     const gchar *rest;
 
-    if (said == NULL)
+    /* Chats and threads are what tools talk about too: name yours. */
+    if (said == NULL || (strstr(phrase, "session") == NULL &&
+                         strstr(phrase, "conversation") == NULL))
         return FALSE;
 
-    if (said != words && !(said - words >= 2 && said[-1] == ' ' &&
-                           said[-2] == ':'))
-        return FALSE;
+    if (g_str_has_prefix(p, "cli failed (exit ")) {
+        const gchar *tail = strstr(p, "stderr: ");
 
-    /* "MCP error: session not found" is about somebody else's session. */
-    if (contains_ci(words, "mcp") || contains_ci(words, "http"))
+        if (tail == NULL || tail > said)
+            return FALSE;
+        p = tail + strlen("stderr: ");
+    } else if (g_str_has_prefix(p, "cli error: ")) {
+        p += strlen("cli error: ");
+    }
+
+    while (p < said) {
+        gsize word = strcspn(p, " :");
+
+        if (word < 5 || strncmp(p + word - 5, "error", 5) != 0 ||
+            strncmp(p + word, ": ", 2) != 0)
+            return FALSE;
+        p += word + 2;
+    }
+
+    if (p != said || contains_ci(words, "mcp"))
         return FALSE;
 
     rest = said + strlen(phrase);
@@ -284,13 +340,24 @@ ai_cli_limit_is_session_gone(const gchar *text,
     lines = g_strsplit(text, "\n", -1);
 
     for (i = 0; lines[i] != NULL; i++) {
-        g_autofree gchar *words = bare_words(lines[i], session_id);
-        gboolean names_it = strstr(lines[i], session_id) != NULL;
+        g_autoptr(GArray) id_at = g_array_new(FALSE, FALSE, sizeof(gsize));
+        g_autofree gchar *words = bare_words(lines[i], session_id, id_at);
 
         for (j = 0; session_gone_phrases[j] != NULL; j++) {
-            if (names_it ? strstr(words, session_gone_phrases[j]) != NULL
-                         : is_only_phrase(words, session_gone_phrases[j]))
-                return TRUE;
+            const gchar *phrase = session_gone_phrases[j];
+            const gchar *said;
+
+            if (id_at->len == 0) {
+                if (is_only_phrase(words, phrase))
+                    return TRUE;
+                continue;
+            }
+
+            for (said = strstr(words, phrase); said != NULL;
+                 said = strstr(said + 1, phrase))
+                if (phrase_is_about(words, said - words,
+                                    said - words + strlen(phrase), id_at))
+                    return TRUE;
         }
     }
 

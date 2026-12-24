@@ -91,9 +91,10 @@ gboolean ai_cli_limit_classify(const AiCliLimitPattern  *patterns,
  * One list for all of them, because a CLI whose wording is not known
  * (cursor-agent, agy) says it in much the same words.  What keeps the
  * list from taking some other failure for this one, which would end a
- * conversation that is still there, is that the line must name
- * @session_id, or say this and nothing else: an MCP
- * server answers "session not found" too, about a session of its own.
+ * conversation that is still there and run its turn twice, is that the
+ * words must be about @session_id, or be the whole line: a tool answers
+ * "session not found" too, about a session of its own, and every line of
+ * a CLI's stream-json names @session_id.
  */
 gboolean ai_cli_limit_is_session_gone(const gchar *text,
                                       const gchar *session_id);
