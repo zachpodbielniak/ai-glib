@@ -145,6 +145,14 @@ test_grok_endpoint_follows_account(void)
 	g_assert_cmpstr(ai_cli_client_get_env(client, "GROK_HOME"), ==, second);
 
 	g_assert_cmpint(g_unlink(second_config), ==, 0);
+	{
+		/* An overlay makes sessions/ in its home, to have it to link. */
+		g_autofree gchar *one = g_build_filename(first, "sessions", NULL);
+		g_autofree gchar *two = g_build_filename(second, "sessions", NULL);
+
+		g_assert_cmpint(g_rmdir(one), ==, 0);
+		g_assert_cmpint(g_rmdir(two), ==, 0);
+	}
 	g_assert_cmpint(g_rmdir(second), ==, 0);
 	g_assert_cmpint(g_rmdir(first), ==, 0);
 	g_assert_cmpint(g_unlink(fragment), ==, 0);

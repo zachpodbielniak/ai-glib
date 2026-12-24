@@ -11,8 +11,14 @@
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include <json-glib/json-glib.h>
 
 /* The one file the overlay owns rather than links. */
 #define GROK_CONFIG_NAME "config.toml"
@@ -21,6 +27,16 @@
  * one.  Removing a directory tree on the strength of a caller-supplied
  * string is worth one cheap check. */
 #define GROK_OVERLAY_STAMP ".ai-glib-overlay"
+
+/* Where grok keeps its conversations, and its login. */
+#define GROK_SESSIONS_NAME "sessions"
+#define GROK_AUTH_NAME "auth.json"
+
+/* Far above any login grok writes; a bound on what is read back. */
+#define GROK_AUTH_MAX (1024 * 1024)
+
+/* A grok still exiting can write into the overlay behind the removal. */
+#define GROK_REMOVE_PASSES 3
 
 static gchar *
 grok_default_home(void)
@@ -111,8 +127,25 @@ ai_grok_home_overlay_create(
     stamp = g_build_filename(overlay, GROK_OVERLAY_STAMP, NULL);
     if (!g_file_set_contents(stamp, "", 0, error))
     {
-        ai_grok_home_overlay_destroy(overlay);
+        ai_grok_home_overlay_destroy(overlay, home);
         return NULL;
+    }
+
+    /*
+     * Only what exists can be linked.  A home that has held no session yet
+     * gets the directory grok would make in it, or grok makes it in the
+     * overlay and the conversations go with that.  No home at all is
+     * left alone: there is no login in it to run grok with either.
+     */
+    {
+        g_autofree gchar *sessions =
+            g_build_filename(home, GROK_SESSIONS_NAME, NULL);
+
+        if (g_mkdir(sessions, 0700) != 0 && errno != EEXIST)
+        {
+            g_debug("grok overlay: could not make %s: %s", sessions,
+                    g_strerror(errno));
+        }
     }
 
     /*
@@ -151,32 +184,124 @@ ai_grok_home_overlay_create(
     if (!grok_overlay_write_config(overlay, home, config_fragment_path,
                                    error))
     {
-        ai_grok_home_overlay_destroy(overlay);
+        ai_grok_home_overlay_destroy(overlay, home);
         return NULL;
     }
 
     return g_steal_pointer(&overlay);
 }
 
-void
-ai_grok_home_overlay_destroy(const gchar *overlay_path)
+/*
+ * Carries a login grok renewed back to the real home.
+ *
+ * grok writes auth.json by writing a new file and renaming it over the
+ * old one, or may: a rename replaces the overlay's link, not what the link
+ * names, so the renewed token exists only here and the real home keeps one
+ * the provider may already have retired.
+ *
+ * Only the login, only where the real home has one, only a regular file
+ * that is newer and reads as a JSON object.  Everything else grok leaves
+ * in the overlay is cache: it is not copied, so nothing a run left behind
+ * becomes configuration of the real home.
+ */
+static void
+grok_overlay_keep_login(gint overlay_fd, const gchar *source_home)
 {
-    g_autofree gchar *stamp = NULL;
-    g_autoptr(GDir) dir = NULL;
-    const gchar *name;
+    g_autofree gchar *home = NULL;
+    g_autofree gchar *real = NULL;
+    g_autofree gchar *target = NULL;
+    g_autofree gchar *text = NULL;
+    g_autoptr(JsonParser) parser = NULL;
+    g_autoptr(GError) error = NULL;
+    JsonNode *root;
+    struct stat ours;
+    struct stat theirs;
+    gsize length = 0;
+    gint fd;
 
-    if (overlay_path == NULL || overlay_path[0] == '\0')
+    fd = openat(overlay_fd, GROK_AUTH_NAME,
+                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return;     /* still the link, or never there */
+
+    if (fstat(fd, &ours) != 0 || !S_ISREG(ours.st_mode) ||
+        ours.st_size <= 0 || ours.st_size > GROK_AUTH_MAX)
     {
+        close(fd);
         return;
     }
 
-    /* Refuse anything this module did not create.  Without the stamp a
-     * stale or mistaken path could delete a real grok home. */
-    stamp = g_build_filename(overlay_path, GROK_OVERLAY_STAMP, NULL);
-    if (!g_file_test(stamp, G_FILE_TEST_EXISTS))
+    home = source_home != NULL && source_home[0] != '\0'
+        ? g_strdup(source_home)
+        : grok_default_home();
+    real = g_build_filename(home, GROK_AUTH_NAME, NULL);
+
+    /* Through the person's own link, if their auth.json is one. */
+    target = realpath(real, NULL);
+    if (target == NULL || stat(target, &theirs) != 0 ||
+        !S_ISREG(theirs.st_mode) ||
+        ours.st_mtim.tv_sec < theirs.st_mtim.tv_sec ||
+        (ours.st_mtim.tv_sec == theirs.st_mtim.tv_sec &&
+         ours.st_mtim.tv_nsec <= theirs.st_mtim.tv_nsec))
     {
-        g_debug("grok overlay: refusing to remove %s, not an overlay",
-                overlay_path);
+        close(fd);
+        return;
+    }
+
+    text = g_malloc((gsize)ours.st_size);
+    while (length < (gsize)ours.st_size)
+    {
+        gssize got = read(fd, text + length, (gsize)ours.st_size - length);
+
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0)
+            break;
+        length += (gsize)got;
+    }
+    close(fd);
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, text, (gssize)length, NULL) ||
+        (root = json_parser_get_root(parser)) == NULL ||
+        !JSON_NODE_HOLDS_OBJECT(root))
+    {
+        g_debug("grok overlay: a login that is not JSON was not kept");
+        return;
+    }
+
+    /* Whole or not at all: grok may be reading it for another run. */
+    if (!g_file_set_contents_full(target, text, (gssize)length,
+                                  G_FILE_SET_CONTENTS_CONSISTENT,
+                                  (gint)(theirs.st_mode & 0777), &error))
+    {
+        g_message("grok: a renewed login could not be saved to %s: %s",
+                  target, error->message);
+    }
+}
+
+/*
+ * Empties the directory @dir_fd names, but for @keep.  Never leaves it: an
+ * entry is opened with O_NOFOLLOW and unlinked by name in its own parent,
+ * so a link into the real home is removed as a link however it got there.
+ */
+static void
+grok_overlay_empty(gint dir_fd, const gchar *keep)
+{
+    g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+    struct dirent *entry;
+    DIR *dir;
+    gint fd;
+    guint i;
+
+    /* closedir() closes what it was given, and @dir_fd is the caller's. */
+    fd = openat(dir_fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    dir = fdopendir(fd);
+    if (dir == NULL)
+    {
+        close(fd);
         return;
     }
 
@@ -185,40 +310,90 @@ ai_grok_home_overlay_destroy(const gchar *overlay_path)
      * walking the same directory is not defined to work, and the failure
      * would be a silently half-removed overlay rather than an error.
      */
-    dir = g_dir_open(overlay_path, 0, NULL);
-    if (dir != NULL)
+    while ((entry = readdir(dir)) != NULL)
     {
-        g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
-        guint i;
+        if (strcmp(entry->d_name, ".") != 0 &&
+            strcmp(entry->d_name, "..") != 0 &&
+            g_strcmp0(entry->d_name, keep) != 0)
+            g_ptr_array_add(names, g_strdup(entry->d_name));
+    }
+    closedir(dir);
 
-        while ((name = g_dir_read_name(dir)) != NULL)
-        {
-            g_ptr_array_add(names, g_strdup(name));
-        }
+    for (i = 0; i < names->len; i++)
+    {
+        const gchar *name = g_ptr_array_index(names, i);
+        gint child;
 
-        for (i = 0; i < names->len; i++)
-        {
-            g_autofree gchar *path =
-                g_build_filename(overlay_path,
-                                 g_ptr_array_index(names, i), NULL);
+        if (unlinkat(dir_fd, name, 0) == 0)
+            continue;
 
-            /*
-             * g_unlink removes the link itself, never what it points at,
-             * which is the whole safety property here: every entry
-             * except the config and the stamp is a symlink into the
-             * user's real grok home.
-             */
-            if (g_unlink(path) != 0)
-            {
-                g_debug("grok overlay: could not remove %s: %s", path,
-                        g_strerror(errno));
-            }
-        }
+        /* Not a file or a link: a directory, which grok made. */
+        child = openat(dir_fd, name,
+                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (child < 0)
+            continue;
+        (void)fchmod(child, 0700);
+        grok_overlay_empty(child, NULL);
+        close(child);
+        (void)unlinkat(dir_fd, name, AT_REMOVEDIR);
+    }
+}
+
+void
+ai_grok_home_overlay_destroy(
+    const gchar *overlay_path,
+    const gchar *source_home
+){
+    struct stat st;
+    gint fd;
+    gint pass;
+
+    if (overlay_path == NULL || overlay_path[0] == '\0')
+    {
+        return;
     }
 
-    if (g_rmdir(overlay_path) != 0)
+    fd = open(overlay_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
     {
-        g_debug("grok overlay: could not remove %s: %s", overlay_path,
-                g_strerror(errno));
+        return;
     }
+
+    /* Refuse anything this module did not create.  Without the stamp a
+     * stale or mistaken path could delete a real grok home. */
+    if (fstatat(fd, GROK_OVERLAY_STAMP, &st, AT_SYMLINK_NOFOLLOW) != 0)
+    {
+        g_debug("grok overlay: refusing to remove %s, not an overlay",
+                overlay_path);
+        close(fd);
+        return;
+    }
+
+    grok_overlay_keep_login(fd, source_home);
+
+    /*
+     * The stamp goes last and comes back if the directory did not go, so
+     * an overlay that could not be removed is still known for one.
+     */
+    for (pass = 0; pass < GROK_REMOVE_PASSES; pass++)
+    {
+        gint stamp;
+
+        grok_overlay_empty(fd, GROK_OVERLAY_STAMP);
+        (void)unlinkat(fd, GROK_OVERLAY_STAMP, 0);
+        if (g_rmdir(overlay_path) == 0)
+        {
+            close(fd);
+            return;
+        }
+
+        stamp = openat(fd, GROK_OVERLAY_STAMP,
+                       O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (stamp >= 0)
+            close(stamp);
+    }
+
+    g_message("grok: the temporary home %s could not be removed: %s",
+              overlay_path, g_strerror(errno));
+    close(fd);
 }

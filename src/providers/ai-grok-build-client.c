@@ -1627,7 +1627,7 @@ grok_overlay_worker(
     cancelled = g_cancellable_set_error_if_cancelled(cancellable, &error);
     /* A directory we already own is removed even when the apply is cancelled. */
     if (job->old_overlay != NULL)
-        ai_grok_home_overlay_destroy(job->old_overlay);
+        ai_grok_home_overlay_destroy(job->old_overlay, job->source_home);
     if (cancelled)
     {
         g_task_return_error(task, error);
@@ -1688,21 +1688,30 @@ grok_overlay_destroy_thread(
     gpointer      task_data,
     GCancellable *cancellable
 ){
+    GPtrArray *paths = task_data;
+
     (void)source_object;
 
     ai_cli_client_invoke_fs_hook(cancellable);
-    ai_grok_home_overlay_destroy((const gchar *)task_data);
+    ai_grok_home_overlay_destroy(g_ptr_array_index(paths, 0),
+                                 g_ptr_array_index(paths, 1));
     g_task_return_boolean(task, TRUE);
 }
 
 static void
-grok_overlay_destroy_in_background(const gchar *path)
-{
+grok_overlay_destroy_in_background(
+    const gchar *path,
+    const gchar *source_home
+){
+    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
     GTask *task;
+
+    g_ptr_array_add(paths, g_strdup(path));
+    g_ptr_array_add(paths, g_strdup(source_home));
 
     task = g_task_new(NULL, NULL, NULL, NULL);
     g_task_set_source_tag(task, grok_overlay_destroy_in_background);
-    g_task_set_task_data(task, g_strdup(path), g_free);
+    g_task_set_task_data(task, paths, (GDestroyNotify)g_ptr_array_unref);
     g_task_run_in_thread(task, grok_overlay_destroy_thread);
     g_object_unref(task);
 }
@@ -1731,7 +1740,8 @@ ai_grok_build_client_finalize(GObject *object)
      */
     if (self->home_overlay != NULL)
     {
-        grok_overlay_destroy_in_background(self->home_overlay);
+        grok_overlay_destroy_in_background(self->home_overlay,
+                                           self->saved_grok_home);
         g_clear_pointer(&self->home_overlay, g_free);
     }
 

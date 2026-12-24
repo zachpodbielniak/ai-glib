@@ -24,7 +24,9 @@
  * directory of symlinks back to the real home, with config.toml replaced
  * by the user's own plus an appended fragment.  Directory symlinks are
  * followed on path resolution, so new session files still land in the
- * real sessions/ and an auth.json write still reaches the real file.
+ * real sessions/ (made first if the home has none) and an auth.json
+ * written in place reaches the real file.  One written by rename replaces
+ * the link instead; ai_grok_home_overlay_destroy() carries it back.
  */
 
 #pragma once
@@ -62,13 +64,22 @@ ai_grok_home_overlay_create(
 );
 
 /*
- * Removes an overlay created by ai_grok_home_overlay_create().
+ * Removes an overlay created by ai_grok_home_overlay_create(), with
+ * everything grok made inside it.
+ *
+ * @overlay_path: (nullable): the overlay
+ * @source_home: (nullable): the home it was built from, as passed to
+ *   ai_grok_home_overlay_create().  A login grok renewed inside the
+ *   overlay is saved there first; nothing else is.
  *
  * Unlinks only the overlay's own entries and never descends through a
  * symlink, so the real home cannot be damaged by this even if the
  * overlay is malformed.  A NULL or non-overlay path is ignored.
  */
 void
-ai_grok_home_overlay_destroy(const gchar *overlay_path);
+ai_grok_home_overlay_destroy(
+    const gchar *overlay_path,
+    const gchar *source_home
+);
 
 G_END_DECLS

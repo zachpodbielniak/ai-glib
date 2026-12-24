@@ -179,6 +179,7 @@ test_endpoint_for_grok_applies(void)
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *dir = g_dir_make_tmp("ai-mcp-ep-XXXXXX", &error);
 	g_autofree gchar *home = g_dir_make_tmp("ai-mcp-home-XXXXXX", &error);
+	g_autofree gchar *sessions = NULL;
 	g_autoptr(AiAgentEndpoint) endpoint = NULL;
 	g_autofree gchar *config = NULL;
 	g_autofree gchar *contents = NULL;
@@ -197,7 +198,9 @@ test_endpoint_for_grok_applies(void)
 	g_assert_true(ai_tool_endpoint_consumer_clear(AI_TOOL_ENDPOINT_CONSUMER(grok), &error));
 	g_unlink(endpoint->value);
 	g_rmdir(dir);
-	g_rmdir(home);
+	sessions = g_build_filename(home, "sessions", NULL);
+	g_assert_cmpint(g_rmdir(sessions), ==, 0);
+	g_assert_cmpint(g_rmdir(home), ==, 0);
 }
 
 /* Nothing that survives means no endpoint at all, not an empty grant. */

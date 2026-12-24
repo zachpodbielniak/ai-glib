@@ -574,16 +574,22 @@ runs by hand starts by failing to reach a server that died with the editor.
 relocate auth, sessions and plugins. The overlay keeps them: a temporary
 directory of symlinks back to the real home, with =config.toml= replaced by the
 user's own plus the appended fragment. Directory symlinks are followed on path
-resolution, so new session files still land in the real =sessions/= and an
-=auth.json= write still reaches the real file.
+resolution, so new session files still land in the real =sessions/= (which is
+made first when the home has none) and an =auth.json= written in place reaches
+the real file. One that grok writes by renaming a new file over it replaces the
+link instead; when the overlay is removed, a login that is newer than the real
+one and is a JSON object is saved to the real =auth.json=. Nothing else is
+copied back: whatever else grok made in the overlay is cache and goes with it.
 
 Appending a fragment that begins with a =[table]= header is always syntactically
 safe, because a table header ends whatever table preceded it. The one hazard is
 a duplicate table name --- name the server with a nonce.
 
 Revoking removes the overlay. The copy, the stamp check and the unlink run on a worker. The synchronous =endpoint_applied= joins that worker, so apply is finished when it returns; finalize only schedules the removal and does not restore =GROK_HOME= (VENTURE #322). =ai_grok_home_overlay_destroy()= refuses any path
-without the stamp file it writes, and unlinks entries rather than descending, so
-it can never damage the real home through a symlink.
+without the stamp file it writes, and removes links as links and descends only
+into real directories inside the overlay, so it can never damage the real home
+through a symlink. An overlay that cannot be removed keeps its stamp and is
+reported.
 
 ** =grok agent --plugin-dir= is a trap
 

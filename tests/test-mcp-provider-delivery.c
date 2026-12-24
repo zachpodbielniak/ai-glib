@@ -4,9 +4,13 @@
  */
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <time.h>
+#include <unistd.h>
+#include <utime.h>
 #include "ai-glib.h"
 #include "core/ai-cli-client-private.h"
 #include "providers/ai-claude-tmux-client-internal.h"
+#include "providers/ai-grok-home-overlay.h"
 
 
 /* Write only a test-owned temporary file and return its absolute name. */
@@ -172,6 +176,16 @@ test_codex_file_errors(void)
 	g_assert_null(ai_tool_endpoint_consumer_get_endpoint(consumer));
 }
 
+/* An empty home, but for the sessions/ an overlay makes to have it to link. */
+static void
+remove_grok_home(const gchar *home)
+{
+	g_autofree gchar *sessions = g_build_filename(home, "sessions", NULL);
+
+	g_assert_cmpint(g_rmdir(sessions), ==, 0);
+	g_assert_cmpint(g_rmdir(home), ==, 0);
+}
+
 /* Grok must copy the explicit caller home, then restore it and remove the overlay. */
 static void
 test_grok_restore(void)
@@ -206,8 +220,137 @@ test_grok_restore(void)
 	g_assert_cmpstr(ai_cli_client_get_env(client, "GROK_HOME"), ==, home);
 	g_assert_false(g_file_test(overlay, G_FILE_TEST_EXISTS));
 	g_assert_cmpint(g_unlink(config), ==, 0);
-	g_assert_cmpint(g_rmdir(home), ==, 0);
+	remove_grok_home(home);
 	g_assert_cmpint(g_unlink(fragment), ==, 0);
+}
+
+static void
+put_file(const gchar *dir, const gchar *name, const gchar *text)
+{
+	g_autofree gchar *path = g_build_filename(dir, name, NULL);
+	g_autoptr(GError) error = NULL;
+
+	/* g_file_set_contents() renames over what is there, link included. */
+	g_file_set_contents(path, text, -1, &error);
+	g_assert_no_error(error);
+}
+
+static void
+assert_file(const gchar *dir, const gchar *name, const gchar *expected)
+{
+	g_autofree gchar *path = g_build_filename(dir, name, NULL);
+	g_autofree gchar *text = NULL;
+
+	if (expected == NULL)
+	{
+		g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+		return;
+	}
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_cmpstr(text, ==, expected);
+}
+
+/*
+ * What grok does inside its overlay: makes directories, writes a session,
+ * and replaces linked files by rename.  The overlay goes whole, the session
+ * and a renewed login reach the real home, and nothing else does.
+ */
+static void
+test_grok_leaves_state(void)
+{
+	static const struct { const gchar *login; gint age; const gchar *kept; } rows[] = {
+		{ "{\"token\":\"NEW\"}", 0,    "{\"token\":\"NEW\"}" },
+		{ "{\"token\":\"NEW\"}", 7200, "{\"token\":\"OLD\"}" },
+		{ "{\"token\":",           0,    "{\"token\":\"OLD\"}" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++)
+	{
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *home = g_dir_make_tmp("ai-mcp-grok-XXXXXX", &error);
+		g_autofree gchar *outside = g_dir_make_tmp("ai-mcp-out-XXXXXX", &error);
+		g_autofree gchar *real_auth = g_build_filename(home, "auth.json", NULL);
+		g_autofree gchar *real_sessions = g_build_filename(home, "sessions", NULL);
+		g_autofree gchar *overlay = NULL;
+		g_autofree gchar *records = NULL;
+		g_autofree gchar *deep = NULL;
+		g_autofree gchar *link = NULL;
+		g_autofree gchar *auth = NULL;
+		g_autofree gchar *sessions = NULL;
+		struct utimbuf when;
+
+		put_file(home, "auth.json", "{\"token\":\"OLD\"}");
+		g_assert_cmpint(g_chmod(real_auth, 0600), ==, 0);
+		when.actime = when.modtime = time(NULL) - 3600;
+		g_assert_cmpint(g_utime(real_auth, &when), ==, 0);
+		put_file(home, "settings_cache.json", "{}");
+		put_file(outside, "precious", "kept");
+
+		overlay = ai_grok_home_overlay_create(home, NULL, &error);
+		g_assert_no_error(error);
+
+		/* A session goes to the real home though it had no sessions/. */
+		sessions = g_build_filename(overlay, "sessions", NULL);
+		put_file(sessions, "one.json", "talk");
+
+		records = g_build_filename(overlay, "process-records", NULL);
+		deep = g_build_filename(records, "deeper", NULL);
+		g_assert_cmpint(g_mkdir_with_parents(deep, 0700), ==, 0);
+		put_file(deep, "1.json", "{}");
+		link = g_build_filename(deep, "away", NULL);
+		g_assert_cmpint(symlink(outside, link), ==, 0);
+		put_file(overlay, "hooks.json", "{}");
+		put_file(overlay, "settings_cache.json", "{\"new\":1}");
+		put_file(overlay, "auth.json", rows[i].login);
+		auth = g_build_filename(overlay, "auth.json", NULL);
+		when.actime = when.modtime = time(NULL) - rows[i].age;
+		g_assert_cmpint(g_utime(auth, &when), ==, 0);
+
+		ai_grok_home_overlay_destroy(overlay, home);
+
+		g_assert_false(g_file_test(overlay, G_FILE_TEST_EXISTS));
+		assert_file(home, "auth.json", rows[i].kept);
+		assert_file(home, "settings_cache.json", "{}");
+		assert_file(home, "hooks.json", NULL);
+		assert_file(home, "process-records", NULL);
+		assert_file(real_sessions, "one.json", "talk");
+		assert_file(outside, "precious", "kept");
+		{
+			GStatBuf st;
+			g_assert_cmpint(g_stat(real_auth, &st), ==, 0);
+			g_assert_cmpint(st.st_mode & 0777, ==, 0600);
+		}
+
+		{
+			g_autofree gchar *session = g_build_filename(real_sessions, "one.json", NULL);
+			g_autofree gchar *cache = g_build_filename(home, "settings_cache.json", NULL);
+			g_autofree gchar *precious = g_build_filename(outside, "precious", NULL);
+
+			g_unlink(session);
+			g_rmdir(real_sessions);
+			g_unlink(cache);
+			g_unlink(real_auth);
+			g_unlink(precious);
+		}
+		g_assert_cmpint(g_rmdir(home), ==, 0);
+		g_assert_cmpint(g_rmdir(outside), ==, 0);
+	}
+}
+
+/* A directory this library did not make is never touched. */
+static void
+test_grok_refuses_a_stranger(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_dir_make_tmp("ai-mcp-grok-XXXXXX", &error);
+	g_autofree gchar *file = g_build_filename(dir, "auth.json", NULL);
+
+	put_file(dir, "auth.json", "{}");
+	ai_grok_home_overlay_destroy(dir, NULL);
+	assert_file(dir, "auth.json", "{}");
+	g_unlink(file);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 /* Endpoint revocation must restore pre-existing caller configuration. */
@@ -341,7 +484,7 @@ test_grok_host_permissions(void)
 		g_auto(GStrv) argv = AI_CLI_CLIENT_GET_CLASS(client)->build_argv(client, NULL, NULL, 0, TRUE);
 		g_assert_false(g_strv_contains((const gchar * const *)argv, "MCPTool(ai_host__*)"));
 	}
-	g_assert_cmpint(g_rmdir(home), ==, 0);
+	remove_grok_home(home);
 	g_assert_cmpint(g_unlink(path), ==, 0);
 }
 
@@ -385,6 +528,8 @@ main(int argc, char **argv)
 	g_test_add_func("/mcp/provider/codex-file-errors", test_codex_file_errors);
 	g_test_add_func("/mcp/provider/restore-caller-config", test_restore_caller_config);
 	g_test_add_func("/mcp/provider/grok-restore", test_grok_restore);
+	g_test_add_func("/mcp/provider/grok-leaves-state", test_grok_leaves_state);
+	g_test_add_func("/mcp/provider/grok-refuses-a-stranger", test_grok_refuses_a_stranger);
 	g_test_add_func("/mcp/provider/unsupported", test_unsupported_providers);
 	return g_test_run();
 }
