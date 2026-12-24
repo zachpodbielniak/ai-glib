@@ -1268,6 +1268,78 @@ ai_cli_client_new_exit_error(
 	return g_error_new(AI_ERROR, code, "CLI failed (%s)", detail);
 }
 
+/* A sum of two token counts; -1 is unknown, and so is a sum with one. */
+static gint
+cli_add_tokens(gint a, gint b)
+{
+    if (a < 0 || b < 0)
+        return -1;
+
+    return a > G_MAXINT - b ? G_MAXINT : a + b;
+}
+
+void
+ai_cli_response_add_usage(
+    AiResponse    *response,
+    const AiUsage *usage
+){
+    AiUsage *before = ai_response_get_usage(response);
+    g_autoptr(AiUsage) total = NULL;
+
+    if (usage == NULL)
+        return;
+
+    if (before == NULL)
+    {
+        ai_response_set_usage(response, (AiUsage *)usage);
+        return;
+    }
+
+    total = ai_usage_new(
+        cli_add_tokens(MAX(ai_usage_get_input_tokens(before), 0),
+                       MAX(ai_usage_get_input_tokens(usage), 0)),
+        cli_add_tokens(MAX(ai_usage_get_output_tokens(before), 0),
+                       MAX(ai_usage_get_output_tokens(usage), 0)));
+    ai_usage_set_cache_tokens(total,
+        cli_add_tokens(ai_usage_get_cache_read_tokens(before),
+                       ai_usage_get_cache_read_tokens(usage)),
+        cli_add_tokens(ai_usage_get_cache_write_tokens(before),
+                       ai_usage_get_cache_write_tokens(usage)));
+    ai_response_set_usage(response, total);
+}
+
+void
+ai_cli_response_add_first_run(
+    AiResponse *response,
+    AiResponse *first
+){
+    gint64 first_cost = ai_response_get_cost_micros(first);
+    gint64 second_cost = ai_response_get_cost_micros(response);
+
+    ai_cli_response_add_usage(response, ai_response_get_usage(first));
+
+    if (first_cost >= 0 && second_cost >= 0)
+        ai_response_set_cost_micros(response,
+            first_cost > G_MAXINT64 - second_cost
+            ? G_MAXINT64 : first_cost + second_cost);
+    else
+        ai_response_set_cost_micros(response, -1);
+}
+
+AiResponse *
+ai_cli_response_with_summary(
+    AiResponse  *first,
+    const gchar *summary
+){
+    g_autoptr(AiTextContent) text = ai_text_content_new(summary);
+
+    ai_response_add_content_block(first,
+        (AiContentBlock *)g_steal_pointer(&text));
+    ai_response_set_stop_reason(first, AI_STOP_REASON_END_TURN);
+
+    return g_object_ref(first);
+}
+
 #define AI_CLI_ERROR_LINE_MAX 512
 
 /*

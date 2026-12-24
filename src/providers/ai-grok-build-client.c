@@ -2254,6 +2254,7 @@ typedef struct
     GTask             *task;
     GSubprocess       *subprocess;
     gchar             *tool_summary;
+    AiResponse        *original;   /* the turn, which was paid for */
 } RetryAsyncData;
 
 static void
@@ -2263,6 +2264,7 @@ retry_async_data_free(RetryAsyncData *data)
     g_clear_object(&data->client);
     g_clear_object(&data->subprocess);
     g_free(data->tool_summary);
+    g_clear_object(&data->original);
     g_slice_free(RetryAsyncData, data);
 }
 
@@ -2305,6 +2307,8 @@ on_retry_communicate_complete(
         ai_response_get_content_blocks(response) != NULL)
     {
         /* Re-prompt succeeded — return the synthesized text */
+        /* The turn it sums up was paid for as well. */
+        ai_cli_response_add_first_run(response, data->original);
         g_task_return_pointer(data->task, response, g_object_unref);
         retry_async_data_free(data);
         return;
@@ -2316,14 +2320,8 @@ fallback:
     g_clear_error(&error);
     g_debug("grok-build: re-prompt failed, using tool summary as fallback");
 
-    response = ai_response_new("",
-        ai_cli_client_get_model(AI_CLI_CLIENT(data->client)));
-    {
-        g_autoptr(AiTextContent) tc = ai_text_content_new(data->tool_summary);
-        ai_response_add_content_block(response,
-            (AiContentBlock *)g_steal_pointer(&tc));
-    }
-    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+    response = ai_cli_response_with_summary(data->original,
+                                            data->tool_summary);
     g_task_return_pointer(data->task, response, g_object_unref);
     retry_async_data_free(data);
 }
@@ -2374,17 +2372,10 @@ build_retry_argv(
 static void
 retry_could_not_start(RetryAsyncData *retry)
 {
-    AiResponse *response;
-    g_autoptr(AiTextContent) tc = NULL;
-
     g_debug("grok-build: re-prompt could not start, using fallback text");
-    response = ai_response_new("",
-        ai_cli_client_get_model(AI_CLI_CLIENT(retry->client)));
-    tc = ai_text_content_new(retry->tool_summary);
-    ai_response_add_content_block(response,
-        (AiContentBlock *)g_steal_pointer(&tc));
-    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
-    g_task_return_pointer(retry->task, response, g_object_unref);
+    g_task_return_pointer(retry->task,
+        ai_cli_response_with_summary(retry->original, retry->tool_summary),
+        g_object_unref);
     retry_async_data_free(retry);
 }
 
@@ -2441,7 +2432,8 @@ static gboolean
 attempt_text_retry(
     AiGrokBuildClient *client,
     GTask             *task,
-    const gchar       *tool_summary
+    const gchar       *tool_summary,
+    AiResponse        *response
 ){
     RetryAsyncData *retry;
     const gchar *sid;
@@ -2454,6 +2446,7 @@ attempt_text_retry(
     retry->client = g_object_ref(client);
     retry->task = task;
     retry->tool_summary = g_strdup(tool_summary);
+    retry->original = g_object_ref(response);
 
     ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
                                      NULL, g_task_get_cancellable(task),
@@ -2510,7 +2503,8 @@ on_chat_communicate_complete(
                 data->client->last_tool_summary != NULL)
             {
                 if (attempt_text_retry(data->client, data->task,
-                                       data->client->last_tool_summary))
+                                       data->client->last_tool_summary,
+                                       response))
                 {
                     g_object_unref(response);
                     data->task = NULL;   /* retry owns the task now */

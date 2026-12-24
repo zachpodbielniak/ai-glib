@@ -148,6 +148,9 @@ A wrapped CLI reports a usage limit, a 429, an expired login and a conversation 
 - Cursor's monthly reset is a date with no time, so a Cursor usage limit carries no reset.
 - A streaming run that exits non-zero, wrote nothing on stdout and explained itself on stderr is an error even for the CLIs whose JSON envelope otherwise decides success. cursor-agent reports every one of these conditions that way.
 
+*** What a re-prompted turn cost
+A turn that ended with no text is followed on =ai_provider_chat_async()= by a second run that asks for a summary. The response's usage and cost are of both runs, on claude-code, grok-build, antigravity, cursor and opencode alike (since 0.27.0; before it only opencode added them), and a re-prompt that fails returns the first run's response with a placeholder for its text, so what it cost is not lost. A price that one of the two runs did not give makes the sum unknown (-1).
+
 *** Tool search (=searches_tools=)
 =ai_cli_client_searches_tools()= says whether a CLI looks its MCP tools up itself as it needs them, instead of loading every tool's schema into the model's context. It is a class datum (=AiCliClientClass.searches_tools=), so a probe client that is never run answers for its class.
 

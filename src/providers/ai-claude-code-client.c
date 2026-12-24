@@ -1308,6 +1308,30 @@ cc_add_structured_output(
 }
 
 /*
+ * The token counts of one result line, or NULL when it has none.  They
+ * are that turn's alone, unlike total_cost_usd, which is the session's
+ * running total.
+ */
+static AiUsage *
+cc_result_usage(JsonObject *obj)
+{
+    JsonObject *usage_obj = ai_json_get_object(obj, "usage");
+    AiUsage *usage;
+
+    if (usage_obj == NULL)
+        return NULL;
+
+    usage = ai_usage_new(
+        (gint)ai_json_get_int(usage_obj, "input_tokens", 0),
+        (gint)ai_json_get_int(usage_obj, "output_tokens", 0));
+    ai_usage_set_cache_tokens(usage,
+        (gint)ai_json_get_int(usage_obj, "cache_read_input_tokens", -1),
+        (gint)ai_json_get_int(usage_obj, "cache_creation_input_tokens", -1));
+
+    return usage;
+}
+
+/*
  * What a non-streaming turn's output says, read once -- off the main
  * loop on the async path -- and turned into a response afterwards on the
  * caller's thread.  Defined with the turn state below.
@@ -2168,6 +2192,8 @@ cc_response_add_texts(
  * @session_limit_reset: its reset, Unix seconds, or 0 when not stated
  * @stop_hook_capped: a Stop hook's refusals ended a turn
  *            (cc_note_block_cap())
+ * @earlier_usage: (element-type AiUsage): what the turns before the
+ *            envelope's own used, one each
  *
  * Built by cc_transcript_read(), which touches nothing but the output it
  * is given, so it can run on a worker thread: a transcript holds every
@@ -2178,6 +2204,7 @@ struct _CcTranscript
 {
     JsonNode  *envelope;
     GPtrArray *texts;
+    GPtrArray *earlier_usage;
     gboolean   session_limited;
     gint64     session_limit_reset;
     gboolean   stop_hook_capped;
@@ -2192,6 +2219,7 @@ cc_transcript_free(CcTranscript *transcript)
 
     g_clear_pointer(&transcript->envelope, json_node_unref);
     g_ptr_array_unref(transcript->texts);
+    g_ptr_array_unref(transcript->earlier_usage);
     g_free(transcript);
 }
 
@@ -2270,6 +2298,16 @@ cc_transcript_take_line(
                                 "is_error", FALSE))
             return;
 
+        /* This line replaces the last turn's, whose tokens still count. */
+        if (transcript->envelope != NULL)
+        {
+            AiUsage *earlier = cc_result_usage(
+                json_node_get_object(transcript->envelope));
+
+            if (earlier != NULL)
+                g_ptr_array_add(transcript->earlier_usage, earlier);
+        }
+
         cc_transcript_set_envelope(transcript, obj);
 
         if (ai_json_get_boolean(obj, "is_error", FALSE))
@@ -2336,6 +2374,8 @@ cc_transcript_read(
 
     transcript = g_new0(CcTranscript, 1);
     transcript->texts = g_ptr_array_new_with_free_func(g_free);
+    transcript->earlier_usage = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)ai_usage_free);
     transcript->compact_pre_tokens = -1;
     state = cc_run_state_new();
 
@@ -2544,23 +2584,20 @@ cc_response_from_transcript(
 
     /* Parse usage and check for context compaction */
     {
-        JsonObject *usage_obj = ai_json_get_object(obj, "usage");
+        g_autoptr(AiUsage) usage = cc_result_usage(obj);
+        guint i;
 
-        if (usage_obj != NULL)
+        for (i = 0; i < transcript->earlier_usage->len; i++)
+            ai_cli_response_add_usage(
+                response, g_ptr_array_index(transcript->earlier_usage, i));
+
+        if (usage != NULL)
         {
-            gint input_tokens =
-                (gint)ai_json_get_int(usage_obj, "input_tokens", 0);
-            gint output_tokens =
-                (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
-            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens,
-                                                    output_tokens);
+            ai_cli_response_add_usage(response, usage);
 
-            ai_usage_set_cache_tokens(usage,
-                (gint)ai_json_get_int(usage_obj, "cache_read_input_tokens", -1),
-                (gint)ai_json_get_int(usage_obj, "cache_creation_input_tokens", -1));
-            ai_response_set_usage(response, usage);
+            /* The size of the context is the last turn's, not the sum's. */
             check_and_emit_compaction(self, transcript->compact_pre_tokens,
-                                      input_tokens);
+                                      ai_usage_get_input_tokens(usage));
         }
     }
 
@@ -3100,7 +3137,7 @@ ai_claude_code_client_parse_stream_events(
     {
         const gchar *result_text = ai_json_get_string(obj, "result", NULL);
         const gchar *session_id = ai_json_get_string(obj, "session_id", NULL);
-        JsonObject *usage_obj;
+        g_autoptr(AiUsage) usage = NULL;
         gdouble session_total;
         CcRunState *state;
         g_autoptr(GPtrArray) texts = NULL;
@@ -3182,21 +3219,19 @@ ai_claude_code_client_parse_stream_events(
         }
 
         /* Update usage and check for context compaction */
-        usage_obj = ai_json_get_object(obj, "usage");
+        usage = cc_result_usage(obj);
         session_total = ai_json_get_double(obj, "total_cost_usd", -1.0);
 
-        if (usage_obj != NULL)
+        if (usage != NULL)
         {
-            gint input_tokens = (gint)ai_json_get_int(usage_obj, "input_tokens", 0);
-            gint output_tokens = (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
-            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
-
-            ai_usage_set_cache_tokens(usage,
-                (gint)ai_json_get_int(usage_obj, "cache_read_input_tokens", -1),
-                (gint)ai_json_get_int(usage_obj, "cache_creation_input_tokens", -1));
-            ai_response_set_usage(response, usage);
+            /*
+             * Added, not set: a later turn of the process reports only its
+             * own tokens, and a report after background work of a few
+             * hundred stood for the turn of ninety thousand before it.
+             */
+            ai_cli_response_add_usage(response, usage);
             check_and_emit_compaction(self, state->compact_pre_tokens,
-                                      input_tokens);
+                                      ai_usage_get_input_tokens(usage));
             /* A later turn of the run reports only its own. */
             state->compact_pre_tokens = -1;
 
@@ -3992,7 +4027,7 @@ typedef struct
     GTask              *task;
     GSubprocess        *subprocess;
     gchar              *tool_summary;
-    AiResponse         *fallback;     /* the turn, if the retry cannot start */
+    AiResponse         *original;     /* the turn, which was paid for */
 } RetryAsyncData;
 
 static void
@@ -4002,7 +4037,7 @@ retry_async_data_free(RetryAsyncData *data)
     g_clear_object(&data->client);
     g_clear_object(&data->subprocess);
     g_free(data->tool_summary);
-    g_clear_object(&data->fallback);
+    g_clear_object(&data->original);
     g_slice_free(RetryAsyncData, data);
 }
 
@@ -4042,6 +4077,8 @@ on_retry_communicate_complete(
         ai_response_get_content_blocks(response) != NULL)
     {
         /* Re-prompt succeeded — return the synthesized text */
+        /* The turn it sums up was paid for as well. */
+        ai_cli_response_add_first_run(response, data->original);
         g_task_return_pointer(data->task, response, g_object_unref);
         retry_async_data_free(data);
         return;
@@ -4053,14 +4090,8 @@ fallback:
     g_clear_error(&error);
     g_debug("claude-code: re-prompt failed, using tool summary as fallback");
 
-    response = ai_response_new("",
-        ai_cli_client_get_model(AI_CLI_CLIENT(data->client)));
-    {
-        g_autoptr(AiTextContent) tc = ai_text_content_new(data->tool_summary);
-        ai_response_add_content_block(response,
-            (AiContentBlock *)g_steal_pointer(&tc));
-    }
-    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+    response = ai_cli_response_with_summary(data->original,
+                                            data->tool_summary);
     g_task_return_pointer(data->task, response, g_object_unref);
     retry_async_data_free(data);
 }
@@ -4133,14 +4164,10 @@ build_retry_argv(
 static void
 retry_could_not_start(RetryAsyncData *retry)
 {
-    g_autoptr(AiTextContent) tc = NULL;
-
     g_debug("claude-code: re-prompt could not start, using fallback text");
-    tc = ai_text_content_new(retry->tool_summary);
-    ai_response_add_content_block(retry->fallback,
-        (AiContentBlock *)g_steal_pointer(&tc));
-    g_task_return_pointer(retry->task, g_steal_pointer(&retry->fallback),
-                          g_object_unref);
+    g_task_return_pointer(retry->task,
+        ai_cli_response_with_summary(retry->original, retry->tool_summary),
+        g_object_unref);
     retry_async_data_free(retry);
 }
 
@@ -4175,7 +4202,6 @@ on_retry_prepared(
         return;
     }
 
-    g_clear_object(&retry->fallback);
     g_debug("claude-code: no text in response, re-prompting for summary "
             "(session=%s)",
             ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
@@ -4216,7 +4242,7 @@ attempt_text_retry(
     retry->client       = g_object_ref(client);
     retry->task         = task;
     retry->tool_summary = g_strdup(tool_summary);
-    retry->fallback     = g_object_ref(response);
+    retry->original     = g_object_ref(response);
 
     ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
                                      NULL, NULL, on_retry_prepared, retry);

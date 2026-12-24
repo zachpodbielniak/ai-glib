@@ -438,4 +438,39 @@ ai_grok_build_client_prepare_overlay_finish(
     GError       **error
 );
 
+/*
+ * Adds @usage to what @response already says it used.  One process can
+ * run several turns, and each reports only its own tokens.  A sum with an
+ * unknown cache count in it is unknown, and no count passes G_MAXINT.
+ */
+void
+ai_cli_response_add_usage(
+    AiResponse    *response,
+    const AiUsage *usage
+);
+
+/*
+ * Adds what @first cost to @response: its tokens and its price.  For a
+ * reply made by a second run of the CLI, the summary re-prompt, whose
+ * first run was paid for as well.  Either price unknown is the sum
+ * unknown, not the other half.
+ */
+void
+ai_cli_response_add_first_run(
+    AiResponse *response,
+    AiResponse *first
+);
+
+/*
+ * @first with @summary for its text: the reply of a turn whose summary
+ * re-prompt came to nothing.  Keeps what @first says it cost.
+ *
+ * Returns: (transfer full): a reference to @first
+ */
+AiResponse *
+ai_cli_response_with_summary(
+    AiResponse  *first,
+    const gchar *summary
+);
+
 G_END_DECLS

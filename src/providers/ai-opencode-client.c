@@ -2126,29 +2126,8 @@ on_retry_communicate_complete(
         ai_response_get_content_blocks(response) != NULL)
     {
 		/* The summary is another paid step of the same logical turn. */
-		AiUsage *first = ai_response_get_usage(data->original);
-		AiUsage *second = ai_response_get_usage(response);
-		gint64 first_cost = ai_response_get_cost_micros(data->original);
-		gint64 second_cost = ai_response_get_cost_micros(response);
-		if (first != NULL)
-		{
-			gint64 input = ai_usage_get_input_tokens(first);
-			gint64 output = ai_usage_get_output_tokens(first);
-			g_autoptr(AiUsage) total = NULL;
-			if (second != NULL)
-			{
-				input += ai_usage_get_input_tokens(second);
-				output += ai_usage_get_output_tokens(second);
-			}
-			total = ai_usage_new((gint)MIN(input, G_MAXINT), (gint)MIN(output, G_MAXINT));
-			ai_response_set_usage(response, total);
-		}
-		/* Either half unpriced is the whole unpriced, not the other half. */
-		if (first_cost >= 0 && second_cost >= 0)
-			ai_response_set_cost_micros(response,
-				first_cost > G_MAXINT64 - second_cost ? G_MAXINT64 : first_cost + second_cost);
-		else
-			ai_response_set_cost_micros(response, -1);
+		ai_cli_response_add_first_run(response, data->original);
+
         /* Re-prompt succeeded — return the synthesized text */
         g_task_return_pointer(data->task, response, g_object_unref);
         retry_async_data_free(data);

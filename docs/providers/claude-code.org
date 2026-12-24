@@ -507,6 +507,8 @@ delivers each block as its own message (libreclaw does) would deliver the
 two turns as two replies, and a consumer that settles a task on a reply
 (clawtilla) would settle it on the interim and drop the report.
 
+The response's usage is the sum over those turns, cache counts included (since 0.27.0): each =result= line reports its own turn's tokens only, and the last one's used to stand for the whole run.  A cache count one of the turns did not give makes that sum unknown (-1).  Each turn still sends its own =AI_EVENT_USAGE=, and the cost is unchanged: =total_cost_usd= is a running total, so the last one is the run's.
+
 **** A turn a =Stop= hook blocked (since 0.18.2)
 A =Stop= hook that blocks (exit 2, or ={"decision":"block"}=) does not end
 the run: Claude Code goes on with the *same* turn, handing the model the
