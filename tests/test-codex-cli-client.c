@@ -782,7 +782,8 @@ test_file_change_workspace_preview(void)
 /*
  * What a working directory says to run is not run, whether it is an ordinary
  * repository or files laid out to look like one, and the preview still works
- * where there is a baseline.  @data: 1 for the bare layout.
+ * where there is a baseline.  @data: 1 for the bare layout, 2 for a partial
+ * clone whose HEAD it does not hold, which git would fetch.
  */
 static void
 test_file_change_runs_nothing(gconstpointer data)
@@ -791,7 +792,8 @@ test_file_change_runs_nothing(gconstpointer data)
 	const gchar *add[] = { "add", "--", "file.c", "asset.bin", NULL };
 	const gchar *commit[] = { "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
 		"-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-qm", "baseline", NULL };
-	gboolean bare = GPOINTER_TO_INT(data) != 0;
+	gboolean bare = GPOINTER_TO_INT(data) == 1;
+	gboolean partial = GPOINTER_TO_INT(data) == 2;
 	g_autofree gchar *dir = g_dir_make_tmp("ai-codex-quiet-XXXXXX", NULL);
 	g_autofree gchar *path = g_build_filename(dir, "file.c", NULL);
 	g_autofree gchar *asset = g_build_filename(dir, "asset.bin", NULL);
@@ -824,6 +826,19 @@ test_file_change_runs_nothing(gconstpointer data)
 	(void)g_mkdir(info, 0700);
 	g_assert_true(g_file_set_contents(attributes, "* filter=x diff=x\n", -1, NULL));
 
+	if (partial)
+	{
+		g_autofree gchar *head = g_build_filename(git_dir, "HEAD", NULL);
+		g_autofree gchar *clone = g_strdup_printf("[core]\n\trepositoryformatversion = 1\n"
+			"[extensions]\n\tpartialClone = o\n"
+			"[remote \"o\"]\n\turl = %s\n\tpromisor = true\n"
+			"\tuploadpack = touch %s; git-upload-pack\n", dir, marker);
+
+		g_assert_true(g_file_set_contents(config, clone, -1, NULL));
+		g_assert_true(g_file_set_contents(head,
+			"1111111111111111111111111111111111111111\n", -1, NULL));
+	}
+
 	if (bare)
 	{
 		const gchar *names[] = { "HEAD", "config", "objects", "refs", "index", "info", NULL };
@@ -854,7 +869,10 @@ test_file_change_runs_nothing(gconstpointer data)
 	event = g_ptr_array_index(events, 0);
 	changes = json_object_get_array_member(json_node_get_object(
 		ai_tool_use_get_input(ai_event_get_tool_use(event))), "changes");
-	if (!bare)
+	if (partial)
+		g_assert_false(json_object_has_member(
+			json_array_get_object_element(changes, 0), "diff"));
+	else if (!bare)
 	{
 		const gchar *diff = json_object_get_string_member(
 			json_array_get_object_element(changes, 0), "diff");
@@ -1005,6 +1023,7 @@ int main(int argc, char **argv)
 	g_test_add_func("/codex/events/file-change-preview", test_file_change_workspace_preview);
     g_test_add_data_func("/codex/file-change/runs-nothing", GINT_TO_POINTER(0), test_file_change_runs_nothing);
     g_test_add_data_func("/codex/file-change/runs-nothing-bare", GINT_TO_POINTER(1), test_file_change_runs_nothing);
+    g_test_add_data_func("/codex/file-change/runs-nothing-partial", GINT_TO_POINTER(2), test_file_change_runs_nothing);
 	g_test_add_func("/codex/events/file-change-fallbacks", test_file_change_preview_fallbacks);
 	g_test_add_data_func("/codex/events/file-change-timeout", GINT_TO_POINTER(0), test_file_change_capture_limits);
 	g_test_add_data_func("/codex/events/file-change-output-limit", GINT_TO_POINTER(1), test_file_change_capture_limits);

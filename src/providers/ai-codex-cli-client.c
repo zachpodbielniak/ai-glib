@@ -734,6 +734,9 @@ git_capture(
 	                                    G_SUBPROCESS_FLAGS_STDERR_SILENCE);
 	if (cwd != NULL) g_subprocess_launcher_set_cwd(launcher, cwd);
 	g_subprocess_launcher_setenv(launcher, "GIT_OPTIONAL_LOCKS", "0", TRUE);
+	/* An object that is missing stays missing: git would otherwise fetch it
+	 * from the remote the repository names, with the programs it names. */
+	g_subprocess_launcher_setenv(launcher, "GIT_NO_LAZY_FETCH", "1", TRUE);
 	if (view != NULL)
 	{
 		static const gchar * const ours[] = {
@@ -834,8 +837,11 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GitView, git_view_free)
  * and only the *data* of the repository: its objects, its index, its HEAD
  * and its work tree.  An attribute naming a filter then names nothing.
  *
- * `rev-parse` only reads, and starts no program.  Without a repository or
- * a commit there is no baseline, and the view can still show a new file.
+ * `rev-parse` runs under the repository's own configuration, so it is asked
+ * for names only and never made to open an object: opening one a partial
+ * clone lacks is a fetch, and older gits ignore GIT_NO_LAZY_FETCH.  Hence
+ * HEAD as it is, not peeled to its commit.  Without a repository or a
+ * commit there is no baseline, and the view can still show a new file.
  */
 static GitView *
 git_view_new(AiCliClient *client, gint64 deadline)
@@ -845,7 +851,7 @@ git_view_new(AiCliClient *client, gint64 deadline)
 		"-c", "safe.bareRepository=explicit",
 		"rev-parse", "--path-format=absolute", "--show-toplevel",
 		"--git-path", "objects", "--git-path", "index",
-		"--show-object-format", "HEAD^{commit}", NULL
+		"--show-object-format", "HEAD", NULL
 	};
 	g_autoptr(GitView) view = g_new0(GitView, 1);
 	g_autofree gchar *answer = NULL;
