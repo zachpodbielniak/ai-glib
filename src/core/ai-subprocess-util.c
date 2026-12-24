@@ -626,6 +626,8 @@ typedef struct
 	GOutputStream *stdout_buffer;   /* owned; NULL without a stdout pipe */
 	GString       *stderr_tail;     /* owned; NULL without a stderr pipe */
 	guint          outstanding;     /* pipe operations still running */
+	GSource       *drain_source;    /* owned; armed once the child exits */
+	gboolean       drain_over;      /* the pipes were given up on */
 	GError        *error;           /* the first failure, if any */
 } TailComm;
 
@@ -638,6 +640,11 @@ tail_comm_free(gpointer data)
 	{
 		g_source_destroy(comm->cancel_source);
 		g_source_unref(comm->cancel_source);
+	}
+	if (comm->drain_source != NULL)
+	{
+		g_source_destroy(comm->drain_source);
+		g_source_unref(comm->drain_source);
 	}
 	g_clear_object(&comm->subprocess);
 	g_clear_object(&comm->cancellable);
@@ -652,6 +659,9 @@ tail_comm_free(gpointer data)
  * One operation is done.  The first failure stops the rest -- as
  * g_subprocess_communicate() does -- and the task is answered once the
  * last of them has come back, so no callback can outlive it.
+ *
+ * A pipe given up on because the child had exited is not a failure: what
+ * was read from it is all the child wrote.
  */
 static void
 tail_comm_settle(
@@ -659,6 +669,10 @@ tail_comm_settle(
 	GError *error
 ){
 	TailComm *comm = g_task_get_task_data(task);
+
+	if (comm->drain_over &&
+	    g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		g_clear_error(&error);
 
 	if (error != NULL)
 	{
@@ -793,15 +807,45 @@ tail_comm_read_stderr(GTask *task)
 		comm->cancellable, on_tail_comm_stderr, task);
 }
 
+/*
+ * The child exited a while ago and a pipe is still open: a process it
+ * started inherited it.  See on_stream_drain_timeout() in ai-cli-client.c.
+ */
+static gboolean
+on_tail_comm_drain_timeout(gpointer user_data)
+{
+	TailComm *comm = user_data;
+
+	/* A failure already recorded, the caller's cancel included, stands. */
+	if (comm->error == NULL && !g_cancellable_is_cancelled(comm->cancellable))
+	{
+		comm->drain_over = TRUE;
+		g_cancellable_cancel(comm->cancellable);
+	}
+
+	return G_SOURCE_REMOVE;
+}
+
 static void
 on_tail_comm_wait(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	TailComm *comm = g_task_get_task_data(G_TASK(user_data));
 	GError *error = NULL;
 
-	g_subprocess_wait_finish(G_SUBPROCESS(source), result, &error);
+	/* Low priority: a read that has data is always dispatched first. */
+	if (g_subprocess_wait_finish(G_SUBPROCESS(source), result, &error) &&
+	    comm->outstanding > 1)
+	{
+		comm->drain_source = g_timeout_source_new(AI_SUBPROCESS_DRAIN_GRACE_MS);
+		g_source_set_priority(comm->drain_source, G_PRIORITY_LOW);
+		g_source_set_callback(comm->drain_source,
+		                      on_tail_comm_drain_timeout, comm, NULL);
+		g_source_attach(comm->drain_source,
+		                g_main_context_get_thread_default());
+	}
 	tail_comm_settle(G_TASK(user_data), error);
 }
 
@@ -824,10 +868,13 @@ on_tail_comm_cancelled(
  * @subprocess: a #GSubprocess
  * @stdin_data: (nullable): UTF-8 text for the child's stdin
  * @cancellable: (nullable): a #GCancellable
- * @callback: called when the child has exited and every pipe is drained
+ * @callback: called when the child has exited and its pipes are drained
  * @user_data: data for @callback
  *
- * g_subprocess_communicate_utf8_async() with one difference: stderr is
+ * g_subprocess_communicate_utf8_async() with two differences.  A pipe that
+ * a descendant still holds once the child has exited is read for another
+ * %AI_SUBPROCESS_DRAIN_GRACE_MS and no longer: waiting for its EOF would
+ * hold a finished answer for as long as that process runs.  And stderr is
  * not kept whole.  Only its last %AI_SUBPROCESS_STDERR_TAIL_MAX bytes are
  * held while the child runs, so the memory a chatty or runaway child can
  * cost the caller is bounded.  stdout is kept whole, as before -- it is
@@ -974,6 +1021,8 @@ ai_subprocess_communicate_tail_finish(
 		GMemoryOutputStream *mem;
 		gsize size;
 
+		/* A splice given up on may have left it open; else a no-op. */
+		g_output_stream_close(comm->stdout_buffer, NULL, NULL);
 		mem  = G_MEMORY_OUTPUT_STREAM(comm->stdout_buffer);
 		size = g_memory_output_stream_get_data_size(mem);
 		out  = g_memory_output_stream_steal_data(mem);

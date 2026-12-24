@@ -186,6 +186,9 @@ Three conventions are worth copying rather than reinventing:
   argument is a non-zero exit, a JSON error payload, or both; parse the
   output first. =AiGrokBuildClient= is the worked example --- grok exits 0
   on some errors.
+- *Set the response's stop reason when the CLI ends the turn, and only
+  then.* The streaming reader takes a failed exit with no stop reason as a
+  CLI that died part-way, and fails the run.
 
 ** Testing
 *** Running Tests

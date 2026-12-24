@@ -109,6 +109,9 @@ G_DECLARE_DERIVABLE_TYPE(AiCliClient, ai_cli_client, AI, CLI_CLIENT, GObject)
  *   this particular CLI takes one
  * @endpoint_kinds: the #AiAgentEndpoint kinds this class accepts
  * @check_exit_status: whether streaming requires a successful process exit
+ *   even after a complete answer.  Without it a failed exit is still a
+ *   failed run unless @parse_stream_events gave the response a stop reason,
+ *   which is how a parser says it read the CLI's own end of the turn
  * @searches_tools: whether the CLI searches its MCP tools itself instead of
  *   loading every tool's schema up front
  * @config_dir_env: the variables a config directory sets, or %NULL when this

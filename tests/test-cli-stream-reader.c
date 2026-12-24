@@ -147,6 +147,7 @@ G_DEFINE_TYPE_WITH_CODE(TestCli, test_cli, AI_TYPE_CLI_CLIENT,
  *   t:<text>   a text delta
  *   u:<id>     a tool call starting
  *   s:<text>   a status
+ *   .          the end of the turn, as a real CLI's result line is
  *   !<msg>     a parse failure, when fail_on_bang is set
  * Anything else is ignored, the way a real parser ignores lines it does
  * not recognise.
@@ -161,10 +162,11 @@ test_cli_parse_stream_events(
 {
 	TestCli *self = TEST_CLI(client);
 
-	(void)response;
-
 	if (line == NULL || line[0] == '\0')
 		return TRUE;
+
+	if (g_str_equal(line, "."))
+		ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
 
 	if (line[0] == '!' && self->fail_on_bang)
 	{
@@ -766,14 +768,16 @@ test_nonzero_exit_after_valid_events(void)
 	 * The stream is the source of truth. A child that produced a complete
 	 * answer and then exited nonzero has still answered -- grok's own CLI
 	 * exits 0 on some errors and nonzero on others, so the exit status
-	 * cannot be the signal either way.
+	 * cannot be the signal either way.  "Complete" is the stream's word
+	 * for it, the end of the turn, not the presence of text: see
+	 * test_nonzero_exit_mid_turn().
 	 */
 	Stub *stub = stub_new();
 	g_autoptr(TestCli) client = NULL;
 	Run *run;
 	g_autofree gchar *text = NULL;
 
-	stub_set(stub, "stdout", "t:answered anyway\n");
+	stub_set(stub, "stdout", "t:answered anyway\n.\n");
 	stub_set(stub, "exit", "3");
 
 	client = client_for(stub);
@@ -782,6 +786,27 @@ test_nonzero_exit_after_valid_events(void)
 	g_assert_no_error(run->error);
 	text = ai_response_get_text(run->response);
 	g_assert_cmpstr(text, ==, "answered anyway");
+
+	run_free(run);
+	stub_free(stub);
+}
+
+/* Text with no end of the turn, then a failed exit: a piece of an answer. */
+static void
+test_nonzero_exit_mid_turn(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(TestCli) client = NULL;
+	Run *run;
+
+	stub_set(stub, "stdout", "t:let me start by\n");
+	stub_set(stub, "exit", "3");
+
+	client = client_for(stub);
+	run = stream_once(client, NULL);
+
+	g_assert_null(run->response);
+	g_assert_error(run->error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
 
 	run_free(run);
 	stub_free(stub);
@@ -1104,6 +1129,8 @@ main(int argc, char *argv[])
 	                test_no_stdin_when_build_stdin_returns_null);
 	g_test_add_func("/ai-glib/cli-stream/nonzero-exit-after-events",
 	                test_nonzero_exit_after_valid_events);
+	g_test_add_func("/ai-glib/cli-stream/nonzero-exit-mid-turn",
+	                test_nonzero_exit_mid_turn);
 	g_test_add_func("/ai-glib/cli-stream/stderr-only",
 	                test_stderr_only_with_nonzero_exit);
 	g_test_add_func("/ai-glib/cli-stream/timeout", test_timeout_kills_the_child);

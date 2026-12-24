@@ -41,6 +41,13 @@ G_BEGIN_DECLS
  */
 #define AI_SUBPROCESS_STDERR_TAIL_MAX (4096)
 
+/*
+ * How long the pipes of a CLI that has exited are still read when a
+ * process it started holds them open.  What the CLI wrote is in the pipe
+ * already, so this only has to cover reading it.
+ */
+#define AI_SUBPROCESS_DRAIN_GRACE_MS (2000)
+
 gchar *
 ai_subprocess_utf8_tail(
     const gchar *data,
@@ -58,6 +65,8 @@ ai_subprocess_tail_append(
 
 /*
  * g_subprocess_communicate_utf8_async() keeping only the tail of stderr.
+ * It also stops reading AI_SUBPROCESS_DRAIN_GRACE_MS after the child has
+ * exited, where the GLib one waits for EOF.
  * The finish function's signature matches the GLib one, and the result's
  * source object is the subprocess, so a callback can swap one for the
  * other.

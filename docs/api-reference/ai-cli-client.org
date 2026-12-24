@@ -297,6 +297,26 @@ line, then exit 3": =CLI failed (exit 3; stderr: <tail>)=, with no
 re-prompt and no response (VENTURE #344).  No CLI provider accepts a result
 on a failed exit; cursor's exit 1 is for failures with no JSON on stdout.
 
+The streamed runs of claude-code and grok-build are the exception: there the
+CLI's =result= line ends the turn and a failed exit after it changes nothing.
+Without that line the exit decides. A CLI killed or crashed part-way through,
+or one that exits non-zero having said nothing, is =AI_ERROR_CLI_EXECUTION=,
+whatever text it had already streamed. A subclass's stream parser says it has
+read the end of the turn by giving the response a stop reason.
+
+A prompt the CLI did not finish reading is not a failure of its own. On every
+path a broken stdin pipe is ignored and the run is judged by the exit status,
+stdout and stderr, so "not signed in" or a usage limit is reported (and
+classified) whatever the size of the prompt.
+
+*** A CLI that exits and leaves something running
+A process the CLI started can inherit its stdout or stderr and outlive it: a
+server, a hook, a wrapper's child. The pipes then never reach EOF. Once the
+CLI has exited, both the streamed and the synchronous path read for another
+two seconds (=AI_SUBPROCESS_DRAIN_GRACE_MS=) and then end the run with what
+the CLI wrote. The process left behind is not killed by that; it goes with
+the client, as described under the process group above.
+
 *** Failure messages: the exit status and the tail of stderr
 Every CLI run that fails with a non-zero exit, or is killed by a signal, ends its =GError= message with what the exit says, on every path (=chat_sync=, every subclass's =chat_async=, and the shared streaming reader) and for every CLI provider (claude-code, codex, grok-build, opencode, cursor, antigravity):
 

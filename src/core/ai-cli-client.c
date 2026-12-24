@@ -5032,6 +5032,13 @@ typedef struct
     GSource          *timeout_source;   /* owned; NULL when none is armed */
 
     /*
+     * Armed when the CLI exits with a pipe still open, and what it found:
+     * see on_stream_drain_timeout().
+     */
+    GSource          *drain_source;     /* owned; NULL when none is armed */
+    gboolean          drain_over;
+
+    /*
      * Set when the class can steer: stdin stays open after the prompt and
      * the channel owns it.  See ai-cli-steer-private.h.
      */
@@ -5143,6 +5150,11 @@ stream_run_free(StreamRun *run)
         g_source_destroy(run->background_source);
         g_clear_pointer(&run->background_source, g_source_unref);
     }
+    if (run->drain_source != NULL)
+    {
+        g_source_destroy(run->drain_source);
+        g_clear_pointer(&run->drain_source, g_source_unref);
+    }
     g_clear_error(&run->parser_failure);
     g_clear_error(&run->answer_error);
     g_clear_object(&run->answer_response);
@@ -5250,6 +5262,11 @@ stream_run_finish_once(
     {
         g_source_destroy(run->background_source);
         g_clear_pointer(&run->background_source, g_source_unref);
+    }
+    if (run->drain_source != NULL)
+    {
+        g_source_destroy(run->drain_source);
+        g_clear_pointer(&run->drain_source, g_source_unref);
     }
 
     /* Whatever was steered in and never answered is answered now. */
@@ -5804,6 +5821,52 @@ stream_run_read_stderr(StreamRun *run)
     g_input_stream_read_bytes_async(stream, 4096, G_PRIORITY_DEFAULT,
                                    run->io_cancellable, on_stream_stderr, run);
 }
+/*
+ * The CLI exited AI_SUBPROCESS_DRAIN_GRACE_MS ago and a pipe is still
+ * open.  Something it started inherited that pipe -- a server, a wrapper's
+ * child -- and may hold it for ever; the CLI itself can write no more, so
+ * the run ends with what it said.  What it left running is left alone, as
+ * it is when it holds no pipe.
+ */
+static gboolean
+on_stream_drain_timeout(gpointer user_data)
+{
+    StreamRun *run = user_data;
+
+    g_clear_pointer(&run->drain_source, g_source_unref);
+
+    if (run->finished)
+        return G_SOURCE_REMOVE;
+
+    g_debug("ai-cli: the CLI exited and left a process holding its output; "
+            "ending the run without waiting for it");
+
+    run->drain_over = TRUE;
+    g_cancellable_cancel(run->io_cancellable);
+    stream_run_maybe_complete(run);
+
+    return G_SOURCE_REMOVE;
+}
+
+/*
+ * Bounds what is left to read once the CLI is gone.  Low priority: while
+ * anything the CLI wrote is still being read, the reads are dispatched
+ * first, so the grace can only end a run that has nothing left to read.
+ */
+static void
+stream_run_arm_drain(StreamRun *run)
+{
+    if (run->finished || run->drain_source != NULL)
+        return;
+
+    run->drain_source = g_timeout_source_new(AI_SUBPROCESS_DRAIN_GRACE_MS);
+    g_source_set_priority(run->drain_source, G_PRIORITY_LOW);
+    g_source_set_callback(run->drain_source, on_stream_drain_timeout, run,
+                          NULL);
+    /* The thread-default context, for the reason the deadline gives. */
+    g_source_attach(run->drain_source, g_main_context_get_thread_default());
+}
+
 static void
 on_stream_wait(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -5814,6 +5877,13 @@ on_stream_wait(GObject *source, GAsyncResult *result, gpointer data)
     if (run->finished) { stream_run_maybe_free(run); return; }
     if (!success) { stream_run_finish_once(run, NULL, g_steal_pointer(&error)); return; }
     run->process_exited = TRUE;
+
+    /* Completing frees the run, so the drain is armed only when it waits. */
+    if (!run->stdout_eof || run->stderr_pending || run->write_pending)
+    {
+        stream_run_arm_drain(run);
+        return;
+    }
     stream_run_maybe_complete(run);
 }
 /*
@@ -5837,7 +5907,8 @@ stream_run_exit_error(StreamRun *run)
 static void
 stream_run_maybe_complete(StreamRun *run)
 {
-    if (!run->stdout_eof || !run->process_exited || run->stderr_pending || run->write_pending)
+    if (!run->drain_over &&
+        (!run->stdout_eof || !run->process_exited || run->stderr_pending || run->write_pending))
         return;
     /* Ahead of the exit status: see ai_cli_stream_set_failure(). */
     if (stream_run_finish_parser_failure(run))
@@ -5850,16 +5921,15 @@ stream_run_maybe_complete(StreamRun *run)
         return;
     }
     /*
-     * A failed exit that answered nothing and said why on stderr is a
-     * failure even where the envelope is authoritative: there is no
-     * envelope.  cursor-agent signs out, rate limits and usage limits this
-     * way ("No well-formed JSON object is emitted in failure cases"), and
-     * reading it as an empty success hid all three.
+     * The envelope is authoritative only when there is one.  A parser
+     * gives the response its stop reason when it reads the CLI's own end
+     * of the turn, so a failed exit without one is a CLI killed or crashed
+     * part-way: whatever text it wrote is a piece of an answer, and
+     * returning it as the answer let a cut-off turn read as a finished one.
      */
     if (!g_subprocess_get_successful(run->subprocess) &&
-        run->stderr_text->len > 0 && run->accumulated_text->len == 0 &&
         (run->response == NULL ||
-         ai_response_get_content_blocks(run->response) == NULL))
+         ai_response_get_stop_reason(run->response) == AI_STOP_REASON_NONE))
     {
         stream_run_finish_once(run, NULL, stream_run_exit_error(run));
         return;
@@ -5868,11 +5938,34 @@ stream_run_maybe_complete(StreamRun *run)
 }
 static void stream_run_write_stdin(StreamRun *run);
 
-/* The steer channel could not write the prompt: fail as the plain writer does. */
+/*
+ * The prompt could not be written.  A broken pipe is the CLI's doing -- it
+ * exited, or closed its stdin, without reading everything -- and says
+ * nothing about why, so the run reads on: the exit status, stderr and
+ * stdout do say (signed out, over a limit, a bad option), and the
+ * synchronous path has always reported those.  Any other failure is ours
+ * and ends the run.  Takes @error.
+ *
+ * Returns: %TRUE if the run was finished here; @run may then be freed
+ */
+static gboolean
+stream_run_input_failed(StreamRun *run, GError *error)
+{
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_BROKEN_PIPE))
+    {
+        g_error_free(error);
+        return FALSE;
+    }
+
+    stream_run_finish_once(run, NULL, error);
+    return TRUE;
+}
+
+/* The steer channel could not write the prompt; it closes stdin itself. */
 static void
 on_steer_input_failed(GError *error, gpointer data)
 {
-    stream_run_finish_once((StreamRun *)data, NULL, error);
+    stream_run_input_failed((StreamRun *)data, error);
 }
 
 static void
@@ -5885,7 +5978,14 @@ on_stream_stdin(GObject *source, GAsyncResult *result, gpointer data)
     run->stdin_offset += written;
     run->write_pending = FALSE;
     if (run->finished) { stream_run_maybe_free(run); return; }
-    if (!success) { stream_run_finish_once(run, NULL, g_steal_pointer(&error)); return; }
+    if (!success)
+    {
+        if (stream_run_input_failed(run, g_steal_pointer(&error)))
+            return;
+        g_output_stream_close(G_OUTPUT_STREAM(source), NULL, NULL);
+        stream_run_maybe_complete(run);
+        return;
+    }
     if (run->stdin_data != NULL && run->stdin_data[run->stdin_offset] != '\0')
     {
         stream_run_write_stdin(run);
