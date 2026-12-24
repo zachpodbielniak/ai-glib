@@ -4,6 +4,24 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.26.0 - 2026-12-23
+
+** Added
+- =AiToolUse:thought-signature= and =ai_tool_use_get_thought_signature()=: a Gemini function call is sent back with the signature it came with (VENTURE #1001).
+
+** Changed
+- A CLI run on the streaming path that dies before the CLI ends its turn is =AI_ERROR_CLI_EXECUTION=.  It used to return its partial text as a success.  A subclass of =AiCliClient= outside this repository must set a stop reason at the end of a turn.
+- An HTTP stream that reports an error or ends early fails the turn.
+- A process a CLI leaves behind no longer holds the answer: output is read for 2 seconds after the CLI exits.
+- =web_fetch= takes at most 8 MB off the wire.
+
+** Fixed
+- Grok: the =GROK_HOME= overlay no longer loses state written into it, carries a renewed login back, and is removed after the session.
+- Codex: the diff preview does not read the repository's or the user's git configuration.
+- OpenAI and Grok: a streamed tool call keeps its name and its arguments together.
+- The =read= tool returns valid UTF-8.
+- The grouped low findings of the 2026-12-23 sweep (VENTURE #1002).
+
 * 0.25.9 - 2026-12-23
 
 ** Added
