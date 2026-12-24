@@ -49,6 +49,9 @@
 #define WEB_FETCH_MAX_BYTES (100 * 1024)  /* 100 KB */
 #define DEFAULT_MAX_TOKENS  4096
 #define WEB_FETCH_TIMEOUT_SECS 30
+/* Bytes taken off the wire. Far above the text limit, because markup is
+ * mostly not text, and far below what an endless body would cost. */
+#define WEB_FETCH_MAX_DOWNLOAD (8 * 1024 * 1024)
 /* Self-cleaning cache TTL: 15 minutes, in microseconds (monotonic clock). */
 #define WEB_FETCH_CACHE_TTL_US (15 * 60 * (gint64)G_USEC_PER_SEC)
 #define WEB_FETCH_USER_AGENT \
@@ -1251,6 +1254,20 @@ tool_bash (
     return result;
 }
 
+/* The start of the UTF-8 character AT falls in. At most three bytes back:
+ * a run of more is not UTF-8, and is not a reason to wander. */
+static gsize
+read_character_start (const gchar *text, gsize at)
+{
+    gsize start = at;
+
+    while (start > 0 && at - start < 3
+           && (((guchar) text[start]) & 0xC0) == 0x80)
+        start--;
+
+    return (((guchar) text[start]) & 0xC0) == 0x80 ? at : start;
+}
+
 static gchar *
 tool_read (
     AiToolExecutor  *self,
@@ -1263,8 +1280,8 @@ tool_read (
     gsize             length;
     gint              offset;
     gint              limit;
-    const gchar      *start;
-    gsize             available;
+    gsize             begin;
+    gsize             end;
     g_autofree gchar *resolved = NULL;
 
     (void)cancellable;
@@ -1291,13 +1308,29 @@ tool_read (
     if ((gsize)offset >= length)
         return g_strdup ("");
 
-    start     = contents + (gsize)offset;
-    available = length   - (gsize)offset;
+    /*
+     * Offsets are bytes, and the result is text on its way into a JSON
+     * string.  Both ends step back to the start of the character they fall
+     * in, so consecutive ranges still meet with nothing lost or repeated;
+     * what is not UTF-8 at all becomes U+FFFD.
+     */
+    begin = read_character_start (contents, (gsize)offset);
+    end   = length;
+    if (limit > 0 && (gsize)limit < length - (gsize)offset)
+    {
+        end = read_character_start (contents, (gsize)offset + (gsize)limit);
 
-    if (limit > 0 && (gsize)limit < available)
-        available = (gsize)limit;
+        /* A limit smaller than the character still returns it. */
+        if (end <= begin)
+        {
+            end = begin + 1;
+            while (end < length && end - begin < 4
+                   && (((guchar) contents[end]) & 0xC0) == 0x80)
+                end++;
+        }
+    }
 
-    return g_strndup (start, available);
+    return g_utf8_make_valid (contents + begin, (gssize)(end - begin));
 }
 
 static gchar *
@@ -2402,19 +2435,45 @@ html_to_text (const gchar *html, gsize len, const gchar *encoding,
 static void
 web_fetch_truncate (GString *body, gsize max)
 {
-    const gchar *valid_end;
-    gsize        cut = max;
+    gsize cut = max;
 
     if (body->len <= max)
         return;
 
-    /* Never split a multi-byte UTF-8 sequence: if the prefix up to the cap
-     * is not valid UTF-8, back the cut up to the last good boundary. */
-    if (!g_utf8_validate (body->str, (gssize)cut, &valid_end))
-        cut = (gsize)(valid_end - body->str);
+    /* Back off any continuation bytes, so the cut is on a character. Not
+     * g_utf8_validate(): that stops at the first bad byte, which in a page
+     * that was never UTF-8 is wherever the first accent is. */
+    while (cut > 0 && (((guchar) body->str[cut]) & 0xC0) == 0x80)
+        cut--;
 
     g_string_truncate (body, cut);
     g_string_append (body, "\n\n[truncated at 100 KB]");
+}
+
+/* Append DATA to BODY as valid UTF-8, read as CHARSET when the server named
+ * one it is really in. What cannot be read becomes U+FFFD: the text is on its
+ * way into a JSON string. */
+static void
+web_fetch_append_text (GString *body, const gchar *data, gsize size,
+                       const gchar *charset)
+{
+    g_autofree gchar *text      = NULL;
+    g_autofree gchar *converted = NULL;
+    gsize             read      = 0;
+    gsize             written   = 0;
+
+    if (size == 0)
+        return;
+
+    if (charset != NULL && charset[0] != '\0'
+        && g_ascii_strcasecmp (charset, "utf-8") != 0)
+        converted = g_convert (data, (gssize) size, "UTF-8", charset,
+                               &read, &written, NULL);
+
+    text = (converted != NULL)
+           ? g_utf8_make_valid (converted, (gssize) written)
+           : g_utf8_make_valid (data, (gssize) size);
+    g_string_append (body, text);
 }
 
 /* Build the model-facing body (transfer full) from a fetched response.
@@ -2454,7 +2513,7 @@ web_fetch_build_body (
         if (text != NULL)
             g_string_append (body, text);
         else
-            g_string_append_len (body, data, (gssize)size);
+            web_fetch_append_text (body, data, size, charset);
     }
     else if (content_type == NULL
              || g_str_has_prefix (content_type, "text/")
@@ -2462,7 +2521,7 @@ web_fetch_build_body (
              || g_ascii_strcasecmp (content_type, "application/xml") == 0
              || g_ascii_strcasecmp (content_type, "application/javascript") == 0)
     {
-        g_string_append_len (body, data, (gssize)size);
+        web_fetch_append_text (body, data, size, charset);
     }
     else
     {
@@ -2567,7 +2626,33 @@ web_fetch_should_upgrade (const gchar *url)
     return TRUE;
 }
 
-/* GET URL with our headers; returns body bytes and (transfer full) *out_msg. */
+/* Read at most MAX bytes of STREAM. */
+static GBytes *
+web_fetch_read_bounded (GInputStream *stream, gsize max,
+                        GCancellable *cancellable, GError **error)
+{
+    g_autoptr(GByteArray) all = g_byte_array_new ();
+    guint8                chunk[16384];
+
+    while (all->len < max)
+    {
+        gssize n = g_input_stream_read (stream, chunk,
+                                        MIN (sizeof chunk, max - all->len),
+                                        cancellable, error);
+
+        if (n < 0)
+            return NULL;
+        if (n == 0)
+            break;
+        g_byte_array_append (all, chunk, (guint) n);
+    }
+
+    return g_byte_array_free_to_bytes (g_steal_pointer (&all));
+}
+
+/* GET URL with our headers; returns the body's first WEB_FETCH_MAX_DOWNLOAD
+ * bytes and (transfer full) *out_msg. The limit is applied while reading: the
+ * URL is a model's choice, and a body can be endless. */
 static GBytes *
 web_fetch_get (
     SoupSession   *session,
@@ -2578,6 +2663,7 @@ web_fetch_get (
 ){
     SoupMessage        *msg;
     SoupMessageHeaders *req_headers;
+    g_autoptr(GInputStream) stream = NULL;
     GBytes             *bytes;
 
     /*
@@ -2599,7 +2685,11 @@ web_fetch_get (
         "text/html,application/xhtml+xml,text/plain,"
         "application/json;q=0.9,*/*;q=0.8");
 
-    bytes = soup_session_send_and_read (session, msg, cancellable, error);
+    stream = soup_session_send (session, msg, cancellable, error);
+    bytes  = (stream != NULL)
+             ? web_fetch_read_bounded (stream, WEB_FETCH_MAX_DOWNLOAD,
+                                       cancellable, error)
+             : NULL;
     if (bytes == NULL)
     {
         g_object_unref (msg);

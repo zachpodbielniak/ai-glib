@@ -256,7 +256,8 @@ than the raw bytes:
   =<img src>= becomes =![alt](src)= with the src resolved to an absolute
   URL (honoring a =<base href>=) so the model gets directly-fetchable
   image links.  =application/json= and other =text/*= responses pass
-  through unchanged; binary types return a short placeholder instead of
+  through, converted to UTF-8 from the charset the server names; bytes
+  that cannot be read become U+FFFD.  Binary types return a short placeholder instead of
   garbage.
 - *Hardening*: =http://= URLs are upgraded to =https://= (with fall-back),
   a real =User-Agent= is sent, the request times out after 30 s, and a
@@ -278,6 +279,11 @@ Parameters: =url= (required), =prompt= (optional).
 - =ai_tool_executor_run()= caps at *20 turns* to prevent infinite loops.
 - =web_fetch= returns at most *100 KB* of converted text (truncated on a
   valid UTF-8 boundary, with a =[truncated at 100 KB]= marker).
+- =web_fetch= takes at most *8 MB* of a response off the wire and works
+  with what it has: a body can be endless.
+- =read= takes =offset= and =limit= in bytes and steps each back to the
+  start of the character it falls in, so consecutive ranges meet; bytes
+  that are not UTF-8 come back as U+FFFD.
 - Tools run on the calling thread; =bash= commands block until completion.
 
 * Watching the loop

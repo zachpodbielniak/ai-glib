@@ -483,6 +483,31 @@ test_body_plain_text_passthrough (void)
     g_assert_cmpstr (out, ==, "just <b>plain</b> text & co");
 }
 
+/* Text that is not UTF-8 is converted, or at least made valid, and a long one
+ * is cut at the limit rather than at its first accent. */
+static void
+test_body_latin1 (void)
+{
+    g_autoptr(GString) page  = g_string_new ("caf\xe9 ");
+    g_autofree gchar  *named = NULL;
+    g_autofree gchar  *bare  = NULL;
+
+    while (page->len < 2 * WEB_FETCH_MAX_BYTES)
+        g_string_append (page, "words and ");
+
+    named = web_fetch_build_body (page->str, page->len, "text/plain",
+                                  "iso-8859-1", NULL, NULL, NULL);
+    g_assert_true (g_utf8_validate (named, -1, NULL));
+    g_assert_true (g_str_has_prefix (named, "caf\xc3\xa9 words"));
+    g_assert_cmpuint (strlen (named), >, WEB_FETCH_MAX_BYTES);
+
+    bare = web_fetch_build_body (page->str, page->len, "text/plain",
+                                 NULL, NULL, NULL, NULL);
+    g_assert_true (g_utf8_validate (bare, -1, NULL));
+    g_assert_true (g_str_has_prefix (bare, "caf\xef\xbf\xbd words"));
+    g_assert_cmpuint (strlen (bare), >, WEB_FETCH_MAX_BYTES);
+}
+
 static void
 test_body_null_content_type_passthrough (void)
 {
@@ -600,6 +625,7 @@ typedef struct
     gchar   *last_request;    /* full request text of the most recent http hit */
     guint    http_hits;       /* plain-HTTP requests served */
     guint    tls_hits;        /* TLS ClientHellos fast-closed */
+    gsize    endless_sent;    /* bytes a client took from /endless */
 } RawServer;
 
 static void
@@ -615,6 +641,34 @@ raw_send_all (GSocket *sock, const gchar *data, gsize len)
             break;
         off += (gsize) n;
     }
+}
+
+/* A body with no length that keeps coming for as long as somebody reads it --
+ * up to 64 MB, so a client with no limit of its own fails a test instead of
+ * hanging it. */
+static void
+raw_serve_endless (RawServer *rs, GSocket *conn)
+{
+    static const gchar head[] =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+        "Connection: close\r\n\r\n";
+    gchar chunk[16384];
+    gsize sent = 0;
+
+    memset (chunk, 'x', sizeof chunk);
+    raw_send_all (conn, head, strlen (head));
+    while (sent < 64 * 1024 * 1024 && !g_atomic_int_get (&rs->stop))
+    {
+        gssize n = g_socket_send (conn, chunk, sizeof chunk, NULL, NULL);
+
+        if (n <= 0)
+            break;
+        sent += (gsize) n;
+    }
+
+    g_mutex_lock (&rs->lock);
+    rs->endless_sent = MAX (sent, 1);
+    g_mutex_unlock (&rs->lock);
 }
 
 /* Drain one HTTP request off CONN (FIRST/FIRSTLEN are bytes already read),
@@ -701,6 +755,12 @@ raw_serve_http (
     rs->last_request = g_string_free (req, FALSE);   /* transfer to capture */
     rs->http_hits++;
     g_mutex_unlock (&rs->lock);
+
+    if (g_strcmp0 (path, "/endless") == 0)
+    {
+        raw_serve_endless (rs, conn);
+        return;
+    }
 
     raw_send_all (conn, resp, strlen (resp));
 }
@@ -1213,6 +1273,44 @@ test_wire_http_404 (void)
     raw_server_stop (rs);
 }
 
+/* The limit is on what is read, not on what is kept of it. */
+static void
+test_wire_endless_body (void)
+{
+    RawServer                *rs;
+    g_autoptr(AiToolExecutor) exec     = NULL;
+    g_autoptr(AiToolUse)      tool_use = NULL;
+    g_autofree gchar         *result   = NULL;
+    g_autoptr(GError)         err      = NULL;
+    g_autofree gchar         *json     = NULL;
+    gsize                     sent;
+
+    rs   = raw_server_start ();
+    exec = ai_tool_executor_new ();
+
+    json     = g_strdup_printf (
+        "{\"url\": \"http://127.0.0.1:%u/endless\"}", rs->port);
+    tool_use = wf_tool_use (json);
+    result   = ai_tool_executor_execute (exec, tool_use, NULL, &err);
+
+    g_assert_no_error (err);
+    g_assert_nonnull (result);
+    g_assert_true (g_str_has_suffix (result, "[truncated at 100 KB]"));
+
+    /* Written once, when the server finds its reader gone. */
+    do
+    {
+        g_usleep (1000);
+        g_mutex_lock (&rs->lock);
+        sent = rs->endless_sent;
+        g_mutex_unlock (&rs->lock);
+    }
+    while (sent == 0);
+    raw_server_stop (rs);
+    g_assert_cmpuint (sent, >=, WEB_FETCH_MAX_BYTES);
+    g_assert_cmpuint (sent, <, 32 * 1024 * 1024);
+}
+
 static void
 test_wire_http_500 (void)
 {
@@ -1524,6 +1622,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/ai-glib/web-fetch/body/json", test_body_json_passthrough);
     g_test_add_func ("/ai-glib/web-fetch/body/plain",
                      test_body_plain_text_passthrough);
+    g_test_add_func ("/ai-glib/web-fetch/body/latin1", test_body_latin1);
     g_test_add_func ("/ai-glib/web-fetch/body/null-content-type",
                      test_body_null_content_type_passthrough);
     g_test_add_func ("/ai-glib/web-fetch/body/binary",
@@ -1544,6 +1643,8 @@ main (int argc, char *argv[])
                      test_wire_http_404);
     g_test_add_func ("/ai-glib/web-fetch/wire/http-500",
                      test_wire_http_500);
+    g_test_add_func ("/ai-glib/web-fetch/wire/endless-body",
+                     test_wire_endless_body);
     g_test_add_func ("/ai-glib/web-fetch/wire/html-converted",
                      test_wire_html_converted);
     g_test_add_func ("/ai-glib/web-fetch/wire/https-fallback",
