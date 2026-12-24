@@ -689,16 +689,36 @@ codex_cost_micros(const gchar *model, gint input_tokens, gint cached_tokens,
     return -1;
 }
 
-/* Capture a bounded diff once, at event receipt. Never run repository diff
- * drivers, textconv filters, or a shell, and never read an unbounded pipe. */
+/* The most patch text one changed file contributes. */
+#define CODEX_DIFF_MAX 65536
+
+typedef struct
+{
+	gchar *dir;         /* owned; a git directory of our own, in /tmp */
+	gchar *toplevel;    /* owned; the work tree, NULL without a baseline */
+	gchar *objects;     /* owned */
+	gchar *index;       /* owned */
+} GitView;
+
+/*
+ * One short git command in the client's directory, its stdout read to
+ * @max_bytes or @deadline, whichever comes first, and never unbounded.
+ * Takes @argv's strings as they are; @git_dir, when set, replaces the
+ * repository's own directory (see GitView).
+ *
+ * Returns: %FALSE when git could not run, failed (an exit status above
+ *   @max_status) or said nothing.
+ */
 static gboolean
-capture_diff(
-	AiCliClient *client,
-	const gchar *path,
-	gboolean     added,
-	gint64       deadline,
-	gchar      **patch,
-	gboolean    *truncated
+git_capture(
+	AiCliClient         *client,
+	const GitView       *view,
+	const gchar * const *argv,
+	gsize                max_bytes,
+	gint                 max_status,
+	gint64               deadline,
+	gchar              **text,
+	gboolean            *truncated
 ){
 	g_autoptr(GSubprocessLauncher) launcher = NULL;
 	g_autoptr(GSubprocess) process = NULL;
@@ -707,19 +727,35 @@ capture_diff(
 	const gchar *cwd = ai_cli_client_get_working_directory(client);
 	gboolean eof = FALSE;
 
-	*patch = NULL;
+	*text = NULL;
 	*truncated = FALSE;
 	if (g_get_monotonic_time() >= deadline) return FALSE;
 	launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
 	                                    G_SUBPROCESS_FLAGS_STDERR_SILENCE);
 	if (cwd != NULL) g_subprocess_launcher_set_cwd(launcher, cwd);
 	g_subprocess_launcher_setenv(launcher, "GIT_OPTIONAL_LOCKS", "0", TRUE);
-	process = g_subprocess_launcher_spawn(launcher, NULL,
-		"git", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
-		"diff", "--no-ext-diff",
-		"--no-textconv", "--no-color", "--no-renames", "--unified=3",
-		added ? "--no-index" : "HEAD", "--", added ? "/dev/null" : path,
-		added ? path : NULL, NULL);
+	if (view != NULL)
+	{
+		static const gchar * const ours[] = {
+			"GIT_COMMON_DIR", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+			"GIT_CONFIG", "GIT_ATTR_SOURCE", "GIT_WORK_TREE",
+			"GIT_OBJECT_DIRECTORY", "GIT_INDEX_FILE", NULL
+		};
+		guint i;
+
+		for (i = 0; ours[i] != NULL; i++)
+			g_subprocess_launcher_unsetenv(launcher, ours[i]);
+		g_subprocess_launcher_setenv(launcher, "GIT_CONFIG_NOSYSTEM", "1", TRUE);
+		g_subprocess_launcher_setenv(launcher, "GIT_CONFIG_GLOBAL", "/dev/null", TRUE);
+		g_subprocess_launcher_setenv(launcher, "GIT_DIR", view->dir, TRUE);
+		if (view->toplevel != NULL)
+		{
+			g_subprocess_launcher_setenv(launcher, "GIT_WORK_TREE", view->toplevel, TRUE);
+			g_subprocess_launcher_setenv(launcher, "GIT_OBJECT_DIRECTORY", view->objects, TRUE);
+			g_subprocess_launcher_setenv(launcher, "GIT_INDEX_FILE", view->index, TRUE);
+		}
+	}
+	process = g_subprocess_launcher_spawnv(launcher, argv, NULL);
 	if (process == NULL) return FALSE;
 	stream = g_subprocess_get_stdout_pipe(process);
 	if (!G_IS_POLLABLE_INPUT_STREAM(stream) ||
@@ -730,14 +766,14 @@ capture_diff(
 	}
 
 	/* Poll with a shared event deadline: eight changed files cannot cause
-	 * eight independent long stalls. Stop after 64 KiB of patch data. */
-	while (output->len < 65536 && g_get_monotonic_time() < deadline)
+	 * eight independent long stalls. */
+	while (output->len < max_bytes && g_get_monotonic_time() < deadline)
 	{
 		gchar buffer[4096];
 		g_autoptr(GError) error = NULL;
 		gssize size = g_pollable_input_stream_read_nonblocking(
 			G_POLLABLE_INPUT_STREAM(stream), buffer,
-			MIN(sizeof buffer, 65536 - output->len), NULL, &error);
+			MIN(sizeof buffer, max_bytes - output->len), NULL, &error);
 		if (size > 0) g_string_append_len(output, buffer, size);
 		else if (size == 0) { eof = TRUE; break; }
 		else if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
@@ -755,12 +791,136 @@ capture_diff(
 		if (!ai_subprocess_communicate_utf8_bounded(process, NULL, remaining,
 		                                          NULL, NULL, NULL, NULL) ||
 		    !g_subprocess_get_if_exited(process) ||
-		    g_subprocess_get_exit_status(process) > (added ? 1 : 0))
+		    g_subprocess_get_exit_status(process) > max_status)
 			return FALSE;
 	}
 	if (output->len == 0) return FALSE;
-	*patch = g_string_free(g_steal_pointer(&output), FALSE);
+	*text = g_string_free(g_steal_pointer(&output), FALSE);
 	return TRUE;
+}
+
+static void
+git_view_free(GitView *view)
+{
+	static const gchar * const names[] = { "HEAD", "config", "refs", "objects", NULL };
+	guint i;
+
+	for (i = 0; view->dir != NULL && names[i] != NULL; i++)
+	{
+		g_autofree gchar *path = g_build_filename(view->dir, names[i], NULL);
+		(void)g_remove(path);
+	}
+	if (view->dir != NULL)
+		(void)g_rmdir(view->dir);
+	g_free(view->dir);
+	g_free(view->toplevel);
+	g_free(view->objects);
+	g_free(view->index);
+	g_free(view);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GitView, git_view_free)
+
+/*
+ * The repository around the client's directory, seen without its
+ * configuration.
+ *
+ * The working directory is the agent's to write, and what is in it may
+ * claim to be a repository.  A repository's configuration names programs
+ * git runs while diffing -- filters, a file system monitor, whatever git
+ * grows next -- and this diff runs outside the agent's sandbox.  Switching
+ * the known ones off by name is a list that has already been one short.  So
+ * git is given a directory of our own, whose configuration says nothing,
+ * and only the *data* of the repository: its objects, its index, its HEAD
+ * and its work tree.  An attribute naming a filter then names nothing.
+ *
+ * `rev-parse` only reads, and starts no program.  Without a repository or
+ * a commit there is no baseline, and the view can still show a new file.
+ */
+static GitView *
+git_view_new(AiCliClient *client, gint64 deadline)
+{
+	static const gchar * const ask[] = {
+		"git", "--no-pager", "-c", "core.fsmonitor=false",
+		"-c", "safe.bareRepository=explicit",
+		"rev-parse", "--path-format=absolute", "--show-toplevel",
+		"--git-path", "objects", "--git-path", "index",
+		"--show-object-format", "HEAD^{commit}", NULL
+	};
+	g_autoptr(GitView) view = g_new0(GitView, 1);
+	g_autofree gchar *answer = NULL;
+	g_autofree gchar *head_path = NULL;
+	g_autofree gchar *config_path = NULL;
+	g_autofree gchar *refs = NULL;
+	g_autofree gchar *objects = NULL;
+	g_autofree gchar *config = NULL;
+	g_autofree gchar *head = NULL;
+	const gchar *format = "sha1";
+	g_auto(GStrv) lines = NULL;
+	gboolean truncated;
+
+	view->dir = g_dir_make_tmp("ai-glib-git-XXXXXX", NULL);
+	if (view->dir == NULL) return NULL;
+
+	if (git_capture(client, NULL, ask, 16384, 0, deadline, &answer, &truncated) &&
+	    !truncated)
+		lines = g_strsplit(answer, "\n", -1);
+
+	/* Five lines and the end; a path with a newline in it has no preview. */
+	if (lines != NULL && g_strv_length(lines) == 6 && *lines[5] == '\0' &&
+	    (g_str_equal(lines[3], "sha1") || g_str_equal(lines[3], "sha256")) &&
+	    strlen(lines[4]) >= 40 &&
+	    strspn(lines[4], "0123456789abcdef") == strlen(lines[4]))
+	{
+		view->toplevel = g_strdup(lines[0]);
+		view->objects = g_strdup(lines[1]);
+		view->index = g_strdup(lines[2]);
+		format = lines[3];
+		head = g_strconcat(lines[4], "\n", NULL);
+	}
+	else head = g_strdup("ref: refs/heads/none\n");
+
+	head_path = g_build_filename(view->dir, "HEAD", NULL);
+	config_path = g_build_filename(view->dir, "config", NULL);
+	refs = g_build_filename(view->dir, "refs", NULL);
+	objects = g_build_filename(view->dir, "objects", NULL);
+	config = g_strdup_printf("[core]\n\trepositoryformatversion = 1\n\tbare = false\n"
+	                         "[extensions]\n\tobjectformat = %s\n", format);
+	if (!g_file_set_contents(head_path, head, -1, NULL) ||
+	    !g_file_set_contents(config_path, config, -1, NULL) ||
+	    g_mkdir(refs, 0700) != 0 || g_mkdir(objects, 0700) != 0)
+		return NULL;
+	return g_steal_pointer(&view);
+}
+
+/*
+ * Capture a bounded diff once, at event receipt.  Never runs a program the
+ * working directory names (GitView), nor a shell.  A submodule is another
+ * repository with a configuration of its own, so none is looked into.
+ */
+static gboolean
+capture_diff(
+	AiCliClient   *client,
+	const GitView *view,
+	const gchar   *path,
+	gboolean       added,
+	gint64         deadline,
+	gchar        **patch,
+	gboolean      *truncated
+){
+	const gchar *argv[] = {
+		"git", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+		"diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
+		"--no-color", "--no-renames", "--unified=3",
+		added ? "--no-index" : "HEAD", "--", added ? "/dev/null" : path,
+		added ? path : NULL, NULL
+	};
+
+	*patch = NULL;
+	*truncated = FALSE;
+	if (!added && view->toplevel == NULL) return FALSE;
+	return git_capture(client, view, argv, CODEX_DIFF_MAX, added ? 1 : 0,
+	                   deadline, patch, truncated);
 }
 
 /* Codex exec reports paths and kinds, not edit hunks. Supplement successful
@@ -771,6 +931,7 @@ capture_file_changes(AiCliClient *client, JsonObject *item)
 {
 	JsonArray *changes = ai_json_get_array(item, "changes");
 	gint64 deadline = g_get_monotonic_time() + G_USEC_PER_SEC;
+	g_autoptr(GitView) view = NULL;
 	guint i;
 
 	if (changes == NULL ||
@@ -786,10 +947,12 @@ capture_file_changes(AiCliClient *client, JsonObject *item)
 
 		if (path == NULL || *path == '\0' ||
 		    ai_json_get_string(change, "diff", NULL) != NULL) continue;
-		if (!capture_diff(client, path, FALSE, deadline, &patch, &truncated))
+		if (view == NULL && (view = git_view_new(client, deadline)) == NULL)
+			return;
+		if (!capture_diff(client, view, path, FALSE, deadline, &patch, &truncated))
 		{
 			if (g_strcmp0(ai_json_get_string(change, "kind", NULL), "add") != 0 ||
-			    !capture_diff(client, path, TRUE, deadline, &patch, &truncated)) continue;
+			    !capture_diff(client, view, path, TRUE, deadline, &patch, &truncated)) continue;
 			added = TRUE;
 		}
 		json_object_set_string_member(change, "diff", patch);

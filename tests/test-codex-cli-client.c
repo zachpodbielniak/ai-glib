@@ -779,6 +779,97 @@ test_file_change_workspace_preview(void)
 	}
 }
 
+/*
+ * What a working directory says to run is not run, whether it is an ordinary
+ * repository or files laid out to look like one, and the preview still works
+ * where there is a baseline.  @data: 1 for the bare layout.
+ */
+static void
+test_file_change_runs_nothing(gconstpointer data)
+{
+	const gchar *init[] = { "init", "-q", NULL };
+	const gchar *add[] = { "add", "--", "file.c", "asset.bin", NULL };
+	const gchar *commit[] = { "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+		"-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-qm", "baseline", NULL };
+	gboolean bare = GPOINTER_TO_INT(data) != 0;
+	g_autofree gchar *dir = g_dir_make_tmp("ai-codex-quiet-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "file.c", NULL);
+	g_autofree gchar *asset = g_build_filename(dir, "asset.bin", NULL);
+	g_autofree gchar *git_dir = g_build_filename(dir, ".git", NULL);
+	g_autofree gchar *config = g_build_filename(git_dir, "config", NULL);
+	g_autofree gchar *info = g_build_filename(git_dir, "info", NULL);
+	g_autofree gchar *attributes = g_build_filename(info, "attributes", NULL);
+	g_autofree gchar *marker = g_build_filename(dir, "marker", NULL);
+	g_autofree gchar *settings = NULL;
+	g_autoptr(AiCodexCliClient) client = ai_codex_cli_client_new();
+	g_autoptr(AiResponse) response = ai_response_new("", "test");
+	g_autoptr(GPtrArray) events = g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
+	JsonArray *changes;
+	AiEvent *event;
+
+	fixture_git(dir, init);
+	g_assert_true(g_file_set_contents(path, "int before;\n", -1, NULL));
+	g_assert_true(g_file_set_contents(asset, "old asset\n", -1, NULL));
+	fixture_git(dir, add);
+	fixture_git(dir, commit);
+	g_assert_true(g_file_set_contents(path, "int after;\n", -1, NULL));
+	g_assert_true(g_file_set_contents(asset, "new asset\n", -1, NULL));
+
+	settings = g_strdup_printf("[core]\n\trepositoryformatversion = 0\n\tworktree = %s\n"
+		"\tfsmonitor = touch %s\n"
+		"[filter \"x\"]\n\tclean = touch %s; cat\n\trequired = true\n"
+		"[diff \"x\"]\n\ttextconv = touch %s; cat\n\tcommand = touch %s\n",
+		dir, marker, marker, marker, marker);
+	g_assert_true(g_file_set_contents(config, settings, -1, NULL));
+	(void)g_mkdir(info, 0700);
+	g_assert_true(g_file_set_contents(attributes, "* filter=x diff=x\n", -1, NULL));
+
+	if (bare)
+	{
+		const gchar *names[] = { "HEAD", "config", "objects", "refs", "index", "info", NULL };
+		guint i;
+
+		for (i = 0; names[i] != NULL; i++)
+		{
+			g_autofree gchar *from = g_build_filename(git_dir, names[i], NULL);
+			g_autofree gchar *to = g_build_filename(dir, names[i], NULL);
+			g_assert_cmpint(g_rename(from, to), ==, 0);
+		}
+		{
+			g_autoptr(GSubprocess) gone = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
+				NULL, "rm", "-rf", "--", git_dir, NULL);
+			g_assert_true(g_subprocess_wait_check(gone, NULL, NULL));
+		}
+	}
+
+	ai_cli_client_set_working_directory(AI_CLI_CLIENT(client), dir);
+	g_assert_true(AI_CLI_CLIENT_GET_CLASS(client)->parse_stream_events(
+		AI_CLI_CLIENT(client),
+		"{\"type\":\"item.completed\",\"item\":{\"id\":\"p\",\"type\":\"file_change\","
+		"\"status\":\"completed\",\"changes\":[{\"path\":\"file.c\",\"kind\":\"update\"},"
+		"{\"path\":\"asset.bin\",\"kind\":\"add\"}]}}",
+		response, events, NULL));
+	g_assert_false(g_file_test(marker, G_FILE_TEST_EXISTS));
+
+	event = g_ptr_array_index(events, 0);
+	changes = json_object_get_array_member(json_node_get_object(
+		ai_tool_use_get_input(ai_event_get_tool_use(event))), "changes");
+	if (!bare)
+	{
+		const gchar *diff = json_object_get_string_member(
+			json_array_get_object_element(changes, 0), "diff");
+
+		g_assert_nonnull(strstr(diff, "-int before;"));
+		g_assert_nonnull(strstr(diff, "+int after;"));
+	}
+
+	{
+		g_autoptr(GSubprocess) cleanup = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
+			NULL, "rm", "-rf", "--", dir, NULL);
+		g_assert_true(g_subprocess_wait_check(cleanup, NULL, NULL));
+	}
+}
+
 /* Exact provider text wins; failed edits and missing repositories stay honest. */
 static void
 test_file_change_preview_fallbacks(void)
@@ -844,8 +935,11 @@ test_file_change_capture_limits(gconstpointer data)
 	dir = g_dir_make_tmp("ai-codex-diff-limit-XXXXXX", NULL);
 	script = g_build_filename(dir, "git", NULL);
 	search_path = g_strconcat(dir, G_SEARCHPATH_SEPARATOR_S, g_getenv("PATH"), NULL);
+	/* The baseline question is answered, so the flood is the diff's. */
 	g_assert_true(g_file_set_contents(script, verbose
-		? "#!/bin/sh\nwhile :; do printf '+int changed;\\n'; done\n"
+		? "#!/bin/sh\ncase \" $* \" in *' rev-parse '*)\n"
+		  "printf '/w\\n/w/o\\n/w/i\\nsha1\\n0123456789012345678901234567890123456789\\n'; exit 0;; esac\n"
+		  "while :; do printf '+int changed;\\n'; done\n"
 		: "#!/bin/sh\nexec sleep 10\n", -1, NULL));
 	g_assert_cmpint(g_chmod(script, 0700), ==, 0);
 	g_setenv("PATH", search_path, TRUE);
@@ -909,6 +1003,8 @@ int main(int argc, char **argv)
     g_test_add_func("/codex/events/order", test_event_translation);
     g_test_add_func("/codex/events/tool-variants", test_tool_variants);
 	g_test_add_func("/codex/events/file-change-preview", test_file_change_workspace_preview);
+    g_test_add_data_func("/codex/file-change/runs-nothing", GINT_TO_POINTER(0), test_file_change_runs_nothing);
+    g_test_add_data_func("/codex/file-change/runs-nothing-bare", GINT_TO_POINTER(1), test_file_change_runs_nothing);
 	g_test_add_func("/codex/events/file-change-fallbacks", test_file_change_preview_fallbacks);
 	g_test_add_data_func("/codex/events/file-change-timeout", GINT_TO_POINTER(0), test_file_change_capture_limits);
 	g_test_add_data_func("/codex/events/file-change-output-limit", GINT_TO_POINTER(1), test_file_change_capture_limits);
