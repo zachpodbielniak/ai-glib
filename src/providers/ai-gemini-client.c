@@ -206,6 +206,14 @@ ai_gemini_client_build_request(
                 }
 
                 json_builder_end_object(builder); /* functionCall */
+
+                /* Beside the call, not in it, and exactly as it came. */
+                if (ai_tool_use_get_thought_signature(tu) != NULL)
+                {
+                    json_builder_set_member_name(builder, "thoughtSignature");
+                    json_builder_add_string_value(builder,
+                        ai_tool_use_get_thought_signature(tu));
+                }
                 json_builder_end_object(builder); /* part */
             }
             else if (AI_IS_TOOL_RESULT(block) && role == AI_ROLE_USER)
@@ -451,6 +459,8 @@ ai_gemini_client_parse_response(
                             }
 
                             tool_use = ai_tool_use_new(id, name, args);
+                            g_object_set(tool_use, "thought-signature",
+                                         ai_json_get_string(part, "thoughtSignature", NULL), NULL);
                             ai_response_add_content_block(response,
                                 (AiContentBlock *)g_steal_pointer(&tool_use));
                             tool_use_present = TRUE;
@@ -1139,6 +1149,8 @@ gemini_process_stream_chunk(
                         }
 
                         tool_use = ai_tool_use_new(id, name, args);
+                        g_object_set(tool_use, "thought-signature",
+                                     ai_json_get_string(part, "thoughtSignature", NULL), NULL);
                         ai_response_add_content_block(data->response,
                             (AiContentBlock *)g_steal_pointer(&tool_use));
                         ai_response_set_stop_reason(data->response,

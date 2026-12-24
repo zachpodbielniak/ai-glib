@@ -290,6 +290,98 @@ test_tool_calls_no_index(gconstpointer data)
 	tserver_free(ts);
 }
 
+/* ------------------------------------------------------------------ */
+/* Gemini's token on a tool call                                       */
+/* ------------------------------------------------------------------ */
+
+static void
+on_chat(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	Turn *turn = user_data;
+
+	turn->response = ai_provider_chat_finish(AI_PROVIDER(source), result, &turn->error);
+	g_main_loop_quit(turn->loop);
+}
+
+/* The one tool call part of the request body the server got last. */
+static void
+assert_signature_sent(TServer *ts)
+{
+	g_autofree gchar *body = tserver_dup_last_body(ts);
+	g_autoptr(JsonNode) root = json_from_string(body, NULL);
+	JsonArray *contents = json_object_get_array_member(json_node_get_object(root), "contents");
+	JsonObject *content = json_array_get_object_element(contents, 0);
+	JsonArray *parts = json_object_get_array_member(content, "parts");
+	JsonObject *part = json_array_get_object_element(parts, 0);
+
+	g_assert_cmpuint(json_array_get_length(parts), ==, 2);
+	g_assert_true(json_object_has_member(part, "functionCall"));
+	g_assert_cmpstr(json_object_get_string_member(part, "thoughtSignature"), ==, "c2lnbmVk+/=");
+
+	/* The second call came without one and goes back without one. */
+	part = json_array_get_object_element(parts, 1);
+	g_assert_true(json_object_has_member(part, "functionCall"));
+	g_assert_false(json_object_has_member(part, "thoughtSignature"));
+}
+
+static void
+gemini_signature(gboolean stream)
+{
+	static const gchar *answer =
+		"{\"candidates\":[{\"content\":{\"parts\":["
+		"{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"a\"}},\"thoughtSignature\":\"c2lnbmVk+/=\"},"
+		"{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"b\"}}}"
+		"]},\"finishReason\":\"STOP\"}]}";
+	TServer *ts = tserver_new();
+	g_autofree gchar *body = stream ? g_strdup_printf("data: %s\n\n", answer) : g_strdup(answer);
+	g_autoptr(GObject) client = NULL;
+	g_autoptr(AiMessage) assistant = NULL;
+	GList messages = { NULL, NULL, NULL };
+	GList *l;
+	Turn turn;
+
+	tserver_set_response_full(ts, SOUP_STATUS_OK,
+	                          stream ? "text/event-stream" : "application/json", body);
+	client = make_client(AI_PROVIDER_GEMINI, ts);
+
+	if (stream)
+	{
+		turn_run(&turn, client);
+	}
+	else
+	{
+		g_autoptr(AiMessage) question = ai_message_new_user("hello");
+
+		memset(&turn, 0, sizeof turn);
+		turn.loop = g_main_loop_new(NULL, FALSE);
+		messages.data = question;
+		ai_provider_chat_async(AI_PROVIDER(client), &messages, NULL, 64, NULL, NULL, on_chat, &turn);
+		g_main_loop_run(turn.loop);
+	}
+	g_assert_no_error(turn.error);
+
+	/* The answer goes back as the assistant's turn, as an executor sends it. */
+	assistant = ai_message_new(AI_ROLE_ASSISTANT);
+	for (l = ai_response_get_content_blocks(turn.response); l != NULL; l = l->next)
+		ai_message_add_content_block(assistant, g_object_ref(l->data));
+	turn_clear(&turn);
+
+	tserver_set_response(ts, SOUP_STATUS_OK, answer);
+	memset(&turn, 0, sizeof turn);
+	turn.loop = g_main_loop_new(NULL, FALSE);
+	messages.data = assistant;
+	ai_provider_chat_async(AI_PROVIDER(client), &messages, NULL, 64, NULL, NULL, on_chat, &turn);
+	g_main_loop_run(turn.loop);
+	g_assert_no_error(turn.error);
+	assert_signature_sent(ts);
+
+	turn_clear(&turn);
+	tserver_free(ts);
+}
+
+static void test_gemini_signature_chat(void) { gemini_signature(FALSE); }
+static void test_gemini_signature_stream(void) { gemini_signature(TRUE); }
+
 int
 main(int argc, char *argv[])
 {
@@ -319,6 +411,8 @@ main(int argc, char *argv[])
 	g_test_add_data_func("/ai-glib/http-stream/grok/tool-calls", &PROVIDERS[1], test_tool_calls);
 	g_test_add_data_func("/ai-glib/http-stream/openai/tool-calls-no-index", &PROVIDERS[0], test_tool_calls_no_index);
 	g_test_add_data_func("/ai-glib/http-stream/grok/tool-calls-no-index", &PROVIDERS[1], test_tool_calls_no_index);
+	g_test_add_func("/ai-glib/http-stream/gemini/signature-chat", test_gemini_signature_chat);
+	g_test_add_func("/ai-glib/http-stream/gemini/signature-stream", test_gemini_signature_stream);
 
 	return g_test_run();
 }
