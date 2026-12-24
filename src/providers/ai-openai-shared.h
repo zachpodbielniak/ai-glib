@@ -21,6 +21,7 @@
 #include <json-glib/json-glib.h>
 
 #include "model/ai-message.h"
+#include "model/ai-response.h"
 
 G_BEGIN_DECLS
 
@@ -82,6 +83,36 @@ ai_openai_shared_serialize_messages_array(
     GList                  *messages,
     const gchar            *system_prompt,
     AiOpenAISerializeFlags  flags
+);
+
+/*
+ * The tool calls of one streamed answer, put together from its chunks.
+ *
+ * The first chunk of a call carries its id and name, the rest only more of
+ * its arguments and the same "index".  The index is what ties them, and the
+ * id is just something the call has: keying by it once split every call in
+ * two, a named one with no arguments and a nameless one with them.
+ */
+typedef struct _AiOpenAIStreamCalls AiOpenAIStreamCalls;
+
+AiOpenAIStreamCalls *
+ai_openai_stream_calls_new(void);
+
+void
+ai_openai_stream_calls_free(AiOpenAIStreamCalls *self);
+
+/* One chunk's "tool_calls"; NULL is an empty one. */
+void
+ai_openai_stream_calls_add(
+    AiOpenAIStreamCalls *self,
+    JsonArray           *tool_calls
+);
+
+/* Adds each call to @response as an #AiToolUse, in the order they began. */
+void
+ai_openai_stream_calls_finish(
+    AiOpenAIStreamCalls *self,
+    AiResponse          *response
 );
 
 G_END_DECLS

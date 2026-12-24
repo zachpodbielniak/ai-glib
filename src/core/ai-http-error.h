@@ -129,4 +129,27 @@ ai_http_error_set_from_stream(
     GCancellable  *cancellable
 );
 
+/**
+ * ai_http_error_set_from_event:
+ * @error: (out) (optional): return location for the error
+ * @payload: (nullable): one event's data, or one NDJSON line, of a stream
+ *
+ * Finds a failure reported inside a stream whose status was a success: the
+ * status line has gone out long before a server runs out of capacity, so
+ * the only word of it is an event with an "error" member.  Every provider
+ * sends that shape.
+ *
+ * The error's code is the one ai_http_error_set() gives the HTTP status the
+ * server would have answered with, read from the event where it says (a
+ * numeric code, or Anthropic's error type) and a server error otherwise, so
+ * a caller that retries or fails over treats both alike.
+ *
+ * Returns: %TRUE when @payload is an error, and @error is set
+ */
+gboolean
+ai_http_error_set_from_event(
+    GError      **error,
+    const gchar  *payload
+);
+
 G_END_DECLS

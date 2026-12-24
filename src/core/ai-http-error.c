@@ -216,3 +216,57 @@ ai_http_error_set_from_stream(
 
     ai_http_error_set(error, what, status, got > 0 ? buf : NULL, (gsize) got);
 }
+
+gboolean
+ai_http_error_set_from_event(
+    GError      **error,
+    const gchar  *payload
+){
+    /* The statuses Anthropic documents for its error types. */
+    static const struct { const gchar *type; guint status; } types[] = {
+        { "invalid_request_error", 400 },
+        { "authentication_error",  401 },
+        { "permission_error",      403 },
+        { "not_found_error",       404 },
+        { "rate_limit_error",      429 },
+        { "rate_limit_exceeded",   429 },
+        { "overloaded_error",      529 },
+    };
+    g_autoptr(JsonParser) parser = NULL;
+    JsonObject *envelope;
+    JsonObject *detail;
+    guint       status = 500;
+    gint64      code;
+    guint       i;
+
+    if (payload == NULL || strstr(payload, "\"error\"") == NULL)
+        return FALSE;
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, payload, -1, NULL))
+        return FALSE;
+
+    envelope = ai_json_root_object(parser);
+    if (ai_json_get_node(envelope, "error") == NULL)
+        return FALSE;
+
+    detail = ai_json_get_object(envelope, "error");
+    code = ai_json_get_int(detail, "code", 0);
+    if (code >= 400 && code < 600)
+    {
+        status = (guint) code;
+    }
+    else
+    {
+        const gchar *type = ai_json_get_string(detail, "type", NULL);
+
+        for (i = 0; i < G_N_ELEMENTS(types); i++)
+        {
+            if (g_strcmp0(type, types[i].type) == 0)
+                status = types[i].status;
+        }
+    }
+
+    ai_http_error_set(error, NULL, status, payload, strlen(payload));
+    return TRUE;
+}

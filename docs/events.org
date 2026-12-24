@@ -108,6 +108,13 @@ Three things that table is really saying:
   on. The answer waits for them, a few dispatches. So a caller that drives
   the turn on a private context and drops it at the answer leaks nothing;
   before, every failed run leaked with that context.
+- A streamed answer is whole or it is an error. An HTTP provider that
+  reports a failure inside a stream fails the turn with the provider's
+  own message, under the code the same failure would have had as an HTTP
+  status; a stream that ends before the provider said it was finished
+  (=message_stop=, =done=, a finish reason or =[DONE]=) fails with
+  =AI_ERROR_INVALID_RESPONSE=. The text already published as events stays
+  published.
 - An event is immutable once published and is shared between subscribers.
   Keep one past the emission by taking a reference.
 - *=AI_EVENT_TOOL_STARTED= may be emitted more than once for the same

@@ -970,6 +970,7 @@ typedef struct
     gboolean         stream_started;
     gboolean         in_text_block;
     gboolean         in_tool_block;
+    gboolean         message_done;   /* stop_reason or message_stop came */
 } StreamAsyncData;
 
 /*
@@ -1277,6 +1278,7 @@ process_stream_event(
             {
                 ai_response_set_stop_reason(stream_response(data),
                                             ai_stop_reason_from_string(stop_reason));
+                data->message_done = TRUE;
             }
         }
 
@@ -1307,6 +1309,7 @@ process_stream_event(
     else if (g_strcmp0(event_type, "message_stop") == 0)
     {
         /* End of message - emit stream-end signal */
+        data->message_done = TRUE;
         {
             AiUsage *usage = ai_response_get_usage(stream_response(data));
 
@@ -1363,8 +1366,14 @@ on_line_read(
 
     if (line == NULL)
     {
-        /* EOF - stream is complete */
-        if (data->response != NULL)
+        /* EOF, and an answer only if the message said it had ended: a
+         * stream cut before that holds a piece of one. */
+        if (data->response != NULL && !data->message_done)
+        {
+            g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
+                                    "Stream ended before the answer was complete");
+        }
+        else if (data->response != NULL)
         {
             g_task_return_pointer(data->task, g_object_ref(data->response), g_object_unref);
         }
@@ -1417,6 +1426,13 @@ on_line_read(
     else if (length == 0 || line[0] == '\0')
     {
         /* Empty line marks end of event */
+        if (data->current_event_data != NULL &&
+            ai_http_error_set_from_event(&error, data->current_event_data->str))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            stream_async_data_free(data);
+            return;
+        }
         if (data->current_event_type != NULL && data->current_event_data != NULL)
         {
             process_stream_event(data, data->current_event_type, data->current_event_data->str);

@@ -996,6 +996,7 @@ typedef struct
     GString          *current_text;
 
     gboolean          stream_started;
+    gboolean          finish_seen;
 } GeminiStreamData;
 
 static void
@@ -1066,6 +1067,11 @@ gemini_process_stream_chunk(
         }
     }
 
+    /* A refused prompt has no candidate to finish. */
+    if (ai_json_get_node(ai_json_get_object(obj, "promptFeedback"),
+                         "blockReason") != NULL)
+        data->finish_seen = TRUE;
+
     /* Parse candidates */
     {
         JsonArray  *candidates = ai_json_get_array(obj, "candidates");
@@ -1076,6 +1082,9 @@ gemini_process_stream_chunk(
             const gchar *finish_reason =
                 ai_json_get_string(candidate, "finishReason", "");
             JsonObject *content = ai_json_get_object(candidate, "content");
+
+            if (finish_reason[0] != '\0')
+                data->finish_seen = TRUE;
 
             if (g_strcmp0(finish_reason, "STOP") == 0)
             {
@@ -1192,8 +1201,14 @@ on_gemini_line_read(
 
     if (line == NULL)
     {
-        /* EOF - finalize response */
-        if (data->response != NULL)
+        /* EOF - finalize response.  A candidate that never said why it
+         * finished did not: the stream was cut. */
+        if (data->response != NULL && !data->finish_seen)
+        {
+            g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
+                                    "Stream ended before the answer was complete");
+        }
+        else if (data->response != NULL)
         {
             if (data->current_text != NULL && data->current_text->len > 0)
             {
@@ -1229,9 +1244,19 @@ on_gemini_line_read(
     }
 
     /* Gemini streaming returns SSE format: data: {json} */
-    if (g_str_has_prefix(line, "data: "))
+    if (g_str_has_prefix(line, "data:"))
     {
-        gemini_process_stream_chunk(data, line + 6);
+        const gchar *payload = line + 5;
+
+        if (*payload == ' ')
+            payload++;
+        if (ai_http_error_set_from_event(&error, payload))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            gemini_stream_data_free(data);
+            return;
+        }
+        gemini_process_stream_chunk(data, payload);
     }
 
     gemini_read_next_line(data);

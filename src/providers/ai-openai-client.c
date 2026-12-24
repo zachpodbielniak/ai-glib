@@ -765,31 +765,15 @@ typedef struct
     GString          *current_text;
 
     /* Tool call accumulation */
-    GHashTable       *tool_calls;  /* id -> {name, arguments} */
+    AiOpenAIStreamCalls *tool_calls;
 
     /* SSE parsing state */
     gchar            *current_event_data;
 
     /* State tracking */
     gboolean          stream_started;
+    gboolean          finish_seen;      /* a choice said why it ended */
 } OpenAIStreamData;
-
-typedef struct
-{
-    gchar   *name;
-    GString *arguments;
-} OpenAIToolCall;
-
-static void
-openai_tool_call_free(OpenAIToolCall *tc)
-{
-    g_free(tc->name);
-    if (tc->arguments != NULL)
-    {
-        g_string_free(tc->arguments, TRUE);
-    }
-    g_slice_free(OpenAIToolCall, tc);
-}
 
 static void
 openai_stream_data_free(OpenAIStreamData *data)
@@ -806,13 +790,53 @@ openai_stream_data_free(OpenAIStreamData *data)
     {
         g_string_free(data->current_text, TRUE);
     }
-    if (data->tool_calls != NULL)
-    {
-        g_hash_table_destroy(data->tool_calls);
-    }
+    g_clear_pointer(&data->tool_calls, ai_openai_stream_calls_free);
     g_clear_pointer(&data->current_event_data, g_free);
 
     g_slice_free(OpenAIStreamData, data);
+}
+
+/*
+ * The answer is whole: what was accumulated becomes its content blocks and
+ * the task is answered.  Frees @data.
+ */
+static void
+openai_stream_finish(OpenAIStreamData *data)
+{
+    AiUsage *usage;
+
+    if (data->response == NULL)
+    {
+        g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
+                                "Stream ended without valid response");
+        openai_stream_data_free(data);
+        return;
+    }
+
+    if (data->current_text != NULL && data->current_text->len > 0)
+    {
+        g_autoptr(AiTextContent) content = ai_text_content_new(data->current_text->str);
+        ai_response_add_content_block(data->response, (AiContentBlock *)g_steal_pointer(&content));
+    }
+
+    if (data->tool_calls != NULL)
+        ai_openai_stream_calls_finish(data->tool_calls, data->response);
+
+    usage = ai_response_get_usage(data->response);
+    if (usage != NULL)
+    {
+        g_autoptr(AiEvent) event = ai_event_new_usage(usage, -1);
+        ai_event_source_emit(AI_EVENT_SOURCE(data->client), event);
+    }
+
+    {
+        g_autoptr(AiEvent) event = ai_event_new(AI_EVENT_STREAM_END);
+        ai_event_source_emit(AI_EVENT_SOURCE(data->client), event);
+    }
+    g_signal_emit_by_name(data->client, "stream-end", data->response);
+
+    g_task_return_pointer(data->task, g_object_ref(data->response), g_object_unref);
+    openai_stream_data_free(data);
 }
 
 static void
@@ -827,52 +851,6 @@ openai_process_stream_chunk(
 
     if (json_str == NULL || json_str[0] == '\0')
     {
-        return;
-    }
-
-    /* Check for [DONE] marker */
-    if (g_strcmp0(json_str, "[DONE]") == 0)
-    {
-        /* Finalize response */
-        if (data->current_text != NULL && data->current_text->len > 0)
-        {
-            g_autoptr(AiTextContent) content = ai_text_content_new(data->current_text->str);
-            ai_response_add_content_block(data->response, (AiContentBlock *)g_steal_pointer(&content));
-        }
-
-        /* Add accumulated tool calls */
-        if (data->tool_calls != NULL)
-        {
-            GHashTableIter iter;
-            gpointer key, value;
-
-            g_hash_table_iter_init(&iter, data->tool_calls);
-            while (g_hash_table_iter_next(&iter, &key, &value))
-            {
-                const gchar *tc_id = key;
-                OpenAIToolCall *tc = value;
-                g_autoptr(AiToolUse) tool_use = ai_tool_use_new_from_json_string(
-                    tc_id, tc->name, tc->arguments->str);
-                ai_response_add_content_block(data->response, (AiContentBlock *)g_steal_pointer(&tool_use));
-            }
-        }
-
-        {
-            AiUsage *final_usage = ai_response_get_usage(data->response);
-        
-            if (final_usage != NULL)
-            {
-                g_autoptr(AiEvent) event = ai_event_new_usage(final_usage, -1);
-                ai_event_source_emit(AI_EVENT_SOURCE(data->client), event);
-            }
-        }
-        
-        {
-            g_autoptr(AiEvent) event = ai_event_new(AI_EVENT_STREAM_END);
-            ai_event_source_emit(AI_EVENT_SOURCE(data->client), event);
-        }
-        
-        g_signal_emit_by_name(data->client, "stream-end", data->response);
         return;
     }
 
@@ -932,6 +910,7 @@ openai_process_stream_chunk(
             {
                 ai_response_set_stop_reason(data->response,
                     ai_stop_reason_from_string(finish_reason));
+                data->finish_seen = TRUE;
             }
 
             /* Parse delta */
@@ -956,64 +935,11 @@ openai_process_stream_chunk(
                 /* Tool calls delta */
                 {
                     JsonArray *tool_calls = ai_json_get_array(delta, "tool_calls");
-                    guint len = tool_calls != NULL ? json_array_get_length(tool_calls) : 0;
-                    guint i;
 
-                    if (len > 0 && data->tool_calls == NULL)
-                    {
-                        data->tool_calls = g_hash_table_new_full(
-                            g_str_hash, g_str_equal,
-                            g_free, (GDestroyNotify)openai_tool_call_free);
-                    }
-
-                    for (i = 0; i < len; i++)
-                    {
-                        JsonObject *tc = ai_json_array_get_object(tool_calls, i);
-                        gint index = (gint)ai_json_get_int(tc, "index", 0);
-                        g_autofree gchar *index_key = g_strdup_printf("%d", index);
-                        const gchar *tc_id = ai_json_get_string(tc, "id", NULL);
-                        JsonObject *func = ai_json_get_object(tc, "function");
-                        OpenAIToolCall *existing;
-
-                        if (tc == NULL)
-                        {
-                            continue;
-                        }
-
-                        existing = g_hash_table_lookup(data->tool_calls, index_key);
-                        if (existing == NULL)
-                        {
-                            existing = g_slice_new0(OpenAIToolCall);
-                            existing->arguments = g_string_new("");
-
-                            /* Get id if present */
-                            if (tc_id != NULL)
-                            {
-                                g_free(index_key);
-                                index_key = g_strdup(tc_id);
-                            }
-
-                            g_hash_table_insert(data->tool_calls, g_strdup(index_key), existing);
-                        }
-
-                        /* Parse function */
-                        if (func != NULL)
-                        {
-                            const gchar *name = ai_json_get_string(func, "name", NULL);
-                            const gchar *args = ai_json_get_string(func, "arguments", NULL);
-
-                            if (name != NULL)
-                            {
-                                g_free(existing->name);
-                                existing->name = g_strdup(name);
-                            }
-
-                            if (args != NULL)
-                            {
-                                g_string_append(existing->arguments, args);
-                            }
-                        }
-                    }
+                    if (tool_calls != NULL && data->tool_calls == NULL)
+                        data->tool_calls = ai_openai_stream_calls_new();
+                    if (tool_calls != NULL)
+                        ai_openai_stream_calls_add(data->tool_calls, tool_calls);
                 }
             }
         }
@@ -1071,16 +997,18 @@ on_openai_line_read(
 
     if (line == NULL)
     {
-        /* EOF */
-        if (data->response != NULL)
+        /*
+         * EOF without [DONE].  Some compatible servers never send it, and
+         * those have said why the answer ended; a stream that has said
+         * neither was cut, and a piece of an answer is not an answer.
+         */
+        if (data->response == NULL || data->finish_seen)
         {
-            g_task_return_pointer(data->task, g_object_ref(data->response), g_object_unref);
+            openai_stream_finish(data);
+            return;
         }
-        else
-        {
-            g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
-                                    "Stream ended without valid response");
-        }
+        g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
+                                "Stream ended before the answer was complete");
         openai_stream_data_free(data);
         return;
     }
@@ -1089,33 +1017,21 @@ on_openai_line_read(
     if (g_str_has_prefix(line, "data:"))
     {
         const gchar *payload = line + 5;
-        g_autoptr(JsonParser) parser = json_parser_new();
-        JsonObject *object;
 
         if (*payload == ' ')
             payload++;
-        if (json_parser_load_from_data(parser, payload, -1, NULL))
+        if (ai_http_error_set_from_event(&error, payload))
         {
-            object = ai_json_root_object(parser);
-            if (ai_json_get_node(object, "error") != NULL)
-            {
-                ai_http_error_set(&error, NULL, 500, payload, strlen(payload));
-                g_task_return_error(data->task, g_steal_pointer(&error));
-                openai_stream_data_free(data);
-                return;
-            }
-        }
-        openai_process_stream_chunk(data, payload);
-        if (strcmp(payload, "[DONE]") == 0)
-        {
-            if (data->response != NULL)
-                g_task_return_pointer(data->task, g_object_ref(data->response), g_object_unref);
-            else
-                g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
-                                        "Stream ended without valid response");
+            g_task_return_error(data->task, g_steal_pointer(&error));
             openai_stream_data_free(data);
             return;
         }
+        if (strcmp(payload, "[DONE]") == 0)
+        {
+            openai_stream_finish(data);
+            return;
+        }
+        openai_process_stream_chunk(data, payload);
     }
 
     openai_read_next_line(data);
