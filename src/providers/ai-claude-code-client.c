@@ -20,6 +20,7 @@
 #include "providers/ai-claude-launch.h"
 #include "core/ai-cli-client-private.h"
 #include "core/ai-subprocess-util.h"
+#include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-json-util.h"
 #include "providers/ai-claude-sandbox-private.h"
@@ -4648,8 +4649,19 @@ ai_claude_code_client_chat_finish(
     GAsyncResult  *result,
     GError       **error
 ){
-    (void)provider;
-    return g_task_propagate_pointer(G_TASK(result), error);
+    GError *local_error = NULL;
+    AiResponse *response;
+
+    response = g_task_propagate_pointer(G_TASK(result), &local_error);
+
+    if (response == NULL)
+    {
+        /* A conversation that is gone, as the other two paths report it. */
+        ai_cli_limit_reclassify(AI_CLI_CLIENT(provider), &local_error);
+        g_propagate_error(error, local_error);
+    }
+
+    return response;
 }
 
 static void

@@ -103,6 +103,8 @@ client_for(const gchar *cli)
 		return AI_CLI_CLIENT(ai_opencode_client_new());
 	if (g_str_equal(cli, "cursor"))
 		return AI_CLI_CLIENT(ai_cursor_client_new());
+	if (g_str_equal(cli, "claude"))
+		return AI_CLI_CLIENT(ai_claude_code_client_new());
 	if (g_str_equal(cli, "agy"))
 		return AI_CLI_CLIENT(ai_antigravity_client_new());
 	g_assert_not_reached();
@@ -349,10 +351,9 @@ stream_done(GObject *source, GAsyncResult *res, gpointer user_data)
 enum { RUN_CHAT, RUN_STREAM, RUN_SYNC };
 
 static void
-run_one(gconstpointer data, gint mode)
+run_resuming(const Run *run, gint mode, const gchar *session_id)
 {
 	gboolean stream = mode == RUN_STREAM;
-	const Run *run = data;
 	g_autofree gchar *dir = g_dir_make_tmp("ai-cli-limit-XXXXXX", NULL);
 	g_autofree gchar *fake = NULL;
 	g_autoptr(AiCliClient) client = client_for(run->cli);
@@ -364,6 +365,7 @@ run_one(gconstpointer data, gint mode)
 	fake = write_fake_cli(dir, run, stream);
 	ai_cli_client_set_executable_path(client, fake);
 	ai_cli_client_set_working_directory(client, dir);
+	ai_cli_client_set_session_id(client, session_id);
 
 	if (mode == RUN_SYNC) {
 		/* ai_cli_client_chat_sync(): ai-simple and `ai` use this path. */
@@ -399,9 +401,95 @@ run_one(gconstpointer data, gint mode)
 	}
 }
 
+static void
+run_one(gconstpointer data, gint mode)
+{
+	run_resuming(data, mode, NULL);
+}
+
 static void test_run_chat(gconstpointer data) { run_one(data, RUN_CHAT); }
 static void test_run_stream(gconstpointer data) { run_one(data, RUN_STREAM); }
 static void test_run_sync(gconstpointer data) { run_one(data, RUN_SYNC); }
+
+/* ------------------------------------------------------------------ */
+/* A conversation that is gone                                         */
+/* ------------------------------------------------------------------ */
+
+#define GONE_ID "0197aa-gone"
+
+/*
+ * What a CLI says when the conversation it is to resume is not in its
+ * store.  grok's is 1.0.112's text, whose hint read as a lapsed login;
+ * codex's is app-server's; opencode's v1.19.5 run.ts; claude's 2.1.355.
+ * cursor-agent and agy have no text on record: theirs are made up in the
+ * shape the others share.
+ */
+static const struct
+{
+	const gchar *cli;
+	const gchar *stderr_text;
+} gone[] = {
+	{ "claude", "No conversation found with session ID: " GONE_ID "\n" },
+	{ "grok", "Error: No session found with ID: " GONE_ID ". If it is a "
+	  "remote session, run `grok login` first.\n" },
+	{ "codex", "Error: thread/resume failed: no rollout found for thread "
+	  "id " GONE_ID "\n" },
+	{ "opencode", "\033[91m\033[1mError: \033[0mSession not found\n" },
+	{ "cursor", "Error: Chat \"" GONE_ID "\" not found\n" },
+	{ "agy", "conversation " GONE_ID " does not exist\n" }
+};
+
+static void
+test_session_gone(void)
+{
+	guint i;
+	gint mode;
+
+	for (i = 0; i < G_N_ELEMENTS(gone); i++)
+		for (mode = RUN_CHAT; mode <= RUN_SYNC; mode++) {
+			Run run = { gone[i].cli, "", NULL, gone[i].stderr_text, 1,
+			            AI_ERROR_SESSION_NOT_FOUND };
+
+			run_resuming(&run, mode, GONE_ID);
+
+			/* With nothing to resume it is some other failure. */
+			run.code = g_str_equal(gone[i].cli, "grok")
+				? AI_ERROR_INVALID_API_KEY : AI_ERROR_CLI_EXECUTION;
+			run_resuming(&run, mode, NULL);
+		}
+}
+
+/* Near misses: a wrong yes would end a conversation that is still there. */
+static void
+test_session_gone_only_ours(void)
+{
+	static const gchar * const others[] = {
+		"MCP error: session not found",
+		"HTTP 404: Session not found",
+		"tool failed: session not found, retrying the search",
+		"No session found with ID: another-id",
+		"Model gpt-9 not found (session " GONE_ID ")",
+		"You hit your weekly limit. (session " GONE_ID ")",
+		"network error in " GONE_ID "\nthe parent session not found\n",
+		""
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(others); i++)
+		g_assert_false(ai_cli_limit_is_session_gone(others[i], GONE_ID));
+
+	g_assert_false(ai_cli_limit_is_session_gone(NULL, GONE_ID));
+	g_assert_false(ai_cli_limit_is_session_gone("Session not found", NULL));
+	g_assert_false(ai_cli_limit_is_session_gone("Session not found", ""));
+
+	g_assert_true(ai_cli_limit_is_session_gone("Session not found", GONE_ID));
+	g_assert_true(ai_cli_limit_is_session_gone(
+		"CLI failed (exit 1; stderr: Session not found.)", GONE_ID));
+	g_assert_true(ai_cli_limit_is_session_gone(
+		"CLI error: Session not found (exit 1; stderr: bye)", GONE_ID));
+	g_assert_true(ai_cli_limit_is_session_gone(
+		"Session '" GONE_ID "' not found locally and not remotely", GONE_ID));
+}
 
 /* ------------------------------------------------------------------ */
 /* searches_tools                                                      */
@@ -457,6 +545,9 @@ main(int argc, char *argv[])
 	g_test_add_func("/cli-limit/other-codes", test_other_codes_are_untouched);
 	g_test_add_func("/cli-limit/unregistered", test_unregistered_cli_is_untouched);
 	g_test_add_func("/cli-limit/session-limit-shape", test_session_limit_shape);
+	g_test_add_func("/cli-limit/session-gone", test_session_gone);
+	g_test_add_func("/cli-limit/session-gone-only-ours",
+	                test_session_gone_only_ours);
 	g_test_add_func("/cli-limit/searches-tools", test_searches_tools);
 
 	for (i = 0; i < G_N_ELEMENTS(runs); i++) {

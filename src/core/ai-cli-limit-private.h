@@ -76,10 +76,38 @@ gboolean ai_cli_limit_classify(const AiCliLimitPattern  *patterns,
                                GError                  **error);
 
 /*
+ * Whether @text is a CLI saying that conversation @session_id, which it
+ * was asked to resume, is not in its store.
+ *
+ * The phrases are the CLIs' own:
+ *
+ *   claude   "No conversation found with session ID: <id>"
+ *   grok     "No session found with ID: <id>. ... run `grok login`"
+ *            "Session <id> not found locally and ..."
+ *   codex    "no rollout found for thread id <id>"  (app-server)
+ *            "No saved session found with ID <id>"
+ *   opencode "Session not found"  "Session not found: <id>"
+ *
+ * One list for all of them, because a CLI whose wording is not known
+ * (cursor-agent, agy) says it in much the same words.  What keeps the
+ * list from taking some other failure for this one, which would end a
+ * conversation that is still there, is that the line must name
+ * @session_id, or say this and nothing else: an MCP
+ * server answers "session not found" too, about a session of its own.
+ */
+gboolean ai_cli_limit_is_session_gone(const gchar *text,
+                                      const gchar *session_id);
+
+/*
  * Replaces *@error with what it means for @self's CLI, if its class
  * registered a table and the error is the generic kind a CLI failure
  * produces (AI_ERROR_CLI_EXECUTION or AI_ERROR_CLI_PARSE_ERROR).  Every
  * other error, and an error no pattern matches, is left alone.
+ *
+ * A resume the CLI refused because the conversation is gone is
+ * AI_ERROR_SESSION_NOT_FOUND, table or no table, and is looked for first:
+ * grok adds a hint to sign in to that message, which read as a lapsed
+ * login.
  *
  * Called on every path a CLI's failure leaves by: the base's
  * ai_cli_client_chat_sync() and ai_cli_client_stream_run_finish(), and

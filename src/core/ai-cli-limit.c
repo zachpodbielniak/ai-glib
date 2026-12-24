@@ -185,6 +185,118 @@ ai_cli_limit_classify(const AiCliLimitPattern  *patterns,
     return TRUE;
 }
 
+/* What a line says once the id, the quotes and the colours are out of it. */
+static const gchar * const session_gone_phrases[] = {
+    "no session found", "no saved session found", "no conversation found",
+    "no chat found", "no thread found", "no rollout found",
+    "session not found", "conversation not found", "chat not found",
+    "thread not found", "rollout not found",
+    "session does not exist", "conversation does not exist",
+    "chat does not exist", "thread does not exist",
+    "no session with id", "no conversation with id", "no chat with id",
+    "no thread with id", "no such session", "no such conversation",
+    "no such chat", "no such thread", "unknown session",
+    "unknown conversation", "unknown chat", "unknown thread",
+    NULL
+};
+
+/*
+ * @line with @session_id, terminal escapes and quoting left out and each
+ * run of whitespace one space, so "Session `x-1` not found" and "session
+ * not found" are the same words.
+ */
+static gchar *
+bare_words(const gchar *line, const gchar *session_id)
+{
+    GString *out = g_string_new(NULL);
+    gsize id_len = strlen(session_id);
+    const gchar *p = line;
+
+    while (*p != '\0') {
+        if (strncmp(p, session_id, id_len) == 0) {
+            p += id_len;
+            continue;
+        }
+
+        if (p[0] == '\033' && p[1] == '[') {
+            p += 2;
+            while (*p != '\0' && !g_ascii_isalpha(*p))
+                p++;
+            if (*p != '\0')
+                p++;
+            continue;
+        }
+
+        if (g_ascii_isspace(*p)) {
+            if (out->len > 0 && out->str[out->len - 1] != ' ')
+                g_string_append_c(out, ' ');
+        } else if (strchr("'\"`", *p) == NULL) {
+            g_string_append_c(out, g_ascii_tolower(*p));
+        }
+
+        p++;
+    }
+
+    return g_strstrip(g_string_free(out, FALSE));
+}
+
+/*
+ * Whether @words is @phrase and nothing more: "error: ", which every CLI
+ * leads with, a full stop, and our own "cli failed (exit 1; stderr: ...)"
+ * around it or " (exit 1; ...)" after it are not more.
+ */
+static gboolean
+is_only_phrase(const gchar *words, const gchar *phrase)
+{
+    const gchar *said = strstr(words, phrase);
+    const gchar *rest;
+
+    if (said == NULL)
+        return FALSE;
+
+    if (said != words && !(said - words >= 2 && said[-1] == ' ' &&
+                           said[-2] == ':'))
+        return FALSE;
+
+    /* "MCP error: session not found" is about somebody else's session. */
+    if (contains_ci(words, "mcp") || contains_ci(words, "http"))
+        return FALSE;
+
+    rest = said + strlen(phrase);
+
+    if (g_str_has_prefix(rest, " (exit "))
+        return TRUE;
+
+    return rest[strspn(rest, ".:) ")] == '\0';
+}
+
+gboolean
+ai_cli_limit_is_session_gone(const gchar *text,
+                             const gchar *session_id)
+{
+    g_auto(GStrv) lines = NULL;
+    guint i;
+    guint j;
+
+    if (text == NULL || session_id == NULL || *session_id == '\0')
+        return FALSE;
+
+    lines = g_strsplit(text, "\n", -1);
+
+    for (i = 0; lines[i] != NULL; i++) {
+        g_autofree gchar *words = bare_words(lines[i], session_id);
+        gboolean names_it = strstr(lines[i], session_id) != NULL;
+
+        for (j = 0; session_gone_phrases[j] != NULL; j++) {
+            if (names_it ? strstr(words, session_gone_phrases[j]) != NULL
+                         : is_only_phrase(words, session_gone_phrases[j]))
+                return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 void
 ai_cli_limit_reclassify(AiCliClient  *self,
                         GError      **error)
@@ -202,6 +314,19 @@ ai_cli_limit_reclassify(AiCliClient  *self,
         return;
 
     reg = registration_for(G_TYPE_FROM_INSTANCE(self));
+
+    if (ai_cli_limit_is_session_gone((*error)->message,
+                                     ai_cli_client_get_session_id(self))) {
+        const gchar *who = reg != NULL && reg->cli_name != NULL
+                           ? reg->cli_name : "the CLI";
+        g_autofree gchar *said = excerpt((*error)->message);
+
+        g_clear_error(error);
+        g_set_error(error, AI_ERROR, AI_ERROR_SESSION_NOT_FOUND,
+                    "%s does not have the conversation it was asked to "
+                    "resume (%s: %s)", who, who, said);
+        return;
+    }
 
     if (reg == NULL)
         return;

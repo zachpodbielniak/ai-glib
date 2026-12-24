@@ -55,6 +55,11 @@ G_BEGIN_DECLS
  * @AI_ERROR_SESSION_LIMIT: The account's session usage limit is reached;
  *   the request was refused without reaching the model, and will keep
  *   being refused until the limit resets.
+ * @AI_ERROR_SESSION_NOT_FOUND: The conversation a CLI was asked to resume
+ *   is not in its store.  Nothing was sent to the model, and every run
+ *   with the same session id will be refused; clear the id
+ *   (ai_cli_client_set_session_id()) and run again to start a new one.
+ *   Since 0.27.0
  *
  * Error codes for ai-glib operations.
  */
@@ -88,7 +93,8 @@ typedef enum
      * renumber every code after it, and these values are registered as
      * a GEnum whose nicks appear in logs and configuration.
      */
-    AI_ERROR_SESSION_LIMIT
+    AI_ERROR_SESSION_LIMIT,
+    AI_ERROR_SESSION_NOT_FOUND
 } AiError;
 
 GQuark
