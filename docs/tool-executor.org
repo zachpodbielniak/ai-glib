@@ -280,7 +280,8 @@ Parameters: =url= (required), =prompt= (optional).
 - =web_fetch= returns at most *100 KB* of converted text (truncated on a
   valid UTF-8 boundary, with a =[truncated at 100 KB]= marker).
 - =web_fetch= takes at most *8 MB* of a response off the wire and works
-  with what it has: a body can be endless.
+  with what it has: a body can be endless. A cut page whose text fits the
+  100 KB ends with =[only the first 8 MB was read]=.
 - =read= takes =offset= and =limit= in bytes and steps each back to the
   start of the character it falls in, so consecutive ranges meet; bytes
   that are not UTF-8 come back as U+FFFD.

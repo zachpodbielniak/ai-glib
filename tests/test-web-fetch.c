@@ -508,6 +508,28 @@ test_body_latin1 (void)
     g_assert_cmpuint (strlen (bare), >, WEB_FETCH_MAX_BYTES);
 }
 
+/* A page cut off the wire says so even when the text of it is short. */
+static void
+test_body_cut_download (void)
+{
+    g_autoptr(GString) page = g_string_new ("<p>start</p><!--");
+    g_autofree gchar  *html = NULL;
+    g_autofree gchar  *blob = NULL;
+
+    while (page->len < WEB_FETCH_MAX_DOWNLOAD)
+        g_string_append (page, "markup and no text ");
+    g_string_truncate (page, WEB_FETCH_MAX_DOWNLOAD);
+
+    html = web_fetch_build_body (page->str, page->len, "text/html",
+                                 "utf-8", NULL, NULL, NULL);
+    g_assert_nonnull (strstr (html, "start"));
+    g_assert_true (g_str_has_suffix (html, "[only the first 8 MB was read]"));
+
+    blob = web_fetch_build_body (page->str, page->len, "image/png",
+                                 NULL, NULL, NULL, NULL);
+    g_assert_nonnull (strstr (blob, "at least 8388608 bytes"));
+}
+
 static void
 test_body_null_content_type_passthrough (void)
 {
@@ -1623,6 +1645,8 @@ main (int argc, char *argv[])
     g_test_add_func ("/ai-glib/web-fetch/body/plain",
                      test_body_plain_text_passthrough);
     g_test_add_func ("/ai-glib/web-fetch/body/latin1", test_body_latin1);
+    g_test_add_func ("/ai-glib/web-fetch/body/cut-download",
+                     test_body_cut_download);
     g_test_add_func ("/ai-glib/web-fetch/body/null-content-type",
                      test_body_null_content_type_passthrough);
     g_test_add_func ("/ai-glib/web-fetch/body/binary",

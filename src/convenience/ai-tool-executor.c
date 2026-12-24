@@ -2526,11 +2526,18 @@ web_fetch_build_body (
     else
     {
         g_string_append_printf (body,
-            "[binary content: %" G_GSIZE_FORMAT " bytes, type %s "
-            "\xe2\x80\x94 not returned as text]", size, content_type);
+            "[binary content: %s%" G_GSIZE_FORMAT " bytes, type %s "
+            "\xe2\x80\x94 not returned as text]",
+            size >= WEB_FETCH_MAX_DOWNLOAD ? "at least " : "",
+            size, content_type);
     }
 
-    web_fetch_truncate (body, WEB_FETCH_MAX_BYTES);
+    /* Markup can be 8 MB and leave little text: without a note of its own,
+     * a page cut off the wire would read as one that ended there. */
+    if (size >= WEB_FETCH_MAX_DOWNLOAD && body->len <= WEB_FETCH_MAX_BYTES)
+        g_string_append (body, "\n\n[only the first 8 MB was read]");
+    else
+        web_fetch_truncate (body, WEB_FETCH_MAX_BYTES);
 
     return g_string_free (body, FALSE);
 }
