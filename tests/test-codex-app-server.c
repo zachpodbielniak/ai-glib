@@ -540,6 +540,27 @@ test_resume_thread(void)
     fixture_teardown(&fx);
 }
 
+/* codex has no such thread: an error of its own, so a caller can start over. */
+static void
+test_resume_gone(void)
+{
+    Fixture fx;
+
+    fixture_setup(&fx, "read\n"
+                  "send {'id':1,'result':{}}\n"
+                  "read\n"
+                  "read\n"
+                  "send {'id':2,'error':{'code':-32600,'message':'no rollout found for thread id thr-old'}}\n"
+                  "sleep 1\n");
+    ai_cli_client_set_session_persistence(AI_CLI_CLIENT(fx.client), TRUE);
+    ai_cli_client_set_session_id(AI_CLI_CLIENT(fx.client), "thr-old");
+    fixture_run(&fx);
+
+    g_assert_null(fx.response);
+    g_assert_error(fx.stream_error, AI_ERROR, AI_ERROR_SESSION_NOT_FOUND);
+    fixture_teardown(&fx);
+}
+
 /* Global settings go in -c overrides ahead of the subcommand. */
 static void
 test_config_overrides(void)
@@ -913,6 +934,7 @@ main(int argc, char *argv[])
     g_test_add_func("/ai-glib/codex-app-server/cached-input-priced", test_cached_input_priced);
     g_test_add_func("/ai-glib/codex-app-server/long-context-priced", test_long_context_priced);
     g_test_add_func("/ai-glib/codex-app-server/resume-thread", test_resume_thread);
+    g_test_add_func("/ai-glib/codex-app-server/resume-gone", test_resume_gone);
     g_test_add_func("/ai-glib/codex-app-server/config-overrides", test_config_overrides);
     g_test_add_func("/ai-glib/codex-app-server/tool-items", test_tool_items);
     g_test_add_func("/ai-glib/codex-app-server/sync-path", test_sync_path);
