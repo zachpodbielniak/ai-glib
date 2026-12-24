@@ -18,6 +18,33 @@
 #include "core/ai-json-util.h"
 
 /*
+ * At most %AI_HTTP_ERROR_EXCERPT bytes of @text, whitespace-stripped and
+ * always valid UTF-8: the result goes into GError messages, JSON replies
+ * and labels, none of which can hold half a character.  A cut steps back to
+ * the start of the character it lands in; bytes that were never UTF-8 (a
+ * proxy's Latin-1 page) become U+FFFD.
+ */
+static gchar *
+ai_http_error__clip(const gchar *text, gsize length)
+{
+    gchar *valid;
+
+    if (length > AI_HTTP_ERROR_EXCERPT)
+    {
+        guint back;
+
+        length = AI_HTTP_ERROR_EXCERPT;
+        for (back = 0;
+             back < 3 && length > 0 && ((guchar) text[length] & 0xC0) == 0x80;
+             back++)
+            length--;
+    }
+
+    valid = g_utf8_make_valid(text, (gssize) length);
+    return g_strstrip(valid);
+}
+
+/*
  * A bounded, whitespace-stripped copy of the raw body, used when the body
  * is not JSON or has no message in it. Returns NULL rather than an empty
  * string so callers have one thing to test.
@@ -30,8 +57,7 @@ ai_http_error__excerpt(const gchar *body, gsize body_len)
     if (body == NULL || body_len == 0)
         return NULL;
 
-    excerpt = g_strndup(body, MIN(body_len, (gsize) AI_HTTP_ERROR_EXCERPT));
-    g_strstrip(excerpt);
+    excerpt = ai_http_error__clip(body, body_len);
 
     if (excerpt[0] == '\0')
     {
@@ -101,9 +127,8 @@ ai_http_error_extract_message(
      * multi-kilobyte message and it should not become the error string.
      */
     {
-        gchar *out = g_strndup(msg, AI_HTTP_ERROR_EXCERPT);
+        gchar *out = ai_http_error__clip(msg, strlen(msg));
 
-        g_strstrip(out);
         if (out[0] == '\0')
         {
             g_free(out);

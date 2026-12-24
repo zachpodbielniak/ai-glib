@@ -255,6 +255,69 @@ test_set_from_null_stream (void)
   g_assert_cmpstr (error->message, ==, "Server error (HTTP 502)");
 }
 
+/* A cut never leaves half a character, wherever it falls in one. */
+static void
+test_extract_cuts_on_a_character (void)
+{
+  guint pad;
+
+  for (pad = 0; pad < 4; pad++)
+    {
+      g_autoptr(GString) text = g_string_new (NULL);
+      g_autofree gchar *json = NULL;
+      g_autofree gchar *from_json = NULL;
+      g_autofree gchar *from_text = NULL;
+
+      while (text->len < pad)
+        g_string_append_c (text, 'a');
+      while (text->len < 2 * AI_HTTP_ERROR_EXCERPT)
+        g_string_append (text, "\xf0\x9f\x98\x80");
+      json = g_strdup_printf ("{\"error\":{\"message\":\"%s\"}}", text->str);
+
+      from_json = ai_http_error_extract_message (json, strlen (json));
+      from_text = ai_http_error_extract_message (text->str, text->len);
+      g_assert_true (g_utf8_validate (from_json, -1, NULL));
+      g_assert_cmpuint (strlen (from_json), >, AI_HTTP_ERROR_EXCERPT - 4);
+      g_assert_true (g_str_has_prefix (text->str, from_json));
+      g_assert_cmpstr (from_text, ==, from_json);
+    }
+}
+
+/* A failure inside a stream gets the code its HTTP status would have. */
+static void
+test_set_from_event (void)
+{
+  static const struct { const gchar *payload; gint code; const gchar *says; } cases[] = {
+    { "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+      AI_ERROR_SERVER_ERROR, "Overloaded" },
+    { "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow\"}}",
+      AI_ERROR_RATE_LIMITED, "slow" },
+    { "{\"error\":{\"code\":429,\"message\":\"quota\"}}", AI_ERROR_RATE_LIMITED, "quota" },
+    { "{\"error\":\"model runner has stopped\"}", AI_ERROR_SERVER_ERROR, "model runner" },
+  };
+  static const gchar *fine[] = {
+    "{\"error\":null,\"id\":\"1\"}", "{\"text\":\"an \\\"error\\\" occurred\"}",
+    "{\"id\":\"1\"}", "[DONE]", "\"error\"", "",
+  };
+  guint i;
+
+  for (i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      g_autoptr(GError) error = NULL;
+
+      g_assert_true (ai_http_error_set_from_event (&error, cases[i].payload));
+      g_assert_error (error, AI_ERROR, cases[i].code);
+      g_assert_nonnull (strstr (error->message, cases[i].says));
+    }
+  for (i = 0; i < G_N_ELEMENTS (fine); i++)
+    {
+      g_autoptr(GError) error = NULL;
+
+      g_assert_false (ai_http_error_set_from_event (&error, fine[i]));
+      g_assert_no_error (error);
+    }
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -269,6 +332,8 @@ main (int argc, char *argv[])
   g_test_add_func ("/http-error/extract/wrong-types", test_extract_survives_wrong_types);
   g_test_add_func ("/http-error/extract/bounded", test_extract_is_bounded);
 
+  g_test_add_func ("/http-error/extract/cut", test_extract_cuts_on_a_character);
+  g_test_add_func ("/http-error/set/event", test_set_from_event);
   g_test_add_func ("/http-error/set/appends", test_set_appends_the_message);
   g_test_add_func ("/http-error/set/code-from-status", test_status_still_picks_the_code);
   g_test_add_func ("/http-error/set/no-body", test_set_without_a_body);
