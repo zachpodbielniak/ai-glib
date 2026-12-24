@@ -88,6 +88,7 @@ typedef struct
 	JsonObject  *env;      /* borrowed, nullable */
 	const gchar *url;      /* borrowed, nullable */
 	const gchar *type;     /* borrowed, nullable: "http", "sse", "stdio" */
+	JsonObject  *headers;  /* borrowed, nullable: a url server's */
 } Server;
 
 static const gchar *
@@ -138,6 +139,10 @@ read_server(
 	if (member != NULL && JSON_NODE_HOLDS_OBJECT(member) &&
 	    json_object_get_size(json_node_get_object(member)) > 0)
 		out->env = json_node_get_object(member);
+	member = json_object_get_member(object, "headers");
+	if (member != NULL && JSON_NODE_HOLDS_OBJECT(member) &&
+	    json_object_get_size(json_node_get_object(member)) > 0)
+		out->headers = json_node_get_object(member);
 
 	if ((out->command == NULL || *out->command == '\0') && (out->url == NULL || *out->url == '\0'))
 	{
@@ -263,6 +268,8 @@ translate_opencode(
 		{
 			json_object_set_string_member(entry, "type", "remote");
 			json_object_set_string_member(entry, "url", srv.url);
+			if (srv.headers != NULL)
+				json_object_set_object_member(entry, "headers", json_object_ref(srv.headers));
 		}
 		json_object_set_boolean_member(entry, "enabled", TRUE);
 		json_object_set_object_member(mcp, name, entry);
@@ -271,6 +278,31 @@ translate_opencode(
 	json_object_set_object_member(root, "mcp", mcp);
 	json_node_set_object(node, root);
 	return json_to_string(node, TRUE);
+}
+
+/* A server's string map as the subtable @table; @key is already quoted. */
+static void
+append_grok_table(
+	GString     *out,
+	const gchar *key,
+	const gchar *table,
+	JsonObject  *values
+){
+	g_autoptr(GList) names = sorted_names(values);
+	GList           *l;
+
+	g_string_append_printf(out, "\n[mcp_servers.%s.%s]\n", key, table);
+	for (l = names; l != NULL; l = l->next)
+	{
+		const gchar      *value = string_member(values, l->data);
+		g_autofree gchar *qk    = quoted(l->data);
+		g_autofree gchar *qv    = NULL;
+
+		if (value == NULL)
+			continue;
+		qv = quoted(value);
+		g_string_append_printf(out, "%s = %s\n", qk, qv);
+	}
 }
 
 static gchar *
@@ -302,29 +334,15 @@ translate_grok(
 
 			g_string_append_printf(out, "command = %s\nargs = %s\nenabled = true\n", command, args);
 			if (srv.env != NULL)
-			{
-				g_autoptr(GList) vars = sorted_names(srv.env);
-				GList           *v;
-
-				g_string_append_printf(out, "\n[mcp_servers.%s.env]\n", key);
-				for (v = vars; v != NULL; v = v->next)
-				{
-					const gchar      *value = string_member(srv.env, v->data);
-					g_autofree gchar *qk    = quoted(v->data);
-					g_autofree gchar *qv    = NULL;
-
-					if (value == NULL)
-						continue;
-					qv = quoted(value);
-					g_string_append_printf(out, "%s = %s\n", qk, qv);
-				}
-			}
+				append_grok_table(out, key, "env", srv.env);
 		}
 		else
 		{
 			g_autofree gchar *url = quoted(srv.url);
 
 			g_string_append_printf(out, "url = %s\nenabled = true\n", url);
+			if (srv.headers != NULL)
+				append_grok_table(out, key, "headers", srv.headers);
 		}
 	}
 
