@@ -4,6 +4,15 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.27.0 - 2026-12-24
+
+** Added
+- =AI_ERROR_SESSION_NOT_FOUND=: a CLI does not have the conversation it was asked to resume (VENTURE #1022).  It used to be =AI_ERROR_CLI_EXECUTION=, or =AI_ERROR_INVALID_API_KEY= for grok.
+
+** Fixed
+- Claude Code: usage is the sum over every turn of one process, and over a summary re-prompt (VENTURE #1024).  A part that is unknown makes the sum unknown.
+- =ai_provider_chat_finish()= on Claude Code tells usage limits, rate limits and a sign-out apart.
+
 * 0.26.0 - 2026-12-23
 
 ** Added
