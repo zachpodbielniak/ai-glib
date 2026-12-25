@@ -1110,8 +1110,7 @@ ai_claude_code_client_build_argv(
          * because the session already has it from the initial call.
          * Re-sending it wastes tokens and re-injects the full prompt.
          */
-        g_ptr_array_add(args, g_strdup("--resume"));
-        g_ptr_array_add(args, g_strdup(session_id));
+        g_ptr_array_add(args, g_strconcat("--resume=", session_id, NULL));
 
         /*
          * Branch the resumed conversation instead of extending it. Only
@@ -4204,8 +4203,7 @@ build_retry_argv(
         g_warning("claude-code: %s", err->message);
         return NULL;
     }
-    g_ptr_array_add(rargs, g_strdup("--resume"));
-    g_ptr_array_add(rargs, g_strdup(sid));
+    g_ptr_array_add(rargs, g_strconcat("--resume=", sid, NULL));
     g_ptr_array_add(rargs, NULL);
 
     *out_stdin = g_strdup("Provide a concise plain-text summary of what "

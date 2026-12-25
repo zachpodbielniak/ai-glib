@@ -354,7 +354,7 @@ test_sync_session_resume(void)
 
 	seen = stub_read(stub, "argv.log");
 	g_assert_nonnull(seen);
-	g_assert_nonnull(strstr(seen, "--resume sess-abc"));
+	g_assert_nonnull(strstr(seen, "--resume=sess-abc"));
 
 	g_list_free(messages);
 	stub_free(stub);
@@ -542,7 +542,7 @@ test_async_reprompt_on_empty_text(void)
 	g_assert_cmpstr(text, ==, "I ran the tests.");
 
 	seen = stub_read(stub, "argv.log");
-	g_assert_nonnull(strstr(seen, "--resume sess-retry"));
+	g_assert_nonnull(strstr(seen, "--resume=sess-retry"));
 
 	async_ctx_clear(&ctx);
 	g_list_free(messages);

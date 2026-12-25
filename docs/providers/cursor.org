@@ -282,7 +282,7 @@ Inherited from [[../api-reference/ai-cli-client.org][=AiCliClient=]]:
 | =max-tokens=          | int     | 4096     | *Ignored* — cursor-agent has no such flag |
 | =executable-path=     | string  | NULL     | Explicit binary path; overrides env and =$PATH= |
 | =working-directory=   | string  | NULL     | The child's cwd |
-| =session-id=          | string  | NULL     | Captured from =session_id=; sent as =--resume <id>= |
+| =session-id=          | string  | NULL     | Captured from =session_id=; sent as =--resume=<id>= |
 | =session-persistence= | boolean | TRUE     | Whether to capture and resume chats at all |
 | =effort-level=        | string  | NULL     | *Not emitted* — Cursor bakes effort into the model id. Use =model-params= for bracket overrides. |
 | =process-timeout-ms=  | int     | 0        | Bounds synchronous and shared streaming calls; 0 disables the bound |
@@ -381,7 +381,7 @@ ai_cursor_client_set_skip_permissions(client, TRUE);
 From the CLI this is =ai -p cursor --skip-permissions=.
 
 *** Sessions
-A session id captured from =session_id= is sent as =--resume <id>= on the
+A session id captured from =session_id= is sent as =--resume=<id>= on the
 next turn. =--continue= is only emitted when there is no id:
 =ai -p cursor -c=. An explicit session id always wins over it.
 

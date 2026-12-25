@@ -435,6 +435,16 @@ ai_cli_client_set_executable_path(
     const gchar *path
 );
 
+/**
+ * AI_CLI_SESSION_ID_MAX:
+ *
+ * The longest session id ai_cli_session_id_is_valid() accepts, in bytes.
+ */
+#define AI_CLI_SESSION_ID_MAX (128)
+
+gboolean
+ai_cli_session_id_is_valid(const gchar *session_id);
+
 const gchar *
 ai_cli_client_get_session_id(AiCliClient *self);
 

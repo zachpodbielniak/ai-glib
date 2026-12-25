@@ -588,8 +588,7 @@ ai_antigravity_client_build_argv(
 	session_id = ai_cli_client_get_session_id(client);
 	if (persist && session_id != NULL && session_id[0] != '\0')
 	{
-		g_ptr_array_add(args, g_strdup("--conversation"));
-		g_ptr_array_add(args, g_strdup(session_id));
+		g_ptr_array_add(args, g_strconcat("--conversation=", session_id, NULL));
 	}
 	else if (persist && self->continue_session)
 	{
@@ -1645,8 +1644,7 @@ build_retry_argv(
 			 ? model : AI_ANTIGRAVITY_DEFAULT_MODEL));
 	if (!emit_session_args(client, rargs))
 		return NULL;
-	g_ptr_array_add(rargs, g_strdup("--conversation"));
-	g_ptr_array_add(rargs, g_strdup(sid));
+	g_ptr_array_add(rargs, g_strconcat("--conversation=", sid, NULL));
 	g_ptr_array_add(rargs, NULL);
 
 	*out_stdin = agy_user_event_json(

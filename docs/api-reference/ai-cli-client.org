@@ -217,6 +217,14 @@ The conversation also pushes its working directory and tool endpoint to the
 target, and disables local tools because a CLI runs tools in its own process.
 See [[file:../provider-switching.org][Provider switching]].
 
+*** What a launch may carry (VENTURE #1030)
+
+A session id, a model and an effort level can come from a stored conversation or from a message, and all three become words of the CLI's command line.
+
+- =ai_cli_session_id_is_valid()= is the one rule for a session id: 1 to =AI_CLI_SESSION_ID_MAX= (128) characters of =[A-Za-z0-9_-]=, not starting with =-=.  =ai_cli_client_set_session_id()= and the =session-id= property drop any other with a warning, and the next turn starts a new conversation.  The same holds for an id the CLI itself reports, and for every provider, ACP included.
+- An id is passed in one word: =--resume==<id>, =--session==<id>, =--conversation==<id> or =--session-id==<id>.  Codex takes it as a bare argument.
+- A model that starts with =-=, has =/-= in it or holds a control character, and an effort level with any character but =[A-Za-z0-9_-]=, refuse the turn with =AI_ERROR_INVALID_REQUEST=.  They are not dropped, because the default would be a model nobody asked for.
+
 *** Forking a resumed session
 =fork-session= asks the next turn to resume =session-id= (or, where the CLI has it, =continue-session=) as a *copy*: the CLI starts a new session holding the whole of the original and continues that, and the original is left as it was. It is how a caller branches a conversation without disturbing the one it came from.
 
@@ -231,8 +239,8 @@ Whether a CLI can do it is a class datum, =AiCliClientClass.fork_support=, an =A
 
 | CLI         | Support | Flag                                                     | Checked against      |
 |-------------+---------+----------------------------------------------------------+----------------------|
-| claude-code | AT_END  | =--fork-session=, only right after =--resume <id>= or =--continue= | Claude Code 2.1.337 =--help= |
-| opencode    | AT_END  | =--fork=, only with =--session <id>= or =--continue=     | opencode 1.19.6 =run --help= |
+| claude-code | AT_END  | =--fork-session=, only right after =--resume=<id>= or =--continue= | Claude Code 2.1.337 =--help= |
+| opencode    | AT_END  | =--fork=, only with =--session=<id>= or =--continue=     | opencode 1.19.6 =run --help= |
 | claude-tmux | NONE    | --                                                       | see below            |
 | codex-cli, cursor, grok-build, antigravity, acp | NONE | -- | not installed where this was built; not claimed |
 

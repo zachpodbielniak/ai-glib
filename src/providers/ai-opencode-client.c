@@ -1044,8 +1044,7 @@ ai_opencode_client_build_argv(
     session_id = ai_cli_client_get_session_id(client);
     if (session_id != NULL && session_id[0] != '\0')
     {
-        g_ptr_array_add(args, g_strdup("--session"));
-        g_ptr_array_add(args, g_strdup(session_id));
+        g_ptr_array_add(args, g_strconcat("--session=", session_id, NULL));
     }
     else if (self->continue_session)
     {
@@ -2348,8 +2347,7 @@ build_retry_argv(
     g_ptr_array_add(rargs, g_strdup("--model"));
     g_ptr_array_add(rargs,
         g_strdup(model ? model : AI_OPENCODE_DEFAULT_MODEL));
-    g_ptr_array_add(rargs, g_strdup("--session"));
-    g_ptr_array_add(rargs, g_strdup(sid));
+    g_ptr_array_add(rargs, g_strconcat("--session=", sid, NULL));
     /* Same agent, directory, server and permission posture as the turn. */
     emit_execution_args(client, rargs);
     g_ptr_array_add(rargs, NULL);

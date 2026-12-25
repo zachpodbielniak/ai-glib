@@ -391,7 +391,7 @@ test_cli_set_inherited_property(void)
 	run_ai(args, NULL, &run);
 
 	g_assert_cmpint(run.exit_status, ==, 0);
-	assert_dry_run_contains(run.stdout_data, "--resume sess-99");
+	assert_dry_run_contains(run.stdout_data, "--resume=sess-99");
 
 	run_clear(&run);
 }

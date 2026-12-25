@@ -330,7 +330,7 @@ retry(Fixture *f, gconstpointer data)
 		g_assert_cmpstr(text, ==, "answer");
 	}
 	args = read_record(f, "argv.2");
-	g_assert_nonnull(strstr(args, "--session\nses_test\n"));
+	g_assert_nonnull(strstr(args, "--session=ses_test\n"));
 	g_assert_nonnull(strstr(args, "--variant\nminimal\n"));
 	g_assert_nonnull(strstr(args, "--auto\n"));
 	g_assert_null(strstr(args, "--fork"));

@@ -678,8 +678,7 @@ ai_cursor_client_build_argv(
 	session_id = ai_cli_client_get_session_id(client);
 	if (persist && session_id != NULL && session_id[0] != '\0')
 	{
-		g_ptr_array_add(args, g_strdup("--resume"));
-		g_ptr_array_add(args, g_strdup(session_id));
+		g_ptr_array_add(args, g_strconcat("--resume=", session_id, NULL));
 	}
 	else if (persist && self->continue_session)
 	{
@@ -1638,8 +1637,7 @@ build_retry_argv(
 	g_ptr_array_add(rargs, g_strdup("--model"));
 	g_ptr_array_add(rargs, g_steal_pointer(&model_arg));
 	emit_session_args(client, rargs);
-	g_ptr_array_add(rargs, g_strdup("--resume"));
-	g_ptr_array_add(rargs, g_strdup(sid));
+	g_ptr_array_add(rargs, g_strconcat("--resume=", sid, NULL));
 	g_ptr_array_add(rargs, NULL);
 
 	*out_stdin = g_strdup(

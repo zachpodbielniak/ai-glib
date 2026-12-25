@@ -331,10 +331,16 @@ ai_claude_tmux_client_find_latest_session_id(
 
         if (mtime > newest_mtime)
         {
+            g_autofree gchar *id = NULL;
+
+            /* The transcript is named <session-id>.jsonl.  A name that is
+             * no id is somebody else's file, not a conversation. */
+            id = g_strndup(name, strlen(name) - strlen(".jsonl"));
+            if (!ai_cli_session_id_is_valid(id))
+                continue;
             newest_mtime = mtime;
             g_free(newest_id);
-            /* The transcript is named <session-id>.jsonl. */
-            newest_id = g_strndup(name, strlen(name) - strlen(".jsonl"));
+            newest_id = g_steal_pointer(&id);
         }
     }
 
@@ -2489,15 +2495,10 @@ ai_claude_tmux_client_build_session_argv_full(
                   : g_strdup(claude_exec_path);
     ai_claude_launch_emit_tokens(argv, model, program);
 
-    if (resuming_existing_session)
-    {
-        g_ptr_array_add(argv, g_strdup("--resume"));
-    }
-    else
-    {
-        g_ptr_array_add(argv, g_strdup("--session-id"));
-    }
-    g_ptr_array_add(argv, g_strdup(session_id));
+    /* One word, so an id can never be read as an option of its own. */
+    g_ptr_array_add(argv, g_strconcat(resuming_existing_session
+                                          ? "--resume=" : "--session-id=",
+                                      session_id, NULL));
     g_ptr_array_add(argv, g_strdup("--settings"));
     g_ptr_array_add(argv, g_strdup(settings_path));
 

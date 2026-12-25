@@ -1963,7 +1963,7 @@ test_switch_context_delivery(gconstpointer data)
 	g_assert_nonnull(strstr(arguments, "keep-system-amber"));
 	g_assert_nonnull(strstr(arguments, "private-amber.c"));
 	g_assert_nonnull(strstr(arguments, "native-tool-result-amber"));
-	g_assert_null(strstr(arguments, "--resume\n"));
+	g_assert_null(strstr(arguments, "--resume"));
 	g_assert_null(strstr(arguments, "--continue\n"));
 	g_assert_true(g_file_get_contents(stdin_path, &sent, NULL, NULL));
 	g_assert_nonnull(strstr(sent, "remember-portable-amber"));
@@ -2011,7 +2011,7 @@ test_reset_session(void)
 	tmux_send(TUI_SESSION, "Enter");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "the reply"));
 	g_assert_true(g_file_get_contents(args_path, &arguments, NULL, NULL));
-	g_assert_nonnull(strstr(arguments, "--resume\ns1\n"));
+	g_assert_nonnull(strstr(arguments, "--resume=s1\n"));
 
 	/* Include a kill buffer and repeat the reset to catch stale ownership. */
 	tmux_send(TUI_SESSION, "discarded-draft");

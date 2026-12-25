@@ -590,7 +590,7 @@ test_sync_session_resume(void)
 	g_assert_nonnull(seen);
 	/* First turn primes the session, second resumes it. */
 	g_assert_nonnull(strstr(seen, "--system-prompt-override SYSTEM"));
-	g_assert_nonnull(strstr(seen, "--resume sess-abc"));
+	g_assert_nonnull(strstr(seen, "--resume=sess-abc"));
 
 	g_list_free(messages);
 	stub_free(stub);
@@ -791,7 +791,7 @@ test_async_reprompt_on_empty_text(void)
 
 	/* The re-prompt resumed the same session. */
 	seen = stub_read(stub, "argv.log");
-	g_assert_nonnull(strstr(seen, "--resume sess-retry"));
+	g_assert_nonnull(strstr(seen, "--resume=sess-retry"));
 
 	async_ctx_clear(&ctx);
 	g_list_free(messages);

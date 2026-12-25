@@ -75,9 +75,13 @@ call_build_argv(
 static gint
 argv_index_of(gchar **argv, const gchar *needle)
 {
+	gsize len = strlen(needle);
 	gint i;
+
+	/* "--flag value" and "--flag=value" are the same option. */
 	for (i = 0; argv[i] != NULL; i++)
-		if (g_strcmp0(argv[i], needle) == 0)
+		if (strncmp(argv[i], needle, len) == 0 &&
+		    (argv[i][len] == '\0' || argv[i][len] == '='))
 			return i;
 	return -1;
 }
@@ -97,6 +101,8 @@ argv_value_after(gchar **argv, const gchar *needle)
 {
 	gint i = argv_index_of(argv, needle);
 
+	if (i >= 0 && argv[i][strlen(needle)] == '=')
+		return argv[i] + strlen(needle) + 1;
 	if (i < 0 || argv[i + 1] == NULL)
 		return NULL;
 
@@ -1069,9 +1075,9 @@ test_build_argv_with_session(void)
 
 	for (i = 0; argv[i] != NULL; i++)
 	{
-		if (g_strcmp0(argv[i], "--session") == 0 && argv[i + 1] != NULL)
+		if (g_str_has_prefix(argv[i], "--session"))
 		{
-			g_assert_cmpstr(argv[i + 1], ==, "test-sess-42");
+			g_assert_cmpstr(argv[i], ==, "--session=test-sess-42");
 			found_session = TRUE;
 			break;
 		}
@@ -1098,7 +1104,7 @@ test_build_argv_no_session(void)
 
 	for (i = 0; argv[i] != NULL; i++)
 	{
-		g_assert_cmpstr(argv[i], !=, "--session");
+		g_assert_false(g_str_has_prefix(argv[i], "--session"));
 	}
 }
 
@@ -1493,7 +1499,7 @@ test_build_argv_all_options(void)
 	g_assert_cmpstr(argv[1], ==, "run");
 	g_assert_cmpstr(argv_value_after(argv, "--format"), ==, "json");
 	g_assert_cmpint(argv_count(argv, "--model"), ==, 1);
-	g_assert_cmpint(argv_count(argv, "--session"), ==, 1);
+	g_assert_cmpint(argv_count(argv, "--session=ses_1"), ==, 1);
 	/* No positional prompt: it is piped. */
 	g_assert_cmpint(argv_index_of(argv, "hi"), ==, -1);
 }

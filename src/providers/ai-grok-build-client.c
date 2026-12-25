@@ -606,8 +606,7 @@ ai_grok_build_client_build_argv(
          * session already carries it from the initial call, and re-sending
          * it wastes tokens and re-injects the whole prompt.
          */
-        g_ptr_array_add(args, g_strdup("--resume"));
-        g_ptr_array_add(args, g_strdup(session_id));
+        g_ptr_array_add(args, g_strconcat("--resume=", session_id, NULL));
     }
     else if (persist && self->continue_session)
     {
@@ -2471,8 +2470,7 @@ build_retry_argv(
                  ? model : AI_GROK_BUILD_DEFAULT_MODEL));
     emit_permission_args(client, rargs);
     emit_execution_args(client, rargs);
-    g_ptr_array_add(rargs, g_strdup("--resume"));
-    g_ptr_array_add(rargs, g_strdup(sid));
+    g_ptr_array_add(rargs, g_strconcat("--resume=", sid, NULL));
     g_ptr_array_add(rargs, NULL);
 
     *out_stdin = g_strdup(

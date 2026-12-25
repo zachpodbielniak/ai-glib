@@ -98,7 +98,7 @@ is inlined inside the tmux command, *after* the tmux =--=:
 #+begin_example
 tmux -L <socket> new-session -d -s <name> -c <cwd> -- \
      ollama launch claude --model <suffix> -- \
-     --session-id <uuid> --settings <json> [args]
+     --session-id=<uuid> --settings <json> [args]
 #+end_example
 
 So for =ollama/glm-5.2:cloud= the program tmux launches is =ollama= (override

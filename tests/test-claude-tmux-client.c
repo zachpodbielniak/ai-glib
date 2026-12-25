@@ -64,13 +64,12 @@ test_tmux_session_argv_plain_fresh(void)
     g_assert_cmpstr(AT(argv, 8), ==, "/work");
     g_assert_cmpstr(AT(argv, 9), ==, "--");
     g_assert_cmpstr(AT(argv, 10), ==, "/usr/bin/claude");
-    g_assert_cmpstr(AT(argv, 11), ==, "--session-id");
-    g_assert_cmpstr(AT(argv, 12), ==, "SID");
-    g_assert_cmpstr(AT(argv, 13), ==, "--settings");
-    g_assert_cmpstr(AT(argv, 14), ==, "/tmp/settings.json");
-    g_assert_cmpstr(AT(argv, 15), ==, "--model");
-    g_assert_cmpstr(AT(argv, 16), ==, "sonnet");
-    g_assert_null(g_ptr_array_index(argv, 17));
+    g_assert_cmpstr(AT(argv, 11), ==, "--session-id=SID");
+    g_assert_cmpstr(AT(argv, 12), ==, "--settings");
+    g_assert_cmpstr(AT(argv, 13), ==, "/tmp/settings.json");
+    g_assert_cmpstr(AT(argv, 14), ==, "--model");
+    g_assert_cmpstr(AT(argv, 15), ==, "sonnet");
+    g_assert_null(g_ptr_array_index(argv, 16));
 }
 
 /*
@@ -226,12 +225,11 @@ test_tmux_session_argv_ollama_fresh(void)
     g_assert_cmpstr(AT(argv, 13), ==, "--model");
     g_assert_cmpstr(AT(argv, 14), ==, "glm-5.2:cloud");
     g_assert_cmpstr(AT(argv, 15), ==, "--");
-    g_assert_cmpstr(AT(argv, 16), ==, "--session-id");
-    g_assert_cmpstr(AT(argv, 17), ==, "SID");
-    g_assert_cmpstr(AT(argv, 18), ==, "--settings");
-    g_assert_cmpstr(AT(argv, 19), ==, "/tmp/settings.json");
+    g_assert_cmpstr(AT(argv, 16), ==, "--session-id=SID");
+    g_assert_cmpstr(AT(argv, 17), ==, "--settings");
+    g_assert_cmpstr(AT(argv, 18), ==, "/tmp/settings.json");
     /* No claude --model after the wrapper. */
-    g_assert_null(g_ptr_array_index(argv, 20));
+    g_assert_null(g_ptr_array_index(argv, 19));
 
     if (old_ollama != NULL)
         g_setenv("OLLAMA_PATH", old_ollama, TRUE);
@@ -252,8 +250,7 @@ test_tmux_session_argv_ollama_resume(void)
 
     g_assert_cmpstr(AT(argv, 10), ==, "ollama");
     g_assert_cmpstr(AT(argv, 15), ==, "--");
-    g_assert_cmpstr(AT(argv, 16), ==, "--resume");
-    g_assert_cmpstr(AT(argv, 17), ==, "SID");
+    g_assert_cmpstr(AT(argv, 16), ==, "--resume=SID");
 
     if (old_ollama != NULL)
         g_setenv("OLLAMA_PATH", old_ollama, TRUE);

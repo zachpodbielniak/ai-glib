@@ -592,6 +592,30 @@ ai_cli_client_get_property(
     }
 }
 
+/*
+ * The one place an id enters the client, whoever says it: the host, or the
+ * CLI's own output.  Every argv builder reads it from here.
+ */
+static void
+cli_client_take_session_id(
+    AiCliClient *self,
+    const gchar *session_id
+){
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    gchar *taken = NULL;
+
+    if (session_id != NULL && session_id[0] != '\0')
+    {
+        if (ai_cli_session_id_is_valid(session_id))
+            taken = g_strdup(session_id);
+        else
+            g_warning("%s: a session id that is not one was dropped; the "
+                      "conversation starts fresh", G_OBJECT_TYPE_NAME(self));
+    }
+    g_free(priv->session_id);
+    priv->session_id = taken;
+}
+
 static void
 ai_cli_client_set_property(
     GObject      *object,
@@ -624,8 +648,7 @@ ai_cli_client_set_property(
             priv->executable_path = g_value_dup_string(value);
             break;
         case PROP_SESSION_ID:
-            g_clear_pointer(&priv->session_id, g_free);
-            priv->session_id = g_value_dup_string(value);
+            cli_client_take_session_id(self, g_value_get_string(value));
             break;
         case PROP_SESSION_PERSISTENCE:
             priv->session_persistence = g_value_get_boolean(value);
@@ -1741,6 +1764,35 @@ ai_cli_client_set_executable_path(
 }
 
 /**
+ * ai_cli_session_id_is_valid:
+ * @session_id: (nullable): a CLI's session id
+ *
+ * Whether @session_id can be a CLI's conversation id: 1 to
+ * %AI_CLI_SESSION_ID_MAX characters of `[A-Za-z0-9_-]`, not starting with
+ * `-`.  The id ends up in a command line and in file names, and a stored
+ * one may have been written by somebody else.
+ *
+ * Returns: %TRUE when it is one
+ */
+gboolean
+ai_cli_session_id_is_valid(const gchar *session_id)
+{
+    gsize i;
+
+    if (session_id == NULL || session_id[0] == '\0' || session_id[0] == '-')
+        return FALSE;
+    for (i = 0; session_id[i] != '\0'; i++)
+    {
+        if (i >= AI_CLI_SESSION_ID_MAX)
+            return FALSE;
+        if (!g_ascii_isalnum(session_id[i]) && session_id[i] != '_' &&
+            session_id[i] != '-')
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/**
  * ai_cli_client_get_session_id:
  * @self: an #AiCliClient
  *
@@ -1765,20 +1817,18 @@ ai_cli_client_get_session_id(AiCliClient *self)
  * @session_id: (nullable): the session ID
  *
  * Sets the session ID for conversation continuity.
+ *
+ * An id ai_cli_session_id_is_valid() refuses is dropped with a warning and
+ * the client has no session: the next turn starts a new conversation.
  */
 void
 ai_cli_client_set_session_id(
     AiCliClient *self,
     const gchar *session_id
 ){
-    AiCliClientPrivate *priv;
-
     g_return_if_fail(AI_IS_CLI_CLIENT(self));
 
-    priv = ai_cli_client_get_instance_private(self);
-    g_clear_pointer(&priv->session_id, g_free);
-    priv->session_id = g_strdup(session_id);
-
+    cli_client_take_session_id(self, session_id);
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_SESSION_ID]);
 }
 
@@ -6565,11 +6615,48 @@ ai_cli_client_set_tools_disabled(
 }
 
 /*
+ * check_launch_words:
+ *
+ * The model and the effort level are words of the command line, and both
+ * can come from a message or a stored conversation.  Neither may be read
+ * as an option, and codex puts the effort inside a quoted TOML value.
+ * Refused, not dropped: the default model is not the one asked for.
+ */
+static gboolean
+check_launch_words(
+    AiCliClient  *self,
+    GError      **error
+){
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    const gchar *p;
+    const gchar *what = NULL;
+
+    /* "ollama/<model>" passes the part after the slash on its own. */
+    if (priv->model != NULL &&
+        (priv->model[0] == '-' || strstr(priv->model, "/-") != NULL))
+        what = "model";
+    for (p = priv->model; what == NULL && p != NULL && *p != '\0'; p++)
+        if (g_ascii_iscntrl(*p))
+            what = "model";
+    if (what == NULL && priv->effort_level != NULL &&
+        priv->effort_level[0] != '\0' &&
+        !ai_cli_session_id_is_valid(priv->effort_level))
+        what = "effort level";
+    if (what == NULL)
+        return TRUE;
+    g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                "%s was not started: the %s is not a valid name",
+                G_OBJECT_TYPE_NAME(self), what);
+    return FALSE;
+}
+
+/*
  * ai_cli_client_check_tools_internal:
  *
  * The fail-closed half of tools-disabled: refuses when it is set on a
  * class that cannot honour it.  Called before every launch of a CLI,
  * including the launches that do not go through ai_cli_client_spawn().
+ * What else a launch must never carry is checked here too.
  */
 gboolean
 ai_cli_client_check_tools_internal(
@@ -6578,6 +6665,8 @@ ai_cli_client_check_tools_internal(
 ){
     AiCliClientPrivate *priv;
 
+    if (!check_launch_words(self, error))
+        return FALSE;
     priv = ai_cli_client_get_instance_private(self);
     if (priv->exclusive_mcp != NULL && !g_path_is_absolute(priv->exclusive_mcp))
     {

@@ -26,9 +26,13 @@
 static gint
 argv_index_of(gchar **argv, const gchar *needle)
 {
+	gsize len = strlen(needle);
 	gint i;
+
+	/* "--flag value" and "--flag=value" are the same option. */
 	for (i = 0; argv[i] != NULL; i++)
-		if (g_strcmp0(argv[i], needle) == 0)
+		if (strncmp(argv[i], needle, len) == 0 &&
+		    (argv[i][len] == '\0' || argv[i][len] == '='))
 			return i;
 	return -1;
 }
@@ -50,6 +54,8 @@ argv_value_after(gchar **argv, const gchar *needle)
 {
 	gint i = argv_index_of(argv, needle);
 
+	if (i >= 0 && argv[i][strlen(needle)] == '=')
+		return argv[i] + strlen(needle) + 1;
 	if (i < 0 || argv[i + 1] == NULL)
 		return NULL;
 
