@@ -230,6 +230,10 @@ effective_project_dir(
  * it before: an account directory or an endpoint credential was silently
  * the server's instead.  Endpoint variables come last so they win, the
  * same order the launcher applies for every other CLI.
+ *
+ * This process's own GIT_* variables go first, for the same reason: every
+ * other CLI inherits them, and a host that points git away from a
+ * repository in the working directory means this one too.
  */
 void
 ai_claude_tmux_client_insert_session_env(
@@ -237,9 +241,11 @@ ai_claude_tmux_client_insert_session_env(
     GHashTable *caller_env,
     GHashTable *endpoint_env
 ){
+    g_auto(GStrv)   inherited = g_get_environ();
     GHashTable     *tables[2];
     guint           at;
     guint           t;
+    guint           i;
 
     for (at = 0; at < argv->len; at++)
         if (g_strcmp0(g_ptr_array_index(argv, at), "new-session") == 0)
@@ -247,6 +253,14 @@ ai_claude_tmux_client_insert_session_env(
     if (at == argv->len)
         return;
     at++;
+
+    for (i = 0; inherited != NULL && inherited[i] != NULL; i++)
+    {
+        if (!g_str_has_prefix(inherited[i], "GIT_"))
+            continue;
+        g_ptr_array_insert(argv, (gint)at++, g_strdup("-e"));
+        g_ptr_array_insert(argv, (gint)at++, g_strdup(inherited[i]));
+    }
 
     tables[0] = caller_env;
     tables[1] = endpoint_env;

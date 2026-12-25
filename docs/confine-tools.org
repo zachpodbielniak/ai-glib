@@ -32,6 +32,10 @@ Inspect the confined command line with =ai -p claude-code --set confine-tools=tr
 
 A host should ask =ai_cli_client_can_confine_tools()= of every CLI an agent may run on -- its primary and every fallback -- before it starts the agent, and refuse there, where it can name the agent.
 
+* Git
+
+A CLI may run git in the working directory by itself, and a repository there is the agent's to configure. A host that wants git to look elsewhere sets =GIT_DIR=, =GIT_CONFIG_*=, =GIT_TERMINAL_PROMPT= and =GIT_OPTIONAL_LOCKS= in its own environment: every CLI is given them unchanged. claude-tmux's claude is a child of the tmux server, so there they are passed with =new-session -e=.
+
 * Per CLI
 
 ** Claude Code (=claude-code=)
@@ -42,7 +46,7 @@ Checked against claude 2.1.346 with a stub MCP server and the real model.
 - =--disallowedTools= the caller's list plus =Bash,BashOutput,KillShell,Read,Write,Edit,MultiEdit,NotebookEdit,Glob,Grep,LS,Task,Agent,WebFetch,PowerShell,Monitor=. A flag, so an unknown name is harmless.
 - =--settings=: the caller's settings (hooks included) with deny rules for =Bash=, =Read=, =Write=, =Edit=, =NotebookEdit=, =Glob=, =Grep=, =WebFetch= and =Task= merged into =permissions.deny=. Kept to well-known names: claude ignores a settings file that fails validation, and that would take the caller's own hooks with it. The =Read= rule also stops an =@path= in a prompt from being expanded into the file.
 - =--strict-mcp-config=, then =--mcp-config <exclusive-mcp-config>= and =--mcp-config <mcp-config-path>=, each when it is set. The working directory's =.mcp.json= is never named and strict mode drops it. Every other source -- the user's =~/.claude.json=, plugins, settings files -- is dropped: a server there is a host process the operator configured for their own use.
-- =--setting-sources user=: the working directory's =.claude/settings.json= and =settings.local.json= (their hooks above all), and the skills, commands and agents beside them, are not loaded. A caller's =setting-sources= is cut to =user=, or to an empty value when it does not name =user=; the flag is always emitted, because leaving it out means every source. =--settings= is not one of these sources, so the host's own hooks and rules still apply.
+- =--setting-sources user=: the working directory's =.claude/settings.json= and =settings.local.json= (their hooks above all), and the skills, commands and agents beside them, are not loaded. Nor are its =CLAUDE.md=, =CLAUDE.local.md=, =.claude/CLAUDE.md=, =.claude/rules/= and what they import with =@path=: checked with claude 2.1.358 against a stand-in API, where the unconfined run sent all of them and the confined run none. (claude never loads a =CLAUDE.md= from a session's scratchpad directory, so a check made in one shows nothing.) A caller's =setting-sources= is cut to =user=, or to an empty value when it does not name =user=; the flag is always emitted, because leaving it out means every source. =--settings= is not one of these sources, so the host's own hooks and rules still apply.
 - The permission flags (=--dangerously-skip-permissions= for an unattended host) stay, so an MCP call does not wait on a prompt nobody answers. A deny rule beats every permission mode, bypass included.
 - The re-prompt (the "summarise what you did" retry) goes through the same function, =emit_tool_access_args()=. Before 0.23.0 it emitted the permission flags and MCP config whatever the mode, so a retried tools-off turn was not tools off.
 

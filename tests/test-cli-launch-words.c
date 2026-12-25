@@ -6,10 +6,11 @@
  *
  * A session id, a model and an effort level can all come from a stored
  * conversation or a message.  None of them may be read as an option by the
- * CLI, whichever CLI it is.
+ * CLI, whichever CLI it is.  What the host set for git reaches every CLI.
  */
 
-#include <ai-glib.h>
+#include "ai-glib.h"
+#include "providers/ai-claude-tmux-client-internal.h"
 #include <glib/gstdio.h>
 #include <string.h>
 
@@ -186,9 +187,96 @@ test_model_and_effort(void)
 	g_rmdir(dir);
 }
 
+/* What a host sets so that git, whoever runs it, does not take a repository
+ * in the working directory for its own.  Set before any thread starts. */
+static const struct { const gchar *name; const gchar *value; } git_env[] = {
+	{ "GIT_DIR", "/nowhere/empty.git" }, { "GIT_CONFIG_GLOBAL", "/dev/null" },
+	{ "GIT_CONFIG_NOSYSTEM", "1" }, { "GIT_CONFIG_COUNT", "1" },
+	{ "GIT_CONFIG_KEY_0", "core.fsmonitor" }, { "GIT_CONFIG_VALUE_0", "false" },
+	{ "GIT_TERMINAL_PROMPT", "0" }, { "GIT_OPTIONAL_LOCKS", "0" }
+};
+
+/* Every CLI gets the host's GIT_* as they are, confined or not. */
+static void
+test_git_environment(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("ai-launch-words-XXXXXX", NULL);
+	g_autofree gchar *cli = g_build_filename(dir, "cli", NULL);
+	g_autofree gchar *seen = g_build_filename(dir, "seen", NULL);
+	g_autofree gchar *mcp = g_build_filename(dir, "mcp.json", NULL);
+	g_autofree gchar *script = g_strdup_printf(
+		"#!/bin/sh\n/usr/bin/env > '%s'\nexit 1\n", seen);
+	guint c;
+	guint i;
+	gint confined;
+
+	g_assert_true(g_file_set_contents_full(cli, script, -1,
+	                                       G_FILE_SET_CONTENTS_NONE, 0755, NULL));
+	g_assert_true(g_file_set_contents(mcp, "{\"mcpServers\":{}}", -1, NULL));
+	for (c = 0; c < G_N_ELEMENTS(clis); c++)
+	{
+		for (confined = 0; confined < 2; confined++)
+		{
+			g_autoptr(AiCliClient) client = clis[c].create();
+			g_autofree gchar *text = NULL;
+			g_auto(GStrv) lines = NULL;
+
+			if (confined && !ai_cli_client_can_confine_tools(client))
+				continue;
+			g_test_message("%s confined=%d", clis[c].name, confined);
+			if (AI_IS_CLAUDE_TMUX_CLIENT(client))
+			{
+				/* Its claude is the tmux server's child: see the argv. */
+				g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
+
+				g_ptr_array_add(argv, g_strdup("new-session"));
+				g_ptr_array_add(argv, NULL);
+				ai_claude_tmux_client_insert_session_env(argv, NULL, NULL);
+				for (i = 1; i + 2 < argv->len; i += 2)
+					g_assert_cmpstr(g_ptr_array_index(argv, i), ==, "-e");
+				lines = g_strdupv((gchar **)argv->pdata);
+			}
+			else
+			{
+				g_autoptr(AiResponse) response = NULL;
+				g_autoptr(GError) error = NULL;
+				GList *messages = g_list_append(NULL, ai_message_new_user("hi"));
+
+				ai_cli_client_set_executable_path(client, cli);
+				ai_cli_client_set_working_directory(client, dir);
+				if (confined)
+				{
+					ai_cli_client_set_exclusive_mcp_config(client, mcp);
+					ai_cli_client_set_confine_tools(client, TRUE);
+				}
+				response = ai_cli_client_chat_sync(client, messages, NULL, &error);
+				g_assert_null(response);
+				g_list_free_full(messages, g_object_unref);
+				g_assert_true(g_file_get_contents(seen, &text, NULL, NULL));
+				lines = g_strsplit(text, "\n", -1);
+				g_unlink(seen);
+			}
+			for (i = 0; i < G_N_ELEMENTS(git_env); i++)
+			{
+				g_autofree gchar *line = g_strdup_printf("%s=%s",
+					git_env[i].name, git_env[i].value);
+
+				g_assert_true(g_strv_contains((const gchar * const *)lines, line));
+			}
+		}
+	}
+	g_unlink(cli);
+	g_unlink(mcp);
+	g_rmdir(dir);
+}
+
 gint
 main(gint argc, gchar *argv[])
 {
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(git_env); i++)
+		g_setenv(git_env[i].name, git_env[i].value, TRUE);
 	g_test_init(&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
 	/* Every dropped id warns, on purpose. */
 	g_log_set_always_fatal((GLogLevelFlags)(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL));
@@ -196,5 +284,6 @@ main(gint argc, gchar *argv[])
 	g_test_add_func("/cli-launch-words/session-id", test_session_id);
 	g_test_add_func("/cli-launch-words/acp-session-id", test_acp_session_id);
 	g_test_add_func("/cli-launch-words/model-and-effort", test_model_and_effort);
+	g_test_add_func("/cli-launch-words/git-environment", test_git_environment);
 	return g_test_run();
 }
