@@ -2755,6 +2755,61 @@ test_session_limit_stream(gconstpointer data)
 }
 
 /*
+ * The reset is the one the CLI's rate_limit_event names (2100-01-01), not
+ * the sentence's.  An event about a window with room left, and one whose
+ * reset has passed, are not taken; and an event is not a limit by itself.
+ */
+#define LIMIT_EVENT(status, reset) \
+	"{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"" status \
+	"\",\"resetsAt\":" reset ",\"rateLimitType\":\"seven_day\"," \
+	"\"isUsingOverage\":false},\"session_id\":\"s23\"}\n"
+
+static void
+test_session_limit_event_reset(void)
+{
+	static const struct {
+		const gchar *events;
+		gboolean     taken;
+	} table[] = {
+		{ LIMIT_EVENT("rejected", "4102444800"), TRUE },
+		{ LIMIT_EVENT("rejected", "4102444800")
+		  LIMIT_EVENT("allowed_warning", "4200000000"), TRUE },
+		{ LIMIT_EVENT("allowed", "4102444800"), FALSE },
+		{ LIMIT_EVENT("rejected", "1000000000"), FALSE },
+	};
+	TurnMode modes[] = { TURN_SYNC, TURN_CHAT, TURN_STREAM };
+	TurnResult fine = { FALSE, NULL, NULL };
+	guint i;
+	guint m;
+
+	for (i = 0; i < G_N_ELEMENTS(table); i++)
+	{
+		g_autofree gchar *out = g_strconcat(TURN_TEXT_INIT, table[i].events,
+		                                    LIMIT_ASSISTANT, LIMIT_RESULT, NULL);
+
+		for (m = 0; m < G_N_ELEMENTS(modes); m++)
+		{
+			TurnResult result = { FALSE, NULL, NULL };
+			gint64 reset = 0;
+
+			run_fake_turn(modes[m], out, 1, &result);
+			g_assert_error(result.error, AI_ERROR, AI_ERROR_SESSION_LIMIT);
+			g_assert_true(ai_session_limit_notice_parse(
+				result.error->message, &reset));
+			g_assert_cmpint(reset, >, 0);
+			g_assert_cmpint(reset == G_GINT64_CONSTANT(4102444800), ==,
+			                table[i].taken);
+			g_clear_error(&result.error);
+		}
+	}
+
+	run_fake_turn(TURN_STREAM, LIMIT_EVENT("rejected", "4102444800")
+	              TURN_TEXT_SPLIT, 0, &fine);
+	g_assert_no_error(fine.error);
+	g_clear_object(&fine.response);
+}
+
+/*
  * The client's session_limited is this run's: set by a limited run on
  * the non-streaming path, and cleared by the next run that was not.
  */
@@ -3054,6 +3109,8 @@ main(
 			g_test_add_data_func(limit_streams[i].path, &limit_streams[i],
 			                     test_session_limit_stream);
 	}
+	g_test_add_func("/ai-glib/claude-code-client/session-limit/event-reset",
+	                test_session_limit_event_reset);
 	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-is-per-run",
 	                test_session_limit_flag_is_per_run);
 	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-clears-on-stream",

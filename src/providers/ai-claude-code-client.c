@@ -1750,7 +1750,8 @@ static void
 cc_note_session_limit(
     AiClaudeCodeClient *self,
     JsonObject         *line_obj,
-    JsonObject         *msg_obj
+    JsonObject         *msg_obj,
+    gint64              rejected_reset
 ){
     g_autoptr(GError) error = NULL;
     gint64 reset = 0;
@@ -1762,6 +1763,8 @@ cc_note_session_limit(
             line_obj, msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
         return;
 
+    if (rejected_reset > 0)
+        reset = rejected_reset;
     self->session_limited = TRUE;
     self->session_limit_reset = reset;
 
@@ -1836,6 +1839,7 @@ typedef struct
     GString    *stretch;
     GPtrArray  *turn_texts;
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
+    gint64      rejected_reset;     /* see cc_note_rate_limit_event(); 0 none */
 } CcRunState;
 
 static void
@@ -2247,6 +2251,35 @@ cc_transcript_set_envelope(
 }
 
 /*
+ * cc_note_rate_limit_event:
+ *
+ * The line Claude Code writes when the API tells it where the account
+ * stands, before the limit's own message (2.1.355):
+ *
+ *   {"type":"rate_limit_event","rate_limit_info":{"status":"rejected",
+ *    "resetsAt":1798524000,"rateLimitType":"seven_day",...}}
+ *
+ * It names the moment itself, where the message has a sentence to be read,
+ * so a limited run takes its reset from here.  Only a "rejected" one: the
+ * same line reports a window that still has room.  On its own it is not a
+ * limit, since a run can go on past it on extra usage.
+ */
+static void
+cc_note_rate_limit_event(CcRunState *state, JsonObject *obj)
+{
+    JsonObject *info = ai_json_get_object(obj, "rate_limit_info");
+    gint64 reset;
+
+    if (info == NULL ||
+        g_strcmp0(ai_json_get_string(info, "status", NULL), "rejected") != 0)
+        return;
+
+    reset = ai_json_get_int(info, "resetsAt", 0);
+    if (reset > g_get_real_time() / G_USEC_PER_SEC)
+        state->rejected_reset = reset;
+}
+
+/*
  * One line of a transcript.  The same turn rules as the stream parser:
  * see ai_claude_code_client_parse_stream_events().
  */
@@ -2277,10 +2310,15 @@ cc_transcript_take_line(
                 obj, msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
         {
             transcript->session_limited = TRUE;
-            transcript->session_limit_reset = reset;
+            transcript->session_limit_reset =
+                state->rejected_reset > 0 ? state->rejected_reset : reset;
         }
 
         cc_turn_note_assistant(state, obj, msg_obj);
+    }
+    else if (g_strcmp0(type, "rate_limit_event") == 0)
+    {
+        cc_note_rate_limit_event(state, obj);
     }
     else if (g_strcmp0(type, "user") == 0)
     {
@@ -3011,6 +3049,11 @@ ai_claude_code_client_parse_stream_events(
             ai_response_set_stop_hook_capped(response, TRUE);
         cc_emit_system_status(obj, subtype, out_events);
     }
+    else if (g_strcmp0(type, "rate_limit_event") == 0)
+    {
+        if (response != NULL)
+            cc_note_rate_limit_event(cc_run_state(response), obj);
+    }
     else if (g_strcmp0(type, "assistant") == 0)
     {
         JsonObject *msg_obj = ai_json_get_object(obj, "message");
@@ -3021,7 +3064,8 @@ ai_claude_code_client_parse_stream_events(
 
         cc_note_turn_line(response, out_events);
 
-        cc_note_session_limit(self, obj, msg_obj);
+        cc_note_session_limit(self, obj, msg_obj, response != NULL
+                              ? cc_run_state(response)->rejected_reset : 0);
 
         if (response != NULL)
             cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);

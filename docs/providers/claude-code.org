@@ -846,6 +846,8 @@ working agent until a reset that is not coming.
 
 *** The reset time
 
+Claude Code 2.1.355 writes a =rate_limit_event= line before the message, with the moment itself: ={"status":"rejected","resetsAt":<Unix seconds>,"rateLimitType":"five_hour"}=. A limited run takes its reset from there. The text is read when no such line came.
+
 The text says "resets 6:50pm (America/New_York)": a wall-clock time and
 an IANA zone, with *no date*. ~ai_session_limit_parse_reset()~ therefore
 returns the next occurrence of that time in that zone, and takes the
@@ -854,6 +856,8 @@ that reads the clock cannot be tested across a day boundary, and the day
 boundary is the case that matters. A limit hit at 23:00 that resets at
 06:50 is tomorrow; read as today it would be hours in the past, which
 every layer above treats as "already expired".
+
+On the hour the CLI leaves the minutes out ("resets 1am"), and a reset more than a day away has its date: "resets Dec 29, 1am (America/New_York)", or "resets Jan 1, 2027, 1pm (America/New_York)" for another year. A date without a year is in the year nearest to now.
 
 An unknown zone falls back to local rather than failing. Being an hour
 out is a much better answer than reporting no reset, which downstream

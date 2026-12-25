@@ -479,6 +479,75 @@ test_other_cli_reset_forms(void)
     g_assert_cmpint(reset, ==, 42);
 }
 
+/*
+ * What Claude Code 2.1.355 wrote for a five-hour and a weekly limit, read
+ * from the real CLI against a local stand-in for the API: no minutes on
+ * the hour, a date when the reset is not within the day, and a year when
+ * it is not this one.
+ */
+static void
+test_claude_hour_and_date_forms(void)
+{
+    static const struct {
+        const gchar *text;
+        const gchar *now;
+        const gchar *reset;     /* NULL: not a reset */
+    } table[] = {
+        { "resets 1am (America/New_York)",
+          "2026-12-25T08:28:00Z", "2026-12-26T06:00:00Z" },
+        { "resets 12am (America/New_York)",
+          "2026-12-25T08:28:00Z", "2026-12-26T05:00:00Z" },
+        { "resets 12 PM (America/New_York)",
+          "2026-12-25T08:28:00Z", "2026-12-25T17:00:00Z" },
+        { "resets Dec 29, 1am (America/New_York)",
+          "2026-12-25T08:28:00Z", "2026-12-29T06:00:00Z" },
+        { "resets Dec 29, 1:30am (America/New_York)",
+          "2026-12-25T08:28:00Z", "2026-12-29T06:30:00Z" },
+        { "resets Jan 1, 2027, 1pm (America/New_York)",
+          "2026-12-25T08:28:00Z", "2027-01-01T18:00:00Z" },
+        /* No year: the nearest one, on both sides of the new year. */
+        { "resets Jan 1, 1pm (America/New_York)",
+          "2026-12-25T08:28:00Z", "2027-01-01T18:00:00Z" },
+        { "resets Dec 31, 1pm (America/New_York)",
+          "2027-01-01T08:28:00Z", "2026-12-31T18:00:00Z" },
+        /* Just over is over, not a year away. */
+        { "resets Dec 25, 3am (America/New_York)",
+          "2026-12-25T08:28:00Z", "2026-12-25T08:00:00Z" },
+        { "resets 5 minutes", "2026-12-25T08:28:00Z", NULL },
+        { "resets 5 amounts", "2026-12-25T08:28:00Z", NULL },
+        { "resets 13am", "2026-12-25T08:28:00Z", NULL },
+        { "resets 7", "2026-12-25T08:28:00Z", NULL },
+        { "resets Feb 30, 1am", "2026-12-25T08:28:00Z", NULL },
+        { "resets Dec 29", "2026-12-25T08:28:00Z", NULL },
+    };
+    g_autoptr(GTimeZone) zone = g_time_zone_new_identifier("America/New_York");
+    guint i;
+
+    if (zone == NULL) {
+        g_test_skip("this host has no tzdata for America/New_York");
+        return;
+    }
+
+    for (i = 0; i < G_N_ELEMENTS(table); i++) {
+        g_autoptr(GDateTime) now = g_date_time_new_from_iso8601(table[i].now, NULL);
+        g_autofree gchar *text = g_strdup_printf(
+            "You've hit your weekly limit \xc2\xb7 %s", table[i].text);
+        gint64 reset = -1;
+        gboolean found;
+
+        g_test_message("%s", table[i].text);
+        found = ai_session_limit_parse_reset(text, g_date_time_to_unix(now),
+                                             &reset);
+        g_assert_cmpint(found, ==, table[i].reset != NULL);
+        if (found) {
+            g_autoptr(GDateTime) want =
+                g_date_time_new_from_iso8601(table[i].reset, NULL);
+
+            g_assert_cmpint(reset, ==, g_date_time_to_unix(want));
+        }
+    }
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -496,6 +565,8 @@ main(int argc, char *argv[])
                     test_a_reset_already_past_today_is_tomorrow);
     g_test_add_func("/session-limit/other-cli-reset-forms",
                     test_other_cli_reset_forms);
+    g_test_add_func("/session-limit/claude-hour-and-date-forms",
+                    test_claude_hour_and_date_forms);
     g_test_add_func("/session-limit/24-hour-clock",
                     test_a_24_hour_clock_is_read);
     g_test_add_func("/session-limit/noon-and-midnight",

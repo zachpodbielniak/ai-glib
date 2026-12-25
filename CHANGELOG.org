@@ -13,6 +13,9 @@ release may change the API.
 - =AiCliClient:confine-tools= takes nothing from the working directory: no =.mcp.json=, and for Claude Code no project or local settings, hooks, skills, commands or agents (VENTURE #1030).  A host that relied on the workspace's =.mcp.json= names its file with =exclusive-mcp-config=.
 - Confined Grok Build and OpenCode no longer start the user's own MCP servers.
 
+** Fixed
+- Claude Code: the reset of a usage limit is read from =rate_limit_event=, and from "resets 1am" and "resets Dec 29, 1am" (VENTURE #1034).
+
 * 0.27.0 - 2026-12-24
 
 ** Added
