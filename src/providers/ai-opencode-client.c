@@ -483,7 +483,7 @@ opencode_apply_isolated_mcp(
     g_autoptr(JsonParser) parser = json_parser_new();
     g_autofree gchar *merged = NULL;
     g_autofree gchar *config_home = NULL;
-    g_autofree gchar *dirs[3] = { NULL, NULL, NULL };
+    g_autoptr(GPtrArray) dirs = g_ptr_array_new_with_free_func(g_free);
     const gchar *config = g_subprocess_launcher_getenv(launcher, "OPENCODE_CONFIG");
     const gchar *env;
     JsonObject *root;
@@ -503,16 +503,19 @@ opencode_apply_isolated_mcp(
     env = g_subprocess_launcher_getenv(launcher, "XDG_CONFIG_HOME");
     config_home = env != NULL && *env != '\0'
         ? g_strdup(env) : g_strdup(g_get_user_config_dir());
-    dirs[0] = g_build_filename(config_home, "opencode", NULL);
+    g_ptr_array_add(dirs, g_build_filename(config_home, "opencode", NULL));
     env = g_subprocess_launcher_getenv(launcher, "HOME");
-    dirs[1] = g_build_filename(env != NULL && *env != '\0' ? env : g_get_home_dir(),
-                               ".opencode", NULL);
-    dirs[2] = g_strdup(g_subprocess_launcher_getenv(launcher, "OPENCODE_CONFIG_DIR"));
-    for (d = 0; d < G_N_ELEMENTS(dirs); d++)
+    g_ptr_array_add(dirs, g_build_filename(
+        env != NULL && *env != '\0' ? env : g_get_home_dir(), ".opencode", NULL));
+    env = g_subprocess_launcher_getenv(launcher, "OPENCODE_CONFIG_DIR");
+    if (env != NULL)
+        g_ptr_array_add(dirs, g_strdup(env));
+    for (d = 0; d < dirs->len; d++)
     {
-        for (f = 0; dirs[d] != NULL && files[f] != NULL; f++)
+        for (f = 0; files[f] != NULL; f++)
         {
-            g_autofree gchar *path = g_build_filename(dirs[d], files[f], NULL);
+            g_autofree gchar *path = g_build_filename(g_ptr_array_index(dirs, d),
+                                                       files[f], NULL);
 
             if (!opencode_file_servers(path, theirs, error))
                 return FALSE;
