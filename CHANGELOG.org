@@ -4,7 +4,7 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
-* Unreleased
+* 0.28.0 - 2026-12-25
 
 ** Added
 - =AiCliClient:exclusive-mcp-config=: the one MCP configuration file a CLI may use; its own sources are left out (VENTURE #1030).
