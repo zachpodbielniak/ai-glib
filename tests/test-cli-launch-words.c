@@ -215,16 +215,17 @@ test_git_environment_tmux(void)
 	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
 	guint i;
 
-	g_assert_cmpuint(g_strv_length(lines), ==, G_N_ELEMENTS(tmux_git) + 1);
+	g_assert_cmpuint(g_strv_length(lines), ==, G_N_ELEMENTS(tmux_git) + 2);
+	g_assert_true(g_str_has_prefix(lines[0], "unset "));
 	for (i = 0; i < G_N_ELEMENTS(tmux_git); i++)
 	{
 		g_auto(GStrv) words = NULL;
 
-		g_assert_true(g_shell_parse_argv(lines[i], NULL, &words, NULL));
+		g_assert_true(g_shell_parse_argv(lines[i + 1], NULL, &words, NULL));
 		g_assert_cmpuint(g_strv_length(words), ==, 3);
 		g_assert_cmpstr(words[2], ==, tmux_git[i]);
 	}
-	g_assert_cmpstr(lines[i], ==, "");
+	g_assert_cmpstr(lines[i + 1], ==, "");
 }
 
 /* Every other CLI gets the host's GIT_* as they are, confined or not. */

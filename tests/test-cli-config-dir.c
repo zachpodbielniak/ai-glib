@@ -255,12 +255,15 @@ test_failed_switch_is_undone(void)
 	"#!/bin/sh\n" \
 	"d='%s'\n" \
 	"for a in \"$@\"; do printf '<%%s>' \"$a\"; done >> \"$d/argv\"\n" \
+	"env | grep -a ^GIT_ >> \"$d/server\"\n" \
 	"[ \"$3\" = has-session ] && exit 1\n" \
 	"[ \"$3\" = new-session ] || exit 0\n" \
 	"while [ \"$1\" != -- ]; do shift; done; shift\n" \
 	"stat -c %%a \"$5\" > \"$d/mode\"; printf %%s \"$5\" > \"$d/file\"\n" \
 	"[ -e \"$d/fails\" ] && exit 1\n" \
-	"env -i PATH=\"$PATH\" \"$@\"\n" \
+	"env -i PATH=\"$PATH\" LANG=C.UTF-8 GIT_DIR=/theirs GIT_WORK_TREE=/theirs \\\n" \
+	"  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \\\n" \
+	"  GIT_CONFIG_VALUE_0=/theirs GIT_ODD=\"$(printf 'a\\377\\nb=c')\" \"$@\"\n" \
 	"exit 0\n"
 
 static gchar *
@@ -287,6 +290,10 @@ write_in(const gchar *dir, const gchar *name, const gchar *text, gint mode)
  * is in them, and no argv has: any user of the machine can read those.  They
  * go through a file that is its owner's alone and is gone afterwards, also
  * when no session comes of it.
+ *
+ * No tmux command has a GIT_* of this process, since any may start the
+ * server that every agent's pane inherits from; and of what the server has,
+ * as one that an older version started, claude has none but this process's.
  */
 static void
 test_tmux_session_env(gconstpointer data)
@@ -302,8 +309,9 @@ test_tmux_session_env(gconstpointer data)
 		"printf %%s \"$ANTHROPIC_API_KEY\" > '%s/key'\n"
 		"printf %%s \"$CALLBACK_TOKEN\" > '%s/token'\n"
 		"printf %%s \"$ODD\" > '%s/odd'\n"
+		"env | grep -a ^GIT_ > '%s/git'\n"
 		"for a in \"$@\"; do printf '<%%s>' \"$a\"; done > '%s/words'\n",
-		dir, dir, dir, dir, dir);
+		dir, dir, dir, dir, dir, dir);
 	g_autoptr(AiClaudeTmuxClient) client = ai_claude_tmux_client_new();
 	AiCliClient *cli = AI_CLI_CLIENT(client);
 	g_autoptr(AiAgentEndpoint) tools = NULL;
@@ -312,14 +320,16 @@ test_tmux_session_env(gconstpointer data)
 	g_autofree gchar *argv = NULL;
 	g_autofree gchar *file = NULL;
 	g_autofree gchar *mode = NULL;
+	g_autofree gchar *server = NULL;
 	GList *messages = g_list_append(NULL, ai_message_new_user("hi"));
 	static const struct { const gchar *file; const gchar *value; } got[] = {
 		{ "account", "/acct/a" }, { "key", "planted-key" },
-		{ "token", "planted-token" }, { "odd", odd }
+		{ "token", "planted-token" }, { "odd", odd },
+		{ "git", "GIT_DIR=/ours\n" }
 	};
 	static const gchar *const left[] = {
 		"tmux", "claude", "argv", "mode", "file", "fails", "account", "key",
-		"token", "odd", "words", "mcp.json"
+		"token", "odd", "words", "mcp.json", "git", "server"
 	};
 	guint i;
 
@@ -356,6 +366,8 @@ test_tmux_session_env(gconstpointer data)
 	argv = read_in(dir, "argv");
 	g_assert_nonnull(strstr(argv, "<new-session>"));
 	g_assert_null(strstr(argv, "planted"));
+	server = read_in(dir, "server");
+	g_assert_cmpstr(server, ==, "");
 	mode = read_in(dir, "mode");
 	g_assert_cmpstr(mode, ==, "600\n");
 	file = read_in(dir, "file");
@@ -411,6 +423,9 @@ gint
 main(gint argc, gchar **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	/* Before any thread. */
+	g_setenv("GIT_DIR", "/ours", TRUE);
+	g_setenv("GIT_SSH_COMMAND", "/ours", TRUE);
 
 	g_test_add_func("/cli/config-dir/env-per-provider", test_env_per_provider);
 	g_test_add_func("/cli/config-dir/clear", test_clear_restores_default);

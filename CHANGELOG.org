@@ -20,6 +20,7 @@ release may change the API.
 
 ** Fixed
 - claude-tmux: the client's environment and a tool endpoint's reach the pane through a file only the user can read, removed once read.  They were arguments of =tmux new-session=, API keys and tokens included (VENTURE #1030).
+- claude-tmux: the shared tmux server is started with no =GIT_*= variable, and a pane has none of the server's: one agent's =GIT_DIR= was every other agent's too (VENTURE #1030).  A host that wants another =GIT_*= for claude than the ones above sets it on the client.
 - Codex exec: a turn's usage and cost are the turn's, not the whole thread's (VENTURE #1034).  A thread resumed with no earlier total, here or in =usage-file=, has no usage for that one turn.
 - A session id that is another CLI's is =AI_ERROR_SESSION_NOT_FOUND= from grok 1.0.116 and Claude Code 2.1.355 too (VENTURE #1030).
 - Claude Code: the reset of a usage limit is read from =rate_limit_event=, and from "resets 1am" and "resets Dec 29, 1am" (VENTURE #1034).

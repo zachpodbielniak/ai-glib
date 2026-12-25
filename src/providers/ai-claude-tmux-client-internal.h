@@ -121,8 +121,9 @@ ai_claude_tmux_client_merge_settings(
 
 /*
  * What the pane's claude is to have in its environment, as shell lines:
- * the host's GIT_* that keep git from a repository in the working
- * directory, then @caller_env, then @endpoint_env.  NULL for nothing.  The
+ * none of the tmux server's GIT_*, then the host's that keep git from a
+ * repository in the working directory, then @caller_env, then
+ * @endpoint_env.  The
  * shared tmux server is the pane's parent, so the client's environment does
  * not get there any other way.
  */

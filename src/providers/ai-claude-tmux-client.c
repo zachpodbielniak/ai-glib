@@ -229,6 +229,15 @@ effective_project_dir(
 #define SESSION_ENV_SCRIPT ". \"$1\"; rm -f \"$1\"; shift; exec \"$@\""
 
 /*
+ * Takes away every GIT_* the pane has from its tmux server: one that an
+ * older version started, or something else, may have another agent's.  A
+ * value with a line break in it names at most one too many.  In the C
+ * locale, or sed's "." stops at a byte that is no character.
+ */
+#define DROP_GIT_LINE \
+    "unset $(env | LC_ALL=C sed -n 's/^\\(GIT_[A-Za-z0-9_]*\\)=.*/\\1/p')\n"
+
+/*
  * One variable, for the shell of SESSION_ENV_SCRIPT.  `command` keeps one
  * that the shell will not have changed (UID, in bash) from ending it.  A
  * name that a shell cannot set is left out.
@@ -312,7 +321,7 @@ append_inherited_git(GString *out)
 
 /*
  * The environment of the pane's claude, as the lines SESSION_ENV_SCRIPT
- * reads, or NULL when there is none to give.  The pane is a child of the
+ * reads.  The pane is a child of the
  * tmux *server*, which is shared and long-lived, so nothing set on this
  * client reached it before: an account directory or an endpoint credential
  * was silently the server's instead.  Endpoint variables come last so they
@@ -323,7 +332,7 @@ ai_claude_tmux_client_build_session_env(
     GHashTable *caller_env,
     GHashTable *endpoint_env
 ){
-    g_autoptr(GString) out = g_string_new(NULL);
+    g_autoptr(GString) out = g_string_new(DROP_GIT_LINE);
     GHashTable *tables[2];
     guint t;
 
@@ -345,7 +354,7 @@ ai_claude_tmux_client_build_session_env(
                 append_session_var(out, key, value);
     }
 
-    return out->len > 0 ? g_string_free(g_steal_pointer(&out), FALSE) : NULL;
+    return g_string_free(g_steal_pointer(&out), FALSE);
 }
 
 /*
@@ -1567,6 +1576,24 @@ tmux_argv_new(
 }
 
 /*
+ * No GIT_* of this process for the child.  A tmux server is started by
+ * whichever command comes first, keeps that one's environment for as long
+ * as it lives, and is shared: GIT_DIR of the agent that started it would be
+ * every other agent's as well.  A pane gets its own with
+ * ai_claude_tmux_client_build_session_env().
+ */
+static void
+leave_out_git(GSubprocessLauncher *launcher)
+{
+    g_auto(GStrv) names = g_listenv();
+    guint i;
+
+    for (i = 0; names[i] != NULL; i++)
+        if (g_str_has_prefix(names[i], "GIT_"))
+            g_subprocess_launcher_unsetenv(launcher, names[i]);
+}
+
+/*
  * Run a one-shot child process synchronously, capturing exit status.
  * Returns TRUE on exit-zero, FALSE otherwise.  When @capture_stderr
  * is non-NULL, stderr is captured (used for diagnostics on failure).
@@ -1585,6 +1612,7 @@ run_command_sync(
     GCancellable         *cancellable,
     GError              **error
 ){
+    g_autoptr(GSubprocessLauncher) launcher = NULL;
     g_autoptr(GSubprocess) sub = NULL;
     g_autofree gchar *stderr_owned = NULL;
     gchar **stderr_dest;
@@ -1598,7 +1626,9 @@ run_command_sync(
      */
     stderr_dest = capture_stderr != NULL ? capture_stderr : &stderr_owned;
 
-    sub = g_subprocess_newv(argv, flags, error);
+    launcher = g_subprocess_launcher_new(flags);
+    leave_out_git(launcher);
+    sub = g_subprocess_launcher_spawnv(launcher, argv, error);
     if (sub == NULL)
     {
         return FALSE;
@@ -3196,10 +3226,9 @@ ai_claude_tmux_client_chat_sync_real(
                 ai_cli_client_get_environment(AI_CLI_CLIENT(self)),
                 endpoint != NULL ? endpoint->env : NULL);
 
-            if (env != NULL)
-                env_path = write_session_env(runtime_dir, env, error);
-            ok = env == NULL || env_path != NULL;
-            if (env_path != NULL)
+            env_path = write_session_env(runtime_dir, env, error);
+            ok = env_path != NULL;
+            if (ok)
                 ai_claude_tmux_client_insert_session_env(argv, env_path);
         }
 
