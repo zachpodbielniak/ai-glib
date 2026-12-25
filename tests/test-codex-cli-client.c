@@ -246,6 +246,105 @@ static void test_exec_usage_is_the_turns(void)
     assert_used(again, 40, 0, 4, 600);
 }
 
+/*
+ * The usage file carries a thread's total to the next process: the first
+ * turn there is counted like any other.  It keeps the threads used last
+ * and nothing it cannot read, and a damaged one is as none.
+ */
+static void
+usage_file_turn(const gchar *path, const gchar *thread, gint before, gint now)
+{
+	g_autoptr(AiCodexCliClient) client = ai_codex_cli_client_new();
+	g_autoptr(AiResponse) response = NULL;
+
+	g_object_set(client, "usage-file", path, NULL);
+	if (before != 0)
+		ai_cli_client_set_session_id(AI_CLI_CLIENT(client), thread);
+	response = run_thread(client, thread, now, 0, now / 100);
+	if (before < 0)
+		g_assert_null(ai_response_get_usage(response));
+	else
+		assert_used(response, now - before, 0, (now - before) / 100,
+		            (gint64)(now - before) * 10 + (now - before) / 100 * 50);
+}
+
+static void
+test_usage_file(void)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *path = NULL;
+	const gchar *shared = g_getenv("CODEX_TEST_USAGE_FILE");
+	GStatBuf st;
+	gint i;
+
+	/* The other process: it goes on from where the first one ended. */
+	if (g_test_subprocess())
+	{
+		usage_file_turn(shared, "kept", 1000, 1800);
+		usage_file_turn(shared, "never-seen", -1, 5000);
+		return;
+	}
+
+	dir = g_dir_make_tmp("codex-usage-XXXXXX", NULL);
+	path = g_build_filename(dir, "usage.json", NULL);
+	usage_file_turn(path, "kept", 0, 700);
+	usage_file_turn(path, "kept", 700, 1000);
+	g_assert_cmpint(g_stat(path, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
+
+	g_setenv("CODEX_TEST_USAGE_FILE", path, TRUE);
+	g_test_trap_subprocess(NULL, 0, G_TEST_SUBPROCESS_DEFAULT);
+	g_test_trap_assert_passed();
+
+	/* Bounded, the newest kept. */
+	for (i = 0; i < 520; i++)
+	{
+		g_autofree gchar *thread = g_strdup_printf("many-%d", i);
+
+		usage_file_turn(path, thread, 0, 100);
+	}
+	{
+		g_autofree gchar *text = NULL;
+
+		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+		g_assert_nonnull(strstr(text, "\"many-519\""));
+		g_assert_cmpuint(strlen(text), <, 100 * 1000);
+	}
+
+	/* A damaged file costs what it knew, never the turn. */
+	g_assert_true(g_file_set_contents(path, "{\"threads\":[1", -1, NULL));
+	usage_file_turn(path, "never-seen-either", -1, 5000);
+	usage_file_turn(path, "never-seen-either", 5000, 5100);
+	g_unsetenv("CODEX_TEST_USAGE_FILE");
+	g_unlink(path);
+	g_rmdir(dir);
+}
+
+/* A failed turn that says what it used is asked for it, once. */
+static void
+test_failed_usage(void)
+{
+	g_autoptr(AiCodexCliClient) client = ai_codex_cli_client_new();
+	g_autoptr(AiResponse) response = NULL;
+	g_autoptr(AiUsage) usage = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 cost = 0;
+
+	response = AI_CLI_CLIENT_GET_CLASS(client)->parse_json_output(
+		AI_CLI_CLIENT(client),
+		"{\"type\":\"thread.started\",\"thread_id\":\"fail-1\"}\n"
+		"{\"type\":\"turn.started\"}\n"
+		"{\"type\":\"turn.failed\",\"error\":{\"message\":\"broke\"},"
+		"\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}\n", &error);
+	g_assert_null(response);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	usage = ai_cli_client_dup_failed_usage(AI_CLI_CLIENT(client), &cost);
+	g_assert_nonnull(usage);
+	g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 100);
+	g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 10);
+	g_assert_cmpint(cost, ==, 1500);
+}
+
 static void test_unpriced_model_omits_cost(void)
 {
     g_autoptr(AiCodexCliClient) c = ai_codex_cli_client_new();
@@ -1086,6 +1185,8 @@ int main(int argc, char **argv)
     g_test_add_func("/codex/astra-cost", test_astra_usage_event_cost);
     g_test_add_func("/codex/exec-long-context-unknown", test_exec_long_context_unknown);
     g_test_add_func("/codex-cli/exec-usage-is-the-turns", test_exec_usage_is_the_turns);
+    g_test_add_func("/codex-cli/usage-file", test_usage_file);
+    g_test_add_func("/codex-cli/failed-usage", test_failed_usage);
     g_test_add_func("/codex/unpriced", test_unpriced_model_omits_cost);
     g_test_add_func("/codex/malformed", test_malformed);
     g_test_add_data_func("/codex/process/sync", GINT_TO_POINTER(0), test_subprocess);

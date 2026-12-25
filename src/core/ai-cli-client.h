@@ -315,6 +315,12 @@ ai_cli_client_set_exclusive_mcp_config(
     const gchar *path
 );
 
+AiUsage *
+ai_cli_client_dup_failed_usage(
+    AiCliClient *self,
+    gint64      *cost_micros
+);
+
 void
 ai_cli_client_set_tools_disabled(
     AiCliClient *self,

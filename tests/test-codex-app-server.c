@@ -743,6 +743,51 @@ test_failures_are_classified(void)
                   AI_ERROR_CLI_EXECUTION, "no rollout found");
 }
 
+/*
+ * A turn that fails, or never ends, after codex named what its responses
+ * used: the client says so, and the next turn that succeeds clears it.
+ */
+static void
+test_failed_turn_usage(void)
+{
+    const gchar *endings[] = {
+        "send {'method':'turn/completed','params':{'threadId':'thr-1','turn':{'id':'turn-1','items':[],'status':'failed','error':{'message':'the model broke'}}}}\n"
+        "eof\n",
+        "sleep 1\n",
+        NULL
+    };
+    guint i;
+
+    for (i = 0; endings[i] != NULL; i++)
+    {
+        g_autofree gchar *script = g_strconcat(HANDSHAKE ANSWER, endings[i], NULL);
+        g_autoptr(AiUsage) usage = NULL;
+        gint64 cost = 0;
+        Fixture fx;
+
+        fixture_setup(&fx, script);
+        g_assert_null(ai_cli_client_dup_failed_usage(AI_CLI_CLIENT(fx.client), NULL));
+        fixture_run(&fx);
+        g_assert_null(fx.response);
+        usage = ai_cli_client_dup_failed_usage(AI_CLI_CLIENT(fx.client), &cost);
+        g_assert_nonnull(usage);
+        g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 5);
+        g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 7);
+        g_assert_cmpint(cost, ==, 400);
+        fixture_teardown(&fx);
+    }
+
+    {
+        Fixture fx;
+
+        fixture_setup(&fx, PLAIN_TURN);
+        fixture_run(&fx);
+        g_assert_no_error(fx.stream_error);
+        g_assert_null(ai_cli_client_dup_failed_usage(AI_CLI_CLIENT(fx.client), NULL));
+        fixture_teardown(&fx);
+    }
+}
+
 /* ================================================================
  * Steering
  * ================================================================ */
@@ -942,6 +987,8 @@ main(int argc, char *argv[])
     g_test_add_func("/ai-glib/codex-app-server/approvals-accepted-when-skipping",
                     test_approvals_accepted_when_skipping);
     g_test_add_func("/ai-glib/codex-app-server/failures-are-classified", test_failures_are_classified);
+    g_test_add_func("/codex-app-server/failed-turn-usage",
+                    test_failed_turn_usage);
     g_test_add_func("/ai-glib/codex-app-server/steer/delivered", test_steer_delivered);
     g_test_add_func("/ai-glib/codex-app-server/steer/turn-mismatch", test_steer_turn_mismatch);
     g_test_add_func("/ai-glib/codex-app-server/steer/no-active-turn", test_steer_no_active_turn);

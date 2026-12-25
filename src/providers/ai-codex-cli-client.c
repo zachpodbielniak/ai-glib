@@ -39,6 +39,8 @@ struct _AiCodexCliClient
 
 	/* "exec" (default) or "app-server"; anything else fails closed. */
 	gchar *transport;
+	/* Where the threads' running totals outlive the process, or NULL. */
+	gchar *usage_file;
 	/* How long a turn/steer may wait for its JSON-RPC answer. */
 	guint steer_timeout_ms;
 	/* app-server: the plan of the run being started, until its channel
@@ -58,6 +60,7 @@ G_DEFINE_TYPE_WITH_CODE(AiCodexCliClient, ai_codex_cli_client, AI_TYPE_CLI_CLIEN
 
 enum { PROP_0, PROP_SANDBOX, PROP_SKIP_PERMISSIONS, PROP_CONTINUE_SESSION,
        PROP_ADDITIONAL_DIRECTORIES, PROP_PROFILE, PROP_SEARCH, PROP_TRANSPORT,
+       PROP_USAGE_FILE,
        PROP_STEER_TIMEOUT_MS, N_PROPS };
 static GParamSpec *properties[N_PROPS];
 
@@ -116,6 +119,7 @@ get_property(GObject *object, guint id, GValue *value, GParamSpec *pspec)
         case PROP_CONTINUE_SESSION: g_value_set_boolean(value, self->continue_session); break;
         case PROP_SEARCH: g_value_set_boolean(value, self->search); break;
         case PROP_TRANSPORT: g_value_set_string(value, self->transport); break;
+        case PROP_USAGE_FILE: g_value_set_string(value, self->usage_file); break;
         case PROP_STEER_TIMEOUT_MS: g_value_set_uint(value, self->steer_timeout_ms); break;
         default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
     }
@@ -137,6 +141,8 @@ set_property(GObject *object, guint id, const GValue *value, GParamSpec *pspec)
         case PROP_CONTINUE_SESSION: self->continue_session = g_value_get_boolean(value); break;
         case PROP_SEARCH: self->search = g_value_get_boolean(value); break;
         case PROP_TRANSPORT: codex_set_transport(self, g_value_get_string(value)); break;
+        case PROP_USAGE_FILE:
+            g_free(self->usage_file); self->usage_file = g_value_dup_string(value); break;
         case PROP_STEER_TIMEOUT_MS: self->steer_timeout_ms = g_value_get_uint(value); break;
         default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
     }
@@ -863,7 +869,8 @@ typedef struct
  * tokens in three resumed turns are reported as 700, 1800 and 3100), so a
  * turn's usage is the difference from the last one.  Kept by thread and
  * for the process rather than on the client, because a host rebuilds its
- * client between two turns of one conversation.
+ * client between two turns of one conversation -- and in
+ * #AiCodexCliClient:usage-file, when there is one, because a host restarts.
  *
  * Read and written under the lock: two clients may run at once.
  */
@@ -888,10 +895,111 @@ codex_run_base_free(gpointer data)
 	g_free(base);
 }
 
+/* How many threads a usage file remembers: the ones used last. */
+#define CODEX_USAGE_FILE_MAX_THREADS 500
+#define CODEX_USAGE_FILE_MAX_BYTES (1024 * 1024)
+
+/* The file's threads.  Missing or damaged is empty: what it would have
+ * said is then unknown, as without a file. */
+static JsonObject *
+codex_usage_file_read(const gchar *path)
+{
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *text = NULL;
+	JsonObject *threads;
+	GStatBuf st;
+	gsize length = 0;
+
+	if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    st.st_size > CODEX_USAGE_FILE_MAX_BYTES ||
+	    !g_file_get_contents(path, &text, &length, NULL) ||
+	    !json_parser_load_from_data(parser, text, (gssize)length, NULL))
+		return json_object_new();
+	threads = ai_json_get_object(ai_json_root_object(parser), "threads");
+	return threads != NULL ? json_object_ref(threads) : json_object_new();
+}
+
+/* What @path has for @thread.  Called with the lock held. */
+static gboolean
+codex_usage_file_lookup(const gchar *path, const gchar *thread, CodexTokens *total)
+{
+	g_autoptr(JsonObject) threads = codex_usage_file_read(path);
+	JsonObject *entry = ai_json_get_object(threads, thread);
+
+	if (entry == NULL || !json_object_has_member(entry, "input_tokens") ||
+	    !json_object_has_member(entry, "output_tokens"))
+		return FALSE;
+	total->input = usage_tokens(entry, "input_tokens");
+	total->cached = usage_tokens(entry, "cached_input_tokens");
+	total->cache_write = usage_tokens(entry, "cache_write_input_tokens");
+	total->output = usage_tokens(entry, "output_tokens");
+	return TRUE;
+}
+
+/* The thread @threads was told of longest ago. */
+static const gchar *
+codex_usage_file_oldest(JsonObject *threads)
+{
+	JsonObjectIter iter;
+	const gchar *name;
+	const gchar *oldest = NULL;
+	gint64 oldest_at = G_MAXINT64;
+
+	json_object_iter_init(&iter, threads);
+	while (json_object_iter_next(&iter, &name, NULL))
+	{
+		JsonObject *entry = ai_json_get_object(threads, name);
+		gint64 at = entry != NULL ? ai_json_get_int(entry, "at", 0) : -1;
+
+		if (oldest == NULL || at < oldest_at)
+		{
+			oldest = name;
+			oldest_at = at;
+		}
+	}
+	return oldest;
+}
+
+/* Writes @total for @thread to @path, whole or not at all.  Called with the
+ * lock held: two clients of one process share a file. */
 static void
-codex_totals_store(const gchar *thread, const CodexTokens *total)
+codex_usage_file_store(const gchar *path, const gchar *thread, const CodexTokens *total)
+{
+	g_autoptr(JsonObject) threads = codex_usage_file_read(path);
+	g_autoptr(JsonObject) root = json_object_new();
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_OBJECT);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	JsonObject *entry = json_object_new();
+
+	json_object_set_int_member(entry, "input_tokens", total->input);
+	json_object_set_int_member(entry, "cached_input_tokens", total->cached);
+	json_object_set_int_member(entry, "cache_write_input_tokens", total->cache_write);
+	json_object_set_int_member(entry, "output_tokens", total->output);
+	json_object_set_int_member(entry, "at", g_get_real_time() / G_USEC_PER_SEC);
+	json_object_set_object_member(threads, thread, entry);
+	while (json_object_get_size(threads) > CODEX_USAGE_FILE_MAX_THREADS)
+	{
+		g_autofree gchar *oldest = g_strdup(codex_usage_file_oldest(threads));
+
+		json_object_remove_member(threads, oldest);
+	}
+
+	json_object_set_object_member(root, "threads", json_object_ref(threads));
+	json_node_set_object(node, root);
+	text = json_to_string(node, FALSE);
+	if (!g_file_set_contents_full(path, text, -1, G_FILE_SET_CONTENTS_CONSISTENT,
+	                              0600, &error))
+		g_message("codex: the thread's token total was not kept: %s",
+		          error->message);
+}
+
+static void
+codex_totals_store(AiCodexCliClient *self, const gchar *thread, const CodexTokens *total)
 {
 	G_LOCK(codex_totals);
+	if (self->usage_file != NULL && *self->usage_file != '\0')
+		codex_usage_file_store(self->usage_file, thread, total);
 	if (codex_totals == NULL)
 		codex_totals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	g_hash_table_replace(codex_totals, g_strdup(thread),
@@ -901,12 +1009,12 @@ codex_totals_store(const gchar *thread, const CodexTokens *total)
 
 /*
  * thread.started: a new thread has counted nothing.  One that was resumed
- * has the total its last turn here ended on, and when there was none -- a
- * restarted host, a thread begun elsewhere -- this turn's share of the
- * next total cannot be told.
+ * has the total its last turn ended on, here or in the usage file, and when
+ * there is none -- no such file, a thread begun elsewhere -- this turn's
+ * share of the next total cannot be told.
  */
 static void
-codex_run_begin(AiResponse *response, const gchar *thread, gboolean resumed)
+codex_run_begin(AiCodexCliClient *self, AiResponse *response, const gchar *thread, gboolean resumed)
 {
 	static const CodexTokens nothing = { 0, 0, 0, 0 };
 	CodexRunBase *base;
@@ -927,11 +1035,16 @@ codex_run_begin(AiResponse *response, const gchar *thread, gboolean resumed)
 			base->before = *before;
 			base->known = TRUE;
 		}
+		else if (self->usage_file != NULL && *self->usage_file != '\0')
+		{
+			base->known = codex_usage_file_lookup(self->usage_file, thread,
+			                                      &base->before);
+		}
 		G_UNLOCK(codex_totals);
 	}
 	else
 	{
-		codex_totals_store(thread, &nothing);
+		codex_totals_store(self, thread, &nothing);
 	}
 	g_object_set_data_full(G_OBJECT(response), "ai-codex-run-base", base,
 	                       codex_run_base_free);
@@ -945,13 +1058,13 @@ codex_run_begin(AiResponse *response, const gchar *thread, gboolean resumed)
  * Returns: %FALSE when it is not known what this run used
  */
 static gboolean
-codex_run_usage(AiResponse *response, CodexTokens *tokens)
+codex_run_usage(AiCodexCliClient *self, AiResponse *response, CodexTokens *tokens)
 {
 	CodexRunBase *base = g_object_get_data(G_OBJECT(response), "ai-codex-run-base");
 
 	if (base == NULL)
 		return TRUE;
-	codex_totals_store(base->thread, tokens);
+	codex_totals_store(self, base->thread, tokens);
 	if (!base->known)
 		return FALSE;
 	if (tokens->input < base->before.input || tokens->output < base->before.output)
@@ -961,6 +1074,46 @@ codex_run_usage(AiResponse *response, CodexTokens *tokens)
 	tokens->cached = MAX(tokens->cached - base->before.cached, 0);
 	tokens->cache_write = MAX(tokens->cache_write - base->before.cache_write, 0);
 	return TRUE;
+}
+
+/*
+ * What @obj, the event that ends an exec turn, says the turn used, onto
+ * @response and into @events.  No usage at all, rather than a total that is
+ * not the turn's, when the thread's earlier share is not known.
+ */
+static void
+codex_exec_usage(AiCodexCliClient *self, JsonObject *obj, AiResponse *response,
+                 GPtrArray *events)
+{
+	JsonObject *u = ai_json_get_object(obj, "usage");
+	CodexTokens tokens = { 0, 0, 0, 0 };
+	g_autoptr(AiUsage) usage = NULL;
+	gint64 cost;
+
+	if (u == NULL)
+		return;
+	tokens.input = usage_tokens(u, "input_tokens");
+	tokens.cached = usage_tokens(u, "cached_input_tokens");
+	tokens.cache_write = usage_tokens(u, "cache_write_input_tokens");
+	tokens.output = usage_tokens(u, "output_tokens");
+	if (!codex_run_usage(self, response, &tokens))
+		return;
+
+	cost = codex_cost_micros(ai_cli_client_get_model(AI_CLI_CLIENT(self)),
+	                         tokens.input, tokens.cached, tokens.output, FALSE);
+	usage = ai_usage_new(tokens.input, tokens.output);
+	ai_usage_set_cache_tokens(usage,
+		json_object_has_member(u, "cached_input_tokens") ? tokens.cached : -1,
+		json_object_has_member(u, "cache_write_input_tokens")
+			? tokens.cache_write : -1);
+
+	ai_response_set_usage(response, usage);
+	/* -1, not 0, when the model has no published rate: zero would
+	 * paint the turn as free. A priced model also lands on the
+	 * response so a non-streaming caller sees the same figure. */
+	if (cost >= 0)
+		ai_response_set_cost_micros(response, cost);
+	g_ptr_array_add(events, ai_event_new_usage(usage, cost));
 }
 
 /* The most patch text one changed file contributes. */
@@ -1286,7 +1439,7 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
         resumed = session != NULL && *session != '\0'
             ? g_str_equal(session, id)
             : AI_CODEX_CLI_CLIENT(client)->continue_session;
-        codex_run_begin(response, id, resumed);
+        codex_run_begin(AI_CODEX_CLI_CLIENT(client), response, id, resumed);
         if (ai_cli_client_get_session_persistence(client))
             ai_cli_client_set_session_id(client, id);
     }
@@ -1321,44 +1474,15 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
             ai_json_get_string(ai_json_get_object(obj, "error"), "message",
                                ai_json_get_string(obj, "message", NULL)));
 
+        /* Codex reports none here today; the turn's own if it does. */
+        codex_exec_usage(AI_CODEX_CLI_CLIENT(client), obj, response, events);
         g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION, "%s",
                     text != NULL ? text : "Codex turn failed");
         return FALSE;
     }
     else if (g_str_equal(type, "turn.completed"))
     {
-        JsonObject *u = ai_json_get_object(obj, "usage");
-        CodexTokens tokens = { 0, 0, 0, 0 };
-
-        if (u != NULL)
-        {
-            tokens.input = usage_tokens(u, "input_tokens");
-            tokens.cached = usage_tokens(u, "cached_input_tokens");
-            tokens.cache_write = usage_tokens(u, "cache_write_input_tokens");
-            tokens.output = usage_tokens(u, "output_tokens");
-        }
-        /* No usage at all, rather than a total that is not the turn's,
-         * when the thread's earlier share is not known. */
-        if (u != NULL && codex_run_usage(response, &tokens))
-        {
-            gint64 cost = codex_cost_micros(ai_cli_client_get_model(client),
-                                            tokens.input, tokens.cached,
-                                            tokens.output, FALSE);
-            g_autoptr(AiUsage) usage = ai_usage_new(tokens.input, tokens.output);
-
-            ai_usage_set_cache_tokens(usage,
-                json_object_has_member(u, "cached_input_tokens") ? tokens.cached : -1,
-                json_object_has_member(u, "cache_write_input_tokens")
-                    ? tokens.cache_write : -1);
-
-            ai_response_set_usage(response, usage);
-            /* -1, not 0, when the model has no published rate: zero would
-             * paint the turn as free. A priced model also lands on the
-             * response so a non-streaming caller sees the same figure. */
-            if (cost >= 0)
-                ai_response_set_cost_micros(response, cost);
-            g_ptr_array_add(events, ai_event_new_usage(usage, cost));
-        }
+        codex_exec_usage(AI_CODEX_CLI_CLIENT(client), obj, response, events);
         ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
     }
     else if (g_str_has_prefix(type, "item."))
@@ -1454,8 +1578,10 @@ parse_line(AiCliClient *client, const gchar *line, AiResponse *response,
  * the parse error only when it said nothing.
  */
 static void
-set_unfinished_error(AiCodexCliClient *self, GError **error)
+set_unfinished_error(AiCodexCliClient *self, AiResponse *response, GError **error)
 {
+    /* The response is dropped for the error; what it used is not. */
+    ai_cli_client_note_failed_usage(AI_CLI_CLIENT(self), response);
     if (self->last_error != NULL)
         g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION, "%s", self->last_error);
     else
@@ -1473,11 +1599,15 @@ parse_output(AiCliClient *client, const gchar *json, GError **error)
     for (i = 0; lines[i] != NULL; i++)
     {
         g_autoptr(GPtrArray) events = g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
-        if (!parse_events(client, lines[i], response, events, error)) return NULL;
+        if (!parse_events(client, lines[i], response, events, error))
+        {
+            ai_cli_client_note_failed_usage(client, response);
+            return NULL;
+        }
     }
     if (ai_response_get_stop_reason(response) != AI_STOP_REASON_END_TURN)
     {
-        set_unfinished_error(AI_CODEX_CLI_CLIENT(client), error);
+        set_unfinished_error(AI_CODEX_CLI_CLIENT(client), response, error);
         return NULL;
     }
     return g_steal_pointer(&response);
@@ -1510,6 +1640,7 @@ finalize(GObject *object)
     g_strfreev(self->mcp_overrides);
     g_free(self->last_error);
     g_free(self->transport);
+    g_free(self->usage_file);
     g_clear_pointer(&self->pending_rpc, codex_rpc_free);
     ai_cli_tools_off_clear(&self->tools_off);
     G_OBJECT_CLASS(ai_codex_cli_client_parent_class)->finalize(object);
@@ -2757,6 +2888,19 @@ codex_handle_response(AiCodexCliClient *self, AiCliSteerChannel *channel,
 	}
 }
 
+/* Puts what the turn has used so far on @response.  Priced one response at
+ * a time as they came: the long-context rule is per request (VENTURE #838). */
+static void
+codex_rpc_usage(CodexRpc *rpc, AiResponse *response)
+{
+	g_autoptr(AiUsage) usage = ai_usage_new(
+		(gint)CLAMP(rpc->input_tokens, 0, G_MAXINT),
+		(gint)CLAMP(rpc->output_tokens, 0, G_MAXINT));
+
+	ai_response_set_usage(response, usage);
+	ai_response_set_cost_micros(response, rpc->cost_unknown ? -1 : rpc->cost_micros);
+}
+
 /*
  * codex_turn_completed:
  * @self: the Codex client
@@ -2786,17 +2930,10 @@ codex_turn_completed(AiCodexCliClient *self, AiCliSteerChannel *channel, CodexRp
 
 	if (rpc->have_usage)
 	{
-		gint input_tokens = (gint)CLAMP(rpc->input_tokens, 0, G_MAXINT);
-		gint output_tokens = (gint)CLAMP(rpc->output_tokens, 0, G_MAXINT);
-		/* Priced one response at a time as they came: the long-context
-		 * rule is per request (VENTURE #838). */
-		gint64 cost = rpc->cost_unknown ? -1 : rpc->cost_micros;
-		g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
-
-		ai_response_set_usage(response, usage);
-		if (cost >= 0)
-			ai_response_set_cost_micros(response, cost);
-		g_ptr_array_add(events, ai_event_new_usage(usage, cost));
+		codex_rpc_usage(rpc, response);
+		g_ptr_array_add(events, ai_event_new_usage(
+			ai_response_get_usage(response),
+			ai_response_get_cost_micros(response)));
 	}
 
 	if (g_str_equal(status, "completed"))
@@ -2892,7 +3029,7 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 			tokens.cached = usage_tokens(total, "cachedInputTokens");
 			tokens.cache_write = usage_tokens(total, "cacheWriteInputTokens");
 			tokens.output = usage_tokens(total, "outputTokens");
-			codex_totals_store(rpc->thread_id, &tokens);
+			codex_totals_store(self, rpc->thread_id, &tokens);
 		}
 
 		if (last != NULL)
@@ -2913,6 +3050,9 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 			else
 				rpc->cost_micros = cost > G_MAXINT64 - rpc->cost_micros
 					? G_MAXINT64 : rpc->cost_micros + cost;
+			/* On the response as it comes: a turn that fails or is
+			 * cancelled from here on has used this much. */
+			codex_rpc_usage(rpc, response);
 		}
 	}
 	else if (g_str_equal(method, "error"))
@@ -3178,8 +3318,8 @@ codex_chat_sync(AiCliClient *client, GList *messages, GCancellable *cancellable,
 	}
 	if (ai_response_get_stop_reason(run.response) != AI_STOP_REASON_END_TURN)
 	{
+		set_unfinished_error(self, run.response, error);
 		g_object_unref(run.response);
-		set_unfinished_error(self, error);
 		return NULL;
 	}
 	return run.response;
@@ -3263,6 +3403,24 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
         "exec (default) or app-server; app-server is steerable",
         AI_CODEX_CLI_TRANSPORT_EXEC, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
     /**
+     * AiCodexCliClient:usage-file:
+     *
+     * A file of this library's own, written with mode 0600, in which the
+     * running token total of each thread is kept.  codex exec reports a
+     * thread's total and not the turn's, so the first turn of a thread
+     * after the host restarted has no known usage without it.  %NULL (the
+     * default) keeps the totals for the life of the process only.
+     *
+     * Several clients of one process may share it; two processes may not.
+     * It is read and written where codex's output is, a few hundred bytes
+     * at each turn's start and end.
+     *
+     * Since: 0.28.0
+     */
+    properties[PROP_USAGE_FILE] = g_param_spec_string("usage-file", "Usage File",
+        "Keeps each thread's running token total across restarts; NULL for none",
+        NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+    /**
      * AiCodexCliClient:steer-timeout-ms:
      *
      * How long a steer waits for app-server to answer its `turn/steer`
@@ -3307,7 +3465,7 @@ chat_finish(AiProvider *p, GAsyncResult *result, GError **error)
     {
         GError *local_error = NULL;
 
-        set_unfinished_error(AI_CODEX_CLI_CLIENT(p), &local_error);
+        set_unfinished_error(AI_CODEX_CLI_CLIENT(p), response, &local_error);
         ai_cli_limit_reclassify(AI_CLI_CLIENT(p), &local_error);
         g_propagate_error(error, local_error);
         return NULL;

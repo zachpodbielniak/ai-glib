@@ -8,13 +8,15 @@ release may change the API.
 
 ** Added
 - =AiCliClient:exclusive-mcp-config=: the one MCP configuration file a CLI may use; its own sources are left out (VENTURE #1030).
+- =AiCodexCliClient:usage-file= keeps each thread's token total across restarts, so the first turn after one is counted (VENTURE #1034).
+- =ai_cli_client_dup_failed_usage()=: what a failed or cancelled turn used, where the CLI said (VENTURE #1034).
 
 ** Changed
 - =AiCliClient:confine-tools= takes nothing from the working directory: no =.mcp.json=, and for Claude Code no project or local settings, hooks, skills, commands or agents (VENTURE #1030).  A host that relied on the workspace's =.mcp.json= names its file with =exclusive-mcp-config=.
 - Confined Grok Build and OpenCode no longer start the user's own MCP servers.
 
 ** Fixed
-- Codex exec: a turn's usage and cost are the turn's, not the whole thread's (VENTURE #1034).  A thread resumed with no earlier total has no usage for that one turn.
+- Codex exec: a turn's usage and cost are the turn's, not the whole thread's (VENTURE #1034).  A thread resumed with no earlier total, here or in =usage-file=, has no usage for that one turn.
 - Claude Code: the reset of a usage limit is read from =rate_limit_event=, and from "resets 1am" and "resets Dec 29, 1am" (VENTURE #1034).
 
 * 0.27.0 - 2026-12-24

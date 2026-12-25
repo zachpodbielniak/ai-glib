@@ -92,6 +92,7 @@ All [[../api-reference/ai-cli-client.org][AiCliClient properties]] apply, includ
 | =additional-directories= | string | NULL | Comma-separated writable paths, repeated as =--add-dir= |
 | =profile= | string | NULL | Codex configuration profile |
 | =search= | boolean | FALSE | Enable live web search |
+| =usage-file= | string | NULL | File that keeps each thread's token total across restarts; see [[*Responses and events][Responses and events]] |
 
 Invalid sandbox values and conflicting restrictive sandbox/bypass settings
 fail before launching a subprocess. Approval policy is =never= for headless
@@ -116,11 +117,21 @@ cache counter or reasoning-token counter.
 Codex exec reports the running total of the *thread* in =turn.completed=, so a
 turn's usage is the difference from the total the thread's last turn ended on.
 Totals are kept by thread id for the life of the process, not on the client, so
-a rebuilt client goes on from them. A resumed thread with no such total -- the
-first turn after a restart, or a thread begun elsewhere -- has *no* usage on
-its response and no usage event: the turn's share is not known, and the total
-is not it. The next turn is counted again. app-server names each response's own
-usage and needs none of this.
+a rebuilt client goes on from them. Set =usage-file= (since 0.28.0) to a file of
+this library's own and they survive a restart too: a small JSON file, mode 0600,
+with the 500 threads used last. Several clients of one process may share it, two
+processes may not. A resumed thread with no total anywhere -- no such file, a
+damaged one, or a thread begun elsewhere -- has *no* usage on its response and
+no usage event: the turn's share is not known, and the total is not it. The next
+turn is counted again. app-server names each response's own usage and needs none
+of this.
+
+A turn that fails or is cancelled has no response, but may have been paid for.
+=ai_cli_client_dup_failed_usage()= (since 0.28.0) says what it used, until the
+next turn starts. app-server reports usage as each response ends, so what came
+before the failure is there; exec's =turn.failed= names no usage in codex's
+protocol, so a failed exec turn's own share is not known. The thread's next
+total includes it, and so does the next turn's usage.
 
 Codex exec reports token counts and no =total_cost_usd=. Known models are
 priced from published rates; anything else stays unpriced (=-1=), never

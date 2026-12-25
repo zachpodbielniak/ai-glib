@@ -281,6 +281,8 @@ typedef struct
     gboolean  tools_disabled;  /* run with no tools, or refuse to run */
     gboolean  confine_tools;   /* no host shell/file tools, or refuse */
     gchar    *exclusive_mcp;   /* the only MCP config file, or NULL */
+    AiUsage  *failed_usage;    /* what the last run used, when it failed */
+    gint64    failed_cost;     /* and cost; -1 unknown */
     /*
      * Strong refs on every subprocess spawn returned. Dispose steals
      * the array and kills the live ones from a worker. The lock covers
@@ -511,6 +513,7 @@ ai_cli_client_finalize(GObject *object)
     g_clear_pointer(&priv->environment, g_hash_table_destroy);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     g_clear_pointer(&priv->config_dir, g_free);
+    g_clear_pointer(&priv->failed_usage, ai_usage_free);
     g_clear_pointer(&priv->exclusive_mcp, g_free);
     g_clear_pointer(&priv->cgroup_procs, cgroup_procs_release);
 
@@ -3334,6 +3337,8 @@ ai_cli_client_chat_sync(
 
     g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
 
+    ai_cli_client_note_failed_usage(self, NULL);
+
     /* Covers the default pipeline and a subclass's chat_sync alike. */
     fork_turn = ai_cli_client_fork_turn_begin(self);
     response = cli_client_chat_sync_run(self, messages, cancellable,
@@ -5392,6 +5397,7 @@ stream_run_finish_once(
      * caller's main context, which must not read /proc (#295). */
     if (error != NULL)
     {
+        ai_cli_client_note_failed_usage(run->client, run->response);
         g_cancellable_cancel(run->io_cancellable);
         ai_subprocess_kill_tree_async(run->subprocess,
                                       AI_SUBPROCESS_TREE_GRACE_MS);
@@ -6346,6 +6352,7 @@ ai_cli_client_stream_run_async(
     g_return_if_fail(AI_IS_CLI_CLIENT(self));
 
     task = g_task_new(self, cancellable, callback, user_data);
+    ai_cli_client_note_failed_usage(self, NULL);
 
     /*
      * argv and stdin are built here; the files they need and the
@@ -6766,6 +6773,64 @@ ai_cli_client_set_exclusive_mcp_config(
     priv->exclusive_mcp = g_strdup(path);
     g_object_notify_by_pspec(G_OBJECT(self),
                              properties[PROP_EXCLUSIVE_MCP_CONFIG]);
+}
+
+/*
+ * ai_cli_client_note_failed_usage:
+ * @response: (nullable): what a run that failed had built, or %NULL as the
+ *   next one starts
+ *
+ * Keeps what @response says was used for ai_cli_client_dup_failed_usage(),
+ * before it is dropped for the error.
+ */
+void
+ai_cli_client_note_failed_usage(
+    AiCliClient *self,
+    AiResponse  *response
+){
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    AiUsage *usage = response != NULL ? ai_response_get_usage(response) : NULL;
+
+    g_clear_pointer(&priv->failed_usage, ai_usage_free);
+    if (usage == NULL)
+        return;
+    priv->failed_usage = ai_usage_copy(usage);
+    priv->failed_cost = ai_response_get_cost_micros(response);
+}
+
+/**
+ * ai_cli_client_dup_failed_usage:
+ * @self: an #AiCliClient
+ * @cost_micros: (out) (optional): its cost in millionths of a US dollar,
+ *   or -1 when that is not known
+ *
+ * What the last turn used, when it failed or was cancelled and the CLI had
+ * said by then.  A failed turn has no #AiResponse to read it from, and was
+ * paid for all the same.  Call it where the error is received, before the
+ * next turn is started.  Today codex reports it, over app-server, and any
+ * CLI whose stream names its usage before it fails.
+ *
+ * Returns: (transfer full) (nullable): the usage, or %NULL when the last
+ *   turn succeeded or nothing is known of what it used
+ *
+ * Since: 0.28.0
+ */
+AiUsage *
+ai_cli_client_dup_failed_usage(
+    AiCliClient *self,
+    gint64      *cost_micros
+){
+    AiCliClientPrivate *priv;
+
+    if (cost_micros != NULL)
+        *cost_micros = -1;
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+    priv = ai_cli_client_get_instance_private(self);
+    if (priv->failed_usage == NULL)
+        return NULL;
+    if (cost_micros != NULL)
+        *cost_micros = priv->failed_cost;
+    return ai_usage_copy(priv->failed_usage);
 }
 
 /*
