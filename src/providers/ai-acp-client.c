@@ -2878,6 +2878,8 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	cli->searches_tools = FALSE;
 	/* Where an agent keeps its login is the agent's business. */
 	cli->config_dir_env = NULL;
+	/* The agent's own choice of name, and only ever a JSON string. */
+	cli->session_id_is_text = TRUE;
 	ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), ACP_CLI_NAME, acp_limit_patterns);
 
 	/**

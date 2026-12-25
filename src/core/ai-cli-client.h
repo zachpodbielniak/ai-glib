@@ -116,6 +116,9 @@ G_DECLARE_DERIVABLE_TYPE(AiCliClient, ai_cli_client, AI, CLI_CLIENT, GObject)
  *   loading every tool's schema up front
  * @config_dir_env: the variables a config directory sets, or %NULL when this
  *   CLI cannot run under a separate account
+ * @session_id_is_text: whether a session id reaches this CLI only inside its
+ *   protocol, so that ai_cli_session_id_is_text() is what one must be and not
+ *   ai_cli_session_id_is_valid().  Since: 0.28.0
  * @fork_support: whether this CLI can resume a session as a copy, which
  *   decides whether #AiCliClient:fork-session is accepted.  The classes that
  *   set %AI_CLI_FORK_SUPPORT_AT_END, and the CLI version whose `--help` it
@@ -280,6 +283,13 @@ struct _AiCliClientClass
      * grows by a word on LP64 (0.23.0 is a minor bump).  Since: 0.23.0
      */
     const gchar *confine_tools_refusal;
+
+    /*
+     * Whether a session id goes to this CLI inside its protocol and never
+     * in a command line: any text ai_cli_session_id_is_text() takes will
+     * do.  Appended, so the class grows by a word on LP64.  Since: 0.28.0
+     */
+    gboolean session_id_is_text;
 };
 
 AiConfig *
@@ -444,6 +454,16 @@ ai_cli_client_set_executable_path(
 
 gboolean
 ai_cli_session_id_is_valid(const gchar *session_id);
+
+/**
+ * AI_CLI_SESSION_ID_TEXT_MAX:
+ *
+ * The longest session id ai_cli_session_id_is_text() accepts, in bytes.
+ */
+#define AI_CLI_SESSION_ID_TEXT_MAX (1024)
+
+gboolean
+ai_cli_session_id_is_text(const gchar *session_id);
 
 const gchar *
 ai_cli_client_get_session_id(AiCliClient *self);

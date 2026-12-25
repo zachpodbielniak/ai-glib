@@ -20,7 +20,6 @@ static AiCliClient *new_grok(void) { return AI_CLI_CLIENT(ai_grok_build_client_n
 static AiCliClient *new_cursor(void) { return AI_CLI_CLIENT(ai_cursor_client_new()); }
 static AiCliClient *new_antigravity(void) { return AI_CLI_CLIENT(ai_antigravity_client_new()); }
 static AiCliClient *new_codex(void) { return AI_CLI_CLIENT(ai_codex_cli_client_new()); }
-static AiCliClient *new_acp(void) { return AI_CLI_CLIENT(ai_acp_client_new()); }
 
 static const struct
 {
@@ -34,8 +33,7 @@ static const struct
 	{ "grok-build", new_grok, "--resume=good_Id-1" },
 	{ "cursor", new_cursor, "--resume=good_Id-1" },
 	{ "antigravity", new_antigravity, "--conversation=good_Id-1" },
-	{ "codex-cli", new_codex, "good_Id-1" },
-	{ "acp", new_acp, NULL }
+	{ "codex-cli", new_codex, "good_Id-1" }
 };
 
 static const gchar *const bad_ids[] = {
@@ -111,6 +109,38 @@ test_session_id(void)
 	}
 }
 
+/* An ACP agent's id is a JSON string of its own choosing, not a word of a
+ * command line: only what no text is made of is refused. */
+static void
+test_acp_session_id(void)
+{
+	static const gchar * const good[] = {
+		"a/b:c.d", "--x", "two words", "\"quoted\" \\", "s\303\251ance" };
+	static const gchar * const bad[] = { "a\nb", "a\x1b[2J", "\xff", "\177" };
+	g_autoptr(AiCliClient) client = AI_CLI_CLIENT(ai_acp_client_new());
+	g_autofree gchar *longest = g_strnfill(AI_CLI_SESSION_ID_TEXT_MAX, 'x');
+	g_autofree gchar *over = g_strnfill(AI_CLI_SESSION_ID_TEXT_MAX + 1, 'x');
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(good); i++)
+	{
+		ai_cli_client_set_session_id(client, good[i]);
+		g_assert_cmpstr(ai_cli_client_get_session_id(client), ==, good[i]);
+	}
+	ai_cli_client_set_session_id(client, longest);
+	g_assert_cmpstr(ai_cli_client_get_session_id(client), ==, longest);
+	ai_cli_client_set_session_id(client, over);
+	g_assert_null(ai_cli_client_get_session_id(client));
+	for (i = 0; i < G_N_ELEMENTS(bad); i++)
+	{
+		ai_cli_client_set_session_id(client, "good");
+		ai_cli_client_set_session_id(client, bad[i]);
+		g_assert_null(ai_cli_client_get_session_id(client));
+	}
+	g_assert_false(ai_cli_session_id_is_text(NULL));
+	g_assert_false(ai_cli_session_id_is_text(""));
+}
+
 /* A model or an effort that is no name refuses the turn; nothing runs. */
 static void
 test_model_and_effort(void)
@@ -164,6 +194,7 @@ main(gint argc, gchar *argv[])
 	g_log_set_always_fatal((GLogLevelFlags)(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL));
 	g_test_add_func("/cli-launch-words/valid", test_valid);
 	g_test_add_func("/cli-launch-words/session-id", test_session_id);
+	g_test_add_func("/cli-launch-words/acp-session-id", test_acp_session_id);
 	g_test_add_func("/cli-launch-words/model-and-effort", test_model_and_effort);
 	return g_test_run();
 }

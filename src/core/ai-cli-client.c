@@ -606,7 +606,9 @@ cli_client_take_session_id(
 
     if (session_id != NULL && session_id[0] != '\0')
     {
-        if (ai_cli_session_id_is_valid(session_id))
+        if (AI_CLI_CLIENT_GET_CLASS(self)->session_id_is_text
+                ? ai_cli_session_id_is_text(session_id)
+                : ai_cli_session_id_is_valid(session_id))
             taken = g_strdup(session_id);
         else
             g_warning("%s: a session id that is not one was dropped; the "
@@ -1793,6 +1795,38 @@ ai_cli_session_id_is_valid(const gchar *session_id)
 }
 
 /**
+ * ai_cli_session_id_is_text:
+ * @session_id: (nullable): a session id
+ *
+ * Whether @session_id can be the id of an agent that is spoken to in JSON
+ * and names its sessions as it likes (#AiAcpClient): UTF-8 text of 1 to
+ * %AI_CLI_SESSION_ID_TEXT_MAX bytes with no control character.  Such an id
+ * must not go in a command line or a file name;
+ * ai_cli_session_id_is_valid() is the rule for one that does.
+ *
+ * Returns: %TRUE when it is one
+ *
+ * Since: 0.28.0
+ */
+gboolean
+ai_cli_session_id_is_text(const gchar *session_id)
+{
+    const gchar *p;
+
+    if (session_id == NULL || session_id[0] == '\0' ||
+        strnlen(session_id, AI_CLI_SESSION_ID_TEXT_MAX + 1) >
+            AI_CLI_SESSION_ID_TEXT_MAX ||
+        !g_utf8_validate(session_id, -1, NULL))
+        return FALSE;
+    for (p = session_id; *p != '\0'; p = g_utf8_next_char(p))
+    {
+        if (g_unichar_iscntrl(g_utf8_get_char(p)))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/**
  * ai_cli_client_get_session_id:
  * @self: an #AiCliClient
  *
@@ -1818,7 +1852,8 @@ ai_cli_client_get_session_id(AiCliClient *self)
  *
  * Sets the session ID for conversation continuity.
  *
- * An id ai_cli_session_id_is_valid() refuses is dropped with a warning and
+ * An id ai_cli_session_id_is_valid() refuses -- for #AiAcpClient, whose ids
+ * travel as JSON, ai_cli_session_id_is_text() -- is dropped with a warning and
  * the client has no session: the next turn starts a new conversation.
  */
 void
