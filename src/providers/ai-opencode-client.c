@@ -12,6 +12,7 @@
 #include "providers/ai-opencode-client.h"
 #include "providers/ai-opencode-client-internal.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-config-text-private.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-json-util.h"
@@ -401,6 +402,164 @@ opencode_confine_permission_env(void)
 }
 
 /*
+ * opencode_file_servers:
+ * @path: an opencode config file (JSON with comments)
+ * @names: (element-type utf8): names are added here
+ * @error: return location for a #GError
+ *
+ * The MCP servers @path declares.  A file that is not there declares
+ * none; one that cannot be read or followed is an error, since a server
+ * left out by name must be known by name.
+ *
+ * Returns: %TRUE on success
+ */
+static gboolean
+opencode_file_servers(const gchar *path, GHashTable *names, GError **error)
+{
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_autoptr(GError) local = NULL;
+    g_autoptr(GList) members = NULL;
+    g_autofree gchar *text = NULL;
+    g_autofree gchar *json = NULL;
+    JsonObject *root;
+    JsonObject *mcp;
+    GList *l;
+
+    if (!g_file_get_contents(path, &text, NULL, &local))
+    {
+        if (g_error_matches(local, G_FILE_ERROR, G_FILE_ERROR_NOENT) ||
+            g_error_matches(local, G_FILE_ERROR, G_FILE_ERROR_NOTDIR))
+            return TRUE;
+        g_propagate_error(error, g_steal_pointer(&local));
+        return FALSE;
+    }
+    json = ai_config_jsonc_to_json(text);
+    if (*g_strstrip(json) == '\0')
+        return TRUE;
+    if (!json_parser_load_from_data(parser, json, -1, error))
+    {
+        g_prefix_error(error, "%s: ", path);
+        return FALSE;
+    }
+    root = ai_json_root_object(parser);
+    mcp = root != NULL ? ai_json_get_object(root, "mcp") : NULL;
+    if (mcp == NULL)
+        return TRUE;
+    members = json_object_get_members(mcp);
+    for (l = members; l != NULL; l = l->next)
+        g_hash_table_add(names, g_strdup(l->data));
+    return TRUE;
+}
+
+/*
+ * opencode_apply_isolated_mcp:
+ * @self: a client whose MCP sources are the host's alone
+ * @content: (nullable): the OPENCODE_CONFIG_CONTENT this run has so far
+ * @launcher: its launcher
+ * @error: return location for a #GError
+ *
+ * Leaves opencode's own MCP servers out: the working directory's config by
+ * OPENCODE_DISABLE_PROJECT_CONFIG, and each server the user's own files
+ * declare by `"enabled": false` in the layer that is merged last, since
+ * opencode merges its configs and has no way to replace one.  The tool
+ * endpoint's servers, in OPENCODE_CONFIG, are left on.
+ *
+ * Returns: %TRUE when the launch may go ahead
+ */
+static gboolean
+opencode_apply_isolated_mcp(
+    AiOpenCodeClient     *self,
+    const gchar          *content,
+    GSubprocessLauncher  *launcher,
+    GError              **error
+){
+    static const gchar * const files[] = {
+        "config.json", "opencode.json", "opencode.jsonc", NULL
+    };
+    g_autoptr(GHashTable) theirs = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                         g_free, NULL);
+    g_autoptr(GHashTable) ours = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                       g_free, NULL);
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_autofree gchar *merged = NULL;
+    g_autofree gchar *config_home = NULL;
+    g_autofree gchar *dirs[3] = { NULL, NULL, NULL };
+    const gchar *config = g_subprocess_launcher_getenv(launcher, "OPENCODE_CONFIG");
+    const gchar *env;
+    JsonObject *root;
+    JsonObject *mcp;
+    GHashTableIter iter;
+    gpointer name;
+    guint d;
+    guint f;
+
+    if (self->attach != NULL && self->attach[0] != '\0')
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+            "OpenCode --attach cannot be used with exclusive-mcp-config: the running server has its own MCP servers");
+        return FALSE;
+    }
+
+    env = g_subprocess_launcher_getenv(launcher, "XDG_CONFIG_HOME");
+    config_home = env != NULL && *env != '\0'
+        ? g_strdup(env) : g_strdup(g_get_user_config_dir());
+    dirs[0] = g_build_filename(config_home, "opencode", NULL);
+    env = g_subprocess_launcher_getenv(launcher, "HOME");
+    dirs[1] = g_build_filename(env != NULL && *env != '\0' ? env : g_get_home_dir(),
+                               ".opencode", NULL);
+    dirs[2] = g_strdup(g_subprocess_launcher_getenv(launcher, "OPENCODE_CONFIG_DIR"));
+    for (d = 0; d < G_N_ELEMENTS(dirs); d++)
+    {
+        for (f = 0; dirs[d] != NULL && files[f] != NULL; f++)
+        {
+            g_autofree gchar *path = g_build_filename(dirs[d], files[f], NULL);
+
+            if (!opencode_file_servers(path, theirs, error))
+                return FALSE;
+        }
+    }
+    if (config != NULL && *config != '\0' &&
+        !opencode_file_servers(config, self->endpoint_config_active ? ours : theirs,
+                               error))
+        return FALSE;
+
+    if (!json_parser_load_from_data(parser,
+            content != NULL && *content != '\0' ? content : "{}", -1, error))
+    {
+        g_prefix_error(error, "OPENCODE_CONFIG_CONTENT: ");
+        return FALSE;
+    }
+    root = ai_json_root_object(parser);
+    if (root == NULL)
+    {
+        g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                            "OPENCODE_CONFIG_CONTENT must be a JSON object");
+        return FALSE;
+    }
+    mcp = ai_json_get_object(root, "mcp");
+    if (mcp == NULL)
+    {
+        mcp = json_object_new();
+        json_object_set_object_member(root, "mcp", mcp);
+    }
+    g_hash_table_iter_init(&iter, theirs);
+    while (g_hash_table_iter_next(&iter, &name, NULL))
+    {
+        JsonObject *off;
+
+        if (g_hash_table_contains(ours, name) || json_object_has_member(mcp, name))
+            continue;
+        off = json_object_new();
+        json_object_set_boolean_member(off, "enabled", FALSE);
+        json_object_set_object_member(mcp, name, off);
+    }
+    merged = json_to_string(json_parser_get_root(parser), FALSE);
+    g_subprocess_launcher_setenv(launcher, "OPENCODE_CONFIG_CONTENT", merged, TRUE);
+    g_subprocess_launcher_setenv(launcher, "OPENCODE_DISABLE_PROJECT_CONFIG", "1", TRUE);
+    return TRUE;
+}
+
+/*
  * opencode_apply_confine:
  * @self: an opencode client with #AiCliClient:confine-tools set
  * @argv: the command about to run
@@ -409,9 +568,9 @@ opencode_confine_permission_env(void)
  *
  * As opencode_apply_no_tools(), for a confined run: the fresh agent
  * emit_execution_args() named must be there, and is defined here in
- * OPENCODE_CONFIG_CONTENT; OPENCODE_DISABLE_PROJECT_CONFIG keeps the
- * working directory's opencode.json out.  The MCP servers come from
- * OPENCODE_CONFIG (the tool endpoint), which this leaves alone.  --attach
+ * OPENCODE_CONFIG_CONTENT.  The MCP servers are the tool endpoint's alone
+ * (opencode_apply_isolated_mcp()), and the working directory's
+ * opencode.json and .opencode/, which the agent writes, stay out.  --attach
  * and --command are refused for the same reasons as with tools off.
  *
  * Returns: %TRUE when the launch may go ahead
@@ -458,10 +617,8 @@ opencode_apply_confine(
 
     config = opencode_confine_config(agent);
     permission = opencode_confine_permission_env();
-    g_subprocess_launcher_setenv(launcher, "OPENCODE_CONFIG_CONTENT", config, TRUE);
     g_subprocess_launcher_setenv(launcher, "OPENCODE_PERMISSION", permission, TRUE);
-    g_subprocess_launcher_setenv(launcher, "OPENCODE_DISABLE_PROJECT_CONFIG", "1", TRUE);
-    return TRUE;
+    return opencode_apply_isolated_mcp(self, config, launcher, error);
 }
 
 /*
@@ -580,6 +737,15 @@ ai_opencode_client_spawn(
     }
     if (ai_cli_client_confined_internal(client) &&
         !opencode_apply_confine(self, argv, launcher, error))
+    {
+        return NULL;
+    }
+    if (ai_cli_client_get_exclusive_mcp_config(client) != NULL &&
+        !ai_cli_client_get_tools_disabled(client) &&
+        !ai_cli_client_confined_internal(client) &&
+        !opencode_apply_isolated_mcp(self,
+            g_subprocess_launcher_getenv(launcher, "OPENCODE_CONFIG_CONTENT"),
+            launcher, error))
     {
         return NULL;
     }

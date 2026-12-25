@@ -11,6 +11,7 @@
 #include "providers/ai-codex-cli-client.h"
 #include "core/ai-cli-tools-off-private.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-config-text-private.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-json-util.h"
@@ -455,6 +456,161 @@ append_no_tools_args(AiCodexCliClient *self, GPtrArray *args)
 	return TRUE;
 }
 
+/* A TOML basic string.  JSON's escapes are TOML's, but for "\/". */
+static gchar *
+codex_toml_string(const gchar *text)
+{
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_VALUE);
+	g_autofree gchar *json = NULL;
+	g_auto(GStrv) parts = NULL;
+
+	json_node_set_string(node, text);
+	json = json_to_string(node, FALSE);
+	parts = g_strsplit(json, "\\/", -1);
+	return g_strjoinv("/", parts);
+}
+
+/* The MCP servers codex's own @file declares, added to @names. */
+static gboolean
+codex_config_servers(const gchar *file, GPtrArray *names)
+{
+	g_autofree gchar *text = NULL;
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	if (!g_file_get_contents(file, &text, NULL, &error))
+	{
+		if (g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+			return TRUE;
+	}
+	else
+		found = ai_config_toml_names(text, "mcp_servers", &error);
+	if (found == NULL)
+	{
+		g_warning("codex: %s: its MCP servers cannot be left out: %s", file,
+		          error->message);
+		return FALSE;
+	}
+	for (i = 0; i < found->len; i++)
+	{
+		if (!g_ptr_array_find_with_equal_func(names, g_ptr_array_index(found, i),
+		                                      g_str_equal, NULL))
+			g_ptr_array_add(names, g_strdup(g_ptr_array_index(found, i)));
+	}
+	return TRUE;
+}
+
+/*
+ * append_exclusive_mcp_args:
+ *
+ * With #AiCliClient:exclusive-mcp-config, codex's own MCP servers left
+ * out: each one its config.toml (and the profile's file) declares is
+ * switched off by name, since codex merges a -c table over the file's and
+ * has no way to replace it, and the working directory is marked untrusted,
+ * which is what makes codex skip a project's .codex/config.toml.  Both are
+ * inline tables: a -c key is split at every dot, quoted or not.  Checked
+ * against codex 0.171.0-alpha.13.2.
+ *
+ * Emitted before the granted servers.  One that shares a name with one of
+ * the user's is left on: the grant's command and arguments replace it.
+ *
+ * Returns: %FALSE to fail closed
+ */
+static gboolean
+append_exclusive_mcp_args(AiCodexCliClient *self, GPtrArray *args)
+{
+	AiCliClient *client = AI_CLI_CLIENT(self);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GString) table = NULL;
+	g_autofree gchar *home = NULL;
+	g_autofree gchar *config = NULL;
+	const gchar *env;
+	const gchar *cwd;
+	guint i;
+
+	if (ai_cli_client_get_exclusive_mcp_config(client) == NULL)
+		return TRUE;
+
+	env = ai_cli_client_get_env(client, "CODEX_HOME");
+	if (env == NULL || *env == '\0')
+		env = g_getenv("CODEX_HOME");
+	home = env != NULL && *env != '\0'
+		? g_strdup(env) : g_build_filename(g_get_home_dir(), ".codex", NULL);
+	config = g_build_filename(home, "config.toml", NULL);
+	if (!codex_config_servers(config, names))
+		return FALSE;
+	if (self->profile != NULL && *self->profile != '\0')
+	{
+		g_autofree gchar *base = g_strconcat(self->profile, ".config.toml", NULL);
+		g_autofree gchar *file = g_build_filename(home, base, NULL);
+
+		if (!codex_config_servers(file, names))
+			return FALSE;
+	}
+
+	if (names->len > 0)
+	{
+		table = g_string_new("mcp_servers={");
+		for (i = 0; i < names->len; i++)
+		{
+			const gchar *name = g_ptr_array_index(names, i);
+			g_autofree gchar *quoted = codex_toml_string(name);
+			g_autofree gchar *ours = g_strconcat("mcp_servers.", name, ".", NULL);
+			gboolean granted = FALSE;
+			guint j;
+
+			/* A granted server of the same name is this run's. */
+			for (j = 0; self->mcp_overrides != NULL &&
+			            self->mcp_overrides[j] != NULL; j++)
+				granted |= g_str_has_prefix(self->mcp_overrides[j], ours);
+			g_string_append_printf(table, "%s%s={enabled=%s}",
+			                       i > 0 ? "," : "", quoted,
+			                       granted ? "true" : "false");
+		}
+		g_string_append_c(table, '}');
+		arg(args, "-c");
+		arg(args, table->str);
+	}
+
+	/* The folder, and the repository it is in: either may be the one the
+	 * user trusted. */
+	cwd = ai_cli_client_get_working_directory(client);
+	{
+		g_autofree gchar *dir = g_canonicalize_filename(
+			cwd != NULL && *cwd != '\0' ? cwd : ".", NULL);
+		g_autoptr(GString) projects = g_string_new("projects={");
+		gboolean first = TRUE;
+
+		for (;;)
+		{
+			g_autofree gchar *git = g_build_filename(dir, ".git", NULL);
+			gchar *up;
+
+			if (first || g_file_test(git, G_FILE_TEST_EXISTS))
+			{
+				g_autofree gchar *quoted = codex_toml_string(dir);
+
+				g_string_append_printf(projects, "%s%s={trust_level=\"untrusted\"}",
+				                       first ? "" : ",", quoted);
+				first = FALSE;
+			}
+			up = g_path_get_dirname(dir);
+			if (g_str_equal(up, dir))
+			{
+				g_free(up);
+				break;
+			}
+			g_free(dir);
+			dir = up;
+		}
+		g_string_append_c(projects, '}');
+		arg(args, "-c");
+		arg(args, projects->str);
+	}
+	return TRUE;
+}
+
 static gchar **build_app_server_argv(AiCodexCliClient *self, const gchar *system_prompt);
 
 static gchar **
@@ -492,6 +648,7 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
     if (self->profile != NULL && *self->profile && !no_tools)
     { arg(args, "--profile"); arg(args, self->profile); }
     arg(args, "exec");
+    if (!no_tools && !append_exclusive_mcp_args(self, args)) return NULL;
     if (self->mcp_overrides != NULL && !no_tools)
     {
         guint i;
@@ -1913,6 +2070,8 @@ build_app_server_argv(AiCodexCliClient *self, const gchar *system_prompt)
 	self->turn_system_prompt = g_strdup(system_prompt);
 
 	arg(args, "codex");
+	if (!append_exclusive_mcp_args(self, args))
+		return NULL;
 	if (self->mcp_overrides != NULL)
 	{
 		guint i;

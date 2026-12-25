@@ -67,9 +67,11 @@ ai_claude_tmux_client_build_session_argv(
  * the tools-off flags in place of the permission and MCP flags, and
  * @confine_tools (#AiCliClient:confine-tools, ignored when
  * @tools_disabled is set) keeps the permission flags but limits the
- * built-ins and the MCP servers: `--tools`, `--disallowedTools`,
- * `--strict-mcp-config` and an explicit `--mcp-config` for @cwd's
- * `.mcp.json` and @mcp_config_path.
+ * built-ins and what is read from @cwd: `--tools`, `--disallowedTools`,
+ * `--setting-sources user` and `--strict-mcp-config`.
+ * @exclusive_mcp_config (#AiCliClient:exclusive-mcp-config) is passed as
+ * `--mcp-config` with `--strict-mcp-config`, confined or not; @cwd's
+ * `.mcp.json` is then never read.
  */
 GPtrArray *
 ai_claude_tmux_client_build_session_argv_full(
@@ -87,7 +89,8 @@ ai_claude_tmux_client_build_session_argv_full(
     const gchar *mcp_config_path,
     const gchar *permission_mode,
     gboolean     tools_disabled,
-    gboolean     confine_tools
+    gboolean     confine_tools,
+    const gchar *exclusive_mcp_config
 );
 
 /* The prompt as pasted (always, whatever the tool settings): no control

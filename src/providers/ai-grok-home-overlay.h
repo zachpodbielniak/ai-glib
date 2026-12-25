@@ -64,6 +64,20 @@ ai_grok_home_overlay_create(
 );
 
 /*
+ * As ai_grok_home_overlay_create(), from the fragment's text, and with
+ * @isolated only the servers in @fragment: the home's own MCP servers and
+ * plugins are left out, and so is its folder trust, so grok does not read
+ * the MCP servers, hooks or settings of the folder it runs in.
+ */
+gchar *
+ai_grok_home_overlay_create_full(
+    const gchar  *source_home,
+    const gchar  *fragment,
+    gboolean      isolated,
+    GError      **error
+);
+
+/*
  * Removes an overlay created by ai_grok_home_overlay_create(), with
  * everything grok made inside it.
  *

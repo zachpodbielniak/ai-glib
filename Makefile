@@ -206,6 +206,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-tool-endpoint.c \
 	$(SRCDIR)/core/ai-tool-endpoint-consumer.c \
 	$(SRCDIR)/core/ai-mcp-config.c \
+	$(SRCDIR)/core/ai-config-text.c \
 	$(SRCDIR)/core/ai-prompt-scorer.c \
 	$(SRCDIR)/view/ai-style.c \
 	$(SRCDIR)/view/ai-tool-call.c \

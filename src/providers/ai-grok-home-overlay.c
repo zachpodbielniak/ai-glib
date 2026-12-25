@@ -20,6 +20,8 @@
 
 #include <json-glib/json-glib.h>
 
+#include "core/ai-config-text-private.h"
+
 /* The one file the overlay owns rather than links. */
 #define GROK_CONFIG_NAME "config.toml"
 
@@ -31,6 +33,21 @@
 /* Where grok keeps its conversations, and its login. */
 #define GROK_SESSIONS_NAME "sessions"
 #define GROK_AUTH_NAME "auth.json"
+
+/*
+ * What an isolated overlay leaves behind.  A plugin brings MCP servers of
+ * its own, and the trust store is where a folder's .mcp.json, .grok and
+ * .claude hooks are allowed to run: without it no folder is trusted.
+ */
+static const gchar * const grok_isolated_skips[] = {
+    "trusted_folders.toml", "trusted_folders.toml.lock",
+    "plugins", "installed-plugins", NULL
+};
+
+/* The config.toml tables that name MCP servers or lift folder trust. */
+static const gchar * const grok_isolated_tables[] = {
+    "mcp_servers", "plugins", "folder_trust", NULL
+};
 
 /* Far above any login grok writes; a bound on what is read back. */
 #define GROK_AUTH_MAX (1024 * 1024)
@@ -54,19 +71,21 @@ grok_default_home(void)
 /*
  * Writes the overlay's config.toml: the source config, then the
  * fragment.  A missing source config is not an error -- a fresh grok
- * install has none, and the fragment alone is a valid config.
+ * install has none, and the fragment alone is a valid config.  With
+ * @isolated the source's own MCP servers are left out; a config that
+ * cannot be followed far enough to do that is an error, not a copy.
  */
 static gboolean
 grok_overlay_write_config(
     const gchar  *overlay,
     const gchar  *source_home,
-    const gchar  *fragment_path,
+    const gchar  *fragment,
+    gboolean      isolated,
     GError      **error
 ){
     g_autofree gchar *source_config = NULL;
     g_autofree gchar *dest_config = NULL;
     g_autofree gchar *base = NULL;
-    g_autofree gchar *fragment = NULL;
     g_autoptr(GString) out = NULL;
 
     source_config = g_build_filename(source_home, GROK_CONFIG_NAME, NULL);
@@ -75,6 +94,19 @@ grok_overlay_write_config(
 
     if (g_file_get_contents(source_config, &base, NULL, NULL))
     {
+        if (isolated)
+        {
+            gchar *kept = ai_config_toml_drop(base, grok_isolated_tables,
+                                              error);
+
+            if (kept == NULL)
+            {
+                g_prefix_error(error, "%s: ", source_config);
+                return FALSE;
+            }
+            g_free(base);
+            base = kept;
+        }
         g_string_append(out, base);
         if (out->len > 0 && out->str[out->len - 1] != '\n')
         {
@@ -82,13 +114,8 @@ grok_overlay_write_config(
         }
     }
 
-    if (fragment_path != NULL && fragment_path[0] != '\0')
+    if (fragment != NULL && fragment[0] != '\0')
     {
-        if (!g_file_get_contents(fragment_path, &fragment, NULL, error))
-        {
-            return FALSE;
-        }
-
         g_string_append_c(out, '\n');
         g_string_append(out, fragment);
         if (out->len > 0 && out->str[out->len - 1] != '\n')
@@ -104,6 +131,22 @@ gchar *
 ai_grok_home_overlay_create(
     const gchar  *source_home,
     const gchar  *config_fragment_path,
+    GError      **error
+){
+    g_autofree gchar *fragment = NULL;
+
+    if (config_fragment_path != NULL && config_fragment_path[0] != '\0' &&
+        !g_file_get_contents(config_fragment_path, &fragment, NULL, error))
+        return NULL;
+    return ai_grok_home_overlay_create_full(source_home, fragment, FALSE,
+                                            error);
+}
+
+gchar *
+ai_grok_home_overlay_create_full(
+    const gchar  *source_home,
+    const gchar  *fragment,
+    gboolean      isolated,
     GError      **error
 ){
     g_autofree gchar *home = NULL;
@@ -166,6 +209,10 @@ ai_grok_home_overlay_create(
             {
                 continue;
             }
+            if (isolated && g_strv_contains(grok_isolated_skips, name))
+            {
+                continue;
+            }
 
             target = g_build_filename(home, name, NULL);
             link = g_build_filename(overlay, name, NULL);
@@ -181,7 +228,7 @@ ai_grok_home_overlay_create(
         }
     }
 
-    if (!grok_overlay_write_config(overlay, home, config_fragment_path,
+    if (!grok_overlay_write_config(overlay, home, fragment, isolated,
                                    error))
     {
         ai_grok_home_overlay_destroy(overlay, home);

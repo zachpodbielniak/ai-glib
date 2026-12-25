@@ -36,6 +36,9 @@ gboolean ai_cli_client_check_tools_internal(AiCliClient *self, GError **error);
 /* Whether an argv builder applies its confine-tools mapping: the switch
  * is set and tools-disabled (stricter) is not. */
 gboolean ai_cli_client_confined_internal(AiCliClient *self);
+/* Whether the CLI's own MCP sources must be left out: confined, or
+ * exclusive-mcp-config names the one file to use. */
+gboolean ai_cli_client_mcp_isolated_internal(AiCliClient *self);
 GList *ai_cli_client_messages_for_images(AiCliClient *self, GList *messages);
 gchar *ai_cli_image_user_event(GList *messages, const gchar *text);
 gchar *ai_cli_user_event(GList *messages, const gchar *text, const gchar *uuid);

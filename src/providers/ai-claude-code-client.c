@@ -602,29 +602,26 @@ emit_permission_args(AiClaudeCodeClient *self, GPtrArray *args)
 }
 
 /*
- * The MCP servers a confined session keeps (#AiCliClient:confine-tools):
- * the working directory's `.mcp.json` -- which claude would otherwise
- * find by itself, and --strict-mcp-config would drop -- and the client's
- * own mcp-config-path.  Every other source (the user's ~/.claude.json,
- * plugins, settings files) is dropped by --strict-mcp-config: a server
- * there is a host process the operator configured for their own use,
- * and its tools would reach the machine the confinement is keeping the
- * agent off.  Checked against claude 2.1.346: the session lists exactly
- * the servers named here.  Called on the turn's thread (the argv
- * builder's), so the existence check is not on anybody's loop.
+ * The MCP servers of a session whose sources are the host's alone
+ * (#AiCliClient:exclusive-mcp-config, #AiCliClient:confine-tools): the
+ * exclusive file and the client's own mcp-config-path.  --strict-mcp-config
+ * drops every other source.  The working directory's `.mcp.json` is one of
+ * those and is never named here: a confined agent writes that file from
+ * inside its computer, and claude would start what it names on this
+ * machine.  Checked against claude 2.1.355: the session lists exactly the
+ * servers in the files named here.
  */
 static void
-emit_confined_mcp_args(AiClaudeCodeClient *self, GPtrArray *args)
+emit_isolated_mcp_args(AiClaudeCodeClient *self, GPtrArray *args)
 {
-    const gchar *cwd = ai_cli_client_get_working_directory(AI_CLI_CLIENT(self));
-    g_autofree gchar *workspace_mcp = g_build_filename(
-        cwd != NULL && cwd[0] != '\0' ? cwd : ".", ".mcp.json", NULL);
+    const gchar *exclusive =
+        ai_cli_client_get_exclusive_mcp_config(AI_CLI_CLIENT(self));
 
     g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
-    if (g_file_test(workspace_mcp, G_FILE_TEST_IS_REGULAR))
+    if (exclusive != NULL)
     {
         g_ptr_array_add(args, g_strdup("--mcp-config"));
-        g_ptr_array_add(args, g_steal_pointer(&workspace_mcp));
+        g_ptr_array_add(args, g_strdup(exclusive));
     }
     if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
     {
@@ -666,9 +663,9 @@ emit_tool_access_args(AiClaudeCodeClient *self, GPtrArray *args)
     /* Tool access: skip-permissions, or a permission mode and allow-lists. */
     emit_permission_args(self, args);
 
-    if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    if (ai_cli_client_mcp_isolated_internal(AI_CLI_CLIENT(self)))
     {
-        emit_confined_mcp_args(self, args);
+        emit_isolated_mcp_args(self, args);
         return;
     }
 
@@ -883,7 +880,22 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
     }
     else
         emit_value_flag(args, "--settings", self->settings);
-    emit_value_flag(args, "--setting-sources", self->setting_sources);
+    if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * The project's and the local settings are files in the working
+         * directory, which a confined agent writes: their hooks, and the
+         * skills, commands and agents beside them, are commands claude
+         * runs on this machine.  Emitted even when nothing is left, since
+         * leaving the flag out means every source.  --settings, the host's
+         * own, is not one of these sources and still applies.
+         */
+        g_ptr_array_add(args, g_strdup("--setting-sources"));
+        g_ptr_array_add(args, g_strdup(
+            ai_claude_confined_setting_sources(self->setting_sources)));
+    }
+    else
+        emit_value_flag(args, "--setting-sources", self->setting_sources);
     emit_value_flag(args, "--autocompact", self->autocompact);
 
     emit_list_flag(args, "--betas", self->betas);
@@ -904,10 +916,11 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
         g_ptr_array_add(args, g_strdup(buf));
     }
 
-    /* Tools off and confined emit it themselves (emit_tool_access_args). */
+    /* Tools off, confined and an exclusive MCP config emit it themselves
+     * (emit_tool_access_args). */
     if (self->strict_mcp_config &&
         !ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) &&
-        !ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+        !ai_cli_client_mcp_isolated_internal(AI_CLI_CLIENT(self)))
         g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
 
     /* Tools off also turns off every slash command and skill. */

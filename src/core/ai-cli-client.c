@@ -280,6 +280,7 @@ typedef struct
     gint     *cgroup_procs;
     gboolean  tools_disabled;  /* run with no tools, or refuse to run */
     gboolean  confine_tools;   /* no host shell/file tools, or refuse */
+    gchar    *exclusive_mcp;   /* the only MCP config file, or NULL */
     /*
      * Strong refs on every subprocess spawn returned. Dispose steals
      * the array and kills the live ones from a worker. The lock covers
@@ -381,6 +382,7 @@ enum
     PROP_TURN_SUFFIX,
     PROP_TOOLS_DISABLED,
     PROP_CONFINE_TOOLS,
+    PROP_EXCLUSIVE_MCP_CONFIG,
     N_PROPS
 };
 
@@ -509,6 +511,7 @@ ai_cli_client_finalize(GObject *object)
     g_clear_pointer(&priv->environment, g_hash_table_destroy);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     g_clear_pointer(&priv->config_dir, g_free);
+    g_clear_pointer(&priv->exclusive_mcp, g_free);
     g_clear_pointer(&priv->cgroup_procs, cgroup_procs_release);
 
     G_OBJECT_CLASS(ai_cli_client_parent_class)->finalize(object);
@@ -576,6 +579,9 @@ ai_cli_client_get_property(
             break;
         case PROP_CONFINE_TOOLS:
             g_value_set_boolean(value, priv->confine_tools);
+            break;
+        case PROP_EXCLUSIVE_MCP_CONFIG:
+            g_value_set_string(value, priv->exclusive_mcp);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -655,6 +661,10 @@ ai_cli_client_set_property(
         case PROP_CONFINE_TOOLS:
             ai_cli_client_set_confine_tools(AI_CLI_CLIENT(object),
                                             g_value_get_boolean(value));
+            break;
+        case PROP_EXCLUSIVE_MCP_CONFIG:
+            ai_cli_client_set_exclusive_mcp_config(self,
+                                                   g_value_get_string(value));
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -994,10 +1004,13 @@ ai_cli_client_class_init(AiCliClientClass *klass)
      * not on the machine the CLI runs on.
      *
      * Unlike #AiCliClient:tools-disabled the model keeps tools: the MCP
-     * servers named by the session (for Claude Code, the working
-     * directory's `.mcp.json` and the client's own MCP config; every
-     * other MCP source is dropped).  Each class maps the switch to its
-     * CLI's own static flags; docs/confine-tools.org lists them.
+     * servers its host named, in #AiCliClient:exclusive-mcp-config and in
+     * the client's own endpoint or MCP config.  Every other MCP source is
+     * dropped, and so is every setting, hook, skill, command and agent the
+     * working directory holds: the agent writes that directory from its
+     * computer, and the CLI would run what it finds there on this machine.
+     * Each class maps the switch to its CLI's own static flags;
+     * docs/confine-tools.org lists them.
      *
      * Only a class that can guarantee it honours this
      * (ai_cli_client_can_confine_tools()) runs with it set; any other
@@ -1016,6 +1029,36 @@ ai_cli_client_class_init(AiCliClientClass *klass)
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
                              G_PARAM_EXPLICIT_NOTIFY);
+
+    /**
+     * AiCliClient:exclusive-mcp-config:
+     *
+     * The absolute path of a `{"mcpServers": {...}}` file that is the
+     * CLI's only MCP configuration, or %NULL.
+     *
+     * With it set the CLI's own sources are left out: the working
+     * directory's (`.mcp.json`, `.grok/config.toml`, `opencode.json`, a
+     * trusted project's `.codex/config.toml`) and the user's.  Claude Code
+     * and claude-tmux read the file themselves; for every other CLI the
+     * host translates it with ai_mcp_config_endpoint_for() and applies the
+     * endpoint, and this property is what makes that endpoint the only
+     * one.  An endpoint or MCP config the host set on the client is still
+     * used: this is about files the CLI finds by itself.
+     *
+     * Cursor, Antigravity and ACP agents have no switch that leaves their
+     * own configuration out, so there only the host's half is kept.  A
+     * path that is not absolute refuses every run.  See
+     * docs/confine-tools.org.
+     *
+     * Since: 0.28.0
+     */
+    properties[PROP_EXCLUSIVE_MCP_CONFIG] =
+        g_param_spec_string("exclusive-mcp-config",
+                            "Exclusive MCP Config",
+                            "The only MCP configuration file the CLI may use",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+                            G_PARAM_EXPLICIT_NOTIFY);
 
     g_object_class_install_properties(object_class, N_PROPS, properties);
 
@@ -6529,6 +6572,16 @@ ai_cli_client_check_tools_internal(
     AiCliClientPrivate *priv;
 
     priv = ai_cli_client_get_instance_private(self);
+    if (priv->exclusive_mcp != NULL && !g_path_is_absolute(priv->exclusive_mcp))
+    {
+        /* The CLI runs in the working directory, where a relative name
+         * would be the agent's file. */
+        g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                    "%s was not started: exclusive-mcp-config '%s' is not an "
+                    "absolute path",
+                    G_OBJECT_TYPE_NAME(self), priv->exclusive_mcp);
+        return FALSE;
+    }
     if (priv->tools_disabled)
     {
         /* Stricter than confinement, so it decides alone when set. */
@@ -6650,6 +6703,69 @@ ai_cli_client_set_confine_tools(
         return;
     priv->confine_tools = confine;
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_CONFINE_TOOLS]);
+}
+
+/*
+ * ai_cli_client_mcp_isolated_internal:
+ *
+ * Whether the CLI must be kept to the MCP servers its host named: the
+ * host gave it one configuration file, or confined its tools.
+ */
+gboolean
+ai_cli_client_mcp_isolated_internal(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->exclusive_mcp != NULL || ai_cli_client_confined_internal(self);
+}
+
+/**
+ * ai_cli_client_get_exclusive_mcp_config:
+ * @self: an #AiCliClient
+ *
+ * Gets #AiCliClient:exclusive-mcp-config.
+ *
+ * Returns: (transfer none) (nullable) (type filename): the path, or %NULL
+ *
+ * Since: 0.28.0
+ */
+const gchar *
+ai_cli_client_get_exclusive_mcp_config(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->exclusive_mcp;
+}
+
+/**
+ * ai_cli_client_set_exclusive_mcp_config:
+ * @self: an #AiCliClient
+ * @path: (nullable) (type filename): an absolute path, or %NULL for none
+ *
+ * Sets #AiCliClient:exclusive-mcp-config.  An empty string is %NULL.
+ *
+ * Since: 0.28.0
+ */
+void
+ai_cli_client_set_exclusive_mcp_config(
+    AiCliClient *self,
+    const gchar *path
+){
+    AiCliClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+    priv = ai_cli_client_get_instance_private(self);
+    if (path != NULL && path[0] == '\0')
+        path = NULL;
+    if (g_strcmp0(priv->exclusive_mcp, path) == 0)
+        return;
+    g_free(priv->exclusive_mcp);
+    priv->exclusive_mcp = g_strdup(path);
+    g_object_notify_by_pspec(G_OBJECT(self),
+                             properties[PROP_EXCLUSIVE_MCP_CONFIG]);
 }
 
 /*

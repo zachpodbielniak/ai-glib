@@ -4,6 +4,15 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* Unreleased
+
+** Added
+- =AiCliClient:exclusive-mcp-config=: the one MCP configuration file a CLI may use; its own sources are left out (VENTURE #1030).
+
+** Changed
+- =AiCliClient:confine-tools= takes nothing from the working directory: no =.mcp.json=, and for Claude Code no project or local settings, hooks, skills, commands or agents (VENTURE #1030).  A host that relied on the workspace's =.mcp.json= names its file with =exclusive-mcp-config=.
+- Confined Grok Build and OpenCode no longer start the user's own MCP servers.
+
 * 0.27.0 - 2026-12-24
 
 ** Added

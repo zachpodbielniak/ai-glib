@@ -2422,7 +2422,7 @@ ai_claude_tmux_client_build_session_argv(
     return ai_claude_tmux_client_build_session_argv_full(
         tmux_bin, socket_name, session_name, cwd, claude_exec_path,
         resuming_existing_session, session_id, settings_path, model, effort,
-        skip_permissions, mcp_config_path, permission_mode, FALSE, FALSE);
+        skip_permissions, mcp_config_path, permission_mode, FALSE, FALSE, NULL);
 }
 
 /*
@@ -2450,7 +2450,8 @@ ai_claude_tmux_client_build_session_argv_full(
     const gchar *mcp_config_path,
     const gchar *permission_mode,
     gboolean     tools_disabled,
-    gboolean     confine_tools
+    gboolean     confine_tools,
+    const gchar *exclusive_mcp_config
 ){
     GPtrArray *argv = g_ptr_array_new_with_free_func(g_free);
     g_autofree gchar *program = NULL;
@@ -2549,29 +2550,32 @@ ai_claude_tmux_client_build_session_argv_full(
          * Confined (#AiCliClient:confine-tools), as the claude-code
          * client: the built-ins cut to ToolSearch and TodoWrite, the
          * shell, file and fetch tools named again in --disallowedTools,
-         * and the MCP servers limited to the workspace's .mcp.json and
-         * the session's own config -- --strict-mcp-config drops the rest,
-         * the workspace file included, so it is named here.  The deny
-         * rules go in the settings file and the prompt through
+         * and nothing taken from the working directory, which the agent
+         * writes: no project or local settings (hooks, skills, commands,
+         * agents), and below no `.mcp.json`.  The deny rules go in the
+         * settings file and the prompt through
          * ai_claude_tmux_client_guard_prompt(), which keeps a pasted "!"
          * from reaching the TUI's own shell.
          */
-        g_autofree gchar *workspace_mcp = g_build_filename(
-            cwd != NULL && cwd[0] != '\0' ? cwd : ".", ".mcp.json", NULL);
-
         g_ptr_array_add(argv, g_strdup("--tools"));
         g_ptr_array_add(argv, g_strdup(AI_CLAUDE_CONFINE_TOOLS));
         g_ptr_array_add(argv, g_strdup("--disallowedTools"));
         g_ptr_array_add(argv, g_strdup(AI_CLAUDE_CONFINE_DISALLOWED));
-        g_ptr_array_add(argv, g_strdup("--strict-mcp-config"));
-        if (g_file_test(workspace_mcp, G_FILE_TEST_IS_REGULAR))
-        {
-            g_ptr_array_add(argv, g_strdup("--mcp-config"));
-            g_ptr_array_add(argv, g_steal_pointer(&workspace_mcp));
-        }
+        g_ptr_array_add(argv, g_strdup("--setting-sources"));
+        g_ptr_array_add(argv, g_strdup(ai_claude_confined_setting_sources(NULL)));
     }
-    /* Additive, like the claude-code client: no --strict-mcp-config, so
-     * the workspace's own servers survive (unless confined, above). */
+    if (confine_tools || exclusive_mcp_config != NULL)
+    {
+        /* Only the servers named here; every other source is dropped. */
+        g_ptr_array_add(argv, g_strdup("--strict-mcp-config"));
+    }
+    if (exclusive_mcp_config != NULL)
+    {
+        g_ptr_array_add(argv, g_strdup("--mcp-config"));
+        g_ptr_array_add(argv, g_strdup(exclusive_mcp_config));
+    }
+    /* Additive, like the claude-code client: without --strict-mcp-config
+     * (above) the workspace's own servers survive. */
     if (mcp_config_path != NULL && mcp_config_path[0] != '\0')
     {
         g_ptr_array_add(argv, g_strdup("--mcp-config"));
@@ -3033,7 +3037,8 @@ ai_claude_tmux_client_chat_sync_real(
             self->skip_permissions,
             self->mcp_config_path, self->permission_mode,
             ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)),
-            ai_cli_client_confined_internal(AI_CLI_CLIENT(self)));
+            ai_cli_client_confined_internal(AI_CLI_CLIENT(self)),
+            ai_cli_client_get_exclusive_mcp_config(AI_CLI_CLIENT(self)));
         {
             const AiAgentEndpoint *endpoint =
                 ai_cli_client_get_tool_endpoint(AI_CLI_CLIENT(self));

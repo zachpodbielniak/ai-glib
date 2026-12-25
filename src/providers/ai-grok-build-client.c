@@ -73,6 +73,8 @@ struct _AiGrokBuildClient
      * add MCP servers without writing to their home or repository. */
     gchar   *home_overlay;
     gchar   *saved_grok_home;
+    gchar   *overlay_fragment;   /* the endpoint's TOML, for a rebuild */
+    gboolean overlay_isolated;
 };
 
 /*
@@ -412,9 +414,10 @@ emit_permission_args(AiGrokBuildClient *self, GPtrArray *args)
          *
          * The caller's `tools` is ignored -- naming bash there would hand
          * it back -- and its allow and deny rules still apply; a deny
-         * rule beats any allow rule.  MCP servers in the user's own grok
-         * config (or ~/.claude.json) are not removed: grok has no switch
-         * for that, which docs/confine-tools.org states.
+         * rule beats any allow rule.  What grok reads by itself -- MCP
+         * servers, hooks and settings of the working directory, MCP
+         * servers of the user's -- is left out at spawn, by
+         * ai_grok_build_client_spawn().
          */
         static const gchar * const confine_deny[] = {
             "Bash", "Read(/**)", "Edit(/**)", "Grep(/**)", "WebFetch", NULL
@@ -1569,7 +1572,9 @@ typedef struct
 {
     gchar *old_overlay;
     gchar *source_home;
-    gchar *fragment;
+    gchar *fragment;          /* path of the endpoint's file, or NULL */
+    gchar *fragment_text;     /* what it holds, kept for a rebuild */
+    gboolean isolated;        /* leave out the home's own MCP servers */
     gboolean revoke_only;
     gchar *created;
     gboolean host_granted;
@@ -1583,6 +1588,7 @@ grok_overlay_job_free(gpointer data)
     g_free(job->old_overlay);
     g_free(job->source_home);
     g_free(job->fragment);
+    g_free(job->fragment_text);
     g_free(job->created);
     g_free(job);
 }
@@ -1605,6 +1611,7 @@ grok_overlay_job_new(AiGrokBuildClient *self, const gchar *fragment,
     else
         job->source_home = g_strdup(ai_cli_client_get_env(client, "GROK_HOME"));
     job->revoke_only = revoke_only;
+    job->isolated = ai_cli_client_mcp_isolated_internal(client);
     if (!revoke_only)
         job->fragment = g_strdup(fragment);
     return job;
@@ -1639,14 +1646,25 @@ grok_overlay_worker(
         return;
     }
 
-    job->created = ai_grok_home_overlay_create(job->source_home, job->fragment,
-                                               &error);
+    if (job->fragment != NULL && job->fragment[0] != '\0')
+    {
+        if (!g_file_get_contents(job->fragment, &job->fragment_text, NULL,
+                                 &error))
+        {
+            g_task_return_error(task, error);
+            return;
+        }
+        job->host_granted = ai_cli_client_mcp_config_has_host(job->fragment,
+                                                              TRUE);
+    }
+    job->created = ai_grok_home_overlay_create_full(job->source_home,
+                                                    job->fragment_text,
+                                                    job->isolated, &error);
     if (job->created == NULL)
     {
         g_task_return_error(task, error);
         return;
     }
-    job->host_granted = ai_cli_client_mcp_config_has_host(job->fragment, TRUE);
     g_task_return_boolean(task, TRUE);
 }
 
@@ -1667,6 +1685,14 @@ grok_overlay_commit_old(AiGrokBuildClient *self, GrokOverlayJob *job)
     g_clear_pointer(&self->saved_grok_home, g_free);
 }
 
+/* An endpoint was applied or revoked: what a rebuild adds is its text. */
+static void
+grok_overlay_keep_fragment(AiGrokBuildClient *self, GrokOverlayJob *job)
+{
+    g_free(self->overlay_fragment);
+    self->overlay_fragment = g_strdup(job->fragment_text);
+}
+
 static void
 grok_overlay_commit_new(AiGrokBuildClient *self, GrokOverlayJob *job)
 {
@@ -1677,6 +1703,7 @@ grok_overlay_commit_new(AiGrokBuildClient *self, GrokOverlayJob *job)
 
     self->saved_grok_home = g_strdup(job->source_home);
     self->home_overlay = g_steal_pointer(&job->created);
+    self->overlay_isolated = job->isolated;
     ai_cli_client_set_env(client, "GROK_HOME", self->home_overlay);
     self->host_mcp_granted = job->host_granted;
 }
@@ -1717,6 +1744,88 @@ grok_overlay_destroy_in_background(
 }
 
 /*
+ * The overlay a launch needs, whatever was set since the last endpoint
+ * was applied: isolated when the client is (confined, or given an
+ * exclusive MCP config), and there at all even when no endpoint ever was.
+ * The home it stands for is the one the client's environment names now, so
+ * an account chosen after the overlay was made is not run without it.
+ *
+ * On the launching thread, and once per change: a few links and one small
+ * file.  FALSE refuses the launch.
+ */
+static gboolean
+grok_overlay_ensure(AiGrokBuildClient *self, GError **error)
+{
+    AiCliClient *client = AI_CLI_CLIENT(self);
+    gboolean isolated = ai_cli_client_mcp_isolated_internal(client);
+    const gchar *home = ai_cli_client_get_env(client, "GROK_HOME");
+    GrokOverlayJob *job;
+    GTask *task;
+    gboolean ok;
+
+    if (self->home_overlay == NULL && !isolated)
+        return TRUE;
+    if (self->home_overlay != NULL && self->overlay_isolated == isolated &&
+        g_strcmp0(home, self->home_overlay) == 0)
+        return TRUE;
+
+    if (self->home_overlay != NULL && g_strcmp0(home, self->home_overlay) != 0)
+    {
+        /* Another account: the old overlay goes with the home it was made
+         * from, so a login renewed in it is not saved into the new one. */
+        grok_overlay_destroy_in_background(self->home_overlay,
+                                           self->saved_grok_home);
+        g_clear_pointer(&self->home_overlay, g_free);
+        g_clear_pointer(&self->saved_grok_home, g_free);
+    }
+    job = grok_overlay_job_new(self, NULL,
+                               !isolated && self->overlay_fragment == NULL);
+    job->fragment_text = g_strdup(self->overlay_fragment);
+    job->host_granted = self->host_mcp_granted;
+    task = g_task_new(NULL, NULL, NULL, NULL);
+    g_task_set_task_data(task, job, grok_overlay_job_free);
+    g_task_run_in_thread_sync(task, grok_overlay_worker);
+    ok = g_task_propagate_boolean(task, error);
+    grok_overlay_commit_old(self, job);
+    if (ok)
+        grok_overlay_commit_new(self, job);
+    g_object_unref(task);
+    return ok;
+}
+
+/*
+ * grok, with the overlay the client's settings need.  Isolated, folder
+ * trust is also switched on by name, over a config that turned it off, and
+ * the MCP servers of ~/.claude.json and Cursor's files are left out: those
+ * live in $HOME, which the overlay does not stand for.  Checked against
+ * grok 1.0.116 with MCP servers and hooks planted in every one of these
+ * places: none was started, and the endpoint's were.
+ */
+static GSubprocess *
+ai_grok_build_client_spawn(
+    AiCliClient          *client,
+    const gchar * const  *argv,
+    GSubprocessFlags      flags,
+    GError              **error
+){
+    g_autoptr(GSubprocessLauncher) launcher = NULL;
+
+    if (!grok_overlay_ensure(AI_GROK_BUILD_CLIENT(client), error))
+    {
+        g_prefix_error(error, "grok was not started: ");
+        return NULL;
+    }
+    launcher = ai_cli_client_create_launcher(client, flags);
+    if (ai_cli_client_mcp_isolated_internal(client))
+    {
+        g_subprocess_launcher_setenv(launcher, "GROK_FOLDER_TRUST", "1", TRUE);
+        g_subprocess_launcher_setenv(launcher, "GROK_CLAUDE_MCPS_ENABLED", "0", TRUE);
+        g_subprocess_launcher_setenv(launcher, "GROK_CURSOR_MCPS_ENABLED", "0", TRUE);
+    }
+    return ai_cli_launcher_spawnv(launcher, argv, error);
+}
+
+/*
  * Destructor — free instance data.
  */
 static void
@@ -1732,6 +1841,7 @@ ai_grok_build_client_finalize(GObject *object)
     g_free(self->sandbox);
     g_free(self->agent);
     g_free(self->rules);
+    g_free(self->overlay_fragment);
 
     /*
      * An overlay outliving the client would leak a directory per run.
@@ -1796,6 +1906,7 @@ ai_grok_build_client_endpoint_applied(
     grok_overlay_commit_old(self, job);
     if (ok)
         grok_overlay_commit_new(self, job);
+    grok_overlay_keep_fragment(self, job);
     g_object_unref(task);
     return ok;
 }
@@ -1843,6 +1954,7 @@ ai_grok_build_client_prepare_overlay_finish(
     grok_overlay_commit_old(client, job);
     if (ok)
         grok_overlay_commit_new(client, job);
+    grok_overlay_keep_fragment(client, job);
     return ok;
 }
 
@@ -1941,6 +2053,7 @@ ai_grok_build_client_class_init(AiGrokBuildClientClass *klass)
     cli_class->can_confine_tools = TRUE;
     cli_class->build_argv          = ai_grok_build_client_build_argv;
     cli_class->build_stdin         = ai_grok_build_client_build_stdin;
+    cli_class->spawn               = ai_grok_build_client_spawn;
     cli_class->parse_json_output   = ai_grok_build_client_parse_json_output;
     cli_class->parse_stream_line   = ai_grok_build_client_parse_stream_line;
     cli_class->parse_stream_events = ai_grok_build_client_parse_stream_events;

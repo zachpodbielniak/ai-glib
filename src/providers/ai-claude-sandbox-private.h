@@ -127,6 +127,35 @@ static const gchar * const AI_CLAUDE_CONFINE_DENY[] = {
 };
 
 /*
+ * ai_claude_confined_setting_sources:
+ * @wanted: (nullable): the caller's --setting-sources, or %NULL for all
+ *
+ * What a confined claude may load of @wanted: the user's settings at most.
+ * `project` and `local` are files in the working directory, which the
+ * agent writes.  Checked against claude 2.1.355: with `user` alone, or an
+ * empty value, no hook, skill, command or agent of the working directory
+ * is loaded.
+ *
+ * Returns: the flag's value; "" loads no settings file
+ */
+static inline const gchar *
+ai_claude_confined_setting_sources(const gchar *wanted)
+{
+    g_auto(GStrv) parts = NULL;
+    guint i;
+
+    if (wanted == NULL || *wanted == '\0')
+        return "user";
+    parts = g_strsplit(wanted, ",", -1);
+    for (i = 0; parts[i] != NULL; i++)
+    {
+        if (g_str_equal(g_strstrip(parts[i]), "user"))
+            return "user";
+    }
+    return "";
+}
+
+/*
  * ai_claude_deny_settings:
  * @settings: (nullable): the --settings value: inline JSON, a file path,
  *   or %NULL

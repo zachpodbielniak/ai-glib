@@ -306,6 +306,15 @@ ai_cli_client_set_confine_tools(
     gboolean     confine
 );
 
+const gchar *
+ai_cli_client_get_exclusive_mcp_config(AiCliClient *self);
+
+void
+ai_cli_client_set_exclusive_mcp_config(
+    AiCliClient *self,
+    const gchar *path
+);
+
 void
 ai_cli_client_set_tools_disabled(
     AiCliClient *self,
