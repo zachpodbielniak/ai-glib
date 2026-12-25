@@ -156,6 +156,96 @@ static void test_exec_long_context_unknown(void)
     }
 }
 
+/* One exec run of @thread: what turn.completed says it has used so far. */
+static AiResponse *
+run_thread(AiCodexCliClient *client, const gchar *thread, gint input,
+           gint cached, gint output)
+{
+    g_autoptr(GError) error = NULL;
+    AiResponse *response;
+    g_autofree gchar *json = g_strdup_printf(
+        "{\"type\":\"thread.started\",\"thread_id\":\"%s\"}\n"
+        "{\"type\":\"turn.started\"}\n"
+        "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":%d,"
+        "\"cached_input_tokens\":%d,\"output_tokens\":%d}}\n",
+        thread, input, cached, output);
+
+    response = AI_CLI_CLIENT_GET_CLASS(client)->parse_json_output(
+        AI_CLI_CLIENT(client), json, &error);
+    g_assert_no_error(error);
+    return response;
+}
+
+static void
+assert_used(AiResponse *response, gint input, gint cached, gint output, gint64 micros)
+{
+    AiUsage *usage = ai_response_get_usage(response);
+
+    g_assert_nonnull(usage);
+    g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, input);
+    g_assert_cmpint(ai_usage_get_cache_read_tokens(usage), ==, cached);
+    g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, output);
+    g_assert_cmpint(ai_response_get_cost_micros(response), ==, micros);
+}
+
+/*
+ * exec reports the thread's running total, so a turn is the difference
+ * (the figures are the ones a real codex reported for requests of 700,
+ * 1100 and 1300 input tokens).  The total outlives the client, which a
+ * host rebuilds between turns; a thread resumed with none is unknown for
+ * one turn; two threads do not mix; and the long-context rule is asked of
+ * the turn, not of the total.
+ */
+static void test_exec_usage_is_the_turns(void)
+{
+    g_autoptr(AiCodexCliClient) a = ai_codex_cli_client_new();
+    g_autoptr(AiCodexCliClient) b = ai_codex_cli_client_new();
+    g_autoptr(AiCodexCliClient) other = ai_codex_cli_client_new();
+    g_autoptr(AiCodexCliClient) last = ai_codex_cli_client_new();
+    g_autoptr(AiResponse) r1 = NULL;
+    g_autoptr(AiResponse) r2 = NULL;
+    g_autoptr(AiResponse) r3 = NULL;
+    g_autoptr(AiResponse) r4 = NULL;
+    g_autoptr(AiResponse) o1 = NULL;
+    g_autoptr(AiResponse) o2 = NULL;
+    g_autoptr(AiResponse) o3 = NULL;
+    g_autoptr(AiResponse) l1 = NULL;
+    g_autoptr(AiResponse) again = NULL;
+
+    r1 = run_thread(a, "sum-1", 700, 0, 10);
+    assert_used(r1, 700, 0, 10, 7500);
+    o1 = run_thread(other, "sum-2", 50, 0, 5);
+    assert_used(o1, 50, 0, 5, 750);
+    r2 = run_thread(a, "sum-1", 1800, 600, 30);
+    assert_used(r2, 1100, 600, 20, 6600);
+
+    /* A new client on the same thread, as after a model swap. */
+    ai_cli_client_set_session_id(AI_CLI_CLIENT(b), "sum-1");
+    r3 = run_thread(b, "sum-1", 271000, 600, 40);
+    assert_used(r3, 269200, 0, 10, 2692500);
+    /* The total is past 272,000; this turn is not. */
+    r4 = run_thread(b, "sum-1", 273000, 600, 50);
+    assert_used(r4, 2000, 0, 10, 20500);
+
+    /* Resumed with nothing known: no usage, and the next turn is right. */
+    ai_cli_client_set_session_id(AI_CLI_CLIENT(other), "sum-elsewhere");
+    o2 = run_thread(other, "sum-elsewhere", 5000, 0, 500);
+    g_assert_null(ai_response_get_usage(o2));
+    g_assert_cmpint(ai_response_get_cost_micros(o2), ==, -1);
+    o3 = run_thread(other, "sum-elsewhere", 5100, 0, 510);
+    assert_used(o3, 100, 0, 10, 1500);
+
+    /* `resume --last` names no thread before it starts. */
+    g_object_set(last, "continue-session", TRUE, NULL);
+    l1 = run_thread(last, "sum-last", 9000, 0, 9);
+    g_assert_null(ai_response_get_usage(l1));
+
+    /* Asked for one thread and given a new one: all of it is this turn's. */
+    ai_cli_client_set_session_id(AI_CLI_CLIENT(a), "sum-gone");
+    again = run_thread(a, "sum-new", 40, 0, 4);
+    assert_used(again, 40, 0, 4, 600);
+}
+
 static void test_unpriced_model_omits_cost(void)
 {
     g_autoptr(AiCodexCliClient) c = ai_codex_cli_client_new();
@@ -995,6 +1085,7 @@ int main(int argc, char **argv)
     g_test_add_func("/codex/parse", test_parse);
     g_test_add_func("/codex/astra-cost", test_astra_usage_event_cost);
     g_test_add_func("/codex/exec-long-context-unknown", test_exec_long_context_unknown);
+    g_test_add_func("/codex-cli/exec-usage-is-the-turns", test_exec_usage_is_the_turns);
     g_test_add_func("/codex/unpriced", test_unpriced_model_omits_cost);
     g_test_add_func("/codex/malformed", test_malformed);
     g_test_add_data_func("/codex/process/sync", GINT_TO_POINTER(0), test_subprocess);

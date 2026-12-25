@@ -810,9 +810,9 @@ static const CodexPrice CODEX_PRICES[] = {
  * long-context rule can be applied to them.
  *
  * Without @one_request they are a turn's sum over every request it made
- * (exec's turn.completed).  A sum no larger than the threshold has no
- * request above it, so it is priced exactly at the base rates.  A larger
- * sum cannot be priced: it may be several short requests or one long one,
+ * (the difference exec's turn.completed makes, see codex_run_usage()).  A
+ * sum no larger than the threshold has no request above it, so it is
+ * priced exactly at the base rates.  A larger sum cannot be priced: it may be several short requests or one long one,
  * and the two differ by up to 2x.  That is -1, unknown, rather than a
  * figure that is wrong in a direction nobody can tell (VENTURE #838).
  */
@@ -844,6 +844,123 @@ codex_cost_micros(const gchar *model, gint input_tokens, gint cached_tokens,
              + (gint64)output_tokens * p->output_per_mtok;
     }
     return -1;
+}
+
+/* What codex counted, as it counts it: input includes the cached part. */
+typedef struct
+{
+	gint input;
+	gint cached;
+	gint cache_write;
+	gint output;
+} CodexTokens;
+
+/*
+ * What exec has reported for each thread so far.
+ *
+ * turn.completed carries the thread's running total, not the turn's own
+ * figures (codex 0.171.0-alpha.13.2: requests of 700, 1100 and 1300 input
+ * tokens in three resumed turns are reported as 700, 1800 and 3100), so a
+ * turn's usage is the difference from the last one.  Kept by thread and
+ * for the process rather than on the client, because a host rebuilds its
+ * client between two turns of one conversation.
+ *
+ * Read and written under the lock: two clients may run at once.
+ */
+G_LOCK_DEFINE_STATIC(codex_totals);
+static GHashTable *codex_totals;        /* thread id -> CodexTokens */
+
+/* One run's thread and what had been counted when it began, on its
+ * response, which is the one object that is per run. */
+typedef struct
+{
+	gchar       *thread;
+	CodexTokens  before;
+	gboolean     known;
+} CodexRunBase;
+
+static void
+codex_run_base_free(gpointer data)
+{
+	CodexRunBase *base = data;
+
+	g_free(base->thread);
+	g_free(base);
+}
+
+static void
+codex_totals_store(const gchar *thread, const CodexTokens *total)
+{
+	G_LOCK(codex_totals);
+	if (codex_totals == NULL)
+		codex_totals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_hash_table_replace(codex_totals, g_strdup(thread),
+	                     g_memdup2(total, sizeof *total));
+	G_UNLOCK(codex_totals);
+}
+
+/*
+ * thread.started: a new thread has counted nothing.  One that was resumed
+ * has the total its last turn here ended on, and when there was none -- a
+ * restarted host, a thread begun elsewhere -- this turn's share of the
+ * next total cannot be told.
+ */
+static void
+codex_run_begin(AiResponse *response, const gchar *thread, gboolean resumed)
+{
+	static const CodexTokens nothing = { 0, 0, 0, 0 };
+	CodexRunBase *base;
+
+	if (response == NULL)
+		return;
+	base = g_new0(CodexRunBase, 1);
+	base->thread = g_strdup(thread);
+	base->known = !resumed;
+	if (resumed)
+	{
+		const CodexTokens *before;
+
+		G_LOCK(codex_totals);
+		before = codex_totals != NULL ? g_hash_table_lookup(codex_totals, thread) : NULL;
+		if (before != NULL)
+		{
+			base->before = *before;
+			base->known = TRUE;
+		}
+		G_UNLOCK(codex_totals);
+	}
+	else
+	{
+		codex_totals_store(thread, &nothing);
+	}
+	g_object_set_data_full(G_OBJECT(response), "ai-codex-run-base", base,
+	                       codex_run_base_free);
+}
+
+/*
+ * @tokens, the total turn.completed reported, made this run's own.  A
+ * total that went down is a count codex began again, and is this run's as
+ * it stands.
+ *
+ * Returns: %FALSE when it is not known what this run used
+ */
+static gboolean
+codex_run_usage(AiResponse *response, CodexTokens *tokens)
+{
+	CodexRunBase *base = g_object_get_data(G_OBJECT(response), "ai-codex-run-base");
+
+	if (base == NULL)
+		return TRUE;
+	codex_totals_store(base->thread, tokens);
+	if (!base->known)
+		return FALSE;
+	if (tokens->input < base->before.input || tokens->output < base->before.output)
+		return TRUE;
+	tokens->input -= base->before.input;
+	tokens->output -= base->before.output;
+	tokens->cached = MAX(tokens->cached - base->before.cached, 0);
+	tokens->cache_write = MAX(tokens->cache_write - base->before.cache_write, 0);
+	return TRUE;
 }
 
 /* The most patch text one changed file contributes. */
@@ -1161,7 +1278,15 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
     if (g_str_equal(type, "thread.started"))
     {
         const gchar *id = ai_json_get_string(obj, "thread_id", NULL);
+        const gchar *session = ai_cli_client_get_session_id(client);
+        gboolean resumed;
+
         if (id == NULL || !*id) goto malformed;
+        /* As build_argv() decides `resume`: by id, or --last with none. */
+        resumed = session != NULL && *session != '\0'
+            ? g_str_equal(session, id)
+            : AI_CODEX_CLI_CLIENT(client)->continue_session;
+        codex_run_begin(response, id, resumed);
         if (ai_cli_client_get_session_persistence(client))
             ai_cli_client_set_session_id(client, id);
     }
@@ -1203,20 +1328,28 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
     else if (g_str_equal(type, "turn.completed"))
     {
         JsonObject *u = ai_json_get_object(obj, "usage");
+        CodexTokens tokens = { 0, 0, 0, 0 };
+
         if (u != NULL)
         {
-            gint input_tokens = usage_tokens(u, "input_tokens");
-            gint cached_tokens = usage_tokens(u, "cached_input_tokens");
-            gint output_tokens = usage_tokens(u, "output_tokens");
+            tokens.input = usage_tokens(u, "input_tokens");
+            tokens.cached = usage_tokens(u, "cached_input_tokens");
+            tokens.cache_write = usage_tokens(u, "cache_write_input_tokens");
+            tokens.output = usage_tokens(u, "output_tokens");
+        }
+        /* No usage at all, rather than a total that is not the turn's,
+         * when the thread's earlier share is not known. */
+        if (u != NULL && codex_run_usage(response, &tokens))
+        {
             gint64 cost = codex_cost_micros(ai_cli_client_get_model(client),
-                                            input_tokens, cached_tokens,
-                                            output_tokens, FALSE);
-            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
+                                            tokens.input, tokens.cached,
+                                            tokens.output, FALSE);
+            g_autoptr(AiUsage) usage = ai_usage_new(tokens.input, tokens.output);
 
             ai_usage_set_cache_tokens(usage,
-                json_object_has_member(u, "cached_input_tokens") ? cached_tokens : -1,
+                json_object_has_member(u, "cached_input_tokens") ? tokens.cached : -1,
                 json_object_has_member(u, "cache_write_input_tokens")
-                    ? usage_tokens(u, "cache_write_input_tokens") : -1);
+                    ? tokens.cache_write : -1);
 
             ai_response_set_usage(response, usage);
             /* -1, not 0, when the model has no published rate: zero would
@@ -2747,6 +2880,20 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 	else if (g_str_equal(method, "thread/tokenUsage/updated"))
 	{
 		JsonObject *last = ai_json_get_object(ai_json_get_object(params, "tokenUsage"), "last");
+		JsonObject *total = ai_json_get_object(ai_json_get_object(params, "tokenUsage"), "total");
+
+		/* Not needed here, where "last" is given; kept for a later exec turn
+		 * of the same thread, which is told the total alone. */
+		if (total != NULL && rpc->thread_id != NULL)
+		{
+			CodexTokens tokens = { 0, 0, 0, 0 };
+
+			tokens.input = usage_tokens(total, "inputTokens");
+			tokens.cached = usage_tokens(total, "cachedInputTokens");
+			tokens.cache_write = usage_tokens(total, "cacheWriteInputTokens");
+			tokens.output = usage_tokens(total, "outputTokens");
+			codex_totals_store(rpc->thread_id, &tokens);
+		}
 
 		if (last != NULL)
 		{

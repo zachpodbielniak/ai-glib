@@ -113,6 +113,15 @@ not inserted into the assistant's prose. Input token counts include cached
 input tokens, as reported by Codex; the library's usage type has no separate
 cache counter or reasoning-token counter.
 
+Codex exec reports the running total of the *thread* in =turn.completed=, so a
+turn's usage is the difference from the total the thread's last turn ended on.
+Totals are kept by thread id for the life of the process, not on the client, so
+a rebuilt client goes on from them. A resumed thread with no such total -- the
+first turn after a restart, or a thread begun elsewhere -- has *no* usage on
+its response and no usage event: the turn's share is not known, and the total
+is not it. The next turn is counted again. app-server names each response's own
+usage and needs none of this.
+
 Codex exec reports token counts and no =total_cost_usd=. Known models are
 priced from published rates; anything else stays unpriced (=-1=), never
 =$0=. =gpt-6-astra= is =$10= per million input tokens, =$1= per million cached
