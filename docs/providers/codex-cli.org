@@ -121,13 +121,14 @@ a rebuilt client goes on from them. Set =usage-file= (since 0.28.0) to a file of
 this library's own and they survive a restart too: a small JSON file, mode 0600,
 with the 500 threads used last. Several clients of one process may share it, two
 processes may not. A resumed thread with no total anywhere -- no such file, a
-damaged one, or a thread begun elsewhere -- has *no* usage on its response and
+damaged one, a count in it that is no whole number, a total above the one codex
+now reports, or a thread begun elsewhere -- has *no* usage on its response and
 no usage event: the turn's share is not known, and the total is not it. The next
 turn is counted again. app-server names each response's own usage and needs none
 of this.
 
 A turn that fails or is cancelled has no response, but may have been paid for.
-=ai_cli_client_dup_failed_usage()= (since 0.28.0) says what it used, until the
+=ai_cli_client_steal_failed_usage()= (since 0.28.0) says what it used, once and until the
 next turn starts. app-server reports usage as each response ends, so what came
 before the failure is there; exec's =turn.failed= names no usage in codex's
 protocol, so a failed exec turn's own share is not known. The thread's next

@@ -441,7 +441,7 @@ ai_grok_build_client_prepare_overlay_finish(
     GError       **error
 );
 
-/* See ai_cli_client_dup_failed_usage(). */
+/* See ai_cli_client_steal_failed_usage(). */
 void
 ai_cli_client_note_failed_usage(
     AiCliClient *self,

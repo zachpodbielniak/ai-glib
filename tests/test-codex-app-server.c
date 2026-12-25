@@ -766,10 +766,10 @@ test_failed_turn_usage(void)
         Fixture fx;
 
         fixture_setup(&fx, script);
-        g_assert_null(ai_cli_client_dup_failed_usage(AI_CLI_CLIENT(fx.client), NULL));
+        g_assert_null(ai_cli_client_steal_failed_usage(AI_CLI_CLIENT(fx.client), NULL));
         fixture_run(&fx);
         g_assert_null(fx.response);
-        usage = ai_cli_client_dup_failed_usage(AI_CLI_CLIENT(fx.client), &cost);
+        usage = ai_cli_client_steal_failed_usage(AI_CLI_CLIENT(fx.client), &cost);
         g_assert_nonnull(usage);
         g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 5);
         g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 7);
@@ -783,7 +783,7 @@ test_failed_turn_usage(void)
         fixture_setup(&fx, PLAIN_TURN);
         fixture_run(&fx);
         g_assert_no_error(fx.stream_error);
-        g_assert_null(ai_cli_client_dup_failed_usage(AI_CLI_CLIENT(fx.client), NULL));
+        g_assert_null(ai_cli_client_steal_failed_usage(AI_CLI_CLIENT(fx.client), NULL));
         fixture_teardown(&fx);
     }
 }

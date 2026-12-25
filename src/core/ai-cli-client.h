@@ -316,7 +316,7 @@ ai_cli_client_set_exclusive_mcp_config(
 );
 
 AiUsage *
-ai_cli_client_dup_failed_usage(
+ai_cli_client_steal_failed_usage(
     AiCliClient *self,
     gint64      *cost_micros
 );

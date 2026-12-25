@@ -919,6 +919,27 @@ codex_usage_file_read(const gchar *path)
 	return threads != NULL ? json_object_ref(threads) : json_object_new();
 }
 
+/* A count of the file's, 0 when it is not there.  %FALSE for what this
+ * library never writes: read as 0, it would book the whole thread. */
+static gboolean
+codex_usage_file_tokens(JsonObject *entry, const gchar *name, gint *count)
+{
+	JsonNode *node = json_object_get_member(entry, name);
+	gint64 value;
+
+	*count = 0;
+	if (node == NULL)
+		return TRUE;
+	if (!JSON_NODE_HOLDS_VALUE(node) ||
+	    json_node_get_value_type(node) != G_TYPE_INT64)
+		return FALSE;
+	value = json_node_get_int(node);
+	if (value < 0 || value > G_MAXINT)
+		return FALSE;
+	*count = (gint)value;
+	return TRUE;
+}
+
 /* What @path has for @thread.  Called with the lock held. */
 static gboolean
 codex_usage_file_lookup(const gchar *path, const gchar *thread, CodexTokens *total)
@@ -929,11 +950,11 @@ codex_usage_file_lookup(const gchar *path, const gchar *thread, CodexTokens *tot
 	if (entry == NULL || !json_object_has_member(entry, "input_tokens") ||
 	    !json_object_has_member(entry, "output_tokens"))
 		return FALSE;
-	total->input = usage_tokens(entry, "input_tokens");
-	total->cached = usage_tokens(entry, "cached_input_tokens");
-	total->cache_write = usage_tokens(entry, "cache_write_input_tokens");
-	total->output = usage_tokens(entry, "output_tokens");
-	return TRUE;
+	return codex_usage_file_tokens(entry, "input_tokens", &total->input) &&
+	       codex_usage_file_tokens(entry, "output_tokens", &total->output) &&
+	       codex_usage_file_tokens(entry, "cached_input_tokens", &total->cached) &&
+	       codex_usage_file_tokens(entry, "cache_write_input_tokens",
+	                               &total->cache_write);
 }
 
 /* The thread @threads was told of longest ago. */
@@ -1052,8 +1073,9 @@ codex_run_begin(AiCodexCliClient *self, AiResponse *response, const gchar *threa
 
 /*
  * @tokens, the total turn.completed reported, made this run's own.  A
- * total that went down is a count codex began again, and is this run's as
- * it stands.
+ * total below the one kept is not a count to go on from -- what was kept is
+ * wrong, or codex began again -- and how much of it is this run's is not
+ * known.  It is never booked whole: exec names no usage but the total.
  *
  * Returns: %FALSE when it is not known what this run used
  */
@@ -1068,7 +1090,7 @@ codex_run_usage(AiCodexCliClient *self, AiResponse *response, CodexTokens *token
 	if (!base->known)
 		return FALSE;
 	if (tokens->input < base->before.input || tokens->output < base->before.output)
-		return TRUE;
+		return FALSE;
 	tokens->input -= base->before.input;
 	tokens->output -= base->before.output;
 	tokens->cached = MAX(tokens->cached - base->before.cached, 0);

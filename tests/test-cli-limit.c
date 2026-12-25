@@ -432,6 +432,12 @@ static const struct
 	{ "claude", "No conversation found with session ID: " GONE_ID "\n" },
 	{ "grok", "Error: No session found with ID: " GONE_ID ". If it is a "
 	  "remote session, run `grok login` first.\n" },
+	{ "grok", "Error: Session does not exist: no session id or title matched "
+	  "\"" GONE_ID "\"\n" },
+	{ "claude", "Error: --resume requires a valid session ID or session title "
+	  "when used with --print. Usage: claude -p --resume <session-id|title>. "
+	  "Provided value \"" GONE_ID "\" is not a UUID and does not match any "
+	  "session title.\n" },
 	{ "codex", "Error: thread/resume failed: no rollout found for thread "
 	  "id " GONE_ID "\n" },
 	{ "opencode", "\033[91m\033[1mError: \033[0mSession not found\n" },
@@ -453,7 +459,7 @@ test_session_gone(void)
 			run_resuming(&run, mode, GONE_ID);
 
 			/* With nothing to resume it is some other failure. */
-			run.code = g_str_equal(gone[i].cli, "grok")
+			run.code = strstr(gone[i].stderr_text, "grok login") != NULL
 				? AI_ERROR_INVALID_API_KEY : AI_ERROR_CLI_EXECUTION;
 			run_resuming(&run, mode, NULL);
 		}
@@ -484,6 +490,7 @@ test_session_gone_only_ours(void)
 {
 	static const gchar * const others[] = {
 		"MCP error: session not found",
+		"The docs say --resume requires a valid session ID",
 		"HTTP 404: Session not found",
 		"tool failed: session not found, retrying the search",
 		"No session found with ID: another-id",

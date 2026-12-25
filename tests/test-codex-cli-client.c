@@ -315,6 +315,26 @@ test_usage_file(void)
 	g_assert_true(g_file_set_contents(path, "{\"threads\":[1", -1, NULL));
 	usage_file_turn(path, "never-seen-either", -1, 5000);
 	usage_file_turn(path, "never-seen-either", 5000, 5100);
+
+	/* So does a total nobody counted, and one above the thread's own: the
+	 * whole thread is never one turn's. */
+	{
+		static const gchar * const totals[] = {
+			"\"1000\"", "-1", "10.5", "null", "99999999999", "9000" };
+		guint t;
+
+		for (t = 0; t < G_N_ELEMENTS(totals); t++)
+		{
+			g_autofree gchar *thread = g_strdup_printf("wrong-%u", t);
+			g_autofree gchar *text = g_strdup_printf(
+				"{\"threads\":{\"%s\":{\"input_tokens\":%s,"
+				"\"output_tokens\":1}}}", thread, totals[t]);
+
+			g_assert_true(g_file_set_contents(path, text, -1, NULL));
+			usage_file_turn(path, thread, -1, 5000);
+			usage_file_turn(path, thread, 5000, 5100);
+		}
+	}
 	g_unsetenv("CODEX_TEST_USAGE_FILE");
 	g_unlink(path);
 	g_rmdir(dir);
@@ -338,11 +358,16 @@ test_failed_usage(void)
 		"\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}\n", &error);
 	g_assert_null(response);
 	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
-	usage = ai_cli_client_dup_failed_usage(AI_CLI_CLIENT(client), &cost);
+	usage = ai_cli_client_steal_failed_usage(AI_CLI_CLIENT(client), &cost);
 	g_assert_nonnull(usage);
 	g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 100);
 	g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 10);
 	g_assert_cmpint(cost, ==, 1500);
+
+	/* Once: a next turn that never starts its CLI used nothing. */
+	g_assert_null(ai_cli_client_steal_failed_usage(AI_CLI_CLIENT(client),
+	                                               &cost));
+	g_assert_cmpint(cost, ==, -1);
 }
 
 static void test_unpriced_model_omits_cost(void)

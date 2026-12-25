@@ -201,6 +201,18 @@ static const gchar * const session_gone_phrases[] = {
 };
 
 /*
+ * How a CLI refuses what it was told to resume when it is not even an id
+ * of its own -- another CLI's, most often.  Whole enough to be nobody
+ * else's words, so what follows on the line does not matter, but the line
+ * begins with them: grok 1.0.116 and claude 2.1.355.
+ */
+static const gchar * const session_refused_phrases[] = {
+    "session does not exist: no session id or title matched",
+    "--resume requires a valid session id",
+    NULL
+};
+
+/*
  * @line with @session_id, terminal escapes and quoting left out and each
  * run of whitespace one space, so "Session `x-1` not found" and "session
  * not found" are the same words.  @id_at gets where each id was.
@@ -277,30 +289,22 @@ phrase_is_about(const gchar *words, gsize start, gsize end,
     return FALSE;
 }
 
-/*
- * Whether @words is @phrase and nothing more: "error: " or
- * "notfounderror: ", which a CLI leads with, a full stop, and our own
- * "cli failed (exit 1; stderr: ...)" around it or " (exit 1; ...)" after
- * it are not more.  Anything else in front, "search: ", is somebody
- * else's session.
- */
-static gboolean
-is_only_phrase(const gchar *words, const gchar *phrase)
+/* What follows @phrase when @words begins with it, or with what a CLI or
+ * this library puts in front of an error; else %NULL. */
+static const gchar *
+after_leading_phrase(const gchar *words, const gchar *phrase)
 {
     const gchar *said = strstr(words, phrase);
     const gchar *p = words;
-    const gchar *rest;
 
-    /* Chats and threads are what tools talk about too: name yours. */
-    if (said == NULL || (strstr(phrase, "session") == NULL &&
-                         strstr(phrase, "conversation") == NULL))
-        return FALSE;
+    if (said == NULL)
+        return NULL;
 
     if (g_str_has_prefix(p, "cli failed (exit ")) {
         const gchar *tail = strstr(p, "stderr: ");
 
         if (tail == NULL || tail > said)
-            return FALSE;
+            return NULL;
         p = tail + strlen("stderr: ");
     } else if (g_str_has_prefix(p, "cli error: ")) {
         p += strlen("cli error: ");
@@ -311,14 +315,30 @@ is_only_phrase(const gchar *words, const gchar *phrase)
 
         if (word < 5 || strncmp(p + word - 5, "error", 5) != 0 ||
             strncmp(p + word, ": ", 2) != 0)
-            return FALSE;
+            return NULL;
         p += word + 2;
     }
 
-    if (p != said || contains_ci(words, "mcp"))
-        return FALSE;
+    return p == said ? said + strlen(phrase) : NULL;
+}
 
-    rest = said + strlen(phrase);
+/*
+ * Whether @words is @phrase and nothing more: "error: " or
+ * "notfounderror: ", which a CLI leads with, a full stop, and our own
+ * "cli failed (exit 1; stderr: ...)" around it or " (exit 1; ...)" after
+ * it are not more.  Anything else in front, "search: ", is somebody
+ * else's session.
+ */
+static gboolean
+is_only_phrase(const gchar *words, const gchar *phrase)
+{
+    const gchar *rest = after_leading_phrase(words, phrase);
+
+    /* Chats and threads are what tools talk about too: name yours. */
+    if (rest == NULL || (strstr(phrase, "session") == NULL &&
+                         strstr(phrase, "conversation") == NULL) ||
+        contains_ci(words, "mcp"))
+        return FALSE;
 
     if (g_str_has_prefix(rest, " (exit "))
         return TRUE;
@@ -342,6 +362,10 @@ ai_cli_limit_is_session_gone(const gchar *text,
     for (i = 0; lines[i] != NULL; i++) {
         g_autoptr(GArray) id_at = g_array_new(FALSE, FALSE, sizeof(gsize));
         g_autofree gchar *words = bare_words(lines[i], session_id, id_at);
+
+        for (j = 0; session_refused_phrases[j] != NULL; j++)
+            if (after_leading_phrase(words, session_refused_phrases[j]) != NULL)
+                return TRUE;
 
         for (j = 0; session_gone_phrases[j] != NULL; j++) {
             const gchar *phrase = session_gone_phrases[j];

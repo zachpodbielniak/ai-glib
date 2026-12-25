@@ -9,7 +9,7 @@ release may change the API.
 ** Added
 - =AiCliClient:exclusive-mcp-config=: the one MCP configuration file a CLI may use; its own sources are left out (VENTURE #1030).
 - =AiCodexCliClient:usage-file= keeps each thread's token total across restarts, so the first turn after one is counted (VENTURE #1034).
-- =ai_cli_client_dup_failed_usage()=: what a failed or cancelled turn used, where the CLI said (VENTURE #1034).
+- =ai_cli_client_steal_failed_usage()=: what a failed or cancelled turn used, where the CLI said (VENTURE #1034).
 - =ai_cli_session_id_is_valid()=: the one rule for a CLI's session id (VENTURE #1030).
 
 ** Changed
@@ -19,6 +19,7 @@ release may change the API.
 
 ** Fixed
 - Codex exec: a turn's usage and cost are the turn's, not the whole thread's (VENTURE #1034).  A thread resumed with no earlier total, here or in =usage-file=, has no usage for that one turn.
+- A session id that is another CLI's is =AI_ERROR_SESSION_NOT_FOUND= from grok 1.0.116 and Claude Code 2.1.355 too (VENTURE #1030).
 - Claude Code: the reset of a usage limit is read from =rate_limit_event=, and from "resets 1am" and "resets Dec 29, 1am" (VENTURE #1034).
 
 * 0.27.0 - 2026-12-24

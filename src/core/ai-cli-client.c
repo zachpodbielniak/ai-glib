@@ -6869,7 +6869,7 @@ ai_cli_client_set_exclusive_mcp_config(
  * @response: (nullable): what a run that failed had built, or %NULL as the
  *   next one starts
  *
- * Keeps what @response says was used for ai_cli_client_dup_failed_usage(),
+ * Keeps what @response says was used for ai_cli_client_steal_failed_usage(),
  * before it is dropped for the error.
  */
 void
@@ -6888,7 +6888,7 @@ ai_cli_client_note_failed_usage(
 }
 
 /**
- * ai_cli_client_dup_failed_usage:
+ * ai_cli_client_steal_failed_usage:
  * @self: an #AiCliClient
  * @cost_micros: (out) (optional): its cost in millionths of a US dollar,
  *   or -1 when that is not known
@@ -6896,16 +6896,18 @@ ai_cli_client_note_failed_usage(
  * What the last turn used, when it failed or was cancelled and the CLI had
  * said by then.  A failed turn has no #AiResponse to read it from, and was
  * paid for all the same.  Call it where the error is received, before the
- * next turn is started.  Today codex reports it, over app-server, and any
+ * next turn is started.  It is handed over once: a turn that fails before
+ * its CLI is started used nothing, and what the one before it used is not
+ * read again.  Today codex reports it, over app-server, and any
  * CLI whose stream names its usage before it fails.
  *
  * Returns: (transfer full) (nullable): the usage, or %NULL when the last
- *   turn succeeded or nothing is known of what it used
+ *   turn succeeded, nothing is known of what it used, or it was taken
  *
  * Since: 0.28.0
  */
 AiUsage *
-ai_cli_client_dup_failed_usage(
+ai_cli_client_steal_failed_usage(
     AiCliClient *self,
     gint64      *cost_micros
 ){
@@ -6919,7 +6921,7 @@ ai_cli_client_dup_failed_usage(
         return NULL;
     if (cost_micros != NULL)
         *cost_micros = priv->failed_cost;
-    return ai_usage_copy(priv->failed_usage);
+    return g_steal_pointer(&priv->failed_usage);
 }
 
 /*
