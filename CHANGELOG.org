@@ -16,9 +16,10 @@ release may change the API.
 - =AiCliClient:confine-tools= takes nothing from the working directory: no =.mcp.json=, and for Claude Code no project or local settings, hooks, skills, commands or agents (VENTURE #1030).  A host that relied on the workspace's =.mcp.json= names its file with =exclusive-mcp-config=.
 - Confined Grok Build and OpenCode no longer start the user's own MCP servers.
 - A session id that is not 1 to 128 characters of =[A-Za-z0-9_-]=, or starts with =-=, is dropped with a warning and the conversation starts fresh.  A model or effort level that is no name refuses the turn.  Ids are passed as =--resume=ID=.  An ACP agent's id is any text without control characters, up to 1024 bytes (=ai_cli_session_id_is_text()=) (VENTURE #1030).
-- claude-tmux: the host's own =GIT_*= variables reach the pane's claude, as they reach every other CLI (VENTURE #1030).
+- claude-tmux: the host's =GIT_DIR=, =GIT_TERMINAL_PROMPT=, =GIT_OPTIONAL_LOCKS= and its =GIT_CONFIG_*= pairs for =core.fsmonitor= and =core.hooksPath= reach the pane's claude (VENTURE #1030).
 
 ** Fixed
+- claude-tmux: the client's environment and a tool endpoint's reach the pane through a file only the user can read, removed once read.  They were arguments of =tmux new-session=, API keys and tokens included (VENTURE #1030).
 - Codex exec: a turn's usage and cost are the turn's, not the whole thread's (VENTURE #1034).  A thread resumed with no earlier total, here or in =usage-file=, has no usage for that one turn.
 - A session id that is another CLI's is =AI_ERROR_SESSION_NOT_FOUND= from grok 1.0.116 and Claude Code 2.1.355 too (VENTURE #1030).
 - Claude Code: the reset of a usage limit is read from =rate_limit_event=, and from "resets 1am" and "resets Dec 29, 1am" (VENTURE #1034).

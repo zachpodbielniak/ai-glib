@@ -248,50 +248,139 @@ test_failed_switch_is_undone(void)
 	g_object_unref(cli);
 }
 
-/* The pane's claude is the tmux server's child: -e is the only road in. */
-static void
-test_tmux_session_env(void)
+/* A tmux whose panes, like the real one's, are not this process's children:
+ * it logs its argv, notes who may read the file of variables, and runs the
+ * command with an environment of its own. */
+#define FAKE_TMUX \
+	"#!/bin/sh\n" \
+	"d='%s'\n" \
+	"for a in \"$@\"; do printf '<%%s>' \"$a\"; done >> \"$d/argv\"\n" \
+	"[ \"$3\" = has-session ] && exit 1\n" \
+	"[ \"$3\" = new-session ] || exit 0\n" \
+	"while [ \"$1\" != -- ]; do shift; done; shift\n" \
+	"stat -c %%a \"$5\" > \"$d/mode\"; printf %%s \"$5\" > \"$d/file\"\n" \
+	"[ -e \"$d/fails\" ] && exit 1\n" \
+	"env -i PATH=\"$PATH\" \"$@\"\n" \
+	"exit 0\n"
+
+static gchar *
+read_in(const gchar *dir, const gchar *name)
 {
-	g_autoptr(GPtrArray) argv = NULL;
-	g_autoptr(GHashTable) caller = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-	g_autoptr(GHashTable) endpoint = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_autofree gchar *path = g_build_filename(dir, name, NULL);
+	gchar *text = NULL;
+
+	g_file_get_contents(path, &text, NULL, NULL);
+	return text;
+}
+
+static void
+write_in(const gchar *dir, const gchar *name, const gchar *text, gint mode)
+{
+	g_autofree gchar *path = g_build_filename(dir, name, NULL);
+
+	g_assert_true(g_file_set_contents_full(path, text, -1,
+	                                       G_FILE_SET_CONTENTS_NONE, mode, NULL));
+}
+
+/*
+ * The pane's claude has the client's variables and the endpoint's, whatever
+ * is in them, and no argv has: any user of the machine can read those.  They
+ * go through a file that is its owner's alone and is gone afterwards, also
+ * when no session comes of it.
+ */
+static void
+test_tmux_session_env(gconstpointer data)
+{
+	gboolean fails = GPOINTER_TO_INT(data);
+	static const gchar odd[] = "it's \"$HOME\" `id`\nand a line";
+	g_autofree gchar *dir = g_dir_make_tmp("ai-tmux-env-XXXXXX", NULL);
+	g_autofree gchar *tmux = g_build_filename(dir, "tmux", NULL);
+	g_autofree gchar *claude = g_build_filename(dir, "claude", NULL);
+	g_autofree gchar *script = g_strdup_printf(FAKE_TMUX, dir);
+	g_autofree gchar *reporter = g_strdup_printf(
+		"#!/bin/sh\nprintf %%s \"$CLAUDE_CONFIG_DIR\" > '%s/account'\n"
+		"printf %%s \"$ANTHROPIC_API_KEY\" > '%s/key'\n"
+		"printf %%s \"$CALLBACK_TOKEN\" > '%s/token'\n"
+		"printf %%s \"$ODD\" > '%s/odd'\n"
+		"for a in \"$@\"; do printf '<%%s>' \"$a\"; done > '%s/words'\n",
+		dir, dir, dir, dir, dir);
+	g_autoptr(AiClaudeTmuxClient) client = ai_claude_tmux_client_new();
+	AiCliClient *cli = AI_CLI_CLIENT(client);
+	g_autoptr(AiAgentEndpoint) tools = NULL;
+	g_autoptr(AiResponse) response = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *argv = NULL;
+	g_autofree gchar *file = NULL;
+	g_autofree gchar *mode = NULL;
+	GList *messages = g_list_append(NULL, ai_message_new_user("hi"));
+	static const struct { const gchar *file; const gchar *value; } got[] = {
+		{ "account", "/acct/a" }, { "key", "planted-key" },
+		{ "token", "planted-token" }, { "odd", odd }
+	};
+	static const gchar *const left[] = {
+		"tmux", "claude", "argv", "mode", "file", "fails", "account", "key",
+		"token", "odd", "words", "mcp.json"
+	};
 	guint i;
-	gint new_session = -1;
-	gint dash_dash = -1;
-	gboolean saw_account = FALSE;
-	gboolean saw_token = FALSE;
 
-	g_hash_table_insert(caller, g_strdup("CLAUDE_CONFIG_DIR"), g_strdup("/acct/a"));
-	g_hash_table_insert(endpoint, g_strdup("CALLBACK_TOKEN"), g_strdup("t"));
+	write_in(dir, "tmux", script, 0755);
+	write_in(dir, "claude", reporter, 0755);
+	write_in(dir, "mcp.json", "{\"mcpServers\":{}}", 0600);
+	if (fails)
+		write_in(dir, "fails", "", 0600);
 
-	argv = ai_claude_tmux_client_build_session_argv("tmux", "sock", "sess", "/w", "claude",
-	                                                FALSE, "id", "/s.json", NULL, NULL,
-	                                                TRUE, NULL, NULL);
-	ai_claude_tmux_client_insert_session_env(argv, caller, endpoint);
-
-	for (i = 0; i < argv->len && g_ptr_array_index(argv, i) != NULL; i++)
+	g_object_set(client, "tmux-path", tmux, "startup-timeout-ms", 300, NULL);
+	ai_cli_client_set_executable_path(cli, claude);
+	ai_cli_client_set_working_directory(cli, dir);
+	g_assert_true(ai_cli_client_set_config_dir(cli, "/acct/a", NULL));
+	ai_cli_client_set_env(cli, "ANTHROPIC_API_KEY", "planted-key");
+	ai_cli_client_set_env(cli, "ODD", odd);
+	/* What a shell will not set costs nothing else. */
+	ai_cli_client_set_env(cli, "UID", "7");
+	ai_cli_client_set_env(cli, "NO.NAME", "x");
 	{
-		const gchar *arg = g_ptr_array_index(argv, i);
+		g_autofree gchar *config = g_build_filename(dir, "mcp.json", NULL);
 
-		if (g_strcmp0(arg, "new-session") == 0)
-			new_session = (gint)i;
-		if (g_strcmp0(arg, "--") == 0 && dash_dash < 0)
-			dash_dash = (gint)i;
-		if (g_strcmp0(arg, "CLAUDE_CONFIG_DIR=/acct/a") == 0)
-		{
-			saw_account = TRUE;
-			g_assert_cmpstr(g_ptr_array_index(argv, i - 1), ==, "-e");
-			g_assert_cmpint((gint)i, >, new_session);
-			g_assert_cmpint(dash_dash, <, 0);   /* before the command */
-		}
-		if (g_strcmp0(arg, "CALLBACK_TOKEN=t") == 0)
-			saw_token = TRUE;
+		tools = ai_agent_endpoint_new(AI_ENDPOINT_KIND_MCP_CONFIG, config);
+		ai_agent_endpoint_set_env(tools, "CALLBACK_TOKEN", "planted-token");
+		g_assert_true(ai_tool_endpoint_consumer_apply(
+			AI_TOOL_ENDPOINT_CONSUMER(cli), tools, &error));
+		g_assert_no_error(error);
 	}
 
-	g_assert_true(saw_account);
-	g_assert_true(saw_token);
-	/* Still NULL-terminated for g_subprocess_newv(). */
-	g_assert_null(g_ptr_array_index(argv, argv->len - 1));
+	response = ai_cli_client_chat_sync(cli, messages, NULL, &error);
+	g_assert_null(response);
+	g_assert_nonnull(error);
+	g_list_free_full(messages, g_object_unref);
+
+	argv = read_in(dir, "argv");
+	g_assert_nonnull(strstr(argv, "<new-session>"));
+	g_assert_null(strstr(argv, "planted"));
+	mode = read_in(dir, "mode");
+	g_assert_cmpstr(mode, ==, "600\n");
+	file = read_in(dir, "file");
+	g_assert_true(g_path_is_absolute(file));
+	g_assert_false(g_file_test(file, G_FILE_TEST_EXISTS));
+
+	for (i = 0; !fails && i < G_N_ELEMENTS(got); i++)
+	{
+		g_autofree gchar *value = read_in(dir, got[i].file);
+
+		g_assert_cmpstr(value, ==, got[i].value);
+	}
+	if (!fails)
+	{
+		g_autofree gchar *words = read_in(dir, "words");
+
+		g_assert_true(g_str_has_prefix(words, "<--session-id="));
+	}
+	for (i = 0; i < G_N_ELEMENTS(left); i++)
+	{
+		g_autofree gchar *path = g_build_filename(dir, left[i], NULL);
+
+		g_unlink(path);
+	}
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 /* A host hook joins the client's readiness hooks instead of replacing them. */
@@ -328,7 +417,10 @@ main(gint argc, gchar **argv)
 	g_test_add_func("/cli/config-dir/home-keyed-refuses", test_home_keyed_cli_refuses);
 	g_test_add_func("/cli/config-dir/grok-endpoint-follows", test_grok_endpoint_follows_account);
 	g_test_add_func("/cli/config-dir/failed-switch-undone", test_failed_switch_is_undone);
-	g_test_add_func("/cli/config-dir/tmux-session-env", test_tmux_session_env);
+	g_test_add_data_func("/cli/config-dir/tmux-session-env",
+	                     GINT_TO_POINTER(FALSE), test_tmux_session_env);
+	g_test_add_data_func("/cli/config-dir/tmux-session-env/no-session",
+	                     GINT_TO_POINTER(TRUE), test_tmux_session_env);
 	g_test_add_func("/cli/config-dir/tmux-settings-merge", test_tmux_settings_merge);
 
 	return g_test_run();

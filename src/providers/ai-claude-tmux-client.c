@@ -19,12 +19,14 @@
 #include "providers/ai-claude-launch.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "core/ai-error.h"
 #include "core/ai-cli-client-private.h"
@@ -223,44 +225,109 @@ effective_project_dir(
     return NULL;
 }
 
+/* Reads the variables, has the file gone, and becomes the command. */
+#define SESSION_ENV_SCRIPT ". \"$1\"; rm -f \"$1\"; shift; exec \"$@\""
+
 /*
- * The client's environment, as `-e VAR=VAL` pairs inserted after
- * `new-session`.  The pane's claude is a child of the tmux *server*,
- * which is shared and long-lived, so nothing set on this client reached
- * it before: an account directory or an endpoint credential was silently
- * the server's instead.  Endpoint variables come last so they win, the
- * same order the launcher applies for every other CLI.
- *
- * This process's own GIT_* variables go first, for the same reason: every
- * other CLI inherits them, and a host that points git away from a
- * repository in the working directory means this one too.
+ * One variable, for the shell of SESSION_ENV_SCRIPT.  `command` keeps one
+ * that the shell will not have changed (UID, in bash) from ending it.  A
+ * name that a shell cannot set is left out.
  */
-void
-ai_claude_tmux_client_insert_session_env(
-    GPtrArray  *argv,
+static void
+append_session_var(
+    GString     *out,
+    const gchar *name,
+    const gchar *value
+){
+    g_autofree gchar *word = NULL;
+    g_autofree gchar *quoted = NULL;
+    const gchar *p;
+
+    for (p = name; *p == '_' || g_ascii_isalpha(*p) ||
+                   (p > name && g_ascii_isdigit(*p)); p++)
+        ;
+    if (p == name || *p != '\0')
+    {
+        g_message("claude-tmux: the environment variable '%s' has a name no "
+                  "shell can set; claude runs without it", name);
+        return;
+    }
+
+    word = g_strconcat(name, "=", value, NULL);
+    quoted = g_shell_quote(word);
+    g_string_append_printf(out, "command export %s\n", quoted);
+}
+
+/*
+ * What a host sets so that git leaves a repository in the working directory
+ * alone, from this process's own environment.  A list, and of the
+ * GIT_CONFIG_* pairs only the two that name a program: a pair can hold a
+ * credential (http.extraHeader), and a prefix would take in whatever git
+ * thinks of next.
+ */
+static void
+append_inherited_git(GString *out)
+{
+    static const gchar *const names[] = {
+        "GIT_DIR", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS"
+    };
+    const gchar *count = g_getenv("GIT_CONFIG_COUNT");
+    guint64 n = 0;
+    guint64 i;
+    guint kept = 0;
+
+    for (i = 0; i < G_N_ELEMENTS(names); i++)
+        if (g_getenv(names[i]) != NULL)
+            append_session_var(out, names[i], g_getenv(names[i]));
+
+    if (count == NULL ||
+        !g_ascii_string_to_unsigned(count, 10, 0, G_MAXUINT16, &n, NULL))
+        return;
+    for (i = 0; i < n; i++)
+    {
+        g_autofree gchar *key_name = g_strdup_printf(
+            "GIT_CONFIG_KEY_%" G_GUINT64_FORMAT, i);
+        g_autofree gchar *value_name = g_strdup_printf(
+            "GIT_CONFIG_VALUE_%" G_GUINT64_FORMAT, i);
+        g_autofree gchar *new_key = g_strdup_printf("GIT_CONFIG_KEY_%u", kept);
+        g_autofree gchar *new_value = g_strdup_printf("GIT_CONFIG_VALUE_%u", kept);
+        const gchar *key = g_getenv(key_name);
+        const gchar *value = g_getenv(value_name);
+
+        if (key == NULL || value == NULL ||
+            (g_ascii_strcasecmp(key, "core.fsmonitor") != 0 &&
+             g_ascii_strcasecmp(key, "core.hooksPath") != 0))
+            continue;
+        append_session_var(out, new_key, key);
+        append_session_var(out, new_value, value);
+        kept++;
+    }
+    if (kept > 0)
+    {
+        g_autofree gchar *total = g_strdup_printf("%u", kept);
+
+        append_session_var(out, "GIT_CONFIG_COUNT", total);
+    }
+}
+
+/*
+ * The environment of the pane's claude, as the lines SESSION_ENV_SCRIPT
+ * reads, or NULL when there is none to give.  The pane is a child of the
+ * tmux *server*, which is shared and long-lived, so nothing set on this
+ * client reached it before: an account directory or an endpoint credential
+ * was silently the server's instead.  Endpoint variables come last so they
+ * win, the same order the launcher applies for every other CLI.
+ */
+gchar *
+ai_claude_tmux_client_build_session_env(
     GHashTable *caller_env,
     GHashTable *endpoint_env
 ){
-    g_auto(GStrv)   inherited = g_get_environ();
-    GHashTable     *tables[2];
-    guint           at;
-    guint           t;
-    guint           i;
+    g_autoptr(GString) out = g_string_new(NULL);
+    GHashTable *tables[2];
+    guint t;
 
-    for (at = 0; at < argv->len; at++)
-        if (g_strcmp0(g_ptr_array_index(argv, at), "new-session") == 0)
-            break;
-    if (at == argv->len)
-        return;
-    at++;
-
-    for (i = 0; inherited != NULL && inherited[i] != NULL; i++)
-    {
-        if (!g_str_has_prefix(inherited[i], "GIT_"))
-            continue;
-        g_ptr_array_insert(argv, (gint)at++, g_strdup("-e"));
-        g_ptr_array_insert(argv, (gint)at++, g_strdup(inherited[i]));
-    }
+    append_inherited_git(out);
 
     tables[0] = caller_env;
     tables[1] = endpoint_env;
@@ -274,14 +341,80 @@ ai_claude_tmux_client_insert_session_env(
             continue;
         g_hash_table_iter_init(&iter, tables[t]);
         while (g_hash_table_iter_next(&iter, &key, &value))
+            if (value != NULL)
+                append_session_var(out, key, value);
+    }
+
+    return out->len > 0 ? g_string_free(g_steal_pointer(&out), FALSE) : NULL;
+}
+
+/*
+ * Has the command of an argv from build_session_argv() started with the
+ * variables in @env_path.  Not with `new-session -e`: an API key or a tool
+ * endpoint's token is among them, and an argv is every local user's to
+ * read, for as long as the server lives when this command starts it.
+ */
+void
+ai_claude_tmux_client_insert_session_env(
+    GPtrArray   *argv,
+    const gchar *env_path
+){
+    const gchar *words[5];
+    guint at;
+    guint i;
+
+    for (at = 0; at < argv->len; at++)
+        if (g_strcmp0(g_ptr_array_index(argv, at), "--") == 0)
+            break;
+    g_return_if_fail(at < argv->len);
+
+    words[0] = "/bin/sh";
+    words[1] = "-c";
+    words[2] = SESSION_ENV_SCRIPT;
+    words[3] = "sh";
+    words[4] = env_path;
+    for (i = 0; i < G_N_ELEMENTS(words); i++)
+        g_ptr_array_insert(argv, (gint)(at + 1 + i), g_strdup(words[i]));
+}
+
+/*
+ * Writes @content to a new file in @dir that is its owner's alone from the
+ * start.  Returns its path, or NULL with @error set.
+ */
+static gchar *
+write_session_env(
+    const gchar  *dir,
+    const gchar  *content,
+    GError      **error
+){
+    g_autofree gchar *path = g_build_filename(dir, "env-XXXXXX", NULL);
+    gsize left = strlen(content);
+    gint fd = g_mkstemp_full(path, O_RDWR | O_CLOEXEC, 0600);
+    gint failed = fd < 0 ? errno : 0;
+
+    while (fd >= 0 && failed == 0 && left > 0)
+    {
+        gssize n = write(fd, content, left);
+
+        if (n < 0 && errno != EINTR)
+            failed = errno;
+        if (n > 0)
         {
-            if (value == NULL)
-                continue;
-            g_ptr_array_insert(argv, (gint)at++, g_strdup("-e"));
-            g_ptr_array_insert(argv, (gint)at++,
-                               g_strdup_printf("%s=%s", (const gchar *)key, (const gchar *)value));
+            content += n;
+            left -= (gsize)n;
         }
     }
+    if (fd >= 0 && close(fd) != 0 && failed == 0)
+        failed = errno;
+    if (failed == 0)
+        return g_steal_pointer(&path);
+
+    g_set_error(error, G_IO_ERROR, g_io_error_from_errno(failed),
+                "Failed to write claude's environment '%s': %s", path,
+                g_strerror(failed));
+    if (fd >= 0)
+        g_unlink(path);
+    return NULL;
 }
 
 gchar *
@@ -2753,6 +2886,7 @@ ai_claude_tmux_client_chat_sync_real(
     GError            **error
 ){
     g_autofree gchar *runtime_dir = NULL;
+    g_autofree gchar *env_path = NULL;
     g_autofree gchar *session_id = NULL;
     g_autofree gchar *prompt_path = NULL;
     g_autofree gchar *ready_path = NULL;
@@ -3058,12 +3192,18 @@ ai_claude_tmux_client_chat_sync_real(
             const AiAgentEndpoint *endpoint =
                 ai_cli_client_get_tool_endpoint(AI_CLI_CLIENT(self));
 
-            ai_claude_tmux_client_insert_session_env(
-                argv, ai_cli_client_get_environment(AI_CLI_CLIENT(self)),
+            g_autofree gchar *env = ai_claude_tmux_client_build_session_env(
+                ai_cli_client_get_environment(AI_CLI_CLIENT(self)),
                 endpoint != NULL ? endpoint->env : NULL);
+
+            if (env != NULL)
+                env_path = write_session_env(runtime_dir, env, error);
+            ok = env == NULL || env_path != NULL;
+            if (env_path != NULL)
+                ai_claude_tmux_client_insert_session_env(argv, env_path);
         }
 
-        ok = run_command_sync(
+        ok = ok && run_command_sync(
             (const gchar * const *)argv->pdata, NULL,
             self->command_timeout_ms, cancellable, error);
         if (!ok)
@@ -3071,6 +3211,10 @@ ai_claude_tmux_client_chat_sync_real(
             /* Never got a session — release the ownership claim. */
             g_atomic_int_set(&self->turn_active, 0);
             g_prefix_error(error, "Failed to start tmux session: ");
+            if (env_path != NULL)
+            {
+                g_unlink(env_path);
+            }
             if (!self->keep_artifacts)
             {
                 g_unlink(prompt_path);
@@ -3118,6 +3262,11 @@ ai_claude_tmux_client_chat_sync_real(
                        "become ready, ready_path='%s'): ",
                        ready_path);
         goto cleanup_and_fail;
+    }
+    /* claude runs, so its shell has read this and removed it. */
+    if (env_path != NULL)
+    {
+        g_unlink(env_path);
     }
 
     /*
@@ -3619,6 +3768,11 @@ cleanup_and_fail:
         g_info("debug_preserve_tmux: leaving tmux session '%s' alive "
                "after failure (attach with: tmux -L %s attach -t %s)",
                tmux_session_name, socket_name, tmux_session_name);
+    }
+    /* Never kept: it is no artifact to debug with, and holds credentials. */
+    if (env_path != NULL)
+    {
+        g_unlink(env_path);
     }
     if (!self->keep_artifacts && !self->debug_preserve_tmux)
     {

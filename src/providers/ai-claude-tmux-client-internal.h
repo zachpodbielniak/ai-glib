@@ -108,13 +108,6 @@ ai_claude_tmux_client_prompt_for_paste(
 );
 
 /*
- * Insert `-e VAR=VAL` for every entry of @caller_env then @endpoint_env
- * after `new-session` in an argv from build_session_argv().  Exposed so a
- * test can see the variables reach the pane: the shared tmux server is the
- * pane's parent, so the client's environment does not get there any other
- * way.
- */
-/*
  * Merge caller settings (a path or a JSON string) into the generated
  * --settings JSON: hook arrays appended per event, other keys only where
  * the generated settings lack them.
@@ -126,11 +119,27 @@ ai_claude_tmux_client_merge_settings(
     GError      **error
 );
 
-void
-ai_claude_tmux_client_insert_session_env(
-    GPtrArray  *argv,
+/*
+ * What the pane's claude is to have in its environment, as shell lines:
+ * the host's GIT_* that keep git from a repository in the working
+ * directory, then @caller_env, then @endpoint_env.  NULL for nothing.  The
+ * shared tmux server is the pane's parent, so the client's environment does
+ * not get there any other way.
+ */
+gchar *
+ai_claude_tmux_client_build_session_env(
     GHashTable *caller_env,
     GHashTable *endpoint_env
+);
+
+/*
+ * Has the command of an argv from build_session_argv() started by a shell
+ * that reads those lines from @env_path first, and removes the file.
+ */
+void
+ai_claude_tmux_client_insert_session_env(
+    GPtrArray   *argv,
+    const gchar *env_path
 );
 
 /*

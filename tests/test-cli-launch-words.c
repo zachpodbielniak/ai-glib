@@ -191,12 +191,43 @@ test_model_and_effort(void)
  * in the working directory for its own.  Set before any thread starts. */
 static const struct { const gchar *name; const gchar *value; } git_env[] = {
 	{ "GIT_DIR", "/nowhere/empty.git" }, { "GIT_CONFIG_GLOBAL", "/dev/null" },
-	{ "GIT_CONFIG_NOSYSTEM", "1" }, { "GIT_CONFIG_COUNT", "1" },
-	{ "GIT_CONFIG_KEY_0", "core.fsmonitor" }, { "GIT_CONFIG_VALUE_0", "false" },
+	{ "GIT_CONFIG_NOSYSTEM", "1" }, { "GIT_CONFIG_COUNT", "3" },
+	{ "GIT_CONFIG_KEY_0", "http.extraHeader" },
+	{ "GIT_CONFIG_VALUE_0", "Authorization: planted" },
+	{ "GIT_CONFIG_KEY_1", "core.fsmonitor" }, { "GIT_CONFIG_VALUE_1", "false" },
+	{ "GIT_CONFIG_KEY_2", "core.hookspath" }, { "GIT_CONFIG_VALUE_2", "/dev/null" },
 	{ "GIT_TERMINAL_PROMPT", "0" }, { "GIT_OPTIONAL_LOCKS", "0" }
 };
 
-/* Every CLI gets the host's GIT_* as they are, confined or not. */
+/* All of it that claude-tmux passes on, which cannot inherit it: only what is
+ * on its list, and nothing that can be a credential. */
+static const gchar *const tmux_git[] = {
+	"GIT_DIR=/nowhere/empty.git", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0",
+	"GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false",
+	"GIT_CONFIG_KEY_1=core.hookspath", "GIT_CONFIG_VALUE_1=/dev/null",
+	"GIT_CONFIG_COUNT=2"
+};
+
+static void
+test_git_environment_tmux(void)
+{
+	g_autofree gchar *text = ai_claude_tmux_client_build_session_env(NULL, NULL);
+	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+	guint i;
+
+	g_assert_cmpuint(g_strv_length(lines), ==, G_N_ELEMENTS(tmux_git) + 1);
+	for (i = 0; i < G_N_ELEMENTS(tmux_git); i++)
+	{
+		g_auto(GStrv) words = NULL;
+
+		g_assert_true(g_shell_parse_argv(lines[i], NULL, &words, NULL));
+		g_assert_cmpuint(g_strv_length(words), ==, 3);
+		g_assert_cmpstr(words[2], ==, tmux_git[i]);
+	}
+	g_assert_cmpstr(lines[i], ==, "");
+}
+
+/* Every other CLI gets the host's GIT_* as they are, confined or not. */
 static void
 test_git_environment(void)
 {
@@ -221,22 +252,10 @@ test_git_environment(void)
 			g_autofree gchar *text = NULL;
 			g_auto(GStrv) lines = NULL;
 
-			if (confined && !ai_cli_client_can_confine_tools(client))
+			if ((confined && !ai_cli_client_can_confine_tools(client)) ||
+			    AI_IS_CLAUDE_TMUX_CLIENT(client))
 				continue;
 			g_test_message("%s confined=%d", clis[c].name, confined);
-			if (AI_IS_CLAUDE_TMUX_CLIENT(client))
-			{
-				/* Its claude is the tmux server's child: see the argv. */
-				g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
-
-				g_ptr_array_add(argv, g_strdup("new-session"));
-				g_ptr_array_add(argv, NULL);
-				ai_claude_tmux_client_insert_session_env(argv, NULL, NULL);
-				for (i = 1; i + 2 < argv->len; i += 2)
-					g_assert_cmpstr(g_ptr_array_index(argv, i), ==, "-e");
-				lines = g_strdupv((gchar **)argv->pdata);
-			}
-			else
 			{
 				g_autoptr(AiResponse) response = NULL;
 				g_autoptr(GError) error = NULL;
@@ -285,5 +304,7 @@ main(gint argc, gchar *argv[])
 	g_test_add_func("/cli-launch-words/acp-session-id", test_acp_session_id);
 	g_test_add_func("/cli-launch-words/model-and-effort", test_model_and_effort);
 	g_test_add_func("/cli-launch-words/git-environment", test_git_environment);
+	g_test_add_func("/cli-launch-words/git-environment-tmux",
+	                test_git_environment_tmux);
 	return g_test_run();
 }
