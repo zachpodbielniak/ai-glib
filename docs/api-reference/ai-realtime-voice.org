@@ -1,0 +1,58 @@
+#+TITLE: AiRealtimeVoice
+
+A caller talking to a voice model over a websocket. How to use it: [[file:../voice.org::*Realtime voices][Realtime voices]].
+
+** Functions
+
+| Function | |
+|----------+-|
+| =ai_realtime_voice_new (transport, protocol)= | =AI_SPEECH_PROTOCOL_OPENAI= or =AI_SPEECH_PROTOCOL_XAI= |
+| =ai_realtime_voice_add_tool (self, tool)= | offered from the next start on |
+| =ai_realtime_voice_start (self, error)= | connects; =FALSE= when running already or misconfigured |
+| =ai_realtime_voice_stop (self)= | hangs up; not an error |
+| =ai_realtime_voice_add_text (self, role, text)= | something to know, not to answer |
+| =ai_realtime_voice_add_image (self, mime_type, image, error)= | the same with a picture; OpenAI only |
+| =ai_realtime_voice_respond (self, instructions)= | speak without being spoken to |
+| =ai_realtime_voice_answer_tool (self, call_id, output)= | =FALSE= when that call is not waiting |
+| =ai_realtime_voice_interrupt (self)= | silence now |
+| =ai_realtime_voice_is_connected (self)=, =ai_realtime_voice_get_state (self)= | the properties below |
+
+** Properties
+
+| Property | Default | |
+|----------+---------+-|
+| =transport=, =protocol= | | construct only |
+| =url= | the protocol's: =AI_OPENAI_REALTIME_URL=, =AI_XAI_REALTIME_URL= | without the model |
+| =api-key= | none | write only |
+| =model= | =gpt-realtime-2.1=, =grok-voice-latest= | |
+| =voice= | the model's choice | |
+| =instructions= | none | |
+| =transcription-model= | =gpt-live-transcribe=, =grok-transcribe= | an empty string is none |
+| =participant= | the first to make a sound | |
+| =timeout-ms= | 15000 | to get ready |
+| =muted= | =FALSE= | |
+| =connected= | | read only |
+| =state= | | read only, an =AiVoiceState= |
+
+Everything but =muted= and =participant= is read when it starts.
+
+** Signals
+
+| Signal | |
+|--------+-|
+| =transcript (text, final)= | what the caller is saying, all of it each time |
+| =reply-delta (text)= | what the model is saying, ahead of the sound |
+| =reply (text, interrupted)= | something was said to its end, or cut off |
+| =tool-call (call_id, name, arguments)= | =arguments= is JSON as the model wrote it: check it |
+| =usage (usage)= | tokens of one response |
+| =error (error)= | over when =connected= is =FALSE=, otherwise going on |
+
+** Errors
+
+| Error | When |
+|-------+------|
+| =G_IO_ERROR_PERMISSION_DENIED= | the key was refused |
+| =G_IO_ERROR_TIMED_OUT= | not ready within =timeout-ms= |
+| =G_IO_ERROR_CONNECTION_CLOSED= | the service hung up, with its reason |
+| =G_IO_ERROR_INVALID_DATA= | it sent something that is no message |
+| =G_IO_ERROR_FAILED= | what the service said went wrong |

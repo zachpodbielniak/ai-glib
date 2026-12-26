@@ -34,6 +34,9 @@
 /*
  * Private structure for AiClaudeCodeClient.
  */
+/* Five minutes: a long pause in a call, and not a process left for a day. */
+#define CC_KEEP_PROCESS_IDLE_MS (5 * 60 * 1000)
+
 struct _AiClaudeCodeClient
 {
     AiCliClient parent_instance;
@@ -104,6 +107,8 @@ struct _AiClaudeCodeClient
     gboolean safe_mode;
     gboolean continue_session;
     gboolean steerable;
+    gboolean keep_process;
+    guint    keep_process_idle_ms;
 
     /* Cached summary for the re-prompt fallback when the AI
      * produces no text (empty "result" with tool use only). */
@@ -186,6 +191,8 @@ enum
     PROP_SAFE_MODE,
     PROP_CONTINUE_SESSION,
     PROP_STEERABLE,
+    PROP_KEEP_PROCESS,
+    PROP_KEEP_PROCESS_IDLE_MS,
     N_PROPS
 };
 
@@ -318,6 +325,12 @@ ai_claude_code_client_get_property(
             break;
         case PROP_STEERABLE:
             g_value_set_boolean(value, self->steerable);
+            break;
+        case PROP_KEEP_PROCESS:
+            g_value_set_boolean(value, self->keep_process);
+            break;
+        case PROP_KEEP_PROCESS_IDLE_MS:
+            g_value_set_uint(value, self->keep_process_idle_ms);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -459,7 +472,19 @@ ai_claude_code_client_set_property(
         case PROP_STEERABLE:
             self->steerable = g_value_get_boolean(value);
             /* Tells the shared stream reader to keep stdin open. */
-            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self), self->steerable);
+            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self),
+                                        self->steerable || self->keep_process);
+            break;
+        case PROP_KEEP_PROCESS:
+            self->keep_process = g_value_get_boolean(value);
+            /* The next prompt goes in on the same stdin, so it stays open. */
+            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self),
+                                        self->steerable || self->keep_process);
+            if (!self->keep_process)
+                ai_cli_client_keep_process(AI_CLI_CLIENT(self), NULL, 0);
+            break;
+        case PROP_KEEP_PROCESS_IDLE_MS:
+            self->keep_process_idle_ms = g_value_get_uint(value);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -973,6 +998,21 @@ ai_claude_code_client_get_executable_path(AiCliClient *client)
 }
 
 /*
+ * The words build_argv() uses to say which conversation to open.  A kept
+ * process has it open already; see ai_cli_client_keep_process().
+ */
+static guint
+cc_conversation_words(const gchar *word)
+{
+    if (g_str_has_prefix(word, "--resume=") ||
+        g_str_equal(word, "--continue") ||
+        g_str_equal(word, "--fork-session"))
+        return 1;
+
+    return g_str_equal(word, "--system-prompt-file") ? 2 : 0;
+}
+
+/*
  * Build command line arguments for the claude CLI.
  *
  * Non-streaming: claude --print --output-format stream-json --verbose --model <model> --system-prompt "..." "prompt"
@@ -991,6 +1031,7 @@ ai_claude_code_client_build_argv(
     const gchar *model;
     const gchar *session_id;
     gboolean persist;
+    gboolean open_input;
     g_autofree gchar *program = NULL;
     g_autoptr(GError) spill_error = NULL;
 
@@ -1030,20 +1071,34 @@ ai_claude_code_client_build_argv(
      * after the prompt, a second user event written mid-turn reaches the
      * model before its next call, and --replay-user-messages echoes each
      * event back (carrying the "uuid" we gave it) at the moment claude
-     * takes it -- the acknowledgement a steer waits for.  Checked against
+     * takes it -- the acknowledgement a steer waits for, and how a turn
+     * in a kept process ("keep-process") knows its own output from what
+     * the last turn left.  Checked against
      * claude 2.1.325 with a control run; see docs/steering.org.  Both
      * flags are --print-only and need stream-json output, which a
      * streamed turn always has.
      */
-    self->stdin_json = (streaming && self->steerable) ||
+    open_input = streaming && (self->steerable || self->keep_process);
+    self->stdin_json = open_input ||
         ai_cli_messages_have_images(ai_cli_client_messages_for_images(client, messages));
     if (self->stdin_json)
     {
         g_ptr_array_add(args, g_strdup("--input-format"));
         g_ptr_array_add(args, g_strdup("stream-json"));
     }
-    if (streaming && self->steerable)
+    if (open_input)
         g_ptr_array_add(args, g_strdup("--replay-user-messages"));
+
+    /*
+     * Not with a spending limit: claude counts --max-budget-usd over the
+     * process, and a limit on one turn would become one on them all.
+     */
+    if (streaming)
+        ai_cli_client_keep_process(client,
+            self->keep_process && self->max_budget_usd <= 0.0 &&
+            ai_cli_client_get_session_persistence(client)
+                ? cc_conversation_words : NULL,
+            self->keep_process_idle_ms);
 
     /*
      * Output format: stream-json, streamed or not.
@@ -2870,6 +2925,7 @@ cc_note_turn_line(
         return;
 
     state->after_result = FALSE;
+    ai_cli_stream_turn_over(FALSE);
 
     if (state->finished->len > 0)
         reason = g_strdup_printf("background work finished: %s",
@@ -3019,6 +3075,22 @@ ai_claude_code_client_parse_stream_events(
     }
     type = ai_json_get_string(obj, "type", NULL);
 
+    /*
+     * A process kept from the last turn, which has not taken this turn's
+     * prompt yet.  Its echo and what claude says about the session count;
+     * a message or a result is the last turn's.
+     */
+    if (ai_cli_stream_is_stale() &&
+        g_strcmp0(type, "system") != 0 &&
+        g_strcmp0(type, "rate_limit_event") != 0 &&
+        !(g_strcmp0(type, "user") == 0 &&
+          ai_json_get_boolean(obj, "isReplay", FALSE)))
+    {
+        g_debug("claude-code: ignoring a %s line from an earlier turn",
+                type != NULL ? type : "nameless");
+        return TRUE;
+    }
+
     if (g_strcmp0(type, "system") == 0)
     {
         const gchar *subtype = ai_json_get_string(obj, "subtype", NULL);
@@ -3097,13 +3169,17 @@ ai_claude_code_client_parse_stream_events(
          */
         if (ai_json_get_boolean(obj, "isReplay", FALSE))
         {
+            ai_cli_stream_note_prompt(ai_json_get_string(obj, "uuid", NULL));
             ai_cli_steer_channel_resolve(ai_cli_steer_current(),
                                          ai_json_get_string(obj, "uuid", NULL),
                                          AI_STEER_DELIVERED, NULL);
 
             /* A late steer is the next turn's prompt: the reason for it. */
             if (response != NULL && cc_run_state(response)->after_result)
+            {
                 cc_run_state(response)->steered = TRUE;
+                ai_cli_stream_turn_over(FALSE);
+            }
             return TRUE;
         }
 
@@ -3266,12 +3342,16 @@ ai_claude_code_client_parse_stream_events(
         {
             g_autofree gchar *what = cc_describe_open_tasks(state);
 
+            /* Its process ends with this run, so there is a reader until
+             * that work has reported back. */
+            ai_cli_stream_release_process();
             ai_cli_stream_await_background(
                 g_hash_table_size(state->open_tasks), what);
         }
         else
         {
             ai_cli_stream_await_background(0, NULL);
+            ai_cli_stream_turn_over(TRUE);
         }
 
         /* Update usage and check for context compaction */
@@ -3307,7 +3387,8 @@ ai_claude_code_client_parse_stream_events(
          * The turn is over: close stdin so claude exits, unless a steer
          * is still on its way in -- written but not yet echoed.  Claude
          * runs that as a follow-on turn in the same process, and stdin
-         * closes once its echo arrives.
+         * closes once its echo arrives.  With "keep-process" stdin stays
+         * open instead, and the run ends here.
          */
         ai_cli_steer_channel_settle(ai_cli_steer_current());
     }
@@ -3966,6 +4047,55 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+    /**
+     * AiClaudeCodeClient:keep-process:
+     *
+     * Whether claude stays running between streamed turns, so that a turn
+     * does not wait for it to start: a voice call, say, where every
+     * sentence is a turn.
+     *
+     * The turn ends at its `result` line instead of when claude exits, and
+     * the next ai_streamable_chat_stream_async() writes its prompt into the
+     * same process.  That happens only while everything claude was started
+     * with is the same -- model, effort, tools, settings, environment,
+     * directory -- and #AiCliClient:session-id is still the conversation
+     * the process holds.  Anything else, a turn that is not streamed, a
+     * failed or cancelled turn, and one that left background work running
+     * start a new process, which resumes the conversation as before.  So
+     * does a kept process that has died; the caller sees only a slower
+     * turn.
+     *
+     * claude reads its settings, MCP servers and instruction files when it
+     * starts.  After changing one of those in place, call
+     * ai_claude_code_client_end_kept_process().
+     *
+     * Needs #AiCliClient:session-persistence, and does nothing while
+     * #AiClaudeCodeClient:max-budget-usd is set.  Off by default, for the
+     * reason #AiClaudeCodeClient:steerable gives: stdin stays open.  It
+     * does not by itself make a turn steerable.
+     *
+     * Since: 0.29
+     */
+    properties[PROP_KEEP_PROCESS] =
+        g_param_spec_boolean("keep-process", "Keep Process",
+                             "Keep claude running between streamed turns",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiClaudeCodeClient:keep-process-idle-ms:
+     *
+     * How long a kept process waits for another turn before it is let go,
+     * in milliseconds; 0 is no limit.  Read when a turn starts.
+     *
+     * Since: 0.29
+     */
+    properties[PROP_KEEP_PROCESS_IDLE_MS] =
+        g_param_spec_uint("keep-process-idle-ms", "Keep Process Idle (ms)",
+                          "How long a kept process waits for another turn",
+                          0, G_MAXINT, CC_KEEP_PROCESS_IDLE_MS,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
     g_object_class_install_properties(object_class, N_PROPS, properties);
 
     /**
@@ -4004,6 +4134,7 @@ ai_claude_code_client_init(AiClaudeCodeClient *self)
     self->total_cost = 0.0;
     self->skip_permissions = FALSE;
     self->last_input_tokens = -1;
+    self->keep_process_idle_ms = CC_KEEP_PROCESS_IDLE_MS;
 
     /* Set default model */
     ai_cli_client_set_model(AI_CLI_CLIENT(self), AI_CLAUDE_CODE_DEFAULT_MODEL);
@@ -5068,4 +5199,46 @@ ai_claude_code_client_set_mcp_config_path(AiClaudeCodeClient *self,
     self->mcp_config_path = g_strdup(path);
     g_object_notify_by_pspec(G_OBJECT(self),
                              properties[PROP_MCP_CONFIG_PATH]);
+}
+
+/**
+ * ai_claude_code_client_has_kept_process:
+ * @self: an #AiClaudeCodeClient
+ *
+ * Whether a claude process is running and waiting for the next streamed
+ * turn; see #AiClaudeCodeClient:keep-process.  %FALSE while a turn is
+ * using it.
+ *
+ * Returns: %TRUE if one is waiting
+ *
+ * Since: 0.29
+ */
+gboolean
+ai_claude_code_client_has_kept_process(AiClaudeCodeClient *self)
+{
+    g_return_val_if_fail(AI_IS_CLAUDE_CODE_CLIENT(self), FALSE);
+
+    return ai_cli_client_has_kept_process(AI_CLI_CLIENT(self));
+}
+
+/**
+ * ai_claude_code_client_end_kept_process:
+ * @self: an #AiClaudeCodeClient
+ *
+ * Ends the process #AiClaudeCodeClient:keep-process is keeping, if there
+ * is one, and does not keep the process of a turn that is running now.
+ * The next turn starts a new one and resumes the conversation.
+ *
+ * For when a conversation is over, or a file claude reads as it starts has
+ * changed.  Returns at once: claude is told by closing its input, and
+ * killed if it has not gone within five seconds.
+ *
+ * Since: 0.29
+ */
+void
+ai_claude_code_client_end_kept_process(AiClaudeCodeClient *self)
+{
+    g_return_if_fail(AI_IS_CLAUDE_CODE_CLIENT(self));
+
+    ai_cli_client_end_kept_process(AI_CLI_CLIENT(self));
 }
