@@ -175,6 +175,7 @@
 #include "voice/ai-voice-responder.h"
 #include "voice/ai-conversation-responder.h"
 #include "voice/ai-voice-session.h"
+#include "voice/ai-realtime-voice.h"
 #include "voice/ai-livekit-transport.h"
 #include "voice/ai-local-audio-transport.h"
 #include "voice/ai-voiceprint-identifier.h"

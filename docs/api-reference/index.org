@@ -30,6 +30,7 @@ Complete API documentation for ai-glib.
 |------+-------|
 | [[file:ai-voice-responder.org][AiVoiceResponder]] | What answers a voice session: a conversation, or an agent of your own |
 | [[file:ai-speech-services.org][Speech services]] | =AiHttpSynthesizer=, =AiWebsocketRecognizer=, =AiHttpRecognizer=, =AiSpeechProtocol=, =AiSherpaRecognizer=, =AiSherpaSynthesizer= |
+| [[file:ai-realtime-voice.org][AiRealtimeVoice]] | A model that hears and speaks by itself: OpenAI Realtime, Grok Voice |
 | [[file:ai-voiceprint.org][AiVoiceprint and AiSpeakerMatch]] | The values: a model-tagged voiceprint, and who said an utterance |
 | [[file:ai-speaker-identifier.org][Speaker identification]] | =AiSpeakerIdentifier=, =AiVoiceprintIdentifier=, =AiSpeakerEmbedder= (HTTP, ONNX), =AiVoiceprintStore= (file, memory) |
 | [[file:ai-voice-room.org][Room mode]] | =AiVoiceRoom=, =AiAddressDetector=, =AiRelevanceJudge= |

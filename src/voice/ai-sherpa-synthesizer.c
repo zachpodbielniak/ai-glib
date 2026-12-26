@@ -126,7 +126,6 @@ load(AiSherpaSynthesizer *self)
 		c.model.kokoro.voices = self->voices;
 		c.model.kokoro.tokens = self->tokens;
 		c.model.kokoro.lexicon = self->lexicon;
-		c.model.kokoro.data_dir = self->data_dir;
 		c.model.kokoro.length_scale = 1.0f;
 		break;
 	case VOICE_KITTEN:
@@ -134,14 +133,12 @@ load(AiSherpaSynthesizer *self)
 		c.model.kitten.voices = self->voices;
 		c.model.kitten.tokens = self->tokens;
 		c.model.kitten.lexicon = self->lexicon;
-		c.model.kitten.data_dir = self->data_dir;
 		c.model.kitten.length_scale = 1.0f;
 		break;
 	case VOICE_VITS:
 		c.model.vits.model = self->model;
 		c.model.vits.tokens = self->tokens;
 		c.model.vits.lexicon = self->lexicon;
-		c.model.vits.data_dir = self->data_dir;
 		c.model.vits.noise_scale = 0.667f;
 		c.model.vits.noise_scale_w = 0.8f;
 		c.model.vits.length_scale = 1.0f;

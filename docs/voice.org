@@ -355,6 +355,13 @@ Fedora packages: =git cmake gcc-c++ onnxruntime-devel= to build it, =onnxruntime
 | speak | Kokoro, Kitten | =voices.bin= |
 | | VITS, Piper | any other =.onnx= with =tokens.txt= |
 
+Which one: checked with sherpa-onnx 2.0.1, =sherpa-onnx-streaming-zipformer-en-2023-06-26= (English, words as they are spoken) and =sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8= (25 European languages, with punctuation) heard every word of the test recordings. The 20 MB =sherpa-onnx-streaming-zipformer-en-20M-2023-02-17= misses the first two or three words of an utterance, with the engine's own example program as well: do not use it for a conversation. =examples/local-speech= speaks a sentence and listens to it, and prints how long each took:
+
+#+begin_src sh
+make examples
+build/release/examples/local-speech VOICE_DIR SPEECH_DIR "Good morning."
+#+end_src
+
 *3. Use it.*
 
 #+begin_src C
@@ -373,6 +380,48 @@ if (stt == NULL || tts == NULL)
 - An utterance is at most five minutes, and at most one minute may be waiting to be decoded: past that =feed= fails and says that the machine is too slow for the model.
 - Cancelling speech takes effect at the end of the sentence being made.
 - *sherpa-onnx ends the process when handed a model of another kind than it was told.* That is why a directory that is not understood is refused rather than tried, and a reason to run speech in a helper process. =mode= says whether a model streams when its directory's name does not.
+
+* Realtime voices
+
+=AiRealtimeVoice= is a caller talking to a model that hears and speaks by itself, over a websocket: OpenAI's Realtime API, or xAI's Grok Voice, which follows it. It takes the place of the whole pipeline above, session, recognizer, synthesizer and responder. It answers sooner, and it is another model than the one that does the work, so give it a tool that asks that one.
+
+#+begin_src C
+static void
+on_tool (AiRealtimeVoice *voice, const gchar *call_id, const gchar *name,
+         const gchar *arguments, gpointer data)
+{
+    /* Take as long as it takes; the conversation goes on meanwhile. */
+    my_agent_ask (data, arguments, call_id);
+}
+
+g_autoptr(AiTool) ask = ai_tool_new ("ask_agent", "Ask the agent to look something up or do it");
+AiRealtimeVoice *voice = ai_realtime_voice_new (transport, AI_SPEECH_PROTOCOL_XAI);
+
+ai_tool_add_parameter (ask, "request", "string", "What is wanted, in full", TRUE);
+ai_realtime_voice_add_tool (voice, ask);
+g_object_set (voice, "api-key", key, "voice", "eve",
+              "instructions", "You speak for Vulcan. Be brief.", NULL);
+g_signal_connect (voice, "tool-call", G_CALLBACK (on_tool), agent);
+g_signal_connect (voice, "transcript", G_CALLBACK (on_transcript), NULL);
+g_signal_connect (voice, "reply", G_CALLBACK (on_reply), NULL);
+g_signal_connect (voice, "error", G_CALLBACK (on_error), NULL);
+if (!ai_realtime_voice_start (voice, &error))
+    g_printerr ("%s\n", error->message);
+
+/* later, from the agent */
+ai_realtime_voice_answer_tool (voice, call_id, "The build passed.");
+#+end_src
+
+- *Before the first word.* =ai_realtime_voice_add_text= tells it what was said before; =ai_realtime_voice_respond= has it speak first. Both can be called right after =start=. What the caller says while it connects is kept, up to ten seconds.
+- *Talked over*, it is silent at once. OpenAI is told how much of the reply was heard; xAI documents no way to say so, so its model may believe it said all of it.
+- *Tools.* Answer every call, a refusal included. Answers given together are spoken about once, and never over the caller.
+- *A lost connection* is one =error=, after which =connected= is =FALSE=. =start= connects again, to a model that remembers nothing: give it the conversation with =add_text=. OpenAI ends a session after 60 minutes. An error while =connected= stays =TRUE= does not end anything.
+- *One person is heard*, =participant= or the first to make a sound, until they leave.
+- *Pictures*, with =ai_realtime_voice_add_image=, are OpenAI's only. xAI documents none and the call says so.
+- *Cost.* =usage= gives the tokens of each response from a service that says. Audio is billed at rates of its own.
+- All sound goes to the service, for as long as it is connected, unless =muted=.
+
+Written from both services' documentation of December 2026 and tested against a scripted server. xAI does not document the events for the start and end of the caller's speech; this takes them when they come, and new words in the transcript for the start when they do not.
 
 * LiveKit
 
