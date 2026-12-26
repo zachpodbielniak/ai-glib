@@ -12,7 +12,7 @@ The library has no Matrix dependency.
 | Interface | Contract | Shipped implementation |
 |-----------+----------+------------------------|
 | =AiAudioTransport= | Async join/leave; participant identity and audio; cancellable local playout | =AiLivekitTransport=, GStreamer LiveKit source/sink |
-| =AiSpeechRecognizer= | Independent streaming utterances keyed by participant | =AiWebsocketRecognizer= |
+| =AiSpeechRecognizer= | Independent streaming utterances keyed by participant | =AiWebsocketRecognizer=, =AiHttpRecognizer= |
 | =AiSpeechSynthesizer= | Text request, streamed PCM, cancellable completion | =AiHttpSynthesizer= |
 | =AiVoiceActivity= | Per-participant speech and utterance-end decisions | =AiWebrtcVoiceActivity=, vendored WebRTC VAD through libfvad |
 
@@ -299,6 +299,37 @@ every audio signal. Every HTTP operation and body read is cancellable.
 waiting for response headers. Successful reads reset the timer. Expiry reports
 =G_IO_ERROR_TIMED_OUT= and releases the synthesizer for the next request without
 cancelling the caller's =GCancellable=.
+
+** Speech services
+
+The two formats above are this library's own. =AiHttpSynthesizer= and =AiWebsocketRecognizer= speak others too, chosen with =protocol= (=AiSpeechProtocol=), and =AiHttpRecognizer= uploads each utterance to a server that has no streaming.
+
+| Service | Hearing | Speaking |
+|---------+---------+----------|
+| your own streaming server | =AiWebsocketRecognizer= | =AiHttpSynthesizer= |
+| OpenAI, whisper.cpp, Kokoro-FastAPI and others that copy its API | =AiHttpRecognizer= | =AiHttpSynthesizer=, =protocol= =AI_SPEECH_PROTOCOL_OPENAI= |
+| xAI | =AiWebsocketRecognizer=, =protocol= =AI_SPEECH_PROTOCOL_XAI= | =AiHttpSynthesizer=, =protocol= =AI_SPEECH_PROTOCOL_XAI= |
+
+#+begin_src C
+/* whisper.cpp's server and Kokoro, both on this machine */
+AiHttpRecognizer *stt = ai_http_recognizer_new ("http://127.0.0.1:8080/v1/audio/transcriptions");
+AiHttpSynthesizer *tts = ai_http_synthesizer_new ("http://127.0.0.1:8880/v1/audio/speech");
+g_object_set (stt, "partial-interval-ms", 700, NULL);
+g_object_set (tts, "protocol", AI_SPEECH_PROTOCOL_OPENAI, "model", "kokoro",
+              "voice", "af_heart", NULL);
+
+/* xAI */
+AiWebsocketRecognizer *hear = ai_websocket_recognizer_new (AI_XAI_STT_URL);
+AiHttpSynthesizer *say = ai_http_synthesizer_new (AI_XAI_TTS_URL);
+g_object_set (hear, "protocol", AI_SPEECH_PROTOCOL_XAI, "api-key", key, "language", "en", NULL);
+g_object_set (say, "protocol", AI_SPEECH_PROTOCOL_XAI, "api-key", key, "voice", "eve", NULL);
+#+end_src
+
+- *Keys.* =api-key= is sent as a bearer token. It can be set and not read back, it is replaced by =[key]= in anything a service says about it, and a request that carries one never follows a redirect. A trailing newline, as in a key read from a file, is dropped. A refused login is =G_IO_ERROR_PERMISSION_DENIED=.
+- *What comes back.* With the OpenAI and xAI protocols the reply may be raw samples, a WAV, or either as base64 in JSON. Raw samples say nothing about their rate, so =sample-rate= (24000) has to be right: a voice that is too fast or too slow means it is not. =response-format= =wav= avoids the question on a server that knows it. MP3, Ogg and FLAC are refused with a message.
+- *Interruptions with =AiHttpRecognizer=.* An interruption is confirmed by words, and an uploaded utterance has none until it is over. =partial-interval-ms= transcribes what has been said so far every that many milliseconds of speech, one request at a time. It is off by default because a paid service bills each one.
+- *Limits.* An utterance is at most five minutes. =AiHttpRecognizer:timeout-ms= (30000) bounds the wait for a transcript.
+- *xAI* was written from its documentation and tested against a stand-in, not the live service. Its pages do not say whether each settled piece of a transcript is only its own words or everything so far; both are handled.
 
 * LiveKit
 

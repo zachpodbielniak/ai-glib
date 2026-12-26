@@ -1,0 +1,54 @@
+* Speech services: AiHttpSynthesizer, AiWebsocketRecognizer and AiHttpRecognizer
+
+Speech to text and text to speech over the network, for an =AiVoiceSession= or on their own. Which to use, with examples: [[file:../voice.org::*Speech services][Speech services]].
+
+** AiSpeechProtocol
+
+| Value | Nick | |
+|-------+------+-|
+| =AI_SPEECH_PROTOCOL_NATIVE= | =native= | this library's own format, the default |
+| =AI_SPEECH_PROTOCOL_OPENAI= | =openai= | OpenAI's, which most self-hosted servers copy |
+| =AI_SPEECH_PROTOCOL_XAI= | =xai= | xAI's; =AI_XAI_STT_URL= and =AI_XAI_TTS_URL= are its addresses |
+
+** AiHttpSynthesizer
+
+=ai_http_synthesizer_new (url)=
+
+| Property | Default | Protocols | |
+|----------+---------+-----------+-|
+| =url= | | all | construct only |
+| =timeout-ms= | 10000 | all | longest silence from the server |
+| =protocol= | =native= | | |
+| =api-key= | none | all | write only |
+| =model= | none | openai | |
+| =voice= | none | openai, xai | |
+| =language= | none | xai | =en= is sent when unset |
+| =instructions= | none | openai | how to say it |
+| =response-format= | =pcm= | openai, xai | or =wav= |
+| =sample-rate= | 24000 | openai, xai | asked of xAI; what raw samples are taken to be |
+| =speed= | 1.0 | openai, xai | 0.25 to 4 |
+
+** AiWebsocketRecognizer
+
+=ai_websocket_recognizer_new (url)=. =begin= refuses =AI_SPEECH_PROTOCOL_OPENAI= with =G_IO_ERROR_NOT_SUPPORTED=.
+
+| Property | Default | Protocols | |
+|----------+---------+-----------+-|
+| =url= | | all | construct only |
+| =timeout-ms= | 10000 | all | to become ready, and for the last words |
+| =frame-ms= | 0 | all | gather audio into frames this long; 0 is 100 for xAI and as fed otherwise |
+| =protocol= | =native= | | from the next utterance |
+| =api-key= | none | all | write only |
+| =language= | none | xai | |
+
+** AiHttpRecognizer
+
+=ai_http_recognizer_new (url)=. Posts =model=, =language=, =prompt=, =response_format= and a WAV =file= as a form, and reads =text= from the JSON reply.
+
+| Property | Default | |
+|----------+---------+-|
+| =url= | | construct only |
+| =api-key= | none | write only |
+| =model=, =language=, =prompt= | none | left out of the form when unset |
+| =timeout-ms= | 30000 | longest wait for a transcript |
+| =partial-interval-ms= | 0 | transcribe what there is after this much more speech; 0 is only at the end |
