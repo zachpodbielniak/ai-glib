@@ -442,14 +442,16 @@ ai_markup_fences(const gchar *text)
 					break;
 				}
 				skip_line(&q);
-				if (*q == '\0' && fence.language == NULL)
-				{
-					fence.body = (guint)(body - text);
-					fence.length = (guint)((text + strlen(text)) - body);
-					fence.language = g_steal_pointer(&language);
-					g_array_append_val(fences, fence);
-					p = text + strlen(text);
-				}
+			}
+			/* Not closed: it runs to the end, which while an answer is
+			 * arriving can be right after the opening line. */
+			if (language != NULL)
+			{
+				fence.body = (guint)(body - text);
+				fence.length = (guint)((text + strlen(text)) - body);
+				fence.language = g_steal_pointer(&language);
+				g_array_append_val(fences, fence);
+				p = text + strlen(text);
 			}
 			continue;
 		}
