@@ -44,6 +44,11 @@ gchar      **ai_resource_get_meta_list    (AiResource *self, const gchar *key);
 gboolean     ai_resource_get_meta_boolean (AiResource *self, const gchar *key,
                                            gboolean fallback);
 
+/* FALSE when the frontmatter did not parse or @key is not a list. Ask
+   before taking an absent key for "no restriction". */
+gboolean     ai_resource_check_meta_list  (AiResource *self, const gchar *key,
+                                           GError **error);
+
 gchar      **ai_resource_get_meta_keys    (AiResource *self);
 
 const gchar *ai_resource_kind_to_string  (AiResourceKind kind);

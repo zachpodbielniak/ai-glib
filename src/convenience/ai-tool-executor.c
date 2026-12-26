@@ -3664,7 +3664,12 @@ run_parent_tool (
  * makes about owning an executor apiece.
  *
  * An agent that declares no tools inherits everything the parent has,
- * which is what claude-code does and what the files on disk assume.
+ * which is what claude-code does and what the files on disk assume. An
+ * empty list is a declaration: that agent has none.
+ *
+ * Returns: %NULL with @error set when the file's `tools:` cannot be
+ * read. Running it with every tool would give an agent somebody had
+ * limited, in a file with a stray colon, exactly what they took away.
  *
  * Everything that can add a tool is set before any is removed: changing
  * the features afterwards put `task` and `skill` back into an agent
@@ -3675,15 +3680,21 @@ build_agent_executor (
     AiToolExecutor *self,
     AiResource     *agent,
     const gchar    *label,
-    gboolean        background
+    gboolean        background,
+    GError        **error
 ){
-    AiToolExecutor        *child = ai_tool_executor_new ();
+    AiToolExecutor        *child;
     g_auto(GStrv)          declared = NULL;
     g_autoptr(GHashTable)  allowed = NULL;
     g_autoptr(GPtrArray)   names = g_ptr_array_new_with_free_func (g_free);
     AiToolFeatures         features = self->features;
     GList                 *iter;
     guint                  i;
+
+    if (agent != NULL && !ai_resource_check_meta_list (agent, "tools", error))
+        return NULL;
+
+    child = ai_tool_executor_new ();
 
     /* A background agent may not start further ones. One level of
      * fan-out is delegation; agents spawning agents unattended is a fork
@@ -3720,7 +3731,7 @@ build_agent_executor (
     if (agent != NULL)
         declared = ai_resource_get_meta_list (agent, "tools");
 
-    if (declared != NULL && declared[0] != NULL)
+    if (declared != NULL)
     {
         allowed = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
                                          NULL);
@@ -3865,7 +3876,13 @@ tool_task (
     if (provider == NULL)
         return NULL;
 
-    child = build_agent_executor (self, agent, agent_name, FALSE);
+    child = build_agent_executor (self, agent, agent_name, FALSE, error);
+
+    if (child == NULL)
+    {
+        g_prefix_error (error, "task: cannot run agent '%s': ", agent_name);
+        return NULL;
+    }
 
     /* One stream: a frontend watching the parent sees the child's tool
      * calls too, tagged with whose they are. */
@@ -4060,7 +4077,14 @@ tool_agent_spawn (
      * -- the agent file's tool allowlist applied structurally -- except
      * that it may not start further background agents.
      */
-    child = build_agent_executor (self, definition, id, TRUE);
+    child = build_agent_executor (self, definition, id, TRUE, error);
+
+    if (child == NULL)
+    {
+        g_prefix_error (error, "agent_spawn: cannot run agent '%s': ",
+                        agent_name);
+        return NULL;
+    }
 
     if (definition != NULL)
         ai_agent_set_system_prompt (agent, ai_resource_get_body (definition));

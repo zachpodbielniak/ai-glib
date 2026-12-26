@@ -699,6 +699,52 @@ host_bash(AiToolUse *use, GCancellable *cancellable, GError **error,
 	return g_strdup("from the host");
 }
 
+/* A `tools:` that says nothing readable is not permission for everything. */
+static void
+test_agent_allowlist_fails_closed(void)
+{
+	static const struct
+	{
+		const gchar *contents;
+		gboolean     runs;       /* the agent, never its bash */
+	} cases[] = {
+		{ "---\ndescription: Reads: only\ntools: Read\n---\nRead.\n", FALSE },
+		{ "---\ntools: Read\nRead.\n", FALSE },
+		{ "---\n- tools\n---\nRead.\n", FALSE },
+		{ "---\ntools:\n  bash: false\n---\nRead.\n", FALSE },
+		{ "---\ntools:\n---\nRead.\n", FALSE },
+		{ "---\ntools: []\n---\nTalk.\n", TRUE },
+		{ "---\ntools: \"\"\n---\nTalk.\n", TRUE }
+	};
+	g_autofree gchar *dir = g_dir_make_tmp("ai-task-XXXXXX", NULL);
+	g_autofree gchar *command = marker_command(dir);
+	guint             i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiResourceRegistry) registry =
+			registry_with_agent("worker", cases[i].contents);
+		g_autoptr(AiToolExecutor)     executor = ai_tool_executor_new();
+		g_autoptr(AiMockProvider)     mock = ai_mock_provider_new();
+		g_autofree gchar             *reply = NULL;
+
+		g_test_message("case %u", i);
+		ai_tool_executor_set_resource_registry(executor, registry);
+		queue_task_request(mock, "worker", "go");
+		if (cases[i].runs)
+			ai_mock_provider_push_tool_use(mock, "bash", command);
+		ai_mock_provider_set_fallback(mock, "done");
+		reply = run_loop(executor, mock, NULL, NULL);
+		g_assert_cmpstr(reply, ==, "done");
+		g_assert_false(marker_taken(dir));
+		/* The parent's two, and the agent's two when it runs. */
+		g_assert_cmpuint(ai_mock_provider_get_call_count(mock), ==,
+		                 cases[i].runs ? 4 : 2);
+	}
+
+	g_rmdir(dir);
+}
+
 /* An agent has no tool its parent lacks, and gets the host's version of
  * one the host replaced. */
 static void
@@ -841,6 +887,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/task/approval", test_agent_asks_through_the_parent);
 	g_test_add_func("/ai-glib/task/approval-policy", test_agent_obeys_the_parents_policy);
 	g_test_add_func("/ai-glib/task/only-parents-tools", test_agent_has_only_the_parents_tools);
+	g_test_add_func("/ai-glib/task/allowlist-fails-closed", test_agent_allowlist_fails_closed);
 	g_test_add_func("/ai-glib/skill/returns-body", test_skill_returns_its_body);
 	g_test_add_func("/ai-glib/skill/unknown",
 	                test_skill_unknown_lists_what_exists);

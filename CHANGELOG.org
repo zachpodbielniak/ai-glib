@@ -8,8 +8,10 @@ release may change the API.
 
 ** Added
 - =ai_tool_executor_get_approval_agent()=: which agent an =approval-requested= is about.
+- =ai_resource_check_meta_list()=: whether a frontmatter list could be read, for a caller that takes it as a restriction.
 
 ** Changed
+- An agent file whose frontmatter does not parse, or whose =tools:= is not a list, is not run.  It ran with every tool.  =tools: []= is an agent with none.
 - An agent started with =task= or =agent_spawn= has no tool its parent lacks.  It used to get every built-in tool when its file named none.  A host that gives its own executor only =agent_spawn= must now offer the tools its agents need.
 
 ** Fixed
