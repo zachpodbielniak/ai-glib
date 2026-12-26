@@ -38,7 +38,8 @@ static void
 test_fence_line_is_the_end(void)
 {
 	const gchar *cases[] = { "```python\n", "text\n~~~\n", "```c\nint x;\n```\n```c\n",
-		"#+title: t\n#+BEGIN_SRC c\n", "```", "```c", NULL };
+		"#+title: t\n#+BEGIN_SRC c\n", "```", "```c", "```\n",
+		"```\nint x;", "#+title: t\n#+BEGIN_SRC\n", NULL };
 	guint i;
 
 	for (i = 0; cases[i] != NULL; i++)
