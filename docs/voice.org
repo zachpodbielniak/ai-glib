@@ -3,15 +3,17 @@
 
 * Composition
 
-=AiVoiceSession= connects four replaceable audio interfaces to an existing
-=AiConversation=. The conversation remains responsible for provider selection,
-tools, tool history and background agents. The library has no Matrix dependency.
+=AiVoiceSession= connects four replaceable audio interfaces to whatever answers
+the caller: an existing =AiConversation=, or an =AiVoiceResponder= of the
+application's own (see [[*Answering from something else][Answering from something else]]). A conversation remains
+responsible for provider selection, tools, tool history and background agents.
+The library has no Matrix dependency.
 
 | Interface | Contract | Shipped implementation |
 |-----------+----------+------------------------|
 | =AiAudioTransport= | Async join/leave; participant identity and audio; cancellable local playout | =AiLivekitTransport=, GStreamer LiveKit source/sink |
-| =AiSpeechRecognizer= | Independent streaming utterances keyed by participant | =AiWebsocketRecognizer= |
-| =AiSpeechSynthesizer= | Text request, streamed PCM, cancellable completion | =AiHttpSynthesizer= |
+| =AiSpeechRecognizer= | Independent streaming utterances keyed by participant | =AiWebsocketRecognizer=, =AiHttpRecognizer=, =AiSherpaRecognizer= |
+| =AiSpeechSynthesizer= | Text request, streamed PCM, cancellable completion | =AiHttpSynthesizer=, =AiSherpaSynthesizer= |
 | =AiVoiceActivity= | Per-participant speech and utterance-end decisions | =AiWebrtcVoiceActivity=, vendored WebRTC VAD through libfvad |
 
 For a room with several people the session takes four more, each optional and each a property: an =AiSpeakerIdentifier= names who spoke an utterance (=AiVoiceprintIdentifier=, over an =AiSpeakerEmbedder= and an =AiVoiceprintStore=), an =AiAddressDetector= decides whether it was said to the assistant, an =AiRelevanceJudge= decides whether to speak up unasked, and an =AiVoiceRoom= holds what was said between turns. =AiVoiceSession= itself is derivable. See [[*Room mode in an application][Room mode in an application]].
@@ -168,8 +170,12 @@ echo and dropped rather than answered, and an empty final lets playback run
 on. Set =barge-in-confirm= to FALSE to interrupt on VAD alone, as before. The
 cost is the partial-transcript delay, a few hundred milliseconds.
 
-Once an interruption is decided, during thinking (on VAD alone) or during
-speaking (once confirmed), the session logs an INFO decision and cancels the provider run's
+While a reply is still being worked on there is no voice of ours to echo, so by
+default sound alone interrupts -- a cough included, and the work is thrown away.
+Set =thinking-barge-in-confirm= to TRUE to ask for words there too: a final with
+no words in it leaves the turn running.
+
+Once an interruption is decided, the session logs an INFO decision and cancels the provider run's
 =GCancellable= and the current synthesis/playback cancellable, then flushes the
 transport queue. An old turn cannot enqueue speech into its successor.
 
@@ -186,6 +192,63 @@ partially played segment at interruption. It never retains the unsaid ending,
 but cannot promise an exact word boundary within that interrupted segment.
 The transport paces PCM in 10 ms packets; remote jitter buffers may still
 contain audio after local cancellation.
+
+** Answering from something else
+
+=AiVoiceResponder= is the seam between the session and what answers. The session
+makes an =AiConversationResponder= from =conversation= unless it is given a
+=responder=, with =ai_voice_session_new_with_responder()= or the construct
+property. Implement the interface to put a call through to an agent that lives in
+another process.
+
+| Method | Called when | Must |
+|--------+-------------+------|
+| =submit (turn, text)= | the caller has finished speaking and nothing is running | report under =turn=, and end with "finished" |
+| =join (running, turn, text)= | the caller talked over =running=, which has not finished | return TRUE to take the words and go on as =turn=, or FALSE to have them wait |
+| =spoken (turn, text)= | a sentence has played out | nothing; =text= is everything heard of this turn so far |
+| =interrupt (turn, reason)= | the reply stopped being spoken | still finish the turn |
+| =stop ()= | the session is over | let go |
+
+| Signal | Helper | Meaning |
+|--------+--------+---------|
+| =event= | =ai_voice_responder_emit_text()=, =_emit_event()= | reply text, cut anywhere; or a tool starting or finishing |
+| =finished= | =ai_voice_responder_emit_finished()= | the turn is over; carries the reply if none was sent as events, or an error to say |
+| =notice= | =ai_voice_responder_emit_notice()= | a turn nobody asked for: the text comes back through =submit= when the line is free |
+
+Rules an implementation has to keep:
+
+- Methods are called, and signals must be emitted, on the context the session was made on. None may block: the caller's audio is on it.
+- Every submitted turn finishes exactly once, interrupted ones too. The session submits nothing until it does, so an agent that never finishes is a call that never answers.
+- Words under an old turn number are dropped. After =join= accepts, everything uses the new number and the old one never finishes.
+- =interrupt= names a reason because they are not the same request. After =AI_VOICE_INTERRUPT_BARGE_IN= the work may still be wanted, and an agent with =join= can keep going; after any other reason it should give up. =AiConversationResponder= cancels on all of them.
+- With =spoken= and =interrupt= a responder knows where it was cut off. The sentence that was cut short is not in =spoken=.
+
+#+begin_src C
+/* An agent somewhere else, reached through agent_ask() and agent_cancel(). */
+static void
+my_submit(AiVoiceResponder *self, guint64 turn, const gchar *text)
+{
+	agent_ask(MY_RESPONDER(self)->agent, turn, text);
+}
+/* A piece of the agent's answer arrived, on the session's context. */
+static void
+on_agent_text(Agent *agent, guint64 turn, const gchar *piece, gboolean last, gpointer self)
+{
+	ai_voice_responder_emit_text(AI_VOICE_RESPONDER(self), turn, piece);
+	if (last)
+		ai_voice_responder_emit_finished(AI_VOICE_RESPONDER(self), turn, NULL, NULL);
+}
+static void
+my_interrupt(AiVoiceResponder *self, guint64 turn, AiVoiceInterruptReason reason)
+{
+	if (reason != AI_VOICE_INTERRUPT_BARGE_IN)
+		agent_cancel(MY_RESPONDER(self)->agent, turn); /* which ends it, so it finishes */
+}
+#+end_src
+
+A slow agent needs a longer =turn-deadline-ms= than the 20 seconds that suit a chat model, and usually =thinking-barge-in-confirm=.
+
+An agent that is Claude Code should also set =keep-process=, so each thing said doesn't wait for claude to start: see [[file:providers/claude-code.org][Claude Code]], "One process for several turns". Call =ai_claude_code_client_end_kept_process()= when the call ends.
 
 ** Background agents
 
@@ -238,6 +301,129 @@ every audio signal. Every HTTP operation and body read is cancellable.
 waiting for response headers. Successful reads reset the timer. Expiry reports
 =G_IO_ERROR_TIMED_OUT= and releases the synthesizer for the next request without
 cancelling the caller's =GCancellable=.
+
+** Speech services
+
+The two formats above are this library's own. =AiHttpSynthesizer= and =AiWebsocketRecognizer= speak others too, chosen with =protocol= (=AiSpeechProtocol=), and =AiHttpRecognizer= uploads each utterance to a server that has no streaming.
+
+| Service | Hearing | Speaking |
+|---------+---------+----------|
+| your own streaming server | =AiWebsocketRecognizer= | =AiHttpSynthesizer= |
+| OpenAI, whisper.cpp, Kokoro-FastAPI and others that copy its API | =AiHttpRecognizer= | =AiHttpSynthesizer=, =protocol= =AI_SPEECH_PROTOCOL_OPENAI= |
+| nobody's: a model in this process | =AiSherpaRecognizer= | =AiSherpaSynthesizer= |
+| xAI | =AiWebsocketRecognizer=, =protocol= =AI_SPEECH_PROTOCOL_XAI= | =AiHttpSynthesizer=, =protocol= =AI_SPEECH_PROTOCOL_XAI= |
+
+#+begin_src C
+/* whisper.cpp's server and Kokoro, both on this machine */
+AiHttpRecognizer *stt = ai_http_recognizer_new ("http://127.0.0.1:8080/v1/audio/transcriptions");
+AiHttpSynthesizer *tts = ai_http_synthesizer_new ("http://127.0.0.1:8880/v1/audio/speech");
+g_object_set (stt, "partial-interval-ms", 700, NULL);
+g_object_set (tts, "protocol", AI_SPEECH_PROTOCOL_OPENAI, "model", "kokoro",
+              "voice", "af_heart", NULL);
+
+/* xAI */
+AiWebsocketRecognizer *hear = ai_websocket_recognizer_new (AI_XAI_STT_URL);
+AiHttpSynthesizer *say = ai_http_synthesizer_new (AI_XAI_TTS_URL);
+g_object_set (hear, "protocol", AI_SPEECH_PROTOCOL_XAI, "api-key", key, "language", "en", NULL);
+g_object_set (say, "protocol", AI_SPEECH_PROTOCOL_XAI, "api-key", key, "voice", "eve", NULL);
+#+end_src
+
+- *Keys.* =api-key= is sent as a bearer token. It can be set and not read back, it is replaced by =[key]= in anything a service says about it, and a request that carries one never follows a redirect. A trailing newline, as in a key read from a file, is dropped. A refused login is =G_IO_ERROR_PERMISSION_DENIED=.
+- *What comes back.* With the OpenAI and xAI protocols the reply may be raw samples, a WAV, or either as base64 in JSON. Raw samples say nothing about their rate, so =sample-rate= (24000) has to be right: a voice that is too fast or too slow means it is not. =response-format= =wav= avoids the question on a server that knows it. MP3, Ogg and FLAC are refused with a message.
+- *Interruptions with =AiHttpRecognizer=.* An interruption is confirmed by words, and an uploaded utterance has none until it is over. =partial-interval-ms= transcribes what has been said so far every that many milliseconds of speech, one request at a time. It is off by default because a paid service bills each one.
+- *Limits.* An utterance is at most five minutes. =AiHttpRecognizer:timeout-ms= (30000) bounds the wait for a transcript.
+- *xAI* was written from its documentation and tested against a stand-in, not the live service. Its pages do not say whether each settled piece of a transcript is only its own words or everything so far; both are handled.
+
+** Local speech
+
+=AiSherpaRecognizer= and =AiSherpaSynthesizer= run a model from a directory with [[https://github.com/k2-fsa/sherpa-onnx][sherpa-onnx]]. No service, no network, and nothing leaves the machine.
+
+*1. Build the engine, once.* It is opened when first used and never linked, so a program that does not use it carries nothing extra, and this library needs no other packages to build.
+
+#+begin_src sh
+tools/build-sherpa.sh          # installs ~/.local/lib/ai-glib/libsherpa-onnx-c-api.so
+#+end_src
+
+Fedora packages: =git cmake gcc-c++ onnxruntime-devel= to build it, =onnxruntime= to run it, and =espeak-ng= for voices without a lexicon (every Piper voice). It is looked for in =~/.local/lib/ai-glib=, then =LIBDIR/ai-glib=, then where the system keeps libraries; =AI_SHERPA_LIBRARY= names one file instead. Any version but the one this was built for is refused.
+
+*2. Get a model.* They are archives under that project's [[https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models][asr-models]] and [[https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models][tts-models]] releases. Unpack one and keep its directory's name, which says things its files do not.
+
+| To | Model | What tells it apart |
+|----+-------+---------------------|
+| hear, word by word | streaming transducer or NeMo CTC | "streaming" in the directory's name, or "chunk" in the encoder's |
+| hear, an utterance at a time | transducer (Zipformer, Parakeet TDT) | =encoder=, =decoder= and =joiner= |
+| | Whisper | =encoder= and =decoder= |
+| | SenseVoice, NeMo CTC | "sense-voice", "nemo" or "parakeet" in the directory's name |
+| speak | Kokoro, Kitten | =voices.bin= |
+| | VITS, Piper | any other =.onnx= with =tokens.txt= |
+
+Which one: checked with sherpa-onnx 2.0.1, =sherpa-onnx-streaming-zipformer-en-2023-06-26= (English, words as they are spoken) and =sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8= (25 European languages, with punctuation) heard every word of the test recordings. The 20 MB =sherpa-onnx-streaming-zipformer-en-20M-2023-02-17= misses the first two or three words of an utterance, with the engine's own example program as well: do not use it for a conversation. =examples/local-speech= speaks a sentence and listens to it, and prints how long each took:
+
+#+begin_src sh
+make examples
+build/release/examples/local-speech VOICE_DIR SPEECH_DIR "Good morning."
+#+end_src
+
+*3. Use it.*
+
+#+begin_src C
+g_autoptr(GError) error = NULL;
+g_autoptr(AiSherpaRecognizer) stt = ai_sherpa_recognizer_new (
+    "/srv/speech/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17", &error);
+g_autoptr(AiSherpaSynthesizer) tts = ai_sherpa_synthesizer_new (
+    "/srv/speech/vits-piper-en_US-amy-low", &error);
+if (stt == NULL || tts == NULL)
+    g_printerr ("%s\n", error->message);   /* says what to install */
+#+end_src
+
+- The model is read on a thread of its own, starting when the object is made. One that cannot be read is the error of the first utterance or line.
+- With both a quantized (=int8=) file and a full one, the quantized one is used.
+- A model for whole utterances still gives words along the way, every =partial-interval-ms= (500) of speech, as long as the machine keeps up. An interruption is confirmed by words, so this is what lets a caller talk over a reply.
+- An utterance is at most five minutes, and at most one minute may be waiting to be decoded: past that =feed= fails and says that the machine is too slow for the model.
+- Cancelling speech takes effect at the end of the sentence being made.
+- *sherpa-onnx ends the process when handed a model of another kind than it was told.* That is why a directory that is not understood is refused rather than tried, and a reason to run speech in a helper process. =mode= says whether a model streams when its directory's name does not.
+
+* Realtime voices
+
+=AiRealtimeVoice= is a caller talking to a model that hears and speaks by itself, over a websocket: OpenAI's Realtime API, or xAI's Grok Voice, which follows it. It takes the place of the whole pipeline above, session, recognizer, synthesizer and responder. It answers sooner, and it is another model than the one that does the work, so give it a tool that asks that one.
+
+#+begin_src C
+static void
+on_tool (AiRealtimeVoice *voice, const gchar *call_id, const gchar *name,
+         const gchar *arguments, gpointer data)
+{
+    /* Take as long as it takes; the conversation goes on meanwhile. */
+    my_agent_ask (data, arguments, call_id);
+}
+
+g_autoptr(AiTool) ask = ai_tool_new ("ask_agent", "Ask the agent to look something up or do it");
+AiRealtimeVoice *voice = ai_realtime_voice_new (transport, AI_SPEECH_PROTOCOL_XAI);
+
+ai_tool_add_parameter (ask, "request", "string", "What is wanted, in full", TRUE);
+ai_realtime_voice_add_tool (voice, ask);
+g_object_set (voice, "api-key", key, "voice", "eve",
+              "instructions", "You speak for Vulcan. Be brief.", NULL);
+g_signal_connect (voice, "tool-call", G_CALLBACK (on_tool), agent);
+g_signal_connect (voice, "transcript", G_CALLBACK (on_transcript), NULL);
+g_signal_connect (voice, "reply", G_CALLBACK (on_reply), NULL);
+g_signal_connect (voice, "error", G_CALLBACK (on_error), NULL);
+if (!ai_realtime_voice_start (voice, &error))
+    g_printerr ("%s\n", error->message);
+
+/* later, from the agent */
+ai_realtime_voice_answer_tool (voice, call_id, "The build passed.");
+#+end_src
+
+- *Before the first word.* =ai_realtime_voice_add_text= tells it what was said before; =ai_realtime_voice_respond= has it speak first. Both can be called right after =start=. What the caller says while it connects is kept, up to ten seconds.
+- *Talked over*, it is silent at once. OpenAI is told how much of the reply was heard; xAI documents no way to say so, so its model may believe it said all of it.
+- *Tools.* Answer every call, a refusal included. Answers given together are spoken about once, and never over the caller.
+- *A lost connection* is one =error=, after which =connected= is =FALSE=. =start= connects again, to a model that remembers nothing: give it the conversation with =add_text=. OpenAI ends a session after 60 minutes. An error while =connected= stays =TRUE= does not end anything.
+- *One person is heard*, =participant= or the first to make a sound, until they leave.
+- *Pictures*, with =ai_realtime_voice_add_image=, are OpenAI's only. xAI documents none and the call says so.
+- *Cost.* =usage= gives the tokens of each response from a service that says. Audio is billed at rates of its own.
+- All sound goes to the service, for as long as it is connected, unless =muted=.
+
+Written from both services' documentation of December 2026 and tested against a scripted server. xAI does not document the events for the start and end of the caller's speech; this takes them when they come, and new words in the transcript for the start when they do not.
 
 * LiveKit
 

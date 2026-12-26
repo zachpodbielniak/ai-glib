@@ -1303,6 +1303,7 @@ ai_antigravity_client_class_init(AiAntigravityClientClass *klass)
 	 * is what chat_sync and chat_async already decide.
 	 */
 	cli_class->check_exit_status   = TRUE;
+	cli_class->takes_images        = TRUE;
 
 	/**
 	 * AiAntigravityClient:skip-permissions:

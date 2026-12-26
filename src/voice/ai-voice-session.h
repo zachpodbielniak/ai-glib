@@ -7,6 +7,7 @@
 #include "voice/ai-speech-recognizer.h"
 #include "voice/ai-speech-synthesizer.h"
 #include "voice/ai-voice-activity.h"
+#include "voice/ai-voice-responder.h"
 #include "view/ai-conversation.h"
 #include "voice/ai-speaker-identifier.h"
 #include "voice/ai-voice-room.h"
@@ -67,6 +68,12 @@ AiVoiceSession *
 ai_voice_session_new(AiAudioTransport *transport, AiSpeechRecognizer *recognizer,
 					 AiSpeechSynthesizer *synthesizer, AiVoiceActivity *activity,
 					 AiConversation *conversation);
+AiVoiceSession *
+ai_voice_session_new_with_responder(AiAudioTransport *transport,
+									AiSpeechRecognizer *recognizer,
+									AiSpeechSynthesizer *synthesizer,
+									AiVoiceActivity *activity, AiVoiceResponder *responder);
+
 AiVoiceState
 ai_voice_session_get_state(AiVoiceSession *self);
 void

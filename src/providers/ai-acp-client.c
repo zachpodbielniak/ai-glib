@@ -2876,6 +2876,8 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	cli->check_exit_status = TRUE;
 	/* Unknown per agent; nothing in ACP v1 says whether it searches tools. */
 	cli->searches_tools = FALSE;
+	/* The agent has the last word: promptCapabilities.image. */
+	cli->takes_images = TRUE;
 	/* Where an agent keeps its login is the agent's business. */
 	cli->config_dir_env = NULL;
 	/* The agent's own choice of name, and only ever a JSON string. */

@@ -34,6 +34,9 @@
 /*
  * Private structure for AiClaudeCodeClient.
  */
+/* Five minutes: a long pause in a call, and not a process left for a day. */
+#define CC_KEEP_PROCESS_IDLE_MS (5 * 60 * 1000)
+
 struct _AiClaudeCodeClient
 {
     AiCliClient parent_instance;
@@ -104,6 +107,8 @@ struct _AiClaudeCodeClient
     gboolean safe_mode;
     gboolean continue_session;
     gboolean steerable;
+    gboolean keep_process;
+    guint    keep_process_idle_ms;
 
     /* Cached summary for the re-prompt fallback when the AI
      * produces no text (empty "result" with tool use only). */
@@ -186,6 +191,8 @@ enum
     PROP_SAFE_MODE,
     PROP_CONTINUE_SESSION,
     PROP_STEERABLE,
+    PROP_KEEP_PROCESS,
+    PROP_KEEP_PROCESS_IDLE_MS,
     N_PROPS
 };
 
@@ -318,6 +325,12 @@ ai_claude_code_client_get_property(
             break;
         case PROP_STEERABLE:
             g_value_set_boolean(value, self->steerable);
+            break;
+        case PROP_KEEP_PROCESS:
+            g_value_set_boolean(value, self->keep_process);
+            break;
+        case PROP_KEEP_PROCESS_IDLE_MS:
+            g_value_set_uint(value, self->keep_process_idle_ms);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -459,7 +472,19 @@ ai_claude_code_client_set_property(
         case PROP_STEERABLE:
             self->steerable = g_value_get_boolean(value);
             /* Tells the shared stream reader to keep stdin open. */
-            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self), self->steerable);
+            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self),
+                                        self->steerable || self->keep_process);
+            break;
+        case PROP_KEEP_PROCESS:
+            self->keep_process = g_value_get_boolean(value);
+            /* The next prompt goes in on the same stdin, so it stays open. */
+            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self),
+                                        self->steerable || self->keep_process);
+            if (!self->keep_process)
+                ai_cli_client_keep_process(AI_CLI_CLIENT(self), NULL, 0);
+            break;
+        case PROP_KEEP_PROCESS_IDLE_MS:
+            self->keep_process_idle_ms = g_value_get_uint(value);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -973,6 +998,21 @@ ai_claude_code_client_get_executable_path(AiCliClient *client)
 }
 
 /*
+ * The words build_argv() uses to say which conversation to open.  A kept
+ * process has it open already; see ai_cli_client_keep_process().
+ */
+static guint
+cc_conversation_words(const gchar *word)
+{
+    if (g_str_has_prefix(word, "--resume=") ||
+        g_str_equal(word, "--continue") ||
+        g_str_equal(word, "--fork-session"))
+        return 1;
+
+    return g_str_equal(word, "--system-prompt-file") ? 2 : 0;
+}
+
+/*
  * Build command line arguments for the claude CLI.
  *
  * Non-streaming: claude --print --output-format stream-json --verbose --model <model> --system-prompt "..." "prompt"
@@ -991,6 +1031,7 @@ ai_claude_code_client_build_argv(
     const gchar *model;
     const gchar *session_id;
     gboolean persist;
+    gboolean open_input;
     g_autofree gchar *program = NULL;
     g_autoptr(GError) spill_error = NULL;
 
@@ -1030,20 +1071,34 @@ ai_claude_code_client_build_argv(
      * after the prompt, a second user event written mid-turn reaches the
      * model before its next call, and --replay-user-messages echoes each
      * event back (carrying the "uuid" we gave it) at the moment claude
-     * takes it -- the acknowledgement a steer waits for.  Checked against
+     * takes it -- the acknowledgement a steer waits for, and how a turn
+     * in a kept process ("keep-process") knows its own output from what
+     * the last turn left.  Checked against
      * claude 2.1.325 with a control run; see docs/steering.org.  Both
      * flags are --print-only and need stream-json output, which a
      * streamed turn always has.
      */
-    self->stdin_json = (streaming && self->steerable) ||
+    open_input = streaming && (self->steerable || self->keep_process);
+    self->stdin_json = open_input ||
         ai_cli_messages_have_images(ai_cli_client_messages_for_images(client, messages));
     if (self->stdin_json)
     {
         g_ptr_array_add(args, g_strdup("--input-format"));
         g_ptr_array_add(args, g_strdup("stream-json"));
     }
-    if (streaming && self->steerable)
+    if (open_input)
         g_ptr_array_add(args, g_strdup("--replay-user-messages"));
+
+    /*
+     * Not with a spending limit: claude counts --max-budget-usd over the
+     * process, and a limit on one turn would become one on them all.
+     */
+    if (streaming)
+        ai_cli_client_keep_process(client,
+            self->keep_process && self->max_budget_usd <= 0.0 &&
+            ai_cli_client_get_session_persistence(client)
+                ? cc_conversation_words : NULL,
+            self->keep_process_idle_ms);
 
     /*
      * Output format: stream-json, streamed or not.
@@ -1806,8 +1861,11 @@ cc_note_session_limit(
  * @stretch:      the text the turn has written since its last boundary
  *                (a tool call, a tool result, a result), not yet a block
  * @turn_texts:   the stretches of this turn already closed, in order
+ * @partial_text: text sent on from partial messages whose whole message
+ *                has not come yet; see cc_fit_text_events()
+ * @partial_thinking: the same, for thinking
  *
- * The last two are how a turn's text is assembled (ai-glib #23): one
+ * @stretch and @turn_texts are how a turn's text is assembled (ai-glib #23): one
  * block per stretch of text, closed at each tool call (and the user line
  * of tool results that answers it), so nothing the turn said is lost to
  * "result", which holds only the last message.
@@ -1837,6 +1895,8 @@ typedef struct
     gboolean    steered;
     GString    *stretch;
     GPtrArray  *turn_texts;
+    GString    *partial_text;
+    GString    *partial_thinking;
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
     gint64      rejected_reset;     /* see cc_note_rate_limit_event(); 0 none */
 } CcRunState;
@@ -1852,6 +1912,8 @@ cc_run_state_free(gpointer data)
     g_string_free(state->finished, TRUE);
     g_string_free(state->stretch, TRUE);
     g_ptr_array_unref(state->turn_texts);
+    g_string_free(state->partial_text, TRUE);
+    g_string_free(state->partial_thinking, TRUE);
     g_free(state);
 }
 
@@ -1870,6 +1932,8 @@ cc_run_state_new(void)
     state->finished = g_string_new(NULL);
     state->stretch = g_string_new(NULL);
     state->turn_texts = g_ptr_array_new_with_free_func(g_free);
+    state->partial_text = g_string_new(NULL);
+    state->partial_thinking = g_string_new(NULL);
     state->compact_pre_tokens = -1;
     return state;
 }
@@ -1893,6 +1957,74 @@ cc_run_state(AiResponse *response)
     }
 
     return state;
+}
+
+/*
+ * Makes the events of one assistant line, from @first on, say what the
+ * line adds to what has been heard, so that the text events of a turn add
+ * up to its text.
+ *
+ * What partial messages said already is taken out: with
+ * include-partial-messages the whole message follows its own pieces, and
+ * whoever listened heard every sentence twice (VENTURE #1047).  Compared
+ * rather than skipped, because words that came in no piece are only in the
+ * whole message.
+ *
+ * And a block that joins the one before it (@joins, or two on this line)
+ * brings the blank line cc_turn_append() puts between them: "Yellow." and,
+ * after a Stop hook, "ok" went out as "Yellow.ok".
+ */
+static void
+cc_fit_text_events(
+    CcRunState *state,
+    GPtrArray  *events,
+    guint       first,
+    gboolean    joins
+){
+    guint i;
+
+    for (i = first; i < events->len; i++)
+    {
+        AiEvent *event = g_ptr_array_index(events, i);
+        AiEventKind kind = ai_event_get_kind(event);
+        const gchar *text = ai_event_get_text(event);
+        gboolean is_text = kind == AI_EVENT_TEXT_DELTA;
+        g_autofree gchar *fitted = NULL;
+        GString *said;
+
+        if (kind == AI_EVENT_TOOL_STARTED)
+            joins = FALSE;
+        if ((!is_text && kind != AI_EVENT_THINKING_DELTA) || text == NULL)
+            continue;
+
+        said = is_text ? state->partial_text : state->partial_thinking;
+        if (said->len > 0 && g_str_has_prefix(said->str, text))
+        {
+            g_string_erase(said, 0, (gssize)strlen(text));
+            g_ptr_array_remove_index(events, i--);
+        }
+        else if (said->len > 0 && g_str_has_prefix(text, said->str))
+        {
+            fitted = g_strdup(text + said->len);
+            g_string_truncate(said, 0);
+        }
+        else
+        {
+            g_string_truncate(said, 0);
+            if (is_text && joins)
+                fitted = g_strconcat("\n\n", text, NULL);
+        }
+
+        if (fitted != NULL)
+        {
+            g_ptr_array_index(events, i) = is_text
+                ? ai_event_new_text_delta(fitted)
+                : ai_event_new_thinking_delta(fitted);
+            ai_event_unref(event);
+        }
+        if (is_text)
+            joins = TRUE;
+    }
 }
 
 /*
@@ -2870,6 +3002,7 @@ cc_note_turn_line(
         return;
 
     state->after_result = FALSE;
+    ai_cli_stream_turn_over(FALSE);
 
     if (state->finished->len > 0)
         reason = g_strdup_printf("background work finished: %s",
@@ -2973,10 +3106,11 @@ cc_emit_system_status(
  * emits.
  *
  * When --include-partial-messages is on, both stream_event and the
- * whole-message assistant line describe the same text. Only the deltas are
- * taken as text; the whole message is still walked for its tool_use blocks,
- * which appear nowhere else, and TOOL_STARTED may therefore be emitted twice
- * for one id -- consumers key on the id and update.
+ * whole-message assistant line describe the same text. What the deltas said
+ * is not said again (cc_fit_text_events()); the whole message is still walked
+ * for its tool_use blocks, whose input is complete only there, and
+ * TOOL_STARTED may therefore be emitted twice for one id -- consumers key on
+ * the id and update.
  */
 static gboolean
 ai_claude_code_client_parse_stream_events(
@@ -3019,6 +3153,22 @@ ai_claude_code_client_parse_stream_events(
     }
     type = ai_json_get_string(obj, "type", NULL);
 
+    /*
+     * A process kept from the last turn, which has not taken this turn's
+     * prompt yet.  Its echo and what claude says about the session count;
+     * a message or a result is the last turn's.
+     */
+    if (ai_cli_stream_is_stale() &&
+        g_strcmp0(type, "system") != 0 &&
+        g_strcmp0(type, "rate_limit_event") != 0 &&
+        !(g_strcmp0(type, "user") == 0 &&
+          ai_json_get_boolean(obj, "isReplay", FALSE)))
+    {
+        g_debug("claude-code: ignoring a %s line from an earlier turn",
+                type != NULL ? type : "nameless");
+        return TRUE;
+    }
+
     if (g_strcmp0(type, "system") == 0)
     {
         const gchar *subtype = ai_json_get_string(obj, "subtype", NULL);
@@ -3057,17 +3207,25 @@ ai_claude_code_client_parse_stream_events(
     {
         JsonObject *msg_obj = ai_json_get_object(obj, "message");
         const gchar *msg_type;
+        guint before;
+        gboolean joins = FALSE;
 
         if (msg_obj == NULL)
             return TRUE;
 
         cc_note_turn_line(response, out_events);
+        before = out_events->len;
 
         cc_note_session_limit(self, obj, msg_obj, response != NULL
                               ? cc_run_state(response)->rejected_reset : 0);
 
         if (response != NULL)
+        {
+            /* A sub-agent's words join nothing: they are not the turn's. */
+            joins = cc_run_state(response)->stretch->len > 0 &&
+                ai_json_get_string(obj, "parent_tool_use_id", NULL) == NULL;
             cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);
+        }
 
         msg_type = ai_json_get_string(msg_obj, "type", NULL);
 
@@ -3083,6 +3241,9 @@ ai_claude_code_client_parse_stream_events(
         {
             cc_emit_message_content(msg_obj, out_events);
         }
+        if (response != NULL)
+            cc_fit_text_events(cc_run_state(response), out_events, before,
+                               joins);
     }
     else if (g_strcmp0(type, "user") == 0)
     {
@@ -3097,13 +3258,17 @@ ai_claude_code_client_parse_stream_events(
          */
         if (ai_json_get_boolean(obj, "isReplay", FALSE))
         {
+            ai_cli_stream_note_prompt(ai_json_get_string(obj, "uuid", NULL));
             ai_cli_steer_channel_resolve(ai_cli_steer_current(),
                                          ai_json_get_string(obj, "uuid", NULL),
                                          AI_STEER_DELIVERED, NULL);
 
             /* A late steer is the next turn's prompt: the reason for it. */
             if (response != NULL && cc_run_state(response)->after_result)
+            {
                 cc_run_state(response)->steered = TRUE;
+                ai_cli_stream_turn_over(FALSE);
+            }
             return TRUE;
         }
 
@@ -3168,15 +3333,37 @@ ai_claude_code_client_parse_stream_events(
                 const gchar *text = ai_json_get_string(delta, "text", NULL);
 
                 if (text != NULL && text[0] != '\0')
-                    g_ptr_array_add(out_events, ai_event_new_text_delta(text));
+                {
+                    CcRunState *state = response != NULL
+                        ? cc_run_state(response) : NULL;
+                    g_autofree gchar *joined = NULL;
+
+                    /* A block's first words, with one open before it: see
+                     * cc_fit_text_events(). */
+                    if (state != NULL && state->partial_text->len == 0 &&
+                        state->stretch->len > 0 &&
+                        ai_json_get_string(obj, "parent_tool_use_id",
+                                           NULL) == NULL)
+                        joined = g_strconcat("\n\n", text, NULL);
+
+                    g_ptr_array_add(out_events, ai_event_new_text_delta(
+                        joined != NULL ? joined : text));
+                    if (state != NULL)
+                        g_string_append(state->partial_text, text);
+                }
             }
             else if (g_strcmp0(delta_type, "thinking_delta") == 0)
             {
                 const gchar *text = ai_json_get_string(delta, "thinking", NULL);
 
                 if (text != NULL && text[0] != '\0')
+                {
                     g_ptr_array_add(out_events,
                                     ai_event_new_thinking_delta(text));
+                    if (response != NULL)
+                        g_string_append(
+                            cc_run_state(response)->partial_thinking, text);
+                }
             }
             else if (g_strcmp0(delta_type, "input_json_delta") == 0)
             {
@@ -3266,12 +3453,16 @@ ai_claude_code_client_parse_stream_events(
         {
             g_autofree gchar *what = cc_describe_open_tasks(state);
 
+            /* Its process ends with this run, so there is a reader until
+             * that work has reported back. */
+            ai_cli_stream_release_process();
             ai_cli_stream_await_background(
                 g_hash_table_size(state->open_tasks), what);
         }
         else
         {
             ai_cli_stream_await_background(0, NULL);
+            ai_cli_stream_turn_over(TRUE);
         }
 
         /* Update usage and check for context compaction */
@@ -3307,7 +3498,8 @@ ai_claude_code_client_parse_stream_events(
          * The turn is over: close stdin so claude exits, unless a steer
          * is still on its way in -- written but not yet echoed.  Claude
          * runs that as a follow-on turn in the same process, and stdin
-         * closes once its echo arrives.
+         * closes once its echo arrives.  With "keep-process" stdin stays
+         * open instead, and the run ends here.
          */
         ai_cli_steer_channel_settle(ai_cli_steer_current());
     }
@@ -3459,6 +3651,7 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     cli_class->config_dir_env = claude_code_config_dir_env;
     /* Claude Code defers MCP tools behind its own tool search. */
     cli_class->searches_tools = TRUE;
+    cli_class->takes_images = TRUE;
     cli_class->can_disable_tools = TRUE;
     /* --tools, --disallowedTools, deny rules and --strict-mcp-config;
      * see emit_tool_access_args(). */
@@ -3966,6 +4159,55 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+    /**
+     * AiClaudeCodeClient:keep-process:
+     *
+     * Whether claude stays running between streamed turns, so that a turn
+     * does not wait for it to start: a voice call, say, where every
+     * sentence is a turn.
+     *
+     * The turn ends at its `result` line instead of when claude exits, and
+     * the next ai_streamable_chat_stream_async() writes its prompt into the
+     * same process.  That happens only while everything claude was started
+     * with is the same -- model, effort, tools, settings, environment,
+     * directory -- and #AiCliClient:session-id is still the conversation
+     * the process holds.  Anything else, a turn that is not streamed, a
+     * failed or cancelled turn, and one that left background work running
+     * start a new process, which resumes the conversation as before.  So
+     * does a kept process that has died; the caller sees only a slower
+     * turn.
+     *
+     * claude reads its settings, MCP servers and instruction files when it
+     * starts.  After changing one of those in place, call
+     * ai_claude_code_client_end_kept_process().
+     *
+     * Needs #AiCliClient:session-persistence, and does nothing while
+     * #AiClaudeCodeClient:max-budget-usd is set.  Off by default, for the
+     * reason #AiClaudeCodeClient:steerable gives: stdin stays open.  It
+     * does not by itself make a turn steerable.
+     *
+     * Since: 0.29
+     */
+    properties[PROP_KEEP_PROCESS] =
+        g_param_spec_boolean("keep-process", "Keep Process",
+                             "Keep claude running between streamed turns",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiClaudeCodeClient:keep-process-idle-ms:
+     *
+     * How long a kept process waits for another turn before it is let go,
+     * in milliseconds; 0 is no limit.  Read when a turn starts.
+     *
+     * Since: 0.29
+     */
+    properties[PROP_KEEP_PROCESS_IDLE_MS] =
+        g_param_spec_uint("keep-process-idle-ms", "Keep Process Idle (ms)",
+                          "How long a kept process waits for another turn",
+                          0, G_MAXINT, CC_KEEP_PROCESS_IDLE_MS,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
     g_object_class_install_properties(object_class, N_PROPS, properties);
 
     /**
@@ -4004,6 +4246,7 @@ ai_claude_code_client_init(AiClaudeCodeClient *self)
     self->total_cost = 0.0;
     self->skip_permissions = FALSE;
     self->last_input_tokens = -1;
+    self->keep_process_idle_ms = CC_KEEP_PROCESS_IDLE_MS;
 
     /* Set default model */
     ai_cli_client_set_model(AI_CLI_CLIENT(self), AI_CLAUDE_CODE_DEFAULT_MODEL);
@@ -5084,4 +5327,46 @@ ai_claude_code_client_set_mcp_config_path(AiClaudeCodeClient *self,
     self->mcp_config_path = g_strdup(path);
     g_object_notify_by_pspec(G_OBJECT(self),
                              properties[PROP_MCP_CONFIG_PATH]);
+}
+
+/**
+ * ai_claude_code_client_has_kept_process:
+ * @self: an #AiClaudeCodeClient
+ *
+ * Whether a claude process is running and waiting for the next streamed
+ * turn; see #AiClaudeCodeClient:keep-process.  %FALSE while a turn is
+ * using it.
+ *
+ * Returns: %TRUE if one is waiting
+ *
+ * Since: 0.29
+ */
+gboolean
+ai_claude_code_client_has_kept_process(AiClaudeCodeClient *self)
+{
+    g_return_val_if_fail(AI_IS_CLAUDE_CODE_CLIENT(self), FALSE);
+
+    return ai_cli_client_has_kept_process(AI_CLI_CLIENT(self));
+}
+
+/**
+ * ai_claude_code_client_end_kept_process:
+ * @self: an #AiClaudeCodeClient
+ *
+ * Ends the process #AiClaudeCodeClient:keep-process is keeping, if there
+ * is one, and does not keep the process of a turn that is running now.
+ * The next turn starts a new one and resumes the conversation.
+ *
+ * For when a conversation is over, or a file claude reads as it starts has
+ * changed.  Returns at once: claude is told by closing its input, and
+ * killed if it has not gone within five seconds.
+ *
+ * Since: 0.29
+ */
+void
+ai_claude_code_client_end_kept_process(AiClaudeCodeClient *self)
+{
+    g_return_if_fail(AI_IS_CLAUDE_CODE_CLIENT(self));
+
+    ai_cli_client_end_kept_process(AI_CLI_CLIENT(self));
 }

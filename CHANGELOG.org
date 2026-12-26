@@ -4,7 +4,7 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
-* Unreleased
+* 0.31.0 - 2026-12-25
 
 ** Added
 - =ai_tool_executor_get_approval_agent()=: which agent an =approval-requested= is about.
@@ -31,6 +31,27 @@ release may change the API.
 - A streamed request that is refused no longer blocks the main loop until the body of the error arrives, and can be cancelled while it waits.
 - claude-tmux finds the transcript of a working directory with a =.=, a =_= or anything else but letters and digits in its path.  It reported a prompt as never accepted and sent it again.
 - Cancelling a turn stops the summary re-prompt of claude-code, cursor, grok-build and antigravity too.
+
+* 0.30.1 - 2026-12-25
+
+** Fixed
+- =AiClaudeCodeClient:include-partial-messages=: a streamed turn reported every sentence twice, as it was written and again when its message was whole (VENTURE #1047).
+- A streamed Claude Code turn's text events add up to its reply: a block that joins the one before it, as after a Stop hook, brings the blank line between them.  "Yellow." and "ok" were heard as "Yellow.ok".
+
+* 0.30.0 - 2026-12-25
+
+** Added
+- =ai_cli_client_takes_images()=: whether a CLI shows the model a picture in a message, or is told only its type and size, so a host knows when to name the file instead (VENTURE #1047).
+
+* 0.29.0 - 2026-12-25
+
+** Added
+- =AiVoiceResponder=: what answers a voice session is an interface, so an agent that is not an =AiConversation= can.  =AiConversationResponder= is the default and =AiVoiceSession:responder= the property (VENTURE #1046).
+- =AiVoiceSession:thinking-barge-in-confirm=: a cough does not cancel a turn that is still being worked on.
+- Speech services: =AiHttpSynthesizer= and =AiWebsocketRecognizer= speak OpenAI's and xAI's protocols as well as ours, with an =api-key=.  =AiHttpRecognizer= uploads each utterance, for whisper.cpp and other OpenAI-compatible servers.
+- Local speech: =AiSherpaRecognizer= and =AiSherpaSynthesizer= run a model in this process.  sherpa-onnx is opened when first used and never linked; =tools/build-sherpa.sh= builds it.
+- =AiRealtimeVoice=: a model that hears and speaks by itself, OpenAI's or xAI's, with tools for what it cannot do.  Tested against a scripted server only.
+- =AiClaudeCodeClient:keep-process=: one claude process for several streamed turns, instead of starting it for each.  =keep-process-idle-ms= bounds the wait for the next, and =ai_claude_code_client_end_kept_process()= ends it.
 
 * 0.28.0 - 2026-12-25
 

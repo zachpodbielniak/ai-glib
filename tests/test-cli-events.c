@@ -258,12 +258,13 @@ test_cc_content_array(void)
 	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
 	Parsed *p = parse_line(AI_CLI_CLIENT(client),
 		"{\"type\":\"assistant\",\"message\":{\"type\":\"message\",\"content\":["
-		"{\"type\":\"text\",\"text\":\"Hello \"},"
-		"{\"type\":\"text\",\"text\":\"world\"}]}}");
+		"{\"type\":\"text\",\"text\":\"Hello.\"},"
+		"{\"type\":\"text\",\"text\":\"World.\"}]}}");
 	g_autofree gchar *text = all_text(p);
 
 	g_assert_true(p->ok);
-	g_assert_cmpstr(text, ==, "Hello world");
+	/* As the reply has them */
+	g_assert_cmpstr(text, ==, "Hello.\n\nWorld.");
 	g_assert_cmpuint(count_kind(p, AI_EVENT_TEXT_DELTA), ==, 2);
 
 	parsed_free(p);

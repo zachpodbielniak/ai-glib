@@ -1,0 +1,5 @@
+#+TITLE: sherpa-onnx's C header
+
+=c-api.h= is =sherpa-onnx/c-api/c-api.h= from [[https://github.com/k2-fsa/sherpa-onnx][sherpa-onnx]] v2.0.1 (commit af2d8d81dbfa61c4cea4c568da78f3982edca005), unchanged, under the Apache License 2.0 in =LICENSE=.
+
+Only the header is here. The library is opened at run time, and only this exact version: the structures it is passed change between releases. To move to another version, replace this file and change =AI_SHERPA_VERSION= in =src/voice/ai-sherpa-private.h= and =VERSION= and =COMMIT= in =tools/build-sherpa.sh=.

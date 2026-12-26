@@ -769,6 +769,14 @@ reads it from a probe client. It occupies the LP64 padding after
 `check_exit_status`, so the class size is unchanged on 64-bit targets. Set it
 only after checking the CLI's current release; cite the evidence in a comment.
 
+### Images (`takes_images`)
+
+`AiCliClientClass.takes_images` is TRUE when the class puts an
+`AiImageContent` into what it sends (it calls
+`ai_cli_client_messages_for_images()`). A class that gains or loses that
+changes the datum with it; `/ai-glib/cli-context/takes-images` compares
+the datum with what each class builds.
+
 ### Confined tools (`confine-tools`)
 
 `AiCliClient:confine-tools` takes the CLI's own host shell, file and
@@ -1142,6 +1150,17 @@ Rules that are load-bearing, each with a test in `tests/test-steerable.c`:
   `ai_cli_steer_channel_settle()` on the end-of-turn line, or the CLI
   waits for EOF until the process deadline. Acknowledgements go through
   `ai_cli_steer_channel_resolve()`.
+- **A kept process is parked only at a proven boundary** (claude-code's
+  `keep-process`; `src/core/ai-cli-kept-private.h`, `stream_run_park()`).
+  The parser says the turn is over (`ai_cli_stream_turn_over()`) before it
+  settles the channel, the prompt's echo was seen, and nothing is being
+  written or awaited. Nothing reads the pipes between turns, so no read
+  may be outstanding when it is stored, and its idle timer lives on the
+  keeper thread: the turn's own context may be gone. A process that dies
+  before it takes the prompt is replaced silently; after that the turn
+  fails, never repeats. Something new that shapes the child (a variable,
+  a flag, a directory) belongs in `cli_launch_process_key()`, or a turn
+  runs in a process that does not have it. `tests/test-cli-kept.c`.
 - **The own loop splices only at the top of a round.** Steered words are
   parked and go in through `run_context_splice_pending()`, after every
   tool result of the batch, never between two. The brigade notice is the
@@ -2034,6 +2053,21 @@ subclassable default (see `docs/voice.org`, Room mode in an application):
   `AiOnnxSpeakerEmbedder` always exists so the API and the GIR do not
   depend on the build; `ai-voiceprint-server` is built only with it. The
   filterbanks are `ai-speech-features.c` (private, no dependency).
+- **The session never knows who answers.** It talks to `AiVoiceResponder`
+  only; `AiConversationResponder` (over the private `ai-voice-worker`) is
+  the default. A new thing the session needs from a conversation is a
+  method there, not a reach past it. A turn number is on everything, and
+  every submitted turn finishes once -- interrupted ones too.
+- **Tell the responder last.** `interrupt_turn()` calls out after its own
+  state is settled, with `pump()` held, because a responder may finish the
+  turn before the call returns.
+- **sherpa-onnx is opened, never linked** (`ai-sherpa.c`). Its C API
+  header is vendored at the tag `tools/build-sherpa.sh` builds, and the
+  two move together: the structs are passed by layout, so another version
+  is refused by name. `tests/fake-sherpa.c` stands in for it.
+- **A speech key is in a header and nowhere else.** Not in an error or a
+  URL, even when the server repeats it: `test-voice-services` and
+  `test-voice-realtime` have servers that do.
 - **`AiVoiceSession` is derivable.** Its fields are in
   `AiVoiceSessionPrivate`, reached through `P(self)`.
 

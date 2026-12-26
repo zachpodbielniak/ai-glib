@@ -420,15 +420,16 @@ test_claude_code_parse_stream_content_blocks(void)
 		"\"role\":\"assistant\",\"content\":["
 		"{\"type\":\"thinking\",\"thinking\":\"deliberating\"},"
 		"{\"type\":\"text\",\"text\":\"Hello\"},"
-		"{\"type\":\"text\",\"text\":\", world\"}]}}";
+		"{\"type\":\"text\",\"text\":\"And more\"}]}}";
 
 	g_assert_nonnull(klass->parse_stream_line);
 	g_assert_true(klass->parse_stream_line(AI_CLI_CLIENT(client), line,
 	                                       resp, &delta, &error));
 	g_assert_no_error(error);
 	g_assert_nonnull(delta);
-	/* Text blocks concatenated; the thinking block is not the answer. */
-	g_assert_cmpstr(delta, ==, "Hello, world");
+	/* Text blocks joined as the reply joins them; the thinking block is
+	 * not the answer. */
+	g_assert_cmpstr(delta, ==, "Hello\n\nAnd more");
 }
 
 /* The older flat shape must keep working. */
@@ -1355,6 +1356,104 @@ parse_one_line(AiClaudeCodeClient *client, const gchar *line,
 	                               events, &error);
 	g_assert_no_error(error);
 	g_ptr_array_unref(events);
+}
+
+/*
+ * What a listener hears of a turn: the text events add up to the reply,
+ * with partial messages and without, thinking apart (VENTURE #1047).
+ */
+#define CC_PIECE(type, member, text) \
+	"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\"," \
+	"\"delta\":{\"type\":\"" type "\",\"" member "\":\"" text "\"}}}"
+#define CC_WHOLE(blocks) \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"content\":[" \
+	blocks "]}}"
+#define CC_TEXT(text) "{\"type\":\"text\",\"text\":\"" text "\"}"
+#define CC_HOOK \
+	"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Stop hook feedback:\\nno\"}]}}"
+
+typedef struct {
+	const gchar *path;
+	const gchar *lines[12];
+	const gchar *text;
+	const gchar *thinking;
+} HeardTurn;
+
+static const HeardTurn heard_turns[] = {
+	{ "partial", {
+		CC_PIECE("thinking_delta", "thinking", "Hm"),
+		CC_PIECE("thinking_delta", "thinking", "m."),
+		CC_WHOLE("{\"type\":\"thinking\",\"thinking\":\"Hmm.\"}"),
+		CC_PIECE("text_delta", "text", "One "),
+		CC_PIECE("text_delta", "text", "two."),
+		CC_WHOLE(CC_TEXT("One two.")) },
+	  "One two.", "Hmm." },
+	/* The pieces stopped short: the whole has the rest */
+	{ "cut-short", {
+		CC_PIECE("text_delta", "text", "One"),
+		CC_WHOLE(CC_TEXT("One two.") "," CC_TEXT("Three.")) },
+	  "One two.\n\nThree.", "" },
+	/* One message of a partial turn that came in no pieces */
+	{ "no-pieces", {
+		CC_PIECE("text_delta", "text", "One."),
+		CC_WHOLE(CC_TEXT("One.")),
+		CC_WHOLE(CC_TEXT("Two.")) },
+	  "One.\n\nTwo.", "" },
+	/* What follows a hook joins the answer, as it does in the reply */
+	{ "after-hook", {
+		CC_WHOLE(CC_TEXT("Yellow.")), CC_HOOK, CC_WHOLE(CC_TEXT("ok")) },
+	  "Yellow.\n\nok", "" },
+	{ "after-hook-partial", {
+		CC_PIECE("text_delta", "text", "Yellow."),
+		CC_WHOLE(CC_TEXT("Yellow.")), CC_HOOK,
+		CC_PIECE("text_delta", "text", "o"),
+		CC_PIECE("text_delta", "text", "k"),
+		CC_WHOLE(CC_TEXT("ok")) },
+	  "Yellow.\n\nok", "" },
+	/* A tool call is a boundary the listener is told of: no blank line */
+	{ "tool", {
+		CC_WHOLE(CC_TEXT("Look.") ",{\"type\":\"tool_use\",\"id\":\"t\","
+		         "\"name\":\"Bash\",\"input\":{}}," CC_TEXT("Done.")) },
+	  "Look.Done.", "" },
+};
+
+static void
+test_turn_is_heard_once(gconstpointer data)
+{
+	const HeardTurn *turn = data;
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(AiResponse) response = ai_response_new("id", "sonnet");
+	AiCliClientClass *cli_class = AI_CLI_CLIENT_GET_CLASS(client);
+	g_autoptr(GString) text = g_string_new(NULL);
+	g_autoptr(GString) thinking = g_string_new(NULL);
+	guint i;
+	guint j;
+
+	for (i = 0; turn->lines[i] != NULL; i++)
+	{
+		g_autoptr(GPtrArray) events = g_ptr_array_new_with_free_func(
+			(GDestroyNotify)ai_event_unref);
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(cli_class->parse_stream_events(
+			AI_CLI_CLIENT(client), turn->lines[i], response, events,
+			&error));
+		g_assert_no_error(error);
+		for (j = 0; j < events->len; j++)
+		{
+			AiEvent *event = g_ptr_array_index(events, j);
+
+			/* An event that says nothing is not sent */
+			g_assert_cmpstr(ai_event_get_text(event), !=, "");
+			if (ai_event_get_kind(event) == AI_EVENT_TEXT_DELTA)
+				g_string_append(text, ai_event_get_text(event));
+			else if (ai_event_get_kind(event) == AI_EVENT_THINKING_DELTA)
+				g_string_append(thinking, ai_event_get_text(event));
+		}
+	}
+	g_assert_cmpstr(text->str, ==, turn->text);
+	g_assert_cmpstr(thinking->str, ==, turn->thinking);
 }
 
 static void
@@ -2961,8 +3060,19 @@ main(
 	int   argc,
 	char *argv[]
 ){
+	guint heard;
+
 	g_test_init(&argc, &argv, NULL);
 
+	for (heard = 0; heard < G_N_ELEMENTS(heard_turns); heard++)
+	{
+		g_autofree gchar *path = g_strconcat(
+			"/ai-glib/claude-code-client/heard-once/",
+			heard_turns[heard].path, NULL);
+
+		g_test_add_data_func(path, &heard_turns[heard],
+		                     test_turn_is_heard_once);
+	}
 	g_test_add_func("/ai-glib/claude-code-client/new", test_claude_code_client_new);
 	g_test_add_func("/ai-glib/claude-code-client/default-model", test_claude_code_client_default_model);
 	g_test_add_func("/ai-glib/claude-code-client/provider-interface", test_claude_code_client_provider_interface);

@@ -93,6 +93,30 @@ ai_cli_steer_channel_new(
     gpointer               user_data
 );
 
+/*
+ * For a run that would keep its process for the next turn.  While
+ * @drained is set, a settled channel with nothing in flight and nothing
+ * awaiting an answer calls it rather than closing stdin.  NULL goes back
+ * to closing, from the next ai_cli_steer_channel_settle().  Never called
+ * after ai_cli_steer_channel_end().
+ */
+typedef void (*AiCliSteerDrained) (gpointer user_data);
+
+void
+ai_cli_steer_channel_hold_input(
+    AiCliSteerChannel *channel,
+    AiCliSteerDrained  drained,
+    gpointer           user_data
+);
+
+/* Whether the turn is settled, with stdin open and nothing pending on it. */
+gboolean
+ai_cli_steer_channel_is_drained(AiCliSteerChannel *channel);
+
+/* Forgets stdin without closing it, so ending the channel leaves it open. */
+void
+ai_cli_steer_channel_detach_input(AiCliSteerChannel *channel);
+
 /* The run is over.  Resolves everything still pending and closes stdin. */
 void
 ai_cli_steer_channel_end(AiCliSteerChannel *channel);
