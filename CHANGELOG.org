@@ -4,6 +4,12 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.30.1 - 2026-12-25
+
+** Fixed
+- =AiClaudeCodeClient:include-partial-messages=: a streamed turn reported every sentence twice, as it was written and again when its message was whole (VENTURE #1047).
+- A streamed Claude Code turn's text events add up to its reply: a block that joins the one before it, as after a Stop hook, brings the blank line between them.  "Yellow." and "ok" were heard as "Yellow.ok".
+
 * 0.30.0 - 2026-12-25
 
 ** Added

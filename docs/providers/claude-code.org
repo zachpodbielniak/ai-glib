@@ -817,7 +817,9 @@ directory the parent process was started in. It is applied now.
 On [[file:../events.org][the event stream]] this provider reports text, thinking, tool start, tool arguments, tool results and usage. Its usage event has no cost (-1): =total_cost_usd= is the session's running total, which the response carries as =ai_response_get_session_cost_micros()=. Streamed tool names (=Read=, =Edit=, =Bash=, =Agent=, =ToolSearch=, =AskUserQuestion=, ...) are in the view-layer style table, so ai-tui groups them the same way as Codex rather than falling back to =Used N tools=.
 
 True token-level streaming needs =include-partial-messages=; without it the
-deltas arrive a whole content block at a time.
+deltas arrive a whole content block at a time.  With it, claude sends each
+message whole after its pieces, and what the pieces said is not reported
+again (since 0.30.1).
 
 ** Slash commands and mentions
 This provider resolves =@= file references and its own slash commands

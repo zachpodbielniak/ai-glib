@@ -429,9 +429,10 @@ test_stop_hook_keeps_the_answer(void)
     /*
      * Kept drafts announce no refusal, and what the hook said was never
      * the model's prose: it went out as a text delta between the two.
+     * What was shown is what the reply says.
      */
     g_assert_cmpuint(fx.refused, ==, 0);
-    g_assert_cmpstr(fx.shown->str, ==, "Yellow.ok");
+    g_assert_cmpstr(fx.shown->str, ==, text);
     fixture_teardown(&fx);
 }
 

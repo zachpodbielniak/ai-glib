@@ -1861,8 +1861,11 @@ cc_note_session_limit(
  * @stretch:      the text the turn has written since its last boundary
  *                (a tool call, a tool result, a result), not yet a block
  * @turn_texts:   the stretches of this turn already closed, in order
+ * @partial_text: text sent on from partial messages whose whole message
+ *                has not come yet; see cc_fit_text_events()
+ * @partial_thinking: the same, for thinking
  *
- * The last two are how a turn's text is assembled (ai-glib #23): one
+ * @stretch and @turn_texts are how a turn's text is assembled (ai-glib #23): one
  * block per stretch of text, closed at each tool call (and the user line
  * of tool results that answers it), so nothing the turn said is lost to
  * "result", which holds only the last message.
@@ -1892,6 +1895,8 @@ typedef struct
     gboolean    steered;
     GString    *stretch;
     GPtrArray  *turn_texts;
+    GString    *partial_text;
+    GString    *partial_thinking;
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
     gint64      rejected_reset;     /* see cc_note_rate_limit_event(); 0 none */
 } CcRunState;
@@ -1907,6 +1912,8 @@ cc_run_state_free(gpointer data)
     g_string_free(state->finished, TRUE);
     g_string_free(state->stretch, TRUE);
     g_ptr_array_unref(state->turn_texts);
+    g_string_free(state->partial_text, TRUE);
+    g_string_free(state->partial_thinking, TRUE);
     g_free(state);
 }
 
@@ -1925,6 +1932,8 @@ cc_run_state_new(void)
     state->finished = g_string_new(NULL);
     state->stretch = g_string_new(NULL);
     state->turn_texts = g_ptr_array_new_with_free_func(g_free);
+    state->partial_text = g_string_new(NULL);
+    state->partial_thinking = g_string_new(NULL);
     state->compact_pre_tokens = -1;
     return state;
 }
@@ -1948,6 +1957,74 @@ cc_run_state(AiResponse *response)
     }
 
     return state;
+}
+
+/*
+ * Makes the events of one assistant line, from @first on, say what the
+ * line adds to what has been heard, so that the text events of a turn add
+ * up to its text.
+ *
+ * What partial messages said already is taken out: with
+ * include-partial-messages the whole message follows its own pieces, and
+ * whoever listened heard every sentence twice (VENTURE #1047).  Compared
+ * rather than skipped, because words that came in no piece are only in the
+ * whole message.
+ *
+ * And a block that joins the one before it (@joins, or two on this line)
+ * brings the blank line cc_turn_append() puts between them: "Yellow." and,
+ * after a Stop hook, "ok" went out as "Yellow.ok".
+ */
+static void
+cc_fit_text_events(
+    CcRunState *state,
+    GPtrArray  *events,
+    guint       first,
+    gboolean    joins
+){
+    guint i;
+
+    for (i = first; i < events->len; i++)
+    {
+        AiEvent *event = g_ptr_array_index(events, i);
+        AiEventKind kind = ai_event_get_kind(event);
+        const gchar *text = ai_event_get_text(event);
+        gboolean is_text = kind == AI_EVENT_TEXT_DELTA;
+        g_autofree gchar *fitted = NULL;
+        GString *said;
+
+        if (kind == AI_EVENT_TOOL_STARTED)
+            joins = FALSE;
+        if ((!is_text && kind != AI_EVENT_THINKING_DELTA) || text == NULL)
+            continue;
+
+        said = is_text ? state->partial_text : state->partial_thinking;
+        if (said->len > 0 && g_str_has_prefix(said->str, text))
+        {
+            g_string_erase(said, 0, (gssize)strlen(text));
+            g_ptr_array_remove_index(events, i--);
+        }
+        else if (said->len > 0 && g_str_has_prefix(text, said->str))
+        {
+            fitted = g_strdup(text + said->len);
+            g_string_truncate(said, 0);
+        }
+        else
+        {
+            g_string_truncate(said, 0);
+            if (is_text && joins)
+                fitted = g_strconcat("\n\n", text, NULL);
+        }
+
+        if (fitted != NULL)
+        {
+            g_ptr_array_index(events, i) = is_text
+                ? ai_event_new_text_delta(fitted)
+                : ai_event_new_thinking_delta(fitted);
+            ai_event_unref(event);
+        }
+        if (is_text)
+            joins = TRUE;
+    }
 }
 
 /*
@@ -3029,10 +3106,11 @@ cc_emit_system_status(
  * emits.
  *
  * When --include-partial-messages is on, both stream_event and the
- * whole-message assistant line describe the same text. Only the deltas are
- * taken as text; the whole message is still walked for its tool_use blocks,
- * which appear nowhere else, and TOOL_STARTED may therefore be emitted twice
- * for one id -- consumers key on the id and update.
+ * whole-message assistant line describe the same text. What the deltas said
+ * is not said again (cc_fit_text_events()); the whole message is still walked
+ * for its tool_use blocks, whose input is complete only there, and
+ * TOOL_STARTED may therefore be emitted twice for one id -- consumers key on
+ * the id and update.
  */
 static gboolean
 ai_claude_code_client_parse_stream_events(
@@ -3129,17 +3207,25 @@ ai_claude_code_client_parse_stream_events(
     {
         JsonObject *msg_obj = ai_json_get_object(obj, "message");
         const gchar *msg_type;
+        guint before;
+        gboolean joins = FALSE;
 
         if (msg_obj == NULL)
             return TRUE;
 
         cc_note_turn_line(response, out_events);
+        before = out_events->len;
 
         cc_note_session_limit(self, obj, msg_obj, response != NULL
                               ? cc_run_state(response)->rejected_reset : 0);
 
         if (response != NULL)
+        {
+            /* A sub-agent's words join nothing: they are not the turn's. */
+            joins = cc_run_state(response)->stretch->len > 0 &&
+                ai_json_get_string(obj, "parent_tool_use_id", NULL) == NULL;
             cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);
+        }
 
         msg_type = ai_json_get_string(msg_obj, "type", NULL);
 
@@ -3155,6 +3241,9 @@ ai_claude_code_client_parse_stream_events(
         {
             cc_emit_message_content(msg_obj, out_events);
         }
+        if (response != NULL)
+            cc_fit_text_events(cc_run_state(response), out_events, before,
+                               joins);
     }
     else if (g_strcmp0(type, "user") == 0)
     {
@@ -3244,15 +3333,37 @@ ai_claude_code_client_parse_stream_events(
                 const gchar *text = ai_json_get_string(delta, "text", NULL);
 
                 if (text != NULL && text[0] != '\0')
-                    g_ptr_array_add(out_events, ai_event_new_text_delta(text));
+                {
+                    CcRunState *state = response != NULL
+                        ? cc_run_state(response) : NULL;
+                    g_autofree gchar *joined = NULL;
+
+                    /* A block's first words, with one open before it: see
+                     * cc_fit_text_events(). */
+                    if (state != NULL && state->partial_text->len == 0 &&
+                        state->stretch->len > 0 &&
+                        ai_json_get_string(obj, "parent_tool_use_id",
+                                           NULL) == NULL)
+                        joined = g_strconcat("\n\n", text, NULL);
+
+                    g_ptr_array_add(out_events, ai_event_new_text_delta(
+                        joined != NULL ? joined : text));
+                    if (state != NULL)
+                        g_string_append(state->partial_text, text);
+                }
             }
             else if (g_strcmp0(delta_type, "thinking_delta") == 0)
             {
                 const gchar *text = ai_json_get_string(delta, "thinking", NULL);
 
                 if (text != NULL && text[0] != '\0')
+                {
                     g_ptr_array_add(out_events,
                                     ai_event_new_thinking_delta(text));
+                    if (response != NULL)
+                        g_string_append(
+                            cc_run_state(response)->partial_thinking, text);
+                }
             }
             else if (g_strcmp0(delta_type, "input_json_delta") == 0)
             {
