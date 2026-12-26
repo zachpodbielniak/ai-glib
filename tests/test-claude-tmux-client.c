@@ -637,21 +637,22 @@ test_encode_cwd_double_slash(void)
 }
 
 static void
-test_encode_cwd_dots_and_dashes_passthrough(void)
+test_encode_cwd_punctuation(void)
 {
-    /* Non-slash characters are byte-copied verbatim. */
+    /* Claude replaces these too; looking for the path with only its
+     * slashes replaced never found the transcript of ~/.dotfiles. */
     g_autofree gchar *out;
-    out = ai_claude_tmux_client_encode_cwd("/home/.config/my-app");
-    g_assert_cmpstr(out, ==, "-home-.config-my-app");
+    out = ai_claude_tmux_client_encode_cwd("/home/.config/my-app_2 b");
+    g_assert_cmpstr(out, ==, "-home--config-my-app-2-b");
 }
 
 static void
-test_encode_cwd_unicode_passthrough(void)
+test_encode_cwd_unicode(void)
 {
-    /* UTF-8 in directory names passes through unchanged. */
+    /* One dash a character, not one a byte; two for a surrogate pair. */
     g_autofree gchar *out;
-    out = ai_claude_tmux_client_encode_cwd("/home/\xC3\xA9");
-    g_assert_cmpstr(out, ==, "-home-\xC3\xA9");
+    out = ai_claude_tmux_client_encode_cwd("/home/\xC3\xA9/\xF0\x9F\x98\x80");
+    g_assert_cmpstr(out, ==, "-home-----");
 }
 
 /* ================================================================== */
@@ -2060,9 +2061,9 @@ main(int argc, char *argv[])
     g_test_add_func("/claude-tmux/encode-cwd/double-slash",
                     test_encode_cwd_double_slash);
     g_test_add_func("/claude-tmux/encode-cwd/dots-and-dashes",
-                    test_encode_cwd_dots_and_dashes_passthrough);
+                    test_encode_cwd_punctuation);
     g_test_add_func("/claude-tmux/encode-cwd/unicode",
-                    test_encode_cwd_unicode_passthrough);
+                    test_encode_cwd_unicode);
 
     /* continue-session */
     g_test_add_func("/claude-tmux/continue-session/picks-newest",

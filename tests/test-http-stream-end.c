@@ -382,6 +382,110 @@ gemini_signature(gboolean stream)
 static void test_gemini_signature_chat(void) { gemini_signature(FALSE); }
 static void test_gemini_signature_stream(void) { gemini_signature(TRUE); }
 
+/* ------------------------------------------------------------------ */
+/* A failure whose body does not come                                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+	GSocketConnection *peer;       /* held open, silent */
+	gchar              request[16384];
+	GCancellable      *cancellable;
+	gboolean           replied;
+	guint              beats;      /* since the headers went out */
+} Stalled;
+
+/* The headers of a failure and a body that is announced and never sent. */
+static void
+on_stalled_request(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	static const gchar reply[] =
+		"HTTP/1.1 500 Internal Server Error\r\n"
+		"Content-Type: application/json\r\nContent-Length: 100\r\n\r\n";
+	Stalled *stalled = user_data;
+	gssize   got = g_input_stream_read_finish(G_INPUT_STREAM(source), result, NULL);
+
+	g_assert_cmpint(got, >, 0);
+	g_assert_true(g_output_stream_write_all(
+		g_io_stream_get_output_stream(G_IO_STREAM(stalled->peer)),
+		reply, sizeof reply - 1, NULL, NULL, NULL));
+	stalled->replied = TRUE;
+}
+
+static gboolean
+on_stalled_incoming(GSocketService *service, GSocketConnection *connection,
+                    GObject *source, gpointer user_data)
+{
+	Stalled *stalled = user_data;
+
+	(void)service;
+	(void)source;
+	g_assert_null(stalled->peer);
+	stalled->peer = g_object_ref(connection);
+	g_input_stream_read_async(
+		g_io_stream_get_input_stream(G_IO_STREAM(connection)),
+		stalled->request, sizeof stalled->request, G_PRIORITY_DEFAULT, NULL,
+		on_stalled_request, stalled);
+	return TRUE;
+}
+
+static gboolean
+on_beat(gpointer user_data)
+{
+	Stalled *stalled = user_data;
+
+	if (stalled->replied && ++stalled->beats == 10)
+		g_cancellable_cancel(stalled->cancellable);
+	return G_SOURCE_CONTINUE;
+}
+
+/*
+ * The server is on this same loop, so it is the heartbeat as well as the
+ * peer: a request that waited for the body in a blocking read stopped both,
+ * and no cancel could reach it.
+ */
+static void
+test_failure_body_stalls(gconstpointer data)
+{
+	const Provider *provider = data;
+	Stalled stalled = { NULL, { 0 }, NULL, FALSE, 0 };
+	g_autoptr(GSocketService) service = g_socket_service_new();
+	g_autoptr(GSocketAddress) address = g_inet_socket_address_new_from_string("127.0.0.1", 0);
+	g_autoptr(GSocketAddress) bound = NULL;
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	g_autoptr(GObject) client = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiMessage) message = ai_message_new_user("hello");
+	GList messages = { message, NULL, NULL };
+	TServer where = { 0 };   /* only its base_url, for make_client() */
+	Turn turn = { 0 };
+	guint beat;
+
+	g_socket_listener_add_address(G_SOCKET_LISTENER(service), address,
+		G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP, NULL, &bound, &error);
+	g_assert_no_error(error);
+	g_signal_connect(service, "incoming", G_CALLBACK(on_stalled_incoming), &stalled);
+	where.base_url = g_strdup_printf("http://127.0.0.1:%u",
+		g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound)));
+	client = make_client(provider->type, &where);
+
+	stalled.cancellable = cancellable;
+	turn.loop = g_main_loop_new(NULL, FALSE);
+	beat = g_timeout_add(20, on_beat, &stalled);
+	ai_streamable_chat_stream_async(AI_STREAMABLE(client), &messages, NULL, 64,
+	                                NULL, cancellable, on_done, &turn);
+	g_main_loop_run(turn.loop);
+	g_source_remove(beat);
+
+	g_assert_cmpuint(stalled.beats, >=, 10);
+	g_assert_error(turn.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+
+	turn_clear(&turn);
+	g_socket_service_stop(service);
+	g_object_unref(stalled.peer);
+	g_free(where.base_url);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -391,6 +495,7 @@ main(int argc, char *argv[])
 		GTestDataFunc func;
 	} tests[] = {
 		{ "cut", test_cut }, { "failed", test_failed }, { "whole", test_whole },
+		{ "failure-body-stalls", test_failure_body_stalls },
 	};
 	guint i;
 	guint t;

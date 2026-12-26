@@ -1580,6 +1580,13 @@ on_retry_communicate_complete(
 	{
 		/* Cancelling communication closes pipes but does not terminate the child. */
 		g_subprocess_force_exit(G_SUBPROCESS(source));
+		/* Stopped by the caller: that is the answer, not a summary. */
+		if (g_cancellable_is_cancelled(g_task_get_cancellable(data->task)))
+		{
+			g_task_return_error(data->task, g_steal_pointer(&error));
+			retry_async_data_free(data);
+			return;
+		}
 		goto fallback;
 	}
 
@@ -1708,8 +1715,8 @@ on_retry_prepared(
 		ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
 
 	ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
-					     NULL, on_retry_communicate_complete,
-					     retry);
+					     g_task_get_cancellable(retry->task),
+					     on_retry_communicate_complete, retry);
 }
 
 /*

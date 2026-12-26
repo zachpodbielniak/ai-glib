@@ -401,6 +401,14 @@ on_approval (AiToolExecutor *exec, AiToolUse *tool_use, gpointer data)
 
 =bin/ai-tui.c= is a worked example.
 
+** It fires for agents too
+The calls of an agent started with =task= or =agent_spawn= are offered on the
+executor that started it. Say whose call it is, with
+=ai_tool_executor_get_approval_agent()=. A background agent can ask while a
+question is already open, so a handler is re-entered: queue the second
+question rather than replacing the first, or a key meant for one answers the
+other. See [[file:tools.org::*An agent asks for approval like its parent][the task tool]].
+
 ** This never fires for the CLI wrappers
 claude-code, opencode, grok-build, antigravity and cursor run their own tools inside their own
 processes; ai-glib never sees those calls, so it cannot offer them for

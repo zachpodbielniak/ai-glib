@@ -24,6 +24,7 @@
 
 #include <glib.h>
 #include <gio/gio.h>
+#include <libsoup/soup.h>
 
 G_BEGIN_DECLS
 
@@ -104,27 +105,31 @@ ai_http_error_set_from_bytes(
 );
 
 /**
- * ai_http_error_set_from_stream:
- * @error: (out) (optional): return location for the error
+ * ai_http_error_return_from_stream:
+ * @task: the request's task, answered with the error
  * @status: the HTTP status code
+ * @msg: (nullable): the message, kept until its body has been read
  * @stream: (nullable): the response body stream, positioned at the start
- * @cancellable: (nullable): a #GCancellable
+ * @cancellable: (nullable): the request's #GCancellable
  *
  * ai_http_error_set() for the streaming paths, which hold an open
  * #GInputStream rather than a body they have already read.
  *
  * This is where a streamed chat reports a failure, so it is the one that
  * matters most in practice -- a model that crashes the server fails here,
- * not on the non-streaming path. Does a single bounded read rather than
- * draining to EOF: an error body is small and already complete by the
- * time the status is known, and one read cannot be held open by a server
- * that stops sending.
+ * not on the non-streaming path. The read is asynchronous: the headers are
+ * all that is known to have arrived, and a server that holds the body back
+ * must not hold the caller's main loop. It is one bounded read rather than
+ * a drain to EOF, because an error body is small. A read that fails or
+ * times out still reports the status; a cancelled one reports that.
+ *
+ * Takes its own references: the caller may free its request data at once.
  */
 void
-ai_http_error_set_from_stream(
-    GError       **error,
-    const gchar   *what,
+ai_http_error_return_from_stream(
+    GTask         *task,
     guint          status,
+    SoupMessage   *msg,
     GInputStream  *stream,
     GCancellable  *cancellable
 );

@@ -155,28 +155,14 @@ G_DEFINE_TYPE_WITH_CODE(AiClaudeTmuxClient, ai_claude_tmux_client,
 gchar *
 ai_claude_tmux_client_encode_cwd(const gchar *cwd)
 {
-    GString *out;
-    const gchar *p;
-
     g_return_val_if_fail(cwd != NULL, NULL);
 
-    /* Claude's per-project subdir name is the absolute path with
-     * every '/' replaced by '-'.  We don't normalize the input (no
-     * realpath, no trailing-slash trimming) because we have no way
-     * to know what claude itself does — and if our encoding diverges
-     * from claude's we'll just fail to find the JSONL.  Best to
-     * mirror exactly: byte-for-byte except the slash substitution. */
-    out = g_string_sized_new(strlen(cwd) + 1);
-    for (p = cwd; *p != '\0'; p++)
-    {
-        g_string_append_c(out, (*p == '/') ? '-' : *p);
-    }
-    return g_string_free(out, FALSE);
+    return ai_claude_encode_directory(cwd);
 }
 
 /*
  * The directory claude keeps this working directory's transcripts in:
- * <project_dir or ~/.claude/projects>/<cwd with slashes turned to dashes>.
+ * <project_dir or ~/.claude/projects>/<cwd as ai_claude_encode_directory() writes it>.
  */
 static gchar *
 compute_project_transcript_dir(

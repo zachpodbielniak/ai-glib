@@ -113,6 +113,15 @@ ai_subprocess_communicate_utf8_bounded(
 );
 
 /*
+ * For anything that writes to a child at a moment the child may choose to
+ * exit: the write becomes SIGPIPE, whose default action kills the *caller*.
+ * Ignores it, once, and only when nobody has installed a handler of their
+ * own.  The one-shot prompt write does not need this.
+ */
+void
+ai_subprocess_ignore_sigpipe(void);
+
+/*
  * How long a killed tree has between SIGTERM and SIGKILL.
  */
 #define AI_SUBPROCESS_TREE_GRACE_MS 5000

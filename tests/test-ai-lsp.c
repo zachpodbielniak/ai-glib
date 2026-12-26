@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <ai-glib.h>
+
+#include "view/ai-lsp.h"
 #include <glib/gstdio.h>
 #include <signal.h>
 #include <string.h>
@@ -82,6 +84,27 @@ test_lsp_retags_a_fence(void)
 	g_rmdir(dir);
 }
 
+/* A server that has exited, and been reaped, before its output ends: a job
+ * it left holds the pipe a little longer. */
+static void
+test_server_already_gone(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("ai-glib-lsp-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "gone", NULL);
+	g_autofree gchar *spec = g_strdup_printf("c=%s", path);
+	g_autoptr(GArray) tokens = NULL;
+
+	g_assert_true(g_file_set_contents(path, "#!/bin/bash\nsleep 0.5 &\n", -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	g_setenv("AI_LSP", spec, TRUE);
+	tokens = ai_lsp_semantic_tokens("```c\nint x;\n```\n", NULL, NULL);
+	g_unsetenv("AI_LSP");
+	g_assert_nonnull(tokens);
+	g_assert_cmpuint(tokens->len, ==, 0);
+	g_unlink(path);
+	g_rmdir(dir);
+}
+
 /* A server that never answers must be reaped when the block goes away.
  * Waiting out the deadline would hide a process left behind. */
 static const gchar *HANG =
@@ -144,6 +167,7 @@ main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/ai-glib/lsp/fence", test_lsp_retags_a_fence);
+	g_test_add_func("/ai-glib/lsp/already-gone", test_server_already_gone);
 	g_test_add_func("/ai-glib/lsp/reap", test_cancelled_server_is_reaped);
 	return g_test_run();
 }

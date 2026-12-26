@@ -32,6 +32,24 @@ test_markdown_hides_markers(void)
 	g_assert_nonnull(strstr(text, "• item"));
 }
 
+/* What a streamed answer looks like between the fence line and the first
+ * line of code. It was drawn for ever. */
+static void
+test_fence_line_is_the_end(void)
+{
+	const gchar *cases[] = { "```python\n", "text\n~~~\n", "```c\nint x;\n```\n```c\n",
+		"#+title: t\n#+BEGIN_SRC c\n", "```", "```c", "```\n",
+		"```\nint x;", "#+title: t\n#+BEGIN_SRC\n", NULL };
+	guint i;
+
+	for (i = 0; cases[i] != NULL; i++)
+	{
+		g_autoptr(AiRenderedText) rendered = render(cases[i]);
+
+		g_assert_nonnull(ai_rendered_text_get_text(rendered));
+	}
+}
+
 static void
 test_markdown_fence_is_highlighted(void)
 {
@@ -83,6 +101,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/ai-glib/markup/markdown", test_markdown_hides_markers);
 	g_test_add_func("/ai-glib/markup/fence", test_markdown_fence_is_highlighted);
+	g_test_add_func("/ai-glib/markup/fence-line-is-the-end", test_fence_line_is_the_end);
 	g_test_add_func("/ai-glib/markup/unclosed", test_unclosed_bold_stays_literal);
 	g_test_add_func("/ai-glib/markup/org", test_org_hides_markers);
 	return g_test_run();

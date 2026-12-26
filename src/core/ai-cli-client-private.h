@@ -519,4 +519,12 @@ ai_cli_response_with_summary(
     const gchar *summary
 );
 
+/*
+ * The directory under ~/.claude/projects that claude keeps a working
+ * directory's transcripts in.  Defined in ai-native-session.c; everything
+ * that looks for a claude transcript has to use this one.
+ */
+gchar *
+ai_claude_encode_directory(const gchar *directory);
+
 G_END_DECLS

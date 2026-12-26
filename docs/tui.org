@@ -773,7 +773,10 @@ With =--local-tools= against an HTTP provider, tools run in this process and
 each call is offered for approval:
 
 #+begin_example
- run Bash: rm -rf build/ ?  [y]es  [n]o  [a]lways  [d]eny all
+┌ TOOL APPROVAL ───────────────────────────────┐
+│ Run write: /home/me/.ssh/config (outside     │
+│ /home/me/src/project)?                       │
+└ y yes | n no | a always | d deny all ────────┘
 #+end_example
 
 | Answer      | Does                                                        |
@@ -782,6 +785,15 @@ each call is offered for approval:
 | =n=         | Refuse it; the model is told, and usually tries something else |
 | =a=         | Run it, and stop asking about this tool for the rest of the run |
 | =d=         | Refuse and abort the turn                                   |
+
+The question shows a path in full, with =..= worked out, and says when it is
+outside the working directory; a symbolic link is shown by its own name, not by
+where it points. A command is wrapped over as many rows as it needs, with a
+newline as =\n= and invisible characters as =\u{...}=. When even that does not
+fit, rows are left out of the middle and their number is given.
+
+An agent's calls are offered too, as =Agent reviewer: run bash: ...?=. One from
+a background agent waits behind the question already on screen.
 
 =--yes= approves everything without asking, which is what you want for an
 unattended run and not much else.

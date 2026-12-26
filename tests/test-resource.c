@@ -477,6 +477,16 @@ test_nested_mapping_value_is_ignored_not_fatal(void)
 	/* The scalar keys still work; the mapping simply is not modelled. */
 	g_assert_cmpstr(ai_resource_get_name(r), ==, "nested");
 	g_assert_null(ai_resource_get_meta(r, "config"));
+
+	/* Only a caller for whom absent and unreadable differ has to ask. */
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(ai_resource_check_meta_list(r, "name", NULL));
+		g_assert_true(ai_resource_check_meta_list(r, "tools", NULL));
+		g_assert_false(ai_resource_check_meta_list(r, "config", &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	}
 }
 
 static void

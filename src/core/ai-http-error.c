@@ -213,33 +213,68 @@ ai_http_error_set_from_bytes(
     ai_http_error_set(error, what, status, (const gchar *) data, len);
 }
 
+/* A failed streaming request whose body is being read. */
+typedef struct
+{
+    GTask       *task;
+    SoupMessage *msg;
+    guint        status;
+    gchar        buf[AI_HTTP_ERROR_EXCERPT * 2];
+} ErrorRead;
+
+static void
+on_error_body_read(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
+){
+    ErrorRead         *read = user_data;
+    g_autoptr(GError)  read_error = NULL;
+    GError            *error = NULL;
+    gssize             got;
+
+    got = g_input_stream_read_finish(G_INPUT_STREAM(source), result,
+                                     &read_error);
+
+    if (g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        error = g_steal_pointer(&read_error);
+    else
+        ai_http_error_set(&error, NULL, read->status,
+                          got > 0 ? read->buf : NULL,
+                          got > 0 ? (gsize) got : 0);
+
+    g_task_return_error(read->task, error);
+    g_object_unref(read->task);
+    g_clear_object(&read->msg);
+    g_free(read);
+}
+
 void
-ai_http_error_set_from_stream(
-    GError       **error,
-    const gchar   *what,
+ai_http_error_return_from_stream(
+    GTask         *task,
     guint          status,
+    SoupMessage   *msg,
     GInputStream  *stream,
     GCancellable  *cancellable
 ){
-    gchar   buf[AI_HTTP_ERROR_EXCERPT * 2];
-    gssize  got = 0;
+    ErrorRead *read;
 
-    /*
-     * One read, not a drain. The body of an error response is small and
-     * has already arrived by the time the status line has been parsed,
-     * so a single read gets all of it in practice; looping to EOF would
-     * hand a server that sends a byte and stalls the ability to block
-     * this path indefinitely. A truncated message still names the
-     * problem, which is the whole point.
-     */
-    if (stream != NULL)
+    if (stream == NULL)
     {
-        got = g_input_stream_read(stream, buf, sizeof buf, cancellable, NULL);
-        if (got < 0)
-            got = 0;
+        GError *error = NULL;
+
+        ai_http_error_set(&error, NULL, status, NULL, 0);
+        g_task_return_error(task, error);
+        return;
     }
 
-    ai_http_error_set(error, what, status, got > 0 ? buf : NULL, (gsize) got);
+    read = g_new0(ErrorRead, 1);
+    read->task = g_object_ref(task);
+    read->msg = msg != NULL ? g_object_ref(msg) : NULL;
+    read->status = status;
+    g_input_stream_read_async(stream, read->buf, sizeof read->buf,
+                              G_PRIORITY_DEFAULT, cancellable,
+                              on_error_body_read, read);
 }
 
 gboolean

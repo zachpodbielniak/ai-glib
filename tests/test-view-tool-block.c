@@ -883,10 +883,52 @@ test_preview_languages(void)
 	}
 }
 
+/* What somebody is asked to allow: nothing of it may be hidden. */
+static void
+test_full_target(void)
+{
+	static const struct
+	{
+		const gchar *tool;
+		const gchar *input;
+		const gchar *expected;
+	} cases[] = {
+		{ "write", "{\"path\":\"src/a.c\"}", "/work/proj/src/a.c" },
+		{ "write", "{\"path\":\"/home/u/.ssh/config\"}",
+		  "/home/u/.ssh/config (outside /work/proj)" },
+		{ "edit", "{\"path\":\"src/../../project2/a.c\"}",
+		  "/work/project2/a.c (outside /work/proj)" },
+		{ "write", "{\"path\":\"/work/projector\"}",
+		  "/work/projector (outside /work/proj)" },
+		{ "Read", "{\"file_path\":\".\"}", "/work/proj" },
+		{ "bash", "{\"command\":\"ls\\nrm -rf x\\u202e\\t\"}",
+		  "ls\\nrm -rf x\\u{202e}\\u{9}" },
+		{ "grep", "{\"pattern\":\"key\",\"path\":\"/etc\"}",
+		  "key in /etc (outside /work/proj)" },
+		{ "agent_spawn", "{\"description\":\"look\",\"provider\":\"grok-build\"}",
+		  "look on grok-build" },
+		{ "deploy", "{\"host\":\"prod\"}", "{\"host\":\"prod\"}" },
+		{ "deploy", "{}", NULL }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiToolUse) use =
+			ai_tool_use_new_from_json_string("t", cases[i].tool, cases[i].input);
+		g_autoptr(AiToolCall) call = ai_tool_call_new(use);
+		g_autofree gchar *target =
+			ai_tool_call_dup_full_target(call, "/work/proj");
+
+		g_assert_cmpstr(target, ==, cases[i].expected);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/ai-glib/view-tool/full-target", test_full_target);
 	g_test_add_func("/ai-glib/view-tool/preview/diff-syntax", test_preview_diff_syntax);
 	g_test_add_func("/ai-glib/view-tool/preview/commands", test_preview_commands);
 	g_test_add_func("/ai-glib/view-tool/preview/dialects", test_preview_dialects);

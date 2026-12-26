@@ -29,6 +29,10 @@ AiToolCategory   ai_tool_call_get_category (AiToolCall *self);
 /* What it acted on: a basename for files, the command for a shell call. */
 const gchar *ai_tool_call_get_target (AiToolCall *self);
 
+/* The same for an approval prompt: absolute, nothing left out. Free it. */
+gchar *ai_tool_call_dup_full_target (AiToolCall *self,
+                                     const gchar *working_directory);
+
 const gchar *ai_tool_call_get_result   (AiToolCall *self);
 gboolean     ai_tool_call_get_is_error (AiToolCall *self);
 
@@ -53,6 +57,13 @@ still gets both.
 reader needs, and the full path would push everything else off the line. A
 command is shown whole with newlines flattened, since a multi-line command
 would break the summary it appears in.
+
+Do not ask for permission with it: =config= may be =~/.ssh/config=. Use
+=dup_full_target()=, which gives the absolute path with =..= worked out,
+followed by =(outside DIR)= when it leaves =working_directory=. A search adds
+where it looks, an agent the provider it asks for, and a tool ai-glib does not
+know its arguments. Control and formatting characters are escaped. It does no
+file I/O, so symbolic links are not followed.
 
 ** The diff figures
 Not a real diff. An edit replaces one exact string with another, so the line

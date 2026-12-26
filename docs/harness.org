@@ -120,6 +120,10 @@ unclosed delimiter, a frontmatter block that is a sequence rather than a
 mapping: each costs the file its metadata and nothing else. The failure
 is logged at =g_debug=.
 
+An agent is the exception when it is *run*: its =tools:= is a restriction, and
+one that cannot be read is not the same as none. =task= and =agent_spawn= refuse
+such a file (=ai_resource_check_meta_list()=); it is still listed.
+
 This is not politeness. These files are not ours --- they are written by
 other programs, by plugins, and by hand at three in the morning --- and
 one bad file must not take the other sixteen with it. It must also not

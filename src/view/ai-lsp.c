@@ -12,6 +12,7 @@
 #include <json-glib/json-glib.h>
 
 #include "core/ai-json-util.h"
+#include "core/ai-subprocess-util.h"
 #include "view/ai-lsp.h"
 
 typedef struct
@@ -117,6 +118,7 @@ write_message(GOutputStream *out, const gchar *json, volatile gint *cancelled, G
 	 * side already polls; this is the same bound on the way in. */
 	while (sent < len)
 	{
+		g_autoptr(GError) local = NULL;
 		gssize n;
 
 		if (cancelled != NULL && g_atomic_int_get(cancelled))
@@ -125,16 +127,18 @@ write_message(GOutputStream *out, const gchar *json, volatile gint *cancelled, G
 			return FALSE;
 		}
 		n = g_pollable_output_stream_write_nonblocking(G_POLLABLE_OUTPUT_STREAM(out),
-		                                               frame + sent, len - sent, NULL, error);
+		                                               frame + sent, len - sent, NULL, &local);
 		if (n > 0)
 			sent += (gsize)n;
-		else if (n < 0 && g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
-		{
-			g_clear_error(error);
+		else if (n < 0 && g_error_matches(local, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
 			g_usleep(5 * 1000);
-		}
 		else
+		{
+			/* The shutdown messages are sent with nowhere to report to. */
+			if (local != NULL)
+				g_propagate_error(error, g_steal_pointer(&local));
 			return FALSE;
+		}
 	}
 	return TRUE;
 }
@@ -384,6 +388,8 @@ legend_types(JsonObject *init)
 static void
 reap_server(GSubprocess *proc, GOutputStream *out)
 {
+	const gchar *pid;
+
 	if (proc == NULL)
 		return;
 	if (out != NULL)
@@ -394,8 +400,12 @@ reap_server(GSubprocess *proc, GOutputStream *out)
 	}
 	/* The child is its own process group. SIGKILL that group: a server
 	 * that has forked, or that is ignoring the default SIGTERM, would
-	 * otherwise outlive the block that started it. */
-	kill(-atoi(g_subprocess_get_identifier(proc)), SIGKILL);
+	 * otherwise outlive the block that started it. One that has already
+	 * been reaped has no pid any more, and the number may be another
+	 * process's by now. */
+	pid = g_subprocess_get_identifier(proc);
+	if (pid != NULL)
+		kill(-atoi(pid), SIGKILL);
 	g_subprocess_wait(proc, NULL, NULL);
 }
 
@@ -459,6 +469,8 @@ ai_lsp_semantic_tokens(const gchar *text, volatile gint *cancelled, GError **err
 	g_autoptr(GArray) tokens = NULL;
 	guint i;
 
+	/* A server may exit before it is written to. */
+	ai_subprocess_ignore_sigpipe();
 	fences = ai_markup_fences(text);
 	tokens = g_array_new(FALSE, TRUE, sizeof(AiMarkupToken));
 	for (i = 0; i < fences->len; i++)

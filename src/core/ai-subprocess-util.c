@@ -460,6 +460,23 @@ subprocess_communicate_bounded(
     return TRUE;
 }
 
+void
+ai_subprocess_ignore_sigpipe(void)
+{
+    static gsize once = 0;
+
+    if (g_once_init_enter(&once))
+    {
+        struct sigaction current;
+
+        if (sigaction(SIGPIPE, NULL, &current) == 0 &&
+            current.sa_handler == SIG_DFL)
+            signal(SIGPIPE, SIG_IGN);
+
+        g_once_init_leave(&once, 1);
+    }
+}
+
 /**
  * ai_subprocess_communicate_utf8_bounded: (skip)
  * @subprocess: the spawned #GSubprocess to communicate with

@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "core/ai-error.h"
+#include "core/ai-subprocess-util.h"
 #include "harness/ai-command.h"
 #include "harness/ai-command-match.h"
 
@@ -631,39 +632,6 @@ ai_command_substitute(
  * Shell substitution
  * ================================================================ */
 
-typedef struct
-{
-    GCancellable *cancellable;
-    GSubprocess  *subprocess;
-    gboolean      timed_out;
-} ShellRun;
-
-static gboolean
-on_shell_timeout(gpointer user_data)
-{
-    ShellRun *run = user_data;
-
-    run->timed_out = TRUE;
-
-    if (run->subprocess != NULL)
-    {
-        g_subprocess_force_exit(run->subprocess);
-    }
-
-    g_cancellable_cancel(run->cancellable);
-
-    return G_SOURCE_REMOVE;
-}
-
-/* Forward the caller's cancellation onto the one this run owns. */
-static void
-on_outer_cancelled(GCancellable *outer, gpointer user_data)
-{
-    (void)outer;
-
-    g_cancellable_cancel(G_CANCELLABLE(user_data));
-}
-
 /*
  * Run one `` !`cmd` `` and return what it printed.
  *
@@ -692,13 +660,9 @@ run_shell(
 ){
     g_autoptr(GSubprocessLauncher) launcher = NULL;
     g_autoptr(GSubprocess)         subprocess = NULL;
-    g_autoptr(GCancellable)        local_cancel = NULL;
     g_autoptr(GError)              local_error = NULL;
     g_autoptr(GPtrArray)           sh_argv = NULL;
     g_autofree gchar              *stdout_text = NULL;
-    ShellRun                       run = { NULL, NULL, FALSE };
-    GSource                       *timeout = NULL;
-    gulong                         cancel_id = 0;
     gsize                          i;
 
     launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
@@ -740,41 +704,17 @@ run_shell(
         return NULL;
     }
 
-    local_cancel = g_cancellable_new();
-
-    if (cancellable != NULL)
-    {
-        cancel_id = g_cancellable_connect(cancellable,
-                                          G_CALLBACK(on_outer_cancelled),
-                                          local_cancel, NULL);
-    }
-
-    run.cancellable = local_cancel;
-    run.subprocess = subprocess;
-
     /*
-     * The timeout source goes on the thread-default context, not the
-     * global default: a caller resolving a command from inside a nested
-     * loop on a private context would never see a global-default timer.
+     * GLib's own communicate has no deadline, and iterates a context of its
+     * own: a timer attached anywhere else cannot fire until it has already
+     * returned.  This one keeps the deadline on the context it waits on,
+     * and does not wait for a job the command left holding its stdout.
      */
-    timeout = g_timeout_source_new(SHELL_TIMEOUT_MS);
-    g_source_set_callback(timeout, on_shell_timeout, &run, NULL);
-    g_source_attach(timeout, g_main_context_get_thread_default());
-
-    g_subprocess_communicate_utf8(subprocess, NULL, local_cancel,
-                                  &stdout_text, NULL, &local_error);
-
-    g_source_destroy(timeout);
-    g_source_unref(timeout);
-
-    /* Disconnect before local_cancel goes out of scope: a handler left on
-     * the caller's cancellable would fire against a freed object. */
-    if (cancel_id != 0)
-    {
-        g_cancellable_disconnect(cancellable, cancel_id);
-    }
-
-    if (run.timed_out)
+    if (!ai_subprocess_communicate_utf8_bounded(subprocess, NULL,
+                                                SHELL_TIMEOUT_MS, cancellable,
+                                                &stdout_text, NULL,
+                                                &local_error) &&
+        g_error_matches(local_error, AI_ERROR, AI_ERROR_TIMEOUT))
     {
         g_message("ai_command: '%s' did not finish within %d seconds; "
                   "its output is omitted", command, SHELL_TIMEOUT_MS / 1000);
@@ -790,7 +730,11 @@ run_shell(
 
     if (strlen(stdout_text) > SHELL_OUTPUT_MAX)
     {
-        stdout_text[SHELL_OUTPUT_MAX] = '\0';
+        /* On a character boundary. */
+        i = SHELL_OUTPUT_MAX;
+        while (i > 0 && ((guchar)stdout_text[i] & 0xc0) == 0x80)
+            i--;
+        stdout_text[i] = '\0';
     }
 
     /* A trailing newline from a command is noise inside a sentence. */

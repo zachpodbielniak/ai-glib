@@ -113,6 +113,13 @@ ai_resource_get_meta(
     const gchar *key
 );
 
+gboolean
+ai_resource_check_meta_list(
+    AiResource  *self,
+    const gchar *key,
+    GError     **error
+);
+
 gchar **
 ai_resource_get_meta_list(
     AiResource  *self,

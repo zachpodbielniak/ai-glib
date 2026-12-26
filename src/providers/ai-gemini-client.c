@@ -1308,15 +1308,10 @@ on_gemini_stream_ready(
 
     if (!SOUP_STATUS_IS_SUCCESSFUL(soup_message_get_status(data->msg)))
     {
-        guint status = soup_message_get_status(data->msg);
-
-        {
-            GError *http_error = NULL;
-
-            ai_http_error_set_from_stream(&http_error, NULL, status,
-                                          data->input_stream, NULL);
-            g_task_return_error(data->task, g_steal_pointer(&http_error));
-        }
+        ai_http_error_return_from_stream(data->task,
+                                         soup_message_get_status(data->msg),
+                                         data->msg, data->input_stream,
+                                         data->cancellable);
         gemini_stream_data_free(data);
         return;
     }

@@ -214,7 +214,7 @@ why; do not report what you considered and rejected.
 |---------------+-----------+--------------------------------------------------|
 | =name=        | yes       | as for a command                                 |
 | =description= | yes       | shown in =/agents= and in the =task= tool's error when the name is wrong |
-| =tools=       | yes       | the allowlist; omit it to inherit everything     |
+| =tools=       | yes       | the allowlist; omit it to inherit what the parent has |
 | =model=       | yes       | preserved but not yet acted on                   |
 
 The body is the agent's system prompt.
@@ -247,6 +247,13 @@ The allowlist is **structural**: the subagent's executor is built without
 the tools you did not list, so calling one is not refused, it is
 unrepresentable. Omitting =tools:= entirely inherits the parent's full
 set, which is what claude-code does and what most files on disk assume.
+
+An empty list, =tools: []=, is an agent with no tools. An agent is *not run* when
+its frontmatter does not parse, is never closed, or has =tools:= as anything but
+a list of names (left blank, or opencode's =bash: false= mapping): what it was
+limited to is not known, so running it would mean running it unlimited. The
+model gets the reason as the tool's error. An unquoted colon in =description= is
+the usual cause.
 
 ** Which file wins
 Two rules, in order:
