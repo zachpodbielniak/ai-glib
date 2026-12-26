@@ -137,6 +137,13 @@ new_sample(GstAppSink *sink, gpointer data)
 static gchar *
 describe(AiLocalAudioTransport *self)
 {
+	/* webrtcdsp finds its probe by name, in a list the whole process shares,
+	 * and looks for "webrtcechoprobe0" unless told.  GStreamer numbers unnamed
+	 * elements for the life of the process, so only the first pipeline ever
+	 * matched and the second call ended as it began.  Each pipeline names its
+	 * own pair, which also keeps two open at once from sharing one. */
+	static gint pipelines = 0;
+	gint probe = g_atomic_int_add(&pipelines, 1);
 	GString *d = g_string_new(NULL);
 	gboolean dsp = self->echo_cancel || self->noise_suppression != NULL;
 	/* Capture: the session wants 16 kHz mono S16LE. The canceller runs at the
@@ -146,12 +153,14 @@ describe(AiLocalAudioTransport *self)
 		g_string_append_printf(d,
 							   "audio/x-raw,format=S16LE,rate=48000,channels=1 ! "
 							   "webrtcdsp echo-cancel=%s gain-control=false voice-detection=false "
-							   "high-pass-filter=true noise-suppression=%s%s%s ! "
+							   "high-pass-filter=true noise-suppression=%s%s%s "
+							   "probe=ai-voice-probe-%d ! "
 							   "audioconvert ! audioresample ! ",
 							   self->echo_cancel ? "true" : "false",
 							   self->noise_suppression != NULL ? "true" : "false",
 							   self->noise_suppression != NULL ? " noise-suppression-level=" : "",
-							   self->noise_suppression != NULL ? self->noise_suppression : "");
+							   self->noise_suppression != NULL ? self->noise_suppression : "",
+							   probe);
 	g_string_append(d, "audio/x-raw,format=S16LE,rate=16000,channels=1,layout=interleaved ! "
 					   "appsink name=voice-in sync=false max-buffers=100 drop=true ");
 	/* Playback: the echo probe sees exactly what the speaker plays, which is
@@ -161,8 +170,11 @@ describe(AiLocalAudioTransport *self)
 	g_string_append(d, "appsrc name=voice-out is-live=true format=time do-timestamp=false ! "
 					   "queue ! audioconvert ! audioresample ! ");
 	if (self->echo_cancel)
-		g_string_append(d, "audio/x-raw,format=S16LE,rate=48000,channels=1 ! "
-						   "webrtcechoprobe ! audioconvert ! audioresample ! ");
+		g_string_append_printf(d,
+							   "audio/x-raw,format=S16LE,rate=48000,channels=1 ! "
+							   "webrtcechoprobe name=ai-voice-probe-%d ! "
+							   "audioconvert ! audioresample ! ",
+							   probe);
 	g_string_append(d, self->output);
 	return g_string_free(d, FALSE);
 }
