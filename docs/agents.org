@@ -170,6 +170,10 @@ survives all the way to the status listing.
 
 ** Limits that are load-bearing
 
+- *A background agent asks like the conversation does.* Its tool calls are
+  offered to the =approval-requested= handler of the executor that started
+  it, and it has no tool that one lacks. See
+  [[file:tools.org::*An agent asks for approval like its parent][An agent asks for approval like its parent]].
 - *A background agent may not spawn background agents.* Its executor is
   built without the group. One level of fan-out is delegation; agents
   spawning agents unattended is a fork bomb that bills.

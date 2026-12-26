@@ -64,7 +64,7 @@ struct _AiGuiSession
 	GSource       *heartbeat;
 	GCancellable  *work_cancellable;
 	gint           work_lock;
-	gboolean       awaiting_approval;
+	guint          awaiting_approval;   /* questions open; agents ask too */
 
 	/* /loop and /goal: the same runner ai-tui drives, owning its timer. */
 	AiLoopRunner  *loops;
@@ -332,6 +332,7 @@ on_approval_requested(
 	gpointer        user_data
 ){
 	AiGuiSession *self = user_data;
+	g_autoptr(AiGuiSession) keep = g_object_ref(self);
 	gint answer = AI_TOOL_APPROVAL_DEFAULT;
 
 	if (self->approve_all || self->options->skip_permissions)
@@ -344,16 +345,18 @@ on_approval_requested(
 	 * dialog: waiting until it returned would raise the flag only after
 	 * the question had already been answered.
 	 */
-	self->awaiting_approval = TRUE;
+	self->awaiting_approval++;
 	ai_gui_session_publish_work(self);
 
 	g_signal_emit(self, signals[SIGNAL_APPROVAL_REQUESTED], 0, tool_use,
 	              &answer);
 
-	self->awaiting_approval = FALSE;
+	self->awaiting_approval--;
 	ai_gui_session_publish_work(self);
 
-	return (AiToolApproval)answer;
+	/* No window to ask in is not consent; DEFAULT would be ALLOW. */
+	return answer == AI_TOOL_APPROVAL_DEFAULT
+		? AI_TOOL_APPROVAL_DENY : (AiToolApproval)answer;
 }
 
 static void
@@ -438,7 +441,7 @@ ai_gui_session_publish_work(AiGuiSession *self)
 	provider = ai_conversation_get_provider(self->conversation);
 	executor = ai_conversation_get_executor(self->conversation);
 	brigade = ai_conversation_get_brigade(self->conversation);
-	attention = self->awaiting_approval;
+	attention = self->awaiting_approval > 0;
 
 	if (brigade != NULL)
 		agents = ai_brigade_list(brigade);
@@ -764,7 +767,7 @@ on_loops_should_wait(AiLoopRunner *runner, gpointer user_data)
 	AiGuiSession *self = user_data;
 
 	return self->sending || ai_conversation_get_busy(self->conversation) ||
-	       ai_prompt_queue_get_length(self->queue) != 0 || ai_prompt_queue_get_paused(self->queue) || self->awaiting_approval;
+	       ai_prompt_queue_get_length(self->queue) != 0 || ai_prompt_queue_get_paused(self->queue) || self->awaiting_approval > 0;
 }
 
 static gboolean

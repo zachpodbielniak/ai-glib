@@ -1599,6 +1599,15 @@ A handler that asks a human **must spin a nested `GMainLoop` on
 `g_main_context_get_thread_default()`**, not the global default. Same class
 of hazard as the image-generation timeout note above.
 
+**An agent's calls are its parent's to approve.** `build_agent_executor()`
+is the only place an agent's executor is made. It leaves the policy at
+`DEFAULT`, which `executor_resolve_approval()` passes up to the executor
+that started it, takes away what the parent does not offer, and removes
+tools last, because setting features or a registry adds some. The child used
+to copy the policy and nothing else, so one yes to `agent_spawn` ran any
+command unasked (`/ai-glib/task/approval`, `/ai-glib/agent-tools/approval`).
+Frontends queue: `approval-requested` is re-entered by background agents.
+
 Never fires for the CLI wrappers: they run their own tools in their own
 process. `AiConversation` refuses `local-tools` for them for the same
 reason.

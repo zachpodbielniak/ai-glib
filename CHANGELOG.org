@@ -4,6 +4,21 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* Unreleased
+
+** Added
+- =ai_tool_executor_get_approval_agent()=: which agent an =approval-requested= is about.
+
+** Changed
+- An agent started with =task= or =agent_spawn= has no tool its parent lacks.  It used to get every built-in tool when its file named none.  A host that gives its own executor only =agent_spawn= must now offer the tools its agents need.
+
+** Fixed
+- The calls of an agent, foreground or background and at any depth, are offered for approval like the conversation's own: by =AiToolExecutor::approval-requested= on the executor that started it, then by its =approval-policy=.  They ran unasked.  "Deny all" said to a foreground agent ends the turn.  A background agent whose watched parent is gone is refused.
+- An agent gets the host's version of a built-in tool the host replaced, not the built-in.
+- A background agent whose =tools:= left out =task= and =skill= had both.
+- ai-tui: a background agent's question waits behind the one on screen; both ai-tui and ai-gui say which agent asks.
+- ai-gui: the tools of a session that is not on screen ran without the dialog.
+
 * 0.28.0 - 2026-12-25
 
 ** Added

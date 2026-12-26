@@ -214,7 +214,7 @@ why; do not report what you considered and rejected.
 |---------------+-----------+--------------------------------------------------|
 | =name=        | yes       | as for a command                                 |
 | =description= | yes       | shown in =/agents= and in the =task= tool's error when the name is wrong |
-| =tools=       | yes       | the allowlist; omit it to inherit everything     |
+| =tools=       | yes       | the allowlist; omit it to inherit what the parent has |
 | =model=       | yes       | preserved but not yet acted on                   |
 
 The body is the agent's system prompt.

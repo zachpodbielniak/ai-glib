@@ -389,6 +389,7 @@ typedef struct
 	gchar *kill_buffer;
 	const gchar *approval_prompt;
 	gint approval_answer;
+	GQueue approvals;       /* ApprovalAsk*, the one on screen first */
 	gboolean sending;
 	gboolean pasting;
 	GList *images;                 /* AiImageContent references in the draft */
@@ -5971,6 +5972,49 @@ on_startup_send(gpointer user_data)
  * Approval
  * ================================================================ */
 
+/* One open question. It lives on the stack of the handler that asks. */
+typedef struct
+{
+	gchar *prompt;
+	gint   answer;
+} ApprovalAsk;
+
+/*
+ * Give the answer on hand to the question it was typed at, and put the next
+ * question on screen.
+ *
+ * Background agents ask while another question is open, from a loop nested
+ * inside it. They queue: a prompt that replaced the one being read would
+ * take the key meant for it.
+ */
+static void
+approvals_update(App *app)
+{
+	ApprovalAsk *ask = g_queue_peek_head(&app->approvals);
+
+	if (ask != NULL && app->approval_prompt == ask->prompt &&
+	    app->approval_answer != AI_TOOL_APPROVAL_DEFAULT)
+	{
+		ask->answer = app->approval_answer;
+		g_queue_pop_head(&app->approvals);
+		ask = g_queue_peek_head(&app->approvals);
+		app->approval_prompt = NULL;
+	}
+
+	if (ask == NULL)
+	{
+		app->approval_prompt = NULL;
+		return;
+	}
+
+	if (app->approval_prompt != ask->prompt)
+	{
+		app->approval_prompt = ask->prompt;
+		app->approval_answer = AI_TOOL_APPROVAL_DEFAULT;
+		app_redraw(app);
+	}
+}
+
 /*
  * Ask the user, from inside the signal handler.
  *
@@ -5987,11 +6031,10 @@ on_approval_requested(
     gpointer        user_data
 ){
     App *app = user_data;
-    g_autofree gchar *prompt = NULL;
+    ApprovalAsk ask = { NULL, AI_TOOL_APPROVAL_DEFAULT };
     const gchar *target;
-	gint answer;
-
-    (void)conversation;
+    const gchar *agent;
+    gboolean background = FALSE;
 
     if (app->approve_all || app->skip_permissions)
     {
@@ -6002,33 +6045,47 @@ on_approval_requested(
         g_autoptr(AiToolCall) call = ai_tool_call_new(tool_use);
 
         target = ai_tool_call_get_target(call);
-        prompt = g_strdup_printf("Run %s%s%s?",
-                                 ai_tool_use_get_name(tool_use),
-                                 target != NULL ? ": " : "",
-                                 target != NULL ? target : "");
+        agent = ai_tool_executor_get_approval_agent(
+            ai_conversation_get_executor(conversation), &background);
+        ask.prompt = g_strdup_printf("%s%s%s %s%s%s?",
+                                     agent != NULL ? "Agent " : "",
+                                     agent != NULL ? agent : "",
+                                     agent != NULL ? ": run" : "Run",
+                                     ai_tool_use_get_name(tool_use),
+                                     target != NULL ? ": " : "",
+                                     target != NULL ? target : "");
     }
 
 	/* One reader owns all input, routing it by modal state. Redraws retain
-	 * the prompt while provider I/O continues in this nested context. */
-	if (app->approval_prompt != NULL) return AI_TOOL_APPROVAL_DENY;
-	app->approval_prompt = prompt;
-	app->approval_answer = AI_TOOL_APPROVAL_DEFAULT;
+	 * the prompt while provider I/O continues in this nested context.
+	 * A background agent is not part of the turn, so cancelling the turn
+	 * does not answer for it. */
+	g_queue_push_tail(&app->approvals, &ask);
+	approvals_update(app);
 	app_sync_herdr(app);
-	app_redraw(app);
-	while (app->running && app->approval_answer == AI_TOOL_APPROVAL_DEFAULT &&
-		(app->cancellable == NULL || !g_cancellable_is_cancelled(app->cancellable)))
+	while (app->running && ask.answer == AI_TOOL_APPROVAL_DEFAULT &&
+		(background || app->cancellable == NULL || !g_cancellable_is_cancelled(app->cancellable)))
 	{
 		drain_keys(app);
-		if (app->approval_answer != AI_TOOL_APPROVAL_DEFAULT) break;
+		approvals_update(app);
+		if (ask.answer != AI_TOOL_APPROVAL_DEFAULT) break;
 		g_main_context_iteration(g_main_context_get_thread_default(), TRUE);
+		approvals_update(app);
 	}
-	answer = app->approval_answer == AI_TOOL_APPROVAL_DEFAULT ? AI_TOOL_APPROVAL_DENY : app->approval_answer;
-	app->approval_prompt = NULL;
+	/* Unanswered: the turn was cancelled or ai-tui is closing. */
+	if (ask.answer == AI_TOOL_APPROVAL_DEFAULT)
+	{
+		ask.answer = AI_TOOL_APPROVAL_DENY;
+		g_queue_remove(&app->approvals, &ask);
+		if (app->approval_prompt == ask.prompt) app->approval_prompt = NULL;
+	}
+	approvals_update(app);
+	g_free(ask.prompt);
 	app_sync_herdr(app);
 
     app_schedule_redraw(app);
 
-    return answer;
+    return ask.answer;
 }
 
 /**

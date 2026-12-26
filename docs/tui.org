@@ -783,6 +783,9 @@ each call is offered for approval:
 | =a=         | Run it, and stop asking about this tool for the rest of the run |
 | =d=         | Refuse and abort the turn                                   |
 
+An agent's calls are offered too, as =Agent reviewer: run bash: ...?=. One from
+a background agent waits behind the question already on screen.
+
 =--yes= approves everything without asking, which is what you want for an
 unattended run and not much else.
 

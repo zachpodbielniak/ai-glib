@@ -16,6 +16,7 @@
  */
 
 #include <ai-glib.h>
+#include <glib/gstdio.h>
 
 #include <string.h>
 
@@ -524,6 +525,218 @@ test_child_inherits_configuration(void)
 }
 
 /* ----------------------------------------------------------------
+ * An agent needs its parent's approval
+ * ---------------------------------------------------------------- */
+
+typedef struct
+{
+	GString *asked;     /* "agent:tool " per question, "-" for no agent */
+	const gchar *name;  /* the tool @answer is about; others are allowed */
+	gint answer;
+} Asker;
+
+static gint
+on_approval(AiToolExecutor *executor, AiToolUse *use, gpointer user_data)
+{
+	Asker       *asker = user_data;
+	gboolean     background = TRUE;
+	const gchar *agent = ai_tool_executor_get_approval_agent(executor,
+	                                                         &background);
+
+	g_assert_false(background);
+	g_string_append_printf(asker->asked, "%s:%s ",
+	                       agent != NULL ? agent : "-",
+	                       ai_tool_use_get_name(use));
+
+	return g_strcmp0(ai_tool_use_get_name(use), asker->name) == 0
+		? asker->answer : AI_TOOL_APPROVAL_ALLOW;
+}
+
+/* A command that leaves a file behind, so "it ran" is a fact on disk. */
+static gchar *
+marker_command(const gchar *directory)
+{
+	return g_strdup_printf("{\"command\":\"touch '%s/ran'\"}", directory);
+}
+
+static gboolean
+marker_taken(const gchar *directory)
+{
+	g_autofree gchar *path = g_build_filename(directory, "ran", NULL);
+	gboolean          ran = g_file_test(path, G_FILE_TEST_EXISTS);
+
+	g_unlink(path);
+	return ran;
+}
+
+static void
+test_agent_asks_through_the_parent(void)
+{
+	g_autoptr(AiResourceRegistry) registry =
+		registry_with_agent("worker", "Work.\n");
+	g_autoptr(AiToolExecutor)     executor = ai_tool_executor_new();
+	g_autoptr(AiMockProvider)     mock = ai_mock_provider_new();
+	g_autofree gchar             *dir = g_dir_make_tmp("ai-task-XXXXXX", NULL);
+	g_autofree gchar             *command = marker_command(dir);
+	g_autofree gchar             *reply = NULL;
+	Asker                         asker = { NULL, "bash", AI_TOOL_APPROVAL_DENY };
+	g_autoptr(GError)             error = NULL;
+
+	asker.asked = g_string_new(NULL);
+	ai_tool_executor_set_resource_registry(executor, registry);
+	g_signal_connect(executor, "approval-requested",
+	                 G_CALLBACK(on_approval), &asker);
+
+	/* Refused: the person said yes to `task`, not to what is in it. */
+	queue_task_request(mock, "worker", "go");
+	ai_mock_provider_push_tool_use(mock, "bash", command);
+	ai_mock_provider_push_text(mock, "could not");
+	ai_mock_provider_push_text(mock, "done");
+	reply = run_loop(executor, mock, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(reply, ==, "done");
+	g_assert_cmpstr(asker.asked->str, ==, "-:task worker:bash ");
+	g_assert_false(marker_taken(dir));
+	g_assert_null(ai_tool_executor_get_approval_agent(executor, NULL));
+
+	/* Two agents deep, it is still the same person. */
+	g_string_truncate(asker.asked, 0);
+	g_clear_pointer(&reply, g_free);
+	queue_task_request(mock, "worker", "go");
+	queue_task_request(mock, "worker", "deeper");
+	ai_mock_provider_push_tool_use(mock, "bash", command);
+	ai_mock_provider_push_text(mock, "could not");
+	ai_mock_provider_push_text(mock, "nor could I");
+	ai_mock_provider_push_text(mock, "done");
+	reply = run_loop(executor, mock, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(asker.asked->str, ==,
+	                "-:task worker:task worker:bash ");
+	g_assert_false(marker_taken(dir));
+
+	/* Allowed, it runs. */
+	asker.answer = AI_TOOL_APPROVAL_ALLOW;
+	g_clear_pointer(&reply, g_free);
+	queue_task_request(mock, "worker", "go");
+	ai_mock_provider_push_tool_use(mock, "bash", command);
+	ai_mock_provider_push_text(mock, "did it");
+	ai_mock_provider_push_text(mock, "done");
+	reply = run_loop(executor, mock, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_true(marker_taken(dir));
+
+	/* "Deny and stop" to the agent stops the turn it belongs to. */
+	asker.answer = AI_TOOL_APPROVAL_DENY_ALL;
+	g_clear_pointer(&reply, g_free);
+	queue_task_request(mock, "worker", "go");
+	ai_mock_provider_push_tool_use(mock, "bash", command);
+	ai_mock_provider_set_fallback(mock, "carried on");
+	reply = run_loop(executor, mock, NULL, &error);
+	g_assert_null(reply);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CANCELLED);
+	g_assert_false(marker_taken(dir));
+
+	g_string_free(asker.asked, TRUE);
+	g_rmdir(dir);
+}
+
+/* The parent's policy is asked, not copied: with nobody connected, DENY
+ * refuses the agent's calls as it does the parent's. */
+static void
+test_agent_obeys_the_parents_policy(void)
+{
+	g_autoptr(AiResourceRegistry) registry =
+		registry_with_agent("worker", "Work.\n");
+	g_autoptr(AiToolExecutor)     executor = ai_tool_executor_new();
+	g_autofree gchar             *dir = g_dir_make_tmp("ai-task-XXXXXX", NULL);
+	g_autofree gchar             *command = marker_command(dir);
+	Asker                         asker = { NULL, "bash", AI_TOOL_APPROVAL_DEFAULT };
+	g_autofree gchar             *reply = NULL;
+	gulong                        id;
+
+	asker.asked = g_string_new(NULL);
+	ai_tool_executor_set_resource_registry(executor, registry);
+
+	/* An unwatched executor's agents run as they always did. */
+	{
+		g_autoptr(AiMockProvider) plain = ai_mock_provider_new();
+
+		queue_task_request(plain, "worker", "go");
+		ai_mock_provider_push_tool_use(plain, "bash", command);
+		ai_mock_provider_set_fallback(plain, "done");
+		reply = run_loop(executor, plain, NULL, NULL);
+		g_assert_nonnull(reply);
+		g_assert_true(marker_taken(dir));
+	}
+
+	/* `task` itself is let through by a handler that has no opinion on
+	 * anything else. */
+	ai_tool_executor_set_approval_policy(executor, AI_TOOL_APPROVAL_DENY);
+	id = g_signal_connect(executor, "approval-requested",
+	                      G_CALLBACK(on_approval), &asker);
+	{
+		g_autoptr(AiMockProvider) strict = ai_mock_provider_new();
+
+		g_clear_pointer(&reply, g_free);
+		queue_task_request(strict, "worker", "go");
+		ai_mock_provider_push_tool_use(strict, "bash", command);
+		ai_mock_provider_set_fallback(strict, "done");
+		reply = run_loop(executor, strict, NULL, NULL);
+		g_assert_nonnull(reply);
+		g_assert_false(marker_taken(dir));
+	}
+	g_signal_handler_disconnect(executor, id);
+
+	g_string_free(asker.asked, TRUE);
+	g_rmdir(dir);
+}
+
+static gchar *
+host_bash(AiToolUse *use, GCancellable *cancellable, GError **error,
+          gpointer user_data)
+{
+	(*(guint *)user_data)++;
+	return g_strdup("from the host");
+}
+
+/* An agent has no tool its parent lacks, and gets the host's version of
+ * one the host replaced. */
+static void
+test_agent_has_only_the_parents_tools(void)
+{
+	g_autoptr(AiResourceRegistry) registry =
+		registry_with_agent("worker", "Work.\n");
+	g_autoptr(AiToolExecutor)     executor = ai_tool_executor_new();
+	g_autoptr(AiMockProvider)     mock = ai_mock_provider_new();
+	g_autoptr(AiTool)             tool = ai_tool_new("bash", "A safer bash.");
+	g_autofree gchar             *dir = g_dir_make_tmp("ai-task-XXXXXX", NULL);
+	g_autofree gchar             *command = marker_command(dir);
+	g_autofree gchar             *reply = NULL;
+	guint                         calls = 0;
+
+	ai_tool_executor_set_resource_registry(executor, registry);
+	ai_tool_executor_unregister(executor, "bash");
+	queue_task_request(mock, "worker", "go");
+	ai_mock_provider_push_tool_use(mock, "bash", command);
+	ai_mock_provider_set_fallback(mock, "done");
+	reply = run_loop(executor, mock, NULL, NULL);
+	g_assert_nonnull(reply);
+	g_assert_false(marker_taken(dir));
+
+	ai_tool_executor_register_callback(executor, tool, host_bash, &calls,
+	                                   NULL);
+	g_clear_pointer(&reply, g_free);
+	queue_task_request(mock, "worker", "go");
+	ai_mock_provider_push_tool_use(mock, "bash", command);
+	reply = run_loop(executor, mock, NULL, NULL);
+	g_assert_nonnull(reply);
+	g_assert_false(marker_taken(dir));
+	g_assert_cmpuint(calls, ==, 1);
+
+	g_rmdir(dir);
+}
+
+/* ----------------------------------------------------------------
  * The skill tool
  * ---------------------------------------------------------------- */
 
@@ -625,6 +838,9 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/task/inheritance",
 	                test_child_inherits_configuration);
 
+	g_test_add_func("/ai-glib/task/approval", test_agent_asks_through_the_parent);
+	g_test_add_func("/ai-glib/task/approval-policy", test_agent_obeys_the_parents_policy);
+	g_test_add_func("/ai-glib/task/only-parents-tools", test_agent_has_only_the_parents_tools);
 	g_test_add_func("/ai-glib/skill/returns-body", test_skill_returns_its_body);
 	g_test_add_func("/ai-glib/skill/unknown",
 	                test_skill_unknown_lists_what_exists);

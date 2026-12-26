@@ -249,6 +249,9 @@ spins a nested =GMainLoop= on =g_main_context_get_thread_default()=, never the
 global default: the run it is answering for is driving a private context, and
 a loop on the wrong one would never dispatch the source that makes progress.
 
+A session that is not on screen asks as well, and so do agents; the heading
+then says who is asking. A call is refused when there is no window to ask in.
+
 Approval never fires for the CLI wrappers. They run their own tools in their
 own process, which is also why =AiConversation= refuses =local-tools= for
 them.

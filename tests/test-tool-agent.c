@@ -23,6 +23,7 @@
  */
 
 #include <ai-glib.h>
+#include <glib/gstdio.h>
 
 #include <string.h>
 
@@ -473,6 +474,186 @@ test_spawned_agents_cannot_spawn(void)
 }
 
 /* ----------------------------------------------------------------
+ * A background agent needs its parent's approval
+ * ---------------------------------------------------------------- */
+
+typedef struct
+{
+	GString *asked;
+	gint     answer;   /* for bash */
+} Asker;
+
+static gint
+on_approval(AiToolExecutor *executor, AiToolUse *use, gpointer user_data)
+{
+	Asker       *asker = user_data;
+	gboolean     background = FALSE;
+	const gchar *agent = ai_tool_executor_get_approval_agent(executor,
+	                                                         &background);
+
+	g_string_append_printf(asker->asked, "%s:%s ",
+	                       background ? agent : "-",
+	                       ai_tool_use_get_name(use));
+
+	return g_strcmp0(ai_tool_use_get_name(use), "bash") == 0
+		? asker->answer : AI_TOOL_APPROVAL_ALLOW;
+}
+
+/*
+ * Start an agent that runs one command, as @definition when given. The
+ * parent is dropped before the agent gets to it when @orphan. Returns
+ * whether the command ran, which is a file on disk.
+ */
+static gboolean
+background_bash_runs(
+	const gchar *definition,
+	Asker       *asker,
+	gboolean     orphan
+){
+	Watch                         watch = { 0 };
+	AiToolExecutor               *executor = ai_tool_executor_new();
+	g_autoptr(AiBrigade)          brigade = brigade_with_worker(&watch);
+	g_autoptr(AiMockProvider)     mock = ai_mock_provider_new();
+	g_autoptr(AiResourceRegistry) registry = ai_resource_registry_new();
+	g_autofree gchar *dir = g_dir_make_tmp("ai-agent-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "ran", NULL);
+	g_autofree gchar *command =
+		g_strdup_printf("{\"command\":\"touch '%s'\"}", path);
+	g_autofree gchar *reply = NULL;
+	gboolean          ran;
+
+	if (definition != NULL)
+	{
+		g_autoptr(AiResource) resource = ai_resource_new_from_data(
+			definition, -1, "worker", AI_RESOURCE_AGENT, "claude",
+			AI_RESOURCE_SCOPE_USER, NULL);
+
+		ai_resource_registry_add(registry, resource);
+		ai_tool_executor_set_resource_registry(executor, registry);
+	}
+
+	ai_tool_executor_set_brigade(executor, brigade);
+	if (asker != NULL)
+		g_signal_connect(executor, "approval-requested",
+		                 G_CALLBACK(on_approval), asker);
+
+	/* Only one agent runs at a time and this one is busy, so the agent
+	 * under test starts after the parent's run is over. */
+	if (orphan)
+	{
+		g_autoptr(AiMockProvider) slow = ai_mock_provider_new();
+		g_autoptr(AiAgent)        busy = NULL;
+
+		ai_mock_provider_set_fallback(slow, "done");
+		ai_mock_provider_set_delay_ms(slow, 300);
+		busy = ai_agent_new("busy", AI_PROVIDER(slow));
+		ai_brigade_set_max_concurrent(brigade, 1);
+		g_assert_true(ai_brigade_start(brigade, busy, "wait", NULL));
+	}
+
+	/* The agent's request is made inside the tool call, so its reply is
+	 * second; when it is queued the parent's comes before. */
+	ai_mock_provider_push_tool_use(
+		mock, "agent_spawn", definition != NULL
+			? "{\"prompt\":\"go\",\"agent\":\"worker\"}"
+			: "{\"prompt\":\"go\"}");
+	if (orphan)
+		ai_mock_provider_push_text(mock, "started");
+	ai_mock_provider_push_tool_use(mock, "bash", command);
+	ai_mock_provider_set_fallback(mock, "done");
+	ai_mock_provider_set_delay_ms(mock, 20);
+
+	reply = run_loop(executor, mock, NULL);
+	g_assert_nonnull(reply);
+
+	if (orphan)
+		g_clear_object(&executor);
+
+	wait_for(&watch, orphan ? 2 : 1);
+	g_assert_cmpuint(watch.finished, ==, orphan ? 2 : 1);
+	g_clear_object(&executor);
+
+	ran = g_file_test(path, G_FILE_TEST_EXISTS);
+	g_unlink(path);
+	g_rmdir(dir);
+	return ran;
+}
+
+static void
+test_background_agent_asks(void)
+{
+	Asker asker = { NULL, AI_TOOL_APPROVAL_DENY };
+
+	asker.asked = g_string_new(NULL);
+
+	/* Without a definition, and with one. */
+	g_assert_false(background_bash_runs(NULL, &asker, FALSE));
+	g_assert_cmpstr(asker.asked->str, ==, "-:agent_spawn agent-1:bash ");
+	g_string_truncate(asker.asked, 0);
+	g_assert_false(background_bash_runs("Work.\n", &asker, FALSE));
+	g_assert_cmpstr(asker.asked->str, ==, "-:agent_spawn worker-1:bash ");
+
+	asker.answer = AI_TOOL_APPROVAL_ALLOW;
+	g_assert_true(background_bash_runs(NULL, &asker, FALSE));
+
+	/* Nobody watching: as before. */
+	g_assert_true(background_bash_runs(NULL, NULL, FALSE));
+
+	g_string_free(asker.asked, TRUE);
+}
+
+/* An agent outlives the conversation that started it. */
+static void
+test_background_agent_without_a_parent(void)
+{
+	Asker asker = { NULL, AI_TOOL_APPROVAL_ALLOW };
+
+	/* Somebody was being asked, and is gone: refused. */
+	asker.asked = g_string_new(NULL);
+	g_assert_false(background_bash_runs(NULL, &asker, TRUE));
+	g_assert_cmpstr(asker.asked->str, ==, "-:agent_spawn ");
+	g_string_free(asker.asked, TRUE);
+
+	/* Nobody ever was: the policy, as before. */
+	g_assert_true(background_bash_runs(NULL, NULL, TRUE));
+}
+
+/* Dropping agent_spawn from a child must not bring back `task` and
+ * `skill`, which its allowlist left out. */
+static void
+test_background_allowlist_holds(void)
+{
+	Watch                         watch = { 0 };
+	g_autoptr(AiToolExecutor)     executor = ai_tool_executor_new();
+	g_autoptr(AiBrigade)          brigade = brigade_with_worker(&watch);
+	g_autoptr(AiMockProvider)     mock = ai_mock_provider_new();
+	g_autoptr(AiResourceRegistry) registry = ai_resource_registry_new();
+	g_autoptr(AiResource)         resource = ai_resource_new_from_data(
+		"---\ntools: Read\n---\nRead.\n", -1, "reader", AI_RESOURCE_AGENT,
+		"claude", AI_RESOURCE_SCOPE_USER, NULL);
+	g_autofree gchar             *reply = NULL;
+	g_autoptr(GList)              agents = NULL;
+	AiToolExecutor               *child;
+
+	ai_resource_registry_add(registry, resource);
+	ai_tool_executor_set_resource_registry(executor, registry);
+	ai_tool_executor_set_brigade(executor, brigade);
+	ai_mock_provider_push_tool_use(
+		mock, "agent_spawn", "{\"prompt\":\"go\",\"agent\":\"reader\"}");
+	ai_mock_provider_set_fallback(mock, "done");
+	reply = run_loop(executor, mock, NULL);
+	g_assert_nonnull(reply);
+
+	agents = ai_brigade_list(brigade);
+	g_assert_nonnull(agents);
+	child = ai_agent_get_executor(agents->data);
+	g_assert_true(offers(child, "read"));
+	g_assert_cmpuint(g_list_length(ai_tool_executor_get_tools(child)), ==, 1);
+
+	wait_for(&watch, 1);
+}
+
+/* ----------------------------------------------------------------
  * agent_status, agent_result, agent_cancel
  * ---------------------------------------------------------------- */
 
@@ -893,6 +1074,12 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/agent-tools/spawned-cannot-spawn",
 	                test_spawned_agents_cannot_spawn);
 
+	g_test_add_func("/ai-glib/agent-tools/approval",
+	                test_background_agent_asks);
+	g_test_add_func("/ai-glib/agent-tools/approval-orphan",
+	                test_background_agent_without_a_parent);
+	g_test_add_func("/ai-glib/agent-tools/allowlist-holds",
+	                test_background_allowlist_holds);
 	g_test_add_func("/ai-glib/agent-tools/status-empty",
 	                test_status_with_nothing_running);
 	g_test_add_func("/ai-glib/agent-tools/status-names-work",

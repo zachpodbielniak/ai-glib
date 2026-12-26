@@ -124,6 +124,19 @@ struct _AiToolExecutor
      * plan. */
     guint             task_depth;
 
+    /* Set on an executor built for an agent: whose approval its calls
+     * need, what to answer when that executor is gone, and what the
+     * agent is called when somebody is asked. */
+    gboolean          is_agent;
+    GWeakRef          approver;       /* AiToolExecutor */
+    AiToolApproval    orphan_policy;
+    gchar            *agent_label;    /* owned */
+    gboolean          agent_background;
+
+    /* Valid while ::approval-requested is emitted for an agent's call. */
+    const gchar      *asking_agent;   /* borrowed */
+    gboolean          asking_background;
+
     /* Where background agents live. NULL means the agent_* tools are not
      * offered at all, exactly as a NULL registry means `task` is not. */
     AiBrigade        *brigade;
@@ -214,10 +227,76 @@ ai_tool_approval_accumulator(
 }
 
 /*
+ * What @self says about a call made by @agent, or by its own model when
+ * @agent is NULL.
+ *
+ * An agent's executor has nobody watching it: the person, plan mode and
+ * the policy are all on the executor that started it.  So one without an
+ * answer of its own passes the question up, and the call is judged
+ * exactly as if the parent's model had made it.  When the parent is gone
+ * there is nobody to ask, and orphan_policy, taken when the agent was
+ * built, answers.
+ */
+static AiToolApproval
+executor_resolve_approval(
+    AiToolExecutor *self,
+    AiToolUse      *tool_use,
+    const gchar    *agent,
+    gboolean        background
+){
+    const gchar *name = ai_tool_use_get_name(tool_use);
+    const gchar *outer_agent;
+    gboolean outer_background;
+    g_autoptr(AiToolExecutor) approver = NULL;
+    gint answer = AI_TOOL_APPROVAL_DEFAULT;
+
+    if (name != NULL && self->always_allowed != NULL &&
+        g_hash_table_contains(self->always_allowed, name))
+    {
+        return AI_TOOL_APPROVAL_ALLOW;
+    }
+
+    /* Saved, not cleared: a handler that asks a person runs a main loop,
+     * and another agent's question can arrive inside it. */
+    outer_agent = self->asking_agent;
+    outer_background = self->asking_background;
+    self->asking_agent = agent;
+    self->asking_background = background;
+
+    g_signal_emit(self, signals[SIGNAL_APPROVAL_REQUESTED], 0, tool_use,
+                  &answer);
+
+    self->asking_agent = outer_agent;
+    self->asking_background = outer_background;
+
+    if (answer == AI_TOOL_APPROVAL_DEFAULT)
+    {
+        answer = self->approval_policy;
+    }
+
+    if (answer != AI_TOOL_APPROVAL_DEFAULT || !self->is_agent)
+    {
+        return (AiToolApproval)answer;
+    }
+
+    approver = g_weak_ref_get(&self->approver);
+
+    if (approver == NULL)
+    {
+        return self->orphan_policy;
+    }
+
+    return executor_resolve_approval(
+        approver, tool_use, agent != NULL ? agent : self->agent_label,
+        background || self->agent_background);
+}
+
+/*
  * Ask whoever is watching whether this call may run.
  *
  * Resolution order: a handler's answer, then the approval-policy property,
- * and ALLOW if that is somehow unset. With no handler connected the signal
+ * then for an agent the same two on the executor that started it, and
+ * ALLOW if that is somehow unset. With no handler connected the signal
  * accumulates to zero -- DEFAULT -- so an unwatched executor behaves exactly
  * as it did before this existed.
  */
@@ -227,22 +306,12 @@ ai_tool_executor_ask_approval(
     AiToolUse      *tool_use
 ){
     const gchar *name = ai_tool_use_get_name(tool_use);
-    gint answer = AI_TOOL_APPROVAL_DEFAULT;
+    gint answer;
 
-    if (name != NULL && self->always_allowed != NULL &&
-        g_hash_table_contains(self->always_allowed, name))
-    {
-        return AI_TOOL_APPROVAL_ALLOW;
-    }
+    answer = executor_resolve_approval(self, tool_use, NULL, FALSE);
 
-    g_signal_emit(self, signals[SIGNAL_APPROVAL_REQUESTED], 0, tool_use,
-                  &answer);
-
-    if (answer == AI_TOOL_APPROVAL_DEFAULT)
-    {
-        answer = self->approval_policy;
-    }
-
+    /* Remembered by the executor whose model asked: consent for one
+     * agent's work is not consent for its parent's. */
     if (answer == AI_TOOL_APPROVAL_ALLOW_ALWAYS && name != NULL)
     {
         if (self->always_allowed == NULL)
@@ -3550,42 +3619,111 @@ normalise_tool_name (const gchar *declared)
     return g_steal_pointer (&lower);
 }
 
+static void
+weak_ref_free (gpointer data)
+{
+    g_weak_ref_clear (data);
+    g_free (data);
+}
+
+/* An agent's call to a tool its parent's host replaced. */
+static gchar *
+run_parent_tool (
+    AiToolUse     *tool_use,
+    GCancellable  *cancellable,
+    GError       **error,
+    gpointer       user_data
+){
+    g_autoptr(AiToolExecutor) parent = g_weak_ref_get (user_data);
+
+    if (parent == NULL)
+    {
+        g_set_error (error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+                     "%s: the session that provided this tool has ended",
+                     ai_tool_use_get_name (tool_use));
+        return NULL;
+    }
+
+    return ai_tool_executor_execute (parent, tool_use, cancellable, error);
+}
+
 /*
  * Build the child executor an agent runs inside.
  *
- * The allowlist is applied by *removing* tools, not by refusing calls to
- * them: an agent whose `tools:` omits bash has no bash to call, so
- * calling it is not denied, it is unrepresentable. That is the same
- * argument ai_agent_new() already makes about owning an executor apiece.
+ * It can do no more than its parent.  Approval is the parent's: the
+ * policy is left at DEFAULT, which passes each question up (see
+ * executor_resolve_approval()).  The tools are the parent's too: a
+ * built-in the parent does not offer is taken away, and one its host
+ * replaced with a callback stays that callback, or an agent would get
+ * the plain `bash` the host had wrapped.
  *
- * An agent that declares no tools inherits everything, which is what
- * claude-code does and what the files on disk assume.
+ * @agent, when given, narrows that further. The allowlist is applied by
+ * *removing* tools, not by refusing calls to them: an agent whose
+ * `tools:` omits bash has no bash to call, so calling it is not denied,
+ * it is unrepresentable. That is the same argument ai_agent_new() already
+ * makes about owning an executor apiece.
+ *
+ * An agent that declares no tools inherits everything the parent has,
+ * which is what claude-code does and what the files on disk assume.
+ *
+ * Everything that can add a tool is set before any is removed: changing
+ * the features afterwards put `task` and `skill` back into an agent
+ * whose allowlist left them out.
  */
 static AiToolExecutor *
 build_agent_executor (
     AiToolExecutor *self,
-    AiResource     *agent
+    AiResource     *agent,
+    const gchar    *label,
+    gboolean        background
 ){
-    AiToolExecutor *child = ai_tool_executor_new ();
-    g_auto(GStrv)   declared = ai_resource_get_meta_list (agent, "tools");
+    AiToolExecutor        *child = ai_tool_executor_new ();
+    g_auto(GStrv)          declared = NULL;
+    g_autoptr(GHashTable)  allowed = NULL;
+    g_autoptr(GPtrArray)   names = g_ptr_array_new_with_free_func (g_free);
+    AiToolFeatures         features = self->features;
+    GList                 *iter;
+    guint                  i;
+
+    /* A background agent may not start further ones. One level of
+     * fan-out is delegation; agents spawning agents unattended is a fork
+     * bomb that bills. */
+    if (background)
+        features &= ~(AiToolFeatures) AI_TOOL_FEATURE_BACKGROUND;
+
+    child->is_agent = TRUE;
+    g_weak_ref_set (&child->approver, self);
+    child->approval_policy = AI_TOOL_APPROVAL_DEFAULT;
+    child->agent_label = g_strdup (label);
+    child->agent_background = background;
+
+    /* Somebody was watching when this agent started, so once they are
+     * gone the answer is no.  With nobody watching it is the policy, as
+     * it would have been all along. */
+    if (g_signal_has_handler_pending (
+            self, signals[SIGNAL_APPROVAL_REQUESTED], 0, TRUE))
+        child->orphan_policy = AI_TOOL_APPROVAL_DENY;
+    else if (self->is_agent &&
+             self->approval_policy == AI_TOOL_APPROVAL_DEFAULT)
+        child->orphan_policy = self->orphan_policy;
+    else
+        child->orphan_policy = self->approval_policy;
 
     ai_tool_executor_set_working_directory (child, self->working_directory);
+    ai_tool_executor_set_features (child, features);
     ai_tool_executor_set_resource_registry (child, self->registry);
-    ai_tool_executor_set_approval_policy (child, self->approval_policy);
     child->task_depth = self->task_depth + 1;
 
     if (self->search_provider != NULL)
         ai_tool_executor_set_search_provider (child, self->search_provider);
 
-    if (declared == NULL || declared[0] == NULL)
-        return child;
+    if (agent != NULL)
+        declared = ai_resource_get_meta_list (agent, "tools");
 
+    if (declared != NULL && declared[0] != NULL)
     {
-        g_autoptr(GHashTable) allowed =
-            g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
-        g_autoptr(GPtrArray)  doomed = g_ptr_array_new_with_free_func (g_free);
-        GList                *iter;
-        guint                 i;
+        allowed = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                         NULL);
 
         for (i = 0; declared[i] != NULL; i++)
         {
@@ -3594,19 +3732,36 @@ build_agent_executor (
             if (mapped != NULL)
                 g_hash_table_add (allowed, mapped);
         }
+    }
 
-        for (iter = ai_tool_executor_get_tools (child); iter != NULL;
-             iter = iter->next)
+    for (iter = child->tools; iter != NULL; iter = iter->next)
+        g_ptr_array_add (names, g_strdup (ai_tool_get_name (iter->data)));
+
+    for (i = 0; i < names->len; i++)
+    {
+        const gchar *name = g_ptr_array_index (names, i);
+
+        if (!executor_offers_tool (self, name) ||
+            (allowed != NULL && !g_hash_table_contains (allowed, name)))
         {
-            const gchar *name = ai_tool_get_name (iter->data);
-
-            if (name != NULL && !g_hash_table_contains (allowed, name))
-                g_ptr_array_add (doomed, g_strdup (name));
+            ai_tool_executor_unregister (child, name);
         }
+        else if (g_hash_table_contains (self->callbacks, name))
+        {
+            GWeakRef *parent = g_new0 (GWeakRef, 1);
 
-        for (i = 0; i < doomed->len; i++)
-            ai_tool_executor_unregister (child,
-                                         g_ptr_array_index (doomed, i));
+            g_weak_ref_init (parent, self);
+
+            for (iter = self->tools; iter != NULL; iter = iter->next)
+            {
+                if (g_strcmp0 (ai_tool_get_name (iter->data), name) == 0)
+                    break;
+            }
+
+            ai_tool_executor_register_callback (child, iter->data,
+                                                run_parent_tool, parent,
+                                                weak_ref_free);
+        }
     }
 
     return child;
@@ -3710,7 +3865,7 @@ tool_task (
     if (provider == NULL)
         return NULL;
 
-    child = build_agent_executor (self, agent);
+    child = build_agent_executor (self, agent, agent_name, FALSE);
 
     /* One stream: a frontend watching the parent sees the child's tool
      * calls too, tagged with whose they are. */
@@ -3727,6 +3882,10 @@ tool_task (
 
     g_signal_handler_disconnect (child, event_id);
     g_list_free (messages);
+
+    /* "Deny and stop" was said about this turn; the agent is part of it. */
+    if (child->denied_all)
+        self->denied_all = TRUE;
 
     if (result == NULL)
         return NULL;
@@ -3898,32 +4057,14 @@ tool_agent_spawn (
 
     /*
      * A background agent gets the same executor a foreground `task` would
-     * -- the agent file's tool allowlist applied structurally -- with one
-     * subtraction: it may not start further background agents. One level
-     * of fan-out is delegation; agents spawning agents unattended is a
-     * fork bomb that bills.
+     * -- the agent file's tool allowlist applied structurally -- except
+     * that it may not start further background agents.
      */
+    child = build_agent_executor (self, definition, id, TRUE);
+
     if (definition != NULL)
-    {
-        child = build_agent_executor (self, definition);
         ai_agent_set_system_prompt (agent, ai_resource_get_body (definition));
-    }
-    else
-    {
-        child = ai_tool_executor_new ();
-        ai_tool_executor_set_working_directory (child,
-                                                self->working_directory);
-        ai_tool_executor_set_resource_registry (child, self->registry);
-        ai_tool_executor_set_approval_policy (child, self->approval_policy);
 
-        if (self->search_provider != NULL)
-            ai_tool_executor_set_search_provider (child,
-                                                  self->search_provider);
-    }
-
-    ai_tool_executor_set_features (
-        child, ai_tool_executor_get_features (child) &
-                   ~(AiToolFeatures) AI_TOOL_FEATURE_BACKGROUND);
     ai_agent_set_executor (agent, child);
 
     if (!ai_brigade_start (self->brigade, agent, prompt, error))
@@ -4393,6 +4534,8 @@ ai_tool_executor_finalize (GObject *object)
     g_clear_pointer (&self->todos, g_ptr_array_unref);
     g_clear_object (&self->registry);
     g_clear_object (&self->brigade);
+    g_weak_ref_clear (&self->approver);
+    g_clear_pointer (&self->agent_label, g_free);
     executor_unwatch_provider (self);
     g_clear_pointer (&self->steer_slots, g_ptr_array_unref);
     g_mutex_clear (&self->steer_lock);
@@ -4550,6 +4693,12 @@ ai_tool_executor_class_init (AiToolExecutorClass *klass)
      * has not run, and nothing else about the turn may proceed until the
      * answer arrives.
      *
+     * It also fires for the calls of the agents this executor starts with
+     * `task` and `agent_spawn`, at any depth: an agent needs the same
+     * approval its parent does. ai_tool_executor_get_approval_agent() says
+     * whose call it is. A background agent asks whenever it gets there,
+     * which may be between runs or while another question is still open.
+     *
      * This never fires for the CLI wrapper providers. They run their own
      * tools inside their own process, so approval there is
      * #AiClaudeCodeClient:permission-mode and its siblings, not this.
@@ -4665,6 +4814,9 @@ ai_tool_executor_set_property (
  * ai_tool_executor_get_approval_policy:
  * @self: an #AiToolExecutor
  *
+ * An executor built for an agent has %AI_TOOL_APPROVAL_DEFAULT here: it
+ * asks the executor that started it.
+ *
  * Returns: what a %AI_TOOL_APPROVAL_DEFAULT answer resolves to
  */
 AiToolApproval
@@ -4673,6 +4825,33 @@ ai_tool_executor_get_approval_policy (AiToolExecutor *self)
     g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), AI_TOOL_APPROVAL_ALLOW);
 
     return self->approval_policy;
+}
+
+/**
+ * ai_tool_executor_get_approval_agent:
+ * @self: an #AiToolExecutor
+ * @background: (out) (optional): whether it is a background agent
+ *
+ * Whose call #AiToolExecutor::approval-requested is about.
+ *
+ * Meaningful only inside a handler of that signal. A handler that asks a
+ * person should say it: "reviewer wants to run bash" is a different
+ * question from the conversation's own model asking.
+ *
+ * Returns: (transfer none) (nullable): the agent's name, or its id for a
+ *   background agent; %NULL when the call is this executor's own model's
+ */
+const gchar *
+ai_tool_executor_get_approval_agent (
+    AiToolExecutor *self,
+    gboolean       *background
+){
+    g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), NULL);
+
+    if (background != NULL)
+        *background = self->asking_background;
+
+    return self->asking_agent;
 }
 
 /**
@@ -4748,6 +4927,8 @@ ai_tool_executor_init (AiToolExecutor *self)
     self->features        = AI_TOOL_FEATURE_ALL;
     self->max_tool_result_bytes = 64 * 1024;
     self->task_depth      = 0;
+    self->orphan_policy   = AI_TOOL_APPROVAL_DENY;
+    g_weak_ref_init (&self->approver, NULL);
     self->todos           = g_ptr_array_new_with_free_func (
                                 (GDestroyNotify)ai_todo_free);
     self->callbacks       = g_hash_table_new_full (g_str_hash, g_str_equal,

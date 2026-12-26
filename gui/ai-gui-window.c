@@ -60,7 +60,6 @@ struct _AiGuiWindow
 	GtkWidget *sidebar_title;
 
 	gulong turn_id;
-	gulong approval_id;
 	gulong agent_id;
 	gulong busy_id;
 	gulong builtin_id;
@@ -268,7 +267,23 @@ on_approval_requested(
 	AiToolUse    *tool_use,
 	gpointer      user_data
 ){
-	return ai_gui_approval_ask(GTK_WINDOW(user_data), tool_use);
+	AiGuiWindow *self = user_data;
+	AiConversation *conversation = ai_gui_session_get_conversation(session);
+	const gchar *agent = ai_tool_executor_get_approval_agent(
+		ai_conversation_get_executor(conversation), NULL);
+	const gchar *title = session != self->session
+		? ai_gui_session_get_title(session) : NULL;
+	g_autofree gchar *who = NULL;
+
+	/* Said when it is not simply the conversation on screen asking. */
+	if (title != NULL && agent != NULL)
+		who = g_strdup_printf("%s, agent %s", title, agent);
+	else if (agent != NULL)
+		who = g_strdup_printf("Agent %s", agent);
+	else
+		who = g_strdup(title);
+
+	return ai_gui_approval_ask(GTK_WINDOW(self), who, tool_use);
 }
 
 static void
@@ -340,7 +355,6 @@ window_disconnect_session(AiGuiWindow *self)
 		return;
 
 	g_clear_signal_handler(&self->turn_id, self->session);
-	g_clear_signal_handler(&self->approval_id, self->session);
 	g_clear_signal_handler(&self->agent_id, self->session);
 	g_clear_signal_handler(&self->busy_id, self->session);
 	g_clear_signal_handler(&self->builtin_id, self->session);
@@ -400,8 +414,16 @@ window_set_session(
 	{
 		self->turn_id = g_signal_connect(session, "turn-finished",
 			G_CALLBACK(on_turn_finished), self);
-		self->approval_id = g_signal_connect(session, "approval-requested",
-			G_CALLBACK(on_approval_requested), self);
+		/* For as long as both live, not while the session is on screen:
+		 * its turn and its background agents carry on when another one is
+		 * selected, and their questions still need an answer. */
+		if (g_signal_handler_find(session,
+			G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA, 0, 0, NULL,
+			(gpointer)on_approval_requested, self) == 0)
+		{
+			g_signal_connect_object(session, "approval-requested",
+				G_CALLBACK(on_approval_requested), self, 0);
+		}
 		self->agent_id = g_signal_connect(session, "agent-finished",
 			G_CALLBACK(on_agent_finished), self);
 		g_signal_connect(session, "notify::queued", G_CALLBACK(on_queue_changed), self);
