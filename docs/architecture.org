@@ -280,7 +280,7 @@ Three rules hold it together:
 - *Every shape the providers actually send is understood*, and anything else degrades rather than disappearing: =error.message= (OpenAI, Grok, Gemini, ollama's OpenAI-compatible endpoint), a bare =error= string (ollama's native endpoints), a top-level =message=, and a bounded raw excerpt when the body is not JSON at all --- an HTML page from a proxy still says =502 Bad Gateway=.
 - *An error body is untrusted input.* Members are read through type-checked accessors, never json-glib's =*_member_with_default()=, which emit a critical on a type mismatch: a provider answering =\{"error": \{"message": 500\}\}= must not be able to abort the process on the way to reporting its own error. Messages are bounded so a multi-kilobyte reply does not become the error string.
 
-The streaming paths use =ai_http_error_set_from_stream()=, which does a single bounded read rather than draining to EOF --- an error body is small and already complete by the time the status is known, and a drain would let a server that sends one byte and stalls block the path indefinitely. That path matters most in practice: a streamed chat is where a failing model actually reports itself.
+The streaming paths use =ai_http_error_return_from_stream()=, which answers the request's task after one bounded asynchronous read. Only the headers are known to have arrived when the status is, so a blocking read would let a server that holds the body back hold the caller's main loop, and the request's cancellable ends the wait. It does not drain to EOF: an error body is small. That path matters most in practice: a streamed chat is where a failing model actually reports itself.
 
 * The view layer
 Everything above produces an =AiResponse=. That is enough to print an

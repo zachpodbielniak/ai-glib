@@ -230,14 +230,34 @@ test_set_from_bytes_handles_null (void)
 }
 
 static void
-test_set_from_stream (void)
+on_returned (GObject *source, GAsyncResult *result, gpointer user_data)
+{
+  (void) source;
+  g_assert_false (g_task_propagate_boolean (G_TASK (result), user_data));
+}
+
+/* The error a request with this status and body stream ends in. */
+static GError *
+returned_error (guint status, GInputStream *stream)
+{
+  GError *error = NULL;
+  GTask *task = g_task_new (NULL, NULL, on_returned, &error);
+
+  ai_http_error_return_from_stream (task, status, NULL, stream, NULL);
+  g_object_unref (task);
+  while (error == NULL)
+    g_main_context_iteration (NULL, TRUE);
+
+  return error;
+}
+
+static void
+test_return_from_stream (void)
 {
   const gchar *body = "{\"error\":{\"message\":\"it broke\"}}";
   g_autoptr (GInputStream) stream =
     g_memory_input_stream_new_from_data (body, strlen (body), NULL);
-  g_autoptr (GError) error = NULL;
-
-  ai_http_error_set_from_stream (&error, NULL, 500, stream, NULL);
+  g_autoptr (GError) error = returned_error (500, stream);
 
   g_assert_error (error, AI_ERROR, AI_ERROR_SERVER_ERROR);
   g_assert_nonnull (strstr (error->message, "it broke"));
@@ -245,11 +265,9 @@ test_set_from_stream (void)
 
 /* The streaming paths pass whatever they have, including nothing. */
 static void
-test_set_from_null_stream (void)
+test_return_from_null_stream (void)
 {
-  g_autoptr (GError) error = NULL;
-
-  ai_http_error_set_from_stream (&error, NULL, 502, NULL, NULL);
+  g_autoptr (GError) error = returned_error (502, NULL);
 
   g_assert_error (error, AI_ERROR, AI_ERROR_SERVER_ERROR);
   g_assert_cmpstr (error->message, ==, "Server error (HTTP 502)");
@@ -339,8 +357,8 @@ main (int argc, char *argv[])
   g_test_add_func ("/http-error/set/no-body", test_set_without_a_body);
   g_test_add_func ("/http-error/set/what", test_what_names_the_request);
   g_test_add_func ("/http-error/set/bytes-null", test_set_from_bytes_handles_null);
-  g_test_add_func ("/http-error/set/stream", test_set_from_stream);
-  g_test_add_func ("/http-error/set/null-stream", test_set_from_null_stream);
+  g_test_add_func ("/http-error/set/stream", test_return_from_stream);
+  g_test_add_func ("/http-error/set/null-stream", test_return_from_null_stream);
 
   return g_test_run ();
 }

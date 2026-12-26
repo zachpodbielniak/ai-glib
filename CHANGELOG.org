@@ -28,6 +28,8 @@ release may change the API.
 - Semantic highlighting no longer crashes when a language server exits at once.
 - ai-tui: the approval prompt shows the whole path of a file and says when it is outside the working directory, and a long command to its end.  It showed the file's name only, and one row.
 - The shared budget of a brigade is charged with what its agents spend, so its ceilings hold.  It stayed at zero.  Neither budget saw the usage of a run that does not stream, which is every background agent.
+- A streamed request that is refused no longer blocks the main loop until the body of the error arrives, and can be cancelled while it waits.
+- claude-tmux finds the transcript of a working directory with a =.=, a =_= or anything else but letters and digits in its path.  It reported a prompt as never accepted and sent it again.
 - Cancelling a turn stops the summary re-prompt of claude-code, cursor, grok-build and antigravity too.
 
 * 0.28.0 - 2026-12-25
