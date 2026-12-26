@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.30.0 - 2026-12-25
+
+** Added
+- =ai_cli_client_takes_images()=: whether a CLI shows the model a picture in a message, or is told only its type and size, so a host knows when to name the file instead (VENTURE #1047).
+
 * 0.29.0 - 2026-12-25
 
 ** Added

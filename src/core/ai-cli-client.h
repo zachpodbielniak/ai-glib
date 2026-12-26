@@ -290,6 +290,15 @@ struct _AiCliClientClass
      * do.  Appended, so the class grows by a word on LP64.  Since: 0.28.0
      */
     gboolean session_id_is_text;
+
+    /*
+     * Whether an #AiImageContent in the newest message reaches the model
+     * as a picture.  FALSE unless a class sets it; a FALSE class tells
+     * the model only that there was one, so a host has to say where the
+     * file is.  It sits in the padding after session_id_is_text on
+     * LP64 targets.  Since: 0.30.0
+     */
+    gboolean takes_images;
 };
 
 AiConfig *
@@ -423,6 +432,9 @@ ai_cli_client_supports_config_dir(AiCliClient *self);
 
 gboolean
 ai_cli_client_searches_tools(AiCliClient *self);
+
+gboolean
+ai_cli_client_takes_images(AiCliClient *self);
 
 gboolean
 ai_cli_client_supports_fork(AiCliClient *self);

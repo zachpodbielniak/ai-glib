@@ -769,6 +769,14 @@ reads it from a probe client. It occupies the LP64 padding after
 `check_exit_status`, so the class size is unchanged on 64-bit targets. Set it
 only after checking the CLI's current release; cite the evidence in a comment.
 
+### Images (`takes_images`)
+
+`AiCliClientClass.takes_images` is TRUE when the class puts an
+`AiImageContent` into what it sends (it calls
+`ai_cli_client_messages_for_images()`). A class that gains or loses that
+changes the datum with it; `/ai-glib/cli-context/takes-images` compares
+the datum with what each class builds.
+
 ### Confined tools (`confine-tools`)
 
 `AiCliClient:confine-tools` takes the CLI's own host shell, file and

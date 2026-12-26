@@ -3356,6 +3356,7 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
     object_class->set_property = set_property;
     object_class->finalize = finalize;
     cli->check_exit_status = TRUE;
+    cli->takes_images = TRUE;
     cli->endpoint_applied = endpoint_applied;
     ai_cli_client_class_set_endpoint_prepare(cli, codex_endpoint_prepare,
                                              ai_codex_cli_client_prepare_endpoint_finish);
