@@ -1,6 +1,6 @@
-* Speech services: AiHttpSynthesizer, AiWebsocketRecognizer and AiHttpRecognizer
+* Speech services
 
-Speech to text and text to speech over the network, for an =AiVoiceSession= or on their own. Which to use, with examples: [[file:../voice.org::*Speech services][Speech services]].
+Speech to text and text to speech, over the network or in this process, for an =AiVoiceSession= or on their own. Which to use, with examples: [[file:../voice.org::*Speech services][Speech services]].
 
 ** AiSpeechProtocol
 
@@ -35,7 +35,7 @@ Speech to text and text to speech over the network, for an =AiVoiceSession= or o
 | Property | Default | Protocols | |
 |----------+---------+-----------+-|
 | =url= | | all | construct only |
-| =timeout-ms= | 10000 | all | to become ready, and for the last words |
+| =timeout-ms= | 30000 | all | to become ready, and for the last words |
 | =frame-ms= | 0 | all | gather audio into frames this long; 0 is 100 for xAI and as fed otherwise |
 | =protocol= | =native= | | from the next utterance |
 | =api-key= | none | all | write only |
@@ -52,3 +52,34 @@ Speech to text and text to speech over the network, for an =AiVoiceSession= or o
 | =model=, =language=, =prompt= | none | left out of the form when unset |
 | =timeout-ms= | 30000 | longest wait for a transcript |
 | =partial-interval-ms= | 0 | transcribe what there is after this much more speech; 0 is only at the end |
+
+** AiSherpaRecognizer
+
+=ai_sherpa_recognizer_new (model_dir, &error)=, or =g_initable_new= for the other properties. =ai_sherpa_is_available (&error)= says whether the engine is installed. How to set it up: [[file:../voice.org::*Local speech][Local speech]].
+
+| Property | Default | |
+|----------+---------+-|
+| =model-dir= | | construct only |
+| =mode= | =AI_SHERPA_MODE_AUTO= | construct only; or =_STREAMING= or =_WHOLE= |
+| =language= | none | construct only; Whisper and SenseVoice |
+| =threads= | 0 | construct only; 0 is half the processors, at most 4 |
+| =partial-interval-ms= | 500 | models for whole utterances; 0 is only at the end |
+
+| Error | When |
+|-------+------|
+| =G_IO_ERROR_NOT_SUPPORTED= | no engine, another version of it, or a model of no kind it runs |
+| =G_IO_ERROR_NOT_FOUND= | no such directory |
+| =G_IO_ERROR_INVALID_DATA= | a file is missing, or the model cannot be read |
+| =G_IO_ERROR_NO_SPACE= | from =feed=: too long an utterance, or a machine too slow |
+
+** AiSherpaSynthesizer
+
+=ai_sherpa_synthesizer_new (model_dir, &error)=. The errors are the same, and =G_IO_ERROR_INVALID_ARGUMENT= for a speaker the model does not have.
+
+| Property | Default | |
+|----------+---------+-|
+| =model-dir= | | construct only |
+| =speaker= | 0 | which of the model's voices |
+| =speed= | 1.0 | 0.25 to 4 |
+| =language= | the model's | construct only; as espeak-ng names it, such as =en-gb= |
+| =threads= | 0 | as above |

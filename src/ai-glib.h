@@ -168,6 +168,8 @@
 #include "voice/ai-speech-service.h"
 #include "voice/ai-websocket-recognizer.h"
 #include "voice/ai-http-recognizer.h"
+#include "voice/ai-sherpa-recognizer.h"
+#include "voice/ai-sherpa-synthesizer.h"
 #include "voice/ai-http-synthesizer.h"
 #include "voice/ai-webrtc-voice-activity.h"
 #include "voice/ai-voice-responder.h"

@@ -485,6 +485,14 @@ $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in config.mk
 # test-voice-onnx drives ai-voiceprint-server when onnxruntime builds it.
 $(OUTDIR)/tests/test-voice-onnx: | $(filter %/ai-voiceprint-server,$(BIN_BINARIES))
 
+# test-voice-sherpa opens a stand-in for sherpa-onnx, never the real one.
+$(OUTDIR)/tests/libfake-sherpa.so: $(TESTDIR)/fake-sherpa.c deps/sherpa-onnx-c-api/c-api.h $(BUILD_FLAGS_STAMP) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -shared -o $@ $< $(PKG_LIBS)
+$(OUTDIR)/tests/test-voice-sherpa: $(OUTDIR)/tests/libfake-sherpa.so
+$(OUTDIR)/tests/test-voice-sherpa: LDFLAGS += -ldl
+# Where a packaged sherpa-onnx is looked for.
+$(OBJDIR)/voice/ai-sherpa.o: CFLAGS += -DAI_GLIB_LIBDIR='"$(LIBDIR)"'
+
 # The CLI report tests execute the hermetic native-protocol fixture.
 $(OUTDIR)/tests/test-ai-cli: $(OUTDIR)/tests/test-cli-report
 # tests/test-ai-cli.c spawns the installed-shaped `ai` binary, so the test

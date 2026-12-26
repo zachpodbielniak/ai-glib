@@ -12,8 +12,8 @@ The library has no Matrix dependency.
 | Interface | Contract | Shipped implementation |
 |-----------+----------+------------------------|
 | =AiAudioTransport= | Async join/leave; participant identity and audio; cancellable local playout | =AiLivekitTransport=, GStreamer LiveKit source/sink |
-| =AiSpeechRecognizer= | Independent streaming utterances keyed by participant | =AiWebsocketRecognizer=, =AiHttpRecognizer= |
-| =AiSpeechSynthesizer= | Text request, streamed PCM, cancellable completion | =AiHttpSynthesizer= |
+| =AiSpeechRecognizer= | Independent streaming utterances keyed by participant | =AiWebsocketRecognizer=, =AiHttpRecognizer=, =AiSherpaRecognizer= |
+| =AiSpeechSynthesizer= | Text request, streamed PCM, cancellable completion | =AiHttpSynthesizer=, =AiSherpaSynthesizer= |
 | =AiVoiceActivity= | Per-participant speech and utterance-end decisions | =AiWebrtcVoiceActivity=, vendored WebRTC VAD through libfvad |
 
 For a room with several people the session takes four more, each optional and each a property: an =AiSpeakerIdentifier= names who spoke an utterance (=AiVoiceprintIdentifier=, over an =AiSpeakerEmbedder= and an =AiVoiceprintStore=), an =AiAddressDetector= decides whether it was said to the assistant, an =AiRelevanceJudge= decides whether to speak up unasked, and an =AiVoiceRoom= holds what was said between turns. =AiVoiceSession= itself is derivable. See [[*Room mode in an application][Room mode in an application]].
@@ -308,6 +308,7 @@ The two formats above are this library's own. =AiHttpSynthesizer= and =AiWebsock
 |---------+---------+----------|
 | your own streaming server | =AiWebsocketRecognizer= | =AiHttpSynthesizer= |
 | OpenAI, whisper.cpp, Kokoro-FastAPI and others that copy its API | =AiHttpRecognizer= | =AiHttpSynthesizer=, =protocol= =AI_SPEECH_PROTOCOL_OPENAI= |
+| nobody's: a model in this process | =AiSherpaRecognizer= | =AiSherpaSynthesizer= |
 | xAI | =AiWebsocketRecognizer=, =protocol= =AI_SPEECH_PROTOCOL_XAI= | =AiHttpSynthesizer=, =protocol= =AI_SPEECH_PROTOCOL_XAI= |
 
 #+begin_src C
@@ -330,6 +331,48 @@ g_object_set (say, "protocol", AI_SPEECH_PROTOCOL_XAI, "api-key", key, "voice", 
 - *Interruptions with =AiHttpRecognizer=.* An interruption is confirmed by words, and an uploaded utterance has none until it is over. =partial-interval-ms= transcribes what has been said so far every that many milliseconds of speech, one request at a time. It is off by default because a paid service bills each one.
 - *Limits.* An utterance is at most five minutes. =AiHttpRecognizer:timeout-ms= (30000) bounds the wait for a transcript.
 - *xAI* was written from its documentation and tested against a stand-in, not the live service. Its pages do not say whether each settled piece of a transcript is only its own words or everything so far; both are handled.
+
+** Local speech
+
+=AiSherpaRecognizer= and =AiSherpaSynthesizer= run a model from a directory with [[https://github.com/k2-fsa/sherpa-onnx][sherpa-onnx]]. No service, no network, and nothing leaves the machine.
+
+*1. Build the engine, once.* It is opened when first used and never linked, so a program that does not use it carries nothing extra, and this library needs no other packages to build.
+
+#+begin_src sh
+tools/build-sherpa.sh          # installs ~/.local/lib/ai-glib/libsherpa-onnx-c-api.so
+#+end_src
+
+Fedora packages: =git cmake gcc-c++ onnxruntime-devel= to build it, =onnxruntime= to run it, and =espeak-ng= for voices without a lexicon (every Piper voice). It is looked for in =~/.local/lib/ai-glib=, then =LIBDIR/ai-glib=, then where the system keeps libraries; =AI_SHERPA_LIBRARY= names one file instead. Any version but the one this was built for is refused.
+
+*2. Get a model.* They are archives under that project's [[https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models][asr-models]] and [[https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models][tts-models]] releases. Unpack one and keep its directory's name, which says things its files do not.
+
+| To | Model | What tells it apart |
+|----+-------+---------------------|
+| hear, word by word | streaming transducer or NeMo CTC | "streaming" in the directory's name, or "chunk" in the encoder's |
+| hear, an utterance at a time | transducer (Zipformer, Parakeet TDT) | =encoder=, =decoder= and =joiner= |
+| | Whisper | =encoder= and =decoder= |
+| | SenseVoice, NeMo CTC | "sense-voice", "nemo" or "parakeet" in the directory's name |
+| speak | Kokoro, Kitten | =voices.bin= |
+| | VITS, Piper | any other =.onnx= with =tokens.txt= |
+
+*3. Use it.*
+
+#+begin_src C
+g_autoptr(GError) error = NULL;
+g_autoptr(AiSherpaRecognizer) stt = ai_sherpa_recognizer_new (
+    "/srv/speech/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17", &error);
+g_autoptr(AiSherpaSynthesizer) tts = ai_sherpa_synthesizer_new (
+    "/srv/speech/vits-piper-en_US-amy-low", &error);
+if (stt == NULL || tts == NULL)
+    g_printerr ("%s\n", error->message);   /* says what to install */
+#+end_src
+
+- The model is read on a thread of its own, starting when the object is made. One that cannot be read is the error of the first utterance or line.
+- With both a quantized (=int8=) file and a full one, the quantized one is used.
+- A model for whole utterances still gives words along the way, every =partial-interval-ms= (500) of speech, as long as the machine keeps up. An interruption is confirmed by words, so this is what lets a caller talk over a reply.
+- An utterance is at most five minutes, and at most one minute may be waiting to be decoded: past that =feed= fails and says that the machine is too slow for the model.
+- Cancelling speech takes effect at the end of the sentence being made.
+- *sherpa-onnx ends the process when handed a model of another kind than it was told.* That is why a directory that is not understood is refused rather than tried, and a reason to run speech in a helper process. =mode= says whether a model streams when its directory's name does not.
 
 * LiveKit
 
