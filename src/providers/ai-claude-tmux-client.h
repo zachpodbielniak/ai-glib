@@ -499,12 +499,14 @@ ai_claude_tmux_client_set_command_timeout_ms(
  * @cwd: an absolute filesystem path (must not be %NULL)
  *
  * Encodes a working-directory path into the form claude uses for its
- * per-project transcript subdirectory.  The rule is simple: replace
- * every `/` with `-`.  An absolute path therefore starts with `-`.
+ * per-project transcript subdirectory: every character that is not an
+ * ASCII letter or digit becomes `-`.  An absolute path therefore starts
+ * with `-`.
  *
  * Examples:
  *   "/home/zach/work"       → "-home-zach-work"
  *   "/var/home/zach/clawd"  → "-var-home-zach-clawd"
+ *   "/home/zach/.my_app"    → "-home-zach--my-app"
  *   "/"                     → "-"
  *
  * Returns: (transfer full): a newly-allocated encoded string.

@@ -68,6 +68,7 @@
 #include <json-glib/json-glib.h>
 
 #include "core/ai-native-session.h"
+#include "core/ai-cli-client-private.h"
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
 #include "core/ai-provider.h"
@@ -1123,20 +1124,29 @@ same_directory(const gchar *left, const gchar *right)
 	return a != NULL && b != NULL && g_str_equal(a, b);
 }
 
-/* claude encodes the project directory into a single path component by
- * replacing every separator and dot with a dash. */
-static gchar *
-claude_encode_directory(const gchar *directory)
+/*
+ * Claude names the directory after the path with every character that is not
+ * an ASCII letter or digit replaced by a dash: `/`, `.` and `_`, and also
+ * spaces and accented letters.  It counts characters the way JavaScript
+ * does, so one outside the basic plane is two.
+ */
+gchar *
+ai_claude_encode_directory(const gchar *directory)
 {
-	GString *encoded = g_string_new(NULL);
-	gsize    i;
+	g_autofree gchar *valid = NULL;
+	GString          *encoded = g_string_new(NULL);
+	const gchar      *p;
 
-	for (i = 0; directory[i] != '\0'; i++)
+	g_return_val_if_fail(directory != NULL, NULL);
+
+	valid = g_utf8_make_valid(directory, -1);
+	for (p = valid; *p != '\0'; p = g_utf8_next_char(p))
 	{
-		gchar c = directory[i];
-
-		g_string_append_c(encoded, (c == '/' || c == '.' || c == '_')
-		                  ? '-' : c);
+		if (g_ascii_isalnum(*p))
+			g_string_append_c(encoded, *p);
+		else
+			g_string_append(encoded,
+			                g_utf8_get_char(p) > 0xffff ? "--" : "-");
 	}
 
 	return g_string_free(encoded, FALSE);
@@ -1209,7 +1219,7 @@ locate_claude(AiCliClient *client, gchar **out_id)
 {
 	g_autofree gchar *home = client_home(client);
 	g_autofree gchar *cwd = client_cwd(client);
-	g_autofree gchar *encoded = claude_encode_directory(cwd);
+	g_autofree gchar *encoded = ai_claude_encode_directory(cwd);
 	g_autofree gchar *directory = NULL;
 	const gchar      *wanted = ai_cli_client_get_session_id(client);
 	const gchar      *base = client_env(client, "CLAUDE_CONFIG_DIR");
