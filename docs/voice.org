@@ -3,9 +3,11 @@
 
 * Composition
 
-=AiVoiceSession= connects four replaceable audio interfaces to an existing
-=AiConversation=. The conversation remains responsible for provider selection,
-tools, tool history and background agents. The library has no Matrix dependency.
+=AiVoiceSession= connects four replaceable audio interfaces to whatever answers
+the caller: an existing =AiConversation=, or an =AiVoiceResponder= of the
+application's own (see [[*Answering from something else][Answering from something else]]). A conversation remains
+responsible for provider selection, tools, tool history and background agents.
+The library has no Matrix dependency.
 
 | Interface | Contract | Shipped implementation |
 |-----------+----------+------------------------|
@@ -168,8 +170,12 @@ echo and dropped rather than answered, and an empty final lets playback run
 on. Set =barge-in-confirm= to FALSE to interrupt on VAD alone, as before. The
 cost is the partial-transcript delay, a few hundred milliseconds.
 
-Once an interruption is decided, during thinking (on VAD alone) or during
-speaking (once confirmed), the session logs an INFO decision and cancels the provider run's
+While a reply is still being worked on there is no voice of ours to echo, so by
+default sound alone interrupts -- a cough included, and the work is thrown away.
+Set =thinking-barge-in-confirm= to TRUE to ask for words there too: a final with
+no words in it leaves the turn running.
+
+Once an interruption is decided, the session logs an INFO decision and cancels the provider run's
 =GCancellable= and the current synthesis/playback cancellable, then flushes the
 transport queue. An old turn cannot enqueue speech into its successor.
 
@@ -186,6 +192,61 @@ partially played segment at interruption. It never retains the unsaid ending,
 but cannot promise an exact word boundary within that interrupted segment.
 The transport paces PCM in 10 ms packets; remote jitter buffers may still
 contain audio after local cancellation.
+
+** Answering from something else
+
+=AiVoiceResponder= is the seam between the session and what answers. The session
+makes an =AiConversationResponder= from =conversation= unless it is given a
+=responder=, with =ai_voice_session_new_with_responder()= or the construct
+property. Implement the interface to put a call through to an agent that lives in
+another process.
+
+| Method | Called when | Must |
+|--------+-------------+------|
+| =submit (turn, text)= | the caller has finished speaking and nothing is running | report under =turn=, and end with "finished" |
+| =join (running, turn, text)= | the caller talked over =running=, which has not finished | return TRUE to take the words and go on as =turn=, or FALSE to have them wait |
+| =spoken (turn, text)= | a sentence has played out | nothing; =text= is everything heard of this turn so far |
+| =interrupt (turn, reason)= | the reply stopped being spoken | still finish the turn |
+| =stop ()= | the session is over | let go |
+
+| Signal | Helper | Meaning |
+|--------+--------+---------|
+| =event= | =ai_voice_responder_emit_text()=, =_emit_event()= | reply text, cut anywhere; or a tool starting or finishing |
+| =finished= | =ai_voice_responder_emit_finished()= | the turn is over; carries the reply if none was sent as events, or an error to say |
+| =notice= | =ai_voice_responder_emit_notice()= | a turn nobody asked for: the text comes back through =submit= when the line is free |
+
+Rules an implementation has to keep:
+
+- Methods are called, and signals must be emitted, on the context the session was made on. None may block: the caller's audio is on it.
+- Every submitted turn finishes exactly once, interrupted ones too. The session submits nothing until it does, so an agent that never finishes is a call that never answers.
+- Words under an old turn number are dropped. After =join= accepts, everything uses the new number and the old one never finishes.
+- =interrupt= names a reason because they are not the same request. After =AI_VOICE_INTERRUPT_BARGE_IN= the work may still be wanted, and an agent with =join= can keep going; after any other reason it should give up. =AiConversationResponder= cancels on all of them.
+- With =spoken= and =interrupt= a responder knows where it was cut off. The sentence that was cut short is not in =spoken=.
+
+#+begin_src C
+/* An agent somewhere else, reached through agent_ask() and agent_cancel(). */
+static void
+my_submit(AiVoiceResponder *self, guint64 turn, const gchar *text)
+{
+	agent_ask(MY_RESPONDER(self)->agent, turn, text);
+}
+/* A piece of the agent's answer arrived, on the session's context. */
+static void
+on_agent_text(Agent *agent, guint64 turn, const gchar *piece, gboolean last, gpointer self)
+{
+	ai_voice_responder_emit_text(AI_VOICE_RESPONDER(self), turn, piece);
+	if (last)
+		ai_voice_responder_emit_finished(AI_VOICE_RESPONDER(self), turn, NULL, NULL);
+}
+static void
+my_interrupt(AiVoiceResponder *self, guint64 turn, AiVoiceInterruptReason reason)
+{
+	if (reason != AI_VOICE_INTERRUPT_BARGE_IN)
+		agent_cancel(MY_RESPONDER(self)->agent, turn); /* which ends it, so it finishes */
+}
+#+end_src
+
+A slow agent needs a longer =turn-deadline-ms= than the 20 seconds that suit a chat model, and usually =thinking-barge-in-confirm=.
 
 ** Background agents
 

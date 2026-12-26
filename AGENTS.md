@@ -2025,6 +2025,14 @@ subclassable default (see `docs/voice.org`, Room mode in an application):
   `AiOnnxSpeakerEmbedder` always exists so the API and the GIR do not
   depend on the build; `ai-voiceprint-server` is built only with it. The
   filterbanks are `ai-speech-features.c` (private, no dependency).
+- **The session never knows who answers.** It talks to `AiVoiceResponder`
+  only; `AiConversationResponder` (over the private `ai-voice-worker`) is
+  the default. A new thing the session needs from a conversation is a
+  method there, not a reach past it. A turn number is on everything, and
+  every submitted turn finishes once -- interrupted ones too.
+- **Tell the responder last.** `interrupt_turn()` calls out after its own
+  state is settled, with `pump()` held, because a responder may finish the
+  turn before the call returns.
 - **`AiVoiceSession` is derivable.** Its fields are in
   `AiVoiceSessionPrivate`, reached through `P(self)`.
 

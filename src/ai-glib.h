@@ -168,6 +168,8 @@
 #include "voice/ai-websocket-recognizer.h"
 #include "voice/ai-http-synthesizer.h"
 #include "voice/ai-webrtc-voice-activity.h"
+#include "voice/ai-voice-responder.h"
+#include "voice/ai-conversation-responder.h"
 #include "voice/ai-voice-session.h"
 #include "voice/ai-livekit-transport.h"
 #include "voice/ai-local-audio-transport.h"
