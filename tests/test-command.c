@@ -619,6 +619,27 @@ test_shell_failure_does_not_fail_the_expansion(void)
 	g_assert_cmpstr(prompt, ==, "before  after\n");
 }
 
+/* The ten seconds are real ones: the timer used to sit on a context that
+ * was not running, and this waited for the sleep. */
+static void
+test_shell_that_hangs_is_given_up(void)
+{
+	g_autoptr(AiCommandSet) set =
+		command_set_with("s", AI_RESOURCE_COMMAND,
+		                 "---\nshell: true\n---\n"
+		                 "before !`sleep 60` after !`echo kept; sleep 60 &`\n");
+	gint64                  start = g_get_monotonic_time();
+	g_autofree gchar       *prompt = NULL;
+
+	g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE, "*did not finish*");
+	prompt = resolve_prompt(set, "/s");
+	g_test_assert_expected_messages();
+
+	/* A job left behind does not hold up the output that is there. */
+	g_assert_cmpstr(prompt, ==, "before  after kept\n");
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 40 * G_USEC_PER_SEC);
+}
+
 static void
 test_shell_stderr_is_not_folded_in(void)
 {
@@ -1117,6 +1138,7 @@ main(int argc, char *argv[])
 	                test_shell_policy_always);
 	g_test_add_func("/ai-glib/command/shell-failure",
 	                test_shell_failure_does_not_fail_the_expansion);
+	g_test_add_func("/ai-glib/command/shell-hangs", test_shell_that_hangs_is_given_up);
 	g_test_add_func("/ai-glib/command/shell-stderr",
 	                test_shell_stderr_is_not_folded_in);
 	g_test_add_func("/ai-glib/command/shell-cwd",

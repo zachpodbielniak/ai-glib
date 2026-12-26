@@ -18,6 +18,9 @@ release may change the API.
 - A background agent whose =tools:= left out =task= and =skill= had both.
 - ai-tui: a background agent's question waits behind the one on screen; both ai-tui and ai-gui say which agent asks.
 - ai-gui: the tools of a session that is not on screen ran without the dialog.
+- The ten-second limit on a command file's =!`cmd`= works.  It never fired, and a command that hung froze the program; one that left a job behind held its output up.
+- ai-tui and ai-gui hung when a code block was drawn between its opening line and its first line of code.
+- Semantic highlighting no longer crashes when a language server exits at once.
 
 * 0.28.0 - 2026-12-25
 
