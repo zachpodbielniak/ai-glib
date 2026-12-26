@@ -9,6 +9,7 @@ release may change the API.
 ** Added
 - =ai_tool_executor_get_approval_agent()=: which agent an =approval-requested= is about.
 - =ai_resource_check_meta_list()=: whether a frontmatter list could be read, for a caller that takes it as a restriction.
+- =ai_tool_call_dup_full_target()=: what a call would act on, for an approval prompt.
 - =ai_mock_provider_set_usage()=: replies that report usage, for testing budgets.
 
 ** Changed
@@ -25,6 +26,7 @@ release may change the API.
 - The ten-second limit on a command file's =!`cmd`= works.  It never fired, and a command that hung froze the program; one that left a job behind held its output up.
 - ai-tui and ai-gui hung when a code block was drawn between its opening line and its first line of code.
 - Semantic highlighting no longer crashes when a language server exits at once.
+- ai-tui: the approval prompt shows the whole path of a file and says when it is outside the working directory, and a long command to its end.  It showed the file's name only, and one row.
 - The shared budget of a brigade is charged with what its agents spend, so its ceilings hold.  It stayed at zero.  Neither budget saw the usage of a run that does not stream, which is every background agent.
 - Cancelling a turn stops the summary re-prompt of claude-code, cursor, grok-build and antigravity too.
 

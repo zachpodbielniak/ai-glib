@@ -222,37 +222,22 @@ ai_tool_call_get_category(AiToolCall *self)
     return style != NULL ? style->category : AI_TOOL_CATEGORY_OTHER;
 }
 
-/**
- * ai_tool_call_get_target:
- * @self: an #AiToolCall
+/*
+ * The argument that says what a call acts on, as the model wrote it.
  *
- * What the call acted on, as a transcript should show it.
+ * @is_path: (out): whether it names a file
  *
- * A path is reduced to its basename: `Edited ai-style.c` is what a reader
- * needs, and the full path would push everything else off the line. A
- * command is shown whole but with newlines flattened, since a multi-line
- * command would break the one-line summary it appears in.
- *
- * Returns: (transfer none) (nullable): the target, or %NULL when the tool
- *   has none or its arguments have not arrived yet
+ * Returns: (transfer none) (nullable): the argument, never empty
  */
-const gchar *
-ai_tool_call_get_target(AiToolCall *self)
-{
-    const AiToolStyle *style;
-    const gchar *raw = NULL;
-    gboolean as_path = FALSE;
+static const gchar *
+find_target(
+    AiToolCall *self,
+    gboolean   *is_path
+){
+    const AiToolStyle *style = ai_tool_style_lookup(self->name);
+    const gchar       *raw = NULL;
 
-    g_return_val_if_fail(AI_IS_TOOL_CALL(self), NULL);
-
-    if (self->target_resolved)
-    {
-        return self->target;
-    }
-
-    self->target_resolved = TRUE;
-
-    style = ai_tool_style_lookup(self->name);
+    *is_path = FALSE;
 
     if (self->tool_use == NULL)
     {
@@ -280,7 +265,7 @@ ai_tool_call_get_target(AiToolCall *self)
 
         for (i = 0; file_keys[i] != NULL && (raw == NULL || raw[0] == '\0'); i++)
             raw = ai_tool_use_get_input_string(self->tool_use, file_keys[i]);
-        as_path = (raw != NULL && raw[0] != '\0');
+        *is_path = (raw != NULL && raw[0] != '\0');
     }
     if ((raw == NULL || raw[0] == '\0') &&
         (style == NULL || style->category == AI_TOOL_CATEGORY_COMMAND))
@@ -308,10 +293,51 @@ ai_tool_call_get_target(AiToolCall *self)
         return NULL;
     }
 
-    if (as_path ||
-        (style != NULL &&
-         (style->category == AI_TOOL_CATEGORY_FILE_READ ||
-          style->category == AI_TOOL_CATEGORY_FILE_WRITE)))
+    if (style != NULL &&
+        (style->category == AI_TOOL_CATEGORY_FILE_READ ||
+         style->category == AI_TOOL_CATEGORY_FILE_WRITE))
+        *is_path = TRUE;
+
+    return raw;
+}
+
+/**
+ * ai_tool_call_get_target:
+ * @self: an #AiToolCall
+ *
+ * What the call acted on, as a transcript should show it.
+ *
+ * A path is reduced to its basename: `Edited ai-style.c` is what a reader
+ * needs, and the full path would push everything else off the line. A
+ * command is shown whole but with newlines flattened, since a multi-line
+ * command would break the one-line summary it appears in.
+ *
+ * Returns: (transfer none) (nullable): the target, or %NULL when the tool
+ *   has none or its arguments have not arrived yet
+ */
+const gchar *
+ai_tool_call_get_target(AiToolCall *self)
+{
+    const gchar *raw;
+    gboolean     is_path;
+
+    g_return_val_if_fail(AI_IS_TOOL_CALL(self), NULL);
+
+    if (self->target_resolved)
+    {
+        return self->target;
+    }
+
+    self->target_resolved = TRUE;
+
+    raw = find_target(self, &is_path);
+
+    if (raw == NULL)
+    {
+        return NULL;
+    }
+
+    if (is_path)
     {
         self->target = g_path_get_basename(raw);
     }
@@ -325,6 +351,148 @@ ai_tool_call_get_target(AiToolCall *self)
     }
 
     return self->target;
+}
+
+/*
+ * Append @text so that all of it is seen: what would move the cursor,
+ * reorder the line or not be drawn at all is written as an escape.
+ */
+static void
+append_visible(
+    GString     *out,
+    const gchar *text
+){
+    g_autofree gchar *valid = g_utf8_make_valid(text, -1);
+    const gchar      *p;
+
+    for (p = valid; *p != '\0'; p = g_utf8_next_char(p))
+    {
+        gunichar ch = g_utf8_get_char(p);
+
+        if (ch == '\n')
+            g_string_append(out, "\\n");
+        else if (g_unichar_iscntrl(ch) ||
+                 g_unichar_type(ch) == G_UNICODE_FORMAT ||
+                 g_unichar_type(ch) == G_UNICODE_LINE_SEPARATOR ||
+                 g_unichar_type(ch) == G_UNICODE_PARAGRAPH_SEPARATOR)
+            g_string_append_printf(out, "\\u{%x}", (guint)ch);
+        else
+            g_string_append_unichar(out, ch);
+    }
+}
+
+/* Append where @path leads from @directory, and whether that is outside. */
+static void
+append_full_path(
+    GString     *out,
+    const gchar *path,
+    const gchar *directory
+){
+    g_autofree gchar *base = g_canonicalize_filename(
+        directory != NULL ? directory : ".", NULL);
+    g_autofree gchar *full = g_canonicalize_filename(path, base);
+    gsize             length = strlen(base);
+
+    append_visible(out, full);
+
+    /* "/" is the only base that ends in a separator. */
+    if (!g_str_equal(base, "/") &&
+        (strncmp(full, base, length) != 0 ||
+         (full[length] != '\0' && full[length] != '/')))
+    {
+        g_string_append(out, " (outside ");
+        append_visible(out, base);
+        g_string_append_c(out, ')');
+    }
+}
+
+/**
+ * ai_tool_call_dup_full_target:
+ * @self: an #AiToolCall
+ * @working_directory: (nullable) (type filename): what a relative path is
+ *   relative to, or %NULL for the process's directory
+ *
+ * What the call would act on, for somebody deciding whether it may.
+ *
+ * Unlike ai_tool_call_get_target() nothing is left out: a path is the
+ * absolute one it leads to, with `..` worked out, and is marked when that
+ * is outside @working_directory; a search names where it looks; an agent
+ * names the provider it asks for; a tool ai-glib does not know shows its
+ * arguments. Characters that would hide or rearrange the rest are escaped,
+ * so it is one line, of any length.
+ *
+ * Symbolic links are not followed. That would be file I/O, and this is
+ * called while drawing a prompt.
+ *
+ * Returns: (transfer full) (nullable): the target, or %NULL when the call
+ *   has no arguments
+ */
+gchar *
+ai_tool_call_dup_full_target(
+    AiToolCall  *self,
+    const gchar *working_directory
+){
+    const AiToolStyle  *style;
+    g_autoptr(GString)  out = NULL;
+    const gchar        *raw;
+    const gchar        *extra;
+    gboolean            is_path;
+
+    g_return_val_if_fail(AI_IS_TOOL_CALL(self), NULL);
+
+    if (self->tool_use == NULL)
+    {
+        return NULL;
+    }
+
+    out = g_string_new(NULL);
+    raw = find_target(self, &is_path);
+    style = ai_tool_style_lookup(self->name);
+
+    if (raw == NULL)
+    {
+        JsonNode *input = ai_tool_use_get_input(self->tool_use);
+
+        if (input != NULL && JSON_NODE_HOLDS_OBJECT(input) &&
+            json_object_get_size(json_node_get_object(input)) > 0)
+        {
+            g_autofree gchar *arguments = json_to_string(input, FALSE);
+
+            append_visible(out, arguments);
+        }
+    }
+    else if (is_path &&
+             !(style != NULL && g_strcmp0(style->target_key, "title") == 0))
+    {
+        append_full_path(out, raw, working_directory);
+    }
+    else
+    {
+        append_visible(out, raw);
+
+        extra = ai_tool_use_get_input_string(self->tool_use, "path");
+        if (style != NULL && style->category == AI_TOOL_CATEGORY_SEARCH &&
+            extra != NULL && extra[0] != '\0')
+        {
+            g_string_append(out, " in ");
+            append_full_path(out, extra, working_directory);
+        }
+
+        extra = ai_tool_use_get_input_string(self->tool_use, "provider");
+        if (style != NULL && style->category == AI_TOOL_CATEGORY_TASK &&
+            extra != NULL && extra[0] != '\0')
+        {
+            g_string_append(out, " on ");
+            append_visible(out, extra);
+        }
+    }
+
+    if (out->len == 0)
+    {
+        return NULL;
+    }
+
+    return g_string_free(g_steal_pointer(&out), FALSE);
 }
 
 /**

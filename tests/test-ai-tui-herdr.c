@@ -760,6 +760,51 @@ test_application_agent_approval(void)
 	peer_free(peer);
 }
 
+/**
+ * test_application_approval_target:
+ *
+ * The question names the whole path and says it is outside the project, and
+ * a command longer than one row is shown to its end.
+ */
+static void
+test_application_approval_target(void)
+{
+	Peer *peer = peer_new(NULL, FALSE, FALSE);
+	TServer *http = tserver_new();
+	const gchar *args[] = { "hello", NULL };
+	g_autoptr(GSubprocess) process = NULL;
+	g_autoptr(GString) seen = g_string_new(NULL);
+	g_autofree gchar *stub = g_build_filename(peer->directory, "grok", NULL);
+	g_autofree gchar *padding = g_strnfill(150, 'x');
+	g_autofree gchar *second = NULL;
+	gint master;
+
+	tserver_set_response(http, 200,
+		"{\"id\":\"test\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
+		"{\"id\":\"call1\",\"type\":\"function\",\"function\":{"
+		"\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"/nowhere/ssh/config\\\","
+		"\\\"content\\\":\\\"x\\\"}\"}}]},"
+		"\"finish_reason\":\"tool_calls\"}]}");
+	process = launch_tui(peer, args, &master, http);
+	terminal_expect(master, seen, "/nowhere/ssh/config (outside");
+
+	second = g_strdup_printf(
+		"{\"id\":\"test\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
+		"{\"id\":\"call2\",\"type\":\"function\",\"function\":{"
+		"\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo %s; the-end\\\"}\"}}]},"
+		"\"finish_reason\":\"tool_calls\"}]}", padding);
+	tserver_set_response(http, 200, second);
+	g_assert_cmpint(write(master, "n", 1), ==, 1);
+	terminal_expect(master, seen, "the-end?");
+
+	g_subprocess_send_signal(process, SIGTERM);
+	g_assert_true(g_subprocess_wait_check(process, NULL, NULL));
+	close(master);
+	tserver_free(http);
+	g_assert_cmpint(g_unlink(stub), ==, 0);
+	peer_free(peer);
+}
+
 /* A native resume in a plain PTY must discard the previous tmux target. */
 static void
 test_application_resume_target(void)
@@ -920,6 +965,7 @@ main(int argc, char **argv)
 		g_test_add_data_func("/herdr/application/approval-escape", "\033", test_application_approval);
 		g_test_add_data_func("/herdr/application/approval-terminate", "terminate", test_application_approval);
 		g_test_add_func("/herdr/application/approval-agent", test_application_agent_approval);
+		g_test_add_func("/herdr/application/approval-target", test_application_approval_target);
 		g_test_add_data_func("/herdr/application/provider-error", NULL, test_application_failure);
 		g_test_add_data_func("/herdr/application/cancel", "cancel", test_application_failure);
 		g_test_add_data_func("/herdr/application/help", "--help", test_application_inert);

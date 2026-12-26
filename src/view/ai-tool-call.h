@@ -105,6 +105,12 @@ ai_tool_call_get_category(AiToolCall *self);
 const gchar *
 ai_tool_call_get_target(AiToolCall *self);
 
+gchar *
+ai_tool_call_dup_full_target(
+    AiToolCall  *self,
+    const gchar *working_directory
+);
+
 const gchar *
 ai_tool_call_get_result(AiToolCall *self);
 
