@@ -4435,6 +4435,32 @@ ai_cli_client_searches_tools(AiCliClient *self)
     return AI_CLI_CLIENT_GET_CLASS(self)->searches_tools;
 }
 
+/**
+ * ai_cli_client_takes_images:
+ * @self: an #AiCliClient
+ *
+ * Whether an #AiImageContent in the newest message reaches the model as a
+ * picture.  A CLI that does not take one is told only its type and size,
+ * so ask first, and give the model the file's path when the answer is
+ * %FALSE.
+ *
+ * A class datum (#AiCliClientClass.takes_images), so a probe client that
+ * is never run answers for its class.  #AiAcpClient answers %TRUE, but
+ * an ACP agent says for itself, when it starts, whether it takes images;
+ * one that does not is run without them and an %AI_EVENT_STATUS says so.
+ *
+ * Returns: %TRUE when images are sent to the model
+ *
+ * Since: 0.30.0
+ */
+gboolean
+ai_cli_client_takes_images(AiCliClient *self)
+{
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+
+    return AI_CLI_CLIENT_GET_CLASS(self)->takes_images;
+}
+
 /*
  * GType registration for AiCliForkSupport.
  */

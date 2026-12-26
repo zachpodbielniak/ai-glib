@@ -3540,6 +3540,7 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     cli_class->config_dir_env = claude_code_config_dir_env;
     /* Claude Code defers MCP tools behind its own tool search. */
     cli_class->searches_tools = TRUE;
+    cli_class->takes_images = TRUE;
     cli_class->can_disable_tools = TRUE;
     /* --tools, --disallowedTools, deny rules and --strict-mcp-config;
      * see emit_tool_access_args(). */

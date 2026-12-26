@@ -167,6 +167,17 @@ A turn that ended with no text is followed on =ai_provider_chat_async()= by a se
 
 Re-check a CLI against its current release before changing its answer.
 
+*** Images in a message (=takes_images=, since 0.30.0)
+=ai_cli_client_takes_images()= says whether an =AiImageContent= in the newest message reaches the model as a picture. With a CLI that does not take one the model is told only its type and size, so ask first, and name the file's path in the text when the answer is no: most agents can open a picture they are told about.
+
+| Client                           | Takes images | How                                                     |
+|----------------------------------+--------------+---------------------------------------------------------|
+| claude-code                      | Yes          | an image block in the stream-json user event            |
+| codex                            | Yes          | a private file, as =--image= or a =localImage= input    |
+| antigravity                      | Yes          | an image block in the user event                        |
+| acp                              | Yes          | if the agent says so when it starts; otherwise left out, with an =AI_EVENT_STATUS= |
+| claude-tmux, grok-build, opencode, cursor | No  | a line with its type and size                           |
+
 *** Steering a running turn (=AiSteerable=)
 Every client is an =AiSteerable=; =ai_steerable_can_steer()= says whether words can be put into a turn that is already running. See [[file:../steering.org][Steering]].
 

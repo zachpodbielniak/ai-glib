@@ -87,6 +87,54 @@ test_image_projection_is_explicit(void)
 	g_assert_nonnull(strstr(projected, "not representable"));
 }
 
+/* What a class says of itself against what it builds for a picture. */
+static void
+test_takes_images(void)
+{
+	static const guint8 data[] = { 0x89, 0x50, 0x4e, 0x47 };
+	g_autoptr(GBytes) bytes = g_bytes_new_static(data, sizeof data);
+	g_autoptr(AiMessage) message = ai_message_new_user("Look.");
+	g_autoptr(GList) messages = g_list_append(NULL, message);
+	g_autoptr(AiClaudeTmuxClient) tmux = ai_claude_tmux_client_new();
+	g_autoptr(AiAcpClient) acp = ai_acp_client_new();
+	struct {
+		AiCliClient *client;
+		gboolean     takes;
+	} cases[] = {
+		{ AI_CLI_CLIENT(ai_claude_code_client_new()), TRUE },
+		{ AI_CLI_CLIENT(ai_codex_cli_client_new()), TRUE },
+		{ AI_CLI_CLIENT(ai_antigravity_client_new()), TRUE },
+		{ AI_CLI_CLIENT(ai_grok_build_client_new()), FALSE },
+		{ AI_CLI_CLIENT(ai_opencode_client_new()), FALSE },
+		{ AI_CLI_CLIENT(ai_cursor_client_new()), FALSE },
+	};
+	guint i;
+
+	ai_message_add_content_block(message,
+		AI_CONTENT_BLOCK(ai_image_content_new_from_bytes(bytes, "image/png")));
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(cases[i].client);
+		g_auto(GStrv) argv = klass->build_argv(cases[i].client, messages,
+		                                       NULL, 0, TRUE);
+		g_autofree gchar *words = argv != NULL ? g_strjoinv(" ", argv) : NULL;
+		g_autofree gchar *input = klass->build_stdin(cases[i].client,
+		                                             messages);
+		gboolean sent = (input != NULL && strstr(input, "iVBORw") != NULL) ||
+			(words != NULL && strstr(words, "--image") != NULL);
+
+		g_assert_cmpint(sent, ==, cases[i].takes);
+		g_assert_cmpint(ai_cli_client_takes_images(cases[i].client), ==,
+		                cases[i].takes);
+		g_object_unref(cases[i].client);
+	}
+
+	/* No builder to compare with: a tmux pane, and a protocol. */
+	g_assert_false(ai_cli_client_takes_images(AI_CLI_CLIENT(tmux)));
+	g_assert_true(ai_cli_client_takes_images(AI_CLI_CLIENT(acp)));
+}
+
 static void
 test_all_subprocess_cli_builders_use_projection(void)
 {
@@ -405,6 +453,7 @@ main(int argc, char **argv)
 
 	g_test_add_func("/ai-glib/cli-context/text-stable",
 	                test_text_only_projection_is_stable);
+	g_test_add_func("/ai-glib/cli-context/takes-images", test_takes_images);
 	g_test_add_func("/ai-glib/cli-context/image-explicit",
 	                test_image_projection_is_explicit);
 	g_test_add_func("/ai-glib/cli-context/builders",
