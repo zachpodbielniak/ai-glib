@@ -28,4 +28,18 @@ G_BEGIN_DECLS
  */
 guint ai_tool_executor_get_pending_replies(AiToolExecutor *self);
 
+/*
+ * Told of every reply a run gets, streamed or not, before its tools run.
+ * FALSE refuses the turn that would follow: a reply asking for tools ends
+ * the run as cancelled, with none of them run or offered for approval. A
+ * final answer is delivered whatever this says.
+ */
+typedef gboolean (*AiToolExecutorTurnFunc)(AiToolExecutor *self,
+                                           AiResponse     *response,
+                                           gpointer        user_data);
+
+void ai_tool_executor_set_turn_func(AiToolExecutor         *self,
+                                    AiToolExecutorTurnFunc  func,
+                                    gpointer                user_data);
+
 G_END_DECLS

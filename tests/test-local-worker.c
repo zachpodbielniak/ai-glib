@@ -383,11 +383,47 @@ test_installed_executor_is_used(void)
 	g_assert_null(ai_tool_executor_get_tools(empty));
 }
 
+/* A ceiling stops the turn after the one that reached it, and never costs
+ * an answer that has already been paid for. */
+static void
+test_agent_stops_at_its_ceiling(void)
+{
+	g_autoptr(AiLocalWorker)  worker = ai_local_worker_new();
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	g_autoptr(AiAgent)        agent = ai_agent_new("a1", AI_PROVIDER(mock));
+	g_autoptr(AiAgent)        last = NULL;
+	AiMockProvider           *answer = NULL;
+	Watch                     watch = { NULL, 0, 0, 0 };
+	Watch                     last_watch = { NULL, 0, 0, 0 };
+
+	ai_mock_provider_set_usage(mock, 100, 5);
+	ai_mock_provider_push_tool_use(mock, "nothing", "{}");
+	ai_mock_provider_push_tool_use(mock, "nothing", "{}");
+	ai_mock_provider_push_text(mock, "never asked for");
+	ai_budget_set_max_output_tokens(ai_agent_get_budget(agent), 10);
+	run_agent(AI_AGENT_WORKER(worker), agent, "go", &watch);
+
+	g_assert_cmpuint(watch.finished, ==, 1);
+	g_assert_cmpint(watch.last_state, ==, AI_AGENT_STATE_OVER_BUDGET);
+	g_assert_cmpuint(ai_mock_provider_get_call_count(mock), ==, 2);
+	g_assert_nonnull(strstr(ai_agent_get_error(agent)->message, "output token limit"));
+
+	last = agent_with_reply("a2", "paid for", &answer);
+	ai_mock_provider_set_usage(answer, 100, 50);
+	ai_budget_set_max_output_tokens(ai_agent_get_budget(last), 10);
+	run_agent(AI_AGENT_WORKER(worker), last, "go", &last_watch);
+	g_assert_cmpint(last_watch.last_state, ==, AI_AGENT_STATE_DONE);
+	g_assert_cmpstr(ai_agent_get_result(last), ==, "paid for");
+	g_object_unref(answer);
+}
+
 int
 main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 
+	g_test_add_func("/ai-glib/local-worker/ceiling",
+	                test_agent_stops_at_its_ceiling);
 	g_test_add_func("/ai-glib/local-worker/runs",
 	                test_runs_and_reports_the_answer);
 	g_test_add_func("/ai-glib/local-worker/does-not-poll", test_does_not_poll);

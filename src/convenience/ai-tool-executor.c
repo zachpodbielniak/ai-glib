@@ -153,6 +153,9 @@ struct _AiToolExecutor
     /* Provider calls whose reply has not arrived, abandoned ones
      * included; see ai_tool_executor_get_pending_replies().  Atomic. */
     gint              pending_replies;
+
+    AiToolExecutorTurnFunc turn_func;
+    gpointer          turn_data;
 };
 
 static void
@@ -829,6 +832,17 @@ on_run_response_common (
     GList *iter;
 
     ctx->turn_count++;
+
+    if (ctx->executor->turn_func != NULL &&
+        !ctx->executor->turn_func (ctx->executor, response,
+                                   ctx->executor->turn_data) &&
+        ai_response_has_tool_use (response))
+    {
+        ctx->error = g_error_new_literal (AI_ERROR, AI_ERROR_CANCELLED,
+                                          "stopped before the next turn");
+        run_context_finish (ctx);
+        return;
+    }
 
     if (!ai_response_has_tool_use (response))
     {
@@ -6422,4 +6436,16 @@ ai_tool_executor_get_pending_replies (AiToolExecutor *self)
     g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), 0);
 
     return (guint)MAX (g_atomic_int_get (&self->pending_replies), 0);
+}
+
+void
+ai_tool_executor_set_turn_func (
+    AiToolExecutor         *self,
+    AiToolExecutorTurnFunc  func,
+    gpointer                user_data
+){
+    g_return_if_fail (AI_IS_TOOL_EXECUTOR (self));
+
+    self->turn_func = func;
+    self->turn_data = user_data;
 }

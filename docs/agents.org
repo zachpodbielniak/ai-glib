@@ -217,6 +217,15 @@ Both levels are enforced: an agent's own budget catches one runaway,
 while the brigade's shared budget catches fifty well-behaved agents that
 add up to too much. Neither subsumes the other.
 
+An agent that reaches its own ceiling ends as =AI_AGENT_STATE_OVER_BUDGET=
+before its next turn, with none of the tools it just asked for run. A final
+answer that crosses the line is kept: it is paid for. At the brigade's
+ceiling no further agent is started and =budget-exceeded= is emitted; agents
+already running go on, and =ai_brigade_cancel_all()= in the handler stops
+them too. Its clock runs from the first agent started. The brigade prices a
+turn whose provider reports no cost with =ai_brigade_set_price_table()= and
+the agent's =model=, when both are set.
+
 Cost is carried in micro-dollars as a =gint64=, because it is summed
 across thousands of turns and floating point drift in the one figure a
 limit acts on would be the worst place for it. A model with no price is

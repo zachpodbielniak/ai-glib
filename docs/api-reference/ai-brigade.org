@@ -93,7 +93,9 @@ Both levels are enforced. An agent's own budget catches one runaway; the
 brigade's shared budget catches fifty well-behaved agents that add up to
 too much. Neither subsumes the other, and the brigade's is charged from
 each agent's own accounting so the two cannot disagree about what was
-spent.
+spent. What an agent spent before =ai_brigade_add()= is not counted. At the
+ceiling =ai_brigade_can_start()= is FALSE and =budget-exceeded= is emitted;
+running agents are left running.
 
 ** Sweeping
 #+begin_src C

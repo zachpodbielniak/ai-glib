@@ -43,6 +43,12 @@ on_agent_finished(AiBrigade *brigade, const gchar *id, gint state,
 }
 
 static void
+count_one(guint *count)
+{
+	(*count)++;
+}
+
+static void
 on_idle(AiBrigade *brigade, gpointer user_data)
 {
 	Watch *watch = user_data;
@@ -121,6 +127,55 @@ agent_saying(const gchar *id, const gchar *reply, guint delay_ms)
 /* ----------------------------------------------------------------
  * Starting
  * ---------------------------------------------------------------- */
+
+/* What agents spend is the brigade's to count, and its ceiling holds. */
+static void
+test_shared_budget_is_charged(void)
+{
+	g_autoptr(AiBrigade)     brigade = ai_brigade_new();
+	g_autoptr(AiLocalWorker) worker = ai_local_worker_new();
+	g_autoptr(AiPriceTable)  prices = ai_price_table_new();
+	AiBudget                *budget = ai_brigade_get_budget(brigade);
+	const gchar             *ids[] = { "a", "b", "c" };
+	guint                    exceeded = 0;
+	guint                    i;
+
+	ai_brigade_set_worker(brigade, AI_AGENT_WORKER(worker));
+	ai_price_table_set(prices, "mock-model", 1.0, 1.0);
+	ai_brigade_set_price_table(brigade, prices);
+	ai_budget_set_max_output_tokens(budget, 10);
+	g_signal_connect_swapped(brigade, "budget-exceeded",
+	                         G_CALLBACK(count_one), &exceeded);
+
+	for (i = 0; i < G_N_ELEMENTS(ids); i++)
+	{
+		g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+		g_autoptr(AiAgent)        agent = ai_agent_new(ids[i], AI_PROVIDER(mock));
+		gint64                    give_up = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+
+		ai_mock_provider_set_usage(mock, 100, 5);
+		ai_mock_provider_push_text(mock, "done");
+		ai_agent_set_model(agent, "mock-model");
+		/* Spent elsewhere, before it joined. */
+		ai_agent_record_turn(agent, 1000, 1000, 1000);
+
+		g_assert_cmpint(ai_brigade_can_start(brigade), ==, i < 2);
+		g_assert_true(ai_brigade_start(brigade, agent, "go", NULL));
+
+		while (i < 2 && !ai_agent_state_is_terminal(ai_agent_get_state(agent)) &&
+		       g_get_monotonic_time() < give_up)
+			g_main_context_iteration(NULL, TRUE);
+
+		if (i == 2)
+			g_assert_cmpint(ai_agent_get_state(agent), ==, AI_AGENT_STATE_QUEUED);
+	}
+
+	g_assert_cmpuint(exceeded, >, 0);
+	g_assert_cmpuint(ai_budget_get_turns(budget), ==, 2);
+	g_assert_cmpuint(ai_budget_get_input_tokens(budget), ==, 200);
+	g_assert_cmpuint(ai_budget_get_output_tokens(budget), ==, 10);
+	g_assert_cmpint(ai_budget_get_cost_micros(budget), ==, 210);
+}
 
 static void
 test_start_needs_a_worker(void)
@@ -623,6 +678,8 @@ main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 
+	g_test_add_func("/ai-glib/brigade-dispatch/shared-budget",
+	                test_shared_budget_is_charged);
 	g_test_add_func("/ai-glib/brigade-dispatch/needs-a-worker",
 	                test_start_needs_a_worker);
 	g_test_add_func("/ai-glib/brigade-dispatch/runs",
