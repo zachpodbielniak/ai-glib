@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.31.1 - 2026-12-26
+
+** Fixed
+- The echo canceller works in every call: 0.30.2, merged (VENTURE #1062).
+
 * 0.31.0 - 2026-12-25
 
 ** Added
@@ -31,6 +36,11 @@ release may change the API.
 - A streamed request that is refused no longer blocks the main loop until the body of the error arrives, and can be cancelled while it waits.
 - claude-tmux finds the transcript of a working directory with a =.=, a =_= or anything else but letters and digits in its path.  It reported a prompt as never accepted and sent it again.
 - Cancelling a turn stops the summary re-prompt of claude-code, cursor, grok-build and antigravity too.
+
+* 0.30.2 - 2026-12-26
+
+** Fixed
+- =AiLocalAudioTransport:echo-cancel=: only the first call in a program worked; every later one ended with "No echo probe with name webrtcechoprobe0 found" (VENTURE #1062).  Each pipeline names its own probe now, so two open at once do not share one either.
 
 * 0.30.1 - 2026-12-25
 
