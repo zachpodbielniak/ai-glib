@@ -248,6 +248,8 @@ my_interrupt(AiVoiceResponder *self, guint64 turn, AiVoiceInterruptReason reason
 
 A slow agent needs a longer =turn-deadline-ms= than the 20 seconds that suit a chat model, and usually =thinking-barge-in-confirm=.
 
+An agent that is Claude Code should also set =keep-process=, so each thing said doesn't wait for claude to start: see [[file:providers/claude-code.org][Claude Code]], "One process for several turns". Call =ai_claude_code_client_end_kept_process()= when the call ends.
+
 ** Background agents
 
 Enable agents on the conversation with

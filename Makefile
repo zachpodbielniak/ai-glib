@@ -200,6 +200,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-subprocess-util.c \
 	$(SRCDIR)/core/ai-cli-client.c \
 	$(SRCDIR)/core/ai-cli-steer.c \
+	$(SRCDIR)/core/ai-cli-kept.c \
 	$(SRCDIR)/core/ai-cli-report.c \
 	$(SRCDIR)/core/ai-native-session.c \
 	$(SRCDIR)/core/ai-cli-report-native.c \

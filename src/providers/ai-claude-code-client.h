@@ -87,4 +87,10 @@ void
 ai_claude_code_client_set_mcp_config_path(AiClaudeCodeClient *self,
                                           const gchar        *path);
 
+gboolean
+ai_claude_code_client_has_kept_process(AiClaudeCodeClient *self);
+
+void
+ai_claude_code_client_end_kept_process(AiClaudeCodeClient *self);
+
 G_END_DECLS

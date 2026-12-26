@@ -145,6 +145,42 @@ ai_cli_stream_await_background(
 void
 ai_cli_stream_set_failure(const GError *error);
 
+/*
+ * Keeping a CLI's process between streamed turns; see
+ * ai_cli_client_keep_process() in ai-cli-client.c.
+ *
+ * AiCliKeptSkip answers for one argv word: how many words from it on only
+ * say which conversation to open, and so do not matter to a process that
+ * has it open already.  0 for any other word.
+ */
+typedef guint (*AiCliKeptSkip) (const gchar *word);
+
+void
+ai_cli_client_keep_process(
+    AiCliClient   *self,
+    AiCliKeptSkip  skip,
+    guint          idle_ms
+);
+
+void
+ai_cli_client_end_kept_process(AiCliClient *self);
+
+gboolean
+ai_cli_client_has_kept_process(AiCliClient *self);
+
+/* What a stream parser says about it, from inside one line's parse. */
+void
+ai_cli_stream_note_prompt(const gchar *uuid);
+
+gboolean
+ai_cli_stream_is_stale(void);
+
+void
+ai_cli_stream_turn_over(gboolean over);
+
+void
+ai_cli_stream_release_process(void);
+
 void
 ai_cli_stream_append_turn_text(
     AiResponse  *response,

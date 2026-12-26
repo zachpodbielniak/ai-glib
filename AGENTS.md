@@ -1142,6 +1142,17 @@ Rules that are load-bearing, each with a test in `tests/test-steerable.c`:
   `ai_cli_steer_channel_settle()` on the end-of-turn line, or the CLI
   waits for EOF until the process deadline. Acknowledgements go through
   `ai_cli_steer_channel_resolve()`.
+- **A kept process is parked only at a proven boundary** (claude-code's
+  `keep-process`; `src/core/ai-cli-kept-private.h`, `stream_run_park()`).
+  The parser says the turn is over (`ai_cli_stream_turn_over()`) before it
+  settles the channel, the prompt's echo was seen, and nothing is being
+  written or awaited. Nothing reads the pipes between turns, so no read
+  may be outstanding when it is stored, and its idle timer lives on the
+  keeper thread: the turn's own context may be gone. A process that dies
+  before it takes the prompt is replaced silently; after that the turn
+  fails, never repeats. Something new that shapes the child (a variable,
+  a flag, a directory) belongs in `cli_launch_process_key()`, or a turn
+  runs in a process that does not have it. `tests/test-cli-kept.c`.
 - **The own loop splices only at the top of a round.** Steered words are
   parked and go in through `run_context_splice_pending()`, after every
   tool result of the batch, never between two. The brigade notice is the
@@ -2033,6 +2044,13 @@ subclassable default (see `docs/voice.org`, Room mode in an application):
 - **Tell the responder last.** `interrupt_turn()` calls out after its own
   state is settled, with `pump()` held, because a responder may finish the
   turn before the call returns.
+- **sherpa-onnx is opened, never linked** (`ai-sherpa.c`). Its C API
+  header is vendored at the tag `tools/build-sherpa.sh` builds, and the
+  two move together: the structs are passed by layout, so another version
+  is refused by name. `tests/fake-sherpa.c` stands in for it.
+- **A speech key is in a header and nowhere else.** Not in an error or a
+  URL, even when the server repeats it: `test-voice-services` and
+  `test-voice-realtime` have servers that do.
 - **`AiVoiceSession` is derivable.** Its fields are in
   `AiVoiceSessionPrivate`, reached through `P(self)`.
 

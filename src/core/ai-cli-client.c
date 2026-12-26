@@ -11,6 +11,7 @@
 
 #include "core/ai-cli-client.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-cli-kept-private.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-error.h"
@@ -29,6 +30,7 @@
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -291,6 +293,16 @@ typedef struct
     GPtrArray *children;
     GMutex     children_lock;
     gboolean   disposed;
+
+    /*
+     * The process kept for the next streamed turn; see
+     * ai_cli_client_keep_process().  The lock covers @kept and
+     * @turn_serial, which counts the turns this client has begun.
+     */
+    AiCliKeptSkip keep_skip;   /* NULL: every turn starts its own */
+    guint         keep_idle_ms;
+    AiCliKept    *kept;
+    guint         turn_serial;
 } AiCliClientPrivate;
 
 static void
@@ -476,11 +488,21 @@ ai_cli_client_dispose(GObject *object)
     AiCliClient *self = AI_CLI_CLIENT(object);
     AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
     GPtrArray *children = NULL;
+    AiCliKept *kept = NULL;
 
     g_mutex_lock(&priv->children_lock);
     priv->disposed = TRUE;
     children = g_steal_pointer(&priv->children);
+    kept = g_steal_pointer(&priv->kept);
     g_mutex_unlock(&priv->children_lock);
+
+    /* Told first, so a kept CLI ends by itself where it can. */
+    if (kept != NULL)
+    {
+        if (ai_cli_kept_claim(kept))
+            ai_cli_kept_let_go(kept);
+        ai_cli_kept_unref(kept);
+    }
 
     if (children != NULL)
     {
@@ -2508,6 +2530,7 @@ typedef struct
     gchar       *stdin_data;
     CliIoPlan   *plan;
     gchar       *executable;     /* resolved by the worker */
+    gchar       *process_key;    /* set by the finish function */
 } CliLaunchPrep;
 
 /* The plan build_argv is running under on this thread, if any. */
@@ -2698,6 +2721,7 @@ cli_launch_prep_free(gpointer data)
     g_free(prep->stdin_data);
     cli_io_plan_free(prep->plan);
     g_free(prep->executable);
+    g_free(prep->process_key);
     g_free(prep);
 }
 
@@ -2967,6 +2991,105 @@ cli_prepare_thread(
     g_task_return_boolean(task, TRUE);
 }
 
+/* One field of a process key: its length, then its bytes. */
+static void
+process_key_add(GChecksum *sum, const gchar *text)
+{
+    g_autofree gchar *length = NULL;
+
+    if (text == NULL)
+        text = "";
+    length = g_strdup_printf("%" G_GSIZE_FORMAT ":", strlen(text));
+    g_checksum_update(sum, (const guchar *)length, -1);
+    g_checksum_update(sum, (const guchar *)text, -1);
+}
+
+/* A table of variables, in a fixed order. */
+static void
+process_key_add_env(GChecksum *sum, GHashTable *env)
+{
+    g_autoptr(GList) names = NULL;
+    GList *l;
+
+    if (env != NULL)
+        names = g_list_sort(g_hash_table_get_keys(env),
+                            (GCompareFunc)g_strcmp0);
+    for (l = names; l != NULL; l = l->next)
+    {
+        process_key_add(sum, l->data);
+        process_key_add(sum, g_hash_table_lookup(env, l->data));
+    }
+    process_key_add(sum, NULL);
+}
+
+/*
+ * cli_launch_process_key:
+ *
+ * What a CLI process is started with, less what says which conversation
+ * to open: the executable, its arguments, the directory and the
+ * environment.  A turn may run in a kept process only when this is what
+ * that process was started with, so a changed model, effort, tool list or
+ * credential starts a new one.
+ *
+ * A file the launch writes counts by its contents, since its name is new
+ * every turn.  A digest, because the environment holds secrets and this
+ * is kept for as long as the process is.
+ *
+ * Returns: (transfer full) (nullable): the key, or %NULL when this client
+ *   does not keep its process
+ */
+static gchar *
+cli_launch_process_key(AiCliClient *self, CliLaunchPrep *prep)
+{
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    g_autoptr(GChecksum) sum = NULL;
+    guint i;
+    guint j;
+
+    if (priv->keep_skip == NULL)
+        return NULL;
+
+    sum = g_checksum_new(G_CHECKSUM_SHA256);
+    process_key_add(sum, prep->executable);
+    process_key_add(sum, priv->working_directory);
+
+    for (i = 1; prep->argv[i] != NULL; i++)
+    {
+        const gchar *word = prep->argv[i];
+        guint skip = priv->keep_skip(word);
+
+        if (skip > 0)
+        {
+            while (--skip > 0 && prep->argv[i + 1] != NULL)
+                i++;
+            continue;
+        }
+
+        for (j = 0; j < prep->plan->spills->len; j++)
+        {
+            CliSpill *spill = g_ptr_array_index(prep->plan->spills, j);
+            gconstpointer bytes;
+            gsize size;
+
+            if (g_strcmp0(word, spill->word) != 0)
+                continue;
+
+            bytes = g_bytes_get_data(spill->contents, &size);
+            g_checksum_update(sum, bytes, (gssize)size);
+            word = "";
+            break;
+        }
+        process_key_add(sum, word);
+    }
+
+    process_key_add(sum, NULL);
+    process_key_add_env(sum, priv->environment);
+    process_key_add_env(sum, priv->tool_endpoint != NULL
+                             ? priv->tool_endpoint->env : NULL);
+
+    return g_strdup(g_checksum_get_string(sum));
+}
+
 /* What ai_cli_client_prepare_launch_async() hands its builder. */
 typedef struct
 {
@@ -3167,6 +3290,9 @@ ai_cli_client_prepare_launch_finish(
         return NULL;
 
     prep = g_task_get_task_data(G_TASK(result));
+
+    /* From the files' contents, before their words become paths. */
+    prep->process_key = cli_launch_process_key(self, prep);
 
     /* Placeholder words become paths... */
     for (i = 0; prep->argv[i] != NULL; i++)
@@ -3547,6 +3673,23 @@ ai_cli_client_set_cgroup(
                 return FALSE;
             }
         }
+    }
+
+    /*
+     * A kept process stays in the group it started in.  Asked again for
+     * the same group, as a host that sets it before every turn does, it
+     * is still in the right one.
+     */
+    {
+        struct stat before;
+        struct stat after;
+
+        if ((priv->cgroup_procs != NULL) != (held != NULL) ||
+            (held != NULL &&
+             (fstat(*priv->cgroup_procs, &before) < 0 ||
+              fstat(*held, &after) < 0 || before.st_dev != after.st_dev ||
+              before.st_ino != after.st_ino)))
+            ai_cli_client_end_kept_process(self);
     }
 
     g_clear_pointer(&priv->cgroup_procs, cgroup_procs_release);
@@ -4697,6 +4840,8 @@ ai_cli_client_endpoint_apply(
      * state back -- and so the environment the launcher applies is in
      * place whether or not a subclass has anything else to do.
      */
+    /* A running CLI read its MCP servers when it started. */
+    ai_cli_client_end_kept_process(self);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     if (endpoint != NULL)
     {
@@ -4802,6 +4947,8 @@ cli_endpoint_prepared(GObject *source, GAsyncResult *result, gpointer user_data)
 
     /* Stored before the commit, as the synchronous apply does, so the
      * subclass's commit can read the new endpoint back. */
+    /* A running CLI read its MCP servers when it started. */
+    ai_cli_client_end_kept_process(self);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     priv->tool_endpoint = g_steal_pointer(&apply->endpoint);
 
@@ -5107,6 +5254,136 @@ cli_client_track(AiCliClient *self, GSubprocess *subprocess)
     g_mutex_unlock(&priv->children_lock);
 }
 
+/*
+ * ai_cli_client_keep_process:
+ * @self: an #AiCliClient
+ * @skip: (nullable): tells the words that name the conversation from the
+ *   ones that shape the process; %NULL keeps none
+ * @idle_ms: how long a kept process waits for a turn, 0 for no limit
+ *
+ * Whether the next streamed turn's process stays up for the turn after
+ * it.  For a subclass whose CLI takes its prompts as lines on stdin and
+ * whose parser calls ai_cli_stream_note_prompt() and
+ * ai_cli_stream_turn_over(); without those a process is never kept.
+ */
+void
+ai_cli_client_keep_process(
+    AiCliClient   *self,
+    AiCliKeptSkip  skip,
+    guint          idle_ms
+){
+    AiCliClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    priv = ai_cli_client_get_instance_private(self);
+    priv->keep_skip = skip != NULL && ai_cli_kept_available() ? skip : NULL;
+    priv->keep_idle_ms = idle_ms;
+
+    if (priv->keep_skip == NULL)
+        ai_cli_client_end_kept_process(self);
+}
+
+/*
+ * ai_cli_client_end_kept_process:
+ * @self: an #AiCliClient
+ *
+ * Lets the kept process go, if one is waiting for a turn, and counts a
+ * turn: a run still going will not be kept either.  Returns at once.
+ */
+void
+ai_cli_client_end_kept_process(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+    AiCliKept *kept;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    priv = ai_cli_client_get_instance_private(self);
+
+    g_mutex_lock(&priv->children_lock);
+    kept = g_steal_pointer(&priv->kept);
+    priv->turn_serial++;
+    g_mutex_unlock(&priv->children_lock);
+
+    if (kept == NULL)
+        return;
+    if (ai_cli_kept_claim(kept))
+        ai_cli_kept_let_go(kept);
+    ai_cli_kept_unref(kept);
+}
+
+/* Whether a process is waiting for the next turn. */
+gboolean
+ai_cli_client_has_kept_process(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+    gboolean idle;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+
+    priv = ai_cli_client_get_instance_private(self);
+    g_mutex_lock(&priv->children_lock);
+    idle = priv->kept != NULL && ai_cli_kept_is_idle(priv->kept);
+    g_mutex_unlock(&priv->children_lock);
+
+    return idle;
+}
+
+/*
+ * The kept process, claimed, when a turn started with @key may run in it.
+ * One that will not do is left for the spawn that follows to let go.
+ */
+static AiCliKept *
+cli_client_take_kept(AiCliClient *self, const gchar *key)
+{
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    AiCliKept *kept = NULL;
+
+    /* A fork is a new conversation, which only a new process opens. */
+    if (key == NULL || !priv->session_persistence || priv->fork_session)
+        return NULL;
+
+    g_mutex_lock(&priv->children_lock);
+    if (priv->kept != NULL && ai_cli_kept_is_idle(priv->kept) &&
+        ai_cli_kept_matches(priv->kept, key, priv->session_id) &&
+        ai_cli_kept_claim(priv->kept))
+    {
+        kept = g_steal_pointer(&priv->kept);
+        priv->turn_serial++;
+    }
+    g_mutex_unlock(&priv->children_lock);
+
+    return kept;
+}
+
+/*
+ * Keep @kept for the next turn, unless the client has begun another one
+ * since @serial: that turn's process knows more of the conversation.
+ * Takes @kept.
+ */
+static void
+cli_client_store_kept(AiCliClient *self, AiCliKept *kept, guint serial)
+{
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    AiCliKept *unwanted = kept;
+
+    g_mutex_lock(&priv->children_lock);
+    if (!priv->disposed && priv->keep_skip != NULL &&
+        priv->turn_serial == serial)
+    {
+        unwanted = priv->kept;
+        priv->kept = kept;
+    }
+    g_mutex_unlock(&priv->children_lock);
+
+    if (unwanted == NULL)
+        return;
+    if (ai_cli_kept_claim(unwanted))
+        ai_cli_kept_let_go(unwanted);
+    ai_cli_kept_unref(unwanted);
+}
+
 GSubprocess *
 ai_cli_client_spawn(
     AiCliClient          *self,
@@ -5126,6 +5403,12 @@ ai_cli_client_spawn(
 
     klass = AI_CLI_CLIENT_GET_CLASS(self);
     g_return_val_if_fail(klass->spawn != NULL, NULL);
+
+    /*
+     * Another process is about to carry the conversation on, and a kept
+     * one would never hear what is said in it.
+     */
+    ai_cli_client_end_kept_process(self);
 
     {
         GSubprocess *proc;
@@ -5279,6 +5562,30 @@ typedef struct
      */
     AiResponse       *answer_response;
     GError           *answer_error;
+
+    /*
+     * Keeping the process for the next turn (ai_cli_client_keep_process()).
+     *
+     * @keep_key is what it was started with, NULL once it is not to be
+     * kept.  @kept_session is the conversation it holds, set when the
+     * parser says the turn is over and cleared if another begins in the
+     * same run.  @parking is set when the run ends by keeping the process
+     * rather than by waiting for it to exit.
+     */
+    gchar            *keep_key;
+    gchar            *kept_session;
+    guint             turn_serial;
+    gboolean          parsing;
+    gboolean          parking;
+
+    /*
+     * Set when this run was given a kept process.  Until it has taken our
+     * prompt (@prompt_taken) nothing it writes is ours, and if it turns
+     * out to be dead the turn starts over in a new one, from @cold_argv.
+     */
+    gboolean          reused;
+    gboolean          prompt_taken;
+    gchar           **cold_argv;
 } StreamRun;
 
 /*
@@ -5296,6 +5603,8 @@ static GPrivate current_stream_run;
 static void stream_run_read_next(StreamRun *run);
 static void stream_run_complete(StreamRun *run);
 static void stream_run_maybe_complete(StreamRun *run);
+static gboolean stream_run_park(StreamRun *run);
+static gboolean stream_run_start_over(StreamRun *run);
 
 /*
  * Closes the text block that is open, if there is one.
@@ -5379,6 +5688,9 @@ stream_run_free(StreamRun *run)
     g_clear_object(&run->cancellable);
     g_clear_object(&run->response);
     g_clear_pointer(&run->stdin_data, g_free);
+    g_free(run->keep_key);
+    g_free(run->kept_session);
+    g_strfreev(run->cold_argv);
     g_clear_pointer(&run->steer, ai_cli_steer_channel_unref);
 
     if (run->accumulated_text != NULL)
@@ -5414,6 +5726,21 @@ stream_run_maybe_free(StreamRun *run)
     if (!run->finished || run->read_pending || run->stderr_pending ||
         run->wait_pending || run->write_pending)
         return;
+
+    /* Nothing is reading or writing it now, and the caller may well
+     * start the next turn from its callback. */
+    if (run->parking)
+    {
+        AiCliClientPrivate *priv =
+            ai_cli_client_get_instance_private(run->client);
+
+        cli_client_store_kept(run->client,
+                              ai_cli_kept_new(run->subprocess,
+                                              run->data_stream, run->keep_key,
+                                              run->kept_session,
+                                              priv->keep_idle_ms),
+                              run->turn_serial);
+    }
 
     task = g_steal_pointer(&run->task);
     if (task != NULL)
@@ -5472,6 +5799,13 @@ stream_run_finish_once(
     {
         g_source_destroy(run->drain_source);
         g_clear_pointer(&run->drain_source, g_source_unref);
+    }
+
+    /* Its output is not at an end, so the reads on it are called off. */
+    if (run->parking)
+    {
+        ai_cli_steer_channel_detach_input(run->steer);
+        g_cancellable_cancel(run->io_cancellable);
     }
 
     /* Whatever was steered in and never answered is answered now. */
@@ -5887,6 +6221,132 @@ ai_cli_stream_await_background(
                     g_main_context_get_thread_default());
 }
 
+/* Goes back to ending the run when its process exits. */
+static void
+stream_run_release_process(StreamRun *run)
+{
+    if (run->keep_key == NULL)
+        return;
+
+    g_clear_pointer(&run->keep_key, g_free);
+    if (run->steer != NULL)
+        ai_cli_steer_channel_hold_input(run->steer, NULL, NULL);
+}
+
+/* The steer channel has nothing left to say. */
+static void
+on_stream_input_drained(gpointer data)
+{
+    /* During a parse, the events of the line come first. */
+    if (!((StreamRun *)data)->parsing)
+        stream_run_park(data);
+}
+
+/*
+ * Ends the run and keeps its process, if the turn is over and nothing is
+ * left to say to it.  @run may be freed when this returns %TRUE.
+ */
+static gboolean
+stream_run_park(StreamRun *run)
+{
+    if (run->finished || run->keep_key == NULL || run->kept_session == NULL ||
+        run->parser_failure != NULL || run->steer == NULL ||
+        !ai_cli_steer_channel_is_drained(run->steer))
+        return FALSE;
+
+    run->parking = TRUE;
+    stream_run_complete(run);
+
+    return TRUE;
+}
+
+/*
+ * ai_cli_stream_note_prompt:
+ * @uuid: (nullable): the id the CLI says it has just taken
+ *
+ * For a stream parser: the CLI read a line of ours from its stdin.  When
+ * it is this run's prompt, what follows is this turn's.
+ */
+void
+ai_cli_stream_note_prompt(const gchar *uuid)
+{
+    StreamRun *run = g_private_get(&current_stream_run);
+    g_autofree gchar *quoted = NULL;
+
+    if (run == NULL || run->stdin_data == NULL || uuid == NULL ||
+        uuid[0] == '\0')
+        return;
+
+    /* In a JSON line a bare quote is never part of what somebody wrote. */
+    quoted = g_strdup_printf("\"%s\"", uuid);
+    if (strstr(run->stdin_data, quoted) != NULL)
+        run->prompt_taken = TRUE;
+}
+
+/*
+ * ai_cli_stream_is_stale:
+ *
+ * For a stream parser: whether the process was kept from an earlier turn
+ * and has yet to take this one's prompt.  A reply or a result read now is
+ * left over from before, and must not become this turn's answer.
+ */
+gboolean
+ai_cli_stream_is_stale(void)
+{
+    StreamRun *run = g_private_get(&current_stream_run);
+
+    return run != NULL && run->reused && !run->prompt_taken;
+}
+
+/*
+ * ai_cli_stream_turn_over:
+ * @over: whether the CLI has nothing more to do until it is told
+ *
+ * For a stream parser, at a turn boundary and before it settles the steer
+ * channel: %TRUE when the turn ended, so a process that is being kept may
+ * be; %FALSE when another turn has begun in the same run.
+ */
+void
+ai_cli_stream_turn_over(gboolean over)
+{
+    StreamRun *run = g_private_get(&current_stream_run);
+    const gchar *session_id;
+
+    if (run == NULL || run->finished || run->keep_key == NULL)
+        return;
+
+    g_clear_pointer(&run->kept_session, g_free);
+    if (!over)
+        return;
+
+    /*
+     * A CLI that never said it took the prompt would leave the next turn
+     * no way to tell its own output from what is left of this one's, and
+     * one with no session cannot be matched to it.
+     */
+    session_id = ai_cli_client_get_session_id(run->client);
+    if (!run->prompt_taken || session_id == NULL || session_id[0] == '\0')
+        stream_run_release_process(run);
+    else
+        run->kept_session = g_strdup(session_id);
+}
+
+/*
+ * ai_cli_stream_release_process:
+ *
+ * For a stream parser: do not keep this run's process.  A CLI with
+ * background work open will run a turn of its own when that is done, and
+ * between turns nobody is reading.
+ */
+void
+ai_cli_stream_release_process(void)
+{
+    StreamRun *run = g_private_get(&current_stream_run);
+
+    if (run != NULL && !run->finished)
+        stream_run_release_process(run);
+}
+
 static void
 on_stream_line_read(
     GObject      *source,
@@ -5926,7 +6386,8 @@ on_stream_line_read(
 
     if (error != NULL)
     {
-        stream_run_finish_once(run, NULL, g_steal_pointer(&error));
+        if (!stream_run_start_over(run))
+            stream_run_finish_once(run, NULL, g_steal_pointer(&error));
         return;
     }
 
@@ -5952,7 +6413,9 @@ on_stream_line_read(
     /* A steerable parser finds its run's channel through this. */
     ai_cli_steer_set_current(run->steer);
     g_private_set(&current_stream_run, run);
+    run->parsing = TRUE;
     ok = parse(run->client, line, run->response, events, &error);
+    run->parsing = FALSE;
     g_private_set(&current_stream_run, NULL);
     ai_cli_steer_set_current(NULL);
 
@@ -5981,7 +6444,8 @@ on_stream_line_read(
         stream_run_dispatch_event(run, (AiEvent *)g_ptr_array_index(events, i));
     }
 
-    stream_run_read_next(run);
+    if (!stream_run_park(run))
+        stream_run_read_next(run);
 }
 
 static void
@@ -6116,6 +6580,9 @@ stream_run_maybe_complete(StreamRun *run)
     if (!run->drain_over &&
         (!run->stdout_eof || !run->process_exited || run->stderr_pending || run->write_pending))
         return;
+    /* A kept process that was dead, or died, before it took the prompt. */
+    if (stream_run_start_over(run))
+        return;
     /* Ahead of the exit status: see ai_cli_stream_set_failure(). */
     if (stream_run_finish_parser_failure(run))
         return;
@@ -6242,9 +6709,13 @@ stream_run_start(StreamRun *run)
         return;
     }
 
-    run->data_stream = g_data_input_stream_new(stdout_stream);
-    g_data_input_stream_set_newline_type(run->data_stream,
-                                         G_DATA_STREAM_NEWLINE_TYPE_ANY);
+    /* A kept process comes with its reader, and any line read ahead. */
+    if (run->data_stream == NULL)
+    {
+        run->data_stream = g_data_input_stream_new(stdout_stream);
+        g_data_input_stream_set_newline_type(run->data_stream,
+                                             G_DATA_STREAM_NEWLINE_TYPE_ANY);
+    }
 
     /*
      * No line-length cap is needed: g_data_input_stream_read_line() doubles
@@ -6287,6 +6758,9 @@ stream_run_start(StreamRun *run)
         run->steer = ai_cli_steer_channel_new(run->client, stdin_stream,
                                               run->stdin_data,
                                               on_steer_input_failed, run);
+        if (run->keep_key != NULL)
+            ai_cli_steer_channel_hold_input(run->steer,
+                                            on_stream_input_drained, run);
     }
     else if (stdin_stream != NULL)
     {
@@ -6349,6 +6823,97 @@ stream_starting_end(AiCliClient *self, GTask *task)
 }
 
 /*
+ * A run of @subprocess, not started yet.  Takes @task and @stdin_data.
+ */
+static StreamRun *
+stream_run_new(
+    AiCliClient *client,
+    GTask       *task,
+    GSubprocess *subprocess,
+    gchar       *stdin_data
+){
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(client);
+    GCancellable *cancellable = g_task_get_cancellable(task);
+    StreamRun *run = g_slice_new0(StreamRun);
+
+    run->client = g_object_ref(client);
+    run->task = task;
+    run->subprocess = g_object_ref(subprocess);
+    run->cancellable = cancellable != NULL ? g_object_ref(cancellable) : NULL;
+    run->io_cancellable = g_cancellable_new();
+    run->stderr_text = g_string_new(NULL);
+    if (cancellable != NULL)
+        run->cancel_id = g_cancellable_connect(cancellable, G_CALLBACK(on_stream_cancelled),
+                                               g_object_ref(run->io_cancellable), g_object_unref);
+    run->stdin_data = stdin_data;
+    run->stdin_length = stdin_data != NULL ? strlen(stdin_data) : 0;
+    run->steerable = stdin_data != NULL && ai_cli_steer_wants_open_input(client);
+
+    g_mutex_lock(&priv->children_lock);
+    run->turn_serial = priv->turn_serial;
+    g_mutex_unlock(&priv->children_lock);
+
+    return run;
+}
+
+/*
+ * The kept process this run was given has gone without taking the prompt
+ * -- it crashed since the last turn, or somebody killed it -- so the turn
+ * begins again in a new one, which resumes the conversation from the
+ * CLI's own record of it.  Nothing is lost and nothing is said twice, so
+ * the caller is not told.
+ *
+ * Returns: %TRUE when a new run has the task; @run may then be freed
+ */
+static gboolean
+stream_run_start_over(StreamRun *run)
+{
+    g_autoptr(GSubprocess) subprocess = NULL;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(AiCliClient) client = NULL;
+    StreamRun *next;
+
+    if (run->finished || !run->reused || run->prompt_taken ||
+        g_cancellable_is_cancelled(run->cancellable))
+        return FALSE;
+
+    g_debug("ai-cli: the process kept from the last turn is gone; "
+            "starting another");
+
+    subprocess = ai_cli_client_spawn(run->client,
+                                     (const gchar * const *)run->cold_argv,
+                                     G_SUBPROCESS_FLAGS_STDIN_PIPE |
+                                     G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                     G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
+    if (subprocess == NULL)
+    {
+        stream_run_finish_once(run, NULL, g_steal_pointer(&error));
+        return TRUE;
+    }
+
+    /* A steer that arrives between the two runs hears "still starting". */
+    client = g_object_ref(run->client);
+    ai_cli_steer_starting_begin(client);
+
+    next = stream_run_new(client, g_steal_pointer(&run->task), subprocess,
+                          g_steal_pointer(&run->stdin_data));
+    next->fork_turn = g_steal_pointer(&run->fork_turn);
+    next->keep_key = g_steal_pointer(&run->keep_key);
+
+    /* What is left of the old run unwinds by itself. */
+    run->finished = TRUE;
+    ai_cli_steer_channel_end(run->steer);
+    g_cancellable_cancel(run->io_cancellable);
+    ai_subprocess_kill_tree_async(run->subprocess, AI_SUBPROCESS_TREE_GRACE_MS);
+    stream_run_maybe_free(run);
+
+    stream_run_start(next);
+    ai_cli_steer_starting_end(client);
+
+    return TRUE;
+}
+
+/*
  * Back on the caller's context with argv and stdin: spawn, and start
  * reading.  The outer task is the one the caller's callback hangs on.
  */
@@ -6360,7 +6925,8 @@ on_stream_prepared(
 ){
     AiCliClient *self = AI_CLI_CLIENT(source);
     GTask *task = user_data;
-    GCancellable *cancellable;
+    CliLaunchPrep *prep;
+    AiCliKept *kept = NULL;
     g_autoptr(GError) error = NULL;
     g_auto(GStrv) argv = NULL;
     g_autoptr(GSubprocess) subprocess = NULL;
@@ -6384,8 +6950,15 @@ on_stream_prepared(
         flags |= G_SUBPROCESS_FLAGS_STDIN_PIPE;
     }
 
-    subprocess = ai_cli_client_spawn(self, (const gchar * const *)argv,
-                                     flags, &error);
+    prep = g_task_get_task_data(G_TASK(result));
+    if (stdin_data != NULL)
+        kept = cli_client_take_kept(self, prep->process_key);
+
+    if (kept != NULL)
+        subprocess = g_object_ref(ai_cli_kept_get_subprocess(kept));
+    else
+        subprocess = ai_cli_client_spawn(self, (const gchar * const *)argv,
+                                         flags, &error);
     if (subprocess == NULL)
     {
         stream_starting_end(self, task);
@@ -6395,21 +6968,17 @@ on_stream_prepared(
         return;
     }
 
-    cancellable = g_task_get_cancellable(task);
-    run = g_slice_new0(StreamRun);
-    run->client = g_object_ref(self);
-    run->task = task;
-    run->subprocess = g_object_ref(subprocess);
-    run->cancellable = cancellable != NULL ? g_object_ref(cancellable) : NULL;
-    run->io_cancellable = g_cancellable_new();
-    run->stderr_text = g_string_new(NULL);
-    if (cancellable != NULL)
-        run->cancel_id = g_cancellable_connect(cancellable, G_CALLBACK(on_stream_cancelled),
-                                               g_object_ref(run->io_cancellable), g_object_unref);
-    run->stdin_data = stdin_data;   /* ownership transferred */
-    run->stdin_length = stdin_data != NULL ? strlen(stdin_data) : 0;
-    run->steerable = stdin_data != NULL && ai_cli_steer_wants_open_input(self);
+    run = stream_run_new(self, task, subprocess, stdin_data);
     run->fork_turn = ai_cli_client_fork_turn_begin(self);
+    if (run->steerable && ai_cli_client_get_session_persistence(self))
+        run->keep_key = g_strdup(prep->process_key);
+    if (kept != NULL)
+    {
+        run->reused = TRUE;
+        run->data_stream = g_object_ref(ai_cli_kept_get_output(kept));
+        run->cold_argv = g_steal_pointer(&argv);
+        ai_cli_kept_unref(kept);
+    }
 
     /*
      * The channel exists from here on (stream_run_start), or never will.
