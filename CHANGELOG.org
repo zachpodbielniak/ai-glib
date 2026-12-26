@@ -9,8 +9,10 @@ release may change the API.
 ** Added
 - =ai_tool_executor_get_approval_agent()=: which agent an =approval-requested= is about.
 - =ai_resource_check_meta_list()=: whether a frontmatter list could be read, for a caller that takes it as a restriction.
+- =ai_mock_provider_set_usage()=: replies that report usage, for testing budgets.
 
 ** Changed
+- An agent that reaches its token, cost, turn or time ceiling ends as =AI_AGENT_STATE_OVER_BUDGET= before its next turn.
 - An agent file whose frontmatter does not parse, or whose =tools:= is not a list, is not run.  It ran with every tool.  =tools: []= is an agent with none.
 - An agent started with =task= or =agent_spawn= has no tool its parent lacks.  It used to get every built-in tool when its file named none.  A host that gives its own executor only =agent_spawn= must now offer the tools its agents need.
 
@@ -23,6 +25,8 @@ release may change the API.
 - The ten-second limit on a command file's =!`cmd`= works.  It never fired, and a command that hung froze the program; one that left a job behind held its output up.
 - ai-tui and ai-gui hung when a code block was drawn between its opening line and its first line of code.
 - Semantic highlighting no longer crashes when a language server exits at once.
+- The shared budget of a brigade is charged with what its agents spend, so its ceilings hold.  It stayed at zero.  Neither budget saw the usage of a run that does not stream, which is every background agent.
+- Cancelling a turn stops the summary re-prompt of claude-code, cursor, grok-build and antigravity too.
 
 * 0.28.0 - 2026-12-25
 

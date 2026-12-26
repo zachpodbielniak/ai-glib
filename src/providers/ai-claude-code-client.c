@@ -4116,6 +4116,13 @@ on_retry_communicate_complete(
     {
 		/* Cancelling communication closes pipes but does not terminate the child. */
 		g_subprocess_force_exit(G_SUBPROCESS(source));
+        /* Stopped by the caller: that is the answer, not a summary. */
+        if (g_cancellable_is_cancelled(g_task_get_cancellable(data->task)))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            retry_async_data_free(data);
+            return;
+        }
         goto fallback;
     }
 
@@ -4240,6 +4247,14 @@ on_retry_prepared(
 
     argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(source), result,
                                                &stdin_data, &err);
+    /* Cancelled during lookup: no CLI, no summary fallback. */
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        g_task_return_error(retry->task, g_steal_pointer(&err));
+        retry_async_data_free(retry);
+        return;
+    }
+
     if (argv != NULL)
         retry->subprocess = ai_cli_client_spawn(
             AI_CLI_CLIENT(source),
@@ -4262,8 +4277,8 @@ on_retry_prepared(
             ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
 
     ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
-                                         NULL, on_retry_communicate_complete,
-                                         retry);
+                                         g_task_get_cancellable(retry->task),
+                                         on_retry_communicate_complete, retry);
 }
 
 /*
@@ -4300,7 +4315,8 @@ attempt_text_retry(
     retry->original     = g_object_ref(response);
 
     ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
-                                     NULL, NULL, on_retry_prepared, retry);
+                                     NULL, g_task_get_cancellable(task),
+                                     on_retry_prepared, retry);
 
     return TRUE;
 }

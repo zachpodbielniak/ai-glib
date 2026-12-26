@@ -13,6 +13,8 @@
  * be recorded (VENTURE #1024).
  */
 
+#include <signal.h>
+
 #include <glib.h>
 #include <glib/gstdio.h>
 
@@ -224,6 +226,8 @@ client_for(const gchar *name)
 		return AI_CLI_CLIENT(ai_claude_code_client_new());
 	if (g_str_equal(name, "grok"))
 		return AI_CLI_CLIENT(ai_grok_build_client_new());
+	if (g_str_equal(name, "cursor"))
+		return AI_CLI_CLIENT(ai_cursor_client_new());
 	return AI_CLI_CLIENT(ai_antigravity_client_new());
 }
 
@@ -254,6 +258,74 @@ test_reprompt(gconstpointer data)
 		g_assert_cmpint(ai_response_get_cost_micros(failed), ==, 500000);
 }
 
+/* Answers once without text, then hangs as the re-prompt. */
+#define HANGING_CLI                                                 \
+	"#!/bin/sh\n"                                                   \
+	"cd '%s' || exit 9\n"                                           \
+	"IFS= read -r first || true\n"                                  \
+	"if [ -f stdout.1 ]; then cat stdout.1; rm stdout.1; exit 0; fi\n" \
+	"echo $$ > pid.tmp; mv pid.tmp pid\n"                           \
+	"exec sleep 60\n"
+
+/* The re-prompt is still the caller's turn: cancelling it stops the CLI. */
+static void
+test_reprompt_cancelled(gconstpointer data)
+{
+	const Reprompt *r = data;
+	g_autoptr(AiCliClient) client = client_for(r->name);
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	g_autofree gchar *dir = g_dir_make_tmp("ai-cli-usage-XXXXXX", NULL);
+	g_autofree gchar *script = g_strdup_printf(HANGING_CLI, dir);
+	g_autofree gchar *cli = g_build_filename(dir, "cli", NULL);
+	g_autofree gchar *pid_path = g_build_filename(dir, "pid", NULL);
+	g_autofree gchar *pid_text = NULL;
+	g_autoptr(AiMessage) message = ai_message_new_user("hello");
+	GList messages = { message, NULL, NULL };
+	Result result = { FALSE, NULL, NULL };
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	gint gone = 0;
+
+	write_file(dir, "cli", script, 0700);
+	write_file(dir, "stdout.1", r->silent, 0600);
+	ai_cli_client_set_executable_path(client, cli);
+	ai_cli_client_set_working_directory(client, dir);
+	ai_cli_client_set_session_persistence(client, TRUE);
+	ai_provider_chat_async(AI_PROVIDER(client), &messages, NULL, 64, NULL,
+	                       cancellable, chat_done, &result);
+
+	while (!result.done && g_get_monotonic_time() < deadline) {
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(2000);
+		if (pid_text == NULL &&
+		    g_file_get_contents(pid_path, &pid_text, NULL, NULL))
+			g_cancellable_cancel(cancellable);
+	}
+
+	g_assert_true(result.done);
+	g_assert_nonnull(pid_text);
+	g_assert_null(result.response);
+	g_assert_error(result.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&result.error);
+
+	while (gone == 0 && g_get_monotonic_time() < deadline) {
+		g_main_context_iteration(NULL, FALSE);
+		gone = kill((pid_t)g_ascii_strtoll(pid_text, NULL, 10), 0);
+		g_usleep(2000);
+	}
+	g_assert_cmpint(gone, ==, -1);
+
+	g_unlink(pid_path);
+	g_unlink(cli);
+	g_rmdir(dir);
+}
+
+static const Reprompt cursor_reprompt = {
+	"cursor",
+	"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+	"\"result\":\"\",\"session_id\":\"s-1\"}\n",
+	NULL
+};
+
 int
 main(int argc, char *argv[])
 {
@@ -273,7 +345,14 @@ main(int argc, char *argv[])
 		                                     reprompts[i].name, NULL);
 
 		g_test_add_data_func(path, &reprompts[i], test_reprompt);
+		g_free(path);
+		path = g_strconcat("/cli-usage/re-prompt-cancelled/",
+		                   reprompts[i].name, NULL);
+		g_test_add_data_func(path, &reprompts[i], test_reprompt_cancelled);
 	}
+
+	g_test_add_data_func("/cli-usage/re-prompt-cancelled/cursor",
+	                     &cursor_reprompt, test_reprompt_cancelled);
 
 	return g_test_run();
 }
