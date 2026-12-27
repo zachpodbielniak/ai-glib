@@ -489,8 +489,8 @@ $(OUTDIR)/tests/test-voice-onnx: | $(filter %/ai-voiceprint-server,$(BIN_BINARIE
 # test-voice-sherpa opens a stand-in for sherpa-onnx, never the real one.
 $(OUTDIR)/tests/libfake-sherpa.so: $(TESTDIR)/fake-sherpa.c deps/sherpa-onnx-c-api/c-api.h $(BUILD_FLAGS_STAMP) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -shared -o $@ $< $(PKG_LIBS)
-$(OUTDIR)/tests/test-voice-sherpa: $(OUTDIR)/tests/libfake-sherpa.so
-$(OUTDIR)/tests/test-voice-sherpa: LDFLAGS += -ldl
+$(OUTDIR)/tests/test-voice-sherpa $(OUTDIR)/tests/test-voice-responder: $(OUTDIR)/tests/libfake-sherpa.so
+$(OUTDIR)/tests/test-voice-sherpa $(OUTDIR)/tests/test-voice-responder: LDFLAGS += -ldl
 # Where a packaged sherpa-onnx is looked for.
 $(OBJDIR)/voice/ai-sherpa.o: CFLAGS += -DAI_GLIB_LIBDIR='"$(LIBDIR)"'
 

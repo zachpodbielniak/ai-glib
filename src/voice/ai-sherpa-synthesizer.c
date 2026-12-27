@@ -10,7 +10,9 @@
  *
  * Runs a sherpa-onnx voice from a directory: Kokoro, Kitten, or a VITS voice,
  * which every Piper voice is.  One thread does the work and each sentence is
- * played as soon as it is made.  A voice without a lexicon needs espeak-ng
+ * played as soon as it is made.  sherpa-onnx cannot be stopped inside a
+ * sentence: cancelled, a line is over for the caller at once, and what is said
+ * next waits for the thread.  A voice without a lexicon needs espeak-ng
  * installed as well, and the espeak-ng-data its download comes with.
  */
 typedef enum { VOICE_KOKORO, VOICE_KITTEN, VOICE_VITS } VoiceFamily;
@@ -37,6 +39,9 @@ typedef struct {
 	guint rate;
 	gboolean sounded;
 	GError *error;
+	/* the caller's thread's */
+	GSource *cancelled;
+	gboolean returned;
 } Line;
 typedef struct {
 	Line *line; /* set on the last one, which owns it */
@@ -60,6 +65,16 @@ G_DEFINE_TYPE_WITH_CODE(AiSherpaSynthesizer, ai_sherpa_synthesizer, G_TYPE_OBJEC
 						G_IMPLEMENT_INTERFACE(AI_TYPE_SPEECH_SYNTHESIZER, synthesizer_iface)
 							G_IMPLEMENT_INTERFACE(G_TYPE_INITABLE, initable_iface))
 
+/* Not when the sentence is made, which can take many seconds: whoever waits
+ * for the end of this line has something else to do. */
+static gboolean
+on_cancelled(GCancellable *cancellable, gpointer data)
+{
+	Line *line = data;
+	line->returned = TRUE;
+	g_task_return_error_if_cancelled(line->task);
+	return G_SOURCE_REMOVE;
+}
 static gboolean
 deliver(gpointer data)
 {
@@ -69,7 +84,8 @@ deliver(gpointer data)
 		!g_cancellable_is_cancelled(g_task_get_cancellable(piece->task)))
 		g_signal_emit_by_name(g_task_get_source_object(piece->task), "audio", piece->pcm,
 							  piece->rate);
-	if (line != NULL) {
+	if (line != NULL && !line->returned) {
+		line->returned = TRUE;
 		if (!g_task_return_error_if_cancelled(line->task)) {
 			if (line->error != NULL)
 				g_task_return_error(line->task, g_steal_pointer(&line->error));
@@ -84,6 +100,10 @@ piece_free(gpointer data)
 {
 	Piece *piece = data;
 	if (piece->line != NULL) {
+		if (piece->line->cancelled != NULL) {
+			g_source_destroy(piece->line->cancelled);
+			g_source_unref(piece->line->cancelled);
+		}
 		g_object_unref(piece->line->task);
 		g_free(piece->line->text);
 		g_clear_error(&piece->line->error);
@@ -239,6 +259,11 @@ submit(AiSherpaSynthesizer *self, GTask *task, const gchar *text)
 	line->text = g_strdup(text);
 	line->speaker = self->speaker;
 	line->speed = self->speed;
+	if (g_task_get_cancellable(task) != NULL) {
+		line->cancelled = g_cancellable_source_new(g_task_get_cancellable(task));
+		g_source_set_callback(line->cancelled, G_SOURCE_FUNC(on_cancelled), line, NULL);
+		g_source_attach(line->cancelled, g_task_get_context(task));
+	}
 	g_thread_pool_push(self->worker, line, NULL);
 }
 static void

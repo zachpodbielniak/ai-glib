@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "voice-mocks.h"
+#include <dlfcn.h>
+#include <glib/gstdio.h>
 
 /*
  * An agent that is not a conversation: it answers only when the test says
@@ -467,6 +469,59 @@ test_bare_interface(void)
 
 #define CASE(path, func, data) \
 	g_test_add("/voice/responder/" path, Fixture, data, setup, func, teardown)
+/* The greeting is talked over while a slow voice is still making it: the
+ * caller's words go to the agent then, and not when it has been made
+ * (VENTURE #1072). */
+static void
+test_slow_greeting(Fixture *f, gconstpointer data)
+{
+	static const gchar *const files[] = {"model.onnx", "voices.bin", "tokens.txt",
+										 "lexicon.txt"};
+	g_autofree gchar *dir = g_dir_make_tmp("ai-slow-voice-XXXXXX", NULL);
+	g_autofree gchar *self = g_file_read_link("/proc/self/exe", NULL);
+	g_autofree gchar *here = g_path_get_dirname(self);
+	g_autofree gchar *library = g_build_filename(here, "libfake-sherpa.so", NULL);
+	g_autoptr(GError) error = NULL;
+	AiSherpaSynthesizer *tts;
+	AiVoiceSession *session;
+	gint *held;
+	guint i;
+	for (i = 0; i < G_N_ELEMENTS(files); i++) {
+		g_autofree gchar *path = g_build_filename(dir, files[i], NULL);
+		g_assert_true(g_file_set_contents(path, "", 0, NULL));
+	}
+	g_setenv("AI_SHERPA_LIBRARY", library, TRUE);
+	tts = ai_sherpa_synthesizer_new(dir, &error);
+	g_assert_no_error(error);
+	held = dlsym(dlopen(library, RTLD_NOW), "fake_held");
+	g_assert_nonnull(held);
+	session = ai_voice_session_new_with_responder(
+		AI_AUDIO_TRANSPORT(f->transport), AI_SPEECH_RECOGNIZER(f->stt),
+		AI_SPEECH_SYNTHESIZER(tts), AI_VOICE_ACTIVITY(f->vad), AI_VOICE_RESPONDER(f->agent));
+	/* the fixture's own hears nothing of this */
+	ai_voice_session_stop(f->session);
+	g_object_set(session, "barge-in-ms", 10, NULL);
+	g_signal_emit_by_name(f->transport, "participant-joined", "caller", "Caller");
+	ai_voice_session_say(session, "held, a long greeting.");
+	while (g_atomic_int_get(held) == 0)
+		g_usleep(500);
+	heard(f, "Hello?");
+	assert_log(f, "submit 2 [Caller]: Hello?");
+	g_assert_cmpint(g_atomic_int_get(held), ==, 1); /* still at it */
+	g_atomic_int_set(held, 0);
+	ai_voice_session_stop(session);
+	g_object_add_weak_pointer(G_OBJECT(tts), (gpointer *)&tts);
+	g_object_unref(tts);
+	g_object_unref(session);
+	while (tts != NULL)
+		g_main_context_iteration(NULL, TRUE);
+	for (i = 0; i < G_N_ELEMENTS(files); i++) {
+		g_autofree gchar *path = g_build_filename(dir, files[i], NULL);
+		g_remove(path);
+	}
+	g_rmdir(dir);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -485,6 +540,7 @@ main(int argc, char **argv)
 	CASE("runaway", test_runaway, NULL);
 	CASE("notice", test_notice, NULL);
 	CASE("stop-mid-reply", test_stop_mid_reply, NULL);
+	CASE("slow-greeting", test_slow_greeting, NULL);
 	g_test_add_func("/voice/responder/default", test_default_responder);
 	g_test_add_func("/voice/responder/bare-interface", test_bare_interface);
 	return g_test_run();

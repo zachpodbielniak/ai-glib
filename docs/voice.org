@@ -381,6 +381,8 @@ if (stt == NULL || tts == NULL)
 - A model for whole utterances still gives words along the way, every =partial-interval-ms= (500) of speech, as long as the machine keeps up. An interruption is confirmed by words, so this is what lets a caller talk over a reply.
 - An utterance is at most five minutes, and at most one minute may be waiting to be decoded: past that =feed= fails and says that the machine is too slow for the model.
 - Cancelling speech takes effect at the end of the sentence being made.
+- *A sentence that has been started is made to its end.* sherpa-onnx has no way to stop inside one. Cancelled, =AiSherpaSynthesizer= is finished for its caller at once, so an interrupted session goes on to the next turn; the next line waits for the thread.
+- *Leave with =_exit()= while something may still be spoken or heard.* =exit()=, and a return from =main()=, tear the neural network runtime down under the thread that is using it, and the program ends in a crash. Dropping the synthesizer does not help: the sentence in hand keeps it.
 - *sherpa-onnx ends the process when handed a model of another kind than it was told.* That is why a directory that is not understood is refused rather than tried, and a reason to run speech in a helper process. =mode= says whether a model streams when its directory's name does not.
 
 * Realtime voices
