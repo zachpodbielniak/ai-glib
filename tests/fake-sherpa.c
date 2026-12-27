@@ -4,6 +4,7 @@
  * hears "HELLO THERE FRIEND" one word per 100 ms, says how much it was given,
  * and "speaks" one block of samples per sentence. */
 #include <gmodule.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../deps/sherpa-onnx-c-api/c-api.h"
 
@@ -15,7 +16,16 @@ struct SherpaOnnxOfflineTts { gchar *how; gboolean phonemes; };
 
 G_MODULE_EXPORT gint fake_live; /* objects made and not destroyed */
 G_MODULE_EXPORT gint fake_whole_decodes;
+G_MODULE_EXPORT gint fake_held; /* 1 inside "held", which stays until it is 0 */
 
+/* What the real one does to a program that exits with a sentence in hand: its
+ * runtime is taken down under the thread that is using it. */
+__attribute__((destructor)) static void
+torn_down(void)
+{
+	if (g_atomic_int_get(&fake_held) != 0)
+		abort();
+}
 static gboolean
 file_says(const char *path, const gchar *word)
 {
@@ -255,6 +265,11 @@ SherpaOnnxOfflineTtsGenerateWithConfig(const SherpaOnnxOfflineTts *t, const char
 	g_assert(t->phonemes == (g->phoneme_codepoints_num_sentences > 0));
 	if (strstr(text, "fail") != NULL)
 		return NULL;
+	if (strstr(text, "held") != NULL) {
+		g_atomic_int_set(&fake_held, 1);
+		while (g_atomic_int_get(&fake_held) != 0)
+			g_usleep(500);
+	}
 	if (g_str_equal(text, "how?")) {
 		gfloat *samples = g_new(gfloat, strlen(t->how));
 		for (i = 0; t->how[i] != '\0'; i++)

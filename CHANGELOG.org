@@ -4,6 +4,12 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.30.3 - 2026-12-27
+
+** Fixed
+- =AiSherpaSynthesizer=: a cancelled line ends at once, and not when the sentence it is in has been made (VENTURE #1072).  With a slow voice on a busy machine, talking over a greeting left the caller's own words waiting ten seconds before anybody was asked.
+- docs/voice.org says how a program with a sentence in hand must exit (VENTURE #1073).
+
 * 0.30.2 - 2026-12-26
 
 ** Fixed

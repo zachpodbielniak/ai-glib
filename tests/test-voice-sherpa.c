@@ -15,7 +15,7 @@ typedef struct {
 	GThread *main;
 } Local;
 static gchar *fake;
-static gint *fake_live, *fake_whole_decodes;
+static gint *fake_live, *fake_whole_decodes, *fake_held;
 
 static void
 setup(Local *l, gconstpointer data)
@@ -528,6 +528,28 @@ test_speak_cancel(Local *l, gconstpointer data)
 	g_assert_no_error(l->error);
 	g_assert_cmpuint(l->pieces, ==, 1);
 }
+/* A sentence nobody waits for any more does not keep them until it is made,
+ * however slow the machine, and what is said next is heard. */
+static void
+test_speak_cancel_at_once(Local *l, gconstpointer data)
+{
+	g_autoptr(AiSherpaSynthesizer) tts =
+		voice(l, "kokoro", "model.onnx voices.bin tokens.txt lexicon.txt", NULL);
+	g_autoptr(GCancellable) stop = g_cancellable_new();
+	ai_speech_synthesizer_synthesize_async(AI_SPEECH_SYNTHESIZER(tts), "held.", stop, on_said,
+										   l);
+	while (g_atomic_int_get(fake_held) == 0) /* the thread is in the sentence */
+		g_usleep(500);
+	g_cancellable_cancel(stop);
+	wait_for(&l->done);
+	g_assert_cmpint(g_atomic_int_get(fake_held), ==, 1); /* and still is */
+	g_assert_error(l->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&l->error);
+	g_atomic_int_set(fake_held, 0);
+	speak(l, tts, "One.");
+	g_assert_no_error(l->error);
+	g_assert_cmpuint(l->pieces, ==, 1);
+}
 
 /* What is said when an engine is missing or another version.  Opened once
  * for good, so each is a process of its own. */
@@ -593,6 +615,7 @@ main(int argc, char **argv)
 		g_error("%s", dlerror());
 	fake_live = dlsym(library, "fake_live");
 	fake_whole_decodes = dlsym(library, "fake_whole_decodes");
+	fake_held = dlsym(library, "fake_held");
 	g_test_init(&argc, &argv, NULL);
 	CASE("streaming", test_streaming, NULL);
 	CASE("two-speakers", test_two_speakers, NULL);
@@ -617,6 +640,7 @@ main(int argc, char **argv)
 	CASE("phonemes-unknown", test_phonemes_unknown, NULL);
 	CASE("not-a-voice", test_not_a_voice, NULL);
 	CASE("speak-cancel", test_speak_cancel, NULL);
+	CASE("speak-cancel-at-once", test_speak_cancel_at_once, NULL);
 	g_test_add_data_func("/voice/sherpa/subprocess/engine", NULL, test_engine_child);
 	g_test_add_func("/voice/sherpa/engine-missing", test_engine_missing);
 	g_test_add_func("/voice/sherpa/engine-version", test_engine_version);
