@@ -28,6 +28,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "core/ai-session-limit.h"
 #include "core/ai-error.h"
 #include "core/ai-cli-client-private.h"
 #include "core/ai-steerable-private.h"
@@ -962,7 +963,9 @@ ai_claude_tmux_client_parse_jsonl(
         {
             const gchar *m;
             m = ai_json_get_string(msg, "model", "");
-            if (m[0] != '\0')
+            /* A line Claude Code made up itself was no model's. */
+            if (m[0] != '\0' &&
+                g_strcmp0(m, AI_SESSION_LIMIT_SYNTHETIC_MODEL) != 0)
             {
                 g_free(last_model);
                 last_model = g_strdup(m);
@@ -3711,15 +3714,20 @@ ai_claude_tmux_client_chat_sync_real(
         goto cleanup_and_fail;
     }
 
+    /*
+     * No model named, so the response has the transcript's: the one that
+     * answered, where the setting may be an alias (VENTURE #1082).
+     */
     response = ai_claude_tmux_client_parse_jsonl(
-        jsonl_contents,
-        ai_cli_client_get_model(AI_CLI_CLIENT(self)),
-        &cost,
-        error);
+        jsonl_contents, NULL, &cost, error);
     if (response == NULL)
     {
         goto cleanup_and_fail;
     }
+    if (ai_response_get_model(response) == NULL ||
+        ai_response_get_model(response)[0] == '\0')
+        g_object_set(response, "model",
+                     ai_cli_client_get_model(AI_CLI_CLIENT(self)), NULL);
     self->total_cost = cost;
 
     /* ---------- record session id for continuity ---------- */

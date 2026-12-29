@@ -52,6 +52,8 @@ ai_response_get_model(AiResponse *self);
 
 Gets the model that generated the response.
 
+=AiClaudeCodeClient= and =AiClaudeTmuxClient= read it from what the CLI wrote, so a client set to an alias such as =opus= answers with the model behind it, for example =claude-opus-5-6= (since 0.30.4).  =ai_cli_client_get_model()= still says what was asked for.  The other CLI clients report the configured name, because their output does not name a model.
+
 *Parameters:*
 
 - =self=: an AiResponse
