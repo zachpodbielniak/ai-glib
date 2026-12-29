@@ -908,6 +908,28 @@ test_parse_jsonl_simple(void)
     g_assert_cmpfloat(cost, ==, 0.0);
 }
 
+/*
+ * With no model given, the transcript names the one that answered, and a
+ * line Claude Code made up itself is not one (VENTURE #1082).
+ */
+static void
+test_parse_jsonl_model_is_the_answering_one(void)
+{
+    g_autofree gchar *text = g_strconcat(
+        VALID_TRANSCRIPT_SIMPLE,
+        "{\"type\":\"assistant\",\"sessionId\":\"abc\","
+            "\"message\":{\"role\":\"assistant\","
+            "\"model\":\"<synthetic>\",\"content\":["
+            "{\"type\":\"text\",\"text\":\"API Error\"}]}}\n", NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(AiResponse) r = NULL;
+    gdouble cost = 0.0;
+
+    r = ai_claude_tmux_client_parse_jsonl(text, NULL, &cost, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(ai_response_get_model(r), ==, "claude-opus-4-7");
+}
+
 static void
 test_parse_jsonl_explicit_model_override(void)
 {
@@ -2088,6 +2110,8 @@ main(int argc, char *argv[])
     g_test_add_func("/claude-tmux/parse/simple", test_parse_jsonl_simple);
     g_test_add_func("/claude-tmux/parse/explicit-model-override",
                     test_parse_jsonl_explicit_model_override);
+    g_test_add_func("/claude-tmux/parse-jsonl/model-is-the-answering-one",
+                    test_parse_jsonl_model_is_the_answering_one);
     g_test_add_func("/claude-tmux/parse/no-assistant",
                     test_parse_jsonl_no_assistant);
     g_test_add_func("/claude-tmux/parse/empty", test_parse_jsonl_empty);

@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.30.4 - 2026-12-29
+
+** Fixed
+- =ai_response_get_model()= names the model that answered a Claude Code turn, not the name the client was configured with: =opus= has stood for several models over time (VENTURE #1082).  It is read from the reply's own messages, or else from the result's =modelUsage=.  =AiClaudeTmuxClient= does the same.
+
 * 0.30.3 - 2026-12-27
 
 ** Fixed

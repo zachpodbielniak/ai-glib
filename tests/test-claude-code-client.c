@@ -1500,6 +1500,73 @@ test_json_result_cost_is_the_session_total(void)
 }
 
 /*
+ * The response names the model that answered, not the alias the client was
+ * given (VENTURE #1082): from the reply's own messages, else from what the
+ * result line lists, else the setting.  Both parsers.
+ */
+static void
+test_response_names_the_model_that_answered(void)
+{
+#define RESULT(more) "{\"type\":\"result\",\"result\":\"done\"," \
+	"\"session_id\":\"s1\"" more "}"
+#define SAYS(model, more) "{\"type\":\"assistant\"" more ",\"message\":{" \
+	"\"role\":\"assistant\",\"model\":\"" model "\",\"content\":[" \
+	"{\"type\":\"text\",\"text\":\"done\"}]}}\n"
+#define USED ",\"modelUsage\":{" \
+	"\"claude-haiku-4-5\":{\"inputTokens\":90,\"outputTokens\":3}," \
+	"\"claude-opus-5-6[1m]\":{\"inputTokens\":2,\"outputTokens\":50}}"
+	static const struct
+	{
+		const gchar *output;
+		const gchar *model;
+	} cases[] = {
+		{ SAYS("claude-opus-5-6", "") RESULT(""), "claude-opus-5-6" },
+		/* a sub-agent's words are not the reply's */
+		{ SAYS("claude-opus-5-6", "")
+		  SAYS("claude-haiku-4-5", ",\"parent_tool_use_id\":\"t1\"")
+		  RESULT(USED), "claude-opus-5-6" },
+		/* nor is a line the CLI made up itself */
+		{ SAYS("claude-opus-5-5", "") SAYS("<synthetic>",
+		  ",\"error\":\"server_error\"") RESULT(""), "claude-opus-5-5" },
+		{ RESULT(USED), "claude-opus-5-6" },
+		{ RESULT(",\"modelUsage\":{}"), "opus" },
+		{ RESULT(",\"modelUsage\":7"), "opus" },
+		{ RESULT(""), "opus" },
+	};
+	gsize i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+		AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+		g_autoptr(AiResponse) streamed = ai_response_new("id", "opus");
+		g_autoptr(AiResponse) whole = NULL;
+		g_auto(GStrv) lines = g_strsplit(cases[i].output, "\n", -1);
+		g_autoptr(GError) error = NULL;
+		gsize k;
+
+		g_test_message("%s", cases[i].output);
+		ai_cli_client_set_model(AI_CLI_CLIENT(client), "opus");
+
+		whole = klass->parse_json_output(AI_CLI_CLIENT(client),
+			cases[i].output, &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(ai_response_get_model(whole), ==, cases[i].model);
+
+		for (k = 0; lines[k] != NULL; k++)
+			parse_one_line(client, lines[k], streamed);
+		g_assert_cmpstr(ai_response_get_model(streamed), ==,
+			cases[i].model);
+		/* what the client asks for next is still the setting */
+		g_assert_cmpstr(ai_cli_client_get_model(AI_CLI_CLIENT(client)),
+			==, "opus");
+	}
+#undef RESULT
+#undef SAYS
+#undef USED
+}
+
+/*
  * total_cost_usd is whatever the CLI wrote: 1e400 reads as infinity and
  * 1e300 does not fit a gint64.  Neither may reach a float-to-int cast.
  * Both parsers.
@@ -3081,6 +3148,8 @@ main(
 	g_test_add_func("/ai-glib/claude-code-client/lists-opus-5-5", test_claude_code_client_lists_opus_5_5);
 	g_test_add_func("/ai-glib/claude-code-client/session-management", test_claude_code_client_session_management);
 	g_test_add_func("/ai-glib/claude-code-client/executable-path", test_claude_code_client_executable_path);
+	g_test_add_func("/ai-glib/claude-code-client/response-names-the-model-that-answered",
+		test_response_names_the_model_that_answered);
 	g_test_add_func("/ai-glib/claude-code-client/total-cost", test_claude_code_client_total_cost);
 	g_test_add_func("/ai-glib/claude-code-client/process-timeout", test_claude_code_client_process_timeout);
 	g_test_add_func("/ai-glib/claude-code-client/gtype", test_claude_code_client_gtype);

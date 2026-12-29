@@ -1897,6 +1897,7 @@ typedef struct
     GPtrArray  *turn_texts;
     GString    *partial_text;
     GString    *partial_thinking;
+    gchar      *model;          /* that answered; see cc_note_model() */
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
     gint64      rejected_reset;     /* see cc_note_rate_limit_event(); 0 none */
 } CcRunState;
@@ -1914,6 +1915,7 @@ cc_run_state_free(gpointer data)
     g_ptr_array_unref(state->turn_texts);
     g_string_free(state->partial_text, TRUE);
     g_string_free(state->partial_thinking, TRUE);
+    g_free(state->model);
     g_free(state);
 }
 
@@ -2090,6 +2092,73 @@ cc_turn_append(CcRunState *state, const gchar *text)
 }
 
 /*
+ * Which model wrote this message.  The setting may be an alias such as
+ * "opus", which has stood for different models over time (VENTURE #1082).
+ * A line Claude Code made up itself -- a limit, an API error -- names
+ * "<synthetic>", which answered nothing.
+ */
+static void
+cc_note_model(CcRunState *state, JsonObject *msg_obj)
+{
+    const gchar *model = ai_json_get_string(msg_obj, "model", NULL);
+
+    if (model == NULL || model[0] == '\0' ||
+        g_strcmp0(model, AI_SESSION_LIMIT_SYNTHETIC_MODEL) == 0)
+        return;
+
+    g_free(state->model);
+    state->model = g_strdup(model);
+}
+
+/*
+ * Makes @response name the model that answered: @model, as the run's own
+ * messages had it, or else what the result line's "modelUsage" says.
+ * That lists every model the run used, small ones for side work too, so
+ * the one that wrote the most stands; its key can end in the context
+ * window it ran with, "claude-opus-5-6[1m]", which is no part of the
+ * name.  With neither, the configured name stays.
+ */
+static void
+cc_response_set_model(
+    AiResponse  *response,
+    const gchar *model,
+    JsonObject  *result
+){
+    g_autofree gchar *listed = NULL;
+
+    if (model == NULL)
+    {
+        JsonObject *used = ai_json_get_object(result, "modelUsage");
+        g_autoptr(GList) names = used != NULL
+            ? json_object_get_members(used) : NULL;
+        gint64 most = -1;
+        GList *iter;
+
+        for (iter = names; iter != NULL; iter = iter->next)
+        {
+            JsonObject *of = ai_json_get_object(used, iter->data);
+            gint64 wrote = of != NULL
+                ? ai_json_get_int(of, "outputTokens", 0) : 0;
+
+            if (wrote > most)
+            {
+                most = wrote;
+                model = iter->data;
+            }
+        }
+
+        if (model != NULL)
+        {
+            listed = g_strndup(model, strcspn(model, "["));
+            model = listed;
+        }
+    }
+
+    if (model != NULL && model[0] != '\0')
+        g_object_set(response, "model", model, NULL);
+}
+
+/*
  * One assistant line, for the turn's text: its text blocks go into the
  * open stretch and a tool call closes it.
  *
@@ -2109,6 +2178,9 @@ cc_turn_note_assistant(
 
     if (ai_json_get_string(line, "parent_tool_use_id", NULL) != NULL)
         return;
+
+    /* After the sub-agents are out: theirs may be another model. */
+    cc_note_model(state, msg_obj);
 
     /* Flat shape: {"message": {"type": "text", "text": ...}} */
     if (g_strcmp0(ai_json_get_string(msg_obj, "type", NULL), "text") == 0)
@@ -2342,6 +2414,7 @@ cc_response_add_texts(
  *            (cc_note_block_cap())
  * @earlier_usage: (element-type AiUsage): what the turns before the
  *            envelope's own used, one each
+ * @model: (nullable): the model the run's last message names
  *
  * Built by cc_transcript_read(), which touches nothing but the output it
  * is given, so it can run on a worker thread: a transcript holds every
@@ -2357,6 +2430,7 @@ struct _CcTranscript
     gint64     session_limit_reset;
     gboolean   stop_hook_capped;
     gint       compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
+    gchar     *model;
 };
 
 static void
@@ -2368,6 +2442,7 @@ cc_transcript_free(CcTranscript *transcript)
     g_clear_pointer(&transcript->envelope, json_node_unref);
     g_ptr_array_unref(transcript->texts);
     g_ptr_array_unref(transcript->earlier_usage);
+    g_free(transcript->model);
     g_free(transcript);
 }
 
@@ -2609,6 +2684,7 @@ cc_transcript_read(
         }
     }
 
+    transcript->model = g_steal_pointer(&state->model);
     cc_run_state_free(state);
 
     if (transcript->envelope == NULL && transcript->session_limited)
@@ -2726,6 +2802,7 @@ cc_response_from_transcript(
     response = ai_response_new(session_id, ai_cli_client_get_model(client));
     ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
     ai_response_set_stop_hook_capped(response, transcript->stop_hook_capped);
+    cc_response_set_model(response, transcript->model, obj);
 
     /* Store session ID for continuity - ONLY if persistence is enabled */
     if (session_id[0] != '\0' && ai_cli_client_get_session_persistence(client))
@@ -3394,6 +3471,7 @@ ai_claude_code_client_parse_stream_events(
 
         state = cc_run_state(response);
         state->results++;
+        cc_response_set_model(response, state->model, obj);
 
         /* Store session ID - ONLY if persistence is enabled */
         if (session_id != NULL && session_id[0] != '\0' &&
