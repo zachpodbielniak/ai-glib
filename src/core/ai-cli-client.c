@@ -3026,6 +3026,18 @@ process_key_add_env(GChecksum *sum, GHashTable *env)
     process_key_add(sum, NULL);
 }
 
+/* A whole environment.  An empty one is not the same as %NULL, which inherits. */
+static void
+process_key_add_base_environ(GChecksum *sum, GStrv envp)
+{
+    guint i;
+
+    process_key_add(sum, envp != NULL ? "replaced" : "inherited");
+    for (i = 0; envp != NULL && envp[i] != NULL; i++)
+        process_key_add(sum, envp[i]);
+    process_key_add(sum, NULL);
+}
+
 /*
  * cli_launch_process_key:
  *
@@ -3087,6 +3099,7 @@ cli_launch_process_key(AiCliClient *self, CliLaunchPrep *prep)
     }
 
     process_key_add(sum, NULL);
+    process_key_add_base_environ(sum, priv->base_environ);
     process_key_add_env(sum, priv->environment);
     process_key_add_env(sum, priv->tool_endpoint != NULL
                              ? priv->tool_endpoint->env : NULL);

@@ -498,6 +498,15 @@ static void change_session(Fixture *fx)
 static void change_fork(Fixture *fx)
 { ai_cli_client_set_fork_session(AI_CLI_CLIENT(fx->client), TRUE); }
 
+static void
+change_base_environ(Fixture *fx)
+{
+	g_autofree gchar *path = g_strdup_printf("PATH=%s", g_getenv("PATH"));
+	const gchar *envp[] = { path, NULL };
+
+	ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), envp);
+}
+
 static const struct
 {
 	const gchar *name;
@@ -506,6 +515,7 @@ static const struct
 	{ "model", change_model },
 	{ "effort", change_effort },
 	{ "environment", change_env },
+	{ "base-environment", change_base_environ },
 	{ "directory", change_directory },
 	{ "appended-prompt", change_appended },
 	{ "session", change_session },
