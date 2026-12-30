@@ -564,7 +564,8 @@ a finished run.
 Only the streamed path does this. =chat_sync= and the one-shot path read
 the CLI's output to EOF, bounded by =process-timeout-ms= alone; since
 ai-glib #23 they read every =result= in it the same way (a later turn is
-appended). Other CLI backends never arm the wait.
+appended). Other CLI backends never arm the wait; Grok Build is given the
+limit as a flag instead ([[file:grok-build.org][Background work]]).
 
 **** Stopping the CLI and its jobs
 Killing only the CLI's pid left its background jobs running with no

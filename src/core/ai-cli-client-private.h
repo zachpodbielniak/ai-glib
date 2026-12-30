@@ -138,6 +138,16 @@ ai_cli_stream_await_background(
 );
 
 /*
+ * For stream parsers: the CLI itself stopped waiting for its background
+ * work.  See ai-cli-client.c.
+ */
+gboolean
+ai_cli_stream_end_without_background(
+    const gchar *reason,
+    GPtrArray   *out_events
+);
+
+/*
  * For stream parsers: the run has failed, and is to end with a copy of
  * @error whatever its exit status or result line says.  See
  * ai-cli-client.c.

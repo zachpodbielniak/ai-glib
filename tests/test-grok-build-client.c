@@ -250,6 +250,47 @@ test_grok_build_argv_basic(void)
 	g_assert_cmpint(argv_index_of(argv, "hi"), ==, -1);
 }
 
+/*
+ * grok's own limit is ten minutes, takes whole seconds and refuses 0, so
+ * every value of the property has to be spelled out for it.
+ */
+static void
+test_grok_build_argv_background_wait(void)
+{
+	const struct {
+		gint         wait_ms;
+		const gchar *seconds;
+	} cases[] = {
+		{ 1800000,  "1800" },
+		{ 1,        "1" },
+		{ 999,      "1" },
+		{ 1000,     "1" },
+		{ 1001,     "2" },
+		{ G_MAXINT, "2147484" },
+		{ 0,        "2147483647" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+		g_auto(GStrv) one_shot = NULL;
+		g_auto(GStrv) streaming = NULL;
+
+		ai_cli_client_set_background_wait_ms(AI_CLI_CLIENT(client),
+		                                     cases[i].wait_ms);
+		one_shot = build_argv_for(client, NULL, FALSE);
+		streaming = build_argv_for(client, NULL, TRUE);
+
+		g_assert_cmpstr(argv_value_after(one_shot,
+		                                 "--background-wait-timeout"),
+		                ==, cases[i].seconds);
+		g_assert_cmpstr(argv_value_after(streaming,
+		                                 "--background-wait-timeout"),
+		                ==, cases[i].seconds);
+	}
+}
+
 static void
 test_grok_build_argv_streaming(void)
 {
@@ -2245,6 +2286,8 @@ main(
 	                test_grok_build_argv_basic);
 	g_test_add_func("/ai-glib/grok-build-client/build-argv/streaming",
 	                test_grok_build_argv_streaming);
+	g_test_add_func("/ai-glib/grok-build-client/build-argv/background-wait",
+	                test_grok_build_argv_background_wait);
 	g_test_add_func("/ai-glib/grok-build-client/build-argv/skip-permissions",
 	                test_grok_build_argv_skip_permissions);
 	g_test_add_func("/ai-glib/grok-build-client/build-argv/permission-mode",

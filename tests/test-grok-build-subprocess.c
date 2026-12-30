@@ -1274,6 +1274,44 @@ stream_with_exit_1(const gchar *ndjson, AsyncCtx *ctx, GPtrArray *abandoned)
 }
 
 static void
+test_stream_background_wait_over_keeps_the_answer(void)
+{
+	g_autoptr(GPtrArray) abandoned = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(AiGrokBuildClient) client = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar *note = "[ai-glib] This turn ended with background work "
+		"still running: " WAIT_RAN_OUT ". Its result was never delivered.";
+	g_autofree gchar *expected = g_strconcat("pong\n\n", note, NULL);
+	AiUsage *usage;
+	AsyncCtx ctx;
+
+	client = stream_with_exit_1(NDJSON_BACKGROUND_STARTED NDJSON_TURN_TEXT
+	                            NDJSON_FAILED_RESULT(ERROR_WAIT_RAN_OUT),
+	                            &ctx, abandoned);
+
+	g_assert_no_error(ctx.error);
+	g_assert_nonnull(ctx.response);
+
+	text = ai_response_get_text(ctx.response);
+	g_assert_cmpstr(text, ==, expected);
+	g_assert_cmpint(ai_response_get_stop_reason(ctx.response), ==,
+	                AI_STOP_REASON_END_TURN);
+
+	g_assert_cmpuint(abandoned->len, ==, 1);
+	g_assert_cmpstr(g_ptr_array_index(abandoned, 0), ==, note);
+
+	usage = ai_response_get_usage(ctx.response);
+	g_assert_nonnull(usage);
+	g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 22608);
+	g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 116);
+	g_assert_cmpint(ai_response_get_cost_micros(ctx.response), ==, 50000);
+	g_assert_cmpstr(ai_cli_client_get_session_id(AI_CLI_CLIENT(client)),
+	                ==, "sess-bg");
+
+	async_ctx_clear(&ctx);
+}
+
+static void
 assert_stream_stays_a_failure(const gchar *ndjson, const gchar *reason)
 {
 	g_autoptr(GPtrArray) abandoned = g_ptr_array_new_with_free_func(g_free);
@@ -1692,6 +1730,8 @@ main(
 	                test_stream_result_only);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/error-line",
 	                test_stream_error_line);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over",
+	                test_stream_background_wait_over_keeps_the_answer);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-no-text",
 	                test_stream_background_wait_over_without_text_fails);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-another-error",
