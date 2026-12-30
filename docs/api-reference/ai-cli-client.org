@@ -37,7 +37,7 @@ streaming mode.
 | =session-persistence= | boolean | TRUE    | Whether to capture and resume sessions at all                   |
 | =effort-level=        | string  | "medium" | Reasoning effort; spelled differently by each CLI (see below)   |
 | =process-timeout-ms=  | int     | 0       | Bounds synchronous and shared streaming calls. 0 disables the bound             |
-| =background-wait-ms=  | int     | 1800000 | How long a streamed run waits for background work the CLI left open at the end of a turn (since 0.16.1). On expiry that work is stopped with the CLI. 0 waits as long as the CLI runs |
+| =background-wait-ms=  | int     | 1800000 | How long a streamed run waits for background work the CLI left open at the end of a turn (since 0.16.1). On expiry that work is stopped with the CLI. 0 waits as long as the CLI runs. Grok Build is given the limit as a flag, on every path |
 | =fork-session=        | boolean | FALSE   | The next turn resumes the session as a copy instead of extending it; one-shot (since 0.17.0, see below). Refused on a CLI that cannot fork |
 
 *** Accounts: a separate config directory
@@ -53,7 +53,7 @@ streaming mode.
 | cursor, antigravity | refused with =AI_ERROR_NOT_SUPPORTED=: they keep their login under =$HOME= |
 
 - The directory is not created. Run the CLI's own login once with the same variable set (=CLAUDE_CONFIG_DIR=dir claude=, =CODEX_HOME=dir codex login=, ...).
-- An endpoint in force is revoked and re-applied around the change, so grok's overlay follows the account.
+- An endpoint in force is revoked and re-applied around the change, so grok's overlay follows the account. If it cannot be re-applied under the new account the change is undone: the old account is put back and the endpoint re-applied to it, and the call returns =FALSE= with the endpoint's error, prefixed "the account was not changed". Should the endpoint fail on the old account too, it stays off and the error says that as well (since 0.23.1, VENTURE #833; before, the client was left on the new account with no endpoint).
 - =NULL= returns to the default account and removes exactly the variables it set.
 - =ai_cli_client_supports_config_dir()= answers whether a class can do this at all.
 - =AiQuota= keys its cache on the account too: two accounts on one model are two allowances.
@@ -196,7 +196,7 @@ A provider written outside ai-glib should end its =build_stdin= with =ai_cli_cli
 
 The library default is 0. A positive =--set process-timeout-ms=N= opts into a deadline. =ai=, =ai-tui= and =ai-gui= set 0 before applying that override. Runtime provider switches in =ai-tui= also use 0, without reapplying startup property overrides.
 
-=background-wait-ms= bounds something narrower: a streamed run whose CLI wrote a turn result while background work it started (a Claude Code sub-agent, a background shell) was still running. The CLI does not exit then; it runs another turn by itself when the work finishes, and the run reads on so that turn reaches the caller. On expiry the CLI and everything it started are stopped -- SIGTERM to its process group, its descendants and their groups, SIGKILL five seconds later -- and the run ends successfully with the text it has plus a note naming the work and, where the CLI said, the file it was writing to, and =AI_EVENT_BACKGROUND_ABANDONED= is emitted. Every CLI the launcher starts has a process group of its own unless it shares a terminal with its caller; =process-timeout-ms= and cancellation on the streamed path stop the tree the same way. The default is =AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS= (30 minutes). See [[file:../providers/claude-code.org][Background work and late turns]].
+=background-wait-ms= bounds something narrower: a streamed run whose CLI wrote a turn result while background work it started (a Claude Code sub-agent, a background shell) was still running. The CLI does not exit then; it runs another turn by itself when the work finishes, and the run reads on so that turn reaches the caller. On expiry the CLI and everything it started are stopped -- SIGTERM to its process group, its descendants and their groups, SIGKILL five seconds later -- and the run ends successfully with the text it has plus a note naming the work and, where the CLI said, the file it was writing to, and =AI_EVENT_BACKGROUND_ABANDONED= is emitted. Every CLI the launcher starts has a process group of its own unless it shares a terminal with its caller; =process-timeout-ms= and cancellation on the streamed path stop the tree the same way. The default is =AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS= (30 minutes). See [[file:../providers/claude-code.org][Background work and late turns]]. Grok Build keeps the limit itself and stops the work itself; a streamed run ends the same way, and [[file:../providers/grok-build.org][Background work]] there says what differs.
 
 *** Native sessions during =AiConversation= switching
 The =session-id= property is continuity inside one CLI, not the portable
@@ -217,6 +217,14 @@ The conversation also pushes its working directory and tool endpoint to the
 target, and disables local tools because a CLI runs tools in its own process.
 See [[file:../provider-switching.org][Provider switching]].
 
+*** What a launch may carry (VENTURE #1030)
+
+A session id, a model and an effort level can come from a stored conversation or from a message, and all three become words of the CLI's command line.
+
+- =ai_cli_session_id_is_valid()= is the one rule for a session id: 1 to =AI_CLI_SESSION_ID_MAX= (128) characters of =[A-Za-z0-9_-]=, not starting with =-=.  =ai_cli_client_set_session_id()= and the =session-id= property drop any other with a warning, and the next turn starts a new conversation.  The same holds for an id the CLI itself reports, and for every provider but ACP: its agents name their sessions as they like and are given the name as JSON, so there =ai_cli_session_id_is_text()= is the rule --- UTF-8 without control characters, at most =AI_CLI_SESSION_ID_TEXT_MAX= (1024) bytes.  Such an id must not go in a command line or a file name.
+- An id is passed in one word: =--resume==<id>, =--session==<id>, =--conversation==<id> or =--session-id==<id>.  Codex takes it as a bare argument.
+- A model that starts with =-=, has =/-= in it or holds a control character, and an effort level with any character but =[A-Za-z0-9_-]=, refuse the turn with =AI_ERROR_INVALID_REQUEST=.  They are not dropped, because the default would be a model nobody asked for.
+
 *** Forking a resumed session
 =fork-session= asks the next turn to resume =session-id= (or, where the CLI has it, =continue-session=) as a *copy*: the CLI starts a new session holding the whole of the original and continues that, and the original is left as it was. It is how a caller branches a conversation without disturbing the one it came from.
 
@@ -231,8 +239,8 @@ Whether a CLI can do it is a class datum, =AiCliClientClass.fork_support=, an =A
 
 | CLI         | Support | Flag                                                     | Checked against      |
 |-------------+---------+----------------------------------------------------------+----------------------|
-| claude-code | AT_END  | =--fork-session=, only right after =--resume <id>= or =--continue= | Claude Code 2.1.337 =--help= |
-| opencode    | AT_END  | =--fork=, only with =--session <id>= or =--continue=     | opencode 1.19.6 =run --help= |
+| claude-code | AT_END  | =--fork-session=, only right after =--resume=<id>= or =--continue= | Claude Code 2.1.337 =--help= |
+| opencode    | AT_END  | =--fork=, only with =--session=<id>= or =--continue=     | opencode 1.19.6 =run --help= |
 | claude-tmux | NONE    | --                                                       | see below            |
 | codex-cli, cursor, grok-build, antigravity, acp | NONE | -- | not installed where this was built; not claimed |
 
@@ -297,6 +305,26 @@ line, then exit 3": =CLI failed (exit 3; stderr: <tail>)=, with no
 re-prompt and no response (VENTURE #344).  No CLI provider accepts a result
 on a failed exit; cursor's exit 1 is for failures with no JSON on stdout.
 
+The streamed runs of claude-code and grok-build are the exception: there the
+CLI's =result= line ends the turn and a failed exit after it changes nothing.
+Without that line the exit decides. A CLI killed or crashed part-way through,
+or one that exits non-zero having said nothing, is =AI_ERROR_CLI_EXECUTION=,
+whatever text it had already streamed. A subclass's stream parser says it has
+read the end of the turn by giving the response a stop reason.
+
+A prompt the CLI did not finish reading is not a failure of its own. On every
+path a broken stdin pipe is ignored and the run is judged by the exit status,
+stdout and stderr, so "not signed in" or a usage limit is reported (and
+classified) whatever the size of the prompt.
+
+*** A CLI that exits and leaves something running
+A process the CLI started can inherit its stdout or stderr and outlive it: a
+server, a hook, a wrapper's child. The pipes then never reach EOF. Once the
+CLI has exited, both the streamed and the synchronous path read for another
+two seconds (=AI_SUBPROCESS_DRAIN_GRACE_MS=) and then end the run with what
+the CLI wrote. The process left behind is not killed by that; it goes with
+the client, as described under the process group above.
+
 *** Failure messages: the exit status and the tail of stderr
 Every CLI run that fails with a non-zero exit, or is killed by a signal, ends its =GError= message with what the exit says, on every path (=chat_sync=, every subclass's =chat_async=, and the shared streaming reader) and for every CLI provider (claude-code, codex, grok-build, opencode, cursor, antigravity):
 
@@ -350,6 +378,7 @@ surface.
 | =ai_cli_client_resolve_executable()=    | Resolve the binary without running it — what =--dry-run= uses |
 | =ai_cli_client_format_exit_error()=     | Build the "exited with status N" message; prefers stderr, falls back to stdout; the detail is its last 4 KiB. The clients' own failures use the form in "Failure messages" |
 | =ai_cli_client_supports_fork()=         | Whether the class can resume a session as a copy (=AiCliClientClass.fork_support=) |
+| =ai_cli_client_set_base_environ()=      | The whole environment later CLIs start from, or =NULL= to inherit this process's. No effect on claude-tmux, whose claude is a child of the shared tmux server |
 | =ai_cli_client_set_cgroup()=            | Start later CLIs in a cgroup v2 directory, or =NULL= for this process's own |
 | Property accessors                      | =ai_cli_client_get/set_*= for each property above   |
 

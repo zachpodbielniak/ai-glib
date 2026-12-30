@@ -352,20 +352,21 @@ run_table(const Provider *provider, gboolean stream)
 	tserver_free(ts);
 }
 
-static void test_openai_chat(void) { run_table(&PROVIDERS[0], FALSE); }
-static void test_openai_stream(void) { run_table(&PROVIDERS[0], TRUE); }
-static void test_claude_chat(void) { run_table(&PROVIDERS[1], FALSE); }
-static void test_claude_stream(void) { run_table(&PROVIDERS[1], TRUE); }
-static void test_grok_chat(void) { run_table(&PROVIDERS[2], FALSE); }
-static void test_grok_stream(void) { run_table(&PROVIDERS[2], TRUE); }
-static void test_gemini_chat(void) { run_table(&PROVIDERS[3], FALSE); }
-static void test_gemini_stream(void) { run_table(&PROVIDERS[3], TRUE); }
-static void test_ollama_chat(void) { run_table(&PROVIDERS[4], FALSE); }
-static void test_ollama_stream(void) { run_table(&PROVIDERS[4], TRUE); }
+/* The table's rows are the registrations: naming each by its index once left
+ * the last of them unrun under another's name. */
+static void
+test_provider(gconstpointer data)
+{
+	guint which = GPOINTER_TO_UINT(data);
+
+	run_table(&PROVIDERS[which / 2], which % 2 == 1);
+}
 
 int
 main(int argc, char *argv[])
 {
+	guint i;
+
 	g_test_init(&argc, &argv, NULL);
 
 	/*
@@ -378,20 +379,14 @@ main(int argc, char *argv[])
 	g_log_set_always_fatal(G_LOG_LEVEL_ERROR | G_LOG_LEVEL_CRITICAL |
 	                       G_LOG_LEVEL_WARNING);
 
-	g_test_add_func("/ai-glib/http-malformed/openai/chat", test_openai_chat);
-	g_test_add_func("/ai-glib/http-malformed/openai/stream",
-	                test_openai_stream);
-	g_test_add_func("/ai-glib/http-malformed/claude/chat", test_claude_chat);
-	g_test_add_func("/ai-glib/http-malformed/claude/stream",
-	                test_claude_stream);
-	g_test_add_func("/ai-glib/http-malformed/grok/chat", test_grok_chat);
-	g_test_add_func("/ai-glib/http-malformed/grok/stream", test_grok_stream);
-	g_test_add_func("/ai-glib/http-malformed/gemini/chat", test_gemini_chat);
-	g_test_add_func("/ai-glib/http-malformed/gemini/stream",
-	                test_gemini_stream);
-	g_test_add_func("/ai-glib/http-malformed/ollama/chat", test_ollama_chat);
-	g_test_add_func("/ai-glib/http-malformed/ollama/stream",
-	                test_ollama_stream);
+	for (i = 0; i < 2 * G_N_ELEMENTS(PROVIDERS); i++)
+	{
+		g_autofree gchar *path = g_strdup_printf(
+			"/ai-glib/http-malformed/%s/%s", PROVIDERS[i / 2].name,
+			i % 2 == 1 ? "stream" : "chat");
+
+		g_test_add_data_func(path, GUINT_TO_POINTER(i), test_provider);
+	}
 
 	return g_test_run();
 }

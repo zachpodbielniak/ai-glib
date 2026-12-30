@@ -16,6 +16,7 @@ G_BEGIN_DECLS
 /**
  * ai_gui_approval_ask:
  * @parent: (nullable): the window to present over
+ * @who: (nullable): whose call it is, when not the session on screen's own
  * @tool_use: the call awaiting an answer
  *
  * Shows the call and waits for an answer.
@@ -31,8 +32,9 @@ G_BEGIN_DECLS
  */
 AiToolApproval
 ai_gui_approval_ask(
-	GtkWindow *parent,
-	AiToolUse *tool_use
+	GtkWindow   *parent,
+	const gchar *who,
+	AiToolUse   *tool_use
 );
 
 G_END_DECLS

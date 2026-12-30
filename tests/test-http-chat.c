@@ -499,6 +499,119 @@ test_claude_stream_deltas(void)
 	tserver_free(ts);
 }
 
+/*
+ * SSE as the spec allows it rather than as Anthropic happens to send it
+ * (VENTURE #913): `event:` and `data:` with no space after the colon, a
+ * content block started again before its stop (the unstopped ones are
+ * dropped, and under ASAN=1 must not leak), and an event whose data spans lines.
+ */
+static const gchar *claude_sse_loose_body =
+	"event:message_start\n"
+	"data:{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\","
+	"\"model\":\"claude-sonnet-5\",\"usage\":{\"input_tokens\":11}}}\n\n"
+	"event: content_block_start\n"
+	"data: {\"type\":\"content_block_start\",\"index\":0,"
+	"\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+	"event: content_block_delta\n"
+	"data: {\"type\":\"content_block_delta\",\"index\":0,"
+	"\"delta\":{\"type\":\"text_delta\",\"text\":\"lost\"}}\n\n"
+	"event: content_block_start\n"
+	"data: {\"type\":\"content_block_start\",\"index\":1,"
+	"\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"x\"}}\n\n"
+	"event: content_block_start\n"
+	"data: {\"type\":\"content_block_start\",\"index\":2,"
+	"\"content_block\":{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"y\"}}\n\n"
+	"event: content_block_start\n"
+	"data: {\"type\":\"content_block_start\",\"index\":3,"
+	"\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+	"event: content_block_delta\n"
+	"data: {\"type\":\"content_block_delta\",\"index\":3,"
+	"\"delta\":{\"type\":\"text_delta\",\"text\":\"kept\"}}\n\n"
+	"event: content_block_stop\n"
+	"data: {\"type\":\"content_block_stop\",\"index\":3}\n\n"
+	"event: message_delta\n"
+	"data: {\"type\":\"message_delta\",\n"
+	"data:  \"delta\":{\"stop_reason\":\"end_turn\"},\n"
+	"data:  \"usage\":{\"output_tokens\":7}}\n\n"
+	"event: message_stop\n"
+	"data: {\"type\":\"message_stop\"}\n\n";
+
+/*
+ * Data lines join with a newline, so a value split across two lines is
+ * not run together into another value: `1` and `2` are not `12`.
+ */
+static const gchar *claude_sse_split_body =
+	"event: message_start\n"
+	"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\","
+	"\"model\":\"claude-sonnet-5\",\"usage\":{\"input_tokens\":11}}}\n\n"
+	"event: content_block_start\n"
+	"data: {\"type\":\"content_block_start\",\"index\":0,"
+	"\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+	"event: content_block_delta\n"
+	"data: {\"type\":\"content_block_delta\",\"index\":0,"
+	"\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n"
+	"event: content_block_stop\n"
+	"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+	"event: message_delta\n"
+	"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1\n"
+	"data: 2}}\n\n"
+	"event: message_stop\n"
+	"data: {\"type\":\"message_stop\"}\n\n";
+
+static void
+test_claude_stream_loose_sse(void)
+{
+	TServer *ts = tserver_new();
+	g_autoptr(AiClaudeClient) client = NULL;
+	Turn *turn;
+	g_autofree gchar *text = NULL;
+	AiUsage *usage;
+
+	tserver_set_response_full(ts, SOUP_STATUS_OK, "text/event-stream",
+	                          claude_sse_loose_body);
+	client = make_claude(ts);
+	turn = stream_once(client, NULL);
+	g_assert_no_error(turn->error);
+	g_assert_nonnull(turn->response);
+
+	/* message_start was read, so the model is known */
+	g_assert_cmpstr(ai_response_get_model(turn->response), ==,
+	                "claude-sonnet-5");
+	/* the unstopped blocks are dropped; the stopped one is kept */
+	text = ai_response_get_text(turn->response);
+	g_assert_cmpstr(text, ==, "kept");
+	g_assert_false(ai_response_has_tool_use(turn->response));
+	/* the three-line message_delta was read */
+	usage = ai_response_get_usage(turn->response);
+	g_assert_nonnull(usage);
+	g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 7);
+	turn_free(turn);
+	tserver_free(ts);
+}
+
+static void
+test_claude_stream_split_data(void)
+{
+	TServer *ts = tserver_new();
+	g_autoptr(AiClaudeClient) client = NULL;
+	Turn *turn;
+	AiUsage *usage;
+
+	tserver_set_response_full(ts, SOUP_STATUS_OK, "text/event-stream",
+	                          claude_sse_split_body);
+	client = make_claude(ts);
+	turn = stream_once(client, NULL);
+	g_assert_no_error(turn->error);
+	g_assert_nonnull(turn->response);
+
+	/* "1\n2}}" is not JSON, so the event is dropped rather than misread */
+	usage = ai_response_get_usage(turn->response);
+	if (usage != NULL)
+		g_assert_cmpint(ai_usage_get_output_tokens(usage), !=, 12);
+	turn_free(turn);
+	tserver_free(ts);
+}
+
 /* ------------------------------------------------------------------ */
 /* Grok                                                                */
 /* ------------------------------------------------------------------ */
@@ -1565,6 +1678,10 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/http-chat/claude/stop-reason",
 	                test_claude_chat_stop_reason);
 	g_test_add_func("/ai-glib/http-chat/claude/stream", test_claude_stream_deltas);
+	g_test_add_func("/ai-glib/http-chat/claude/stream-loose-sse",
+	                test_claude_stream_loose_sse);
+	g_test_add_func("/ai-glib/http-chat/claude/stream-split-data",
+	                test_claude_stream_split_data);
 
 	g_test_add_func("/ai-glib/http-chat/grok/round-trip", test_grok_chat_round_trip);
 	g_test_add_func("/ai-glib/http-chat/grok/stream", test_grok_stream_deltas);

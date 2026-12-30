@@ -18,6 +18,33 @@
 #include "core/ai-json-util.h"
 
 /*
+ * At most %AI_HTTP_ERROR_EXCERPT bytes of @text, whitespace-stripped and
+ * always valid UTF-8: the result goes into GError messages, JSON replies
+ * and labels, none of which can hold half a character.  A cut steps back to
+ * the start of the character it lands in; bytes that were never UTF-8 (a
+ * proxy's Latin-1 page) become U+FFFD.
+ */
+static gchar *
+ai_http_error__clip(const gchar *text, gsize length)
+{
+    gchar *valid;
+
+    if (length > AI_HTTP_ERROR_EXCERPT)
+    {
+        guint back;
+
+        length = AI_HTTP_ERROR_EXCERPT;
+        for (back = 0;
+             back < 3 && length > 0 && ((guchar) text[length] & 0xC0) == 0x80;
+             back++)
+            length--;
+    }
+
+    valid = g_utf8_make_valid(text, (gssize) length);
+    return g_strstrip(valid);
+}
+
+/*
  * A bounded, whitespace-stripped copy of the raw body, used when the body
  * is not JSON or has no message in it. Returns NULL rather than an empty
  * string so callers have one thing to test.
@@ -30,8 +57,7 @@ ai_http_error__excerpt(const gchar *body, gsize body_len)
     if (body == NULL || body_len == 0)
         return NULL;
 
-    excerpt = g_strndup(body, MIN(body_len, (gsize) AI_HTTP_ERROR_EXCERPT));
-    g_strstrip(excerpt);
+    excerpt = ai_http_error__clip(body, body_len);
 
     if (excerpt[0] == '\0')
     {
@@ -101,9 +127,8 @@ ai_http_error_extract_message(
      * multi-kilobyte message and it should not become the error string.
      */
     {
-        gchar *out = g_strndup(msg, AI_HTTP_ERROR_EXCERPT);
+        gchar *out = ai_http_error__clip(msg, strlen(msg));
 
-        g_strstrip(out);
         if (out[0] == '\0')
         {
             g_free(out);
@@ -188,31 +213,120 @@ ai_http_error_set_from_bytes(
     ai_http_error_set(error, what, status, (const gchar *) data, len);
 }
 
+/* A failed streaming request whose body is being read. */
+typedef struct
+{
+    GTask       *task;
+    SoupMessage *msg;
+    guint        status;
+    gchar        buf[AI_HTTP_ERROR_EXCERPT * 2];
+} ErrorRead;
+
+static void
+on_error_body_read(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
+){
+    ErrorRead         *read = user_data;
+    g_autoptr(GError)  read_error = NULL;
+    GError            *error = NULL;
+    gssize             got;
+
+    got = g_input_stream_read_finish(G_INPUT_STREAM(source), result,
+                                     &read_error);
+
+    if (g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        error = g_steal_pointer(&read_error);
+    else
+        ai_http_error_set(&error, NULL, read->status,
+                          got > 0 ? read->buf : NULL,
+                          got > 0 ? (gsize) got : 0);
+
+    g_task_return_error(read->task, error);
+    g_object_unref(read->task);
+    g_clear_object(&read->msg);
+    g_free(read);
+}
+
 void
-ai_http_error_set_from_stream(
-    GError       **error,
-    const gchar   *what,
+ai_http_error_return_from_stream(
+    GTask         *task,
     guint          status,
+    SoupMessage   *msg,
     GInputStream  *stream,
     GCancellable  *cancellable
 ){
-    gchar   buf[AI_HTTP_ERROR_EXCERPT * 2];
-    gssize  got = 0;
+    ErrorRead *read;
 
-    /*
-     * One read, not a drain. The body of an error response is small and
-     * has already arrived by the time the status line has been parsed,
-     * so a single read gets all of it in practice; looping to EOF would
-     * hand a server that sends a byte and stalls the ability to block
-     * this path indefinitely. A truncated message still names the
-     * problem, which is the whole point.
-     */
-    if (stream != NULL)
+    if (stream == NULL)
     {
-        got = g_input_stream_read(stream, buf, sizeof buf, cancellable, NULL);
-        if (got < 0)
-            got = 0;
+        GError *error = NULL;
+
+        ai_http_error_set(&error, NULL, status, NULL, 0);
+        g_task_return_error(task, error);
+        return;
     }
 
-    ai_http_error_set(error, what, status, got > 0 ? buf : NULL, (gsize) got);
+    read = g_new0(ErrorRead, 1);
+    read->task = g_object_ref(task);
+    read->msg = msg != NULL ? g_object_ref(msg) : NULL;
+    read->status = status;
+    g_input_stream_read_async(stream, read->buf, sizeof read->buf,
+                              G_PRIORITY_DEFAULT, cancellable,
+                              on_error_body_read, read);
+}
+
+gboolean
+ai_http_error_set_from_event(
+    GError      **error,
+    const gchar  *payload
+){
+    /* The statuses Anthropic documents for its error types. */
+    static const struct { const gchar *type; guint status; } types[] = {
+        { "invalid_request_error", 400 },
+        { "authentication_error",  401 },
+        { "permission_error",      403 },
+        { "not_found_error",       404 },
+        { "rate_limit_error",      429 },
+        { "rate_limit_exceeded",   429 },
+        { "overloaded_error",      529 },
+    };
+    g_autoptr(JsonParser) parser = NULL;
+    JsonObject *envelope;
+    JsonObject *detail;
+    guint       status = 500;
+    gint64      code;
+    guint       i;
+
+    if (payload == NULL || strstr(payload, "\"error\"") == NULL)
+        return FALSE;
+
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, payload, -1, NULL))
+        return FALSE;
+
+    envelope = ai_json_root_object(parser);
+    if (ai_json_get_node(envelope, "error") == NULL)
+        return FALSE;
+
+    detail = ai_json_get_object(envelope, "error");
+    code = ai_json_get_int(detail, "code", 0);
+    if (code >= 400 && code < 600)
+    {
+        status = (guint) code;
+    }
+    else
+    {
+        const gchar *type = ai_json_get_string(detail, "type", NULL);
+
+        for (i = 0; i < G_N_ELEMENTS(types); i++)
+        {
+            if (g_strcmp0(type, types[i].type) == 0)
+                status = types[i].status;
+        }
+    }
+
+    ai_http_error_set(error, NULL, status, payload, strlen(payload));
+    return TRUE;
 }

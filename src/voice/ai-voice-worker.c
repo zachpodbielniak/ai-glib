@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "voice/ai-voice-worker-private.h"
 #include "model/ai-text-content.h"
+#include "convenience/ai-tool-executor-private.h"
+
+/* How long a stopped worker waits for replies to calls its last turn
+ * abandoned; see wait_for_abandoned_replies(). */
+#define WORKER_REPLY_WAIT_US (30 * G_USEC_PER_SEC)
 
 /* The existing executor contains synchronous tools. Keep the entire
  * conversation and brigade on one persistent private context, never on the
@@ -281,6 +286,40 @@ command(AiVoiceWorker *w, guint operation, const gchar *text, GCancellable *canc
 	g_source_attach(source, w->context);
 	g_source_unref(source);
 }
+static gboolean
+reply_wait_expired(gpointer data)
+{
+	*(gboolean *)data = TRUE;
+	return G_SOURCE_REMOVE;
+}
+/* A stop cancels the turn, and the executor abandons a provider call it
+ * was waiting on rather than wait for it (run_context_cancelled_idle()).
+ * The reply still comes, and it completes onto this thread's context.
+ * The worker used to drop that context as soon as the loop quit, so a late
+ * reply attached its GTask completion to a context nobody held: context,
+ * source and task kept each other alive, with the provider, the response
+ * and the run under them -- 1445 bytes per stopped call in
+ * test-voice-session under ASan (VENTURE #837).  So the thread stays,
+ * dispatching, until every reply is in and dropped, or until the bound:
+ * a provider that ignores its cancellable and never answers keeps nothing
+ * but this thread waiting, and then leaks what it always did. */
+static void
+wait_for_abandoned_replies(AiVoiceWorker *w)
+{
+	AiToolExecutor *executor = ai_conversation_get_executor(w->conversation);
+	gboolean expired = FALSE;
+	GSource *deadline;
+
+	if (ai_tool_executor_get_pending_replies(executor) == 0)
+		return;
+	deadline = g_timeout_source_new((guint)(WORKER_REPLY_WAIT_US / 1000));
+	g_source_set_callback(deadline, reply_wait_expired, &expired, NULL);
+	g_source_attach(deadline, w->context);
+	while (!expired && ai_tool_executor_get_pending_replies(executor) > 0)
+		g_main_context_iteration(w->context, TRUE);
+	g_source_destroy(deadline);
+	g_source_unref(deadline);
+}
 static gpointer
 worker_main(gpointer data)
 {
@@ -295,6 +334,7 @@ worker_main(gpointer data)
 	g_signal_handlers_disconnect_by_data(w->conversation, w);
 	g_signal_handlers_disconnect_by_data(ai_conversation_get_executor(w->conversation),
 										 w);
+	wait_for_abandoned_replies(w);
 	while (g_main_context_pending(w->context))
 		g_main_context_iteration(w->context, FALSE);
 	g_main_context_pop_thread_default(w->context);

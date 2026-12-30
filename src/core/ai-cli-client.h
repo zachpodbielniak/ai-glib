@@ -109,10 +109,16 @@ G_DECLARE_DERIVABLE_TYPE(AiCliClient, ai_cli_client, AI, CLI_CLIENT, GObject)
  *   this particular CLI takes one
  * @endpoint_kinds: the #AiAgentEndpoint kinds this class accepts
  * @check_exit_status: whether streaming requires a successful process exit
+ *   even after a complete answer.  Without it a failed exit is still a
+ *   failed run unless @parse_stream_events gave the response a stop reason,
+ *   which is how a parser says it read the CLI's own end of the turn
  * @searches_tools: whether the CLI searches its MCP tools itself instead of
  *   loading every tool's schema up front
  * @config_dir_env: the variables a config directory sets, or %NULL when this
  *   CLI cannot run under a separate account
+ * @session_id_is_text: whether a session id reaches this CLI only inside its
+ *   protocol, so that ai_cli_session_id_is_text() is what one must be and not
+ *   ai_cli_session_id_is_valid().  Since: 0.28.0
  * @fork_support: whether this CLI can resume a session as a copy, which
  *   decides whether #AiCliClient:fork-session is accepted.  The classes that
  *   set %AI_CLI_FORK_SUPPORT_AT_END, and the CLI version whose `--help` it
@@ -260,6 +266,39 @@ struct _AiCliClientClass
      * LP64 (0.19.0 is a minor bump).  Since: 0.19.0
      */
     gboolean can_disable_tools;
+
+    /*
+     * Whether this CLI honours #AiCliClient:confine-tools: its own shell,
+     * file and web-fetch tools can be taken away by its own flags while
+     * MCP tools stay.  FALSE unless a class sets it; a FALSE class
+     * refuses to run with confine-tools set.  It sits in the padding
+     * after can_disable_tools on LP64 targets.  Since: 0.23.0
+     */
+    gboolean can_confine_tools;
+
+    /*
+     * Why a class that cannot confine its tools cannot, as a sentence for
+     * a person (static).  Read through
+     * ai_cli_client_get_confine_tools_refusal().  Appended, so the class
+     * grows by a word on LP64 (0.23.0 is a minor bump).  Since: 0.23.0
+     */
+    const gchar *confine_tools_refusal;
+
+    /*
+     * Whether a session id goes to this CLI inside its protocol and never
+     * in a command line: any text ai_cli_session_id_is_text() takes will
+     * do.  Appended, so the class grows by a word on LP64.  Since: 0.28.0
+     */
+    gboolean session_id_is_text;
+
+    /*
+     * Whether an #AiImageContent in the newest message reaches the model
+     * as a picture.  FALSE unless a class sets it; a FALSE class tells
+     * the model only that there was one, so a host has to say where the
+     * file is.  It sits in the padding after session_id_is_text on
+     * LP64 targets.  Since: 0.30.0
+     */
+    gboolean takes_images;
 };
 
 AiConfig *
@@ -270,6 +309,36 @@ ai_cli_client_can_disable_tools(AiCliClient *self);
 
 gboolean
 ai_cli_client_get_tools_disabled(AiCliClient *self);
+
+gboolean
+ai_cli_client_can_confine_tools(AiCliClient *self);
+
+const gchar *
+ai_cli_client_get_confine_tools_refusal(AiCliClient *self);
+
+gboolean
+ai_cli_client_get_confine_tools(AiCliClient *self);
+
+void
+ai_cli_client_set_confine_tools(
+    AiCliClient *self,
+    gboolean     confine
+);
+
+const gchar *
+ai_cli_client_get_exclusive_mcp_config(AiCliClient *self);
+
+void
+ai_cli_client_set_exclusive_mcp_config(
+    AiCliClient *self,
+    const gchar *path
+);
+
+AiUsage *
+ai_cli_client_steal_failed_usage(
+    AiCliClient *self,
+    gint64      *cost_micros
+);
 
 void
 ai_cli_client_set_tools_disabled(
@@ -371,6 +440,9 @@ gboolean
 ai_cli_client_searches_tools(AiCliClient *self);
 
 gboolean
+ai_cli_client_takes_images(AiCliClient *self);
+
+gboolean
 ai_cli_client_supports_fork(AiCliClient *self);
 
 gboolean
@@ -390,6 +462,26 @@ ai_cli_client_set_executable_path(
     AiCliClient *self,
     const gchar *path
 );
+
+/**
+ * AI_CLI_SESSION_ID_MAX:
+ *
+ * The longest session id ai_cli_session_id_is_valid() accepts, in bytes.
+ */
+#define AI_CLI_SESSION_ID_MAX (128)
+
+gboolean
+ai_cli_session_id_is_valid(const gchar *session_id);
+
+/**
+ * AI_CLI_SESSION_ID_TEXT_MAX:
+ *
+ * The longest session id ai_cli_session_id_is_text() accepts, in bytes.
+ */
+#define AI_CLI_SESSION_ID_TEXT_MAX (1024)
+
+gboolean
+ai_cli_session_id_is_text(const gchar *session_id);
 
 const gchar *
 ai_cli_client_get_session_id(AiCliClient *self);

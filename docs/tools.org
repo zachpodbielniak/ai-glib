@@ -199,7 +199,8 @@ built-in rather than a callback registered with
 overrides it). The built-ins touch only the filesystem, subprocesses and the
 network, so a host can run them on a worker thread; a registered callback
 may need the host's own thread. cmacs uses it to run =glob=, =grep= and
-=bash= off the editor's command loop.
+=bash= off the editor's command loop. Do not do that with =task= when
+=approval-requested= is connected: the agent asks on the thread it runs on.
 
 ** ls
 | Parameter | Type   | Required | Default           |
@@ -296,9 +297,30 @@ that does not exist cannot.
 An agent that declares no =tools:= inherits the parent's full set, which
 is what claude-code does and what the files on disk assume.
 
+Either way the child has no tool the parent lacks, and a built-in the host
+replaced with =ai_tool_executor_register_callback()= is the host's version
+in the child too. The host's other callbacks are not passed on.
+
 The child inherits the parent's working directory, resource registry,
-search provider and approval policy. A subagent that ignored a =DENY=
-policy would be a way around it.
+search provider and features.
+
+*** An agent asks for approval like its parent
+A child has no approval of its own: =approval-policy= on it is =DEFAULT=,
+which passes each question to the executor that started it. That one emits
+=approval-requested=, and falls back to its own policy, exactly as if its own
+model had made the call; =ai_tool_executor_get_approval_agent()= names the
+agent inside the handler. Saying yes to =task= or =agent_spawn= is not a yes to
+what the agent then does.
+
+- =ALLOW_ALWAYS= given to an agent lasts for that agent's run. One given to
+  the parent covers its agents while the parent's run lasts.
+- =DENY_ALL= given to a =task= agent ends the parent's turn as well. Given to
+  a background agent it ends that agent.
+- A background agent may ask between turns, or while another question is open.
+- Once the parent executor is gone, a background agent's calls are refused if
+  somebody was connected when it started, and follow the policy otherwise.
+- An agent on a CLI provider (=provider: claude-code=) runs that CLI's own
+  tools under that CLI's own permissions, which nobody is asked about here.
 
 *** Recursion is capped
 =AI_TOOL_EXECUTOR_MAX_TASK_DEPTH= (2). A subagent delegating to a

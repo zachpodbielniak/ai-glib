@@ -265,7 +265,8 @@ efforts_add_range(
  *   `phi4-reasoning`, `granite3.3`, `deepseek-v3.1`) take low (thinking
  *   off) and high (thinking on); anything else takes none.
  * - Claude: every model from `claude-3-7` on takes low to max, as a
- *   thinking budget; older models take none.
+ *   thinking budget up to 4.6 and as `output_config.effort` from Opus 4.7
+ *   on; older models take none.
  * - OpenAI: the `o1`, `o3`, `o4` and `gpt-5` families take low, medium
  *   and high; other models take none.
  * - Grok: `grok-3-mini` takes low and high; other models take none.

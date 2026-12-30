@@ -28,6 +28,7 @@ struct _AiMediaJob
 	GPtrArray       *result_urls;   /* NULL-terminated, of gchar * */
 	GPtrArray       *result_names;  /* NULL-terminated, of gchar *, unique */
 	GHashTable      *named_results; /* name -> URL */
+	JsonNode        *output;        /* the service's own result, or NULL */
 	gint64           cost_micro_usd;
 	gint64           credits;
 	gchar           *expires_at;
@@ -125,6 +126,7 @@ ai_media_job_finalize(GObject *object)
 	g_clear_pointer(&self->result_urls, g_ptr_array_unref);
 	g_clear_pointer(&self->result_names, g_ptr_array_unref);
 	g_clear_pointer(&self->named_results, g_hash_table_unref);
+	g_clear_pointer(&self->output, json_node_unref);
 	g_clear_pointer(&self->expires_at, g_free);
 
 	G_OBJECT_CLASS(ai_media_job_parent_class)->finalize(object);
@@ -399,6 +401,48 @@ ai_media_job_get_result_url(
 	g_return_val_if_fail(name != NULL, NULL);
 
 	return g_hash_table_lookup(self->named_results, name);
+}
+
+/**
+ * ai_media_job_get_output:
+ * @self: an #AiMediaJob
+ *
+ * A finished job's result as the service wrote it, for what a file URL
+ * cannot say: Meshy's printability verdict, a rigging check's reasons, a
+ * part count.  The members are the service's, not ai-glib's; files are
+ * easier to reach with ai_media_job_get_result_url().  Not every service
+ * sets it.
+ *
+ * Returns: (transfer none) (nullable): the output, not to be modified, or
+ *   %NULL if the service gave none
+ */
+JsonNode *
+ai_media_job_get_output(AiMediaJob *self)
+{
+	g_return_val_if_fail(AI_IS_MEDIA_JOB(self), NULL);
+
+	return self->output;
+}
+
+/**
+ * ai_media_job_set_output:
+ * @self: an #AiMediaJob
+ * @output: (transfer none) (nullable): the service's result, or %NULL
+ *
+ * Records the result as the service wrote it.  The node is copied.
+ */
+void
+ai_media_job_set_output(
+	AiMediaJob *self,
+	JsonNode   *output
+){
+	JsonNode *copy;
+
+	g_return_if_fail(AI_IS_MEDIA_JOB(self));
+
+	copy = (output != NULL) ? json_node_copy(output) : NULL;
+	g_clear_pointer(&self->output, json_node_unref);
+	self->output = copy;
 }
 
 /**

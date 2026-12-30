@@ -56,4 +56,12 @@ ai_opencode_client_build_argv(
  */
 #define AI_OPENCODE_NO_TOOLS_AGENT_PREFIX "ai-glib-no-tools-"
 
+/*
+ * The agent a confined run (#AiCliClient:confine-tools) is started as:
+ * this prefix and 32 random hex digits, defined in the spawn's
+ * OPENCODE_CONFIG_CONTENT with the shell, file and fetch tools off and
+ * denied and every MCP tool left alone.  Since: 0.23.0
+ */
+#define AI_OPENCODE_CONFINED_AGENT_PREFIX "ai-glib-confined-"
+
 G_END_DECLS

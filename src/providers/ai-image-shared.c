@@ -50,7 +50,8 @@ ai_image_shared_status_to_error (
     {
         gsize len = MIN (body_len, (gsize) AI_IMAGE_SHARED_ERROR_EXCERPT);
 
-        excerpt = g_strndup (body, len);
+        /* The cut may fall inside a character; an error message is text. */
+        excerpt = g_utf8_make_valid (body, (gssize) len);
         g_strstrip (excerpt);
     }
 

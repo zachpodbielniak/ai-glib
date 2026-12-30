@@ -29,7 +29,9 @@ ai_session_limit_looks_synthetic(const gchar *model,
 }
 
 /*
- * Reads "6:50pm" or "6:50 PM" or "18:50" into minutes since midnight.
+ * Reads "6:50pm" or "6:50 PM" or "18:50" or "1am" into minutes since
+ * midnight.  Claude Code leaves the minutes out on the hour; without them
+ * it takes the am or pm to make a number a time.
  *
  * Returns -1 when the cursor is not on a time at all, which is how the
  * caller distinguishes "resets" appearing in some other sentence from a
@@ -47,21 +49,32 @@ parse_clock(const gchar *at, const gchar **end_out)
     if (end == at || hour < 0 || hour > 23)
         return -1;
 
-    if (*end != ':')
-        return -1;
+    if (*end == ':') {
+        at = end + 1;
+        minute = g_ascii_strtoll(at, &end, 10);
 
-    at = end + 1;
-    minute = g_ascii_strtoll(at, &end, 10);
+        if (end == at || minute < 0 || minute > 59)
+            return -1;
 
-    if (end == at || minute < 0 || minute > 59)
-        return -1;
+        /* (end - at) rather than a digit count: "6:5" is not a time. */
+        if (end - at != 2)
+            return -1;
 
-    /* (end - at) rather than a digit count: "6:5" is not a time. */
-    if (end - at != 2)
-        return -1;
+        while (*end == ' ')
+            end++;
+    } else {
+        minute = 0;
 
-    while (*end == ' ')
-        end++;
+        while (*end == ' ')
+            end++;
+
+        /* "resets 5 minutes" and "resets 5 amounts" are not times. */
+        if (hour < 1 || hour > 12 ||
+            (g_ascii_strncasecmp(end, "am", 2) != 0 &&
+             g_ascii_strncasecmp(end, "pm", 2) != 0) ||
+            g_ascii_isalnum(end[2]))
+            return -1;
+    }
 
     if (g_ascii_strncasecmp(end, "pm", 2) == 0) {
         /*
@@ -329,13 +342,17 @@ parse_duration(const gchar *at, gboolean bare_is_seconds, gint64 *seconds_out)
 }
 
 /*
- * codex's dated form, "Sep 5th, 2025 3:45 PM" (core/src/error.rs,
- * format "%b %-d{suffix}, %Y %-I:%M %p", in the local zone).  A reset
- * that is not today carries its date, so it is used as written rather
- * than as the next occurrence.
+ * A reset that is not today carries its date, so it is used as written
+ * rather than as the next occurrence:
+ *
+ *   codex        "Sep 5th, 2025 3:45 PM" (core/src/error.rs, format
+ *                "%b %-d{suffix}, %Y %-I:%M %p", in the local zone)
+ *   claude-code  "Dec 29, 1:30am (America/New_York)", and with a year when
+ *                it is not this one, "Jan 1, 2027, 1pm (America/New_York)"
+ *                (2.1.355)
  */
 static gboolean
-parse_dated_reset(const gchar *at, gint64 *reset_out)
+parse_dated_reset(const gchar *at, gint64 now, gint64 *reset_out)
 {
     static const gchar *months[] = {
         "jan", "feb", "mar", "apr", "may", "jun",
@@ -346,6 +363,7 @@ parse_dated_reset(const gchar *at, gint64 *reset_out)
     gint64 year;
     gint minutes;
     gchar *end = NULL;
+    const gchar *after_clock = NULL;
     guint i;
     g_autoptr(GTimeZone) zone = NULL;
     g_autoptr(GDateTime) when = NULL;
@@ -379,20 +397,47 @@ parse_dated_reset(const gchar *at, gint64 *reset_out)
 
     year = g_ascii_strtoll(at, &end, 10);
 
-    if (end == at || year < 1970 || year > 9999)
+    if (end == at)
         return FALSE;
 
-    at = end;
+    if (year >= 1970 && year <= 9999 && *end != ':') {
+        at = end;
 
-    while (*at == ' ' || *at == ',')
-        at++;
+        while (*at == ' ' || *at == ',')
+            at++;
+    } else {
+        /* That was the clock's hour: the date has no year. */
+        year = 0;
+    }
 
-    minutes = parse_clock(at, NULL);
+    minutes = parse_clock(at, &after_clock);
 
     if (minutes < 0)
         return FALSE;
 
-    zone = g_time_zone_new_local();
+    zone = parse_zone(after_clock);
+
+    if (year == 0) {
+        g_autoptr(GDateTime) now_utc = g_date_time_new_from_unix_utc(now);
+        g_autoptr(GDateTime) in_zone = now_utc != NULL
+            ? g_date_time_to_timezone(now_utc, zone) : NULL;
+
+        if (in_zone == NULL)
+            return FALSE;
+
+        year = g_date_time_get_year(in_zone);
+
+        /*
+         * The year nearest to now.  January read in December is next
+         * year's; yesterday read today is a limit that is over, and not
+         * one to wait a year for.
+         */
+        if (month - g_date_time_get_month(in_zone) < -6)
+            year++;
+        else if (month - g_date_time_get_month(in_zone) > 6)
+            year--;
+    }
+
     when = g_date_time_new(zone, (gint)year, month, (gint)day,
                            minutes / 60, minutes % 60, 0.0);
 
@@ -437,7 +482,8 @@ ai_session_limit_parse_reset(const gchar *text,
     if (text == NULL)
         return FALSE;
 
-    /* claude-code: "resets 6:50pm (America/New_York)". */
+    /* claude-code: "resets 6:50pm (America/New_York)", "resets 1am (...)",
+     * "resets Dec 29, 1am (...)". */
     for (at = find_ci(text, "resets"); at != NULL;
          at = find_ci(at + 1, "resets")) {
         const gchar *clock = at + strlen("resets");
@@ -445,7 +491,8 @@ ai_session_limit_parse_reset(const gchar *text,
         while (*clock == ' ')
             clock++;
 
-        if (parse_clock_reset(clock, now, reset_out))
+        if (parse_clock_reset(clock, now, reset_out) ||
+            parse_dated_reset(clock, now, reset_out))
             return TRUE;
     }
 
@@ -458,7 +505,7 @@ ai_session_limit_parse_reset(const gchar *text,
             when++;
 
         if (parse_clock_reset(when, now, reset_out) ||
-            parse_dated_reset(when, reset_out))
+            parse_dated_reset(when, now, reset_out))
             return TRUE;
     }
 

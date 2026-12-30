@@ -25,6 +25,7 @@ struct _AiResponse
     AiUsage      *usage;
     gint64        cost_micros;    /* -1 when the provider reported none */
     gint64        session_cost_micros;
+    gboolean      stop_hook_capped;
     GList        *content_blocks; /* List of AiContentBlock */
 };
 
@@ -39,6 +40,7 @@ enum
     PROP_ID,
     PROP_MODEL,
     PROP_STOP_REASON,
+    PROP_STOP_HOOK_CAPPED,
     N_PROPS
 };
 
@@ -77,6 +79,9 @@ ai_response_get_property(
         case PROP_STOP_REASON:
             g_value_set_enum(value, self->stop_reason);
             break;
+        case PROP_STOP_HOOK_CAPPED:
+            g_value_set_boolean(value, self->stop_hook_capped);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
@@ -104,6 +109,9 @@ ai_response_set_property(
             break;
         case PROP_STOP_REASON:
             self->stop_reason = g_value_get_enum(value);
+            break;
+        case PROP_STOP_HOOK_CAPPED:
+            self->stop_hook_capped = g_value_get_boolean(value);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -159,6 +167,23 @@ ai_response_class_init(AiResponseClass *klass)
                           AI_STOP_REASON_NONE,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+    /**
+     * AiResponse:stop-hook-capped:
+     *
+     * Whether the CLI ended a turn of this run itself, because a Stop
+     * hook had refused as many drafts in a row as it allows.  See
+     * ai_response_get_stop_hook_capped().
+     *
+     * Since: 0.25.9
+     */
+    properties[PROP_STOP_HOOK_CAPPED] =
+        g_param_spec_boolean("stop-hook-capped",
+                             "Stop Hook Capped",
+                             "Whether a Stop hook refused every draft "
+                             "until the CLI ended the turn",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
     g_object_class_install_properties(object_class, N_PROPS, properties);
 }
 
@@ -172,6 +197,7 @@ ai_response_init(AiResponse *self)
     /* -1 rather than 0: a turn nobody priced is unknown, not free. */
     self->cost_micros = -1;
     self->session_cost_micros = -1;
+    self->stop_hook_capped = FALSE;
     self->content_blocks = NULL;
 }
 
@@ -343,6 +369,53 @@ ai_response_set_session_cost_micros(
     g_return_if_fail(AI_IS_RESPONSE(self));
 
     self->session_cost_micros = session_cost_micros;
+}
+
+/**
+ * ai_response_get_stop_hook_capped:
+ * @self: an #AiResponse
+ *
+ * Whether the CLI ended a turn of this run itself, because a Stop hook
+ * had refused as many drafts in a row as it allows (Claude Code's
+ * CLAUDE_CODE_STOP_HOOK_BLOCK_CAP, nine by default).  Only
+ * #AiClaudeCodeClient reports it.
+ *
+ * It says how a turn ended, not that there is no reply.  With
+ * #AiClaudeCodeClient:drop-refused-drafts a capped turn adds no text, so
+ * a response that is capped and has none is a turn whose every draft was
+ * refused.  Text it does have was accepted, in another turn of the same
+ * run.  With refused drafts kept they are the text, as always.
+ *
+ * Returns: %TRUE if the hook's refusals ended a turn
+ *
+ * Since: 0.25.9
+ */
+gboolean
+ai_response_get_stop_hook_capped(AiResponse *self)
+{
+    g_return_val_if_fail(AI_IS_RESPONSE(self), FALSE);
+
+    return self->stop_hook_capped;
+}
+
+/**
+ * ai_response_set_stop_hook_capped:
+ * @self: an #AiResponse
+ * @stop_hook_capped: whether a Stop hook's refusals ended a turn
+ *
+ * Records that the CLI ended a turn itself after a Stop hook refused too
+ * many drafts in a row.  For the client that parses the run.
+ *
+ * Since: 0.25.9
+ */
+void
+ai_response_set_stop_hook_capped(
+    AiResponse *self,
+    gboolean    stop_hook_capped
+){
+    g_return_if_fail(AI_IS_RESPONSE(self));
+
+    self->stop_hook_capped = !!stop_hook_capped;
 }
 
 /**

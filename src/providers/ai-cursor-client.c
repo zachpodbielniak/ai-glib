@@ -678,8 +678,7 @@ ai_cursor_client_build_argv(
 	session_id = ai_cli_client_get_session_id(client);
 	if (persist && session_id != NULL && session_id[0] != '\0')
 	{
-		g_ptr_array_add(args, g_strdup("--resume"));
-		g_ptr_array_add(args, g_strdup(session_id));
+		g_ptr_array_add(args, g_strconcat("--resume=", session_id, NULL));
 	}
 	else if (persist && self->continue_session)
 	{
@@ -1305,6 +1304,15 @@ ai_cursor_client_class_init(AiCursorClientClass *klass)
 	cli_class->spawn               = ai_cursor_client_spawn;
 	cli_class->build_argv          = ai_cursor_client_build_argv;
 	/*
+	 * can_confine_tools stays FALSE: the same as tools off -- cursor-agent
+	 * has no switch that removes its shell or file tools, and its tool
+	 * list is chosen by Cursor's server.  Cursor's CLI was folded into
+	 * Grok Build (2026-11); run such an agent on grok-build instead.
+	 */
+	cli_class->confine_tools_refusal =
+		"cursor-agent has no switch that takes its shell and file tools "
+		"away (its tool list is chosen by Cursor's server); use grok-build";
+	/*
 	 * can_disable_tools stays FALSE: cursor-agent 2026.08.25 has no
 	 * tools-off switch (its --print help: "Has access to all tools,
 	 * including write and shell"; --mode ask is read-only, not
@@ -1534,6 +1542,7 @@ typedef struct
 	GTask          *task;
 	GSubprocess    *subprocess;
 	gchar          *tool_summary;
+	AiResponse     *original;   /* the turn, which was paid for */
 } RetryAsyncData;
 
 static void
@@ -1543,6 +1552,7 @@ retry_async_data_free(RetryAsyncData *data)
 	g_clear_object(&data->client);
 	g_clear_object(&data->subprocess);
 	g_free(data->tool_summary);
+	g_clear_object(&data->original);
 	g_slice_free(RetryAsyncData, data);
 }
 
@@ -1565,6 +1575,13 @@ on_retry_communicate_complete(
 	{
 		/* Cancelling communication closes pipes but does not terminate the child. */
 		g_subprocess_force_exit(G_SUBPROCESS(source));
+		/* Stopped by the caller: that is the answer, not a summary. */
+		if (g_cancellable_is_cancelled(g_task_get_cancellable(data->task)))
+		{
+			g_task_return_error(data->task, g_steal_pointer(&error));
+			retry_async_data_free(data);
+			return;
+		}
 		goto fallback;
 	}
 
@@ -1578,6 +1595,8 @@ on_retry_communicate_complete(
 	if (response != NULL &&
 	    ai_response_get_content_blocks(response) != NULL)
 	{
+		/* The turn it sums up was paid for as well. */
+		ai_cli_response_add_first_run(response, data->original);
 		g_task_return_pointer(data->task, response, g_object_unref);
 		retry_async_data_free(data);
 		return;
@@ -1589,14 +1608,8 @@ fallback:
 	g_clear_error(&error);
 	g_debug("cursor: re-prompt failed, using tool summary as fallback");
 
-	response = ai_response_new("",
-		ai_cli_client_get_model(AI_CLI_CLIENT(data->client)));
-	{
-		g_autoptr(AiTextContent) tc = ai_text_content_new(data->tool_summary);
-		ai_response_add_content_block(response,
-			(AiContentBlock *)g_steal_pointer(&tc));
-	}
-	ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+	response = ai_cli_response_with_summary(data->original,
+	                                        data->tool_summary);
 	g_task_return_pointer(data->task, response, g_object_unref);
 	retry_async_data_free(data);
 }
@@ -1631,8 +1644,7 @@ build_retry_argv(
 	g_ptr_array_add(rargs, g_strdup("--model"));
 	g_ptr_array_add(rargs, g_steal_pointer(&model_arg));
 	emit_session_args(client, rargs);
-	g_ptr_array_add(rargs, g_strdup("--resume"));
-	g_ptr_array_add(rargs, g_strdup(sid));
+	g_ptr_array_add(rargs, g_strconcat("--resume=", sid, NULL));
 	g_ptr_array_add(rargs, NULL);
 
 	*out_stdin = g_strdup(
@@ -1646,17 +1658,10 @@ build_retry_argv(
 static void
 retry_could_not_start(RetryAsyncData *retry)
 {
-	AiResponse *response;
-	g_autoptr(AiTextContent) tc = NULL;
-
 	g_debug("cursor: re-prompt could not start, using fallback text");
-	response = ai_response_new("",
-		ai_cli_client_get_model(AI_CLI_CLIENT(retry->client)));
-	tc = ai_text_content_new(retry->tool_summary);
-	ai_response_add_content_block(response,
-		(AiContentBlock *)g_steal_pointer(&tc));
-	ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
-	g_task_return_pointer(retry->task, response, g_object_unref);
+	g_task_return_pointer(retry->task,
+		ai_cli_response_with_summary(retry->original, retry->tool_summary),
+		g_object_unref);
 	retry_async_data_free(retry);
 }
 
@@ -1707,8 +1712,8 @@ on_retry_prepared(
 		ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
 
 	ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
-					     NULL, on_retry_communicate_complete,
-					     retry);
+					     g_task_get_cancellable(retry->task),
+					     on_retry_communicate_complete, retry);
 }
 
 /*
@@ -1721,7 +1726,8 @@ static gboolean
 attempt_text_retry(
 	AiCursorClient *client,
 	GTask          *task,
-	const gchar    *tool_summary
+	const gchar    *tool_summary,
+	AiResponse     *response
 ){
 	RetryAsyncData *retry;
 	const gchar *sid;
@@ -1734,6 +1740,7 @@ attempt_text_retry(
 	retry->client       = g_object_ref(client);
 	retry->task         = task;
 	retry->tool_summary = g_strdup(tool_summary);
+	retry->original     = g_object_ref(response);
 
 	ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
 					 NULL, g_task_get_cancellable(task),
@@ -1794,7 +1801,8 @@ on_chat_communicate_complete(
 			    data->client->last_tool_summary != NULL)
 			{
 				if (attempt_text_retry(data->client, data->task,
-						       data->client->last_tool_summary))
+						       data->client->last_tool_summary,
+						       response))
 				{
 					g_object_unref(response);
 					data->task = NULL;

@@ -9,6 +9,8 @@
 
 #include "config.h"
 
+#include <string.h>
+
 #include "providers/ai-claude-client.h"
 #include "core/ai-json-util.h"
 #include "core/ai-error.h"
@@ -107,15 +109,56 @@ ai_claude_client_set_property(
     }
 }
 
+/* The most output tokens an adaptive-thinking model may be asked for. */
+#define CLAUDE_ADAPTIVE_MAX_TOKENS (128000)
+
 /*
- * claude_thinking_budget:
+ * claude_model_is_adaptive:
  *
- * The `thinking.budget_tokens` for an effort level.  The API's floor is
- * 1024, and the budget counts against max_tokens, so the caller raises
- * max_tokens above it (claude_effective_max_tokens()).
+ * Whether @model decides for itself how much to think.  Claude Opus 4.7
+ * and 4.8 and every model of the Claude 5 generation take an effort level
+ * and refuse, with a 400, both `thinking.budget_tokens` and a temperature
+ * other than 1.  The models up to 4.6 take a budget.
+ *
+ * The older models are the ones listed, so a Claude released after this
+ * was written is treated as a new one.  A name that is not Claude's (a
+ * compatible server behind another base URL) keeps the budget.
+ */
+static gboolean
+claude_model_is_adaptive(const gchar *model)
+{
+    static const gchar *const budget_models[] = {
+        "claude-2", "claude-instant", "claude-3",
+        "claude-opus-4", "claude-sonnet-4", "claude-haiku-4", NULL
+    };
+    const gchar *name;
+    guint i;
+
+    /* A gateway may put something in front: "anthropic/claude-...". */
+    name = model != NULL ? strstr(model, "claude-") : NULL;
+    if (name == NULL)
+        return FALSE;
+    if (g_str_has_prefix(name, "claude-opus-4-7") ||
+        g_str_has_prefix(name, "claude-opus-4-8"))
+        return TRUE;
+    for (i = 0; budget_models[i] != NULL; i++)
+    {
+        if (g_str_has_prefix(name, budget_models[i]))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/*
+ * claude_thinking_tokens:
+ *
+ * How many tokens of thinking to allow for at an effort level: the
+ * `thinking.budget_tokens` of a model that takes one, and the room left
+ * for thinking in max_tokens for every model.  The API's floor for a
+ * budget is 1024.
  */
 static gint
-claude_thinking_budget(AiEffortLevel level)
+claude_thinking_tokens(AiEffortLevel level)
 {
     switch (level)
     {
@@ -131,11 +174,12 @@ claude_thinking_budget(AiEffortLevel level)
 /*
  * claude_add_max_tokens_and_thinking:
  *
- * Writes max_tokens and, when an effort applies to @model, the thinking
- * object.  With thinking on, max_tokens is the budget plus the answer the
- * caller asked for, since the budget is spent out of max_tokens.  Returns
- * whether thinking was enabled, because the API then refuses a
- * temperature other than 1.
+ * Writes max_tokens and, when an effort applies to @model, how hard to
+ * think: `thinking.budget_tokens` for the older models, adaptive thinking
+ * with `output_config.effort` for the newer ones.  Thinking is spent out
+ * of max_tokens on both, so with an effort max_tokens is the answer the
+ * caller asked for plus room to think.  Returns whether an effort was
+ * sent.
  */
 static gboolean
 claude_add_max_tokens_and_thinking(
@@ -145,8 +189,9 @@ claude_add_max_tokens_and_thinking(
     gint         max_tokens
 ){
     AiEffortLevel level;
+    gboolean adaptive;
     gint answer;
-    gint budget;
+    gint room;
 
     answer = max_tokens > 0 ? max_tokens : 4096;
     if (!ai_client_effort_for_request_internal(client, model, &level))
@@ -156,18 +201,63 @@ claude_add_max_tokens_and_thinking(
         return FALSE;
     }
 
-    budget = claude_thinking_budget(level);
+    adaptive = claude_model_is_adaptive(model);
+    room = claude_thinking_tokens(level);
     json_builder_set_member_name(builder, "max_tokens");
-    json_builder_add_int_value(builder, budget + answer);
+    /* Never past the model's limit, unless the caller already was. */
+    if (adaptive && room > CLAUDE_ADAPTIVE_MAX_TOKENS - answer)
+        json_builder_add_int_value(builder, MAX(answer, CLAUDE_ADAPTIVE_MAX_TOKENS));
+    else
+        json_builder_add_int_value(builder, room + answer);
 
     json_builder_set_member_name(builder, "thinking");
     json_builder_begin_object(builder);
     json_builder_set_member_name(builder, "type");
-    json_builder_add_string_value(builder, "enabled");
-    json_builder_set_member_name(builder, "budget_tokens");
-    json_builder_add_int_value(builder, budget);
+    json_builder_add_string_value(builder, adaptive ? "adaptive" : "enabled");
+    if (adaptive)
+    {
+        /* Left out, the thinking arrives as empty text. */
+        json_builder_set_member_name(builder, "display");
+        json_builder_add_string_value(builder, "summarized");
+    }
+    else
+    {
+        json_builder_set_member_name(builder, "budget_tokens");
+        json_builder_add_int_value(builder, room);
+    }
     json_builder_end_object(builder);
+
+    if (adaptive)
+    {
+        json_builder_set_member_name(builder, "output_config");
+        json_builder_begin_object(builder);
+        json_builder_set_member_name(builder, "effort");
+        json_builder_add_string_value(builder, ai_effort_level_to_string(level));
+        json_builder_end_object(builder);
+    }
     return TRUE;
+}
+
+/*
+ * claude_add_temperature:
+ *
+ * Writes the temperature when the request may carry one: not beside a
+ * thinking budget, and never to an adaptive model.
+ */
+static void
+claude_add_temperature(
+    JsonBuilder *builder,
+    AiClient    *client,
+    const gchar *model,
+    gboolean     thinking
+){
+    gdouble temperature;
+
+    temperature = ai_client_get_temperature(client);
+    if (temperature == 1.0 || thinking || claude_model_is_adaptive(model))
+        return;
+    json_builder_set_member_name(builder, "temperature");
+    json_builder_add_double_value(builder, temperature);
 }
 
 /*
@@ -201,7 +291,7 @@ ai_claude_client_build_request(
     json_builder_set_member_name(builder, "model");
     json_builder_add_string_value(builder, model);
 
-    /* Max tokens, and the thinking budget when an effort applies */
+    /* Max tokens, and how hard to think when an effort applies */
     thinking = claude_add_max_tokens_and_thinking(builder, client, model, max_tokens);
 
     /* System prompt */
@@ -242,15 +332,7 @@ ai_claude_client_build_request(
         json_builder_end_array(builder);
     }
 
-    /* Temperature (thinking requires the default of 1) */
-    {
-        gdouble temp = ai_client_get_temperature(client);
-        if (temp != 1.0 && !thinking)
-        {
-            json_builder_set_member_name(builder, "temperature");
-            json_builder_add_double_value(builder, temp);
-        }
-    }
+    claude_add_temperature(builder, client, model, thinking);
 
     json_builder_end_object(builder);
 
@@ -888,7 +970,31 @@ typedef struct
     gboolean         stream_started;
     gboolean         in_text_block;
     gboolean         in_tool_block;
+    gboolean         message_done;   /* stop_reason or message_stop came */
 } StreamAsyncData;
+
+/*
+ * Forgets the content block being assembled, if any: a block that is
+ * stopped has been handed on already, and one that is not is dropped.
+ */
+static void
+stream_clear_block(StreamAsyncData *data)
+{
+    if (data->current_text != NULL)
+    {
+        g_string_free(data->current_text, TRUE);
+        data->current_text = NULL;
+    }
+    if (data->current_tool_input != NULL)
+    {
+        g_string_free(data->current_tool_input, TRUE);
+        data->current_tool_input = NULL;
+    }
+    g_clear_pointer(&data->current_tool_id, g_free);
+    g_clear_pointer(&data->current_tool_name, g_free);
+    data->in_text_block = FALSE;
+    data->in_tool_block = FALSE;
+}
 
 static void
 stream_async_data_free(StreamAsyncData *data)
@@ -1021,7 +1127,11 @@ process_stream_event(
     }
     else if (g_strcmp0(event_type, "content_block_start") == 0)
     {
-        /* Start of a new content block */
+        /*
+         * Start of a new content block.  One that was never stopped is
+         * dropped here: overwriting its state leaked it (VENTURE #913).
+         */
+        stream_clear_block(data);
         {
             JsonObject *block_obj = ai_json_get_object(obj, "content_block");
             const gchar *type = ai_json_get_string(block_obj, "type", "");
@@ -1168,6 +1278,7 @@ process_stream_event(
             {
                 ai_response_set_stop_reason(stream_response(data),
                                             ai_stop_reason_from_string(stop_reason));
+                data->message_done = TRUE;
             }
         }
 
@@ -1198,6 +1309,7 @@ process_stream_event(
     else if (g_strcmp0(event_type, "message_stop") == 0)
     {
         /* End of message - emit stream-end signal */
+        data->message_done = TRUE;
         {
             AiUsage *usage = ai_response_get_usage(stream_response(data));
 
@@ -1254,8 +1366,14 @@ on_line_read(
 
     if (line == NULL)
     {
-        /* EOF - stream is complete */
-        if (data->response != NULL)
+        /* EOF, and an answer only if the message said it had ended: a
+         * stream cut before that holds a piece of one. */
+        if (data->response != NULL && !data->message_done)
+        {
+            g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
+                                    "Stream ended before the answer was complete");
+        }
+        else if (data->response != NULL)
         {
             g_task_return_pointer(data->task, g_object_ref(data->response), g_object_unref);
         }
@@ -1274,25 +1392,47 @@ on_line_read(
      * data: <json-data>
      * <blank line>
      */
-    if (g_str_has_prefix(line, "event: "))
+    /*
+     * A field's value follows its colon and at most one space, and the
+     * data lines of one event are joined with a newline (the SSE spec, as
+     * the OpenAI parser reads it).  `data:` with no space was ignored and
+     * multi-line data was run together (VENTURE #913).
+     */
+    if (g_str_has_prefix(line, "event:"))
     {
+        const gchar *value = line + 6;
+
+        if (*value == ' ')
+            value++;
         g_clear_pointer(&data->current_event_type, g_free);
-        data->current_event_type = g_strdup(line + 7);
+        data->current_event_type = g_strdup(value);
     }
-    else if (g_str_has_prefix(line, "data: "))
+    else if (g_str_has_prefix(line, "data:"))
     {
+        const gchar *value = line + 5;
+
+        if (*value == ' ')
+            value++;
         if (data->current_event_data == NULL)
         {
-            data->current_event_data = g_string_new(line + 6);
+            data->current_event_data = g_string_new(value);
         }
         else
         {
-            g_string_append(data->current_event_data, line + 6);
+            g_string_append_c(data->current_event_data, '\n');
+            g_string_append(data->current_event_data, value);
         }
     }
     else if (length == 0 || line[0] == '\0')
     {
         /* Empty line marks end of event */
+        if (data->current_event_data != NULL &&
+            ai_http_error_set_from_event(&error, data->current_event_data->str))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            stream_async_data_free(data);
+            return;
+        }
         if (data->current_event_type != NULL && data->current_event_data != NULL)
         {
             process_stream_event(data, data->current_event_type, data->current_event_data->str);
@@ -1345,15 +1485,10 @@ on_stream_ready(
     /* Check HTTP status */
     if (!SOUP_STATUS_IS_SUCCESSFUL(soup_message_get_status(data->msg)))
     {
-        guint status = soup_message_get_status(data->msg);
-
-        {
-            GError *http_error = NULL;
-
-            ai_http_error_set_from_stream(&http_error, NULL, status,
-                                          data->input_stream, NULL);
-            g_task_return_error(data->task, g_steal_pointer(&http_error));
-        }
+        ai_http_error_return_from_stream(data->task,
+                                         soup_message_get_status(data->msg),
+                                         data->msg, data->input_stream,
+                                         data->cancellable);
 
         stream_async_data_free(data);
         return;
@@ -1398,7 +1533,7 @@ ai_claude_client_build_stream_request(
     json_builder_set_member_name(builder, "model");
     json_builder_add_string_value(builder, model);
 
-    /* Max tokens, and the thinking budget when an effort applies */
+    /* Max tokens, and how hard to think when an effort applies */
     thinking = claude_add_max_tokens_and_thinking(builder, client, model, max_tokens);
 
     /* Enable streaming */
@@ -1443,15 +1578,7 @@ ai_claude_client_build_stream_request(
         json_builder_end_array(builder);
     }
 
-    /* Temperature (thinking requires the default of 1) */
-    {
-        gdouble temp = ai_client_get_temperature(client);
-        if (temp != 1.0 && !thinking)
-        {
-            json_builder_set_member_name(builder, "temperature");
-            json_builder_add_double_value(builder, temp);
-        }
-    }
+    claude_add_temperature(builder, client, model, thinking);
 
     json_builder_end_object(builder);
 

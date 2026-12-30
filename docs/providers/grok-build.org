@@ -87,6 +87,7 @@ Inherited from [[../api-reference/ai-cli-client.org][=AiCliClient=]]:
 | =session-persistence= | boolean | TRUE      | Whether to capture and resume sessions at all             |
 | =effort-level=        | string  | =medium=  | =--reasoning-effort=                                      |
 | =process-timeout-ms=  | int     | 0         | Bounds synchronous and shared streaming calls; 0 disables the bound       |
+| =background-wait-ms=  | int     | 1800000   | =--background-wait-timeout=, see [[*Background work][Background work]] |
 
 Added by =AiGrokBuildClient=:
 
@@ -259,6 +260,27 @@ response = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), messages,
                                    cancellable, &error);
 #+end_src
 
+*** Background work
+A turn can end while a shell command or subagent it started still runs. =grok= then waits, and gives the model the result in another turn when the work ends. =AiCliClient:background-wait-ms= bounds that wait. It is passed as =--background-wait-timeout=, on every path:
+
+- grok takes whole seconds, so the value is rounded up: 1 to 999 ms is 1 second.
+- 0 means no limit. grok refuses a 0, and without the flag it waits ten minutes, so 0 is passed as 2147483647 seconds.
+- Given the flag, grok also bounds its wait on an active goal by it. Without the flag it waits until the goal ends. Use 0 for a goal that may take longer than the default thirty minutes.
+
+grok 1.0.122 has the flag but does not list it in =--help=.
+
+When the limit is reached, grok stops the work and exits 1. Its last line is a =result= with =is_error= set, whose only entry in =errors= begins =the wait for background work ran out after=. On the streaming path that run ends as a *success* if the turn wrote any text. The response has that text, the usage, the cost and a note, and =AI_EVENT_BACKGROUND_ABANDONED= carries the same note:
+
+#+begin_example
+[ai-glib] This turn ended with background work still running: the wait for
+background work ran out after 1800s and exit stopped 1 background task (<id>).
+Its result was never delivered.
+#+end_example
+
+The part after the colon is grok's own report, so it also says when grok could not stop the work. The run still fails when the turn wrote no text, or when the line has any other error, alone or beside this one.
+
+=ai_cli_client_chat_sync()= and =ai_provider_chat_async()= use =--output-format json=, where grok prints the error in place of the answer. The answer is lost there and the run fails with =AI_ERROR_CLI_EXECUTION=. Use the streaming path for turns that may leave work running.
+
 *** Cost
 #+begin_src C
 gdouble usd = ai_grok_build_client_get_total_cost(client);
@@ -267,6 +289,13 @@ gdouble usd = ai_grok_build_client_get_total_cost(client);
 This is the cost of the *last* response, refreshed on every parse — not a
 running total across the session. Read it in the completion callback if you
 want to accumulate it yourself.
+
+The same figure is on the response as =ai_response_get_cost_micros()=, on the streaming and the non-streaming path alike (before 0.23.1 the non-streaming path left the response at -1; VENTURE #833). grok's headless documentation (=user-guide/14-headless-mode.md=, grok 1.0.112) decides how it is read:
+
+- =total_cost_usd= covers the invocation -- every turn that run made -- and "summing per-invocation ticks matches the server's usage export". It is the turn's cost, not a session running total as Claude Code's is, so =ai_response_get_session_cost_micros()= stays -1.
+- =total_cost_usd_ticks= (10^10 to the dollar) is the exact form and is preferred when present.
+- =cost_is_partial= or =usage_is_incomplete= true makes the cost unknown (-1).
+- In =streaming-messages-json= grok writes 0 when the cost is unknown or partial, so a 0 there is -1, never free. In =json= the field is omitted instead, so a 0 there is taken as written.
 
 *** From Bindings
 The client is fully introspectable; nothing about it needs C:
@@ -299,14 +328,15 @@ Inspect the exact command with =ai -p grok-build --dry-run "hi"=.
 *** Non-Streaming
 #+begin_src sh
 grok --prompt-file /dev/stdin --output-format json --model grok-4.7 \
-     --verbatim --reasoning-effort medium
+     --verbatim --background-wait-timeout 1800 --reasoning-effort medium
 #+end_src
 
 *** Streaming
 #+begin_src sh
 grok --prompt-file /dev/stdin \
      --output-format streaming-messages-json --include-partial-messages \
-     --model grok-4.7 --verbatim --reasoning-effort medium
+     --model grok-4.7 --verbatim --background-wait-timeout 1800 \
+     --reasoning-effort medium
 #+end_src
 
 =--include-partial-messages= is what turns whole messages into per-token deltas; without it nothing streams.
@@ -389,7 +419,7 @@ rather than turned on for everyone.
 
 ** Failure modes worth knowing
 - *An error can arrive with exit status 0.* A rejected =--reasoning-effort= prints ={"type":"error","message":"..."}= on stdout and exits 0, while a rejected =--model= exits 1. The client therefore parses stdout *before* consulting the exit status, and reports =AI_ERROR_CLI_EXECUTION= either way. Treating status alone as the signal would silently return an empty response. The status is only consulted when stdout held nothing parseable. The base class does the same on a non-zero exit — see [[../api-reference/ai-cli-client.org][=AiCliClient=]] — so a structured error beats a status line on every path.
-- *A run can fail after it starts.* The NDJSON result line carries =is_error=; when it is set, grok 1.0.106 puts the reason in the =errors= array (a turn that ended early may give only its =subtype=), and older builds put it in =result=. The error message is the first of =message= / =error=, an =error= object's =message=, the =errors= entries joined with =; =, =result= / =text=, then =subtype=; a =code= on the line or on its =error= object goes in front (=permission-denied: I'm sorry, ...=) unless the text already names it. A line with none of them reads =Unknown error:= followed by the line itself, cut to 512 bytes. All of these are =AI_ERROR_CLI_EXECUTION=, not handed back as if the failure text were the answer.
+- *A run can fail after it starts.* The NDJSON result line carries =is_error=; when it is set, grok 1.0.106 puts the reason in the =errors= array (a turn that ended early may give only its =subtype=), and older builds put it in =result=. The error message is the first of =message= / =error=, an =error= object's =message=, the =errors= entries joined with =; =, =result= / =text=, then =subtype=; a =code= on the line or on its =error= object goes in front (=permission-denied: I'm sorry, ...=) unless the text already names it. A line with none of them reads =Unknown error:= followed by the line itself, cut to 512 bytes. All of these are =AI_ERROR_CLI_EXECUTION=, not handed back as if the failure text were the answer. The one exception is a turn that answered and then ran out of time for its [[*Background work][background work]].
 - *A failed prompt in =--output-format json= has no type.* grok 1.0.106 reports it as the usual object with a top-level =error= (a string, or an API envelope's object) and no =type= or =is_error=, and exits 1. An =error= member is enough: the object is a failed turn, its =error= text the reason, on the synchronous and asynchronous paths and on an untyped stream line alike. Before, =chat_async= returned it as an empty success or re-prompted for a summary, and =chat_sync= could only quote the raw object.
 - *A non-zero exit adds itself to the message:* =CLI error: <reason> (exit 1; stderr: <tail>)=. See [[../api-reference/ai-cli-client.org][=AiCliClient=]], "Failure messages".
 - *Effort =max= is not accepted.* Hence the fold onto =xhigh=.
@@ -567,16 +597,22 @@ runs by hand starts by failing to reach a server that died with the editor.
 relocate auth, sessions and plugins. The overlay keeps them: a temporary
 directory of symlinks back to the real home, with =config.toml= replaced by the
 user's own plus the appended fragment. Directory symlinks are followed on path
-resolution, so new session files still land in the real =sessions/= and an
-=auth.json= write still reaches the real file.
+resolution, so new session files still land in the real =sessions/= (which is
+made first when the home has none) and an =auth.json= written in place reaches
+the real file. One that grok writes by renaming a new file over it replaces the
+link instead; when the overlay is removed, a login that is newer than the real
+one and is a JSON object is saved to the real =auth.json=. Nothing else is
+copied back: whatever else grok made in the overlay is cache and goes with it.
 
 Appending a fragment that begins with a =[table]= header is always syntactically
 safe, because a table header ends whatever table preceded it. The one hazard is
 a duplicate table name --- name the server with a nonce.
 
 Revoking removes the overlay. The copy, the stamp check and the unlink run on a worker. The synchronous =endpoint_applied= joins that worker, so apply is finished when it returns; finalize only schedules the removal and does not restore =GROK_HOME= (VENTURE #322). =ai_grok_home_overlay_destroy()= refuses any path
-without the stamp file it writes, and unlinks entries rather than descending, so
-it can never damage the real home through a symlink.
+without the stamp file it writes, and removes links as links and descends only
+into real directories inside the overlay, so it can never damage the real home
+through a symlink. An overlay that cannot be removed keeps its stamp and is
+reported.
 
 ** =grok agent --plugin-dir= is a trap
 
@@ -660,3 +696,7 @@ Two layers, each enough on its own against grok 1.0.106 with a loopback API stub
 - =--deny '*'= is a permission rule on every tool, MCP tools included; it wins over =--allow=, =--always-approve= and =bypassPermissions=, and stops grok expanding an =@path= in the prompt into the file.
 
 The first layer would fail open if =todo_write= were renamed (an unknown =--tools= name restricts nothing, with a warning); the deny rule would still hold. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client honours =AiCliClient:confine-tools=: its own shell, file and web-fetch tools are taken away by its own flags while the MCP servers the session names stay. The exact flags, the CLI version they were checked against and the gaps are in [[file:../confine-tools.org][confine-tools.org]].

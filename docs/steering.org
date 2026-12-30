@@ -170,6 +170,11 @@ follow-on turn in the same process; stdin closes once its echo arrives,
 and the reader carries on to the follow-on turn's =result=. Echoes are
 never treated as model output.
 
+With =AiClaudeCodeClient:keep-process= the pipe stays open after the
+=result= and the process waits for the next turn. Everything in the table
+holds as it is; a steer that arrives between two turns finds no turn. See
+[[file:providers/claude-code.org][Claude Code]], "One process for several turns".
+
 With =steerable= off (the default) a streamed turn is exactly what it was
 before -- the prompt as text on stdin, closed at once -- and a steer is
 refused with =AI_STEER_ERROR_NOT_STEERABLE=. It is opt-in because an open

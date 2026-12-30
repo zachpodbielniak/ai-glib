@@ -8,6 +8,7 @@
  */
 
 #include "agent/ai-local-worker.h"
+#include "convenience/ai-tool-executor-private.h"
 
 #include "agent/ai-agent.h"
 #include "core/ai-error.h"
@@ -29,6 +30,7 @@ typedef struct
     AiAgent       *agent;       /* owned */
     GString       *output;      /* whatever has been produced so far */
     gulong         event_id;    /* on the agent's executor */
+    const gchar   *over;        /* static; the ceiling that stopped it */
 } Run;
 
 struct _AiLocalWorker
@@ -56,7 +58,10 @@ run_free (gpointer data)
         AiToolExecutor *executor = ai_agent_get_executor (run->agent);
 
         if (executor != NULL)
+        {
             g_signal_handler_disconnect (executor, run->event_id);
+            ai_tool_executor_set_turn_func (executor, NULL, NULL);
+        }
     }
 
     g_clear_object (&run->agent);
@@ -96,12 +101,9 @@ ai_local_worker_new (void)
 /*
  * Everything the agent's executor says, as it says it.
  *
- * Two things are wanted from the stream. Text deltas are accumulated so
- * read_output() can show a partial answer while the run is still going --
- * "peek at what it has written so far" is most of what checking on a
- * background agent means. Usage events are charged to the agent's budget,
- * which is also the brigade's, so a ceiling is enforced against what was
- * actually spent rather than against an estimate kept in parallel.
+ * Text deltas are accumulated so read_output() can show a partial answer
+ * while the run is still going -- "peek at what it has written so far" is
+ * most of what checking on a background agent means.
  */
 static void
 on_agent_event (
@@ -125,21 +127,38 @@ on_agent_event (
             break;
         }
 
-        case AI_EVENT_USAGE:
-        {
-            AiUsage *usage = ai_event_get_usage (event);
-
-            if (usage != NULL)
-                ai_agent_record_turn (run->agent,
-                                      ai_usage_get_input_tokens (usage),
-                                      ai_usage_get_output_tokens (usage),
-                                      ai_event_get_cost_micros (event));
-            break;
-        }
-
         default:
             break;
     }
+}
+
+/*
+ * One reply of the agent's. What it used is charged to the agent's budget,
+ * and through ::progress to the brigade's, from the reply itself: a usage
+ * event only comes of a run that streams, and these do not.
+ *
+ * Returns: %FALSE once a ceiling is reached, so no further turn is paid for
+ */
+static gboolean
+on_agent_turn (
+    AiToolExecutor *executor,
+    AiResponse     *response,
+    gpointer        user_data
+){
+    Run     *run   = user_data;
+    AiUsage *usage = ai_response_get_usage (response);
+
+    (void)executor;
+
+    ai_agent_record_turn (run->agent,
+                          usage != NULL
+                              ? (guint64)MAX (ai_usage_get_input_tokens (usage), 0) : 0,
+                          usage != NULL
+                              ? (guint64)MAX (ai_usage_get_output_tokens (usage), 0) : 0,
+                          ai_response_get_cost_micros (response));
+
+    return !ai_budget_would_exceed (ai_agent_get_budget (run->agent),
+                                    &run->over);
 }
 
 static void
@@ -184,11 +203,26 @@ on_run_done (
         if (run->output->len > 0 && ai_agent_get_result (agent) == NULL)
             ai_agent_set_result (agent, run->output->str);
 
-        if (error != NULL)
-            ai_agent_take_error (agent, g_steal_pointer (&error));
+        /* The run loop only knows it was stopped; this knows by what.
+         * Somebody who cancelled it as well has already said so. */
+        if (run->over != NULL && error != NULL &&
+            !ai_agent_state_is_terminal (ai_agent_get_state (agent)))
+        {
+            ai_agent_take_error (agent,
+                                 g_error_new (AI_ERROR, AI_ERROR_CANCELLED,
+                                              "agent '%s' stopped at its %s",
+                                              ai_agent_get_id (agent),
+                                              run->over));
+            ai_agent_set_state (agent, AI_AGENT_STATE_OVER_BUDGET);
+        }
+        else
+        {
+            if (error != NULL)
+                ai_agent_take_error (agent, g_steal_pointer (&error));
 
-        ai_agent_set_state (agent, cancelled ? AI_AGENT_STATE_CANCELLED
-                                             : AI_AGENT_STATE_FAILED);
+            ai_agent_set_state (agent, cancelled ? AI_AGENT_STATE_CANCELLED
+                                                 : AI_AGENT_STATE_FAILED);
+        }
 
         /* The GTask reports the same outcome the agent already records,
          * so a caller may wait on either. */
@@ -251,8 +285,11 @@ ai_local_worker_start_async (
     run->output   = g_string_new (NULL);
 
     if (AI_IS_EVENT_SOURCE (executor))
+    {
         run->event_id = g_signal_connect (executor, "event",
                                           G_CALLBACK (on_agent_event), run);
+        ai_tool_executor_set_turn_func (executor, on_agent_turn, run);
+    }
 
     g_hash_table_insert (self->runs, g_strdup (ai_agent_get_id (agent)), run);
 

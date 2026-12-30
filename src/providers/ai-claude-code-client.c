@@ -20,6 +20,7 @@
 #include "providers/ai-claude-launch.h"
 #include "core/ai-cli-client-private.h"
 #include "core/ai-subprocess-util.h"
+#include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-json-util.h"
 #include "providers/ai-claude-sandbox-private.h"
@@ -33,6 +34,9 @@
 /*
  * Private structure for AiClaudeCodeClient.
  */
+/* Five minutes: a long pause in a call, and not a process left for a day. */
+#define CC_KEEP_PROCESS_IDLE_MS (5 * 60 * 1000)
+
 struct _AiClaudeCodeClient
 {
     AiCliClient parent_instance;
@@ -43,7 +47,7 @@ struct _AiClaudeCodeClient
     gchar   *mcp_config_path;    /* nullable: --mcp-config <path> */
     gchar   *saved_mcp_config_path;
     gboolean endpoint_config_active;
-    gint     last_input_tokens;  /* tracks input tokens for compaction detection */
+    gint     last_input_tokens;  /* the last result's input_tokens, -1 before any */
 
     /*
      * The account's session limit, seen in this run's output.
@@ -103,6 +107,8 @@ struct _AiClaudeCodeClient
     gboolean safe_mode;
     gboolean continue_session;
     gboolean steerable;
+    gboolean keep_process;
+    guint    keep_process_idle_ms;
 
     /* Cached summary for the re-prompt fallback when the AI
      * produces no text (empty "result" with tool use only). */
@@ -185,6 +191,8 @@ enum
     PROP_SAFE_MODE,
     PROP_CONTINUE_SESSION,
     PROP_STEERABLE,
+    PROP_KEEP_PROCESS,
+    PROP_KEEP_PROCESS_IDLE_MS,
     N_PROPS
 };
 
@@ -317,6 +325,12 @@ ai_claude_code_client_get_property(
             break;
         case PROP_STEERABLE:
             g_value_set_boolean(value, self->steerable);
+            break;
+        case PROP_KEEP_PROCESS:
+            g_value_set_boolean(value, self->keep_process);
+            break;
+        case PROP_KEEP_PROCESS_IDLE_MS:
+            g_value_set_uint(value, self->keep_process_idle_ms);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -458,7 +472,19 @@ ai_claude_code_client_set_property(
         case PROP_STEERABLE:
             self->steerable = g_value_get_boolean(value);
             /* Tells the shared stream reader to keep stdin open. */
-            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self), self->steerable);
+            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self),
+                                        self->steerable || self->keep_process);
+            break;
+        case PROP_KEEP_PROCESS:
+            self->keep_process = g_value_get_boolean(value);
+            /* The next prompt goes in on the same stdin, so it stays open. */
+            ai_cli_steer_set_open_input(AI_CLI_CLIENT(self),
+                                        self->steerable || self->keep_process);
+            if (!self->keep_process)
+                ai_cli_client_keep_process(AI_CLI_CLIENT(self), NULL, 0);
+            break;
+        case PROP_KEEP_PROCESS_IDLE_MS:
+            self->keep_process_idle_ms = g_value_get_uint(value);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -574,9 +600,106 @@ emit_permission_args(AiClaudeCodeClient *self, GPtrArray *args)
     }
     else
         emit_list_flag(args, "--allowedTools", self->allowed_tools);
+    if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * #AiCliClient:confine-tools: the built-in list is ours, not the
+         * caller's -- a caller's `tools` naming Bash would hand it back
+         * -- and the disallowed list is the caller's plus ours, since a
+         * longer deny list only ever takes more away.
+         */
+        g_autofree gchar *disallowed = g_strconcat(
+            self->disallowed_tools != NULL ? self->disallowed_tools : "",
+            ",", AI_CLAUDE_CONFINE_DISALLOWED, NULL);
+
+        if (self->tools != NULL && self->tools[0] != '\0')
+            g_message("claude-code: confine-tools is set; ignoring the "
+                      "tools property '%s'", self->tools);
+        emit_list_flag(args, "--disallowedTools", disallowed);
+        emit_list_flag(args, "--add-dir", self->additional_directories);
+        g_ptr_array_add(args, g_strdup("--tools"));
+        g_ptr_array_add(args, g_strdup(AI_CLAUDE_CONFINE_TOOLS));
+        return;
+    }
     emit_list_flag(args, "--disallowedTools", self->disallowed_tools);
     emit_list_flag(args, "--add-dir", self->additional_directories);
     emit_list_flag(args, "--tools", self->tools);
+}
+
+/*
+ * The MCP servers of a session whose sources are the host's alone
+ * (#AiCliClient:exclusive-mcp-config, #AiCliClient:confine-tools): the
+ * exclusive file and the client's own mcp-config-path.  --strict-mcp-config
+ * drops every other source.  The working directory's `.mcp.json` is one of
+ * those and is never named here: a confined agent writes that file from
+ * inside its computer, and claude would start what it names on this
+ * machine.  Checked against claude 2.1.355: the session lists exactly the
+ * servers in the files named here.
+ */
+static void
+emit_isolated_mcp_args(AiClaudeCodeClient *self, GPtrArray *args)
+{
+    const gchar *exclusive =
+        ai_cli_client_get_exclusive_mcp_config(AI_CLI_CLIENT(self));
+
+    g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
+    if (exclusive != NULL)
+    {
+        g_ptr_array_add(args, g_strdup("--mcp-config"));
+        g_ptr_array_add(args, g_strdup(exclusive));
+    }
+    if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
+    {
+        g_ptr_array_add(args, g_strdup("--mcp-config"));
+        g_ptr_array_add(args, g_strdup(self->mcp_config_path));
+    }
+}
+
+/*
+ * Everything that decides which tools the session has, for the one-shot
+ * turn and the re-prompt alike: tools off, confined, or the caller's own
+ * permission flags and MCP config.  One function, because the re-prompt
+ * used to emit the permission flags and the MCP config whatever the
+ * mode, and a retried turn is still a turn of the same session.
+ */
+static void
+emit_tool_access_args(AiClaudeCodeClient *self, GPtrArray *args)
+{
+    if (ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * No tools at all (#AiCliClient:tools-disabled): `--tools ""`
+         * removes every built-in tool (Bash, the file tools, WebFetch,
+         * Task, ...), and --strict-mcp-config with no --mcp-config loads
+         * no MCP server from any settings file or plugin.  The permission
+         * flags and the session's own MCP config are left out entirely,
+         * so nothing re-grants a tool.  emit_session_args() adds the rest:
+         * --disable-slash-commands, and --settings carrying deny rules for
+         * Read and the other file, shell and web tools -- without the Read
+         * rule claude still reads a file named as `@path` in the prompt.
+         * Checked against claude 2.1.345 with a loopback API stub.
+         */
+        g_ptr_array_add(args, g_strdup("--tools"));
+        g_ptr_array_add(args, g_strdup(""));
+        g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
+        return;
+    }
+
+    /* Tool access: skip-permissions, or a permission mode and allow-lists. */
+    emit_permission_args(self, args);
+
+    if (ai_cli_client_mcp_isolated_internal(AI_CLI_CLIENT(self)))
+    {
+        emit_isolated_mcp_args(self, args);
+        return;
+    }
+
+    /* Extra MCP servers for this session. */
+    if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
+    {
+        g_ptr_array_add(args, g_strdup("--mcp-config"));
+        g_ptr_array_add(args, g_strdup(self->mcp_config_path));
+    }
 }
 
 /*
@@ -757,6 +880,23 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
         if (settings == NULL) return FALSE;
         emit_value_flag(args, "--settings", settings);
     }
+    else if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * Confined: the caller's settings (hooks included -- a host's
+         * PreToolUse policy hook stays a second layer) with the confine
+         * deny rules merged in.  The rules are what still holds if a
+         * later claude grows a built-in `--tools` does not know to drop.
+         */
+        g_autofree gchar *sandboxed = NULL;
+        g_autofree gchar *settings = NULL;
+
+        sandboxed = ai_claude_sandbox_settings(self->settings, self->sandbox, error);
+        if (sandboxed == NULL && error != NULL && *error != NULL) return FALSE;
+        settings = ai_claude_deny_settings(sandboxed, AI_CLAUDE_CONFINE_DENY, error);
+        if (settings == NULL) return FALSE;
+        emit_value_flag(args, "--settings", settings);
+    }
     else if (self->sandbox != NULL)
     {
         g_autofree gchar *settings = ai_claude_sandbox_settings(self->settings, self->sandbox, error);
@@ -765,7 +905,22 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
     }
     else
         emit_value_flag(args, "--settings", self->settings);
-    emit_value_flag(args, "--setting-sources", self->setting_sources);
+    if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * The project's and the local settings are files in the working
+         * directory, which a confined agent writes: their hooks, and the
+         * skills, commands and agents beside them, are commands claude
+         * runs on this machine.  Emitted even when nothing is left, since
+         * leaving the flag out means every source.  --settings, the host's
+         * own, is not one of these sources and still applies.
+         */
+        g_ptr_array_add(args, g_strdup("--setting-sources"));
+        g_ptr_array_add(args, g_strdup(
+            ai_claude_confined_setting_sources(self->setting_sources)));
+    }
+    else
+        emit_value_flag(args, "--setting-sources", self->setting_sources);
     emit_value_flag(args, "--autocompact", self->autocompact);
 
     emit_list_flag(args, "--betas", self->betas);
@@ -786,7 +941,11 @@ emit_session_args(AiClaudeCodeClient *self, GPtrArray *args, GError **error)
         g_ptr_array_add(args, g_strdup(buf));
     }
 
-    if (self->strict_mcp_config)
+    /* Tools off, confined and an exclusive MCP config emit it themselves
+     * (emit_tool_access_args). */
+    if (self->strict_mcp_config &&
+        !ai_cli_client_get_tools_disabled(AI_CLI_CLIENT(self)) &&
+        !ai_cli_client_mcp_isolated_internal(AI_CLI_CLIENT(self)))
         g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
 
     /* Tools off also turns off every slash command and skill. */
@@ -839,6 +998,21 @@ ai_claude_code_client_get_executable_path(AiCliClient *client)
 }
 
 /*
+ * The words build_argv() uses to say which conversation to open.  A kept
+ * process has it open already; see ai_cli_client_keep_process().
+ */
+static guint
+cc_conversation_words(const gchar *word)
+{
+    if (g_str_has_prefix(word, "--resume=") ||
+        g_str_equal(word, "--continue") ||
+        g_str_equal(word, "--fork-session"))
+        return 1;
+
+    return g_str_equal(word, "--system-prompt-file") ? 2 : 0;
+}
+
+/*
  * Build command line arguments for the claude CLI.
  *
  * Non-streaming: claude --print --output-format stream-json --verbose --model <model> --system-prompt "..." "prompt"
@@ -857,6 +1031,7 @@ ai_claude_code_client_build_argv(
     const gchar *model;
     const gchar *session_id;
     gboolean persist;
+    gboolean open_input;
     g_autofree gchar *program = NULL;
     g_autoptr(GError) spill_error = NULL;
 
@@ -886,36 +1061,7 @@ ai_claude_code_client_build_argv(
     /* Print mode (required for non-interactive use) */
     g_ptr_array_add(args, g_strdup("--print"));
 
-    if (ai_cli_client_get_tools_disabled(client))
-    {
-        /*
-         * No tools at all (#AiCliClient:tools-disabled): `--tools ""`
-         * removes every built-in tool (Bash, the file tools, WebFetch,
-         * Task, ...), and --strict-mcp-config with no --mcp-config loads
-         * no MCP server from any settings file or plugin.  The permission
-         * flags and the session's own MCP config are left out entirely,
-         * so nothing re-grants a tool.  emit_session_args() adds the rest:
-         * --disable-slash-commands, and --settings carrying deny rules for
-         * Read and the other file, shell and web tools -- without the Read
-         * rule claude still reads a file named as `@path` in the prompt.
-         * Checked against claude 2.1.345 with a loopback API stub.
-         */
-        g_ptr_array_add(args, g_strdup("--tools"));
-        g_ptr_array_add(args, g_strdup(""));
-        g_ptr_array_add(args, g_strdup("--strict-mcp-config"));
-    }
-    else
-    {
-        /* Tool access: skip-permissions, or a permission mode and allow-lists. */
-        emit_permission_args(self, args);
-
-        /* Extra MCP servers for this session. */
-        if (self->mcp_config_path != NULL && self->mcp_config_path[0] != '\0')
-        {
-            g_ptr_array_add(args, g_strdup("--mcp-config"));
-            g_ptr_array_add(args, g_strdup(self->mcp_config_path));
-        }
-    }
+    emit_tool_access_args(self, args);
 
     /*
      * stream-json input for images, and for a streamed turn when the
@@ -925,20 +1071,34 @@ ai_claude_code_client_build_argv(
      * after the prompt, a second user event written mid-turn reaches the
      * model before its next call, and --replay-user-messages echoes each
      * event back (carrying the "uuid" we gave it) at the moment claude
-     * takes it -- the acknowledgement a steer waits for.  Checked against
+     * takes it -- the acknowledgement a steer waits for, and how a turn
+     * in a kept process ("keep-process") knows its own output from what
+     * the last turn left.  Checked against
      * claude 2.1.325 with a control run; see docs/steering.org.  Both
      * flags are --print-only and need stream-json output, which a
      * streamed turn always has.
      */
-    self->stdin_json = (streaming && self->steerable) ||
+    open_input = streaming && (self->steerable || self->keep_process);
+    self->stdin_json = open_input ||
         ai_cli_messages_have_images(ai_cli_client_messages_for_images(client, messages));
     if (self->stdin_json)
     {
         g_ptr_array_add(args, g_strdup("--input-format"));
         g_ptr_array_add(args, g_strdup("stream-json"));
     }
-    if (streaming && self->steerable)
+    if (open_input)
         g_ptr_array_add(args, g_strdup("--replay-user-messages"));
+
+    /*
+     * Not with a spending limit: claude counts --max-budget-usd over the
+     * process, and a limit on one turn would become one on them all.
+     */
+    if (streaming)
+        ai_cli_client_keep_process(client,
+            self->keep_process && self->max_budget_usd <= 0.0 &&
+            ai_cli_client_get_session_persistence(client)
+                ? cc_conversation_words : NULL,
+            self->keep_process_idle_ms);
 
     /*
      * Output format: stream-json, streamed or not.
@@ -1005,8 +1165,7 @@ ai_claude_code_client_build_argv(
          * because the session already has it from the initial call.
          * Re-sending it wastes tokens and re-injects the full prompt.
          */
-        g_ptr_array_add(args, g_strdup("--resume"));
-        g_ptr_array_add(args, g_strdup(session_id));
+        g_ptr_array_add(args, g_strconcat("--resume=", session_id, NULL));
 
         /*
          * Branch the resumed conversation instead of extending it. Only
@@ -1122,24 +1281,63 @@ ai_claude_code_client_build_stdin(
 }
 
 /*
+ * cc_compact_pre_tokens:
+ * @obj: a {"type":"system","subtype":"compact_boundary"} line
+ *
+ * What the CLI says the context held before it compacted:
+ * compact_metadata.pre_tokens, as stream-json spells it, or
+ * compactMetadata.preTokens, as the session's own JSONL does.
+ *
+ * Returns: that count, or 0 when the line does not carry a usable one --
+ *   still a compaction, with the size unknown
+ */
+static gint
+cc_compact_pre_tokens(JsonObject *obj)
+{
+    JsonObject *meta = ai_json_get_object(obj, "compact_metadata");
+    gint64 pre = ai_json_get_int(meta, "pre_tokens", 0);
+
+    if (pre <= 0)
+    {
+        meta = ai_json_get_object(obj, "compactMetadata");
+        pre = ai_json_get_int(meta, "preTokens", 0);
+    }
+    return (gint)CLAMP(pre, 0, G_MAXINT);
+}
+
+/*
  * check_and_emit_compaction:
  * @self: an #AiClaudeCodeClient
+ * @pre_tokens: compact_metadata.pre_tokens of a compact_boundary line
+ *   seen in this result's run, 0 when that line gave no size, or -1 when
+ *   the run had no compact_boundary line
  * @input_tokens: the input token count from the current response
  *
- * Compares the current input token count against the previously
- * stored value. If the count has dropped, a context window
- * compaction is inferred and the "context-compacted" signal is
- * emitted. The stored value is always updated afterwards.
+ * Emits "context-compacted" when, and only when, the CLI said it
+ * compacted: a compact_boundary line, which Claude Code writes on the
+ * stream-json output both paths read.
+ *
+ * It used to infer compaction from input_tokens dropping between two
+ * results (VENTURE #827).  That count is the turn's uncached input
+ * summed over every model call the turn made, so it falls whenever a
+ * turn makes fewer calls than the one before, or reads more from the
+ * cache -- most turns -- and libreclaw ran its compaction hook on
+ * ordinary ones.
+ *
+ * The previous count is @pre_tokens, or the last result's input_tokens
+ * when the line gave none (-1 when there was no earlier result).
  */
 static void
 check_and_emit_compaction(
     AiClaudeCodeClient *self,
+    gint                pre_tokens,
     gint                input_tokens
 ){
-    if (self->last_input_tokens > 0 && input_tokens < self->last_input_tokens)
+    if (pre_tokens >= 0)
     {
         g_signal_emit(self, cc_signals[SIGNAL_CONTEXT_COMPACTED], 0,
-                      self->last_input_tokens, input_tokens);
+                      pre_tokens > 0 ? pre_tokens : self->last_input_tokens,
+                      input_tokens);
     }
     self->last_input_tokens = input_tokens;
 }
@@ -1174,6 +1372,30 @@ cc_add_structured_output(
     ai_response_add_content_block(response,
         (AiContentBlock *)g_steal_pointer(&content));
     return TRUE;
+}
+
+/*
+ * The token counts of one result line, or NULL when it has none.  They
+ * are that turn's alone, unlike total_cost_usd, which is the session's
+ * running total.
+ */
+static AiUsage *
+cc_result_usage(JsonObject *obj)
+{
+    JsonObject *usage_obj = ai_json_get_object(obj, "usage");
+    AiUsage *usage;
+
+    if (usage_obj == NULL)
+        return NULL;
+
+    usage = ai_usage_new(
+        (gint)ai_json_get_int(usage_obj, "input_tokens", 0),
+        (gint)ai_json_get_int(usage_obj, "output_tokens", 0));
+    ai_usage_set_cache_tokens(usage,
+        (gint)ai_json_get_int(usage_obj, "cache_read_input_tokens", -1),
+        (gint)ai_json_get_int(usage_obj, "cache_creation_input_tokens", -1));
+
+    return usage;
 }
 
 /*
@@ -1347,6 +1569,40 @@ cc_emit_message_content(
 
     for (i = 0; i < n; i++)
         cc_emit_content_block(ai_json_array_get_object(blocks, i), out_events);
+}
+
+/*
+ * The tool results of a user line, as events.
+ *
+ * Only those.  Any text on such a line was written by the CLI or a hook
+ * -- "Stop hook feedback:", a sub-agent's prompt -- and went out as a
+ * text delta, so whoever was watching the turn read a hook's refusal as
+ * the model's own words (VENTURE #930).
+ */
+static void
+cc_emit_tool_results(
+    JsonObject *message,
+    GPtrArray  *out_events
+){
+    JsonArray *blocks;
+    guint n;
+    guint i;
+
+    blocks = ai_json_get_array(message, "content");
+
+    if (blocks == NULL)
+        return;
+
+    n = json_array_get_length(blocks);
+
+    for (i = 0; i < n; i++)
+    {
+        JsonObject *block = ai_json_array_get_object(blocks, i);
+
+        if (g_strcmp0(ai_json_get_string(block, "type", NULL),
+                      "tool_result") == 0)
+            cc_emit_content_block(block, out_events);
+    }
 }
 
 /*
@@ -1548,7 +1804,8 @@ static void
 cc_note_session_limit(
     AiClaudeCodeClient *self,
     JsonObject         *line_obj,
-    JsonObject         *msg_obj
+    JsonObject         *msg_obj,
+    gint64              rejected_reset
 ){
     g_autoptr(GError) error = NULL;
     gint64 reset = 0;
@@ -1560,6 +1817,8 @@ cc_note_session_limit(
             line_obj, msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
         return;
 
+    if (rejected_reset > 0)
+        reset = rejected_reset;
     self->session_limited = TRUE;
     self->session_limit_reset = reset;
 
@@ -1602,10 +1861,11 @@ cc_note_session_limit(
  * @stretch:      the text the turn has written since its last boundary
  *                (a tool call, a tool result, a result), not yet a block
  * @turn_texts:   the stretches of this turn already closed, in order
- * @refused:      a Stop hook refused a draft of this turn, and the draft
- *                was dropped (#AiClaudeCodeClient:drop-refused-drafts)
+ * @partial_text: text sent on from partial messages whose whole message
+ *                has not come yet; see cc_fit_text_events()
+ * @partial_thinking: the same, for thinking
  *
- * The last two are how a turn's text is assembled (ai-glib #23): one
+ * @stretch and @turn_texts are how a turn's text is assembled (ai-glib #23): one
  * block per stretch of text, closed at each tool call (and the user line
  * of tool results that answers it), so nothing the turn said is lost to
  * "result", which holds only the last message.
@@ -1615,8 +1875,10 @@ cc_note_session_limit(
  * not a tool result -- is not a boundary: what the model says after it
  * joins the last block, a blank line apart, so "Yellow." then "ok" is
  * one block "Yellow.\n\nok" and a consumer that settles on a reply's
- * last part settles on the answer (clawtilla VENTURE #231).  A later turn
- * of the run is appended to the last block the same way (VENTURE #58).
+ * last part settles on the answer (clawtilla VENTURE #231).  With
+ * #AiClaudeCodeClient:drop-refused-drafts that feedback throws away
+ * @stretch and @turn_texts instead: see cc_turn_note_user().  A later turn of the run is appended
+ * to the last block the same way (VENTURE #58).
  *
  * The non-streaming reader (cc_transcript_read()) keeps a state of its
  * own and runs the same functions over the same lines, so the two paths
@@ -1633,7 +1895,11 @@ typedef struct
     gboolean    steered;
     GString    *stretch;
     GPtrArray  *turn_texts;
-    gboolean    refused;
+    GString    *partial_text;
+    GString    *partial_thinking;
+    gchar      *model;          /* that answered; see cc_note_model() */
+    gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
+    gint64      rejected_reset;     /* see cc_note_rate_limit_event(); 0 none */
 } CcRunState;
 
 static void
@@ -1647,6 +1913,9 @@ cc_run_state_free(gpointer data)
     g_string_free(state->finished, TRUE);
     g_string_free(state->stretch, TRUE);
     g_ptr_array_unref(state->turn_texts);
+    g_string_free(state->partial_text, TRUE);
+    g_string_free(state->partial_thinking, TRUE);
+    g_free(state->model);
     g_free(state);
 }
 
@@ -1665,6 +1934,9 @@ cc_run_state_new(void)
     state->finished = g_string_new(NULL);
     state->stretch = g_string_new(NULL);
     state->turn_texts = g_ptr_array_new_with_free_func(g_free);
+    state->partial_text = g_string_new(NULL);
+    state->partial_thinking = g_string_new(NULL);
+    state->compact_pre_tokens = -1;
     return state;
 }
 
@@ -1687,6 +1959,105 @@ cc_run_state(AiResponse *response)
     }
 
     return state;
+}
+
+/*
+ * Makes the events of one assistant line, from @first on, say what the
+ * line adds to what has been heard, so that the text events of a turn add
+ * up to its text.
+ *
+ * What partial messages said already is taken out: with
+ * include-partial-messages the whole message follows its own pieces, and
+ * whoever listened heard every sentence twice (VENTURE #1047).  Compared
+ * rather than skipped, because words that came in no piece are only in the
+ * whole message.
+ *
+ * And a block that joins the one before it (@joins, or two on this line)
+ * brings the blank line cc_turn_append() puts between them: "Yellow." and,
+ * after a Stop hook, "ok" went out as "Yellow.ok".
+ */
+static void
+cc_fit_text_events(
+    CcRunState *state,
+    GPtrArray  *events,
+    guint       first,
+    gboolean    joins
+){
+    guint i;
+
+    for (i = first; i < events->len; i++)
+    {
+        AiEvent *event = g_ptr_array_index(events, i);
+        AiEventKind kind = ai_event_get_kind(event);
+        const gchar *text = ai_event_get_text(event);
+        gboolean is_text = kind == AI_EVENT_TEXT_DELTA;
+        g_autofree gchar *fitted = NULL;
+        GString *said;
+
+        if (kind == AI_EVENT_TOOL_STARTED)
+            joins = FALSE;
+        if ((!is_text && kind != AI_EVENT_THINKING_DELTA) || text == NULL)
+            continue;
+
+        said = is_text ? state->partial_text : state->partial_thinking;
+        if (said->len > 0 && g_str_has_prefix(said->str, text))
+        {
+            g_string_erase(said, 0, (gssize)strlen(text));
+            g_ptr_array_remove_index(events, i--);
+        }
+        else if (said->len > 0 && g_str_has_prefix(text, said->str))
+        {
+            fitted = g_strdup(text + said->len);
+            g_string_truncate(said, 0);
+        }
+        else
+        {
+            g_string_truncate(said, 0);
+            if (is_text && joins)
+                fitted = g_strconcat("\n\n", text, NULL);
+        }
+
+        if (fitted != NULL)
+        {
+            g_ptr_array_index(events, i) = is_text
+                ? ai_event_new_text_delta(fitted)
+                : ai_event_new_thinking_delta(fitted);
+            ai_event_unref(event);
+        }
+        if (is_text)
+            joins = TRUE;
+    }
+}
+
+/*
+ * Claude Code ends a turn with an empty "result" once a Stop hook has
+ * refused CLAUDE_CODE_STOP_HOOK_BLOCK_CAP (default nine) drafts in a row,
+ * and says so in a notification.  With refused drafts dropped the turn
+ * then has no reply at all, so it is said out loud, on every path; a
+ * message, not a warning, because a hook that never accepts is the
+ * caller's setup, not a bug here.
+ *
+ * A line with parent_tool_use_id set is a sub-agent's hook: it is logged,
+ * and says nothing about the reply the main turn is writing.
+ *
+ * Returns: %TRUE when @obj says this turn was ended that way, for the
+ *          response's #AiResponse:stop-hook-capped
+ */
+static gboolean
+cc_note_block_cap(
+    JsonObject  *obj,
+    const gchar *subtype
+){
+    if (g_strcmp0(subtype, "notification") != 0 ||
+        g_strcmp0(ai_json_get_string(obj, "key", NULL),
+                  "stop-hook-block-cap") != 0)
+        return FALSE;
+
+    g_message("claude-code: session %s: stop-hook-block-cap: %s",
+              ai_json_get_string(obj, "session_id", "(unknown)"),
+              ai_json_get_string(obj, "text", ""));
+
+    return ai_json_get_string(obj, "parent_tool_use_id", NULL) == NULL;
 }
 
 /*
@@ -1721,6 +2092,73 @@ cc_turn_append(CcRunState *state, const gchar *text)
 }
 
 /*
+ * Which model wrote this message.  The setting may be an alias such as
+ * "opus", which has stood for different models over time (VENTURE #1082).
+ * A line Claude Code made up itself -- a limit, an API error -- names
+ * "<synthetic>", which answered nothing.
+ */
+static void
+cc_note_model(CcRunState *state, JsonObject *msg_obj)
+{
+    const gchar *model = ai_json_get_string(msg_obj, "model", NULL);
+
+    if (model == NULL || model[0] == '\0' ||
+        g_strcmp0(model, AI_SESSION_LIMIT_SYNTHETIC_MODEL) == 0)
+        return;
+
+    g_free(state->model);
+    state->model = g_strdup(model);
+}
+
+/*
+ * Makes @response name the model that answered: @model, as the run's own
+ * messages had it, or else what the result line's "modelUsage" says.
+ * That lists every model the run used, small ones for side work too, so
+ * the one that wrote the most stands; its key can end in the context
+ * window it ran with, "claude-opus-5-6[1m]", which is no part of the
+ * name.  With neither, the configured name stays.
+ */
+static void
+cc_response_set_model(
+    AiResponse  *response,
+    const gchar *model,
+    JsonObject  *result
+){
+    g_autofree gchar *listed = NULL;
+
+    if (model == NULL)
+    {
+        JsonObject *used = ai_json_get_object(result, "modelUsage");
+        g_autoptr(GList) names = used != NULL
+            ? json_object_get_members(used) : NULL;
+        gint64 most = -1;
+        GList *iter;
+
+        for (iter = names; iter != NULL; iter = iter->next)
+        {
+            JsonObject *of = ai_json_get_object(used, iter->data);
+            gint64 wrote = of != NULL
+                ? ai_json_get_int(of, "outputTokens", 0) : 0;
+
+            if (wrote > most)
+            {
+                most = wrote;
+                model = iter->data;
+            }
+        }
+
+        if (model != NULL)
+        {
+            listed = g_strndup(model, strcspn(model, "["));
+            model = listed;
+        }
+    }
+
+    if (model != NULL && model[0] != '\0')
+        g_object_set(response, "model", model, NULL);
+}
+
+/*
  * One assistant line, for the turn's text: its text blocks go into the
  * open stretch and a tool call closes it.
  *
@@ -1740,6 +2178,9 @@ cc_turn_note_assistant(
 
     if (ai_json_get_string(line, "parent_tool_use_id", NULL) != NULL)
         return;
+
+    /* After the sub-agents are out: theirs may be another model. */
+    cc_note_model(state, msg_obj);
 
     /* Flat shape: {"message": {"type": "text", "text": ...}} */
     if (g_strcmp0(ai_json_get_string(msg_obj, "type", NULL), "text") == 0)
@@ -1799,12 +2240,33 @@ cc_user_message_is_tool_result(JsonObject *msg_obj)
     return FALSE;
 }
 
-static gboolean
-cc_user_message_is_stop_hook_feedback(JsonObject *msg_obj)
-{
-    const gchar *text = cc_first_text(msg_obj);
+/*
+ * What a blocking Stop hook said, when @line is the user line Claude Code
+ * hands its refusal to the model in; NULL for any other line.
+ *
+ * A line with parent_tool_use_id set is a sub-agent's own refusal: it
+ * says nothing about the reply the main turn is writing.  The content is
+ * an array of blocks, or a plain string, which the CLI also writes for a
+ * user line.
+ */
+static const gchar *
+cc_stop_hook_feedback(
+    JsonObject *line,
+    JsonObject *msg_obj
+){
+    const gchar *text;
 
-    return text != NULL && g_str_has_prefix(text, "Stop hook feedback:");
+    if (ai_json_get_string(line, "parent_tool_use_id", NULL) != NULL)
+        return NULL;
+
+    text = cc_first_text(msg_obj);
+    if (text == NULL)
+        text = ai_json_get_string(msg_obj, "content", NULL);
+
+    if (text == NULL || !g_str_has_prefix(text, "Stop hook feedback:"))
+        return NULL;
+
+    return text;
 }
 
 /*
@@ -1814,7 +2276,7 @@ cc_user_message_is_stop_hook_feedback(JsonObject *msg_obj)
  * did, so this only matters for a result whose call was not seen.
  *
  * With @drop_refused_drafts, the "Stop hook feedback:" of a blocking Stop
- * hook throws away all the turn has written and marks it refused.
+ * hook throws away all the turn has written.
  *
  * Anything else -- and the Stop hook's feedback when drafts are kept --
  * is not a boundary.  What the model says next joins the last block, a
@@ -1823,25 +2285,33 @@ cc_user_message_is_stop_hook_feedback(JsonObject *msg_obj)
  * the "ok" lands after the answer rather than as a block of its own.  A
  * line that no text follows changes nothing: the reopened block closes
  * again as it was.
+ *
+ * Returns: (transfer none) (nullable): what the hook said when the line
+ *          refused a draft that was dropped, borrowed from @msg_obj
  */
-static void
+static const gchar *
 cc_turn_note_user(
     CcRunState *state,
+    JsonObject *line,
     JsonObject *msg_obj,
     gboolean    drop_refused_drafts
 ){
     if (cc_user_message_is_tool_result(msg_obj))
     {
         cc_turn_close_stretch(state);
-        return;
+        return NULL;
     }
 
-    if (drop_refused_drafts && cc_user_message_is_stop_hook_feedback(msg_obj))
+    if (drop_refused_drafts)
     {
-        g_string_truncate(state->stretch, 0);
-        g_ptr_array_set_size(state->turn_texts, 0);
-        state->refused = TRUE;
-        return;
+        const gchar *feedback = cc_stop_hook_feedback(line, msg_obj);
+
+        if (feedback != NULL)
+        {
+            g_string_truncate(state->stretch, 0);
+            g_ptr_array_set_size(state->turn_texts, 0);
+            return feedback;
+        }
     }
 
     if (state->stretch->len == 0 && state->turn_texts->len > 0)
@@ -1852,6 +2322,8 @@ cc_turn_note_user(
                         g_ptr_array_index(state->turn_texts, last));
         g_ptr_array_remove_index(state->turn_texts, last);
     }
+
+    return NULL;
 }
 
 /*
@@ -1873,7 +2345,6 @@ cc_turn_take_texts(
 
     texts = state->turn_texts;
     state->turn_texts = g_ptr_array_new_with_free_func(g_free);
-    state->refused = FALSE;
 
     if (texts->len == 0 && result_text != NULL && result_text[0] != '\0')
         g_ptr_array_add(texts, g_strdup(result_text));
@@ -1939,6 +2410,11 @@ cc_response_add_texts(
  *            (cc_message_is_session_limit()), as cc_note_session_limit()
  *            notes it on the stream
  * @session_limit_reset: its reset, Unix seconds, or 0 when not stated
+ * @stop_hook_capped: a Stop hook's refusals ended a turn
+ *            (cc_note_block_cap())
+ * @earlier_usage: (element-type AiUsage): what the turns before the
+ *            envelope's own used, one each
+ * @model: (nullable): the model the run's last message names
  *
  * Built by cc_transcript_read(), which touches nothing but the output it
  * is given, so it can run on a worker thread: a transcript holds every
@@ -1949,8 +2425,12 @@ struct _CcTranscript
 {
     JsonNode  *envelope;
     GPtrArray *texts;
+    GPtrArray *earlier_usage;
     gboolean   session_limited;
     gint64     session_limit_reset;
+    gboolean   stop_hook_capped;
+    gint       compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
+    gchar     *model;
 };
 
 static void
@@ -1961,6 +2441,8 @@ cc_transcript_free(CcTranscript *transcript)
 
     g_clear_pointer(&transcript->envelope, json_node_unref);
     g_ptr_array_unref(transcript->texts);
+    g_ptr_array_unref(transcript->earlier_usage);
+    g_free(transcript->model);
     g_free(transcript);
 }
 
@@ -1972,6 +2454,35 @@ cc_transcript_set_envelope(
     g_clear_pointer(&transcript->envelope, json_node_unref);
     transcript->envelope = json_node_new(JSON_NODE_OBJECT);
     json_node_set_object(transcript->envelope, obj);
+}
+
+/*
+ * cc_note_rate_limit_event:
+ *
+ * The line Claude Code writes when the API tells it where the account
+ * stands, before the limit's own message (2.1.355):
+ *
+ *   {"type":"rate_limit_event","rate_limit_info":{"status":"rejected",
+ *    "resetsAt":1798524000,"rateLimitType":"seven_day",...}}
+ *
+ * It names the moment itself, where the message has a sentence to be read,
+ * so a limited run takes its reset from here.  Only a "rejected" one: the
+ * same line reports a window that still has room.  On its own it is not a
+ * limit, since a run can go on past it on extra usage.
+ */
+static void
+cc_note_rate_limit_event(CcRunState *state, JsonObject *obj)
+{
+    JsonObject *info = ai_json_get_object(obj, "rate_limit_info");
+    gint64 reset;
+
+    if (info == NULL ||
+        g_strcmp0(ai_json_get_string(info, "status", NULL), "rejected") != 0)
+        return;
+
+    reset = ai_json_get_int(info, "resetsAt", 0);
+    if (reset > g_get_real_time() / G_USEC_PER_SEC)
+        state->rejected_reset = reset;
 }
 
 /*
@@ -2005,10 +2516,15 @@ cc_transcript_take_line(
                 obj, msg_obj, g_get_real_time() / G_USEC_PER_SEC, &reset))
         {
             transcript->session_limited = TRUE;
-            transcript->session_limit_reset = reset;
+            transcript->session_limit_reset =
+                state->rejected_reset > 0 ? state->rejected_reset : reset;
         }
 
         cc_turn_note_assistant(state, obj, msg_obj);
+    }
+    else if (g_strcmp0(type, "rate_limit_event") == 0)
+    {
+        cc_note_rate_limit_event(state, obj);
     }
     else if (g_strcmp0(type, "user") == 0)
     {
@@ -2016,7 +2532,17 @@ cc_transcript_take_line(
 
         /* Our own words echoed back are not a boundary of the model's. */
         if (!ai_json_get_boolean(obj, "isReplay", FALSE) && msg_obj != NULL)
-            cc_turn_note_user(state, msg_obj, drop_refused_drafts);
+            cc_turn_note_user(state, obj, msg_obj, drop_refused_drafts);
+    }
+    else if (g_strcmp0(type, "system") == 0)
+    {
+        if (cc_note_block_cap(obj, ai_json_get_string(obj, "subtype", NULL)))
+            transcript->stop_hook_capped = TRUE;
+
+        /* The CLI saying it compacted; reported with the result. */
+        if (g_strcmp0(ai_json_get_string(obj, "subtype", NULL),
+                      "compact_boundary") == 0)
+            transcript->compact_pre_tokens = cc_compact_pre_tokens(obj);
     }
     else if (g_strcmp0(type, "result") == 0)
     {
@@ -2028,6 +2554,16 @@ cc_transcript_take_line(
             ai_json_get_boolean(json_node_get_object(transcript->envelope),
                                 "is_error", FALSE))
             return;
+
+        /* This line replaces the last turn's, whose tokens still count. */
+        if (transcript->envelope != NULL)
+        {
+            AiUsage *earlier = cc_result_usage(
+                json_node_get_object(transcript->envelope));
+
+            if (earlier != NULL)
+                g_ptr_array_add(transcript->earlier_usage, earlier);
+        }
 
         cc_transcript_set_envelope(transcript, obj);
 
@@ -2095,6 +2631,9 @@ cc_transcript_read(
 
     transcript = g_new0(CcTranscript, 1);
     transcript->texts = g_ptr_array_new_with_free_func(g_free);
+    transcript->earlier_usage = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)ai_usage_free);
+    transcript->compact_pre_tokens = -1;
     state = cc_run_state_new();
 
     if (json_parser_load_from_data(parser, output, -1, NULL))
@@ -2145,6 +2684,7 @@ cc_transcript_read(
         }
     }
 
+    transcript->model = g_steal_pointer(&state->model);
     cc_run_state_free(state);
 
     if (transcript->envelope == NULL && transcript->session_limited)
@@ -2261,6 +2801,8 @@ cc_response_from_transcript(
     session_id = ai_json_get_string(obj, "session_id", "");
     response = ai_response_new(session_id, ai_cli_client_get_model(client));
     ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+    ai_response_set_stop_hook_capped(response, transcript->stop_hook_capped);
+    cc_response_set_model(response, transcript->model, obj);
 
     /* Store session ID for continuity - ONLY if persistence is enabled */
     if (session_id[0] != '\0' && ai_cli_client_get_session_persistence(client))
@@ -2301,19 +2843,20 @@ cc_response_from_transcript(
 
     /* Parse usage and check for context compaction */
     {
-        JsonObject *usage_obj = ai_json_get_object(obj, "usage");
+        g_autoptr(AiUsage) usage = cc_result_usage(obj);
+        guint i;
 
-        if (usage_obj != NULL)
+        for (i = 0; i < transcript->earlier_usage->len; i++)
+            ai_cli_response_add_usage(
+                response, g_ptr_array_index(transcript->earlier_usage, i));
+
+        if (usage != NULL)
         {
-            gint input_tokens =
-                (gint)ai_json_get_int(usage_obj, "input_tokens", 0);
-            gint output_tokens =
-                (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
-            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens,
-                                                    output_tokens);
+            ai_cli_response_add_usage(response, usage);
 
-            ai_response_set_usage(response, usage);
-            check_and_emit_compaction(self, input_tokens);
+            /* The size of the context is the last turn's, not the sum's. */
+            check_and_emit_compaction(self, transcript->compact_pre_tokens,
+                                      ai_usage_get_input_tokens(usage));
         }
     }
 
@@ -2536,6 +3079,7 @@ cc_note_turn_line(
         return;
 
     state->after_result = FALSE;
+    ai_cli_stream_turn_over(FALSE);
 
     if (state->finished->len > 0)
         reason = g_strdup_printf("background work finished: %s",
@@ -2639,10 +3183,11 @@ cc_emit_system_status(
  * emits.
  *
  * When --include-partial-messages is on, both stream_event and the
- * whole-message assistant line describe the same text. Only the deltas are
- * taken as text; the whole message is still walked for its tool_use blocks,
- * which appear nowhere else, and TOOL_STARTED may therefore be emitted twice
- * for one id -- consumers key on the id and update.
+ * whole-message assistant line describe the same text. What the deltas said
+ * is not said again (cc_fit_text_events()); the whole message is still walked
+ * for its tool_use blocks, whose input is complete only there, and
+ * TOOL_STARTED may therefore be emitted twice for one id -- consumers key on
+ * the id and update.
  */
 static gboolean
 ai_claude_code_client_parse_stream_events(
@@ -2685,6 +3230,22 @@ ai_claude_code_client_parse_stream_events(
     }
     type = ai_json_get_string(obj, "type", NULL);
 
+    /*
+     * A process kept from the last turn, which has not taken this turn's
+     * prompt yet.  Its echo and what claude says about the session count;
+     * a message or a result is the last turn's.
+     */
+    if (ai_cli_stream_is_stale() &&
+        g_strcmp0(type, "system") != 0 &&
+        g_strcmp0(type, "rate_limit_event") != 0 &&
+        !(g_strcmp0(type, "user") == 0 &&
+          ai_json_get_boolean(obj, "isReplay", FALSE)))
+    {
+        g_debug("claude-code: ignoring a %s line from an earlier turn",
+                type != NULL ? type : "nameless");
+        return TRUE;
+    }
+
     if (g_strcmp0(type, "system") == 0)
     {
         const gchar *subtype = ai_json_get_string(obj, "subtype", NULL);
@@ -2705,33 +3266,43 @@ ai_claude_code_client_parse_stream_events(
             g_strcmp0(subtype, "task_notification") == 0)
             cc_note_task_line(obj, subtype, response);
 
-        /*
-         * Claude Code ends the turn with an empty "result" after
-         * CLAUDE_CODE_STOP_HOOK_BLOCK_CAP (default nine) refusals in a row.
-         */
-        if (g_strcmp0(subtype, "notification") == 0 &&
-            g_strcmp0(ai_json_get_string(obj, "key", NULL),
-                      "stop-hook-block-cap") == 0)
-            g_warning("claude-code: session %s: stop-hook-block-cap: %s",
-                      session_id != NULL ? session_id : "(unknown)",
-                      ai_json_get_string(obj, "text", ""));
+        /* The CLI saying it compacted; reported with the result. */
+        if (g_strcmp0(subtype, "compact_boundary") == 0)
+            cc_run_state(response)->compact_pre_tokens =
+                cc_compact_pre_tokens(obj);
 
+        if (cc_note_block_cap(obj, subtype) && response != NULL)
+            ai_response_set_stop_hook_capped(response, TRUE);
         cc_emit_system_status(obj, subtype, out_events);
+    }
+    else if (g_strcmp0(type, "rate_limit_event") == 0)
+    {
+        if (response != NULL)
+            cc_note_rate_limit_event(cc_run_state(response), obj);
     }
     else if (g_strcmp0(type, "assistant") == 0)
     {
         JsonObject *msg_obj = ai_json_get_object(obj, "message");
         const gchar *msg_type;
+        guint before;
+        gboolean joins = FALSE;
 
         if (msg_obj == NULL)
             return TRUE;
 
         cc_note_turn_line(response, out_events);
+        before = out_events->len;
 
-        cc_note_session_limit(self, obj, msg_obj);
+        cc_note_session_limit(self, obj, msg_obj, response != NULL
+                              ? cc_run_state(response)->rejected_reset : 0);
 
         if (response != NULL)
+        {
+            /* A sub-agent's words join nothing: they are not the turn's. */
+            joins = cc_run_state(response)->stretch->len > 0 &&
+                ai_json_get_string(obj, "parent_tool_use_id", NULL) == NULL;
             cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);
+        }
 
         msg_type = ai_json_get_string(msg_obj, "type", NULL);
 
@@ -2747,6 +3318,9 @@ ai_claude_code_client_parse_stream_events(
         {
             cc_emit_message_content(msg_obj, out_events);
         }
+        if (response != NULL)
+            cc_fit_text_events(cc_run_state(response), out_events, before,
+                               joins);
     }
     else if (g_strcmp0(type, "user") == 0)
     {
@@ -2761,18 +3335,24 @@ ai_claude_code_client_parse_stream_events(
          */
         if (ai_json_get_boolean(obj, "isReplay", FALSE))
         {
+            ai_cli_stream_note_prompt(ai_json_get_string(obj, "uuid", NULL));
             ai_cli_steer_channel_resolve(ai_cli_steer_current(),
                                          ai_json_get_string(obj, "uuid", NULL),
                                          AI_STEER_DELIVERED, NULL);
 
             /* A late steer is the next turn's prompt: the reason for it. */
             if (response != NULL && cc_run_state(response)->after_result)
+            {
                 cc_run_state(response)->steered = TRUE;
+                ai_cli_stream_turn_over(FALSE);
+            }
             return TRUE;
         }
 
         if (msg_obj != NULL)
         {
+            const gchar *feedback = NULL;
+
             /*
              * Tool results are a boundary in the turn's text (ai-glib
              * #23).  The "Stop hook feedback:" a blocking Stop hook sends
@@ -2783,12 +3363,16 @@ ai_claude_code_client_parse_stream_events(
              * Unless refused drafts are dropped; see cc_turn_note_user().
              */
             if (response != NULL)
-                cc_turn_note_user(cc_run_state(response), msg_obj,
-                                  self->drop_refused_drafts);
+                feedback = cc_turn_note_user(cc_run_state(response), obj,
+                                             msg_obj,
+                                             self->drop_refused_drafts);
 
             cc_note_turn_line(response, out_events);
+            if (feedback != NULL)
+                g_ptr_array_add(out_events,
+                                ai_event_new_draft_refused(feedback));
             cc_note_tool_outputs(msg_obj, response);
-            cc_emit_message_content(msg_obj, out_events);
+            cc_emit_tool_results(msg_obj, out_events);
         }
     }
     else if (g_strcmp0(type, "stream_event") == 0)
@@ -2826,15 +3410,37 @@ ai_claude_code_client_parse_stream_events(
                 const gchar *text = ai_json_get_string(delta, "text", NULL);
 
                 if (text != NULL && text[0] != '\0')
-                    g_ptr_array_add(out_events, ai_event_new_text_delta(text));
+                {
+                    CcRunState *state = response != NULL
+                        ? cc_run_state(response) : NULL;
+                    g_autofree gchar *joined = NULL;
+
+                    /* A block's first words, with one open before it: see
+                     * cc_fit_text_events(). */
+                    if (state != NULL && state->partial_text->len == 0 &&
+                        state->stretch->len > 0 &&
+                        ai_json_get_string(obj, "parent_tool_use_id",
+                                           NULL) == NULL)
+                        joined = g_strconcat("\n\n", text, NULL);
+
+                    g_ptr_array_add(out_events, ai_event_new_text_delta(
+                        joined != NULL ? joined : text));
+                    if (state != NULL)
+                        g_string_append(state->partial_text, text);
+                }
             }
             else if (g_strcmp0(delta_type, "thinking_delta") == 0)
             {
                 const gchar *text = ai_json_get_string(delta, "thinking", NULL);
 
                 if (text != NULL && text[0] != '\0')
+                {
                     g_ptr_array_add(out_events,
                                     ai_event_new_thinking_delta(text));
+                    if (response != NULL)
+                        g_string_append(
+                            cc_run_state(response)->partial_thinking, text);
+                }
             }
             else if (g_strcmp0(delta_type, "input_json_delta") == 0)
             {
@@ -2851,7 +3457,7 @@ ai_claude_code_client_parse_stream_events(
     {
         const gchar *result_text = ai_json_get_string(obj, "result", NULL);
         const gchar *session_id = ai_json_get_string(obj, "session_id", NULL);
-        JsonObject *usage_obj;
+        g_autoptr(AiUsage) usage = NULL;
         gdouble session_total;
         CcRunState *state;
         g_autoptr(GPtrArray) texts = NULL;
@@ -2865,6 +3471,7 @@ ai_claude_code_client_parse_stream_events(
 
         state = cc_run_state(response);
         state->results++;
+        cc_response_set_model(response, state->model, obj);
 
         /* Store session ID - ONLY if persistence is enabled */
         if (session_id != NULL && session_id[0] != '\0' &&
@@ -2872,10 +3479,6 @@ ai_claude_code_client_parse_stream_events(
         {
             ai_cli_client_set_session_id(client, session_id);
         }
-
-        /* A refused draft's deltas are not the reply, even when nothing follows it. */
-        if (state->refused)
-            ai_cli_stream_discard_text();
 
         /*
          * The turn's text: every stretch it wrote, a block each and in
@@ -2928,26 +3531,34 @@ ai_claude_code_client_parse_stream_events(
         {
             g_autofree gchar *what = cc_describe_open_tasks(state);
 
+            /* Its process ends with this run, so there is a reader until
+             * that work has reported back. */
+            ai_cli_stream_release_process();
             ai_cli_stream_await_background(
                 g_hash_table_size(state->open_tasks), what);
         }
         else
         {
             ai_cli_stream_await_background(0, NULL);
+            ai_cli_stream_turn_over(TRUE);
         }
 
         /* Update usage and check for context compaction */
-        usage_obj = ai_json_get_object(obj, "usage");
+        usage = cc_result_usage(obj);
         session_total = ai_json_get_double(obj, "total_cost_usd", -1.0);
 
-        if (usage_obj != NULL)
+        if (usage != NULL)
         {
-            gint input_tokens = (gint)ai_json_get_int(usage_obj, "input_tokens", 0);
-            gint output_tokens = (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
-            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
-
-            ai_response_set_usage(response, usage);
-            check_and_emit_compaction(self, input_tokens);
+            /*
+             * Added, not set: a later turn of the process reports only its
+             * own tokens, and a report after background work of a few
+             * hundred stood for the turn of ninety thousand before it.
+             */
+            ai_cli_response_add_usage(response, usage);
+            check_and_emit_compaction(self, state->compact_pre_tokens,
+                                      ai_usage_get_input_tokens(usage));
+            /* A later turn of the run reports only its own. */
+            state->compact_pre_tokens = -1;
 
             g_ptr_array_add(out_events, ai_event_new_usage(usage, -1));
         }
@@ -2965,7 +3576,8 @@ ai_claude_code_client_parse_stream_events(
          * The turn is over: close stdin so claude exits, unless a steer
          * is still on its way in -- written but not yet echoed.  Claude
          * runs that as a follow-on turn in the same process, and stdin
-         * closes once its echo arrives.
+         * closes once its echo arrives.  With "keep-process" stdin stays
+         * open instead, and the run ends here.
          */
         ai_cli_steer_channel_settle(ai_cli_steer_current());
     }
@@ -3117,7 +3729,11 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     cli_class->config_dir_env = claude_code_config_dir_env;
     /* Claude Code defers MCP tools behind its own tool search. */
     cli_class->searches_tools = TRUE;
+    cli_class->takes_images = TRUE;
     cli_class->can_disable_tools = TRUE;
+    /* --tools, --disallowedTools, deny rules and --strict-mcp-config;
+     * see emit_tool_access_args(). */
+    cli_class->can_confine_tools = TRUE;
     /*
      * --fork-session, with --resume or --continue (Claude Code 2.1.337's
      * --help: "When resuming, create a new session ID instead of reusing
@@ -3507,9 +4123,10 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
      * joins it, so "Yellow.", a refusal and "ok" read "Yellow.\n\nok"
      * (clawtilla VENTURE #231).  On, it is dropped: the reply is only
      * what the model writes after the last "Stop hook feedback:", for a
-     * hook that refuses a draft so the model writes a better one.
+     * hook that refuses a draft so the model writes a better one.  A
+     * streamed turn then says so with %AI_EVENT_DRAFT_REFUSED.
      *
-     * Since: 0.23.0
+     * Since: 0.25.8
      */
     properties[PROP_DROP_REFUSED_DRAFTS] =
         g_param_spec_boolean("drop-refused-drafts", "Drop Refused Drafts",
@@ -3620,6 +4237,55 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+    /**
+     * AiClaudeCodeClient:keep-process:
+     *
+     * Whether claude stays running between streamed turns, so that a turn
+     * does not wait for it to start: a voice call, say, where every
+     * sentence is a turn.
+     *
+     * The turn ends at its `result` line instead of when claude exits, and
+     * the next ai_streamable_chat_stream_async() writes its prompt into the
+     * same process.  That happens only while everything claude was started
+     * with is the same -- model, effort, tools, settings, environment,
+     * directory -- and #AiCliClient:session-id is still the conversation
+     * the process holds.  Anything else, a turn that is not streamed, a
+     * failed or cancelled turn, and one that left background work running
+     * start a new process, which resumes the conversation as before.  So
+     * does a kept process that has died; the caller sees only a slower
+     * turn.
+     *
+     * claude reads its settings, MCP servers and instruction files when it
+     * starts.  After changing one of those in place, call
+     * ai_claude_code_client_end_kept_process().
+     *
+     * Needs #AiCliClient:session-persistence, and does nothing while
+     * #AiClaudeCodeClient:max-budget-usd is set.  Off by default, for the
+     * reason #AiClaudeCodeClient:steerable gives: stdin stays open.  It
+     * does not by itself make a turn steerable.
+     *
+     * Since: 0.29
+     */
+    properties[PROP_KEEP_PROCESS] =
+        g_param_spec_boolean("keep-process", "Keep Process",
+                             "Keep claude running between streamed turns",
+                             FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiClaudeCodeClient:keep-process-idle-ms:
+     *
+     * How long a kept process waits for another turn before it is let go,
+     * in milliseconds; 0 is no limit.  Read when a turn starts.
+     *
+     * Since: 0.29
+     */
+    properties[PROP_KEEP_PROCESS_IDLE_MS] =
+        g_param_spec_uint("keep-process-idle-ms", "Keep Process Idle (ms)",
+                          "How long a kept process waits for another turn",
+                          0, G_MAXINT, CC_KEEP_PROCESS_IDLE_MS,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
     g_object_class_install_properties(object_class, N_PROPS, properties);
 
     /**
@@ -3628,10 +4294,17 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
      * @previous_tokens: the input token count before compaction
      * @current_tokens: the input token count after compaction
      *
-     * Emitted when the context window appears to have been compacted.
-     * Detected by inference: input_tokens dropped between consecutive
-     * calls on the same session. This fires during both synchronous
-     * and streaming chat calls, from within the response parsing path.
+     * Emitted when the CLI reports that it compacted the context: a
+     * `{"type":"system","subtype":"compact_boundary"}` line in the run,
+     * reported when the run's result arrives.  @previous_tokens is the
+     * line's compact_metadata.pre_tokens, or the previous result's
+     * input_tokens when the line gives none (-1 if there was none);
+     * @current_tokens is this result's input_tokens.  This fires during
+     * both synchronous and streaming chat calls, from within the
+     * response parsing path.
+     *
+     * Before 0.23.1 it was inferred from input_tokens dropping between
+     * two results, which happens on most ordinary turns (VENTURE #827).
      */
     cc_signals[SIGNAL_CONTEXT_COMPACTED] =
         g_signal_new("context-compacted",
@@ -3651,6 +4324,7 @@ ai_claude_code_client_init(AiClaudeCodeClient *self)
     self->total_cost = 0.0;
     self->skip_permissions = FALSE;
     self->last_input_tokens = -1;
+    self->keep_process_idle_ms = CC_KEEP_PROCESS_IDLE_MS;
 
     /* Set default model */
     ai_cli_client_set_model(AI_CLI_CLIENT(self), AI_CLAUDE_CODE_DEFAULT_MODEL);
@@ -3730,7 +4404,7 @@ typedef struct
     GTask              *task;
     GSubprocess        *subprocess;
     gchar              *tool_summary;
-    AiResponse         *fallback;     /* the turn, if the retry cannot start */
+    AiResponse         *original;     /* the turn, which was paid for */
 } RetryAsyncData;
 
 static void
@@ -3740,7 +4414,7 @@ retry_async_data_free(RetryAsyncData *data)
     g_clear_object(&data->client);
     g_clear_object(&data->subprocess);
     g_free(data->tool_summary);
-    g_clear_object(&data->fallback);
+    g_clear_object(&data->original);
     g_slice_free(RetryAsyncData, data);
 }
 
@@ -3763,6 +4437,13 @@ on_retry_communicate_complete(
     {
 		/* Cancelling communication closes pipes but does not terminate the child. */
 		g_subprocess_force_exit(G_SUBPROCESS(source));
+        /* Stopped by the caller: that is the answer, not a summary. */
+        if (g_cancellable_is_cancelled(g_task_get_cancellable(data->task)))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            retry_async_data_free(data);
+            return;
+        }
         goto fallback;
     }
 
@@ -3780,6 +4461,8 @@ on_retry_communicate_complete(
         ai_response_get_content_blocks(response) != NULL)
     {
         /* Re-prompt succeeded — return the synthesized text */
+        /* The turn it sums up was paid for as well. */
+        ai_cli_response_add_first_run(response, data->original);
         g_task_return_pointer(data->task, response, g_object_unref);
         retry_async_data_free(data);
         return;
@@ -3791,14 +4474,8 @@ fallback:
     g_clear_error(&error);
     g_debug("claude-code: re-prompt failed, using tool summary as fallback");
 
-    response = ai_response_new("",
-        ai_cli_client_get_model(AI_CLI_CLIENT(data->client)));
-    {
-        g_autoptr(AiTextContent) tc = ai_text_content_new(data->tool_summary);
-        ai_response_add_content_block(response,
-            (AiContentBlock *)g_steal_pointer(&tc));
-    }
-    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+    response = ai_cli_response_with_summary(data->original,
+                                            data->tool_summary);
     g_task_return_pointer(data->task, response, g_object_unref);
     retry_async_data_free(data);
 }
@@ -3838,12 +4515,7 @@ build_retry_argv(
     program = ai_claude_launch_executable_name(model);
     ai_claude_launch_emit_tokens(rargs, model, program);
     g_ptr_array_add(rargs, g_strdup("--print"));
-    emit_permission_args(client, rargs);
-    if (client->mcp_config_path != NULL && client->mcp_config_path[0] != '\0')
-    {
-        g_ptr_array_add(rargs, g_strdup("--mcp-config"));
-        g_ptr_array_add(rargs, g_strdup(client->mcp_config_path));
-    }
+    emit_tool_access_args(client, rargs);
     g_ptr_array_add(rargs, g_strdup("--output-format"));
     g_ptr_array_add(rargs, g_strdup("json"));
     /* claude's own --model is omitted in Ollama mode (see build_argv). */
@@ -3859,8 +4531,7 @@ build_retry_argv(
         g_warning("claude-code: %s", err->message);
         return NULL;
     }
-    g_ptr_array_add(rargs, g_strdup("--resume"));
-    g_ptr_array_add(rargs, g_strdup(sid));
+    g_ptr_array_add(rargs, g_strconcat("--resume=", sid, NULL));
     g_ptr_array_add(rargs, NULL);
 
     *out_stdin = g_strdup("Provide a concise plain-text summary of what "
@@ -3876,14 +4547,10 @@ build_retry_argv(
 static void
 retry_could_not_start(RetryAsyncData *retry)
 {
-    g_autoptr(AiTextContent) tc = NULL;
-
     g_debug("claude-code: re-prompt could not start, using fallback text");
-    tc = ai_text_content_new(retry->tool_summary);
-    ai_response_add_content_block(retry->fallback,
-        (AiContentBlock *)g_steal_pointer(&tc));
-    g_task_return_pointer(retry->task, g_steal_pointer(&retry->fallback),
-                          g_object_unref);
+    g_task_return_pointer(retry->task,
+        ai_cli_response_with_summary(retry->original, retry->tool_summary),
+        g_object_unref);
     retry_async_data_free(retry);
 }
 
@@ -3901,6 +4568,14 @@ on_retry_prepared(
 
     argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(source), result,
                                                &stdin_data, &err);
+    /* Cancelled during lookup: no CLI, no summary fallback. */
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        g_task_return_error(retry->task, g_steal_pointer(&err));
+        retry_async_data_free(retry);
+        return;
+    }
+
     if (argv != NULL)
         retry->subprocess = ai_cli_client_spawn(
             AI_CLI_CLIENT(source),
@@ -3918,14 +4593,13 @@ on_retry_prepared(
         return;
     }
 
-    g_clear_object(&retry->fallback);
     g_debug("claude-code: no text in response, re-prompting for summary "
             "(session=%s)",
             ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
 
     ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
-                                         NULL, on_retry_communicate_complete,
-                                         retry);
+                                         g_task_get_cancellable(retry->task),
+                                         on_retry_communicate_complete, retry);
 }
 
 /*
@@ -3959,10 +4633,11 @@ attempt_text_retry(
     retry->client       = g_object_ref(client);
     retry->task         = task;
     retry->tool_summary = g_strdup(tool_summary);
-    retry->fallback     = g_object_ref(response);
+    retry->original     = g_object_ref(response);
 
     ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
-                                     NULL, NULL, on_retry_prepared, retry);
+                                     NULL, g_task_get_cancellable(task),
+                                     on_retry_prepared, retry);
 
     return TRUE;
 }
@@ -4141,8 +4816,13 @@ chat_turn_settle(
      * If the AI only made tool calls without synthesizing text, attempt
      * a follow-up prompt asking it to summarize; fall back to the generic
      * tool_summary message if the retry can't start.
+     *
+     * Not for a turn whose every draft a Stop hook refused: it did write
+     * text, and a summary of it, or a line saying there was none, would
+     * put words in the reply that the hook never accepted (VENTURE #975).
      */
     if (ai_response_get_content_blocks(response) == NULL &&
+        !ai_response_get_stop_hook_capped(response) &&
         data->client->last_tool_summary != NULL)
     {
         if (attempt_text_retry(data->client, data->task,
@@ -4169,7 +4849,10 @@ chat_turn_settle(
     chat_async_data_free(data);
 }
 
-/* A turn's output on its way to a worker and back. */
+/*
+ * A turn's output on its way to a worker and back: the turn, what the
+ * worker reads, and the stderr the settle step still reads.
+ */
 typedef struct
 {
     ChatAsyncData *data;
@@ -4384,8 +5067,19 @@ ai_claude_code_client_chat_finish(
     GAsyncResult  *result,
     GError       **error
 ){
-    (void)provider;
-    return g_task_propagate_pointer(G_TASK(result), error);
+    GError *local_error = NULL;
+    AiResponse *response;
+
+    response = g_task_propagate_pointer(G_TASK(result), &local_error);
+
+    if (response == NULL)
+    {
+        /* A conversation that is gone, as the other two paths report it. */
+        ai_cli_limit_reclassify(AI_CLI_CLIENT(provider), &local_error);
+        g_propagate_error(error, local_error);
+    }
+
+    return response;
 }
 
 static void
@@ -4407,10 +5101,16 @@ ai_claude_code_client_list_models_async(
     models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_OPUS));
     models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_SONNET));
     models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_HAIKU));
+    models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_FABLE_5_2));
+    models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_FABLE_5_1));
     models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_FABLE_5));
+    models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_OPUS_5_6));
     models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_OPUS_5_5));
     models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_OPUS_5));
+    models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_SONNET_5_6));
+    models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_SONNET_5_5));
     models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_SONNET_5));
+    models = g_list_append(models, g_strdup(AI_CLAUDE_CODE_MODEL_HAIKU_5_5));
 
     g_task_return_pointer(task, models, NULL);
     g_object_unref(task);
@@ -4705,4 +5405,46 @@ ai_claude_code_client_set_mcp_config_path(AiClaudeCodeClient *self,
     self->mcp_config_path = g_strdup(path);
     g_object_notify_by_pspec(G_OBJECT(self),
                              properties[PROP_MCP_CONFIG_PATH]);
+}
+
+/**
+ * ai_claude_code_client_has_kept_process:
+ * @self: an #AiClaudeCodeClient
+ *
+ * Whether a claude process is running and waiting for the next streamed
+ * turn; see #AiClaudeCodeClient:keep-process.  %FALSE while a turn is
+ * using it.
+ *
+ * Returns: %TRUE if one is waiting
+ *
+ * Since: 0.29
+ */
+gboolean
+ai_claude_code_client_has_kept_process(AiClaudeCodeClient *self)
+{
+    g_return_val_if_fail(AI_IS_CLAUDE_CODE_CLIENT(self), FALSE);
+
+    return ai_cli_client_has_kept_process(AI_CLI_CLIENT(self));
+}
+
+/**
+ * ai_claude_code_client_end_kept_process:
+ * @self: an #AiClaudeCodeClient
+ *
+ * Ends the process #AiClaudeCodeClient:keep-process is keeping, if there
+ * is one, and does not keep the process of a turn that is running now.
+ * The next turn starts a new one and resumes the conversation.
+ *
+ * For when a conversation is over, or a file claude reads as it starts has
+ * changed.  Returns at once: claude is told by closing its input, and
+ * killed if it has not gone within five seconds.
+ *
+ * Since: 0.29
+ */
+void
+ai_claude_code_client_end_kept_process(AiClaudeCodeClient *self)
+{
+    g_return_if_fail(AI_IS_CLAUDE_CODE_CLIENT(self));
+
+    ai_cli_client_end_kept_process(AI_CLI_CLIENT(self));
 }

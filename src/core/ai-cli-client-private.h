@@ -33,6 +33,12 @@ ai_cli_launcher_spawnv(
 /* Refuses a launch when tools-disabled is set on a class that cannot
  * honour it.  Every path that starts a CLI calls it. */
 gboolean ai_cli_client_check_tools_internal(AiCliClient *self, GError **error);
+/* Whether an argv builder applies its confine-tools mapping: the switch
+ * is set and tools-disabled (stricter) is not. */
+gboolean ai_cli_client_confined_internal(AiCliClient *self);
+/* Whether the CLI's own MCP sources must be left out: confined, or
+ * exclusive-mcp-config names the one file to use. */
+gboolean ai_cli_client_mcp_isolated_internal(AiCliClient *self);
 GList *ai_cli_client_messages_for_images(AiCliClient *self, GList *messages);
 gchar *ai_cli_image_user_event(GList *messages, const gchar *text);
 gchar *ai_cli_user_event(GList *messages, const gchar *text, const gchar *uuid);
@@ -132,6 +138,16 @@ ai_cli_stream_await_background(
 );
 
 /*
+ * For stream parsers: the CLI itself stopped waiting for its background
+ * work.  See ai-cli-client.c.
+ */
+gboolean
+ai_cli_stream_end_without_background(
+    const gchar *reason,
+    GPtrArray   *out_events
+);
+
+/*
  * For stream parsers: the run has failed, and is to end with a copy of
  * @error whatever its exit status or result line says.  See
  * ai-cli-client.c.
@@ -139,8 +155,41 @@ ai_cli_stream_await_background(
 void
 ai_cli_stream_set_failure(const GError *error);
 
+/*
+ * Keeping a CLI's process between streamed turns; see
+ * ai_cli_client_keep_process() in ai-cli-client.c.
+ *
+ * AiCliKeptSkip answers for one argv word: how many words from it on only
+ * say which conversation to open, and so do not matter to a process that
+ * has it open already.  0 for any other word.
+ */
+typedef guint (*AiCliKeptSkip) (const gchar *word);
+
 void
-ai_cli_stream_discard_text(void);
+ai_cli_client_keep_process(
+    AiCliClient   *self,
+    AiCliKeptSkip  skip,
+    guint          idle_ms
+);
+
+void
+ai_cli_client_end_kept_process(AiCliClient *self);
+
+gboolean
+ai_cli_client_has_kept_process(AiCliClient *self);
+
+/* What a stream parser says about it, from inside one line's parse. */
+void
+ai_cli_stream_note_prompt(const gchar *uuid);
+
+gboolean
+ai_cli_stream_is_stale(void);
+
+void
+ai_cli_stream_turn_over(gboolean over);
+
+void
+ai_cli_stream_release_process(void);
 
 void
 ai_cli_stream_append_turn_text(
@@ -437,5 +486,55 @@ ai_grok_build_client_prepare_overlay_finish(
     GAsyncResult  *result,
     GError       **error
 );
+
+/* See ai_cli_client_steal_failed_usage(). */
+void
+ai_cli_client_note_failed_usage(
+    AiCliClient *self,
+    AiResponse  *response
+);
+
+/*
+ * Adds @usage to what @response already says it used.  One process can
+ * run several turns, and each reports only its own tokens.  A sum with an
+ * unknown cache count in it is unknown, and no count passes G_MAXINT.
+ */
+void
+ai_cli_response_add_usage(
+    AiResponse    *response,
+    const AiUsage *usage
+);
+
+/*
+ * Adds what @first cost to @response: its tokens and its price.  For a
+ * reply made by a second run of the CLI, the summary re-prompt, whose
+ * first run was paid for as well.  Either price unknown is the sum
+ * unknown, not the other half.
+ */
+void
+ai_cli_response_add_first_run(
+    AiResponse *response,
+    AiResponse *first
+);
+
+/*
+ * @first with @summary for its text: the reply of a turn whose summary
+ * re-prompt came to nothing.  Keeps what @first says it cost.
+ *
+ * Returns: (transfer full): a reference to @first
+ */
+AiResponse *
+ai_cli_response_with_summary(
+    AiResponse  *first,
+    const gchar *summary
+);
+
+/*
+ * The directory under ~/.claude/projects that claude keeps a working
+ * directory's transcripts in.  Defined in ai-native-session.c; everything
+ * that looks for a claude transcript has to use this one.
+ */
+gchar *
+ai_claude_encode_directory(const gchar *directory);
 
 G_END_DECLS

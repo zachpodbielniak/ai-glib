@@ -206,6 +206,14 @@ ai_gemini_client_build_request(
                 }
 
                 json_builder_end_object(builder); /* functionCall */
+
+                /* Beside the call, not in it, and exactly as it came. */
+                if (ai_tool_use_get_thought_signature(tu) != NULL)
+                {
+                    json_builder_set_member_name(builder, "thoughtSignature");
+                    json_builder_add_string_value(builder,
+                        ai_tool_use_get_thought_signature(tu));
+                }
                 json_builder_end_object(builder); /* part */
             }
             else if (AI_IS_TOOL_RESULT(block) && role == AI_ROLE_USER)
@@ -451,6 +459,8 @@ ai_gemini_client_parse_response(
                             }
 
                             tool_use = ai_tool_use_new(id, name, args);
+                            g_object_set(tool_use, "thought-signature",
+                                         ai_json_get_string(part, "thoughtSignature", NULL), NULL);
                             ai_response_add_content_block(response,
                                 (AiContentBlock *)g_steal_pointer(&tool_use));
                             tool_use_present = TRUE;
@@ -996,6 +1006,7 @@ typedef struct
     GString          *current_text;
 
     gboolean          stream_started;
+    gboolean          finish_seen;
 } GeminiStreamData;
 
 static void
@@ -1066,6 +1077,11 @@ gemini_process_stream_chunk(
         }
     }
 
+    /* A refused prompt has no candidate to finish. */
+    if (ai_json_get_node(ai_json_get_object(obj, "promptFeedback"),
+                         "blockReason") != NULL)
+        data->finish_seen = TRUE;
+
     /* Parse candidates */
     {
         JsonArray  *candidates = ai_json_get_array(obj, "candidates");
@@ -1076,6 +1092,9 @@ gemini_process_stream_chunk(
             const gchar *finish_reason =
                 ai_json_get_string(candidate, "finishReason", "");
             JsonObject *content = ai_json_get_object(candidate, "content");
+
+            if (finish_reason[0] != '\0')
+                data->finish_seen = TRUE;
 
             if (g_strcmp0(finish_reason, "STOP") == 0)
             {
@@ -1130,6 +1149,8 @@ gemini_process_stream_chunk(
                         }
 
                         tool_use = ai_tool_use_new(id, name, args);
+                        g_object_set(tool_use, "thought-signature",
+                                     ai_json_get_string(part, "thoughtSignature", NULL), NULL);
                         ai_response_add_content_block(data->response,
                             (AiContentBlock *)g_steal_pointer(&tool_use));
                         ai_response_set_stop_reason(data->response,
@@ -1192,8 +1213,14 @@ on_gemini_line_read(
 
     if (line == NULL)
     {
-        /* EOF - finalize response */
-        if (data->response != NULL)
+        /* EOF - finalize response.  A candidate that never said why it
+         * finished did not: the stream was cut. */
+        if (data->response != NULL && !data->finish_seen)
+        {
+            g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
+                                    "Stream ended before the answer was complete");
+        }
+        else if (data->response != NULL)
         {
             if (data->current_text != NULL && data->current_text->len > 0)
             {
@@ -1229,9 +1256,19 @@ on_gemini_line_read(
     }
 
     /* Gemini streaming returns SSE format: data: {json} */
-    if (g_str_has_prefix(line, "data: "))
+    if (g_str_has_prefix(line, "data:"))
     {
-        gemini_process_stream_chunk(data, line + 6);
+        const gchar *payload = line + 5;
+
+        if (*payload == ' ')
+            payload++;
+        if (ai_http_error_set_from_event(&error, payload))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            gemini_stream_data_free(data);
+            return;
+        }
+        gemini_process_stream_chunk(data, payload);
     }
 
     gemini_read_next_line(data);
@@ -1271,15 +1308,10 @@ on_gemini_stream_ready(
 
     if (!SOUP_STATUS_IS_SUCCESSFUL(soup_message_get_status(data->msg)))
     {
-        guint status = soup_message_get_status(data->msg);
-
-        {
-            GError *http_error = NULL;
-
-            ai_http_error_set_from_stream(&http_error, NULL, status,
-                                          data->input_stream, NULL);
-            g_task_return_error(data->task, g_steal_pointer(&http_error));
-        }
+        ai_http_error_return_from_stream(data->task,
+                                         soup_message_get_status(data->msg),
+                                         data->msg, data->input_stream,
+                                         data->cancellable);
         gemini_stream_data_free(data);
         return;
     }

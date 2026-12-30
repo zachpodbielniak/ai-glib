@@ -147,6 +147,7 @@ G_DEFINE_TYPE_WITH_CODE(TestCli, test_cli, AI_TYPE_CLI_CLIENT,
  *   t:<text>   a text delta
  *   u:<id>     a tool call starting
  *   s:<text>   a status
+ *   .          the end of the turn, as a real CLI's result line is
  *   !<msg>     a parse failure, when fail_on_bang is set
  * Anything else is ignored, the way a real parser ignores lines it does
  * not recognise.
@@ -161,10 +162,11 @@ test_cli_parse_stream_events(
 {
 	TestCli *self = TEST_CLI(client);
 
-	(void)response;
-
 	if (line == NULL || line[0] == '\0')
 		return TRUE;
+
+	if (g_str_equal(line, "."))
+		ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
 
 	if (line[0] == '!' && self->fail_on_bang)
 	{
@@ -766,14 +768,16 @@ test_nonzero_exit_after_valid_events(void)
 	 * The stream is the source of truth. A child that produced a complete
 	 * answer and then exited nonzero has still answered -- grok's own CLI
 	 * exits 0 on some errors and nonzero on others, so the exit status
-	 * cannot be the signal either way.
+	 * cannot be the signal either way.  "Complete" is the stream's word
+	 * for it, the end of the turn, not the presence of text: see
+	 * test_nonzero_exit_mid_turn().
 	 */
 	Stub *stub = stub_new();
 	g_autoptr(TestCli) client = NULL;
 	Run *run;
 	g_autofree gchar *text = NULL;
 
-	stub_set(stub, "stdout", "t:answered anyway\n");
+	stub_set(stub, "stdout", "t:answered anyway\n.\n");
 	stub_set(stub, "exit", "3");
 
 	client = client_for(stub);
@@ -782,6 +786,27 @@ test_nonzero_exit_after_valid_events(void)
 	g_assert_no_error(run->error);
 	text = ai_response_get_text(run->response);
 	g_assert_cmpstr(text, ==, "answered anyway");
+
+	run_free(run);
+	stub_free(stub);
+}
+
+/* Text with no end of the turn, then a failed exit: a piece of an answer. */
+static void
+test_nonzero_exit_mid_turn(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(TestCli) client = NULL;
+	Run *run;
+
+	stub_set(stub, "stdout", "t:let me start by\n");
+	stub_set(stub, "exit", "3");
+
+	client = client_for(stub);
+	run = stream_once(client, NULL);
+
+	g_assert_null(run->response);
+	g_assert_error(run->error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
 
 	run_free(run);
 	stub_free(stub);
@@ -895,6 +920,99 @@ test_cancellation(void)
 
 	run_free(run);
 	stub_free(stub);
+}
+
+/*
+ * A run that fails leaves nothing alive once its caller has the answer
+ * (VENTURE #888).  The task was answered the moment the run failed,
+ * while its cancelled stdout and stderr reads and the child's wait were
+ * still to call back -- and those callbacks free the run, on the
+ * context it started on.  A caller that runs the turn on a private
+ * context and stops iterating it at the answer (libreclaw does, on a
+ * worker) leaked the run, its streams, its response and its client
+ * reference on every failed turn.  The run holds a reference to the
+ * client, so the client being ours alone when the loop returns is the
+ * run being gone.  Covered for a cancel and for the deadline.
+ */
+typedef struct {
+	GMainLoop *loop;
+	GError    *error;
+} PrivateRun;
+
+static void
+on_private_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	PrivateRun *pr = user_data;
+	AiResponse *response;
+
+	response = ai_streamable_chat_stream_finish(AI_STREAMABLE(source),
+	                                            result, &pr->error);
+	g_assert_null(response);
+	g_main_loop_quit(pr->loop);
+}
+
+static void
+failed_run_leaves_nothing(gboolean by_cancel)
+{
+	Stub *stub = stub_new();
+	TestCli *client;
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	g_autoptr(AiMessage) msg = ai_message_new_user("go");
+	GList *messages = g_list_append(NULL, msg);
+	GMainContext *context = g_main_context_new();
+	PrivateRun pr = { NULL, NULL };
+
+	stub_set(stub, "sleep", "30");
+	stub_set(stub, "stdout", "t:too late\n");
+	client = client_for(stub);
+
+	g_main_context_push_thread_default(context);
+	pr.loop = g_main_loop_new(context, FALSE);
+
+	if (by_cancel) {
+		GSource *soon = g_timeout_source_new(150);
+
+		g_source_set_callback(soon, cancel_soon, cancellable, NULL);
+		g_source_attach(soon, context);
+		g_source_unref(soon);
+	} else {
+		ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(client), 250);
+	}
+
+	ai_streamable_chat_stream_async(AI_STREAMABLE(client), messages, NULL,
+	                                1024, NULL, cancellable,
+	                                on_private_done, &pr);
+	g_main_loop_run(pr.loop);
+
+	if (by_cancel)
+		g_assert_error(pr.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	else
+		g_assert_error(pr.error, AI_ERROR, AI_ERROR_TIMEOUT);
+
+	/* the answer is in: nothing of the run may still hold the client */
+	g_assert_cmpuint(G_OBJECT(client)->ref_count, ==, 1);
+
+	/* as the caller does: the context is dropped, never iterated again */
+	g_main_loop_unref(pr.loop);
+	g_main_context_pop_thread_default(context);
+	g_main_context_unref(context);
+
+	g_object_unref(client);
+	g_clear_error(&pr.error);
+	g_list_free(messages);
+	stub_free(stub);
+}
+
+static void
+test_cancelled_run_leaves_nothing(void)
+{
+	failed_run_leaves_nothing(TRUE);
+}
+
+static void
+test_timed_out_run_leaves_nothing(void)
+{
+	failed_run_leaves_nothing(FALSE);
 }
 
 static void
@@ -1011,12 +1129,18 @@ main(int argc, char *argv[])
 	                test_no_stdin_when_build_stdin_returns_null);
 	g_test_add_func("/ai-glib/cli-stream/nonzero-exit-after-events",
 	                test_nonzero_exit_after_valid_events);
+	g_test_add_func("/ai-glib/cli-stream/nonzero-exit-mid-turn",
+	                test_nonzero_exit_mid_turn);
 	g_test_add_func("/ai-glib/cli-stream/stderr-only",
 	                test_stderr_only_with_nonzero_exit);
 	g_test_add_func("/ai-glib/cli-stream/timeout", test_timeout_kills_the_child);
 	g_test_add_func("/ai-glib/cli-stream/timeout-zero-disables",
 	                test_timeout_zero_disables);
 	g_test_add_func("/ai-glib/cli-stream/cancellation", test_cancellation);
+	g_test_add_func("/ai-glib/cli-stream/cancelled-run-leaves-nothing",
+	                test_cancelled_run_leaves_nothing);
+	g_test_add_func("/ai-glib/cli-stream/timed-out-run-leaves-nothing",
+	                test_timed_out_run_leaves_nothing);
 	g_test_add_func("/ai-glib/cli-stream/legacy-fallback",
 	                test_legacy_parse_stream_line_fallback);
 	g_test_add_func("/ai-glib/cli-stream/missing-executable",

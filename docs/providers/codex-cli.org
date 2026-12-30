@@ -92,6 +92,7 @@ All [[../api-reference/ai-cli-client.org][AiCliClient properties]] apply, includ
 | =additional-directories= | string | NULL | Comma-separated writable paths, repeated as =--add-dir= |
 | =profile= | string | NULL | Codex configuration profile |
 | =search= | boolean | FALSE | Enable live web search |
+| =usage-file= | string | NULL | File that keeps each thread's token total across restarts; see [[*Responses and events][Responses and events]] |
 
 Invalid sandbox values and conflicting restrictive sandbox/bypass settings
 fail before launching a subprocess. Approval policy is =never= for headless
@@ -113,10 +114,47 @@ not inserted into the assistant's prose. Input token counts include cached
 input tokens, as reported by Codex; the library's usage type has no separate
 cache counter or reasoning-token counter.
 
+Codex exec reports the running total of the *thread* in =turn.completed=, so a
+turn's usage is the difference from the total the thread's last turn ended on.
+Totals are kept by thread id for the life of the process, not on the client, so
+a rebuilt client goes on from them. Set =usage-file= (since 0.28.0) to a file of
+this library's own and they survive a restart too: a small JSON file, mode 0600,
+with the 500 threads used last. Several clients of one process may share it, two
+processes may not. A resumed thread with no total anywhere -- no such file, a
+damaged one, a count in it that is no whole number, a total above the one codex
+now reports, or a thread begun elsewhere -- has *no* usage on its response and
+no usage event: the turn's share is not known, and the total is not it. The next
+turn is counted again. app-server names each response's own usage and needs none
+of this.
+
+A turn that fails or is cancelled has no response, but may have been paid for.
+=ai_cli_client_steal_failed_usage()= (since 0.28.0) says what it used, once and until the
+next turn starts. app-server reports usage as each response ends, so what came
+before the failure is there; exec's =turn.failed= names no usage in codex's
+protocol, so a failed exec turn's own share is not known. The thread's next
+total includes it, and so does the next turn's usage.
+
 Codex exec reports token counts and no =total_cost_usd=. Known models are
 priced from published rates; anything else stays unpriced (=-1=), never
-=$0=. =gpt-6-astra= is =$10= per million input tokens and =$50= per million
-output tokens. That figure is also stored on =AiResponse= so a buffered
+=$0=. =gpt-6-astra= is =$10= per million input tokens, =$1= per million cached
+input tokens and =$50= per million output tokens. Codex's input count includes
+its cached input (=cached_input_tokens= from exec, =cachedInputTokens= from
+app-server), so the cached part is priced at the cached rate and the rest at
+the input rate; before 0.23.1 every input token was priced fresh (VENTURE
+#833).
+
+A request with more than 272,000 input tokens, cached input included, is
+priced at the long-context rates for all of its input and output: =$20=,
+=$2= cached and =$75= per million (2x input and cache, 1.5x output, per
+OpenAI's pricing page). The rule is per request, so each protocol is priced
+as far as its usage allows (VENTURE #838). app-server reports every model
+response's usage (=thread/tokenUsage/updated=, =last=), so each response is
+priced on its own and the turn's cost is their sum. exec reports only the
+turn's sum over all its requests: a sum at or under 272,000 has no long
+request in it and is priced exactly, while a larger sum could be several
+short requests or one long one, and is reported as unknown (=-1=) rather
+than guessed. Batch, Flex and Fast pricing are not modelled; the CLI's
+tier is not in its output. That figure is also stored on =AiResponse= so a buffered
 caller sees the same number as the usage event.
 
 Unknown =item.*= kinds are dropped. They are not turned into
@@ -281,3 +319,7 @@ finite suite establishes coverage of every possible external CLI behavior.
 * Tools off: not supported
 
 =ai_cli_client_can_disable_tools()= is =FALSE=, so with =tools-disabled= set every run is refused before codex starts. codex 0.164.0 has no setting that turns every tool off. Its tools come from about 130 feature flags (=codex features list=), the model catalog (=apply_patch_tool_type=) and MCP, plugin and app config. Captured with a loopback provider: after =--disable shell_tool --disable unified_exec --disable view_image --disable goals -c web_search="disabled"= and apps, plugins and multi-agent off, =apply_patch= is still offered, and no config key removes it. A tools-off run would be a deny list of this release's names, which the next release can outgrow without notice. =--sandbox read-only= is not a substitute: it still reads every file and runs read-only commands. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client cannot honour =AiCliClient:confine-tools=: a run with it set is refused before anything starts, with the reason =ai_cli_client_get_confine_tools_refusal()= gives. See [[file:../confine-tools.org][confine-tools.org]].

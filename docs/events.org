@@ -42,7 +42,7 @@ That is the whole integration. Swap =ai_claude_code_client_new()= for
 | =antigravity=   | yes  | yes      | yes        | ---       | yes         | yes   | ---  |
 | =cursor=        | yes  | ---      | yes        | ---       | yes         | yes   | ---  |
 | =codex-cli=     | yes  | yes      | yes        | ---       | yes         | yes   | yes  |
-| =acp=           | yes  | yes      | yes        | ---       | yes         | when sent | when sent |
+| =acp=           | yes  | yes      | yes        | ---       | yes         | when sent | session total |
 | =claude-tmux=   | ---  | ---      | ---        | ---       | ---         | ---   | ---  |
 
 Three things that table is really saying:
@@ -52,12 +52,16 @@ Three things that table is really saying:
   [[file:tool-executor.org][AiToolExecutor]] --- runs it and reports the result, and it publishes on the
   same stream. So an HTTP provider plus an executor gives you the full
   picture; the provider alone gives you half of it by design.
-- *Cost is rare.* =grok-build= reports =total_cost_usd= for the turn.
+- *Cost is rare.* =grok-build= reports =total_cost_usd= for the turn (the
+  invocation; a streamed 0 is unknown, see [[file:providers/grok-build.org][grok-build]]).
   =claude-code= reports it too, but there it is the running total of the
   whole CLI session, so its usage event carries -1 and the response has
-  the total in =ai_response_get_session_cost_micros()=.
+  the total in =ai_response_get_session_cost_micros()=. =acp= is the same:
+  an agent's =usage_update= cost is the session's cumulative cost.
   =codex-cli= does not; it prices =gpt-6-astra= from published rates
-  ($10/M input, $50/M output) and leaves every other model unpriced.
+  ($10/M input, $1/M cached input, $50/M output; a request over 272K
+  input tokens at the long-context rates, and an exec turn whose sum is
+  over that is unknown) and leaves every other model unpriced.
   Everywhere else =ai_event_get_cost_micros()= is *-1*, meaning
   "unknown" --- not zero, which would read as free.
 - *=claude-tmux= reports nothing yet.* It drives =claude= through a tmux
@@ -79,6 +83,13 @@ Three things that table is really saying:
   =AI_EVENT_BACKGROUND_ABANDONED= if the run stops waiting for the work
   at =AiCliClient:background-wait-ms= and stops the CLI and the jobs it
   started. The response carries every turn's text. See [[file:providers/claude-code.org][Background work and late turns]].
+  =grok-build= emits the second one too, when =grok= itself reaches that
+  limit. See [[file:providers/grok-build.org][Background work]].
+- *A refused draft is taken back.* With
+  =AiClaudeCodeClient:drop-refused-drafts= on, =claude-code= emits
+  =AI_EVENT_DRAFT_REFUSED= when a blocking =Stop= hook refuses what the
+  turn has written: the deltas so far are not part of the reply, and a
+  consumer that shows them drops them. See [[file:providers/claude-code.org][A turn's text]].
 - *The other CLI wrappers do not emit STATUS for chatter either.*
   =cursor=, =grok-build=, =opencode= and =antigravity= ignore system /
   unknown progress lines. =codex-cli= drops unknown =item.*= kinds rather
@@ -92,6 +103,20 @@ Three things that table is really saying:
 - =AI_EVENT_STREAM_START= precedes any content; =AI_EVENT_STREAM_END= follows
   all of it. A turn that fails may end with =AI_EVENT_ERROR= and no
   =STREAM_END=.
+- *A CLI turn is answered only once it has unwound* (since 0.25.3, VENTURE
+  #888). When a streamed CLI run fails --- cancelled, past its deadline, a
+  read error --- its stdout and stderr reads and the wait for the child are
+  cancelled, and their callbacks come in on the context the run started
+  on. The answer waits for them, a few dispatches. So a caller that drives
+  the turn on a private context and drops it at the answer leaks nothing;
+  before, every failed run leaked with that context.
+- A streamed answer is whole or it is an error. An HTTP provider that
+  reports a failure inside a stream fails the turn with the provider's
+  own message, under the code the same failure would have had as an HTTP
+  status; a stream that ends before the provider said it was finished
+  (=message_stop=, =done=, a finish reason or =[DONE]=) fails with
+  =AI_ERROR_INVALID_RESPONSE=. The text already published as events stays
+  published.
 - An event is immutable once published and is shared between subscribers.
   Keep one past the emission by taking a reference.
 - *=AI_EVENT_TOOL_STARTED= may be emitted more than once for the same

@@ -3,6 +3,8 @@
 #include "core/ai-json-util.h"
 #include <libsoup/soup.h>
 #include "core/ai-http-redirect-private.h"
+#include "voice/ai-speech-service-private.h"
+#include <string.h>
 
 /* One independently cancellable connection per utterance/participant. */
 typedef struct {
@@ -12,9 +14,11 @@ typedef struct {
 	GCancellable *cancel;
 	GSource *deadline;
 	SoupWebsocketConnection *ws;
+	SoupMessage *message; /* the handshake */
 	GQueue queued;
 	gsize queued_bytes;
 	GString *committed; /* finals the server sent before EOS */
+	GString *locked;	/* xAI: settled words of an utterance still going on */
 	GByteArray *pending; /* audio short of one frame-ms message; NULL: as fed */
 	gsize frame_bytes;
 	gboolean ready, ended, active;
@@ -27,6 +31,17 @@ struct _AiWebsocketRecognizer {
 	GHashTable *streams;
 	guint timeout_ms;
 	guint frame_ms;
+	AiSpeechProtocol protocol;
+	gchar *api_key, *language;
+};
+enum {
+	PROP_0,
+	PROP_URL,
+	PROP_TIMEOUT,
+	PROP_FRAME,
+	PROP_PROTOCOL,
+	PROP_API_KEY,
+	PROP_LANGUAGE
 };
 static void
 recognizer_iface(AiSpeechRecognizerInterface *iface);
@@ -42,9 +57,12 @@ recognition_unref(Recognition *r)
 	g_weak_ref_clear(&r->owner);
 	g_clear_object(&r->cancel);
 	g_clear_object(&r->ws);
+	g_clear_object(&r->message);
 	g_queue_clear_full(&r->queued, (GDestroyNotify)g_bytes_unref);
 	if (r->committed != NULL)
 		g_string_free(r->committed, TRUE);
+	if (r->locked != NULL)
+		g_string_free(r->locked, TRUE);
 	if (r->pending != NULL)
 		g_byte_array_unref(r->pending);
 	g_free(r->speaker);
@@ -143,6 +161,114 @@ on_ws_error(SoupWebsocketConnection *ws, GError *error, gpointer data)
 }
 
 static void
+string_free(GString *string)
+{
+	g_string_free(string, TRUE);
+}
+/* Tells the server there is no more audio. */
+static void
+send_end(Recognition *r, AiWebsocketRecognizer *self)
+{
+	soup_websocket_connection_send_text(
+		r->ws, self->protocol == AI_SPEECH_PROTOCOL_XAI ? "{\"type\":\"audio.done\"}" : "EOS");
+}
+static void
+server_ready(Recognition *r, AiWebsocketRecognizer *self)
+{
+	GBytes *frame;
+	r->ready = TRUE;
+	if (r->deadline != NULL) {
+		g_source_destroy(r->deadline);
+		g_clear_pointer(&r->deadline, g_source_unref);
+	}
+	if (r->ended)
+		arm_deadline(r, self->timeout_ms);
+	while ((frame = g_queue_pop_head(&r->queued)) != NULL) {
+		soup_websocket_connection_send_message(r->ws, SOUP_WEBSOCKET_DATA_BINARY, frame);
+		g_bytes_unref(frame);
+	}
+	r->queued_bytes = 0;
+	if (r->ended)
+		send_end(r, self);
+}
+/* WORDS after what is already there.  When they repeat it from the start they
+ * are the longer telling of the same thing, and take its place: xAI does not
+ * say whether a settled piece is its own words or everything so far. */
+static void
+settle(GString **into, const gchar *words)
+{
+	if (*into == NULL)
+		*into = g_string_new(NULL);
+	if ((*into)->len != 0 && g_str_has_prefix(words, (*into)->str))
+		g_string_truncate(*into, 0);
+	if (*words != '\0' && (*into)->len != 0)
+		g_string_append_c(*into, ' ');
+	g_string_append(*into, words);
+}
+static gchar *
+joined(const GString *a, const GString *b, const gchar *c)
+{
+	g_autoptr(GString) out = g_string_new(a != NULL ? a->str : "");
+	if (b != NULL && b->len != 0) {
+		if (out->len != 0)
+			g_string_append_c(out, ' ');
+		g_string_append(out, b->str);
+	}
+	if (*c != '\0') {
+		if (out->len != 0)
+			g_string_append_c(out, ' ');
+		g_string_append(out, c);
+	}
+	return g_strdup(out->str);
+}
+/* FALSE when it is not one of xAI's messages. */
+static gboolean
+on_xai_message(Recognition *r, AiWebsocketRecognizer *self, JsonObject *obj,
+			   const gchar *type)
+{
+	g_autofree gchar *words = NULL, *all = NULL;
+	if (g_strcmp0(type, "transcript.created") == 0) {
+		if (!r->ready)
+			server_ready(r, self);
+		return TRUE;
+	}
+	if (!g_str_has_prefix(type != NULL ? type : "", "transcript."))
+		return type != NULL; /* one this version has not heard of */
+	words = g_strstrip(g_strdup(ai_json_get_string(obj, "text", "")));
+	if (!g_utf8_validate(words, -1, NULL))
+		return FALSE;
+	if (g_str_equal(type, "transcript.done")) {
+		/* The whole stream's words, when it gives them; what settled along the
+		 * way, when it only marks the end. */
+		all = joined(r->committed, r->locked, "");
+		g_clear_pointer(&r->committed, string_free);
+		recognition_finish(r, self, *words != '\0' ? words : all);
+		return TRUE;
+	}
+	if (!g_str_equal(type, "transcript.partial"))
+		return TRUE;
+	if (ai_json_get_boolean(obj, "speech_final", FALSE)) {
+		/* An utterance, stitched: it stands for the pieces before it. */
+		if (*words == '\0' && r->locked != NULL)
+			settle(&r->committed, r->locked->str);
+		else
+			settle(&r->committed, words);
+		if (r->locked != NULL)
+			g_string_truncate(r->locked, 0);
+		*words = '\0';
+	} else if (ai_json_get_boolean(obj, "is_final", FALSE)) {
+		settle(&r->locked, words);
+		*words = '\0';
+	} else if (r->locked != NULL && r->locked->len != 0 &&
+			   g_str_has_prefix(words, r->locked->str))
+		memmove(words, words + r->locked->len, strlen(words + r->locked->len) + 1);
+	all = joined(r->committed, r->locked, g_strstrip(words));
+	if (*all != '\0')
+		g_signal_emit_by_name(self, "transcript", r->speaker, all, FALSE);
+	return TRUE;
+}
+
+static void
 on_message(SoupWebsocketConnection *ws, gint kind, GBytes *bytes, gpointer data)
 {
 	Recognition *r = data;
@@ -160,29 +286,21 @@ on_message(SoupWebsocketConnection *ws, gint kind, GBytes *bytes, gpointer data)
 		(obj = ai_json_root_object(parser)) == NULL)
 		goto malformed;
 	type = ai_json_get_string(obj, "type", NULL);
-	if (g_strcmp0(type, "ready") == 0 && !r->ready) {
-		GBytes *frame;
-		r->ready = TRUE;
-		if (r->deadline != NULL) {
-			g_source_destroy(r->deadline);
-			g_clear_pointer(&r->deadline, g_source_unref);
-		}
-		if (r->ended)
-			arm_deadline(r, self->timeout_ms);
-		while ((frame = g_queue_pop_head(&r->queued)) != NULL) {
-			soup_websocket_connection_send_message(ws, SOUP_WEBSOCKET_DATA_BINARY, frame);
-			g_bytes_unref(frame);
-		}
-		r->queued_bytes = 0;
-		if (r->ended)
-			soup_websocket_connection_send_text(ws, "EOS");
+	if (self->protocol == AI_SPEECH_PROTOCOL_NATIVE && g_strcmp0(type, "ready") == 0 &&
+		!r->ready) {
+		server_ready(r, self);
 		return;
 	}
 	if (g_strcmp0(type, "error") == 0) {
-		const gchar *detail =
-			ai_json_get_string(obj, "detail", "Speech recognition failed");
-		error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, detail);
+		g_autofree gchar *detail = ai_speech_error_detail(raw, len, self->api_key);
+		error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+									detail != NULL ? detail : "Speech recognition failed");
 		recognition_error(r, error);
+		return;
+	}
+	if (self->protocol == AI_SPEECH_PROTOCOL_XAI) {
+		if (!on_xai_message(r, self, obj, type))
+			goto malformed;
 		return;
 	}
 	text = ai_json_get_string(obj, "text", NULL);
@@ -217,6 +335,18 @@ malformed:
 	recognition_error(r, error);
 }
 
+/* The handshake failed.  "The server did not accept the WebSocket handshake"
+ * is what a wrong key looks like, so say which it was. */
+static void
+refused(Recognition *r, const GError *error)
+{
+	guint status = r->message != NULL ? soup_message_get_status(r->message) : 0;
+	g_autoptr(GError) reason = NULL;
+	if (status >= 400)
+		reason = ai_speech_http_error("STT", status, NULL, 0, NULL);
+	recognition_error(r, reason != NULL ? reason : error);
+}
+
 static void
 on_connected(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -229,10 +359,28 @@ on_connected(GObject *source, GAsyncResult *result, gpointer data)
 		g_signal_connect(r->ws, "closed", G_CALLBACK(on_closed), r);
 		g_signal_connect(r->ws, "error", G_CALLBACK(on_ws_error), r);
 	} else if (r->active)
-		recognition_error(r, error);
+		refused(r, error);
 	else if (r->ws != NULL)
 		soup_websocket_connection_close(r->ws, SOUP_WEBSOCKET_CLOSE_NORMAL, NULL);
 	recognition_unref(r);
+}
+
+/* The endpoint, with what xAI is told in the query added to whatever is
+ * there already. */
+static gchar *
+stream_url(AiWebsocketRecognizer *self)
+{
+	g_autoptr(GString) url = NULL;
+	if (self->protocol != AI_SPEECH_PROTOCOL_XAI || self->url == NULL)
+		return g_strdup(self->url);
+	url = g_string_new(self->url);
+	g_string_append_c(url, strchr(self->url, '?') != NULL ? '&' : '?');
+	g_string_append(url, "sample_rate=16000&encoding=pcm&interim_results=true");
+	if (self->language != NULL && *self->language != '\0') {
+		g_string_append(url, "&language=");
+		g_string_append_uri_escaped(url, self->language, NULL, FALSE);
+	}
+	return g_strdup(url->str);
 }
 
 static gboolean
@@ -240,28 +388,35 @@ begin(AiSpeechRecognizer *recognizer, const gchar *speaker, GError **error)
 {
 	AiWebsocketRecognizer *self = AI_WEBSOCKET_RECOGNIZER(recognizer);
 	g_autoptr(SoupMessage) msg = NULL;
+	g_autofree gchar *url = NULL;
+	guint frame_ms = self->frame_ms;
 	Recognition *r;
+	if (self->protocol == AI_SPEECH_PROTOCOL_OPENAI) {
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+							"OpenAI transcription is not a websocket; use AiHttpRecognizer");
+		return FALSE;
+	}
 	if (speaker == NULL || speaker[0] == '\0' ||
 		g_hash_table_contains(self->streams, speaker)) {
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PENDING,
 							"STT stream already active or invalid id");
 		return FALSE;
 	}
-	/* A configured STT endpoint with no credential header: same origin only. */
-	msg = ai_http_message_new("GET", self->url, AI_HTTP_NO_CREDENTIALS);
-	if (msg == NULL) {
-		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-							"Invalid STT URL");
+	url = stream_url(self);
+	msg = ai_speech_message_new("GET", url, self->api_key, "STT", error);
+	if (msg == NULL)
 		return FALSE;
-	}
 	r = g_new0(Recognition, 1);
 	g_ref_count_init(&r->refs);
 	g_weak_ref_init(&r->owner, self);
 	r->speaker = g_strdup(speaker);
 	r->cancel = g_cancellable_new();
 	r->active = TRUE;
-	if (self->frame_ms > 0) {
-		r->frame_bytes = (gsize)self->frame_ms * 32; /* 16 kHz, 16-bit mono */
+	r->message = g_object_ref(msg);
+	if (frame_ms == 0 && self->protocol == AI_SPEECH_PROTOCOL_XAI)
+		frame_ms = 100; /* what xAI asks for */
+	if (frame_ms > 0) {
+		r->frame_bytes = (gsize)frame_ms * 32; /* 16 kHz, 16-bit mono */
 		r->pending = g_byte_array_sized_new(r->frame_bytes);
 	}
 	g_hash_table_insert(self->streams, g_strdup(speaker), r);
@@ -326,7 +481,7 @@ end(AiSpeechRecognizer *recognizer, const gchar *speaker)
 	r->ended = TRUE;
 	arm_deadline(r, AI_WEBSOCKET_RECOGNIZER(recognizer)->timeout_ms);
 	if (r->ready)
-		soup_websocket_connection_send_text(r->ws, "EOS");
+		send_end(r, AI_WEBSOCKET_RECOGNIZER(recognizer));
 }
 
 static void
@@ -347,12 +502,16 @@ recognizer_iface(AiSpeechRecognizerInterface *iface)
 static void
 get_property(GObject *object, guint id, GValue *value, GParamSpec *pspec)
 {
-	if (id == 1)
+	if (id == PROP_URL)
 		g_value_set_string(value, AI_WEBSOCKET_RECOGNIZER(object)->url);
-	else if (id == 2)
+	else if (id == PROP_TIMEOUT)
 		g_value_set_uint(value, AI_WEBSOCKET_RECOGNIZER(object)->timeout_ms);
-	else if (id == 3)
+	else if (id == PROP_FRAME)
 		g_value_set_uint(value, AI_WEBSOCKET_RECOGNIZER(object)->frame_ms);
+	else if (id == PROP_PROTOCOL)
+		g_value_set_enum(value, AI_WEBSOCKET_RECOGNIZER(object)->protocol);
+	else if (id == PROP_LANGUAGE)
+		g_value_set_string(value, AI_WEBSOCKET_RECOGNIZER(object)->language);
 	else
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 }
@@ -360,12 +519,21 @@ get_property(GObject *object, guint id, GValue *value, GParamSpec *pspec)
 static void
 set_property(GObject *object, guint id, const GValue *value, GParamSpec *pspec)
 {
-	if (id == 1)
+	if (id == PROP_URL)
 		AI_WEBSOCKET_RECOGNIZER(object)->url = g_value_dup_string(value);
-	else if (id == 2)
+	else if (id == PROP_TIMEOUT)
 		AI_WEBSOCKET_RECOGNIZER(object)->timeout_ms = g_value_get_uint(value);
-	else if (id == 3)
+	else if (id == PROP_FRAME)
 		AI_WEBSOCKET_RECOGNIZER(object)->frame_ms = g_value_get_uint(value);
+	else if (id == PROP_PROTOCOL)
+		AI_WEBSOCKET_RECOGNIZER(object)->protocol = g_value_get_enum(value);
+	else if (id == PROP_API_KEY) {
+		g_free(AI_WEBSOCKET_RECOGNIZER(object)->api_key);
+		AI_WEBSOCKET_RECOGNIZER(object)->api_key = ai_speech_dup_key(g_value_get_string(value));
+	} else if (id == PROP_LANGUAGE) {
+		g_free(AI_WEBSOCKET_RECOGNIZER(object)->language);
+		AI_WEBSOCKET_RECOGNIZER(object)->language = g_value_dup_string(value);
+	}
 	else
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 }
@@ -385,6 +553,8 @@ finalize(GObject *object)
 	AiWebsocketRecognizer *self = AI_WEBSOCKET_RECOGNIZER(object);
 	g_hash_table_unref(self->streams);
 	g_free(self->url);
+	g_free(self->api_key);
+	g_free(self->language);
 	G_OBJECT_CLASS(ai_websocket_recognizer_parent_class)->finalize(object);
 }
 
@@ -397,7 +567,7 @@ ai_websocket_recognizer_class_init(AiWebsocketRecognizerClass *klass)
 	oc->get_property = get_property;
 	oc->set_property = set_property;
 	g_object_class_install_property(
-		oc, 2,
+		oc, PROP_TIMEOUT,
 		g_param_spec_uint("timeout-ms", "Timeout", "Ready/final response deadline", 1,
 						  300000, 30000, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 	/**
@@ -410,11 +580,38 @@ ai_websocket_recognizer_class_init(AiWebsocketRecognizerClass *klass)
 	 * from the next utterance.
 	 */
 	g_object_class_install_property(
-		oc, 3,
+		oc, PROP_FRAME,
 		g_param_spec_uint("frame-ms", "Frame", "Milliseconds of audio per message; 0: as fed",
 						  0, 1000, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+	/**
+	 * AiWebsocketRecognizer:protocol:
+	 *
+	 * What the endpoint speaks: this library's own format or xAI's.  OpenAI's
+	 * transcription is #AiHttpRecognizer.  Takes effect from the next
+	 * utterance.
+	 */
 	g_object_class_install_property(
-		oc, 1,
+		oc, PROP_PROTOCOL,
+		g_param_spec_enum("protocol", "Protocol", "What the endpoint speaks",
+						  AI_TYPE_SPEECH_PROTOCOL, AI_SPEECH_PROTOCOL_NATIVE,
+						  G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+	/**
+	 * AiWebsocketRecognizer:api-key:
+	 *
+	 * Sent as a bearer token.  It can be set and not read back, and is taken
+	 * out of any error the service words around it.
+	 */
+	g_object_class_install_property(
+		oc, PROP_API_KEY,
+		g_param_spec_string("api-key", "API key", "Bearer token for the endpoint", NULL,
+							G_PARAM_WRITABLE | G_PARAM_STATIC_STRINGS));
+	g_object_class_install_property(
+		oc, PROP_LANGUAGE,
+		g_param_spec_string("language", "Language",
+							"Language being spoken (xAI protocol); unset lets it decide", NULL,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+	g_object_class_install_property(
+		oc, PROP_URL,
 		g_param_spec_string("url", "URL", "STT websocket endpoint", NULL,
 							G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 								G_PARAM_STATIC_STRINGS));

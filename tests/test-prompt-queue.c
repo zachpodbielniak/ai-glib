@@ -189,6 +189,38 @@ fork_context(void)
 	g_assert_cmpuint(g_list_length(ai_conversation_get_messages(side)), ==, 4);
 }
 
+/* A branch copies messages through their JSON form, which has no member for
+ * the token a provider wants back with a tool call; the call keeps it. */
+static void
+fork_keeps_signature(void)
+{
+	g_autoptr(AiMockProvider) provider = ai_mock_provider_new();
+	g_autoptr(AiMockProvider) other = ai_mock_provider_new();
+	g_autoptr(AiConversation) parent = ai_conversation_new(G_OBJECT(provider));
+	g_autoptr(AiConversation) side = NULL;
+	AiMessage *answer;
+	Result first = {0};
+	GList *l;
+	guint i;
+	ai_conversation_set_local_tools(parent, FALSE);
+	ai_mock_provider_push_text(provider, "first answer");
+	ai_conversation_send_async(parent, "first question", NULL, sent, &first);
+	wait_result(&first);
+	g_assert_no_error(first.error);
+	answer = g_list_last(ai_conversation_get_messages(parent))->data;
+	for (i = 0; i < 2; i++) {
+		AiToolUse *use = ai_tool_use_new(i == 0 ? "a" : "b", "read", NULL);
+		if (i == 1)
+			g_object_set(use, "thought-signature", "signed", NULL);
+		ai_message_add_content_block(answer, (AiContentBlock *)use);
+	}
+	side = ai_conversation_fork(parent, G_OBJECT(other), NULL);
+	g_assert_nonnull(side);
+	l = g_list_last(ai_message_get_content_blocks(g_list_last(ai_conversation_get_messages(side))->data));
+	g_assert_cmpstr(ai_tool_use_get_thought_signature(l->data), ==, "signed");
+	g_assert_null(ai_tool_use_get_thought_signature(l->prev->data));
+}
+
 static void
 fork_reject_shared(void)
 {
@@ -298,5 +330,6 @@ int main(int argc, char **argv)
 	g_test_add_func("/queue/separate", separate);
 	g_test_add_func("/queue/fork-context", fork_context);
 	g_test_add_func("/queue/fork-reject-shared", fork_reject_shared);
+	g_test_add_func("/queue/fork-keeps-signature", fork_keeps_signature);
 	return g_test_run();
 }

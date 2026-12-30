@@ -98,6 +98,57 @@ stop(AiLocalAudioTransport *t)
 	g_assert_true(done);
 	g_object_unref(t);
 }
+#if !defined(__SANITIZE_ADDRESS__)
+static void
+on_device_error(AiAudioTransport *t, GError *error, gpointer data)
+{
+	GError **seen = data;
+	if (*seen == NULL)
+		*seen = g_error_copy(error);
+}
+#endif
+/*
+ * The second call in one program cancels echo as the first did.
+ *
+ * webrtcdsp looks its probe up by name, "webrtcechoprobe0" unless told, and
+ * GStreamer numbers unnamed elements for the life of the process.  So only
+ * the first pipeline ever matched: the next call opened, and ended at once
+ * with "No echo probe with name webrtcechoprobe0 found".  Two at a time are
+ * here because each must have a probe of its own.
+ *
+ * Not under ASan, for the plugin's own leak: see test_capture().
+ */
+static void
+test_echo_cancel_again(void)
+{
+#if defined(__SANITIZE_ADDRESS__)
+	g_test_skip("GStreamer's webrtcechoprobe leaks a latency query (plugin bug)");
+#else
+	AiLocalAudioTransport *t[3];
+	Heard h[3] = {{0}};
+	GError *error = NULL;
+	guint i;
+	if (!available() || gst_element_factory_find("webrtcdsp") == NULL) {
+		g_test_skip("GStreamer test elements unavailable");
+		return;
+	}
+	for (i = 0; i < G_N_ELEMENTS(t); i++) {
+		t[i] = start("audiotestsrc is-live=true wave=sine freq=440 volume=0.5", "fakesink",
+					 TRUE, &h[i]);
+		g_signal_connect(t[i], "error", G_CALLBACK(on_device_error), &error);
+		pump(400);
+		g_assert_no_error(error);
+		g_assert_cmpuint(h[i].bytes, >, 4000);
+		/* The first is over before the second; the last two overlap. */
+		if (i == 0)
+			stop(t[i]);
+	}
+	stop(t[1]);
+	stop(t[2]);
+	for (i = 0; i < G_N_ELEMENTS(h); i++)
+		g_free(h[i].speaker);
+#endif
+}
 /* The microphone reaches the session as 16 kHz mono from one local speaker. */
 static void
 test_capture(gconstpointer data)
@@ -109,6 +160,25 @@ test_capture(gconstpointer data)
 		g_test_skip("GStreamer test elements unavailable");
 		return;
 	}
+#if defined(__SANITIZE_ADDRESS__)
+	/*
+	 * Not under ASan (VENTURE #837).  GStreamer's own webrtcechoprobe leaks
+	 * a latency query every time the pipeline's latency is set:
+	 * gst_webrtc_echo_probe_src_event() calls gst_query_new_latency() and
+	 * gst_pad_query() and never unrefs the query -- the function has no
+	 * call to gst_mini_object_unref() in libgstwebrtcdsp.so from
+	 * gstreamer1-plugins-bad-free 1.28.9.  That is 456 bytes in two
+	 * allocations made and owned inside the plugin, which ai-glib never
+	 * sees and cannot free, so LeakSanitizer fails the binary at exit.
+	 * The release build still runs this case; the plain capture case
+	 * above still runs under ASan.
+	 */
+	if (echo_cancel) {
+		g_test_skip("GStreamer's webrtcechoprobe leaks a latency query (plugin bug, "
+					"not ai-glib memory); echo cancel is tested in the release build");
+		return;
+	}
+#endif
 	t = start("audiotestsrc is-live=true wave=sine freq=440 volume=0.5", "fakesink",
 			  echo_cancel, &h);
 	g_assert_cmpstr(h.speaker, ==, "local");
@@ -619,6 +689,7 @@ main(int argc, char **argv)
 	g_test_add_data_func("/voice/local/capture", GINT_TO_POINTER(FALSE), test_capture);
 	g_test_add_data_func("/voice/local/capture-echo-cancel", GINT_TO_POINTER(TRUE),
 						 test_capture);
+	g_test_add_func("/voice/local/echo-cancel-again", test_echo_cancel_again);
 	g_test_add_func("/voice/local/playback-paced", test_playback);
 	g_test_add_func("/voice/local/flush", test_flush);
 	g_test_add_func("/voice/local/continuous", test_continuous);

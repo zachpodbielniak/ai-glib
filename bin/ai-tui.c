@@ -389,6 +389,7 @@ typedef struct
 	gchar *kill_buffer;
 	const gchar *approval_prompt;
 	gint approval_answer;
+	GQueue approvals;       /* ApprovalAsk*, the one on screen first */
 	gboolean sending;
 	gboolean pasting;
 	GList *images;                 /* AiImageContent references in the draft */
@@ -1655,6 +1656,55 @@ place_window(WINDOW *win, gint y, gint x, gint height, gint width)
 		wresize(win, height, width) != ERR;
 }
 
+/**
+ * approval_rows:
+ * @prompt: the question
+ * @width: columns to wrap it in
+ * @room: how many rows there are
+ *
+ * The question over as many rows as it takes. What does not fit is left out
+ * of the middle and counted: the end of a command or path is as much part of
+ * what is being allowed as its start.
+ *
+ * Returns: (transfer full): the rows, at most @room of them
+ */
+static gchar **
+approval_rows(const gchar *prompt, gint width, gint room)
+{
+	g_autoptr(AiRenderedText) source = ai_rendered_text_new();
+	g_autoptr(AiRenderedText) wrapped = NULL;
+	g_auto(GStrv) lines = NULL;
+	g_autoptr(GPtrArray) rows = g_ptr_array_new_with_free_func(g_free);
+	gint count, head, i;
+
+	ai_rendered_text_append(source, prompt, AI_STYLE_DEFAULT);
+	wrapped = ai_rendered_text_wrap(source, (guint)MAX(width, 2));
+	lines = g_strsplit(ai_rendered_text_get_text(wrapped), "\n", -1);
+	count = (gint)g_strv_length(lines);
+	/* The text may end in the newline that ends its last row. */
+	while (count > 1 && lines[count - 1][0] == '\0')
+		count--;
+
+	if (count <= room)
+		head = count;
+	else if (room >= 3)
+		head = (room - 1) / 2;
+	else
+		head = room - 1;
+	for (i = 0; i < head; i++)
+		g_ptr_array_add(rows, g_strdup(lines[i]));
+	if (count > room)
+	{
+		gint tail = room >= 3 ? room - 1 - head : 0;
+
+		g_ptr_array_add(rows, g_strdup_printf("[%d more rows, too long to show]", count - head - tail));
+		for (i = count - tail; i < count; i++)
+			g_ptr_array_add(rows, g_strdup(lines[i]));
+	}
+	g_ptr_array_add(rows, NULL);
+	return (gchar **)g_ptr_array_free(g_steal_pointer(&rows), FALSE);
+}
+
 static void
 app_layout(App *app)
 {
@@ -1673,7 +1723,12 @@ app_layout(App *app)
 		return;
 	}
 	rows = MIN(input_rows_for(app, app->content_width - 2), MAX(1, height - 8)) + 2;
-	if (app->searching || app->approval_prompt != NULL) rows = 3;
+	if (app->searching) rows = 3;
+	if (app->approval_prompt != NULL)
+	{
+		g_auto(GStrv) lines = approval_rows(app->approval_prompt, app->content_width - 6, MAX(1, height - 10));
+		rows = (gint)g_strv_length(lines) + 2;
+	}
 	if (!place_window(app->transcript_win, 2, 1, height - rows - 4, app->content_width - 2) ||
 		!place_window(app->input_win, height - rows - 1, 1, rows, app->content_width - 2) ||
 		!place_window(app->status_win, height - rows - 2, 0, 1, app->content_width))
@@ -1966,13 +2021,21 @@ app_redraw(App *app)
 		/* An append-only search editor follows its tail without hiding the
 		 * result count. The complete query remains available for matching. */
 		while (*query && (gint)ai_style_text_width(query) > room) query = g_utf8_next_char(query);
-		line = app->approval_prompt != NULL ? g_strdup(app->approval_prompt) : g_strdup_printf("Find: %s", query);
+		line = g_strdup_printf("Find: %s", query);
 		fitted = fit_to_width(line, getmaxx(app->input_win) - 4);
 		werase(app->input_win);
 		wattrset(app->input_win, theme_attr(PAIR_ACCENT) | A_BOLD);
 		draw_frame(app->input_win);
 		mvwaddnstr(app->input_win, 0, 2, app->approval_prompt != NULL ? " TOOL APPROVAL " : " SEARCH / case sensitive ", getmaxx(app->input_win) - 4);
-		mvwaddstr(app->input_win, 1, 2, fitted);
+		if (app->approval_prompt == NULL)
+			mvwaddstr(app->input_win, 1, 2, fitted);
+		else
+		{
+			g_auto(GStrv) lines = approval_rows(app->approval_prompt, getmaxx(app->input_win) - 4, getmaxy(app->input_win) - 2);
+
+			for (i = 0; lines[i] != NULL; i++)
+				mvwaddstr(app->input_win, i + 1, 2, lines[i]);
+		}
 		if (app->approval_prompt != NULL)
 			mvwaddnstr(app->input_win, getmaxy(app->input_win) - 1, 2, " y yes | n no | a always | d deny all ", getmaxx(app->input_win) - 4);
 		else
@@ -5971,6 +6034,49 @@ on_startup_send(gpointer user_data)
  * Approval
  * ================================================================ */
 
+/* One open question. It lives on the stack of the handler that asks. */
+typedef struct
+{
+	gchar *prompt;
+	gint   answer;
+} ApprovalAsk;
+
+/*
+ * Give the answer on hand to the question it was typed at, and put the next
+ * question on screen.
+ *
+ * Background agents ask while another question is open, from a loop nested
+ * inside it. They queue: a prompt that replaced the one being read would
+ * take the key meant for it.
+ */
+static void
+approvals_update(App *app)
+{
+	ApprovalAsk *ask = g_queue_peek_head(&app->approvals);
+
+	if (ask != NULL && app->approval_prompt == ask->prompt &&
+	    app->approval_answer != AI_TOOL_APPROVAL_DEFAULT)
+	{
+		ask->answer = app->approval_answer;
+		g_queue_pop_head(&app->approvals);
+		ask = g_queue_peek_head(&app->approvals);
+		app->approval_prompt = NULL;
+	}
+
+	if (ask == NULL)
+	{
+		app->approval_prompt = NULL;
+		return;
+	}
+
+	if (app->approval_prompt != ask->prompt)
+	{
+		app->approval_prompt = ask->prompt;
+		app->approval_answer = AI_TOOL_APPROVAL_DEFAULT;
+		app_redraw(app);
+	}
+}
+
 /*
  * Ask the user, from inside the signal handler.
  *
@@ -5987,11 +6093,9 @@ on_approval_requested(
     gpointer        user_data
 ){
     App *app = user_data;
-    g_autofree gchar *prompt = NULL;
-    const gchar *target;
-	gint answer;
-
-    (void)conversation;
+    ApprovalAsk ask = { NULL, AI_TOOL_APPROVAL_DEFAULT };
+    const gchar *agent;
+    gboolean background = FALSE;
 
     if (app->approve_all || app->skip_permissions)
     {
@@ -6000,35 +6104,50 @@ on_approval_requested(
 
     {
         g_autoptr(AiToolCall) call = ai_tool_call_new(tool_use);
+        g_autofree gchar *target = ai_tool_call_dup_full_target(
+            call, ai_conversation_get_working_directory(conversation));
 
-        target = ai_tool_call_get_target(call);
-        prompt = g_strdup_printf("Run %s%s%s?",
-                                 ai_tool_use_get_name(tool_use),
-                                 target != NULL ? ": " : "",
-                                 target != NULL ? target : "");
+        agent = ai_tool_executor_get_approval_agent(
+            ai_conversation_get_executor(conversation), &background);
+        ask.prompt = g_strdup_printf("%s%s%s %s%s%s?",
+                                     agent != NULL ? "Agent " : "",
+                                     agent != NULL ? agent : "",
+                                     agent != NULL ? ": run" : "Run",
+                                     ai_tool_use_get_name(tool_use),
+                                     target != NULL ? ": " : "",
+                                     target != NULL ? target : "");
     }
 
 	/* One reader owns all input, routing it by modal state. Redraws retain
-	 * the prompt while provider I/O continues in this nested context. */
-	if (app->approval_prompt != NULL) return AI_TOOL_APPROVAL_DENY;
-	app->approval_prompt = prompt;
-	app->approval_answer = AI_TOOL_APPROVAL_DEFAULT;
+	 * the prompt while provider I/O continues in this nested context.
+	 * A background agent is not part of the turn, so cancelling the turn
+	 * does not answer for it. */
+	g_queue_push_tail(&app->approvals, &ask);
+	approvals_update(app);
 	app_sync_herdr(app);
-	app_redraw(app);
-	while (app->running && app->approval_answer == AI_TOOL_APPROVAL_DEFAULT &&
-		(app->cancellable == NULL || !g_cancellable_is_cancelled(app->cancellable)))
+	while (app->running && ask.answer == AI_TOOL_APPROVAL_DEFAULT &&
+		(background || app->cancellable == NULL || !g_cancellable_is_cancelled(app->cancellable)))
 	{
 		drain_keys(app);
-		if (app->approval_answer != AI_TOOL_APPROVAL_DEFAULT) break;
+		approvals_update(app);
+		if (ask.answer != AI_TOOL_APPROVAL_DEFAULT) break;
 		g_main_context_iteration(g_main_context_get_thread_default(), TRUE);
+		approvals_update(app);
 	}
-	answer = app->approval_answer == AI_TOOL_APPROVAL_DEFAULT ? AI_TOOL_APPROVAL_DENY : app->approval_answer;
-	app->approval_prompt = NULL;
+	/* Unanswered: the turn was cancelled or ai-tui is closing. */
+	if (ask.answer == AI_TOOL_APPROVAL_DEFAULT)
+	{
+		ask.answer = AI_TOOL_APPROVAL_DENY;
+		g_queue_remove(&app->approvals, &ask);
+		if (app->approval_prompt == ask.prompt) app->approval_prompt = NULL;
+	}
+	approvals_update(app);
+	g_free(ask.prompt);
 	app_sync_herdr(app);
 
     app_schedule_redraw(app);
 
-    return answer;
+    return ask.answer;
 }
 
 /**

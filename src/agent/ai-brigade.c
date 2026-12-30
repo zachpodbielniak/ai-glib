@@ -22,6 +22,8 @@ struct _AiBrigade
     AiAgentStore  *store;
     AiPriceTable  *prices;
     AiBudget      *budget;
+    GHashTable    *charged;        /* id -> AiBudget*: what of each agent's
+                                    * spending the shared budget has seen */
 
     guint          max_concurrent;
     gboolean       pumping;
@@ -75,6 +77,7 @@ ai_brigade_finalize (GObject *object)
     g_clear_pointer(&self->queued_prompts, g_hash_table_unref);
     g_clear_pointer(&self->agents, g_hash_table_destroy);
     g_clear_pointer(&self->budget, ai_budget_free);
+    g_clear_pointer(&self->charged, g_hash_table_unref);
     g_clear_pointer(&self->prices, ai_price_table_free);
     g_clear_object(&self->host);
     g_clear_object(&self->worker);
@@ -142,6 +145,8 @@ ai_brigade_init (AiBrigade *self)
                                                  g_free, g_free);
     self->unreported = g_queue_new();
     self->budget = ai_budget_new();
+    self->charged = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                          (GDestroyNotify)ai_budget_free);
     self->max_concurrent = 4;
 }
 
@@ -330,6 +335,41 @@ on_agent_state_changed (AiAgent *agent, gint old_state, gint new_state,
         g_signal_emit(self, signals[SIGNAL_BUDGET_EXCEEDED], 0, reason);
 }
 
+/* Charge the shared budget with what @agent spent since the last look. */
+static void
+brigade_charge (AiBrigade *self, AiAgent *agent)
+{
+    AiBudget *now = ai_agent_get_budget(agent);
+    AiBudget *seen = g_hash_table_lookup(self->charged,
+                                         ai_agent_get_id(agent));
+    guint64   input;
+    guint64   output;
+    gint64    cost;
+    guint     turns;
+
+    if (seen == NULL) return;
+
+    input  = ai_budget_get_input_tokens(now) - ai_budget_get_input_tokens(seen);
+    output = ai_budget_get_output_tokens(now) - ai_budget_get_output_tokens(seen);
+    cost   = ai_budget_get_cost_micros(now) - ai_budget_get_cost_micros(seen);
+
+    /* An API provider reports tokens and no price; the brigade may have
+     * been given one. */
+    if (cost <= 0 && self->prices != NULL && ai_agent_get_model(agent) != NULL)
+        cost = ai_price_table_cost_micros(self->prices,
+                                          ai_agent_get_model(agent),
+                                          input, output);
+
+    for (turns = ai_budget_get_turns(seen); turns < ai_budget_get_turns(now);
+         turns++)
+        ai_budget_add_turn(self->budget);
+
+    ai_budget_add_usage(self->budget, input, output, MAX(cost, 0));
+
+    g_hash_table_replace(self->charged, g_strdup(ai_agent_get_id(agent)),
+                         ai_budget_copy(now));
+}
+
 static void
 on_agent_progress (AiAgent *agent, guint turns, guint64 in_tokens,
                    guint64 out_tokens, gpointer user_data)
@@ -337,11 +377,13 @@ on_agent_progress (AiAgent *agent, guint turns, guint64 in_tokens,
     AiBrigade *self = user_data;
     const gchar *reason = NULL;
 
-    (void)agent; (void)turns; (void)in_tokens; (void)out_tokens;
+    (void)turns; (void)in_tokens; (void)out_tokens;
 
     /* The brigade budget is charged from each agent's own accounting
      * rather than tracked separately, so the two cannot disagree about
      * what was spent. */
+    brigade_charge(self, agent);
+
     if (ai_budget_exceeded(self->budget, &reason))
         g_signal_emit(self, signals[SIGNAL_BUDGET_EXCEEDED], 0, reason);
 }
@@ -360,6 +402,9 @@ ai_brigade_add (AiBrigade *self, AiAgent *agent)
     if (g_hash_table_contains(self->agents, id)) return FALSE;
 
     g_hash_table_insert(self->agents, g_strdup(id), g_object_ref(agent));
+    /* What it spent before it joined was not spent here. */
+    g_hash_table_insert(self->charged, g_strdup(id),
+                        ai_budget_copy(ai_agent_get_budget(agent)));
 
     /* Agents can be retained by callers after the brigade is destroyed. */
     g_signal_connect_object(agent, "state-changed",
@@ -403,6 +448,7 @@ ai_brigade_remove (AiBrigade *self, const gchar *id)
      * tracks any more, and an unreported id would announce the finish of
      * something a caller can no longer look up. */
     g_queue_remove_all(self->queue, agent);
+    g_hash_table_remove(self->charged, id);
     g_hash_table_remove(self->queued_prompts, id);
 
     while ((link = g_queue_find_custom(self->unreported, id,
@@ -481,6 +527,10 @@ on_worker_started (GObject *source, GAsyncResult *result, gpointer user_data)
 static void
 brigade_dispatch (AiBrigade *self, AiAgent *agent, const gchar *prompt)
 {
+    /* The shared clock runs from the first agent. */
+    if (ai_budget_get_elapsed_ms(self->budget) == 0)
+        ai_budget_start(self->budget);
+
     ai_agent_set_state(agent, AI_AGENT_STATE_STARTING);
 
     ai_agent_worker_start_async(self->worker, agent, prompt, NULL,

@@ -69,8 +69,9 @@ approval_detail(AiToolUse *tool_use)
 
 AiToolApproval
 ai_gui_approval_ask(
-	GtkWindow *parent,
-	AiToolUse *tool_use
+	GtkWindow   *parent,
+	const gchar *who,
+	AiToolUse   *tool_use
 ){
 	AiGuiApprovalWait wait;
 	AdwDialog *dialog;
@@ -79,7 +80,9 @@ ai_gui_approval_ask(
 
 	g_return_val_if_fail(AI_IS_TOOL_USE(tool_use), AI_TOOL_APPROVAL_DENY);
 
-	heading = g_strdup_printf("Run %s?", ai_tool_use_get_name(tool_use));
+	heading = who != NULL
+		? g_strdup_printf("%s: run %s?", who, ai_tool_use_get_name(tool_use))
+		: g_strdup_printf("Run %s?", ai_tool_use_get_name(tool_use));
 	detail = approval_detail(tool_use);
 
 	dialog = adw_alert_dialog_new(heading, NULL);

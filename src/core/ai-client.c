@@ -251,9 +251,10 @@ ai_client_class_init(AiClientClass *klass)
      * "max", or %NULL to send nothing and let the provider decide.
      *
      * Each provider maps the level onto what its API takes (Ollama
-     * `think`, Claude `thinking.budget_tokens`, OpenAI and Grok
-     * `reasoning_effort`, Gemini `thinkingConfig.thinkingBudget`).  A
-     * level is sent only for a model that
+     * `think`, Claude `output_config.effort` or, for its older models,
+     * `thinking.budget_tokens`, OpenAI and Grok `reasoning_effort`,
+     * Gemini `thinkingConfig.thinkingBudget`).  A level is sent only for
+     * a model that
      * ai_provider_get_supported_efforts() says accepts one, because some
      * APIs refuse the field for a model that does not reason.
      *

@@ -181,6 +181,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-error.c \
 	$(SRCDIR)/core/ai-session-limit.c \
 	$(SRCDIR)/core/ai-cli-limit.c \
+	$(SRCDIR)/core/ai-cli-tools-off.c \
 	$(SRCDIR)/core/ai-http-error.c \
 	$(SRCDIR)/core/ai-http-redirect.c \
 	$(SRCDIR)/core/ai-enums.c \
@@ -199,12 +200,14 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-subprocess-util.c \
 	$(SRCDIR)/core/ai-cli-client.c \
 	$(SRCDIR)/core/ai-cli-steer.c \
+	$(SRCDIR)/core/ai-cli-kept.c \
 	$(SRCDIR)/core/ai-cli-report.c \
 	$(SRCDIR)/core/ai-native-session.c \
 	$(SRCDIR)/core/ai-cli-report-native.c \
 	$(SRCDIR)/core/ai-tool-endpoint.c \
 	$(SRCDIR)/core/ai-tool-endpoint-consumer.c \
 	$(SRCDIR)/core/ai-mcp-config.c \
+	$(SRCDIR)/core/ai-config-text.c \
 	$(SRCDIR)/core/ai-prompt-scorer.c \
 	$(SRCDIR)/view/ai-style.c \
 	$(SRCDIR)/view/ai-tool-call.c \
@@ -482,6 +485,14 @@ $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in config.mk
 # Tests
 # test-voice-onnx drives ai-voiceprint-server when onnxruntime builds it.
 $(OUTDIR)/tests/test-voice-onnx: | $(filter %/ai-voiceprint-server,$(BIN_BINARIES))
+
+# test-voice-sherpa opens a stand-in for sherpa-onnx, never the real one.
+$(OUTDIR)/tests/libfake-sherpa.so: $(TESTDIR)/fake-sherpa.c deps/sherpa-onnx-c-api/c-api.h $(BUILD_FLAGS_STAMP) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -shared -o $@ $< $(PKG_LIBS)
+$(OUTDIR)/tests/test-voice-sherpa $(OUTDIR)/tests/test-voice-responder: $(OUTDIR)/tests/libfake-sherpa.so
+$(OUTDIR)/tests/test-voice-sherpa $(OUTDIR)/tests/test-voice-responder: LDFLAGS += -ldl
+# Where a packaged sherpa-onnx is looked for.
+$(OBJDIR)/voice/ai-sherpa.o: CFLAGS += -DAI_GLIB_LIBDIR='"$(LIBDIR)"'
 
 # The CLI report tests execute the hermetic native-protocol fixture.
 $(OUTDIR)/tests/test-ai-cli: $(OUTDIR)/tests/test-cli-report

@@ -33,6 +33,7 @@ G_BEGIN_DECLS
 #define AI_PIXELLAB_OPERATION_ROTATE "rotate"
 #define AI_PIXELLAB_OPERATION_INPAINT "inpaint"
 #define AI_PIXELLAB_OPERATION_ANIMATE "animate"
+#define AI_PIXELLAB_OPERATION_REMOVE_BACKGROUND "remove-background"
 
 /* Operations run as background jobs. */
 #define AI_PIXELLAB_OPERATION_CHARACTER_4 "character-4"
@@ -42,6 +43,49 @@ G_BEGIN_DECLS
 #define AI_PIXELLAB_OPERATION_TILESET_SIDESCROLLER "tileset-sidescroller"
 #define AI_PIXELLAB_OPERATION_ISOMETRIC_TILE "isometric-tile"
 #define AI_PIXELLAB_OPERATION_MAP_OBJECT "map-object"
+#define AI_PIXELLAB_OPERATION_CHARACTER_V3 "character-v3"
+#define AI_PIXELLAB_OPERATION_ANIMATE_V3 "animate-v3"
+
+/*
+ * Objects: things rather than characters, seen from one direction or
+ * eight.  `object-select` and `object-dismiss` settle a review and are
+ * answered in the response itself; the others are background jobs.
+ */
+#define AI_PIXELLAB_OPERATION_OBJECT_1 "object-1"
+#define AI_PIXELLAB_OPERATION_OBJECT_8 "object-8"
+#define AI_PIXELLAB_OPERATION_OBJECT_ANIMATE "object-animate"
+#define AI_PIXELLAB_OPERATION_OBJECT_STATE "object-state"
+#define AI_PIXELLAB_OPERATION_OBJECT_EXPAND "object-expand"
+#define AI_PIXELLAB_OPERATION_OBJECT_SELECT "object-select"
+#define AI_PIXELLAB_OPERATION_OBJECT_DISMISS "object-dismiss"
+
+/*
+ * Audio.  Music and a sound effect are different things made by different
+ * endpoints -- a song in two takes, or one short clip -- so they are
+ * different operations with differently named results.
+ */
+#define AI_PIXELLAB_OPERATION_MUSIC "music"
+#define AI_PIXELLAB_OPERATION_MUSIC_LOOP "music-loop"
+#define AI_PIXELLAB_OPERATION_SOUND_EFFECT "sound-effect"
+
+/* Text for a `music` request, answered in the response itself. */
+#define AI_PIXELLAB_OPERATION_MUSIC_STYLE "music-style"
+#define AI_PIXELLAB_OPERATION_MUSIC_LYRICS "music-lyrics"
+
+/**
+ * AI_PIXELLAB_RESULT_MUSIC:
+ *
+ * The named result of a `music` or `music-loop` job: the first take, an
+ * MP3.  The second is `music:1`.
+ */
+#define AI_PIXELLAB_RESULT_MUSIC "music"
+
+/**
+ * AI_PIXELLAB_RESULT_SOUND:
+ *
+ * The named result of a `sound-effect` job: one clip, a WAV.
+ */
+#define AI_PIXELLAB_RESULT_SOUND "sound"
 
 /**
  * AI_PIXELLAB_MODEL_PIXEN:

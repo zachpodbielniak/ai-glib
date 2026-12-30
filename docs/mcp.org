@@ -201,8 +201,8 @@ A project names its MCP servers once, in Claude Code's =.mcp.json= schema. Claud
 | Kind                                  | Carries                                  | Leaves out (named in =skipped=) |
 |---------------------------------------+------------------------------------------+--------------------------------|
 | =AI_ENDPOINT_KIND_MCP_CONFIG=         | everything (Claude's own schema)         | nothing                        |
-| =AI_ENDPOINT_KIND_MCP_CONFIG_GROK=    | command, args, env table, url            | entries with neither command nor url |
-| =AI_ENDPOINT_KIND_MCP_CONFIG_OPENCODE= | local (command + environment) and remote (url) | the same                 |
+| =AI_ENDPOINT_KIND_MCP_CONFIG_GROK=    | command, args, env table, url with headers | entries with neither command nor url |
+| =AI_ENDPOINT_KIND_MCP_CONFIG_OPENCODE= | local (command + environment) and remote (url, headers) | the same                 |
 | =AI_ENDPOINT_KIND_MCP_CONFIG_CODEX=   | command and args, with the server's tools approved | a server with an environment (it would be on codex's command line, readable by every user), a URL server, a name with characters other than letters, digits, =_= and =-= |
 
 A server left out is reported by name and reason rather than approximated. An endpoint is returned only when at least one server survives; nothing surviving is =NULL= without an error, not an empty grant.

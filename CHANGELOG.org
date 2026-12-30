@@ -4,11 +4,266 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
-* 0.23.0 - 2026-12-12
+* Unreleased
 
 ** Added
-- Claude Code: =AiClaudeCodeClient:drop-refused-drafts= (default off) says what becomes of a draft a blocking =Stop= hook refused (clawtilla VENTURE #1415).  Off, nothing changes: the draft stays and what the model writes next joins it, so "Yellow.", a refusal and "ok" read ="Yellow.\n\nok"= (VENTURE #231).  On, each =Stop hook feedback:= line throws away all the turn has written, so the reply is only what the model writes after the last refusal; on the streamed path the deltas the run holds for a refused turn are not flushed into the response either (private =ai_cli_stream_discard_text()=).  A refusal the model answers with no text leaves a turn with no text: no block on =chat_sync= and the stream, and on =chat_async= the summary its re-prompt falls back to, as for any turn that wrote none.  For a hook that refuses a draft so the model writes a better one -- a citation gate -- where every refused draft used to reach the chat.  Tests =/ai-glib/claude-code-client/turn-text/drop-refused/{one,cite,silent}/{sync,chat,stream}=, =/ai-glib/claude-code-client/drop-refused-drafts-default=, and, replayed from Claude Code 2.1.340 recordings, =/ai-glib/cli-late-turn/stop-hook-drop-{keeps-the-last-draft,one-refusal,then-silence,at-block-cap}=.  See =docs/providers/claude-code.org=, "A turn's text".
-- Claude Code: the stream parser logs a warning naming the session when the CLI's =Stop= hook block cap ends a turn (a =system= =notification= keyed =stop-hook-block-cap=, after =CLAUDE_CODE_STOP_HOOK_BLOCK_CAP= refusals in a row, nine by default).  Its ="result"= is empty, so the reply is the refused drafts, or with =drop-refused-drafts= nothing.  Test =/ai-glib/cli-late-turn/stop-hook-drop-at-block-cap=.
+- =ai_cli_client_set_base_environ()= sets the whole environment a CLI starts from, in place of this process's own, so a variable that is not in it does not reach the CLI.  What =ai_cli_client_set_env()=, =ai_cli_client_set_config_dir()= and a tool endpoint set goes on top.  The CLI of =claude-tmux= is not affected.
+
+** Changed
+- Grok Build: =AiCliClient:background-wait-ms= decides how long =grok= waits for the background work of a turn, passed as =--background-wait-timeout=.  It was grok's own ten minutes; the default is now thirty, and 0 is no limit.  Given the flag, grok also stops waiting on an active goal at that limit, which it otherwise never does.
+
+** Fixed
+- Grok Build: a streamed turn that answered and left background work running past the limit ends as a success, with its text, a note naming the work and =AI_EVENT_BACKGROUND_ABANDONED=.  It was reported as failed and the answer was lost.  With =--output-format json= (=chat_sync=, =chat_async=) grok prints the error in place of the answer, so that run still fails.
+
+* 0.31.3 - 2026-12-29
+
+** Fixed
+- =ai_response_get_model()= names the model that answered a Claude Code turn, not the configured name: 0.30.4, merged (VENTURE #1082).
+
+* 0.31.2 - 2026-12-27
+
+** Fixed
+- A line of a local voice that is cancelled ends at once: 0.30.3, merged (VENTURE #1072).
+
+* 0.31.1 - 2026-12-26
+
+** Fixed
+- The echo canceller works in every call: 0.30.2, merged (VENTURE #1062).
+
+* 0.31.0 - 2026-12-25
+
+** Added
+- =ai_tool_executor_get_approval_agent()=: which agent an =approval-requested= is about.
+- =ai_resource_check_meta_list()=: whether a frontmatter list could be read, for a caller that takes it as a restriction.
+- =ai_tool_call_dup_full_target()=: what a call would act on, for an approval prompt.
+- =ai_mock_provider_set_usage()=: replies that report usage, for testing budgets.
+
+** Changed
+- An agent that reaches its token, cost, turn or time ceiling ends as =AI_AGENT_STATE_OVER_BUDGET= before its next turn.
+- An agent file whose frontmatter does not parse, or whose =tools:= is not a list, is not run.  It ran with every tool.  =tools: []= is an agent with none.
+- An agent started with =task= or =agent_spawn= has no tool its parent lacks.  It used to get every built-in tool when its file named none.  A host that gives its own executor only =agent_spawn= must now offer the tools its agents need.
+
+** Fixed
+- The calls of an agent, foreground or background and at any depth, are offered for approval like the conversation's own: by =AiToolExecutor::approval-requested= on the executor that started it, then by its =approval-policy=.  They ran unasked.  "Deny all" said to a foreground agent ends the turn.  A background agent whose watched parent is gone is refused.
+- An agent gets the host's version of a built-in tool the host replaced, not the built-in.
+- A background agent whose =tools:= left out =task= and =skill= had both.
+- ai-tui: a background agent's question waits behind the one on screen; both ai-tui and ai-gui say which agent asks.
+- ai-gui: the tools of a session that is not on screen ran without the dialog.
+- The ten-second limit on a command file's =!`cmd`= works.  It never fired, and a command that hung froze the program; one that left a job behind held its output up.
+- ai-tui and ai-gui hung when a code block was drawn between its opening line and its first line of code.
+- Semantic highlighting no longer crashes when a language server exits at once.
+- ai-tui: the approval prompt shows the whole path of a file and says when it is outside the working directory, and a long command to its end.  It showed the file's name only, and one row.
+- The shared budget of a brigade is charged with what its agents spend, so its ceilings hold.  It stayed at zero.  Neither budget saw the usage of a run that does not stream, which is every background agent.
+- A streamed request that is refused no longer blocks the main loop until the body of the error arrives, and can be cancelled while it waits.
+- claude-tmux finds the transcript of a working directory with a =.=, a =_= or anything else but letters and digits in its path.  It reported a prompt as never accepted and sent it again.
+- Cancelling a turn stops the summary re-prompt of claude-code, cursor, grok-build and antigravity too.
+* 0.30.3 - 2026-12-27
+
+** Fixed
+- =AiSherpaSynthesizer=: a cancelled line ends at once, and not when the sentence it is in has been made (VENTURE #1072).  With a slow voice on a busy machine, talking over a greeting left the caller's own words waiting ten seconds before anybody was asked.
+- docs/voice.org says how a program with a sentence in hand must exit (VENTURE #1073).
+
+* 0.30.2 - 2026-12-26
+
+** Fixed
+- =AiLocalAudioTransport:echo-cancel=: only the first call in a program worked; every later one ended with "No echo probe with name webrtcechoprobe0 found" (VENTURE #1062).  Each pipeline names its own probe now, so two open at once do not share one either.
+
+* 0.30.1 - 2026-12-25
+
+** Fixed
+- =AiClaudeCodeClient:include-partial-messages=: a streamed turn reported every sentence twice, as it was written and again when its message was whole (VENTURE #1047).
+- A streamed Claude Code turn's text events add up to its reply: a block that joins the one before it, as after a Stop hook, brings the blank line between them.  "Yellow." and "ok" were heard as "Yellow.ok".
+
+* 0.30.0 - 2026-12-25
+
+** Added
+- =ai_cli_client_takes_images()=: whether a CLI shows the model a picture in a message, or is told only its type and size, so a host knows when to name the file instead (VENTURE #1047).
+
+* 0.29.0 - 2026-12-25
+
+** Added
+- =AiVoiceResponder=: what answers a voice session is an interface, so an agent that is not an =AiConversation= can.  =AiConversationResponder= is the default and =AiVoiceSession:responder= the property (VENTURE #1046).
+- =AiVoiceSession:thinking-barge-in-confirm=: a cough does not cancel a turn that is still being worked on.
+- Speech services: =AiHttpSynthesizer= and =AiWebsocketRecognizer= speak OpenAI's and xAI's protocols as well as ours, with an =api-key=.  =AiHttpRecognizer= uploads each utterance, for whisper.cpp and other OpenAI-compatible servers.
+- Local speech: =AiSherpaRecognizer= and =AiSherpaSynthesizer= run a model in this process.  sherpa-onnx is opened when first used and never linked; =tools/build-sherpa.sh= builds it.
+- =AiRealtimeVoice=: a model that hears and speaks by itself, OpenAI's or xAI's, with tools for what it cannot do.  Tested against a scripted server only.
+- =AiClaudeCodeClient:keep-process=: one claude process for several streamed turns, instead of starting it for each.  =keep-process-idle-ms= bounds the wait for the next, and =ai_claude_code_client_end_kept_process()= ends it.
+
+* 0.28.0 - 2026-12-25
+
+** Added
+- =AiCliClient:exclusive-mcp-config=: the one MCP configuration file a CLI may use; its own sources are left out (VENTURE #1030).
+- =AiCodexCliClient:usage-file= keeps each thread's token total across restarts, so the first turn after one is counted (VENTURE #1034).
+- =ai_cli_client_steal_failed_usage()=: what a failed or cancelled turn used, where the CLI said (VENTURE #1034).
+- =ai_cli_session_id_is_valid()=: the one rule for a CLI's session id (VENTURE #1030).
+
+** Changed
+- =AiCliClient:confine-tools= takes nothing from the working directory: no =.mcp.json=, and for Claude Code no project or local settings, hooks, skills, commands or agents (VENTURE #1030).  A host that relied on the workspace's =.mcp.json= names its file with =exclusive-mcp-config=.
+- Confined Grok Build and OpenCode no longer start the user's own MCP servers.
+- A session id that is not 1 to 128 characters of =[A-Za-z0-9_-]=, or starts with =-=, is dropped with a warning and the conversation starts fresh.  A model or effort level that is no name refuses the turn.  Ids are passed as =--resume=ID=.  An ACP agent's id is any text without control characters, up to 1024 bytes (=ai_cli_session_id_is_text()=) (VENTURE #1030).
+- claude-tmux: the host's =GIT_DIR=, =GIT_TERMINAL_PROMPT=, =GIT_OPTIONAL_LOCKS= and its =GIT_CONFIG_*= pairs for =core.fsmonitor= and =core.hooksPath= reach the pane's claude (VENTURE #1030).
+
+** Fixed
+- claude-tmux: the client's environment and a tool endpoint's reach the pane through a file only the user can read, removed once read.  They were arguments of =tmux new-session=, API keys and tokens included (VENTURE #1030).
+- claude-tmux: the shared tmux server is started with no =GIT_*= variable, and a pane has none of the server's: one agent's =GIT_DIR= was every other agent's too (VENTURE #1030).  A host that wants another =GIT_*= for claude than the ones above sets it on the client.
+- Codex exec: a turn's usage and cost are the turn's, not the whole thread's (VENTURE #1034).  A thread resumed with no earlier total, here or in =usage-file=, has no usage for that one turn.
+- A session id that is another CLI's is =AI_ERROR_SESSION_NOT_FOUND= from grok 1.0.116 and Claude Code 2.1.355 too (VENTURE #1030).
+- Claude Code: the reset of a usage limit is read from =rate_limit_event=, and from "resets 1am" and "resets Dec 29, 1am" (VENTURE #1034).
+
+* 0.27.0 - 2026-12-24
+
+** Added
+- =AI_ERROR_SESSION_NOT_FOUND=: a CLI does not have the conversation it was asked to resume (VENTURE #1022).  It used to be =AI_ERROR_CLI_EXECUTION=, or =AI_ERROR_INVALID_API_KEY= for grok.
+
+** Fixed
+- Claude Code: usage is the sum over every turn of one process, and over a summary re-prompt (VENTURE #1024).  A part that is unknown makes the sum unknown.
+- =ai_provider_chat_finish()= on Claude Code tells usage limits, rate limits and a sign-out apart.
+
+* 0.26.0 - 2026-12-23
+
+** Added
+- =AiToolUse:thought-signature= and =ai_tool_use_get_thought_signature()=: a Gemini function call is sent back with the signature it came with (VENTURE #1001).
+
+** Changed
+- A CLI run on the streaming path that dies before the CLI ends its turn is =AI_ERROR_CLI_EXECUTION=.  It used to return its partial text as a success.  A subclass of =AiCliClient= outside this repository must set a stop reason at the end of a turn.
+- An HTTP stream that reports an error or ends early fails the turn.
+- A process a CLI leaves behind no longer holds the answer: output is read for 2 seconds after the CLI exits.
+- =web_fetch= takes at most 8 MB off the wire.
+
+** Fixed
+- Grok: the =GROK_HOME= overlay no longer loses state written into it, carries a renewed login back, and is removed after the session.
+- Codex: the diff preview does not read the repository's or the user's git configuration.
+- OpenAI and Grok: a streamed tool call keeps its name and its arguments together.
+- The =read= tool returns valid UTF-8.
+- The grouped low findings of the 2026-12-23 sweep (VENTURE #1002).
+
+* 0.25.9 - 2026-12-23
+
+** Added
+- =AiResponse:stop-hook-capped= and =ai_response_get_stop_hook_capped()=: Claude Code ended a turn of the run itself because a =Stop= hook had refused too many drafts in a row (VENTURE #975).  With =drop-refused-drafts= on, a capped response with no text is a turn whose every draft was refused.
+
+** Fixed
+- Claude Code: =ai_provider_chat_async()= no longer asks for a summary, nor answers "(completed tool operations ...)", when a =Stop= hook refused every draft and =drop-refused-drafts= is on.  Like the other two paths it returns no text.
+
+* 0.25.8 - 2026-12-23
+
+** Added
+- =AiClaudeCodeClient:drop-refused-drafts= leaves a draft a blocking =Stop= hook refused out of the reply.  Off by default: a refused draft stays in the reply, as before.  From Ben Doty.
+- =AI_EVENT_DRAFT_REFUSED= and =ai_event_new_draft_refused()=: the prose streamed so far in this turn was refused.  Sent only when that property is on.
+
+** Fixed
+- Claude Code: text on a =user= line, such as Stop hook feedback, is no longer emitted as =AI_EVENT_TEXT_DELTA=.
+- Claude Code: a turn ended by the Stop hook block cap is logged, with its session.
+
+* 0.25.7 - 2026-12-23
+
+** Changed
+- With no model set, the Claude API client uses =claude-sonnet-5-6= and OpenCode =anthropic/claude-sonnet-5-6= (both were Sonnet 5).  Claude Code and claude-tmux keep the CLI's own =sonnet= alias, which the CLI resolves itself.
+
+* 0.25.6 - 2026-12-23
+
+** Changed
+- =AI_CLAUDE_MODEL_OPUS=, =_SONNET=, =_HAIKU= and =_FABLE= are Opus 5.6, Sonnet 5.6, Haiku 5.5 and Fable 5.2, and =AI_OPENCODE_MODEL_CLAUDE_HAIKU= is Haiku 5.5.  =AI_CLAUDE_DEFAULT_MODEL= stays =claude-sonnet-5=.  Opus 5.6 and Fable 5.2 need 30-day data retention.
+
+** Fixed
+- Claude API: an effort level on Opus 4.7, 4.8 or any Claude 5 model is sent as =output_config.effort= with adaptive thinking.  It was sent as =thinking.budget_tokens=, which those models refuse with a 400.  Tests =/effort/claude-adaptive=, =/effort/claude-adaptive-stream=, =/effort/claude-thinking=.
+- Claude API: no =temperature= is sent to those models, which refuse any but 1.
+- A Claude reply that ends in =refusal= has the stop reason =AI_STOP_REASON_CONTENT_FILTER= instead of =AI_STOP_REASON_NONE=.  Test =/effort/claude-refusal=.
+
+* 0.25.5 - 2026-12-23
+
+** Added
+- Claude 5.1, 5.2, 5.5 and 5.6 models: Opus 5.6, Sonnet 5.6 and 5.5, Haiku 5.5, Fable 5.2 and 5.1.  =ai_provider_list_models()= reports them for Claude Code and claude-tmux, newest first in each tier, and =AI_CLAUDE_MODEL_*= and =AI_OPENCODE_MODEL_CLAUDE_*= have them too.  Default models and the floating =AI_CLAUDE_MODEL_OPUS=, =_SONNET=, =_HAIKU= and =_FABLE= defines do not move.
+- Antigravity lists Claude Opus 5.5 and Sonnet 5.5 (=-high=, =-medium=, =-low=), which agy 1.6.2 offers.  Test =/ai-glib/antigravity-client/lists-claude-5-5=.
+
+* 0.25.4 - 2026-12-22
+
+** Added
+- Codex and Antigravity can run with every tool off: =ai_cli_client_can_disable_tools()= is now =TRUE= for both.  Codex (0.180.0 or later) gets a generated model catalog that declares no tool, plus every tool feature disabled; agy (1.6.2 or later) runs as an agent with an empty tool list, with deny rules behind it.  Tests in =tests/test-cli-tools-off.c=.  See =docs/effort-tools-local.org=, "Tools-off CLI agents".
+- =ai_usage_set_cache_tokens()=, =ai_usage_get_cache_read_tokens()= and =ai_usage_get_cache_write_tokens()=: the cached part of a run's input, -1 when the CLI did not report it.  Codex's input count includes its cached input; Claude Code's does not.
+- The Antigravity models =gemini-4-neon-xhigh=, =-high=, =-medium= and =-low=.
+
+** Changed
+- Antigravity's default model is =gemini-4-neon-high=.  agy 1.6.2 no longer has =gemini-3.7-flash-high=, so a client with no model set failed.
+
+** Fixed
+- Antigravity: no =--effort= is sent with a model id that names its effort (=...-high=), which agy refuses.  Test =test_antigravity_argv_effort_in_model=.
+- Refused and sub-agent tool steps of Antigravity are emitted as events.
+
+* 0.25.3 - 2026-12-20
+
+** Fixed
+- A failed streamed CLI run (cancelled, or past its deadline) is answered only once it has unwound: the cancelled reads and the child's wait have called back and the run is freed, so a caller that drops its context after the answer leaks nothing.  The deadline timer is also removed when the run finishes.  VENTURE #888.  Tests =/ai-glib/cli-stream/cancelled-run-leaves-nothing=, =/ai-glib/cli-stream/timed-out-run-leaves-nothing=.  See =docs/events.org=.
+
+* 0.25.2 - 2026-12-20
+
+** Added
+- PixelLab objects: =object-1=, =object-8=, =object-animate=, =object-state= and =object-expand=, and =object-select= / =object-dismiss= to settle the reviews that the first and last can end in (a =DONE= job whose provider status is =review= or =review-expansion=).  =download= sends the token for an object's spritesheet, which needs it, and for no other URL.  Tests =/pixellab/object-8=, =/pixellab/object-review=, =/pixellab/object-expand=, =/pixellab/object-animate=.  See =docs/providers/pixellab.org=, "Objects".
+- PixelLab: =animate-v3=, animation from any frame up to 256x256.  Its frames exist only in a background job PixelLab deletes, so the client keeps them once it has seen them.  Test =/pixellab/animate-v3=.
+- PixelLab: =remove-background=.  Test =/pixellab/remove-background=.
+
+* 0.25.1 - 2026-12-20
+
+** Added
+- PixelLab: music and sound effects, as separate operations with separately named results.  =music= makes two takes of a song (=music=, =music:1=), =music-loop= makes a take repeat without a seam (and =loop-files=), and =sound-effect= makes one short clip (=sound=).  =music-style= and =music-lyrics= write the text a =music= request takes.  Song ids, loop points and lengths are in =ai_media_job_get_output()=.  Tests =/pixellab/music=, =/pixellab/music-loop=, =/pixellab/sound-effect=, =/pixellab/music-text=.  See =docs/providers/pixellab.org=, "Music and sound effects".
+- PixelLab: =character-v3=.  PixelLab's API document no longer lists the endpoint =character-8= uses, which still answers; =character-v3= is the documented way to make an eight-direction character.  Test =/pixellab/character-v3=.
+
+* 0.25.0 - 2026-12-20
+
+** Added
+- Meshy: the rest of API v2's operations: =uv-unwrap=, =model-edit=, =rig-check=, =text-to-motion=, =video-to-motion=, =text-to-image=, =image-to-image=, =relief=, =print-analyze=, =print-repair=, =print-split= and =print-multi-color=, with the results =motion=, =image=, =image:<n>= and =depth_map= and their prices.  =video-to-motion= has no estimate, because Meshy bills it by the second.  Creative Lab has no v2 and is not wrapped.  Tests =/meshy/submit-bodies=, =/meshy/other-outputs=, =/meshy/estimate-credits=.  See =docs/providers/meshy.org=.
+- =ai_media_job_get_output()= and =ai_media_job_set_output()=: a finished job's result as the service wrote it, for what is not a file -- a printability verdict, a rigging check's reasons, the id of a low-poly model.  Meshy sets it.
+
+* 0.24.0 - 2026-12-20
+
+** Changed
+- Meshy: =AiMeshyClient= uses API v2 only; Meshy switches v1 off on 2027-03-15.  Tasks are read and deleted at =openapi/v2/tasks/<id>= and results come from =output=, under the same result names.  Job ids stored by earlier versions still resume, the two-task =text-to-3d:<preview>:<refine>= ones included.  Tests =/meshy/text-to-3d-old-ids=, =/meshy/named-results=.
+- Meshy: =text-to-3d= is one request and one task, so nothing about a job is held in memory and any process can resume it.  Its id no longer changes while it runs, its provider status has no =preview:= or =refine:= prefix, and =should_texture: false= now makes the mesh alone.  Test =/meshy/text-to-3d-one-call=.
+- Meshy (breaking): the defaults are v2's.  Image to 3D, Multi-Image to 3D and Retexture return only a GLB unless =target_formats= asks for more, Retexture keeps usable UVs, and Rigging uses the =mixamo= skeleton.  =remesh= with a resize, origin or =convert_format_only= parameter is refused before sending; use =resize= or =convert=.  See =docs/providers/meshy.org=, "Defaults that changed with v2".
+- Meshy: v1 parameter names with an exact v2 equivalent are rewritten, and =texture_model=, which v2 requires, is filled in with the one v1 used.  The estimate applies the same rules.  Test =/meshy/v1-parameters=.
+
+** Added
+- Meshy: the =convert= and =resize= operations, the results =low_poly:*= and =thumbnail:front= / =right= / =back= / =left=, and Meshy's error =code= in error messages.
+
+* 0.23.4 - 2026-12-20
+
+** Added
+- Meshy: =ai_meshy_estimate_credits()= prices =meshy-7.5= (now what =latest= means), =meshy-t3-preview= and =add_low_poly=.  See =docs/providers/meshy.org=, which also lists the models Meshy is retiring: =meshy-7= meshes on 2026-12-31 and =meshy-6= on 2027-01-28.
+
+** Fixed
+- Meshy: the estimate refuses what Meshy does: 4K geometry on Multi-Image from anything but =meshy-7.5=, =meshy-6-lite= textures on Multi-Image, and 4K or 8K textures from the 2K-only texture models on Text to 3D.  It no longer refuses 4K textures on a =meshy-6-lite= Multi-Image mesh, which =meshy-7= textures.  Test =/meshy/estimate-credits=.
+
+* 0.23.3 - 2026-12-20
+
+** Fixed
+- ACP: an agent's file requests are served beneath the session directory by descriptor, not by the name just checked (VENTURE #913).
+- Claude: the stream reader frees a block that never got its stop event, and reads SSE as the specification writes it (VENTURE #913).  (This heading was missing from the 0.23.3 release and is added with 0.23.4.)
+
+* 0.23.2 - 2026-12-19
+
+** Fixed
+- Voice: a stopped session's worker thread waits, at most 30 seconds, for the replies to provider calls its last turn abandoned before it lets its context go (VENTURE #837).  The executor abandons a call it is waiting on when the turn is cancelled, and the reply still completes onto the worker's context; dropped at once, that context, the reply's completion source and its task held each other for ever, with the provider and the response under them.  The executor counts outstanding replies (=ai_tool_executor_get_pending_replies()=, private).  Test =/voice/session/stop-with-reply-out=; =test-voice-session= is clean under ASan.
+- Codex: a request with more than 272,000 input tokens, cached included, is priced at the long-context rates ($20/M input, $2/M cached, $75/M output) for all its tokens (VENTURE #838).  app-server is priced per model response; an exec turn whose summed input is over the threshold cannot be split into requests and is reported as unknown (-1).  Tests =/ai-glib/codex-app-server/long-context-priced=, =/codex/exec-long-context-unknown=.  See =docs/providers/codex-cli.org=.
+
+** Tests
+- =/voice/local/capture-echo-cancel= is skipped under ASan (VENTURE #837): GStreamer's =webrtcechoprobe= (gstreamer1-plugins-bad-free 1.28.9) never unrefs the latency query its =src_event= makes, so LeakSanitizer fails the binary on the plugin's own memory.  It still runs in the release build.
+
+* 0.23.1 - 2026-12-19
+
+** Fixed
+- HTTP: every =SoupSession= ai-glib makes has libsoup's connection idle timer switched off (VENTURE #765).  libsoup 3.8's =idle_timeout()= disconnects a pooled connection without checking that a request has just taken it, so a request picking up a connection in the main-loop iteration its timer fell due hung for ever, or aborted the process in =soup_message_io_get_response_istream()= (clawtilla VENTURE #396).  =ai_http_session_new()= sets the timeout to 0; =tests/check-http-constructors.sh= now also refuses =g_object_new(SOUP_TYPE_SESSION, ...)=, =soup_session_set_idle_timeout()= and an ="idle-timeout"= property outside the helper.  Test =/ai-glib/redirect/session-new-no-idle-timer=.  See =docs/providers/index.org=, "Redirects and credentials".
+- ACP: an agent's =usage_update= cost is the session's cumulative cost, so it is now =ai_response_get_session_cost_micros()=, and the turn's cost and the usage event's are -1 (VENTURE #825).  It was stored as the turn's cost, so a caller adding up turns counted every earlier turn again.  Test =/acp/turn=.
+- claude-tmux: the prompt and every steer are passed through =ai_claude_tmux_client_guard_prompt()= with tools on as well (VENTURE #826).  A pasted =!cmd= is the TUI's bash mode, which runs with no model and no permission check whatever the tool flags, and =/export= writes a file; the guard ran only with tools off or confined.  A message that deliberately begins with a slash command now reaches the model as text.  Test =/cli-tools-off/claude-tmux-paste-always-guarded=.  See =docs/providers/claude-code-tmux.org=.
+- Claude Code: =context-compacted= is emitted only when the run carries a =compact_boundary= line, with its =pre_tokens= as the previous count (VENTURE #827).  It was inferred from =input_tokens= dropping between two results, which happens on most ordinary turns.  Tests =/ai-glib/cli-events/cc/compaction-needs-boundary/{stream,sync}=.  See =docs/providers/claude-code.org=, "Context compaction".
+- grok-build: the non-streaming path puts the invocation's cost on the response (it was -1 there), and both paths follow grok's headless documentation: =total_cost_usd_ticks= is preferred, =cost_is_partial= or =usage_is_incomplete= makes the cost unknown, and a 0 in =streaming-messages-json= is unknown, not free (VENTURE #833).  =total_cost_usd= is the invocation's cost, not a session total.  Test =/ai-glib/grok-build-client/parse/cost-semantics=.
+- =ai_cli_client_set_config_dir()=: when the tool endpoint cannot be re-applied under the new account the switch is undone -- the old account back, its endpoint re-applied -- so =FALSE= leaves the client as it was (VENTURE #833).  Test =/cli/config-dir/failed-switch-undone=.
+- opencode: a step with no usable cost makes the turn's cost unknown, and so does an unpriced summary re-prompt; it counted as $0 (VENTURE #833).  Tests =/ai-glib/opencode-client/unpriced-step-unknown=, =/ai-glib/opencode-spawn/retry-cost/*=.
+- Codex: cached input is priced at its own rate (=gpt-6-astra=: $1/M against $10/M), on exec and app-server; every input token was priced fresh (VENTURE #833).  Test =/ai-glib/codex-app-server/cached-input-priced=.
+
+* 0.23.0 - 2026-12-13
+
+** Added
+- =AiCliClient:confine-tools= takes a CLI's own host tools away while the MCP servers its session names stay; each class says whether it can confine and why not, and one that cannot is refused at launch (VENTURE #431).  Minor: =AiCliClientClass= grew.  See =docs/confine-tools.org=.  (This heading was missing from the 0.23.0 release and is added with 0.23.1.)
 
 * 0.22.3 - 2026-12-12
 
@@ -484,7 +739,7 @@ Room mode, chiming in and speaker naming for a voice device shared by a room (Fo
   deadline. Antigravity still emits =--print-timeout 168h= when the
   deadline is disabled, because =agy= otherwise stops at five minutes.
 
-* Unreleased
+* 0.25.9 - 2026-12-23
 
 ** Added
 - =ai_tool_executor_is_builtin()=: whether a call by name runs a built-in

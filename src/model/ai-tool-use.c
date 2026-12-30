@@ -22,6 +22,7 @@ struct _AiToolUse
     gchar    *id;
     gchar    *name;
     JsonNode *input;
+    gchar    *thought_signature;
 };
 
 G_DEFINE_TYPE(AiToolUse, ai_tool_use, AI_TYPE_CONTENT_BLOCK)
@@ -35,6 +36,7 @@ enum
     PROP_ID,
     PROP_NAME,
     PROP_INPUT,
+    PROP_THOUGHT_SIGNATURE,
     N_PROPS
 };
 
@@ -48,6 +50,7 @@ ai_tool_use_finalize(GObject *object)
     g_clear_pointer(&self->id, g_free);
     g_clear_pointer(&self->name, g_free);
     g_clear_pointer(&self->input, json_node_unref);
+    g_clear_pointer(&self->thought_signature, g_free);
 
     G_OBJECT_CLASS(ai_tool_use_parent_class)->finalize(object);
 }
@@ -71,6 +74,9 @@ ai_tool_use_get_property(
             break;
         case PROP_INPUT:
             g_value_set_boxed(value, self->input);
+            break;
+        case PROP_THOUGHT_SIGNATURE:
+            g_value_set_string(value, self->thought_signature);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -100,6 +106,10 @@ ai_tool_use_set_property(
         case PROP_INPUT:
             g_clear_pointer(&self->input, json_node_unref);
             self->input = g_value_dup_boxed(value);
+            break;
+        case PROP_THOUGHT_SIGNATURE:
+            g_free(self->thought_signature);
+            self->thought_signature = g_value_dup_string(value);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -206,6 +216,26 @@ ai_tool_use_class_init(AiToolUseClass *klass)
                            JSON_TYPE_NODE,
                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
                            G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiToolUse:thought-signature:
+     *
+     * An opaque token the provider attached to the call and wants back,
+     * unchanged, when the call is sent as part of the conversation.
+     * Gemini does (`thoughtSignature`), and its newer models refuse a call
+     * returned without one.  %NULL for every other provider.
+     *
+     * It means something to the provider that issued it only, so it is not
+     * part of the block's JSON form (ai_content_block_to_json()).
+     *
+     * Since: 0.26.0
+     */
+    properties[PROP_THOUGHT_SIGNATURE] =
+        g_param_spec_string("thought-signature",
+                            "Thought signature",
+                            "The provider's token to return with the call",
+                            NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPS, properties);
 }
@@ -322,6 +352,25 @@ ai_tool_use_get_input(AiToolUse *self)
     g_return_val_if_fail(AI_IS_TOOL_USE(self), NULL);
 
     return self->input;
+}
+
+/**
+ * ai_tool_use_get_thought_signature:
+ * @self: an #AiToolUse
+ *
+ * Gets the token the provider wants back with this call.  See
+ * #AiToolUse:thought-signature.
+ *
+ * Returns: (transfer none) (nullable): the token, or %NULL
+ *
+ * Since: 0.26.0
+ */
+const gchar *
+ai_tool_use_get_thought_signature(AiToolUse *self)
+{
+    g_return_val_if_fail(AI_IS_TOOL_USE(self), NULL);
+
+    return self->thought_signature;
 }
 
 /**

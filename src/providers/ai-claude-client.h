@@ -29,7 +29,7 @@ G_DECLARE_FINAL_TYPE(AiClaudeClient, ai_claude_client, AI, CLAUDE_CLIENT, AiClie
  *
  * The default model for Claude clients.
  */
-#define AI_CLAUDE_DEFAULT_MODEL "claude-sonnet-5"
+#define AI_CLAUDE_DEFAULT_MODEL "claude-sonnet-5-6"
 
 /*
  * Claude 5 Models (Latest)
@@ -40,9 +40,16 @@ G_DECLARE_FINAL_TYPE(AiClaudeClient, ai_claude_client, AI, CLAUDE_CLIENT, AiClie
  * suffix to these IDs. Max output is 128K tokens (streaming required at
  * that size). Fable is the most capable tier, above Opus.
  */
+#define AI_CLAUDE_MODEL_FABLE_5_2       "claude-fable-5-2"
+#define AI_CLAUDE_MODEL_FABLE_5_1       "claude-fable-5-1"
 #define AI_CLAUDE_MODEL_FABLE_5         "claude-fable-5"
+#define AI_CLAUDE_MODEL_OPUS_5_6        "claude-opus-5-6"
+#define AI_CLAUDE_MODEL_OPUS_5_5        "claude-opus-5-5"
 #define AI_CLAUDE_MODEL_OPUS_5          "claude-opus-5"
+#define AI_CLAUDE_MODEL_SONNET_5_6      "claude-sonnet-5-6"
+#define AI_CLAUDE_MODEL_SONNET_5_5      "claude-sonnet-5-5"
 #define AI_CLAUDE_MODEL_SONNET_5        "claude-sonnet-5"
+#define AI_CLAUDE_MODEL_HAIKU_5_5       "claude-haiku-5-5"
 
 /*
  * Claude 4.7 Models
@@ -94,12 +101,14 @@ G_DECLARE_FINAL_TYPE(AiClaudeClient, ai_claude_client, AI, CLAUDE_CLIENT, AiClie
 /*
  * Convenience aliases
  *
- * HAIKU stays on 4.5: there is no Haiku 5.
+ * Each is the newest model of its tier and moves with a model refresh, and
+ * AI_CLAUDE_DEFAULT_MODEL with them. Opus 5.6 and Fable 5.2 need an
+ * organization with 30-day data retention.
  */
-#define AI_CLAUDE_MODEL_FABLE           AI_CLAUDE_MODEL_FABLE_5
-#define AI_CLAUDE_MODEL_OPUS            AI_CLAUDE_MODEL_OPUS_5
-#define AI_CLAUDE_MODEL_SONNET          AI_CLAUDE_MODEL_SONNET_5
-#define AI_CLAUDE_MODEL_HAIKU           AI_CLAUDE_MODEL_HAIKU_4_5
+#define AI_CLAUDE_MODEL_FABLE           AI_CLAUDE_MODEL_FABLE_5_2
+#define AI_CLAUDE_MODEL_OPUS            AI_CLAUDE_MODEL_OPUS_5_6
+#define AI_CLAUDE_MODEL_SONNET          AI_CLAUDE_MODEL_SONNET_5_6
+#define AI_CLAUDE_MODEL_HAIKU           AI_CLAUDE_MODEL_HAIKU_5_5
 
 /**
  * AI_CLAUDE_API_VERSION:

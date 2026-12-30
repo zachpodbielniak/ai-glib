@@ -867,6 +867,7 @@ typedef struct
     GPtrArray        *tool_uses;  /* AiToolUse, in arrival order */
 
     gboolean          stream_started;
+    gboolean          done;
 } OllamaStreamData;
 
 static void
@@ -1041,6 +1042,7 @@ ollama_process_stream_chunk(
             ai_json_get_string(obj, "done_reason", "");
         gboolean tool_use_present = FALSE;
 
+        data->done = TRUE;
         if (g_strcmp0(done_reason, "length") == 0)
         {
             ai_response_set_stop_reason(data->response, AI_STOP_REASON_MAX_TOKENS);
@@ -1142,8 +1144,14 @@ on_ollama_line_read(
 
     if (line == NULL)
     {
-        /* EOF */
-        if (data->response != NULL)
+        /* The line with "done" is what completes an answer; without it the
+         * stream was cut, and the text so far is only a piece of one. */
+        if (data->response != NULL && !data->done)
+        {
+            g_task_return_new_error(data->task, AI_ERROR, AI_ERROR_INVALID_RESPONSE,
+                                    "Stream ended before the answer was complete");
+        }
+        else if (data->response != NULL)
         {
             g_task_return_pointer(data->task, g_object_ref(data->response), g_object_unref);
         }
@@ -1159,6 +1167,12 @@ on_ollama_line_read(
     /* Ollama uses NDJSON - each line is a complete JSON object */
     if (length > 0)
     {
+        if (ai_http_error_set_from_event(&error, line))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            ollama_stream_data_free(data);
+            return;
+        }
         ollama_process_stream_chunk(data, line);
     }
 
@@ -1199,15 +1213,10 @@ on_ollama_stream_ready(
 
     if (!SOUP_STATUS_IS_SUCCESSFUL(soup_message_get_status(data->msg)))
     {
-        guint status = soup_message_get_status(data->msg);
-
-        {
-            GError *http_error = NULL;
-
-            ai_http_error_set_from_stream(&http_error, NULL, status,
-                                          data->input_stream, NULL);
-            g_task_return_error(data->task, g_steal_pointer(&http_error));
-        }
+        ai_http_error_return_from_stream(data->task,
+                                         soup_message_get_status(data->msg),
+                                         data->msg, data->input_stream,
+                                         data->cancellable);
         ollama_stream_data_free(data);
         return;
     }

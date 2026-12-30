@@ -64,7 +64,14 @@ ai_claude_tmux_client_build_session_argv(
 
 /*
  * As ai_claude_tmux_client_build_session_argv(); @tools_disabled emits
- * the tools-off flags in place of the permission and MCP flags.
+ * the tools-off flags in place of the permission and MCP flags, and
+ * @confine_tools (#AiCliClient:confine-tools, ignored when
+ * @tools_disabled is set) keeps the permission flags but limits the
+ * built-ins and what is read from @cwd: `--tools`, `--disallowedTools`,
+ * `--setting-sources user` and `--strict-mcp-config`.
+ * @exclusive_mcp_config (#AiCliClient:exclusive-mcp-config) is passed as
+ * `--mcp-config` with `--strict-mcp-config`, confined or not; @cwd's
+ * `.mcp.json` is then never read.
  */
 GPtrArray *
 ai_claude_tmux_client_build_session_argv_full(
@@ -81,21 +88,25 @@ ai_claude_tmux_client_build_session_argv_full(
     gboolean     skip_permissions,
     const gchar *mcp_config_path,
     const gchar *permission_mode,
-    gboolean     tools_disabled
+    gboolean     tools_disabled,
+    gboolean     confine_tools,
+    const gchar *exclusive_mcp_config
 );
 
-/* The prompt as pasted with tools off: no control characters, and never
- * beginning with a TUI command character ("!", "/"). */
+/* The prompt as pasted (always, whatever the tool settings): no control
+ * characters, and never beginning with a TUI command character ("!",
+ * "/") -- "!" is the TUI's own shell, which no tool flag removes. */
 gchar *
 ai_claude_tmux_client_guard_prompt(const gchar *text);
 
-/*
- * Insert `-e VAR=VAL` for every entry of @caller_env then @endpoint_env
- * after `new-session` in an argv from build_session_argv().  Exposed so a
- * test can see the variables reach the pane: the shared tmux server is the
- * pane's parent, so the client's environment does not get there any other
- * way.
- */
+/* What is pasted into the TUI for a turn's prompt or a steer: always
+ * ai_claude_tmux_client_guard_prompt()'s output (VENTURE #826). */
+gchar *
+ai_claude_tmux_client_prompt_for_paste(
+    AiClaudeTmuxClient *self,
+    const gchar        *text
+);
+
 /*
  * Merge caller settings (a path or a JSON string) into the generated
  * --settings JSON: hook arrays appended per event, other keys only where
@@ -108,11 +119,28 @@ ai_claude_tmux_client_merge_settings(
     GError      **error
 );
 
-void
-ai_claude_tmux_client_insert_session_env(
-    GPtrArray  *argv,
+/*
+ * What the pane's claude is to have in its environment, as shell lines:
+ * none of the tmux server's GIT_*, then the host's that keep git from a
+ * repository in the working directory, then @caller_env, then
+ * @endpoint_env.  The
+ * shared tmux server is the pane's parent, so the client's environment does
+ * not get there any other way.
+ */
+gchar *
+ai_claude_tmux_client_build_session_env(
     GHashTable *caller_env,
     GHashTable *endpoint_env
+);
+
+/*
+ * Has the command of an argv from build_session_argv() started by a shell
+ * that reads those lines from @env_path first, and removes the file.
+ */
+void
+ai_claude_tmux_client_insert_session_env(
+    GPtrArray   *argv,
+    const gchar *env_path
 );
 
 /*
