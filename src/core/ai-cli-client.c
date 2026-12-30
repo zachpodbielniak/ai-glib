@@ -953,6 +953,8 @@ ai_cli_client_class_init(AiCliClientClass *klass)
      * #AiCliClient:process-timeout-ms bounds the run).  The default is
      * %AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS.  Only parsers that
      * report open background work arm it; today that is Claude Code's.
+     * Grok Build is told the limit instead and keeps it itself; the run
+     * ends the same way.
      *
      * Since: 0.16.1
      */
@@ -6143,6 +6145,20 @@ ai_cli_stream_append_turn_text(
 }
 
 /*
+ * Adds @note to @response and returns the event that carries it, for
+ * whoever dispatches the run's events.
+ */
+static AiEvent *
+note_abandoned_background(AiResponse *response, const gchar *note)
+{
+    g_message("ai-cli: %s", note);
+
+    ai_cli_stream_append_turn_text(response, note);
+
+    return ai_event_new_background_abandoned(note);
+}
+
+/*
  * The CLI ended a turn with background work open, and it has run for
  * #AiCliClient:background-wait-ms without reporting back.
  *
@@ -6184,11 +6200,7 @@ on_stream_background_timeout(gpointer user_data)
         run->background_open == 1 ? "its" : "their",
         run->background_open == 1 ? " was" : "s were");
 
-    g_message("ai-cli: %s", note);
-
-    ai_cli_stream_append_turn_text(run->response, note);
-
-    event = ai_event_new_background_abandoned(note);
+    event = note_abandoned_background(run->response, note);
     stream_run_dispatch_event(run, event);
 
     g_cancellable_cancel(run->io_cancellable);
@@ -6283,6 +6295,45 @@ ai_cli_stream_await_background(
                           on_stream_background_timeout, run, NULL);
     g_source_attach(run->background_source,
                     g_main_context_get_thread_default());
+}
+
+/*
+ * ai_cli_stream_end_without_background:
+ * @reason: the CLI's own account of the work it stopped waiting for
+ * @out_events: the events of the line being parsed
+ *
+ * For the stream parser of a CLI that bounds the wait itself: it ended
+ * the run at #AiCliClient:background-wait-ms with work still open.  The
+ * text streamed so far becomes the answer, with a note that quotes
+ * @reason, and %AI_EVENT_BACKGROUND_ABANDONED is added to @out_events.
+ *
+ * Returns: %FALSE when there is no answer to keep: the run has written no
+ * text, or this is not a streamed run's parse
+ */
+gboolean
+ai_cli_stream_end_without_background(
+    const gchar *reason,
+    GPtrArray   *out_events
+){
+    StreamRun *run = g_private_get(&current_stream_run);
+    g_autofree gchar *text = NULL;
+    g_autofree gchar *note = NULL;
+
+    if (run == NULL || run->finished)
+        return FALSE;
+
+    stream_run_flush_text(run);
+    text = ai_response_get_text(run->response);
+    if (text == NULL || text[0] == '\0')
+        return FALSE;
+
+    note = g_strdup_printf(
+        "[ai-glib] This turn ended with background work still running: %s. "
+        "Its result was never delivered.", reason);
+    g_ptr_array_add(out_events,
+                    note_abandoned_background(run->response, note));
+
+    return TRUE;
 }
 
 /* Goes back to ending the run when its process exits. */

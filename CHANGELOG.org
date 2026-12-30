@@ -4,6 +4,14 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* Unreleased
+
+** Changed
+- Grok Build: =AiCliClient:background-wait-ms= decides how long =grok= waits for the background work of a turn, passed as =--background-wait-timeout=.  It was grok's own ten minutes; the default is now thirty, and 0 is no limit.  Given the flag, grok also stops waiting on an active goal at that limit, which it otherwise never does.
+
+** Fixed
+- Grok Build: a streamed turn that answered and left background work running past the limit ends as a success, with its text, a note naming the work and =AI_EVENT_BACKGROUND_ABANDONED=.  It was reported as failed and the answer was lost.  With =--output-format json= (=chat_sync=, =chat_async=) grok prints the error in place of the answer, so that run still fails.
+
 * 0.31.3 - 2026-12-29
 
 ** Fixed

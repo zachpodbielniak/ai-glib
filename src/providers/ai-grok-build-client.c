@@ -455,6 +455,26 @@ emit_permission_args(AiGrokBuildClient *self, GPtrArray *args)
 }
 
 /*
+ * grok waits ten minutes for background work unless told otherwise, takes
+ * whole seconds and refuses 0, which is #AiCliClient:background-wait-ms's
+ * "no limit".
+ */
+#define GROK_BUILD_UNLIMITED_WAIT_SECONDS 2147483647
+
+static void
+emit_background_wait_args(AiGrokBuildClient *self, GPtrArray *args)
+{
+    gint wait_ms = ai_cli_client_get_background_wait_ms(AI_CLI_CLIENT(self));
+    gint seconds = GROK_BUILD_UNLIMITED_WAIT_SECONDS;
+
+    if (wait_ms > 0)
+        seconds = wait_ms / 1000 + (wait_ms % 1000 != 0 ? 1 : 0);
+
+    g_ptr_array_add(args, g_strdup("--background-wait-timeout"));
+    g_ptr_array_add(args, g_strdup_printf("%d", seconds));
+}
+
+/*
  * Emit the session-independent execution knobs: sandbox profile, turn
  * budget, agent profile, extra rules, and the two booleans.
  */
@@ -502,6 +522,8 @@ emit_execution_args(AiGrokBuildClient *self, GPtrArray *args)
     {
         g_ptr_array_add(args, g_strdup("--verbatim"));
     }
+
+    emit_background_wait_args(self, args);
 }
 
 /*
@@ -807,6 +829,43 @@ grok_object_carries_error(JsonObject *obj)
 
     text = ai_json_get_string(obj, "error", NULL);
     return text != NULL && text[0] != '\0';
+}
+
+#define GROK_BUILD_WAIT_RAN_OUT "the wait for background work ran out after "
+#define GROK_BUILD_WAIT_RAN_OUT_HINT ". Pass --background-wait-timeout "
+
+/*
+ * What a failed result line says of the background work grok stopped
+ * waiting for, without its advice on flags the caller never typed -- or
+ * NULL when the line has any other error, alone or beside this one.
+ */
+static gchar *
+grok_dup_background_wait_over(JsonObject *obj)
+{
+    JsonArray *errors = ai_json_get_array(obj, "errors");
+    const gchar *reason;
+    const gchar *hint;
+
+    if (errors == NULL || json_array_get_length(errors) != 1 ||
+        grok_object_carries_error(obj))
+        return NULL;
+
+    reason = ai_json_array_get_string(errors, 0, NULL);
+    if (reason == NULL || !g_str_has_prefix(reason, GROK_BUILD_WAIT_RAN_OUT))
+        return NULL;
+
+    hint = strstr(reason, GROK_BUILD_WAIT_RAN_OUT_HINT);
+
+    return hint != NULL ? g_strndup(reason, hint - reason) : g_strdup(reason);
+}
+
+static gboolean
+grok_kept_answer_without_background(JsonObject *obj, GPtrArray *out_events)
+{
+    g_autofree gchar *reason = grok_dup_background_wait_over(obj);
+
+    return reason != NULL &&
+           ai_cli_stream_end_without_background(reason, out_events);
 }
 
 /*
@@ -1492,8 +1551,13 @@ ai_grok_build_client_parse_stream_events(
          * is_error set and the reason in "result". Reporting it as a normal
          * end-of-turn would hand the caller the failure text as if it were
          * the answer.
+         *
+         * One such line is not a failed turn: grok answered, then gave up
+         * on background work that was still running, and wrote no other
+         * result line.
          */
-        if (ai_json_get_boolean(obj, "is_error", FALSE))
+        if (ai_json_get_boolean(obj, "is_error", FALSE) &&
+            !grok_kept_answer_without_background(obj, out_events))
         {
             grok_set_error_from_object(obj, error);
             ai_response_set_stop_reason(response, AI_STOP_REASON_ERROR);

@@ -83,6 +83,8 @@ Three things that table is really saying:
   =AI_EVENT_BACKGROUND_ABANDONED= if the run stops waiting for the work
   at =AiCliClient:background-wait-ms= and stops the CLI and the jobs it
   started. The response carries every turn's text. See [[file:providers/claude-code.org][Background work and late turns]].
+  =grok-build= emits the second one too, when =grok= itself reaches that
+  limit. See [[file:providers/grok-build.org][Background work]].
 - *A refused draft is taken back.* With
   =AiClaudeCodeClient:drop-refused-drafts= on, =claude-code= emits
   =AI_EVENT_DRAFT_REFUSED= when a blocking =Stop= hook refuses what the
