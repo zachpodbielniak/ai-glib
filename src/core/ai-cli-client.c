@@ -271,6 +271,7 @@ typedef struct
      */
     GHashTable      *environment;      /* utf8 -> utf8, caller's */
     GStrv            base_environ;
+    guint            env_epoch;
     AiAgentEndpoint *tool_endpoint;    /* owned, may be NULL */
     gint      max_tokens;
     gint      process_timeout_ms;
@@ -3864,6 +3865,31 @@ cli_child_setup(gpointer user_data)
     }
 }
 
+/*
+ * g_environ_setenv() returns NULL, without freeing the array, when the
+ * name contains '=' or the value is NULL.  The launcher stores that
+ * NULL, and a spawn with no environment inherits this process's.  Skip
+ * the variable.  The base environment stays, and so does every other
+ * overlay.
+ */
+static void
+launcher_overlay_env(
+    GSubprocessLauncher *launcher,
+    const gchar         *name,
+    const gchar         *value
+){
+    if (name == NULL || value == NULL || strchr(name, '=') != NULL)
+        return;
+
+    g_subprocess_launcher_setenv(launcher, name, value, TRUE);
+}
+
+static void
+cli_env_changed(AiCliClientPrivate *priv)
+{
+    priv->env_epoch++;
+}
+
 /**
  * ai_cli_client_create_launcher:
  * @self: an #AiCliClient
@@ -3956,9 +3982,7 @@ ai_cli_client_create_launcher(
 
         g_hash_table_iter_init(&iter, priv->environment);
         while (g_hash_table_iter_next(&iter, &k, &v))
-        {
-            g_subprocess_launcher_setenv(launcher, k, v, TRUE);
-        }
+            launcher_overlay_env(launcher, k, v);
     }
 
     if (priv->tool_endpoint != NULL && priv->tool_endpoint->env != NULL)
@@ -3968,9 +3992,7 @@ ai_cli_client_create_launcher(
 
         g_hash_table_iter_init(&iter, priv->tool_endpoint->env);
         while (g_hash_table_iter_next(&iter, &k, &v))
-        {
-            g_subprocess_launcher_setenv(launcher, k, v, TRUE);
-        }
+            launcher_overlay_env(launcher, k, v);
     }
 
     return launcher;
@@ -4279,6 +4301,7 @@ ai_cli_client_set_env(
     priv = ai_cli_client_get_instance_private(self);
     g_hash_table_replace(cli_client_environment(priv), g_strdup(key),
                          g_strdup(value));
+    cli_env_changed(priv);
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ENVIRONMENT]);
 }
 
@@ -4303,6 +4326,7 @@ ai_cli_client_unset_env(
     if (priv->environment != NULL
         && g_hash_table_remove(priv->environment, key))
     {
+        cli_env_changed(priv);
         g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ENVIRONMENT]);
     }
 }
@@ -4385,6 +4409,7 @@ ai_cli_client_set_environment(
         }
     }
 
+    cli_env_changed(priv);
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ENVIRONMENT]);
 }
 
@@ -4413,6 +4438,7 @@ ai_cli_client_set_base_environ(
     priv = ai_cli_client_get_instance_private(self);
     g_clear_pointer(&priv->base_environ, g_strfreev);
     priv->base_environ = g_strdupv((gchar **)envp);
+    cli_env_changed(priv);
 }
 
 /* ── Accounts ────────────────────────────────────────────────────── */
@@ -4926,6 +4952,7 @@ ai_cli_client_endpoint_apply(
     {
         priv->tool_endpoint = ai_agent_endpoint_copy(endpoint);
     }
+    cli_env_changed(priv);
 
     if (klass->endpoint_applied != NULL
         && !klass->endpoint_applied(self, priv->tool_endpoint, error))
@@ -5030,6 +5057,7 @@ cli_endpoint_prepared(GObject *source, GAsyncResult *result, gpointer user_data)
     ai_cli_client_end_kept_process(self);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     priv->tool_endpoint = g_steal_pointer(&apply->endpoint);
+    cli_env_changed(priv);
 
     if (!apply->hooks->prepare_finish(self, result, &error))
     {
@@ -5652,6 +5680,7 @@ typedef struct
      * rather than by waiting for it to exit.
      */
     gchar            *keep_key;
+    guint             env_epoch;
     gchar            *kept_session;
     guint             turn_serial;
     gboolean          parsing;
@@ -7008,6 +7037,13 @@ stream_run_start_over(StreamRun *run)
     g_debug("ai-cli: the process kept from the last turn is gone; "
             "starting another");
 
+    {
+        AiCliClientPrivate *priv = ai_cli_client_get_instance_private(run->client);
+
+        if (priv->env_epoch != run->env_epoch)
+            g_clear_pointer(&run->keep_key, g_free);
+    }
+
     subprocess = ai_cli_client_spawn(run->client,
                                      (const gchar * const *)run->cold_argv,
                                      G_SUBPROCESS_FLAGS_STDIN_PIPE |
@@ -7099,7 +7135,12 @@ on_stream_prepared(
     run = stream_run_new(self, task, subprocess, stdin_data);
     run->fork_turn = ai_cli_client_fork_turn_begin(self);
     if (run->steerable && ai_cli_client_get_session_persistence(self))
+    {
+        AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+
         run->keep_key = g_strdup(prep->process_key);
+        run->env_epoch = priv->env_epoch;
+    }
     if (kept != NULL)
     {
         run->reused = TRUE;

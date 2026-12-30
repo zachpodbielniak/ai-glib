@@ -81,6 +81,32 @@ test_no_environ_inherits_the_parents(void)
 	g_rmdir(dir);
 }
 
+/* A name with '=' and a NULL value are refused by g_environ_setenv(),
+ * which returns NULL.  The launcher must not take that as its environment:
+ * a NULL environment is this process's, so the refusal would hand the
+ * child the variables the base environment had removed. */
+static void
+test_refused_overlay_keeps_the_base(void)
+{
+	g_autoptr(AiClaudeCodeClient) claude = ai_claude_code_client_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_dir_make_tmp("ai-glib-environ-XXXXXX", &error);
+	g_autofree gchar *recorded = NULL;
+	g_autofree gchar *path = g_strdup_printf("PATH=%s", g_getenv("PATH"));
+	const gchar *environ_[] = { path, "AI_GLIB_TEST_KEPT=yes", NULL };
+
+	g_assert_no_error(error);
+	ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), environ_);
+	ai_cli_client_set_env(AI_CLI_CLIENT(claude), "BAD=NAME", "x");
+	ai_cli_client_set_env(AI_CLI_CLIENT(claude), "AI_GLIB_TEST_GONE", NULL);
+	ai_cli_client_set_env(AI_CLI_CLIENT(claude), "AI_GLIB_TEST_ADDED", "on-top");
+	recorded = spawn_and_record(AI_CLI_CLIENT(claude), dir);
+
+	g_assert_cmpstr(recorded, ==, "leak= kept=yes added=on-top\n");
+
+	g_rmdir(dir);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -91,6 +117,8 @@ main(int argc, char *argv[])
 	                test_whole_environ_drops_the_parents);
 	g_test_add_func("/cli/environ/no-environ-inherits-the-parents",
 	                test_no_environ_inherits_the_parents);
+	g_test_add_func("/cli/environ/refused-overlay-keeps-the-base",
+	                test_refused_overlay_keeps_the_base);
 
 	return g_test_run();
 }

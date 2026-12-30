@@ -14,6 +14,7 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <glib/gstdio.h>
@@ -43,6 +44,7 @@
 	"#!/bin/sh\n" \
 	"d='%s'\n" \
 	"echo $$ >> \"$d/pids\"\n" \
+	"printf '%%s leak=%%s\\n' \"$$\" \"$AI_GLIB_TEST_LEAK\" >> \"$d/env.log\"\n" \
 	"printf '%%s\\n' \"$*\" >> \"$d/argv.log\"\n" \
 	"stubborn=\n" \
 	"n=0\n" \
@@ -54,6 +56,7 @@
 	"  n=$((n + 1))\n" \
 	"  printf '%%s\\n' \"$line\" >> \"$d/stdin.log\"\n" \
 	"  case \"$line\" in *DIE-UNTAKEN*) [ $n -gt 1 ] && exit 3 ;; esac\n" \
+	"  case \"$line\" in *SLEEP-DIE*) [ \"$n\" -gt 1 ] && { echo ready > \"$d/ready\"; sleep 1; exit 3; } ;; esac\n" \
 	"  echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}'\n" \
 	"  case \"$line\" in *MUTE*) ;; *) took \"$line\" ;; esac\n" \
 	"  case \"$line\" in\n" \
@@ -175,7 +178,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 static void
 fixture_teardown(Fixture *fx, gconstpointer data)
 {
-	const gchar *names[] = { "claude", "pids", "argv.log", "stdin.log", "eof" };
+	const gchar *names[] = {
+		"claude", "pids", "argv.log", "stdin.log", "eof", "env.log", "ready"
+	};
 	g_auto(GStrv) pids = fixture_lines(fx, "pids");
 	guint i;
 
@@ -770,6 +775,64 @@ test_stubborn_process_is_killed(Fixture *fx, gconstpointer data)
 	wait_gone(pid_of(fx, 0));
 }
 
+/* The parent carries a variable the base environment does not. Set
+ * before any thread exists: g_setenv() is not safe after that. */
+static void __attribute__((constructor))
+parent_keeps_a_leak(void)
+{
+	setenv("AI_GLIB_TEST_LEAK", "parent", 1);
+}
+
+static void
+set_clean_base(Fixture *fx)
+{
+	g_autofree gchar *path = g_strdup_printf("PATH=%s", g_getenv("PATH"));
+	const gchar *envp[] = { path, NULL };
+
+	ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), envp);
+}
+
+static void
+test_restart_after_base_returns_does_not_keep_the_parent(Fixture *fx,
+                                                        gconstpointer data)
+{
+	g_autofree gchar *ready = g_build_filename(fx->dir, "ready", NULL);
+	g_autofree gchar *envlog = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *pid = NULL;
+	g_autofree gchar *needle = NULL;
+	GMainContext *context = g_main_context_get_thread_default();
+	gint64 deadline;
+
+	(void)data;
+
+	set_clean_base(fx);
+	turn(fx, "one");
+	assert_answered_by(fx, 0, 1);
+	assert_kept(fx, TRUE);
+
+	turn_start(fx, "SLEEP-DIE");
+	deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	while (!g_file_test(ready, G_FILE_TEST_EXISTS))
+	{
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_main_context_iteration(context, TRUE);
+	}
+	ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), NULL);
+	turn_wait(fx, &fx->done);
+	g_assert_no_error(fx->error);
+
+	set_clean_base(fx);
+	turn(fx, "three");
+	g_assert_no_error(fx->error);
+	text = ai_response_get_text(fx->response);
+	g_assert_nonnull(text);
+	pid = g_strndup(text, strcspn(text, ":"));
+	needle = g_strdup_printf("%s leak=\n", pid);
+	envlog = fixture_read(fx, "env.log");
+	g_assert_nonnull(strstr(envlog, needle));
+}
+
 /* fixture_teardown() checks that the process goes with the client. */
 static void
 test_client_goes(Fixture *fx, gconstpointer data)
@@ -812,6 +875,8 @@ main(int argc, char *argv[])
 	ADD("end-it-during-a-turn", test_end_it_during_a_turn);
 	ADD("stubborn-process-is-killed", test_stubborn_process_is_killed);
 	ADD("client-goes", test_client_goes);
+	ADD("restart-after-base-returns-does-not-keep-the-parent",
+	    test_restart_after_base_returns_does_not_keep_the_parent);
 
 	for (i = 0; i < G_N_ELEMENTS(changes); i++)
 	{
