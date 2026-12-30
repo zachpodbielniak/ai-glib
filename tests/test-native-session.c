@@ -764,6 +764,35 @@ test_locate_claude(Fixture *fixture, gconstpointer data)
 	}
 }
 
+/* The transcript is where the CLI wrote it: under the base environment's
+ * home, whatever this process's is. */
+static void
+test_locate_base_environ(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(AiNativeSession) session = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *encoded = g_strdup(fixture->cwd);
+	g_autofree gchar *account = g_build_filename(fixture->root, "account", NULL);
+	g_autofree gchar *projects = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *config = g_strconcat("CLAUDE_CONFIG_DIR=", account, NULL);
+	const gchar *envp[] = { config, NULL };
+
+	(void)data;
+
+	g_strcanon(encoded, G_CSET_A_2_Z G_CSET_a_2_z G_CSET_DIGITS, '-');
+	projects = g_build_filename(account, "projects", encoded, NULL);
+	path = write_file(projects, "theirs.jsonl", CLAUDE_USER("BASE"));
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(client), envp, NULL));
+	ai_cli_client_set_working_directory(AI_CLI_CLIENT(client), fixture->cwd);
+
+	session = ai_cli_client_read_native_session(AI_CLI_CLIENT(client), &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(session);
+	g_assert_cmpstr(ai_native_session_get_session_id(session), ==, "theirs");
+}
+
 /* No transcript yet is not a loud failure: a first turn that has not run
  * is the ordinary state of a fresh session. */
 static void
@@ -929,6 +958,8 @@ main(int argc, char *argv[])
 	     test_large_tool_result);
 
 	CASE("/ai-glib/native-session/locate/claude", test_locate_claude);
+	CASE("/ai-glib/native-session/locate/base-environ",
+	     test_locate_base_environ);
 	CASE("/ai-glib/native-session/locate/nothing", test_locate_nothing);
 	CASE("/ai-glib/native-session/locate/unsupported",
 	     test_locate_unsupported);

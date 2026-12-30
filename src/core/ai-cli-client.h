@@ -402,6 +402,22 @@ ai_cli_client_set_environment(
 );
 
 gboolean
+ai_cli_client_set_base_environ(
+    AiCliClient         *self,
+    const gchar * const *envp,
+    GError             **error
+);
+
+const gchar * const *
+ai_cli_client_get_base_environ(AiCliClient *self);
+
+const gchar *
+ai_cli_client_lookup_env(
+    AiCliClient *self,
+    const gchar *name
+);
+
+gboolean
 ai_cli_client_set_cgroup(
     AiCliClient  *self,
     const gchar  *cgroup_dir,

@@ -792,7 +792,7 @@ done:
 static AiCliReport *
 query_claude_history(AiCliClient *client, guint limit, GCancellable *cancel, GError **error)
 {
-	const gchar *config = ai_cli_client_get_env(client, "CLAUDE_CONFIG_DIR");
+	const gchar *config = ai_cli_client_lookup_env(client, "CLAUDE_CONFIG_DIR");
 	g_autofree gchar *default_dir = NULL;
 	g_autofree gchar *path = NULL;
 	g_autoptr(GFile) file = NULL;
@@ -805,11 +805,11 @@ query_claude_history(AiCliClient *client, guint limit, GCancellable *cancel, GEr
 	JsonArray *days;
 	gsize size;
 	guint i, count;
-	if (config == NULL) config = g_getenv("CLAUDE_CONFIG_DIR");
 	if (config == NULL)
 	{
-		const gchar *home = ai_cli_client_get_env(client, "HOME");
-		default_dir = g_build_filename(home != NULL ? home : g_get_home_dir(), ".claude", NULL);
+		g_autofree gchar *home = ai_cli_client_dup_home_internal(client);
+
+		default_dir = g_build_filename(home, ".claude", NULL);
 		config = default_dir;
 	}
 	path = g_build_filename(config, "stats-cache.json", NULL);

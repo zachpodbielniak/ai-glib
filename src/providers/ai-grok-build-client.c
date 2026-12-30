@@ -72,7 +72,8 @@ struct _AiGrokBuildClient
     /* Temporary GROK_HOME standing in for the user's, so an endpoint can
      * add MCP servers without writing to their home or repository. */
     gchar   *home_overlay;
-    gchar   *saved_grok_home;
+    gchar   *saved_grok_home;   /* the caller's own GROK_HOME, or NULL */
+    gchar   *overlay_home;      /* the home the overlay stands for */
     gchar   *overlay_fragment;   /* the endpoint's TOML, for a rebuild */
     gboolean overlay_isolated;
 };
@@ -455,6 +456,26 @@ emit_permission_args(AiGrokBuildClient *self, GPtrArray *args)
 }
 
 /*
+ * grok waits ten minutes for background work unless told otherwise, takes
+ * whole seconds and refuses 0, which is #AiCliClient:background-wait-ms's
+ * "no limit".
+ */
+#define GROK_BUILD_UNLIMITED_WAIT_SECONDS 2147483647
+
+static void
+emit_background_wait_args(AiGrokBuildClient *self, GPtrArray *args)
+{
+    gint wait_ms = ai_cli_client_get_background_wait_ms(AI_CLI_CLIENT(self));
+    gint seconds = GROK_BUILD_UNLIMITED_WAIT_SECONDS;
+
+    if (wait_ms > 0)
+        seconds = wait_ms / 1000 + (wait_ms % 1000 != 0 ? 1 : 0);
+
+    g_ptr_array_add(args, g_strdup("--background-wait-timeout"));
+    g_ptr_array_add(args, g_strdup_printf("%d", seconds));
+}
+
+/*
  * Emit the session-independent execution knobs: sandbox profile, turn
  * budget, agent profile, extra rules, and the two booleans.
  */
@@ -502,6 +523,8 @@ emit_execution_args(AiGrokBuildClient *self, GPtrArray *args)
     {
         g_ptr_array_add(args, g_strdup("--verbatim"));
     }
+
+    emit_background_wait_args(self, args);
 }
 
 /*
@@ -807,6 +830,43 @@ grok_object_carries_error(JsonObject *obj)
 
     text = ai_json_get_string(obj, "error", NULL);
     return text != NULL && text[0] != '\0';
+}
+
+#define GROK_BUILD_WAIT_RAN_OUT "the wait for background work ran out after "
+#define GROK_BUILD_WAIT_RAN_OUT_HINT ". Pass --background-wait-timeout "
+
+/*
+ * What a failed result line says of the background work grok stopped
+ * waiting for, without its advice on flags the caller never typed -- or
+ * NULL when the line has any other error, alone or beside this one.
+ */
+static gchar *
+grok_dup_background_wait_over(JsonObject *obj)
+{
+    JsonArray *errors = ai_json_get_array(obj, "errors");
+    const gchar *reason;
+    const gchar *hint;
+
+    if (errors == NULL || json_array_get_length(errors) != 1 ||
+        grok_object_carries_error(obj))
+        return NULL;
+
+    reason = ai_json_array_get_string(errors, 0, NULL);
+    if (reason == NULL || !g_str_has_prefix(reason, GROK_BUILD_WAIT_RAN_OUT))
+        return NULL;
+
+    hint = strstr(reason, GROK_BUILD_WAIT_RAN_OUT_HINT);
+
+    return hint != NULL ? g_strndup(reason, hint - reason) : g_strdup(reason);
+}
+
+static gboolean
+grok_kept_answer_without_background(JsonObject *obj, GPtrArray *out_events)
+{
+    g_autofree gchar *reason = grok_dup_background_wait_over(obj);
+
+    return reason != NULL &&
+           ai_cli_stream_end_without_background(reason, out_events);
 }
 
 /*
@@ -1492,8 +1552,13 @@ ai_grok_build_client_parse_stream_events(
          * is_error set and the reason in "result". Reporting it as a normal
          * end-of-turn would hand the caller the failure text as if it were
          * the answer.
+         *
+         * One such line is not a failed turn: grok answered, then gave up
+         * on background work that was still running, and wrote no other
+         * result line.
          */
-        if (ai_json_get_boolean(obj, "is_error", FALSE))
+        if (ai_json_get_boolean(obj, "is_error", FALSE) &&
+            !grok_kept_answer_without_background(obj, out_events))
         {
             grok_set_error_from_object(obj, error);
             ai_response_set_stop_reason(response, AI_STOP_REASON_ERROR);
@@ -1570,7 +1635,9 @@ ai_grok_build_client_parse_stream_events(
 typedef struct
 {
     gchar *old_overlay;
-    gchar *source_home;
+    gchar *old_home;          /* the home @old_overlay stands for */
+    gchar *source_home;       /* the caller's GROK_HOME, to put back */
+    gchar *home;              /* the home the new overlay stands for */
     gchar *fragment;          /* path of the endpoint's file, or NULL */
     gchar *fragment_text;     /* what it holds, kept for a rebuild */
     gboolean isolated;        /* leave out the home's own MCP servers */
@@ -1585,11 +1652,33 @@ grok_overlay_job_free(gpointer data)
     GrokOverlayJob *job = data;
 
     g_free(job->old_overlay);
+    g_free(job->old_home);
     g_free(job->source_home);
+    g_free(job->home);
     g_free(job->fragment);
     g_free(job->fragment_text);
     g_free(job->created);
     g_free(job);
+}
+
+/*
+ * The home grok would use if no overlay were installed.  @own is the
+ * GROK_HOME the caller set, if any.  The rest comes from what the child
+ * inherits, which is not this process's once a base environment is set:
+ * an overlay of the wrong home hands grok another account's login.
+ */
+static gchar *
+grok_dup_real_home(AiCliClient *client, const gchar *own)
+{
+    g_autofree gchar *user_home = NULL;
+
+    if (own == NULL || own[0] == '\0')
+        own = ai_cli_client_inherited_env_internal(client, "GROK_HOME");
+    if (own != NULL && own[0] != '\0')
+        return g_strdup(own);
+
+    user_home = ai_cli_client_dup_home_internal(client);
+    return g_build_filename(user_home, ".grok", NULL);
 }
 
 static GrokOverlayJob *
@@ -1600,6 +1689,7 @@ grok_overlay_job_new(AiGrokBuildClient *self, const gchar *fragment,
     AiCliClient *client = AI_CLI_CLIENT(self);
 
     job->old_overlay = g_strdup(self->home_overlay);
+    job->old_home = g_strdup(self->overlay_home);
     /*
      * While an overlay is installed, GROK_HOME is the overlay.  The
      * next one is built from the home we saved, which is what a revoke
@@ -1609,6 +1699,7 @@ grok_overlay_job_new(AiGrokBuildClient *self, const gchar *fragment,
         job->source_home = g_strdup(self->saved_grok_home);
     else
         job->source_home = g_strdup(ai_cli_client_get_env(client, "GROK_HOME"));
+    job->home = grok_dup_real_home(client, job->source_home);
     job->revoke_only = revoke_only;
     job->isolated = ai_cli_client_mcp_isolated_internal(client);
     if (!revoke_only)
@@ -1633,7 +1724,7 @@ grok_overlay_worker(
     cancelled = g_cancellable_set_error_if_cancelled(cancellable, &error);
     /* A directory we already own is removed even when the apply is cancelled. */
     if (job->old_overlay != NULL)
-        ai_grok_home_overlay_destroy(job->old_overlay, job->source_home);
+        ai_grok_home_overlay_destroy(job->old_overlay, job->old_home);
     if (cancelled)
     {
         g_task_return_error(task, error);
@@ -1656,7 +1747,7 @@ grok_overlay_worker(
         job->host_granted = ai_cli_client_mcp_config_has_host(job->fragment,
                                                               TRUE);
     }
-    job->created = ai_grok_home_overlay_create_full(job->source_home,
+    job->created = ai_grok_home_overlay_create_full(job->home,
                                                     job->fragment_text,
                                                     job->isolated, &error);
     if (job->created == NULL)
@@ -1677,6 +1768,7 @@ grok_overlay_commit_old(AiGrokBuildClient *self, GrokOverlayJob *job)
         return;
 
     g_clear_pointer(&self->home_overlay, g_free);
+    g_clear_pointer(&self->overlay_home, g_free);
     if (self->saved_grok_home != NULL)
         ai_cli_client_set_env(client, "GROK_HOME", self->saved_grok_home);
     else
@@ -1701,6 +1793,7 @@ grok_overlay_commit_new(AiGrokBuildClient *self, GrokOverlayJob *job)
         return;
 
     self->saved_grok_home = g_strdup(job->source_home);
+    self->overlay_home = g_strdup(job->home);
     self->home_overlay = g_steal_pointer(&job->created);
     self->overlay_isolated = job->isolated;
     ai_cli_client_set_env(client, "GROK_HOME", self->home_overlay);
@@ -1766,15 +1859,23 @@ grok_overlay_ensure(AiGrokBuildClient *self, GError **error)
         return TRUE;
     if (self->home_overlay != NULL && self->overlay_isolated == isolated &&
         g_strcmp0(home, self->home_overlay) == 0)
-        return TRUE;
+    {
+        /* Ours, but the environment under it may have moved the home. */
+        g_autofree gchar *real = grok_dup_real_home(client,
+                                                    self->saved_grok_home);
+
+        if (g_strcmp0(real, self->overlay_home) == 0)
+            return TRUE;
+    }
 
     if (self->home_overlay != NULL && g_strcmp0(home, self->home_overlay) != 0)
     {
         /* Another account: the old overlay goes with the home it was made
          * from, so a login renewed in it is not saved into the new one. */
         grok_overlay_destroy_in_background(self->home_overlay,
-                                           self->saved_grok_home);
+                                           self->overlay_home);
         g_clear_pointer(&self->home_overlay, g_free);
+        g_clear_pointer(&self->overlay_home, g_free);
         g_clear_pointer(&self->saved_grok_home, g_free);
     }
     job = grok_overlay_job_new(self, NULL,
@@ -1850,11 +1951,12 @@ ai_grok_build_client_finalize(GObject *object)
     if (self->home_overlay != NULL)
     {
         grok_overlay_destroy_in_background(self->home_overlay,
-                                           self->saved_grok_home);
+                                           self->overlay_home);
         g_clear_pointer(&self->home_overlay, g_free);
     }
 
     g_free(self->saved_grok_home);
+    g_free(self->overlay_home);
     G_OBJECT_CLASS(ai_grok_build_client_parent_class)->finalize(object);
 }
 

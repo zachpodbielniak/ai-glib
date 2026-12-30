@@ -486,6 +486,7 @@ opencode_apply_isolated_mcp(
     g_autoptr(GPtrArray) dirs = g_ptr_array_new_with_free_func(g_free);
     const gchar *config = g_subprocess_launcher_getenv(launcher, "OPENCODE_CONFIG");
     const gchar *env;
+    const gchar *home;
     JsonObject *root;
     JsonObject *mcp;
     GHashTableIter iter;
@@ -500,13 +501,16 @@ opencode_apply_isolated_mcp(
         return FALSE;
     }
 
+    /* From the launcher alone: g_get_user_config_dir() is this process's,
+     * which a base environment replaces. */
+    home = g_subprocess_launcher_getenv(launcher, "HOME");
+    if (home == NULL || *home == '\0')
+        home = g_get_home_dir();
     env = g_subprocess_launcher_getenv(launcher, "XDG_CONFIG_HOME");
     config_home = env != NULL && *env != '\0'
-        ? g_strdup(env) : g_strdup(g_get_user_config_dir());
+        ? g_strdup(env) : g_build_filename(home, ".config", NULL);
     g_ptr_array_add(dirs, g_build_filename(config_home, "opencode", NULL));
-    env = g_subprocess_launcher_getenv(launcher, "HOME");
-    g_ptr_array_add(dirs, g_build_filename(
-        env != NULL && *env != '\0' ? env : g_get_home_dir(), ".opencode", NULL));
+    g_ptr_array_add(dirs, g_build_filename(home, ".opencode", NULL));
     env = g_subprocess_launcher_getenv(launcher, "OPENCODE_CONFIG_DIR");
     if (env != NULL)
         g_ptr_array_add(dirs, g_strdup(env));

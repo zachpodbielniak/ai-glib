@@ -538,11 +538,16 @@ append_exclusive_mcp_args(AiCodexCliClient *self, GPtrArray *args)
 	if (ai_cli_client_get_exclusive_mcp_config(client) == NULL)
 		return TRUE;
 
-	env = ai_cli_client_get_env(client, "CODEX_HOME");
-	if (env == NULL || *env == '\0')
-		env = g_getenv("CODEX_HOME");
-	home = env != NULL && *env != '\0'
-		? g_strdup(env) : g_build_filename(g_get_home_dir(), ".codex", NULL);
+	/* The home this codex will read, or the servers named are not its. */
+	env = ai_cli_client_lookup_env(client, "CODEX_HOME");
+	if (env != NULL && *env != '\0')
+		home = g_strdup(env);
+	else
+	{
+		g_autofree gchar *user_home = ai_cli_client_dup_home_internal(client);
+
+		home = g_build_filename(user_home, ".codex", NULL);
+	}
 	config = g_build_filename(home, "config.toml", NULL);
 	if (!codex_config_servers(config, names))
 		return FALSE;

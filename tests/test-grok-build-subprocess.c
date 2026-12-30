@@ -26,6 +26,7 @@
 #include "core/ai-provider.h"
 #include "core/ai-streamable.h"
 #include "core/ai-error.h"
+#include "core/ai-event-source.h"
 #include "model/ai-message.h"
 #include "model/ai-text-content.h"
 #include "view/ai-conversation.h"
@@ -1206,6 +1207,184 @@ test_stream_error_line(void)
 }
 
 /* ----------------------------------------------------------------
+ * The wait for background work runs out
+ * ---------------------------------------------------------------- */
+
+#define NDJSON_BACKGROUND_STARTED                                            \
+	"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-bg\"}\n" \
+	"{\"type\":\"assistant\",\"message\":{\"type\":\"message\",\"content\":"  \
+	"[{\"type\":\"tool_use\",\"id\":\"call-1\","                          \
+	"\"name\":\"run_terminal_command\",\"input\":"                        \
+	"{\"command\":\"tail -F x.log\",\"block_until_ms\":0}}],"             \
+	"\"stop_reason\":\"tool_use\"}}\n"
+
+#define NDJSON_TURN_TEXT                                                     \
+	"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\"," \
+	"\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"pong\"}}}\n" \
+	"{\"type\":\"assistant\",\"message\":{\"type\":\"message\",\"content\":"  \
+	"[{\"type\":\"text\",\"text\":\"pong\"}],\"stop_reason\":null}}\n"
+
+#define NDJSON_FAILED_RESULT(errors)                                         \
+	"{\"type\":\"result\",\"subtype\":\"error_during_execution\","        \
+	"\"is_error\":true,\"stop_reason\":null,\"total_cost_usd\":0.05,"     \
+	"\"usage\":{\"input_tokens\":22608,\"output_tokens\":116},"           \
+	"\"errors\":[" errors "],\"session_id\":\"sess-bg\"}\n"
+
+#define WAIT_RAN_OUT                                                         \
+	"the wait for background work ran out after 5s and exit stopped 1 "   \
+	"background task (task-1)"
+#define WAIT_RAN_OUT_HINT                                                    \
+	". Pass --background-wait-timeout <secs> to wait longer, or "         \
+	"--no-wait-for-background to exit as soon as the prompt's turn ends"
+#define ERROR_WAIT_RAN_OUT "\"" WAIT_RAN_OUT WAIT_RAN_OUT_HINT "\""
+
+static void
+record_abandoned(AiEventSource *source, AiEvent *event, gpointer user_data)
+{
+	GPtrArray *abandoned = user_data;
+
+	(void)source;
+
+	if (ai_event_get_kind(event) == AI_EVENT_BACKGROUND_ABANDONED)
+		g_ptr_array_add(abandoned, g_strdup(ai_event_get_text(event)));
+}
+
+static AiGrokBuildClient *
+stream_with_exit_1(const gchar *ndjson, AsyncCtx *ctx, GPtrArray *abandoned)
+{
+	Stub *stub = stub_new();
+	AiGrokBuildClient *client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+
+	stub_set(stub, "stdout", ndjson);
+	stub_set(stub, "stderr", "Error: " WAIT_RAN_OUT WAIT_RAN_OUT_HINT "\n");
+	stub_set(stub, "exit", "1\n");
+	async_ctx_init(ctx);
+	g_signal_connect(client, "event", G_CALLBACK(record_abandoned), abandoned);
+
+	ai_streamable_chat_stream_async(AI_STREAMABLE(client), messages, NULL,
+	                                4096, NULL, NULL, on_stream_done, ctx);
+	async_ctx_run(ctx);
+
+	g_list_free(messages);
+	stub_free(stub);
+
+	return client;
+}
+
+static void
+test_stream_background_wait_over_keeps_the_answer(void)
+{
+	g_autoptr(GPtrArray) abandoned = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(AiGrokBuildClient) client = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar *note = "[ai-glib] This turn ended with background work "
+		"still running: " WAIT_RAN_OUT ". Its result was never delivered.";
+	g_autofree gchar *expected = g_strconcat("pong\n\n", note, NULL);
+	AiUsage *usage;
+	AsyncCtx ctx;
+
+	client = stream_with_exit_1(NDJSON_BACKGROUND_STARTED NDJSON_TURN_TEXT
+	                            NDJSON_FAILED_RESULT(ERROR_WAIT_RAN_OUT),
+	                            &ctx, abandoned);
+
+	g_assert_no_error(ctx.error);
+	g_assert_nonnull(ctx.response);
+
+	text = ai_response_get_text(ctx.response);
+	g_assert_cmpstr(text, ==, expected);
+	g_assert_cmpint(ai_response_get_stop_reason(ctx.response), ==,
+	                AI_STOP_REASON_END_TURN);
+
+	g_assert_cmpuint(abandoned->len, ==, 1);
+	g_assert_cmpstr(g_ptr_array_index(abandoned, 0), ==, note);
+
+	usage = ai_response_get_usage(ctx.response);
+	g_assert_nonnull(usage);
+	g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 22608);
+	g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 116);
+	g_assert_cmpint(ai_response_get_cost_micros(ctx.response), ==, 50000);
+	g_assert_cmpstr(ai_cli_client_get_session_id(AI_CLI_CLIENT(client)),
+	                ==, "sess-bg");
+
+	async_ctx_clear(&ctx);
+}
+
+static void
+assert_stream_stays_a_failure(const gchar *ndjson, const gchar *reason)
+{
+	g_autoptr(GPtrArray) abandoned = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(AiGrokBuildClient) client = NULL;
+	AsyncCtx ctx;
+
+	client = stream_with_exit_1(ndjson, &ctx, abandoned);
+
+	g_assert_null(ctx.response);
+	g_assert_error(ctx.error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_nonnull(strstr(ctx.error->message, reason));
+	g_assert_cmpuint(abandoned->len, ==, 0);
+
+	async_ctx_clear(&ctx);
+}
+
+static void
+test_stream_background_wait_over_without_text_fails(void)
+{
+	assert_stream_stays_a_failure(
+		NDJSON_BACKGROUND_STARTED
+		NDJSON_FAILED_RESULT(ERROR_WAIT_RAN_OUT),
+		WAIT_RAN_OUT);
+}
+
+static void
+test_stream_background_wait_over_with_another_error_fails(void)
+{
+	assert_stream_stays_a_failure(
+		NDJSON_TURN_TEXT
+		NDJSON_FAILED_RESULT(ERROR_WAIT_RAN_OUT ",\"disk full\""),
+		"disk full");
+	assert_stream_stays_a_failure(
+		NDJSON_TURN_TEXT
+		NDJSON_FAILED_RESULT("\"disk full\"," ERROR_WAIT_RAN_OUT),
+		"disk full");
+}
+
+static void
+test_stream_other_error_after_text_fails(void)
+{
+	assert_stream_stays_a_failure(
+		NDJSON_TURN_TEXT NDJSON_FAILED_RESULT("\"disk full\""),
+		"disk full");
+}
+
+/* The one-shot format prints the error in place of the answer. */
+static void
+test_sync_background_wait_over_fails(void)
+{
+	Stub *stub = stub_new();
+	g_autoptr(AiGrokBuildClient) client = client_for(stub);
+	g_autoptr(AiMessage) msg = NULL;
+	GList *messages = one_message(&msg);
+	g_autoptr(AiResponse) resp = NULL;
+	g_autoptr(GError) error = NULL;
+
+	stub_set(stub, "stdout",
+	         "{\"type\":\"error\",\"message\":" ERROR_WAIT_RAN_OUT "}\n");
+	stub_set(stub, "exit", "1\n");
+
+	resp = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), messages,
+	                               NULL, &error);
+
+	g_assert_null(resp);
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_nonnull(strstr(error->message, WAIT_RAN_OUT));
+
+	g_list_free(messages);
+	stub_free(stub);
+}
+
+/* ----------------------------------------------------------------
  * The exit status and the tail of stderr (VENTURE #205)
  * ---------------------------------------------------------------- */
 
@@ -1551,6 +1730,16 @@ main(
 	                test_stream_result_only);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/error-line",
 	                test_stream_error_line);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over",
+	                test_stream_background_wait_over_keeps_the_answer);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-no-text",
+	                test_stream_background_wait_over_without_text_fails);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-another-error",
+	                test_stream_background_wait_over_with_another_error_fails);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/other-error-after-text",
+	                test_stream_other_error_after_text_fails);
+	g_test_add_func("/ai-glib/grok-build-subprocess/sync/background-wait-over",
+	                test_sync_background_wait_over_fails);
 
 	g_test_add_func("/ai-glib/grok-build-subprocess/sync/exit-status-and-stderr",
 	                test_sync_exit_status_and_stderr);

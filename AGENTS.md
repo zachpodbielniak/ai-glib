@@ -761,6 +761,18 @@ is still on the account it had (VENTURE #833,
 `/cli/config-dir/failed-switch-undone`). claude-tmux is the trap: its claude is the shared tmux server's child, so
 client variables reach it only through `tmux new-session -e`.
 
+### Base environment (`base-environ`)
+
+`ai_cli_client_set_base_environ()` replaces the environment a CLI starts
+from. **Never use `g_getenv()` or `g_get_home_dir()` to find a CLI's own
+files** (config, login, sessions): ask `ai_cli_client_lookup_env()` or
+`ai_cli_client_dup_home_internal()`, or read the launcher. The parent's
+answer is another account's, and for `exclusive-mcp-config` it leaves the
+user's servers on. A `*_PATH` override that names an executable is the
+host's and stays `g_getenv()`. It is a property so that code copying a
+client by its properties carries it; a copy made by hand must set it.
+Tests: `tests/test-cli-environ.c`, `/cli-confine-tools/exclusive/base-environ`.
+
 ### Tool search (`searches_tools`)
 
 `AiCliClientClass.searches_tools` is TRUE when the CLI looks MCP tools up

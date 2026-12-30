@@ -46,7 +46,8 @@ typedef enum
 | =AI_EVENT_DRAFT_REFUSED=    | =text=                                     | the prose streamed so far in this turn was refused by a =Stop= hook and is not part of the reply; =text= is what the hook said (since 0.25.8) |
 
 The last three are appended so every earlier value keeps its number. Only
-=claude-code= emits them today; see [[file:../providers/claude-code.org][Background work and late turns]], and
+=claude-code= emits them today, except =AI_EVENT_BACKGROUND_ABANDONED=, which
+=grok-build= emits too ([[file:../providers/grok-build.org][Background work]]); see [[file:../providers/claude-code.org][Background work and late turns]], and
 "A turn's text" there for =AI_EVENT_DRAFT_REFUSED=, which is emitted only
 with =drop-refused-drafts= on.
 

@@ -295,6 +295,24 @@ test_cancel_and_stale(void)
 	ai_quota_clear(&usage);
 }
 
+/* The report runs in the environment the chat client was given. */
+static void
+test_base_environ(void)
+{
+	g_autoptr(AiCliClient) client = AI_CLI_CLIENT(ai_codex_cli_client_new());
+	const gchar *envp[] = { "PATH=/usr/bin:/bin", "TUI_USAGE_USED=40", NULL };
+	AiQuota usage = { 0 };
+
+	ai_cli_client_set_executable_path(client, self_path);
+	ai_cli_client_set_process_timeout_ms(client, 1500);
+	g_assert_true(ai_cli_client_set_base_environ(client, envp, NULL));
+	g_assert_true(ai_quota_refresh(&usage, G_OBJECT(client), TRUE));
+	drain(&usage);
+	g_assert_cmpfloat(cached_remaining(&usage), ==, 60);
+	ai_quota_stop(&usage);
+	ai_quota_clear(&usage);
+}
+
 /* A failure used to be dropped on the floor, so every cause of a missing
  * number read as the same "Unavailable". The reason is kept, replaced on
  * the next answer and forgotten when the identity changes. */
@@ -373,6 +391,7 @@ main(int argc, char **argv)
 	g_test_add_func("/ai-glib/quota/cache", test_cache);
 	g_test_add_func("/ai-glib/quota/cancel-stale", test_cancel_and_stale);
 	g_test_add_func("/ai-glib/quota/reason", test_reason);
+	g_test_add_func("/ai-glib/quota/base-environ", test_base_environ);
 	g_test_add_func("/ai-glib/quota/format-reset", test_format_reset);
 	result = g_test_run();
 	g_free(self_path);

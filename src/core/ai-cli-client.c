@@ -270,6 +270,8 @@ typedef struct
      * credential wins over a general setting of the same name.
      */
     GHashTable      *environment;      /* utf8 -> utf8, caller's */
+    GStrv            base_environ;
+    guint            env_epoch;
     AiAgentEndpoint *tool_endpoint;    /* owned, may be NULL */
     gint      max_tokens;
     gint      process_timeout_ms;
@@ -390,6 +392,7 @@ enum
     PROP_EFFORT_LEVEL,
     PROP_PROCESS_TIMEOUT_MS,
     PROP_ENVIRONMENT,
+    PROP_BASE_ENVIRON,
     PROP_TOOL_ENDPOINT,
     PROP_BACKGROUND_WAIT_MS,
     PROP_FORK_SESSION,
@@ -533,6 +536,7 @@ ai_cli_client_finalize(GObject *object)
     g_clear_pointer(&priv->effort_level, g_free);
     g_clear_pointer(&priv->turn_suffix, g_free);
     g_clear_pointer(&priv->environment, g_hash_table_destroy);
+    g_clear_pointer(&priv->base_environ, g_strfreev);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     g_clear_pointer(&priv->config_dir, g_free);
     g_clear_pointer(&priv->failed_usage, ai_usage_free);
@@ -586,6 +590,9 @@ ai_cli_client_get_property(
             break;
         case PROP_ENVIRONMENT:
             g_value_set_boxed(value, priv->environment);
+            break;
+        case PROP_BASE_ENVIRON:
+            g_value_set_boxed(value, priv->base_environ);
             break;
         case PROP_TOOL_ENDPOINT:
             g_value_set_boxed(value, priv->tool_endpoint);
@@ -692,6 +699,15 @@ ai_cli_client_set_property(
             ai_cli_client_set_environment(AI_CLI_CLIENT(object),
                                           g_value_get_boxed(value));
             break;
+        case PROP_BASE_ENVIRON:
+        {
+            g_autoptr(GError) refused = NULL;
+
+            if (!ai_cli_client_set_base_environ(self,
+                    g_value_get_boxed(value), &refused))
+                g_message("ai-cli: %s", refused->message);
+            break;
+        }
         case PROP_BACKGROUND_WAIT_MS:
             priv->background_wait_ms = g_value_get_int(value);
             break;
@@ -905,6 +921,27 @@ ai_cli_client_class_init(AiCliClientClass *klass)
                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     /**
+     * AiCliClient:base-environ:
+     *
+     * The whole environment a CLI starts from, as `NAME=value` strings,
+     * or %NULL to inherit this process's.  #AiCliClient:environment and a
+     * tool endpoint's variables go on top.
+     *
+     * A client whose CLI is not a child of this process (claude-tmux)
+     * refuses one.  A property setter has nowhere to put a #GError, so
+     * the refusal is logged and the value stays %NULL;
+     * ai_cli_client_set_base_environ() reports it.
+     *
+     * Since: 0.31.4
+     */
+    properties[PROP_BASE_ENVIRON] =
+        g_param_spec_boxed("base-environ",
+                           "Base Environment",
+                           "The whole environment the CLI starts from",
+                           G_TYPE_STRV,
+                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
      * AiCliClient:tool-endpoint:
      *
      * The #AiAgentEndpoint in force, or %NULL.
@@ -951,6 +988,8 @@ ai_cli_client_class_init(AiCliClientClass *klass)
      * #AiCliClient:process-timeout-ms bounds the run).  The default is
      * %AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS.  Only parsers that
      * report open background work arm it; today that is Claude Code's.
+     * Grok Build is told the limit instead and keeps it itself; the run
+     * ends the same way.
      *
      * Since: 0.16.1
      */
@@ -3022,6 +3061,18 @@ process_key_add_env(GChecksum *sum, GHashTable *env)
     process_key_add(sum, NULL);
 }
 
+/* A whole environment.  An empty one is not the same as %NULL, which inherits. */
+static void
+process_key_add_base_environ(GChecksum *sum, GStrv envp)
+{
+    guint i;
+
+    process_key_add(sum, envp != NULL ? "replaced" : "inherited");
+    for (i = 0; envp != NULL && envp[i] != NULL; i++)
+        process_key_add(sum, envp[i]);
+    process_key_add(sum, NULL);
+}
+
 /*
  * cli_launch_process_key:
  *
@@ -3083,6 +3134,7 @@ cli_launch_process_key(AiCliClient *self, CliLaunchPrep *prep)
     }
 
     process_key_add(sum, NULL);
+    process_key_add_base_environ(sum, priv->base_environ);
     process_key_add_env(sum, priv->environment);
     process_key_add_env(sum, priv->tool_endpoint != NULL
                              ? priv->tool_endpoint->env : NULL);
@@ -3847,6 +3899,31 @@ cli_child_setup(gpointer user_data)
     }
 }
 
+/*
+ * g_environ_setenv() returns NULL, without freeing the array, when the
+ * name contains '=' or the value is NULL.  The launcher stores that
+ * NULL, and a spawn with no environment inherits this process's.  Skip
+ * the variable.  The base environment stays, and so does every other
+ * overlay.
+ */
+static void
+launcher_overlay_env(
+    GSubprocessLauncher *launcher,
+    const gchar         *name,
+    const gchar         *value
+){
+    if (name == NULL || value == NULL || strchr(name, '=') != NULL)
+        return;
+
+    g_subprocess_launcher_setenv(launcher, name, value, TRUE);
+}
+
+static void
+cli_env_changed(AiCliClientPrivate *priv)
+{
+    priv->env_epoch++;
+}
+
 /**
  * ai_cli_client_create_launcher:
  * @self: an #AiCliClient
@@ -3854,6 +3931,10 @@ cli_child_setup(gpointer user_data)
  *
  * A #GSubprocessLauncher with the working directory, the caller's
  * environment and the tool endpoint's environment already applied.
+ *
+ * The child starts from the environment given to
+ * ai_cli_client_set_base_environ(), or from this process's own when
+ * none was given; the caller's and the endpoint's variables go on top.
  *
  * Every spawn path must go through this, including a subclass override.
  * Hand-rolling a launcher is how the working directory came to be
@@ -3923,6 +4004,11 @@ ai_cli_client_create_launcher(
         g_subprocess_launcher_set_cwd(launcher, cwd);
     }
 
+    if (priv->base_environ != NULL)
+    {
+        g_subprocess_launcher_set_environ(launcher, priv->base_environ);
+    }
+
     if (priv->environment != NULL)
     {
         GHashTableIter iter;
@@ -3930,9 +4016,7 @@ ai_cli_client_create_launcher(
 
         g_hash_table_iter_init(&iter, priv->environment);
         while (g_hash_table_iter_next(&iter, &k, &v))
-        {
-            g_subprocess_launcher_setenv(launcher, k, v, TRUE);
-        }
+            launcher_overlay_env(launcher, k, v);
     }
 
     if (priv->tool_endpoint != NULL && priv->tool_endpoint->env != NULL)
@@ -3942,9 +4026,7 @@ ai_cli_client_create_launcher(
 
         g_hash_table_iter_init(&iter, priv->tool_endpoint->env);
         while (g_hash_table_iter_next(&iter, &k, &v))
-        {
-            g_subprocess_launcher_setenv(launcher, k, v, TRUE);
-        }
+            launcher_overlay_env(launcher, k, v);
     }
 
     return launcher;
@@ -4253,6 +4335,7 @@ ai_cli_client_set_env(
     priv = ai_cli_client_get_instance_private(self);
     g_hash_table_replace(cli_client_environment(priv), g_strdup(key),
                          g_strdup(value));
+    cli_env_changed(priv);
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ENVIRONMENT]);
 }
 
@@ -4277,6 +4360,7 @@ ai_cli_client_unset_env(
     if (priv->environment != NULL
         && g_hash_table_remove(priv->environment, key))
     {
+        cli_env_changed(priv);
         g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ENVIRONMENT]);
     }
 }
@@ -4359,7 +4443,149 @@ ai_cli_client_set_environment(
         }
     }
 
+    cli_env_changed(priv);
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ENVIRONMENT]);
+}
+
+/**
+ * ai_cli_client_set_base_environ:
+ * @self: an #AiCliClient
+ * @envp: (nullable) (array zero-terminated=1): the whole environment,
+ *   as `NAME=value` strings, copied
+ *
+ * Sets the environment a spawned CLI starts from, in place of this
+ * process's own.  A variable this process has but @envp lacks does not
+ * reach the child.  Variables from ai_cli_client_set_env(),
+ * ai_cli_client_set_config_dir() and a tool endpoint still apply on top.
+ *
+ * Pass %NULL to go back to inheriting this process's environment.
+ *
+ * claude-tmux refuses an environment: its claude is a child of the shared
+ * tmux server and would start from that server's variables whatever is
+ * set here.  A refusal leaves the client as it was.
+ *
+ * Returns: %TRUE when the environment was set, %FALSE with @error set
+ *   (%AI_ERROR_NOT_SUPPORTED) when this client cannot honour one
+ *
+ * Since: 0.31.4
+ */
+gboolean
+ai_cli_client_set_base_environ(
+    AiCliClient         *self,
+    const gchar * const *envp,
+    GError             **error
+){
+    AiCliClientPrivate *priv;
+    GStrv copy;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+    g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
+
+    if (envp != NULL && AI_CLI_CLIENT_GET_CLASS(self)->cli_outside_tree)
+    {
+        g_set_error(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED,
+                    "%s cannot set its CLI's whole environment: the CLI is "
+                    "not a child of this process",
+                    G_OBJECT_TYPE_NAME(self));
+        return FALSE;
+    }
+
+    /* Copied before the old one goes: @envp may be what the getter gave. */
+    priv = ai_cli_client_get_instance_private(self);
+    copy = g_strdupv((gchar **)envp);
+    g_strfreev(priv->base_environ);
+    priv->base_environ = copy;
+    cli_env_changed(priv);
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_BASE_ENVIRON]);
+
+    return TRUE;
+}
+
+/**
+ * ai_cli_client_get_base_environ:
+ * @self: an #AiCliClient
+ *
+ * Returns: (transfer none) (nullable) (array zero-terminated=1): the
+ *   environment set with ai_cli_client_set_base_environ(), or %NULL when
+ *   the CLI inherits this process's
+ *
+ * Since: 0.31.4
+ */
+const gchar * const *
+ai_cli_client_get_base_environ(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+
+    priv = ai_cli_client_get_instance_private(self);
+
+    return (const gchar * const *)priv->base_environ;
+}
+
+/*
+ * What the CLI would see for @name with nothing set on top: the base
+ * environment when there is one, and then never this process's.
+ */
+const gchar *
+ai_cli_client_inherited_env_internal(
+    AiCliClient *self,
+    const gchar *name
+){
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+
+    if (priv->base_environ != NULL)
+        return g_environ_getenv(priv->base_environ, name);
+
+    return g_getenv(name);
+}
+
+/**
+ * ai_cli_client_lookup_env:
+ * @self: an #AiCliClient
+ * @name: the variable name
+ *
+ * What the CLI itself will see for @name, by the order a launch uses: the
+ * tool endpoint's variables, then ai_cli_client_set_env()'s, then the
+ * base environment, or this process's when no base was set.
+ *
+ * Code that looks for a CLI's files (its home, its config, its sessions)
+ * must ask this and not g_getenv(), or it reads another account's.
+ *
+ * Returns: (transfer none) (nullable): the value, or %NULL if the CLI
+ *   will not have the variable
+ *
+ * Since: 0.31.4
+ */
+const gchar *
+ai_cli_client_lookup_env(
+    AiCliClient *self,
+    const gchar *name
+){
+    AiCliClientPrivate *priv;
+    const gchar *value = NULL;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+    g_return_val_if_fail(name != NULL, NULL);
+
+    priv = ai_cli_client_get_instance_private(self);
+    if (priv->tool_endpoint != NULL && priv->tool_endpoint->env != NULL)
+        value = g_hash_table_lookup(priv->tool_endpoint->env, name);
+    if (value == NULL && priv->environment != NULL)
+        value = g_hash_table_lookup(priv->environment, name);
+    if (value == NULL)
+        value = ai_cli_client_inherited_env_internal(self, name);
+
+    return value;
+}
+
+/* The home directory the CLI will use.  Without a HOME, this user's. */
+gchar *
+ai_cli_client_dup_home_internal(AiCliClient *self)
+{
+    const gchar *home = ai_cli_client_lookup_env(self, "HOME");
+
+    return g_strdup(home != NULL && home[0] != '\0' ? home : g_get_home_dir());
 }
 
 /* ── Accounts ────────────────────────────────────────────────────── */
@@ -4873,6 +5099,7 @@ ai_cli_client_endpoint_apply(
     {
         priv->tool_endpoint = ai_agent_endpoint_copy(endpoint);
     }
+    cli_env_changed(priv);
 
     if (klass->endpoint_applied != NULL
         && !klass->endpoint_applied(self, priv->tool_endpoint, error))
@@ -4977,6 +5204,7 @@ cli_endpoint_prepared(GObject *source, GAsyncResult *result, gpointer user_data)
     ai_cli_client_end_kept_process(self);
     g_clear_pointer(&priv->tool_endpoint, ai_agent_endpoint_free);
     priv->tool_endpoint = g_steal_pointer(&apply->endpoint);
+    cli_env_changed(priv);
 
     if (!apply->hooks->prepare_finish(self, result, &error))
     {
@@ -5599,6 +5827,7 @@ typedef struct
      * rather than by waiting for it to exit.
      */
     gchar            *keep_key;
+    guint             env_epoch;
     gchar            *kept_session;
     guint             turn_serial;
     gboolean          parsing;
@@ -6105,6 +6334,20 @@ ai_cli_stream_append_turn_text(
 }
 
 /*
+ * Adds @note to @response and returns the event that carries it, for
+ * whoever dispatches the run's events.
+ */
+static AiEvent *
+note_abandoned_background(AiResponse *response, const gchar *note)
+{
+    g_message("ai-cli: %s", note);
+
+    ai_cli_stream_append_turn_text(response, note);
+
+    return ai_event_new_background_abandoned(note);
+}
+
+/*
  * The CLI ended a turn with background work open, and it has run for
  * #AiCliClient:background-wait-ms without reporting back.
  *
@@ -6146,11 +6389,7 @@ on_stream_background_timeout(gpointer user_data)
         run->background_open == 1 ? "its" : "their",
         run->background_open == 1 ? " was" : "s were");
 
-    g_message("ai-cli: %s", note);
-
-    ai_cli_stream_append_turn_text(run->response, note);
-
-    event = ai_event_new_background_abandoned(note);
+    event = note_abandoned_background(run->response, note);
     stream_run_dispatch_event(run, event);
 
     g_cancellable_cancel(run->io_cancellable);
@@ -6245,6 +6484,45 @@ ai_cli_stream_await_background(
                           on_stream_background_timeout, run, NULL);
     g_source_attach(run->background_source,
                     g_main_context_get_thread_default());
+}
+
+/*
+ * ai_cli_stream_end_without_background:
+ * @reason: the CLI's own account of the work it stopped waiting for
+ * @out_events: the events of the line being parsed
+ *
+ * For the stream parser of a CLI that bounds the wait itself: it ended
+ * the run at #AiCliClient:background-wait-ms with work still open.  The
+ * text streamed so far becomes the answer, with a note that quotes
+ * @reason, and %AI_EVENT_BACKGROUND_ABANDONED is added to @out_events.
+ *
+ * Returns: %FALSE when there is no answer to keep: the run has written no
+ * text, or this is not a streamed run's parse
+ */
+gboolean
+ai_cli_stream_end_without_background(
+    const gchar *reason,
+    GPtrArray   *out_events
+){
+    StreamRun *run = g_private_get(&current_stream_run);
+    g_autofree gchar *text = NULL;
+    g_autofree gchar *note = NULL;
+
+    if (run == NULL || run->finished)
+        return FALSE;
+
+    stream_run_flush_text(run);
+    text = ai_response_get_text(run->response);
+    if (text == NULL || text[0] == '\0')
+        return FALSE;
+
+    note = g_strdup_printf(
+        "[ai-glib] This turn ended with background work still running: %s. "
+        "Its result was never delivered.", reason);
+    g_ptr_array_add(out_events,
+                    note_abandoned_background(run->response, note));
+
+    return TRUE;
 }
 
 /* Goes back to ending the run when its process exits. */
@@ -6906,6 +7184,13 @@ stream_run_start_over(StreamRun *run)
     g_debug("ai-cli: the process kept from the last turn is gone; "
             "starting another");
 
+    {
+        AiCliClientPrivate *priv = ai_cli_client_get_instance_private(run->client);
+
+        if (priv->env_epoch != run->env_epoch)
+            g_clear_pointer(&run->keep_key, g_free);
+    }
+
     subprocess = ai_cli_client_spawn(run->client,
                                      (const gchar * const *)run->cold_argv,
                                      G_SUBPROCESS_FLAGS_STDIN_PIPE |
@@ -6997,7 +7282,12 @@ on_stream_prepared(
     run = stream_run_new(self, task, subprocess, stdin_data);
     run->fork_turn = ai_cli_client_fork_turn_begin(self);
     if (run->steerable && ai_cli_client_get_session_persistence(self))
+    {
+        AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+
         run->keep_key = g_strdup(prep->process_key);
+        run->env_epoch = priv->env_epoch;
+    }
     if (kept != NULL)
     {
         run->reused = TRUE;
