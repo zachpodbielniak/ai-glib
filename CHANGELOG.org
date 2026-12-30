@@ -6,6 +6,9 @@ release may change the API.
 
 * Unreleased
 
+** Added
+- =ai_cli_client_set_base_environ()= sets the whole environment a CLI starts from, in place of this process's own, so a variable that is not in it does not reach the CLI.  What =ai_cli_client_set_env()=, =ai_cli_client_set_config_dir()= and a tool endpoint set goes on top.  The CLI of =claude-tmux= is not affected.
+
 ** Changed
 - Grok Build: =AiCliClient:background-wait-ms= decides how long =grok= waits for the background work of a turn, passed as =--background-wait-timeout=.  It was grok's own ten minutes; the default is now thirty, and 0 is no limit.  Given the flag, grok also stops waiting on an active goal at that limit, which it otherwise never does.
 

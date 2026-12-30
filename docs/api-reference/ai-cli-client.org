@@ -378,6 +378,7 @@ surface.
 | =ai_cli_client_resolve_executable()=    | Resolve the binary without running it — what =--dry-run= uses |
 | =ai_cli_client_format_exit_error()=     | Build the "exited with status N" message; prefers stderr, falls back to stdout; the detail is its last 4 KiB. The clients' own failures use the form in "Failure messages" |
 | =ai_cli_client_supports_fork()=         | Whether the class can resume a session as a copy (=AiCliClientClass.fork_support=) |
+| =ai_cli_client_set_base_environ()=      | The whole environment later CLIs start from, or =NULL= to inherit this process's. No effect on claude-tmux, whose claude is a child of the shared tmux server |
 | =ai_cli_client_set_cgroup()=            | Start later CLIs in a cgroup v2 directory, or =NULL= for this process's own |
 | Property accessors                      | =ai_cli_client_get/set_*= for each property above   |
 
