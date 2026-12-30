@@ -1148,6 +1148,120 @@ test_codex_exclusive(void)
 	remove_dir(work);
 }
 
+/*
+ * The servers to switch off are the ones in the config the child will
+ * read.  With a base environment that is not where this process looks.
+ */
+static void
+test_exclusive_follows_base_environ(void)
+{
+	g_autofree gchar *home = make_dir();
+	g_autofree gchar *work = make_dir();
+	g_autofree gchar *codex_home = g_build_filename(home, ".codex", NULL);
+	g_autofree gchar *config = g_build_filename(home, ".config", NULL);
+	g_autofree gchar *open_home = g_build_filename(config, "opencode", NULL);
+	g_autofree gchar *home_var = g_strconcat("HOME=", home, NULL);
+	g_autofree gchar *codex_var = g_strconcat("CODEX_HOME=", codex_home, NULL);
+	const gchar *by_home[] = { "PATH=/usr/bin:/bin", home_var, NULL };
+	const gchar *by_name[] = { "PATH=/usr/bin:/bin", codex_var, NULL };
+	const gchar *tail[] = { "run", NULL };
+	guint i;
+
+	g_assert_cmpint(g_mkdir_with_parents(codex_home, 0700), ==, 0);
+	g_assert_cmpint(g_mkdir_with_parents(open_home, 0700), ==, 0);
+	write_in(codex_home, "config.toml", "[mcp_servers.theirs]\ncommand=\"x\"\n");
+	write_in(open_home, "opencode.json",
+		"{\"mcp\":{\"theirs\":{\"type\":\"local\",\"command\":[\"x\"]}}}");
+
+	for (i = 0; i < 2; i++)
+	{
+		g_autoptr(AiCodexCliClient) codex = ai_codex_cli_client_new();
+		AiCliClient *client = AI_CLI_CLIENT(codex);
+		g_auto(GStrv) argv = NULL;
+
+		g_assert_true(ai_cli_client_set_base_environ(client,
+			i == 0 ? by_name : by_home, NULL));
+		ai_cli_client_set_working_directory(client, work);
+		ai_cli_client_set_exclusive_mcp_config(client, "/only.json");
+		argv = build_argv(client);
+		g_assert_true(argv_has_pair(argv, "-c",
+			"mcp_servers={\"theirs\"={enabled=false}}"));
+	}
+	{
+		g_autoptr(AiOpenCodeClient) opencode = ai_opencode_client_new();
+		AiCliClient *client = AI_CLI_CLIENT(opencode);
+		g_autofree gchar *seen = NULL;
+
+		g_assert_true(ai_cli_client_set_base_environ(client, by_home, NULL));
+		ai_cli_client_set_exclusive_mcp_config(client, "/only.json");
+		seen = run_env(client, work,
+			"echo \"$OPENCODE_CONFIG_CONTENT\" > \"$OUT\"", tail);
+		g_assert_nonnull(strstr(seen, "\"theirs\":{\"enabled\":false}"));
+	}
+	remove_dir(open_home);
+	remove_dir(config);
+	remove_dir(codex_home);
+	remove_dir(home);
+	remove_dir(work);
+}
+
+/*
+ * The overlay is of the home the child would have used.  This process's
+ * would hand grok another account's login, and a base environment changed
+ * after the overlay was made has to move it.
+ */
+static void
+test_grok_overlay_follows_base_environ(void)
+{
+	static const gchar script[] = "cat \"$GROK_HOME/config.toml\" > \"$OUT\"";
+	g_autofree gchar *work = make_dir();
+	g_autofree gchar *first = make_dir();
+	g_autofree gchar *user = make_dir();
+	g_autofree gchar *second = g_build_filename(user, ".grok", NULL);
+	g_autofree gchar *first_var = g_strconcat("GROK_HOME=", first, NULL);
+	g_autofree gchar *user_var = g_strconcat("HOME=", user, NULL);
+	const gchar *one[] = { "PATH=/usr/bin:/bin", first_var, NULL };
+	const gchar *two[] = { "PATH=/usr/bin:/bin", user_var, NULL };
+	g_autoptr(AiGrokBuildClient) grok = ai_grok_build_client_new();
+	AiCliClient *client = AI_CLI_CLIENT(grok);
+	g_autofree gchar *seen = NULL;
+	g_autofree gchar *moved = NULL;
+	g_autofree gchar *plain = NULL;
+
+	g_assert_cmpint(g_mkdir(second, 0700), ==, 0);
+	write_in(first, "config.toml", "[ui]\ntheme = \"first\"\n");
+	write_in(second, "config.toml", "[ui]\ntheme = \"second\"\n");
+
+	ai_cli_client_set_confine_tools(client, TRUE);
+	g_assert_true(ai_cli_client_set_base_environ(client, one, NULL));
+	seen = run_env(client, work, script, NULL);
+	g_assert_nonnull(strstr(seen, "theme = \"first\""));
+
+	g_assert_true(ai_cli_client_set_base_environ(client, two, NULL));
+	moved = run_env(client, work, script, NULL);
+	g_assert_nonnull(strstr(moved, "theme = \"second\""));
+	g_assert_null(strstr(moved, "first"));
+
+	/* Taking the overlay away leaves no GROK_HOME the caller never set. */
+	ai_cli_client_set_confine_tools(client, FALSE);
+	plain = run_env(client, work, "echo \"home=$GROK_HOME\" > \"$OUT\"", NULL);
+	g_assert_cmpstr(plain, ==, "home=\n");
+	g_assert_null(ai_cli_client_get_env(client, "GROK_HOME"));
+
+	g_clear_object(&grok);
+	{
+		g_autofree gchar *a = g_build_filename(first, "sessions", NULL);
+		g_autofree gchar *b = g_build_filename(second, "sessions", NULL);
+
+		g_rmdir(a);
+		g_rmdir(b);
+	}
+	remove_dir(second);
+	remove_dir(first);
+	remove_dir(user);
+	remove_dir(work);
+}
+
 /* Table headers and keys, told from the same text in strings, arrays and
  * comments. */
 static void
@@ -1214,6 +1328,10 @@ test_toml(void)
 int
 main(int argc, char **argv)
 {
+	/* A parent whose own config home must not be the one that is read. */
+	g_setenv("XDG_CONFIG_HOME", "/nonexistent/parent-config", TRUE);
+	g_setenv("CODEX_HOME", "/nonexistent/parent-codex", TRUE);
+	g_setenv("GROK_HOME", "/nonexistent/parent-grok", TRUE);
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add_func("/cli-confine-tools/can-confine", test_can_confine_tools);
@@ -1244,6 +1362,10 @@ main(int argc, char **argv)
 	g_test_add_func("/cli-confine-tools/grok-build/isolated", test_grok_isolated);
 	g_test_add_func("/cli-confine-tools/opencode/isolated", test_opencode_isolated);
 	g_test_add_func("/cli-confine-tools/codex/exclusive", test_codex_exclusive);
+	g_test_add_func("/cli-confine-tools/exclusive/base-environ",
+	                test_exclusive_follows_base_environ);
+	g_test_add_func("/cli-confine-tools/grok-build/overlay-base-environ",
+	                test_grok_overlay_follows_base_environ);
 	g_test_add_func("/cli-confine-tools/toml", test_toml);
 
 	return g_test_run();

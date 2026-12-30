@@ -267,7 +267,7 @@ A turn can end while a shell command or subagent it started still runs. =grok= t
 - 0 means no limit. grok refuses a 0, and without the flag it waits ten minutes, so 0 is passed as 2147483647 seconds.
 - Given the flag, grok also bounds its wait on an active goal by it. Without the flag it waits until the goal ends. Use 0 for a goal that may take longer than the default thirty minutes.
 
-grok 1.0.122 has the flag but does not list it in =--help=.
+grok does not list the flag in =--help=. 0.2.67, 1.0.116 and 1.0.122 accept it. A grok without it would exit 2 on every turn, with =unexpected argument= in the error.
 
 When the limit is reached, grok stops the work and exits 1. Its last line is a =result= with =is_error= set, whose only entry in =errors= begins =the wait for background work ran out after=. On the streaming path that run ends as a *success* if the turn wrote any text. The response has that text, the usage, the cost and a note, and =AI_EVENT_BACKGROUND_ABANDONED= carries the same note:
 

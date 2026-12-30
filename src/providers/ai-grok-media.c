@@ -221,7 +221,8 @@ media_done(GObject *source, GAsyncResult *result, gpointer user_data)
 }
 
 /* Copy writable configuration without carrying a conversation into the media
- * run. The environment is copied by its public API, including endpoint env. */
+ * run. #AiCliClient:base-environ goes with the other properties: without it
+ * the media grok would inherit what the caller took away. */
 static AiCliClient *
 media_clone(AiCliClient *source, const gchar *tools)
 {

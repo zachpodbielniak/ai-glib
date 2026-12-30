@@ -509,7 +509,7 @@ change_base_environ(Fixture *fx)
 	g_autofree gchar *path = g_strdup_printf("PATH=%s", g_getenv("PATH"));
 	const gchar *envp[] = { path, NULL };
 
-	ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), envp);
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), envp, NULL));
 }
 
 static const struct
@@ -789,7 +789,7 @@ set_clean_base(Fixture *fx)
 	g_autofree gchar *path = g_strdup_printf("PATH=%s", g_getenv("PATH"));
 	const gchar *envp[] = { path, NULL };
 
-	ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), envp);
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), envp, NULL));
 }
 
 static void
@@ -818,7 +818,7 @@ test_restart_after_base_returns_does_not_keep_the_parent(Fixture *fx,
 		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
 		g_main_context_iteration(context, TRUE);
 	}
-	ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), NULL);
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), NULL, NULL));
 	turn_wait(fx, &fx->done);
 	g_assert_no_error(fx->error);
 

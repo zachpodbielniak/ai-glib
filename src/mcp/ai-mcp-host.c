@@ -762,8 +762,7 @@ merge_caller_config(GObject *provider, const gchar *kind, const gchar *generated
 	}
 	else if (g_str_equal(kind, AI_ENDPOINT_KIND_MCP_CONFIG_OPENCODE))
 	{
-		const gchar *configured = ai_cli_client_get_env(AI_CLI_CLIENT(provider), "OPENCODE_CONFIG");
-		path = g_strdup(configured != NULL ? configured : g_getenv("OPENCODE_CONFIG"));
+		path = g_strdup(ai_cli_client_lookup_env(AI_CLI_CLIENT(provider), "OPENCODE_CONFIG"));
 		section = "mcp";
 	}
 	else

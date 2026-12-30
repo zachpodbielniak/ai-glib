@@ -26,14 +26,11 @@ ai_tui_history_json(const gchar *path)
 	return parser;
 }
 
-/* The child's explicit environment takes precedence over the parent. */
+/* What the child sees, which is where it wrote its history. */
 static const gchar *
 ai_tui_history_env(AiCliClient *client, const gchar *name)
 {
-	GHashTable *environment = ai_cli_client_get_environment(client);
-	const gchar *value = environment != NULL ? g_hash_table_lookup(environment, name) : NULL;
-
-	return value != NULL ? value : g_getenv(name);
+	return ai_cli_client_lookup_env(client, name);
 }
 
 /* /home and /var/home can name the same project on an immutable host. */

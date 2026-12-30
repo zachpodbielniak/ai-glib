@@ -566,6 +566,9 @@ ai_quota_refresh(
 	ai_cli_client_set_working_directory(client, cwd);
 	ai_cli_client_set_environment(client,
 		ai_cli_client_get_environment(active));
+	/* Same class as @active, so what that one took this one takes. */
+	ai_cli_client_set_base_environ(client,
+		ai_cli_client_get_base_environ(active), NULL);
 	ai_cli_client_set_process_timeout_ms(client,
 		ai_cli_client_get_process_timeout_ms(active));
 

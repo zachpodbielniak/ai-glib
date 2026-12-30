@@ -392,6 +392,7 @@ enum
     PROP_EFFORT_LEVEL,
     PROP_PROCESS_TIMEOUT_MS,
     PROP_ENVIRONMENT,
+    PROP_BASE_ENVIRON,
     PROP_TOOL_ENDPOINT,
     PROP_BACKGROUND_WAIT_MS,
     PROP_FORK_SESSION,
@@ -590,6 +591,9 @@ ai_cli_client_get_property(
         case PROP_ENVIRONMENT:
             g_value_set_boxed(value, priv->environment);
             break;
+        case PROP_BASE_ENVIRON:
+            g_value_set_boxed(value, priv->base_environ);
+            break;
         case PROP_TOOL_ENDPOINT:
             g_value_set_boxed(value, priv->tool_endpoint);
             break;
@@ -695,6 +699,15 @@ ai_cli_client_set_property(
             ai_cli_client_set_environment(AI_CLI_CLIENT(object),
                                           g_value_get_boxed(value));
             break;
+        case PROP_BASE_ENVIRON:
+        {
+            g_autoptr(GError) refused = NULL;
+
+            if (!ai_cli_client_set_base_environ(self,
+                    g_value_get_boxed(value), &refused))
+                g_message("ai-cli: %s", refused->message);
+            break;
+        }
         case PROP_BACKGROUND_WAIT_MS:
             priv->background_wait_ms = g_value_get_int(value);
             break;
@@ -905,6 +918,27 @@ ai_cli_client_class_init(AiCliClientClass *klass)
                            "Environment",
                            "Variables to set for the CLI subprocess",
                            G_TYPE_HASH_TABLE,
+                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiCliClient:base-environ:
+     *
+     * The whole environment a CLI starts from, as `NAME=value` strings,
+     * or %NULL to inherit this process's.  #AiCliClient:environment and a
+     * tool endpoint's variables go on top.
+     *
+     * A client whose CLI is not a child of this process (claude-tmux)
+     * refuses one.  A property setter has nowhere to put a #GError, so
+     * the refusal is logged and the value stays %NULL;
+     * ai_cli_client_set_base_environ() reports it.
+     *
+     * Since: 0.31.4
+     */
+    properties[PROP_BASE_ENVIRON] =
+        g_param_spec_boxed("base-environ",
+                           "Base Environment",
+                           "The whole environment the CLI starts from",
+                           G_TYPE_STRV,
                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     /**
@@ -4425,20 +4459,133 @@ ai_cli_client_set_environment(
  * ai_cli_client_set_config_dir() and a tool endpoint still apply on top.
  *
  * Pass %NULL to go back to inheriting this process's environment.
+ *
+ * claude-tmux refuses an environment: its claude is a child of the shared
+ * tmux server and would start from that server's variables whatever is
+ * set here.  A refusal leaves the client as it was.
+ *
+ * Returns: %TRUE when the environment was set, %FALSE with @error set
+ *   (%AI_ERROR_NOT_SUPPORTED) when this client cannot honour one
+ *
+ * Since: 0.31.4
  */
-void
+gboolean
 ai_cli_client_set_base_environ(
-    AiCliClient        *self,
-    const gchar *const *envp
+    AiCliClient         *self,
+    const gchar * const *envp,
+    GError             **error
 ){
     AiCliClientPrivate *priv;
+    GStrv copy;
 
-    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+    g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
+
+    if (envp != NULL && AI_CLI_CLIENT_GET_CLASS(self)->cli_outside_tree)
+    {
+        g_set_error(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED,
+                    "%s cannot set its CLI's whole environment: the CLI is "
+                    "not a child of this process",
+                    G_OBJECT_TYPE_NAME(self));
+        return FALSE;
+    }
+
+    /* Copied before the old one goes: @envp may be what the getter gave. */
+    priv = ai_cli_client_get_instance_private(self);
+    copy = g_strdupv((gchar **)envp);
+    g_strfreev(priv->base_environ);
+    priv->base_environ = copy;
+    cli_env_changed(priv);
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_BASE_ENVIRON]);
+
+    return TRUE;
+}
+
+/**
+ * ai_cli_client_get_base_environ:
+ * @self: an #AiCliClient
+ *
+ * Returns: (transfer none) (nullable) (array zero-terminated=1): the
+ *   environment set with ai_cli_client_set_base_environ(), or %NULL when
+ *   the CLI inherits this process's
+ *
+ * Since: 0.31.4
+ */
+const gchar * const *
+ai_cli_client_get_base_environ(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
 
     priv = ai_cli_client_get_instance_private(self);
-    g_clear_pointer(&priv->base_environ, g_strfreev);
-    priv->base_environ = g_strdupv((gchar **)envp);
-    cli_env_changed(priv);
+
+    return (const gchar * const *)priv->base_environ;
+}
+
+/*
+ * What the CLI would see for @name with nothing set on top: the base
+ * environment when there is one, and then never this process's.
+ */
+const gchar *
+ai_cli_client_inherited_env_internal(
+    AiCliClient *self,
+    const gchar *name
+){
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+
+    if (priv->base_environ != NULL)
+        return g_environ_getenv(priv->base_environ, name);
+
+    return g_getenv(name);
+}
+
+/**
+ * ai_cli_client_lookup_env:
+ * @self: an #AiCliClient
+ * @name: the variable name
+ *
+ * What the CLI itself will see for @name, by the order a launch uses: the
+ * tool endpoint's variables, then ai_cli_client_set_env()'s, then the
+ * base environment, or this process's when no base was set.
+ *
+ * Code that looks for a CLI's files (its home, its config, its sessions)
+ * must ask this and not g_getenv(), or it reads another account's.
+ *
+ * Returns: (transfer none) (nullable): the value, or %NULL if the CLI
+ *   will not have the variable
+ *
+ * Since: 0.31.4
+ */
+const gchar *
+ai_cli_client_lookup_env(
+    AiCliClient *self,
+    const gchar *name
+){
+    AiCliClientPrivate *priv;
+    const gchar *value = NULL;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), NULL);
+    g_return_val_if_fail(name != NULL, NULL);
+
+    priv = ai_cli_client_get_instance_private(self);
+    if (priv->tool_endpoint != NULL && priv->tool_endpoint->env != NULL)
+        value = g_hash_table_lookup(priv->tool_endpoint->env, name);
+    if (value == NULL && priv->environment != NULL)
+        value = g_hash_table_lookup(priv->environment, name);
+    if (value == NULL)
+        value = ai_cli_client_inherited_env_internal(self, name);
+
+    return value;
+}
+
+/* The home directory the CLI will use.  Without a HOME, this user's. */
+gchar *
+ai_cli_client_dup_home_internal(AiCliClient *self)
+{
+    const gchar *home = ai_cli_client_lookup_env(self, "HOME");
+
+    return g_strdup(home != NULL && home[0] != '\0' ? home : g_get_home_dir());
 }
 
 /* ── Accounts ────────────────────────────────────────────────────── */

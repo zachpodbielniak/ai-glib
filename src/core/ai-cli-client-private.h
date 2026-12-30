@@ -39,6 +39,11 @@ gboolean ai_cli_client_confined_internal(AiCliClient *self);
 /* Whether the CLI's own MCP sources must be left out: confined, or
  * exclusive-mcp-config names the one file to use. */
 gboolean ai_cli_client_mcp_isolated_internal(AiCliClient *self);
+/* The variable the CLI starts with, before ai_cli_client_set_env() and an
+ * endpoint: the base environment's, or this process's without one. */
+const gchar *ai_cli_client_inherited_env_internal(AiCliClient *self, const gchar *name);
+/* The home directory the CLI will use, for finding its files. */
+gchar *ai_cli_client_dup_home_internal(AiCliClient *self);
 GList *ai_cli_client_messages_for_images(AiCliClient *self, GList *messages);
 gchar *ai_cli_image_user_event(GList *messages, const gchar *text);
 gchar *ai_cli_user_event(GList *messages, const gchar *text, const gchar *uuid);

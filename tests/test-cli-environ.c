@@ -52,7 +52,7 @@ test_whole_environ_drops_the_parents(void)
 	const gchar *environ_[] = { path, "AI_GLIB_TEST_KEPT=yes", NULL };
 
 	g_assert_no_error(error);
-	ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), environ_);
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), environ_, NULL));
 	ai_cli_client_set_env(AI_CLI_CLIENT(claude), "AI_GLIB_TEST_ADDED", "on-top");
 	recorded = spawn_and_record(AI_CLI_CLIENT(claude), dir);
 
@@ -72,8 +72,8 @@ test_no_environ_inherits_the_parents(void)
 	const gchar *environ_[] = { path, NULL };
 
 	g_assert_no_error(error);
-	ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), environ_);
-	ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), NULL);
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), environ_, NULL));
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), NULL, NULL));
 	recorded = spawn_and_record(AI_CLI_CLIENT(claude), dir);
 
 	g_assert_cmpstr(recorded, ==, "leak=parent kept= added=\n");
@@ -96,7 +96,7 @@ test_refused_overlay_keeps_the_base(void)
 	const gchar *environ_[] = { path, "AI_GLIB_TEST_KEPT=yes", NULL };
 
 	g_assert_no_error(error);
-	ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), environ_);
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(claude), environ_, NULL));
 	ai_cli_client_set_env(AI_CLI_CLIENT(claude), "BAD=NAME", "x");
 	ai_cli_client_set_env(AI_CLI_CLIENT(claude), "AI_GLIB_TEST_GONE", NULL);
 	ai_cli_client_set_env(AI_CLI_CLIENT(claude), "AI_GLIB_TEST_ADDED", "on-top");
@@ -105,6 +105,77 @@ test_refused_overlay_keeps_the_base(void)
 	g_assert_cmpstr(recorded, ==, "leak= kept=yes added=on-top\n");
 
 	g_rmdir(dir);
+}
+
+static void
+count_notify(GObject *object, GParamSpec *pspec, gpointer data)
+{
+	(void)object;
+	(void)pspec;
+	(*(guint *)data)++;
+}
+
+/* A client is copied by its properties, so the environment has to be one. */
+static void
+test_property_round_trip(void)
+{
+	g_autoptr(AiClaudeCodeClient) claude = ai_claude_code_client_new();
+	AiCliClient *cli = AI_CLI_CLIENT(claude);
+	const gchar *envp[] = { "PATH=/bin", "A=1", NULL };
+	g_auto(GStrv) read = NULL;
+	guint notified = 0;
+
+	g_assert_null(ai_cli_client_get_base_environ(cli));
+	g_signal_connect(cli, "notify::base-environ", G_CALLBACK(count_notify),
+	                 &notified);
+	g_object_set(cli, "base-environ", envp, NULL);
+	g_object_get(cli, "base-environ", &read, NULL);
+	g_assert_cmpstrv(read, envp);
+
+	/* What the getter returned may be handed straight back. */
+	g_assert_true(ai_cli_client_set_base_environ(cli,
+		ai_cli_client_get_base_environ(cli), NULL));
+	g_assert_cmpstrv(ai_cli_client_get_base_environ(cli), envp);
+	g_assert_cmpuint(notified, ==, 2);
+}
+
+/* Its claude is the tmux server's child: say no rather than leak. */
+static void
+test_claude_tmux_refuses(void)
+{
+	g_autoptr(AiClaudeTmuxClient) tmux = ai_claude_tmux_client_new();
+	AiCliClient *cli = AI_CLI_CLIENT(tmux);
+	const gchar *envp[] = { "PATH=/bin", NULL };
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(ai_cli_client_set_base_environ(cli, envp, &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED);
+	g_assert_null(ai_cli_client_get_base_environ(cli));
+	g_object_set(cli, "base-environ", envp, NULL);
+	g_assert_null(ai_cli_client_get_base_environ(cli));
+
+	g_clear_error(&error);
+	g_assert_true(ai_cli_client_set_base_environ(cli, NULL, &error));
+	g_assert_no_error(error);
+}
+
+/* The lookup answers what the child sees, in the order a launch uses. */
+static void
+test_lookup(void)
+{
+	g_autoptr(AiClaudeCodeClient) claude = ai_claude_code_client_new();
+	AiCliClient *cli = AI_CLI_CLIENT(claude);
+	const gchar *envp[] = { "AI_GLIB_TEST_KEPT=base", NULL };
+
+	g_assert_cmpstr(ai_cli_client_lookup_env(cli, "AI_GLIB_TEST_LEAK"), ==, "parent");
+	g_assert_true(ai_cli_client_set_base_environ(cli, envp, NULL));
+	g_assert_null(ai_cli_client_lookup_env(cli, "AI_GLIB_TEST_LEAK"));
+	g_assert_cmpstr(ai_cli_client_lookup_env(cli, "AI_GLIB_TEST_KEPT"), ==, "base");
+	ai_cli_client_set_env(cli, "AI_GLIB_TEST_KEPT", "set");
+	g_assert_cmpstr(ai_cli_client_lookup_env(cli, "AI_GLIB_TEST_KEPT"), ==, "set");
+	/* A refused NULL value never reaches the child. */
+	ai_cli_client_set_env(cli, "AI_GLIB_TEST_KEPT", NULL);
+	g_assert_cmpstr(ai_cli_client_lookup_env(cli, "AI_GLIB_TEST_KEPT"), ==, "base");
 }
 
 int
@@ -119,6 +190,10 @@ main(int argc, char *argv[])
 	                test_no_environ_inherits_the_parents);
 	g_test_add_func("/cli/environ/refused-overlay-keeps-the-base",
 	                test_refused_overlay_keeps_the_base);
+
+	g_test_add_func("/cli/environ/property-round-trip", test_property_round_trip);
+	g_test_add_func("/cli/environ/claude-tmux-refuses", test_claude_tmux_refuses);
+	g_test_add_func("/cli/environ/lookup", test_lookup);
 
 	return g_test_run();
 }

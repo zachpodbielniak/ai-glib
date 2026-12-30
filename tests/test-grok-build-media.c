@@ -37,6 +37,7 @@ setup(Fixture *fixture, gconstpointer data)
 	stage(fixture, "grok",
 		"#!/bin/bash\nset -eu\nd=\"${0%/*}\"\n"
 		"printf '%s\\n' \"$@\" > \"$d/args\"\ncat > \"$d/input\"\n"
+		"printf '%s' \"${AI_GLIB_TEST_LEAK-unset}\" > \"$d/leak\"\n"
 		"input=$(<\"$d/input\")\n"
 		"pattern='(/[^\"]*ai-grok-media-input-[^\"]+/reference-[0-9]+[.][a-z]+)'\n"
 		"if [[ $input =~ $pattern ]]; then\n"
@@ -130,6 +131,24 @@ test_image(Fixture *fixture, gconstpointer data)
 	g_assert_cmpstr(tools, ==, "read_file");
 	g_assert_true(continuation);
 	g_assert_cmpstr(ai_cli_client_get_session_id(AI_CLI_CLIENT(fixture->client)), ==, "chat-session-preserved");
+}
+
+/* The media run is a copy of the client; the base environment goes along. */
+static void
+test_base_environ(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiImageRequest) request = ai_image_request_new("fox");
+	g_autoptr(AiImageResponse) response = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *leak = NULL;
+	const gchar *envp[] = { "PATH=/usr/bin:/bin", NULL };
+	(void)data;
+	stage_result(fixture, "image_gen", FALSE, FALSE);
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(fixture->client), envp, NULL));
+	response = ai_image_generator_generate_image(AI_IMAGE_GENERATOR(fixture->client), request, NULL, &error);
+	g_assert_no_error(error);
+	leak = read_stage(fixture, "leak");
+	g_assert_cmpstr(leak, ==, "unset");
 }
 
 static void
@@ -270,9 +289,11 @@ test_timeout(Fixture *fixture, gconstpointer data)
 int
 main(int argc, char **argv)
 {
+	g_setenv("AI_GLIB_TEST_LEAK", "parent", TRUE);
 	g_test_init(&argc, &argv, NULL);
 	g_test_add("/grok/media/image-gen", Fixture, NULL, setup, test_image, teardown);
 	g_test_add("/grok/media/image-edit", Fixture, GINT_TO_POINTER(1), setup, test_image, teardown);
+	g_test_add("/grok/media/base-environ", Fixture, NULL, setup, test_base_environ, teardown);
 	g_test_add("/grok/media/text-video", Fixture, NULL, setup, test_video, teardown);
 	g_test_add("/grok/media/image-video", Fixture, GINT_TO_POINTER(1), setup, test_video, teardown);
 	g_test_add("/grok/media/reference-video", Fixture, GINT_TO_POINTER(2), setup, test_video, teardown);

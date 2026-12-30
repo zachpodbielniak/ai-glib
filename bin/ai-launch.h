@@ -303,6 +303,18 @@ ai_launch_run(GObject *provider, gboolean command_only, gboolean print_mode,
 		g_printerr("ai-glib launch: only environment tool endpoints are supported\n");
 		return 2;
 	}
+	g_hash_table_add(seen, g_strdup("base-environ"));
+	if (ai_cli_client_get_base_environ(client) != NULL)
+	{
+		/* A printed command runs in the reader's environment. */
+		if (command_only)
+		{
+			g_printerr("ai-glib launch: command output cannot represent a base environment\n");
+			return 2;
+		}
+		g_strfreev(env);
+		env = g_strdupv((gchar **)ai_cli_client_get_base_environ(client));
+	}
 	if (!ai_launch_environment(&env, ai_cli_client_get_environment(client), command_only) ||
 		!ai_launch_environment(&env, endpoint != NULL ? endpoint->env : NULL, command_only))
 		return 2;

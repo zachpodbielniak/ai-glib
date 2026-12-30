@@ -7,13 +7,15 @@ release may change the API.
 * Unreleased
 
 ** Added
-- =ai_cli_client_set_base_environ()= sets the whole environment a CLI starts from, in place of this process's own, so a variable that is not in it does not reach the CLI.  What =ai_cli_client_set_env()=, =ai_cli_client_set_config_dir()= and a tool endpoint set goes on top.  The CLI of =claude-tmux= is not affected.
+- =ai_cli_client_set_base_environ()= sets the whole environment a CLI starts from, in place of this process's own, so a variable that is not in it does not reach the CLI.  What =ai_cli_client_set_env()=, =ai_cli_client_set_config_dir()= and a tool endpoint set goes on top.  =claude-tmux= refuses it with =AI_ERROR_NOT_SUPPORTED=.  It is also the =AiCliClient:base-environ= property, so a copied client (grok's image and video runs, =/btw=, the quota query) keeps it.
+- =ai_cli_client_lookup_env()= answers what the CLI will see for a variable.  Everything that looks for a CLI's own files uses it: codex's and opencode's =exclusive-mcp-config=, grok's home overlay, native session import, Claude's local statistics and =ai-tui='s history.
 
 ** Changed
 - Grok Build: =AiCliClient:background-wait-ms= decides how long =grok= waits for the background work of a turn, passed as =--background-wait-timeout=.  It was grok's own ten minutes; the default is now thirty, and 0 is no limit.  Given the flag, grok also stops waiting on an active goal at that limit, which it otherwise never does.
 
 ** Fixed
 - Grok Build: a streamed turn that answered and left background work running past the limit ends as a success, with its text, a note naming the work and =AI_EVENT_BACKGROUND_ABANDONED=.  It was reported as failed and the answer was lost.  With =--output-format json= (=chat_sync=, =chat_async=) grok prints the error in place of the answer, so that run still fails.
+- Codex and OpenCode: =exclusive-mcp-config= looks for the user's MCP servers under the =HOME= the CLI is given.  A =HOME= set with =ai_cli_client_set_env()= was ignored by both when neither =CODEX_HOME= nor =XDG_CONFIG_HOME= was set, so those servers stayed on.
 
 * 0.31.3 - 2026-12-29
 

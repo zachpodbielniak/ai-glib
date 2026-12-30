@@ -1059,28 +1059,6 @@ ai_native_session_read_file(
  * Locating a client's transcript
  * ================================================================ */
 
-/* The child's explicit environment wins over this process's, because
- * that is the environment the CLI actually ran with. */
-static const gchar *
-client_env(AiCliClient *client, const gchar *name)
-{
-	GHashTable  *environment = ai_cli_client_get_environment(client);
-	const gchar *value = environment != NULL
-		? g_hash_table_lookup(environment, name)
-		: NULL;
-
-	return value != NULL ? value : g_getenv(name);
-}
-
-static gchar *
-client_home(AiCliClient *client)
-{
-	const gchar *home = client_env(client, "HOME");
-
-	return g_strdup(home != NULL && home[0] != '\0'
-	                ? home : g_get_home_dir());
-}
-
 static gchar *
 client_cwd(AiCliClient *client)
 {
@@ -1217,12 +1195,12 @@ newest_in_directory(
 static gchar *
 locate_claude(AiCliClient *client, gchar **out_id)
 {
-	g_autofree gchar *home = client_home(client);
+	g_autofree gchar *home = ai_cli_client_dup_home_internal(client);
 	g_autofree gchar *cwd = client_cwd(client);
 	g_autofree gchar *encoded = ai_claude_encode_directory(cwd);
 	g_autofree gchar *directory = NULL;
 	const gchar      *wanted = ai_cli_client_get_session_id(client);
-	const gchar      *base = client_env(client, "CLAUDE_CONFIG_DIR");
+	const gchar      *base = ai_cli_client_lookup_env(client, "CLAUDE_CONFIG_DIR");
 
 	if (base != NULL && base[0] != '\0')
 	{
@@ -1321,9 +1299,9 @@ locate_codex_walk(
 static gchar *
 locate_codex(AiCliClient *client, gchar **out_id)
 {
-	g_autofree gchar *home = client_home(client);
+	g_autofree gchar *home = ai_cli_client_dup_home_internal(client);
 	g_autofree gchar *root = NULL;
-	const gchar      *base = client_env(client, "CODEX_HOME");
+	const gchar      *base = ai_cli_client_lookup_env(client, "CODEX_HOME");
 	const gchar      *wanted = ai_cli_client_get_session_id(client);
 	gchar            *best = NULL;
 	gint64            best_time = 0;
@@ -1352,10 +1330,10 @@ locate_codex(AiCliClient *client, gchar **out_id)
 static gchar *
 locate_grok(AiCliClient *client, gchar **out_id)
 {
-	g_autofree gchar *home = client_home(client);
+	g_autofree gchar *home = ai_cli_client_dup_home_internal(client);
 	g_autofree gchar *cwd = client_cwd(client);
 	g_autofree gchar *root = NULL;
-	const gchar      *base = client_env(client, "GROK_HOME");
+	const gchar      *base = ai_cli_client_lookup_env(client, "GROK_HOME");
 	const gchar      *wanted = ai_cli_client_get_session_id(client);
 	g_autoptr(GDir)   buckets = NULL;
 	g_autofree gchar *best = NULL;
