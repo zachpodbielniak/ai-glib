@@ -39,6 +39,8 @@ struct _AiMockProvider
     guint   call_count;
     guint   stream_calls;   /* how many went down the streaming path */
     guint   delay_ms;
+    gint    input_tokens;   /* both 0: no usage */
+    gint    output_tokens;
     GList  *last_messages;  /* AiMessage, owned snapshot */
     gchar  *last_system_prompt;
 };
@@ -151,6 +153,15 @@ ai_mock_provider_set_delay_ms (AiMockProvider *self, guint ms)
     self->delay_ms = ms;
 }
 
+void
+ai_mock_provider_set_usage (AiMockProvider *self, gint input_tokens,
+                            gint output_tokens)
+{
+    g_return_if_fail(AI_IS_MOCK_PROVIDER(self));
+    self->input_tokens = input_tokens;
+    self->output_tokens = output_tokens;
+}
+
 /* ── AiProvider ──────────────────────────────────────────────────── */
 
 static AiProviderType
@@ -178,6 +189,14 @@ static AiResponse *
 build_response (AiMockProvider *self, Scripted *s, GError **error)
 {
     g_autoptr(AiResponse) response = ai_response_new("mock-id", "mock-model");
+
+    if (self->input_tokens > 0 || self->output_tokens > 0)
+    {
+        g_autoptr(AiUsage) usage =
+            ai_usage_new(self->input_tokens, self->output_tokens);
+
+        ai_response_set_usage(response, usage);
+    }
 
     if (s == NULL)
     {

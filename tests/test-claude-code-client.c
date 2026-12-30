@@ -32,9 +32,13 @@
 static gint
 argv_index_of(gchar **argv, const gchar *needle)
 {
+	gsize len = strlen(needle);
 	gint i;
+
+	/* "--flag value" and "--flag=value" are the same option. */
 	for (i = 0; argv[i] != NULL; i++)
-		if (g_strcmp0(argv[i], needle) == 0)
+		if (strncmp(argv[i], needle, len) == 0 &&
+		    (argv[i][len] == '\0' || argv[i][len] == '='))
 			return i;
 	return -1;
 }
@@ -257,7 +261,10 @@ claude_code_models_done(GObject *source, GAsyncResult *result, gpointer data)
 {
 	const gchar *expected[] = {
 		"fable", "opus", "sonnet", "haiku",
-		"claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5"
+		"claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+		"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+		"claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5",
+		"claude-haiku-5-5"
 	};
 	g_autoptr(GError) error = NULL;
 	GList *models = ai_provider_list_models_finish(AI_PROVIDER(source), result, &error);
@@ -413,15 +420,16 @@ test_claude_code_parse_stream_content_blocks(void)
 		"\"role\":\"assistant\",\"content\":["
 		"{\"type\":\"thinking\",\"thinking\":\"deliberating\"},"
 		"{\"type\":\"text\",\"text\":\"Hello\"},"
-		"{\"type\":\"text\",\"text\":\", world\"}]}}";
+		"{\"type\":\"text\",\"text\":\"And more\"}]}}";
 
 	g_assert_nonnull(klass->parse_stream_line);
 	g_assert_true(klass->parse_stream_line(AI_CLI_CLIENT(client), line,
 	                                       resp, &delta, &error));
 	g_assert_no_error(error);
 	g_assert_nonnull(delta);
-	/* Text blocks concatenated; the thinking block is not the answer. */
-	g_assert_cmpstr(delta, ==, "Hello, world");
+	/* Text blocks joined as the reply joins them; the thinking block is
+	 * not the answer. */
+	g_assert_cmpstr(delta, ==, "Hello\n\nAnd more");
 }
 
 /* The older flat shape must keep working. */
@@ -470,6 +478,8 @@ argv_value_after(gchar **argv, const gchar *needle)
 {
 	gint i = argv_index_of(argv, needle);
 
+	if (i >= 0 && argv[i][strlen(needle)] == '=')
+		return argv[i] + strlen(needle) + 1;
 	if (i < 0 || argv[i + 1] == NULL)
 		return NULL;
 
@@ -1348,6 +1358,104 @@ parse_one_line(AiClaudeCodeClient *client, const gchar *line,
 	g_ptr_array_unref(events);
 }
 
+/*
+ * What a listener hears of a turn: the text events add up to the reply,
+ * with partial messages and without, thinking apart (VENTURE #1047).
+ */
+#define CC_PIECE(type, member, text) \
+	"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\"," \
+	"\"delta\":{\"type\":\"" type "\",\"" member "\":\"" text "\"}}}"
+#define CC_WHOLE(blocks) \
+	"{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"content\":[" \
+	blocks "]}}"
+#define CC_TEXT(text) "{\"type\":\"text\",\"text\":\"" text "\"}"
+#define CC_HOOK \
+	"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":" \
+	"[{\"type\":\"text\",\"text\":\"Stop hook feedback:\\nno\"}]}}"
+
+typedef struct {
+	const gchar *path;
+	const gchar *lines[12];
+	const gchar *text;
+	const gchar *thinking;
+} HeardTurn;
+
+static const HeardTurn heard_turns[] = {
+	{ "partial", {
+		CC_PIECE("thinking_delta", "thinking", "Hm"),
+		CC_PIECE("thinking_delta", "thinking", "m."),
+		CC_WHOLE("{\"type\":\"thinking\",\"thinking\":\"Hmm.\"}"),
+		CC_PIECE("text_delta", "text", "One "),
+		CC_PIECE("text_delta", "text", "two."),
+		CC_WHOLE(CC_TEXT("One two.")) },
+	  "One two.", "Hmm." },
+	/* The pieces stopped short: the whole has the rest */
+	{ "cut-short", {
+		CC_PIECE("text_delta", "text", "One"),
+		CC_WHOLE(CC_TEXT("One two.") "," CC_TEXT("Three.")) },
+	  "One two.\n\nThree.", "" },
+	/* One message of a partial turn that came in no pieces */
+	{ "no-pieces", {
+		CC_PIECE("text_delta", "text", "One."),
+		CC_WHOLE(CC_TEXT("One.")),
+		CC_WHOLE(CC_TEXT("Two.")) },
+	  "One.\n\nTwo.", "" },
+	/* What follows a hook joins the answer, as it does in the reply */
+	{ "after-hook", {
+		CC_WHOLE(CC_TEXT("Yellow.")), CC_HOOK, CC_WHOLE(CC_TEXT("ok")) },
+	  "Yellow.\n\nok", "" },
+	{ "after-hook-partial", {
+		CC_PIECE("text_delta", "text", "Yellow."),
+		CC_WHOLE(CC_TEXT("Yellow.")), CC_HOOK,
+		CC_PIECE("text_delta", "text", "o"),
+		CC_PIECE("text_delta", "text", "k"),
+		CC_WHOLE(CC_TEXT("ok")) },
+	  "Yellow.\n\nok", "" },
+	/* A tool call is a boundary the listener is told of: no blank line */
+	{ "tool", {
+		CC_WHOLE(CC_TEXT("Look.") ",{\"type\":\"tool_use\",\"id\":\"t\","
+		         "\"name\":\"Bash\",\"input\":{}}," CC_TEXT("Done.")) },
+	  "Look.Done.", "" },
+};
+
+static void
+test_turn_is_heard_once(gconstpointer data)
+{
+	const HeardTurn *turn = data;
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autoptr(AiResponse) response = ai_response_new("id", "sonnet");
+	AiCliClientClass *cli_class = AI_CLI_CLIENT_GET_CLASS(client);
+	g_autoptr(GString) text = g_string_new(NULL);
+	g_autoptr(GString) thinking = g_string_new(NULL);
+	guint i;
+	guint j;
+
+	for (i = 0; turn->lines[i] != NULL; i++)
+	{
+		g_autoptr(GPtrArray) events = g_ptr_array_new_with_free_func(
+			(GDestroyNotify)ai_event_unref);
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(cli_class->parse_stream_events(
+			AI_CLI_CLIENT(client), turn->lines[i], response, events,
+			&error));
+		g_assert_no_error(error);
+		for (j = 0; j < events->len; j++)
+		{
+			AiEvent *event = g_ptr_array_index(events, j);
+
+			/* An event that says nothing is not sent */
+			g_assert_cmpstr(ai_event_get_text(event), !=, "");
+			if (ai_event_get_kind(event) == AI_EVENT_TEXT_DELTA)
+				g_string_append(text, ai_event_get_text(event));
+			else if (ai_event_get_kind(event) == AI_EVENT_THINKING_DELTA)
+				g_string_append(thinking, ai_event_get_text(event));
+		}
+	}
+	g_assert_cmpstr(text->str, ==, turn->text);
+	g_assert_cmpstr(thinking->str, ==, turn->thinking);
+}
+
 static void
 test_result_cost_is_the_session_total(void)
 {
@@ -1389,6 +1497,73 @@ test_json_result_cost_is_the_session_total(void)
 
 	g_object_unref(response);
 	g_object_unref(client);
+}
+
+/*
+ * The response names the model that answered, not the alias the client was
+ * given (VENTURE #1082): from the reply's own messages, else from what the
+ * result line lists, else the setting.  Both parsers.
+ */
+static void
+test_response_names_the_model_that_answered(void)
+{
+#define RESULT(more) "{\"type\":\"result\",\"result\":\"done\"," \
+	"\"session_id\":\"s1\"" more "}"
+#define SAYS(model, more) "{\"type\":\"assistant\"" more ",\"message\":{" \
+	"\"role\":\"assistant\",\"model\":\"" model "\",\"content\":[" \
+	"{\"type\":\"text\",\"text\":\"done\"}]}}\n"
+#define USED ",\"modelUsage\":{" \
+	"\"claude-haiku-4-5\":{\"inputTokens\":90,\"outputTokens\":3}," \
+	"\"claude-opus-5-6[1m]\":{\"inputTokens\":2,\"outputTokens\":50}}"
+	static const struct
+	{
+		const gchar *output;
+		const gchar *model;
+	} cases[] = {
+		{ SAYS("claude-opus-5-6", "") RESULT(""), "claude-opus-5-6" },
+		/* a sub-agent's words are not the reply's */
+		{ SAYS("claude-opus-5-6", "")
+		  SAYS("claude-haiku-4-5", ",\"parent_tool_use_id\":\"t1\"")
+		  RESULT(USED), "claude-opus-5-6" },
+		/* nor is a line the CLI made up itself */
+		{ SAYS("claude-opus-5-5", "") SAYS("<synthetic>",
+		  ",\"error\":\"server_error\"") RESULT(""), "claude-opus-5-5" },
+		{ RESULT(USED), "claude-opus-5-6" },
+		{ RESULT(",\"modelUsage\":{}"), "opus" },
+		{ RESULT(",\"modelUsage\":7"), "opus" },
+		{ RESULT(""), "opus" },
+	};
+	gsize i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+		AiCliClientClass *klass = AI_CLI_CLIENT_GET_CLASS(client);
+		g_autoptr(AiResponse) streamed = ai_response_new("id", "opus");
+		g_autoptr(AiResponse) whole = NULL;
+		g_auto(GStrv) lines = g_strsplit(cases[i].output, "\n", -1);
+		g_autoptr(GError) error = NULL;
+		gsize k;
+
+		g_test_message("%s", cases[i].output);
+		ai_cli_client_set_model(AI_CLI_CLIENT(client), "opus");
+
+		whole = klass->parse_json_output(AI_CLI_CLIENT(client),
+			cases[i].output, &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(ai_response_get_model(whole), ==, cases[i].model);
+
+		for (k = 0; lines[k] != NULL; k++)
+			parse_one_line(client, lines[k], streamed);
+		g_assert_cmpstr(ai_response_get_model(streamed), ==,
+			cases[i].model);
+		/* what the client asks for next is still the setting */
+		g_assert_cmpstr(ai_cli_client_get_model(AI_CLI_CLIENT(client)),
+			==, "opus");
+	}
+#undef RESULT
+#undef SAYS
+#undef USED
 }
 
 /*
@@ -2005,6 +2180,9 @@ line_after(gchar **lines, const gchar *needle)
 	{
 		if (g_strcmp0(lines[i], needle) == 0)
 			return lines[i + 1];
+		if (g_str_has_prefix(lines[i], needle) &&
+		    lines[i][strlen(needle)] == '=')
+			return lines[i] + strlen(needle) + 1;
 	}
 
 	return NULL;
@@ -2509,6 +2687,123 @@ test_turn_text_drop_refused(gconstpointer data)
 	g_object_unref(result.response);
 }
 
+/*
+ * The hook that refuses every draft: with drafts dropped the turn has no
+ * reply, and the non-streaming path says why too.
+ */
+static void
+test_drop_refused_drafts_block_cap_sync(void)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autofree gchar *recording = NULL;
+
+	g_assert_true(g_file_get_contents(
+		"tests/fixtures/claude-code-stop-hook-block-cap.jsonl",
+		&recording, NULL, NULL));
+
+	g_object_set(client, "drop-refused-drafts", TRUE, NULL);
+	g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE,
+	                      "*session s-stop-cap*stop-hook-block-cap*");
+	run_fake_turn_on(client, TURN_SYNC, recording, 0, &result);
+	g_test_assert_expected_messages();
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	g_assert_null(ai_response_get_content_blocks(result.response));
+	g_object_unref(result.response);
+}
+
+/*
+ * The cap is data on the response, on every path (VENTURE #975): a
+ * consumer that sends nothing for an empty reply can say why.
+ */
+typedef struct
+{
+	const gchar *path;
+	TurnMode mode;
+	gboolean drop;
+} CapTurn;
+
+static const CapTurn cap_turns[] = {
+	{ "/ai-glib/claude-code-client/stop-hook-capped/drop/sync", TURN_SYNC, TRUE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/drop/chat", TURN_CHAT, TRUE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/drop/stream", TURN_STREAM, TRUE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/keep/sync", TURN_SYNC, FALSE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/keep/chat", TURN_CHAT, FALSE },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/keep/stream", TURN_STREAM, FALSE }
+};
+
+static void
+test_stop_hook_capped(gconstpointer data)
+{
+	const CapTurn *turn = data;
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	TurnResult result = { FALSE, NULL, NULL };
+	g_autofree gchar *recording = NULL;
+	g_autofree gchar *text = NULL;
+	guint runs;
+
+	g_assert_true(g_file_get_contents(
+		"tests/fixtures/claude-code-stop-hook-block-cap.jsonl",
+		&recording, NULL, NULL));
+
+	g_object_set(client, "drop-refused-drafts", turn->drop, NULL);
+	runs = run_fake_turn_on(client, turn->mode, recording, 0, &result);
+
+	g_assert_no_error(result.error);
+	g_assert_nonnull(result.response);
+	g_assert_true(ai_response_get_stop_hook_capped(result.response));
+
+	/* Kept, the drafts are the reply; dropped, there is none, and the
+	 * asynchronous path asks for no summary of them (one run). */
+	text = ai_response_get_text(result.response);
+	if (turn->drop)
+		g_assert_null(text);
+	else
+		g_assert_nonnull(text);
+	g_assert_cmpuint(runs, ==, 1);
+	g_object_unref(result.response);
+}
+
+/*
+ * A refusal that was answered is no cap, and neither is a sub-agent's
+ * own hook giving up: that is not about this reply.
+ */
+static void
+test_stop_hook_not_capped(gconstpointer data)
+{
+	const TextTurn *turn = data;
+	const gchar *transcripts[] = {
+		TURN_TEXT_STOP_HOOK,
+		TURN_TEXT_INIT
+		"{\"type\":\"system\",\"subtype\":\"notification\","
+		"\"key\":\"stop-hook-block-cap\",\"text\":\"inner\","
+		"\"parent_tool_use_id\":\"toolu_9\"}\n"
+		TURN_TEXT_RESULT("")
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(transcripts); i++)
+	{
+		g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+		TurnResult result = { FALSE, NULL, NULL };
+
+		g_object_set(client, "drop-refused-drafts", TRUE, NULL);
+		run_fake_turn_on(client, turn->mode, transcripts[i], 0, &result);
+
+		g_assert_no_error(result.error);
+		g_assert_nonnull(result.response);
+		g_assert_false(ai_response_get_stop_hook_capped(result.response));
+		g_object_unref(result.response);
+	}
+}
+
+static const TextTurn not_capped_turns[] = {
+	{ "/ai-glib/claude-code-client/stop-hook-capped/not/sync", TURN_SYNC },
+	{ "/ai-glib/claude-code-client/stop-hook-capped/not/stream", TURN_STREAM }
+};
+
 static void
 test_drop_refused_drafts_default(void)
 {
@@ -2632,6 +2927,61 @@ test_session_limit_stream(gconstpointer data)
 	g_assert_cmpint(reset, >, 0);
 	g_assert_cmpuint(runs, ==, 1);
 	g_clear_error(&result.error);
+}
+
+/*
+ * The reset is the one the CLI's rate_limit_event names (2100-01-01), not
+ * the sentence's.  An event about a window with room left, and one whose
+ * reset has passed, are not taken; and an event is not a limit by itself.
+ */
+#define LIMIT_EVENT(status, reset) \
+	"{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"" status \
+	"\",\"resetsAt\":" reset ",\"rateLimitType\":\"seven_day\"," \
+	"\"isUsingOverage\":false},\"session_id\":\"s23\"}\n"
+
+static void
+test_session_limit_event_reset(void)
+{
+	static const struct {
+		const gchar *events;
+		gboolean     taken;
+	} table[] = {
+		{ LIMIT_EVENT("rejected", "4102444800"), TRUE },
+		{ LIMIT_EVENT("rejected", "4102444800")
+		  LIMIT_EVENT("allowed_warning", "4200000000"), TRUE },
+		{ LIMIT_EVENT("allowed", "4102444800"), FALSE },
+		{ LIMIT_EVENT("rejected", "1000000000"), FALSE },
+	};
+	TurnMode modes[] = { TURN_SYNC, TURN_CHAT, TURN_STREAM };
+	TurnResult fine = { FALSE, NULL, NULL };
+	guint i;
+	guint m;
+
+	for (i = 0; i < G_N_ELEMENTS(table); i++)
+	{
+		g_autofree gchar *out = g_strconcat(TURN_TEXT_INIT, table[i].events,
+		                                    LIMIT_ASSISTANT, LIMIT_RESULT, NULL);
+
+		for (m = 0; m < G_N_ELEMENTS(modes); m++)
+		{
+			TurnResult result = { FALSE, NULL, NULL };
+			gint64 reset = 0;
+
+			run_fake_turn(modes[m], out, 1, &result);
+			g_assert_error(result.error, AI_ERROR, AI_ERROR_SESSION_LIMIT);
+			g_assert_true(ai_session_limit_notice_parse(
+				result.error->message, &reset));
+			g_assert_cmpint(reset, >, 0);
+			g_assert_cmpint(reset == G_GINT64_CONSTANT(4102444800), ==,
+			                table[i].taken);
+			g_clear_error(&result.error);
+		}
+	}
+
+	run_fake_turn(TURN_STREAM, LIMIT_EVENT("rejected", "4102444800")
+	              TURN_TEXT_SPLIT, 0, &fine);
+	g_assert_no_error(fine.error);
+	g_clear_object(&fine.response);
 }
 
 /*
@@ -2777,8 +3127,19 @@ main(
 	int   argc,
 	char *argv[]
 ){
+	guint heard;
+
 	g_test_init(&argc, &argv, NULL);
 
+	for (heard = 0; heard < G_N_ELEMENTS(heard_turns); heard++)
+	{
+		g_autofree gchar *path = g_strconcat(
+			"/ai-glib/claude-code-client/heard-once/",
+			heard_turns[heard].path, NULL);
+
+		g_test_add_data_func(path, &heard_turns[heard],
+		                     test_turn_is_heard_once);
+	}
 	g_test_add_func("/ai-glib/claude-code-client/new", test_claude_code_client_new);
 	g_test_add_func("/ai-glib/claude-code-client/default-model", test_claude_code_client_default_model);
 	g_test_add_func("/ai-glib/claude-code-client/provider-interface", test_claude_code_client_provider_interface);
@@ -2787,6 +3148,8 @@ main(
 	g_test_add_func("/ai-glib/claude-code-client/lists-opus-5-5", test_claude_code_client_lists_opus_5_5);
 	g_test_add_func("/ai-glib/claude-code-client/session-management", test_claude_code_client_session_management);
 	g_test_add_func("/ai-glib/claude-code-client/executable-path", test_claude_code_client_executable_path);
+	g_test_add_func("/ai-glib/claude-code-client/response-names-the-model-that-answered",
+		test_response_names_the_model_that_answered);
 	g_test_add_func("/ai-glib/claude-code-client/total-cost", test_claude_code_client_total_cost);
 	g_test_add_func("/ai-glib/claude-code-client/process-timeout", test_claude_code_client_process_timeout);
 	g_test_add_func("/ai-glib/claude-code-client/gtype", test_claude_code_client_gtype);
@@ -2913,6 +3276,15 @@ main(
 		for (i = 0; i < G_N_ELEMENTS(drop_turns); i++)
 			g_test_add_data_func(drop_turns[i].path, &drop_turns[i],
 			                     test_turn_text_drop_refused);
+		g_test_add_func("/ai-glib/claude-code-client/drop-refused-drafts-block-cap-sync",
+		                test_drop_refused_drafts_block_cap_sync);
+		for (i = 0; i < G_N_ELEMENTS(cap_turns); i++)
+			g_test_add_data_func(cap_turns[i].path, &cap_turns[i],
+			                     test_stop_hook_capped);
+		for (i = 0; i < G_N_ELEMENTS(not_capped_turns); i++)
+			g_test_add_data_func(not_capped_turns[i].path,
+			                     &not_capped_turns[i],
+			                     test_stop_hook_not_capped);
 		g_test_add_func("/ai-glib/claude-code-client/drop-refused-drafts-default",
 		                test_drop_refused_drafts_default);
 		for (i = 0; i < G_N_ELEMENTS(stop_hook_turns); i++)
@@ -2925,6 +3297,8 @@ main(
 			g_test_add_data_func(limit_streams[i].path, &limit_streams[i],
 			                     test_session_limit_stream);
 	}
+	g_test_add_func("/ai-glib/claude-code-client/session-limit/event-reset",
+	                test_session_limit_event_reset);
 	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-is-per-run",
 	                test_session_limit_flag_is_per_run);
 	g_test_add_func("/ai-glib/claude-code-client/session-limit/flag-clears-on-stream",

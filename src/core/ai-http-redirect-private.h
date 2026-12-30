@@ -66,6 +66,12 @@ SoupMessage *ai_http_message_new_from_uri(const gchar       *method,
  * anywhere -- a caller's own, one built before this rule -- is still
  * judged by its headers when it is queued.  Set options such as
  * "timeout" with g_object_set() afterwards.
+ *
+ * Its connection idle timer is off ("idle-timeout" 0): libsoup 3.8's
+ * timer disconnects a connection a request has just taken from the pool
+ * when both land in one main-loop iteration, which hangs the request or
+ * aborts the process (VENTURE #765).  Never set "idle-timeout" again;
+ * tests/check-http-constructors.sh refuses it.
  */
 SoupSession *ai_http_session_new(void);
 

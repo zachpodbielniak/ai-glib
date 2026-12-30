@@ -1,0 +1,4 @@
+tests/test-cli-config-dir.c:lookup-default-credential:346
+tests/test-cli-config-dir.c:lookup-default-credential:355
+tests/test-voice-realtime.c:defined-credential:7
+tests/test-voice-services.c:defined-credential:7

@@ -3269,6 +3269,32 @@ ai_conversation_send_input_images_finish(
 	return ai_conversation_send_input_finish(self, result, out_command, error);
 }
 
+/*
+ * The JSON form is Anthropic's wire form and has no room for the token
+ * Gemini wants back with each tool call, so a copy made through it is given
+ * the originals' by position among the tool calls.
+ */
+static void
+copy_thought_signatures(AiMessage *from, AiMessage *to)
+{
+	GList *a = ai_message_get_content_blocks(from);
+	GList *b = ai_message_get_content_blocks(to);
+
+	while (TRUE) {
+		const gchar *signature;
+
+		while (a != NULL && !AI_IS_TOOL_USE(a->data)) a = a->next;
+		while (b != NULL && !AI_IS_TOOL_USE(b->data)) b = b->next;
+		if (a == NULL || b == NULL)
+			return;
+		signature = ai_tool_use_get_thought_signature(a->data);
+		if (signature != NULL)
+			g_object_set(b->data, "thought-signature", signature, NULL);
+		a = a->next;
+		b = b->next;
+	}
+}
+
 /**
  * ai_conversation_fork:
  * @self: the parent conversation
@@ -3330,6 +3356,7 @@ ai_conversation_fork(AiConversation *self, GObject *provider, GError **error)
 		copy = ai_message_new_from_json(json, error);
 		if (copy == NULL)
 			return NULL;
+		copy_thought_signatures(l->data, copy);
 		branch->messages = g_list_append(branch->messages, g_steal_pointer(&copy));
 	}
 	return g_steal_pointer(&branch);

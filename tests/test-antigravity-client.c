@@ -24,9 +24,13 @@
 static gint
 argv_index_of(gchar **argv, const gchar *needle)
 {
+	gsize len = strlen(needle);
 	gint i;
+
+	/* "--flag value" and "--flag=value" are the same option. */
 	for (i = 0; argv[i] != NULL; i++)
-		if (g_strcmp0(argv[i], needle) == 0)
+		if (strncmp(argv[i], needle, len) == 0 &&
+		    (argv[i][len] == '\0' || argv[i][len] == '='))
 			return i;
 	return -1;
 }
@@ -46,6 +50,8 @@ argv_value_after(gchar **argv, const gchar *needle)
 {
 	gint i = argv_index_of(argv, needle);
 
+	if (i >= 0 && argv[i][strlen(needle)] == '=')
+		return argv[i] + strlen(needle) + 1;
 	if (i < 0 || argv[i + 1] == NULL)
 		return NULL;
 
@@ -409,6 +415,7 @@ test_antigravity_argv_effort_levels(void)
 		g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
 		g_auto(GStrv) argv = NULL;
 
+		ai_cli_client_set_model(AI_CLI_CLIENT(client), "gemini-3.7-flash");
 		ai_cli_client_set_effort_level(AI_CLI_CLIENT(client), levels[i]);
 		argv = build_argv_for(client, NULL, FALSE);
 
@@ -422,6 +429,7 @@ test_antigravity_argv_effort_max_clamped(void)
 	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
 	g_auto(GStrv) argv = NULL;
 
+	ai_cli_client_set_model(AI_CLI_CLIENT(client), "gemini-3.7-flash");
 	ai_cli_client_set_effort_level(AI_CLI_CLIENT(client), "max");
 	argv = build_argv_for(client, NULL, FALSE);
 
@@ -434,10 +442,23 @@ test_antigravity_argv_effort_xhigh_clamped(void)
 	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
 	g_auto(GStrv) argv = NULL;
 
+	ai_cli_client_set_model(AI_CLI_CLIENT(client), "gemini-3.7-flash");
 	ai_cli_client_set_effort_level(AI_CLI_CLIENT(client), "xhigh");
 	argv = build_argv_for(client, NULL, FALSE);
 
 	g_assert_cmpstr(argv_value_after(argv, "--effort"), ==, "high");
+}
+
+/* agy refuses --effort with a model id that names one, as the default does. */
+static void
+test_antigravity_argv_effort_in_model(void)
+{
+	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
+	g_auto(GStrv) argv = NULL;
+
+	argv = build_argv_for(client, NULL, FALSE);
+
+	g_assert_cmpint(argv_index_of(argv, "--effort"), ==, -1);
 }
 
 static void
@@ -446,6 +467,7 @@ test_antigravity_argv_effort_invalid(void)
 	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
 	g_auto(GStrv) argv = NULL;
 
+	ai_cli_client_set_model(AI_CLI_CLIENT(client), "gemini-3.7-flash");
 	ai_cli_client_set_effort_level(AI_CLI_CLIENT(client), "turbo");
 
 	g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE,
@@ -849,6 +871,73 @@ test_antigravity_parse_stream_tool(void)
 			==, AI_EVENT_TOOL_FINISHED);
 }
 
+/* A refused call ends in ERROR, and a sub-agent has a step type of its
+ * own; a host that watches for tool calls must see both. */
+static void
+test_parse_stream_failed_tool_and_subagent(void)
+{
+	const gchar *lines[] = {
+		"{\"event\":\"step_update\",\"step_update\":{\"step_index\":3,\"state\":\"ERROR\","
+		"\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\","
+		"\"parameters\":{\"CommandLine\":\"ls\"},\"error\":{\"message\":\"denied\"}}}}",
+		"{\"event\":\"step_update\",\"step_update\":{\"step_index\":6,\"state\":\"DONE\","
+		"\"step_type\":\"subagent\",\"tool_name\":\"invoke_subagent\",\"subagent_info\":{\"subagents\":[]}}}"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(lines); i++)
+	{
+		g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
+		g_autoptr(AiResponse) response = ai_response_new("", "m");
+		g_autoptr(GPtrArray) events =
+			g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(AI_CLI_CLIENT_GET_CLASS(client)->parse_stream_events(
+			AI_CLI_CLIENT(client), lines[i], response, events, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(events->len, ==, 2);
+		g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(events, 0)), ==,
+				AI_EVENT_TOOL_STARTED);
+		g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(events, 1)), ==,
+				AI_EVENT_TOOL_FINISHED);
+		g_assert_cmpint(ai_tool_result_get_is_error(ai_event_get_tool_result(
+			g_ptr_array_index(events, 1))), ==, i == 0);
+	}
+}
+
+static void
+agy_models_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	const gchar *expected[] = {
+		"claude-opus-5-5-high", "claude-opus-5-5-medium", "claude-opus-5-5-low",
+		"claude-sonnet-5-5-high", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-low"
+	};
+	g_autoptr(GError) error = NULL;
+	GList *models = ai_provider_list_models_finish(AI_PROVIDER(source), result, &error);
+	guint i;
+
+	g_assert_no_error(error);
+	for (i = 0; i < G_N_ELEMENTS(expected); i++)
+		g_assert_nonnull(g_list_find_custom(models, expected[i], (GCompareFunc)g_strcmp0));
+	g_list_free_full(models, g_free);
+	g_main_loop_quit(user_data);
+}
+
+/* The Claude models agy 1.6.2 offers are offered here too. */
+static void
+test_lists_claude_5_5(void)
+{
+	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
+	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+
+	ai_provider_list_models_async(AI_PROVIDER(client), NULL, agy_models_done, loop);
+	g_main_loop_run(loop);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -907,6 +996,8 @@ main(int argc, char *argv[])
 			test_antigravity_argv_effort_xhigh_clamped);
 	g_test_add_func("/ai-glib/antigravity-client/build-argv/effort-invalid",
 			test_antigravity_argv_effort_invalid);
+	g_test_add_func("/ai-glib/antigravity-client/build-argv/effort-in-model",
+			test_antigravity_argv_effort_in_model);
 
 	g_test_add_func("/ai-glib/antigravity-client/stdin",
 			test_antigravity_stdin);
@@ -921,6 +1012,8 @@ main(int argc, char *argv[])
 			test_antigravity_parse_json_error_status);
 	g_test_add_func("/ai-glib/antigravity-client/parse-json/stream-result",
 			test_antigravity_parse_json_stream_result);
+	g_test_add_func("/ai-glib/antigravity-client/lists-claude-5-5",
+			test_lists_claude_5_5);
 	g_test_add_func("/ai-glib/antigravity-client/parse-json/empty",
 			test_antigravity_parse_json_empty_response);
 	g_test_add_func("/ai-glib/antigravity-client/parse-json/garbage",
@@ -942,6 +1035,8 @@ main(int argc, char *argv[])
 			test_antigravity_parse_stream_error_result);
 	g_test_add_func("/ai-glib/antigravity-client/parse-stream/noise",
 			test_antigravity_parse_stream_noise);
+	g_test_add_func("/ai-glib/antigravity-client/parse-stream/failed-tool-and-subagent",
+			test_parse_stream_failed_tool_and_subagent);
 	g_test_add_func("/ai-glib/antigravity-client/parse-stream/tool",
 			test_antigravity_parse_stream_tool);
 

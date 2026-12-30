@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "voice/ai-voice-session.h"
-#include "voice/ai-voice-worker-private.h"
+#include "voice/ai-conversation-responder.h"
 #include "model/ai-tool-result.h"
 #include "core/ai-provider.h"
 #include "voice/ai-speaker-identifier.h"
@@ -68,7 +68,7 @@ typedef struct {
 	AiSpeechRecognizer *recognizer;
 	AiSpeechSynthesizer *synthesizer;
 	AiVoiceActivity *activity;
-	AiVoiceWorker *worker;
+	AiVoiceResponder *responder;
 	AiConversation *conversation;
 	gchar *deadline_message, *transcription_error_message, *synthesis_error_message;
 	gchar *empty_reply_message, *tool_progress_message;
@@ -100,13 +100,15 @@ typedef struct {
 	GQueue turns, lines, pending_notices, said;
 	GString *pending_text, *spoken;
 	Speech *speech;
-	GCancellable *turn_cancel;
 	GSource *deadline;
 	guint deadline_ms, barge_in_ms;
 	gint64 paused_deadline_us;
 	guint64 generation, provider_generation;
 	AiVoiceState state;
 	gboolean stopped, provider_pending, media_recovering, barge_in_confirm;
+	gboolean thinking_confirm; /* thinking-barge-in-confirm */
+	gboolean interrupting;	   /* telling the responder; see interrupt_turn() */
+	gboolean join_refused;	   /* the running turn has already said no */
 	/* room-mode: talk the address detector does not pass is heard, not answered */
 	gboolean room_mode;
 	AiVoiceRoom *room;		   /* what was heard since the last turn, and who is present */
@@ -136,6 +138,8 @@ enum {
 	PROP_SYNTHESIZER,
 	PROP_ACTIVITY,
 	PROP_CONVERSATION,
+	PROP_RESPONDER,
+	PROP_THINKING_BARGE_IN_CONFIRM,
 	PROP_DEADLINE_MESSAGE,
 	PROP_TRANSCRIPTION_ERROR_MESSAGE,
 	PROP_SYNTHESIS_ERROR_MESSAGE,
@@ -183,7 +187,7 @@ G_DEFINE_TYPE_WITH_PRIVATE(AiVoiceSession, ai_voice_session, G_TYPE_OBJECT)
 static void
 pump(AiVoiceSession *self);
 static void
-interrupt_turn(AiVoiceSession *self);
+interrupt_turn(AiVoiceSession *self, AiVoiceInterruptReason reason);
 static void
 stt_error(AiSpeechRecognizer *recognizer, const gchar *speaker, GError *error,
 		  gpointer data);
@@ -605,8 +609,9 @@ stop_runaway(AiVoiceSession *self)
 	g_string_truncate(P(self)->pending_text, 0);
 	clear_hold(self);
 	clear_progress(self);
-	if (P(self)->turn_cancel != NULL)
-		g_cancellable_cancel(P(self)->turn_cancel);
+	if (P(self)->responder != NULL)
+		ai_voice_responder_interrupt(P(self)->responder, P(self)->provider_generation,
+									 AI_VOICE_INTERRUPT_RUNAWAY);
 	if (P(self)->repeat_message != NULL && *P(self)->repeat_message != '\0')
 		queue_line(self, P(self)->repeat_message, FALSE);
 }
@@ -722,9 +727,9 @@ speech_complete(Speech *s)
 		if (P(self)->spoken->len != 0)
 			g_string_append_c(P(self)->spoken, ' ');
 		g_string_append(P(self)->spoken, s->text);
-		if (P(self)->worker != NULL)
-			ai_voice_worker_spoken(P(self)->worker, P(self)->spoken->str,
-								   P(self)->provider_generation);
+		if (P(self)->responder != NULL)
+			ai_voice_responder_spoken(P(self)->responder, P(self)->provider_generation,
+									  P(self)->spoken->str);
 	}
 	g_clear_object(&s->cancel);
 	g_free(s->text);
@@ -762,7 +767,7 @@ audio_out(AiSpeechSynthesizer *synthesizer, GBytes *pcm, guint sample_rate, gpoi
 		g_autoptr(GError) error = g_error_new_literal(
 			G_IO_ERROR, G_IO_ERROR_NO_SPACE, "Voice playback queue exceeded its bound");
 		report(self, error);
-		interrupt_turn(self);
+		interrupt_turn(self, AI_VOICE_INTERRUPT_ERROR);
 		return;
 	}
 	p = g_new0(Playback, 1);
@@ -787,7 +792,7 @@ synthesized(GObject *source, GAsyncResult *result, gpointer data)
 			!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
 			/* A failed notice is not a barge-in: do not retry it indefinitely. */
 			s->notice = FALSE;
-			interrupt_turn(s->session);
+			interrupt_turn(s->session, AI_VOICE_INTERRUPT_ERROR);
 			if (P(s->session)->synthesis_error_message != NULL &&
 			    *P(s->session)->synthesis_error_message != '\0') {
 				Line *fallback = g_new0(Line, 1);
@@ -805,20 +810,20 @@ deadline(gpointer data)
 {
 	AiVoiceSession *self = data;
 	g_clear_pointer(&P(self)->deadline, g_source_unref);
-	interrupt_turn(self);
+	interrupt_turn(self, AI_VOICE_INTERRUPT_DEADLINE);
 	queue_line(self, P(self)->deadline_message, FALSE);
 	pump(self);
 	return G_SOURCE_REMOVE;
 }
+/* A reply starts from here, whether the turn is new or one that took more of
+ * the caller's words. */
 static void
-start_turn(AiVoiceSession *self, const gchar *text)
+begin_reply(AiVoiceSession *self, guint64 turn)
 {
 	P(self)->last_turn_us = g_get_monotonic_time();
-	P(self)->generation++;
-	P(self)->provider_generation = P(self)->generation;
+	P(self)->generation = P(self)->provider_generation = turn;
 	P(self)->provider_pending = TRUE;
-	g_clear_object(&P(self)->turn_cancel);
-	P(self)->turn_cancel = g_cancellable_new();
+	P(self)->join_refused = FALSE;
 	g_string_truncate(P(self)->spoken, 0);
 	P(self)->turn_lines = 0;
 	P(self)->progress_used = FALSE;
@@ -828,11 +833,37 @@ start_turn(AiVoiceSession *self, const gchar *text)
 	g_hash_table_remove_all(P(self)->repeats);
 	clear_progress(self);
 	clear_hold(self);
+	clear_deadline(self);
 	state(self, AI_VOICE_THINKING);
 	P(self)->deadline = g_timeout_source_new(P(self)->deadline_ms);
 	g_source_set_callback(P(self)->deadline, deadline, self, NULL);
 	g_source_attach(P(self)->deadline, P(self)->context);
-	ai_voice_worker_send(P(self)->worker, text, P(self)->turn_cancel, P(self)->generation);
+}
+static void
+start_turn(AiVoiceSession *self, const gchar *text)
+{
+	begin_reply(self, P(self)->generation + 1);
+	ai_voice_responder_submit(P(self)->responder, P(self)->provider_generation, text);
+}
+/* The caller talked over a turn that is still running.  Offer it their words
+ * before making them wait for it to finish.  Asked once a turn: a responder
+ * that cannot do this cannot do it a moment later either. */
+static gboolean
+join_turn(AiVoiceSession *self)
+{
+	const gchar *text = g_queue_peek_head(&P(self)->turns);
+	guint64 turn = P(self)->generation + 1;
+	if (text == NULL || P(self)->join_refused ||
+		P(self)->generation == P(self)->provider_generation)
+		return FALSE;
+	if (!ai_voice_responder_join(P(self)->responder, P(self)->provider_generation, turn,
+								 text)) {
+		P(self)->join_refused = TRUE;
+		return FALSE;
+	}
+	g_free(g_queue_pop_head(&P(self)->turns));
+	begin_reply(self, turn);
+	return TRUE;
 }
 static gboolean
 recognizing(AiVoiceSession *self)
@@ -849,7 +880,8 @@ static void
 pump(AiVoiceSession *self)
 {
 	Line *line;
-	if (P(self)->stopped || P(self)->media_recovering || P(self)->speech != NULL)
+	if (P(self)->stopped || P(self)->media_recovering || P(self)->interrupting ||
+		P(self)->speech != NULL)
 		return;
 	line = g_queue_pop_head(&P(self)->lines);
 	if (line == NULL && !P(self)->provider_pending && !recognizing(self) &&
@@ -887,20 +919,38 @@ pump(AiVoiceSession *self)
 			start_turn(self, turn);
 		else
 			state(self, recognizing(self) ? AI_VOICE_TRANSCRIBING : AI_VOICE_LISTENING);
-	} else if (P(self)->generation != P(self)->provider_generation)
+	} else if (join_turn(self))
+		;
+	else if (P(self)->generation != P(self)->provider_generation)
 		state(self, recognizing(self) ? AI_VOICE_TRANSCRIBING : AI_VOICE_LISTENING);
 	else
 		state(self, AI_VOICE_THINKING);
 }
-static void
-interrupt_turn(AiVoiceSession *self)
+/* Whether any of the turn's reply is still to be heard: once all of it was,
+ * a notice being talked over says nothing about the turn before it. */
+static gboolean
+reply_unheard(AiVoiceSession *self)
 {
+	GList *l;
+	if (P(self)->provider_pending)
+		return TRUE;
+	if (P(self)->generation != P(self)->provider_generation)
+		return FALSE;
+	if (P(self)->speech != NULL && P(self)->speech->remember)
+		return TRUE;
+	for (l = P(self)->lines.head; l != NULL; l = l->next)
+		if (((Line *)l->data)->remember)
+			return TRUE;
+	return FALSE;
+}
+static void
+interrupt_turn(AiVoiceSession *self, AiVoiceInterruptReason reason)
+{
+	gboolean unheard = reply_unheard(self);
 	clear_deadline(self);
 	clear_progress(self);
 	clear_hold(self);
 	P(self)->paused_deadline_us = 0;
-	if (P(self)->turn_cancel != NULL)
-		g_cancellable_cancel(P(self)->turn_cancel);
 	if (P(self)->speech != NULL) {
 		if (!P(self)->stopped && P(self)->speech->notice && !P(self)->speech->discarded) {
 			Line *notice = g_new0(Line, 1);
@@ -916,6 +966,14 @@ interrupt_turn(AiVoiceSession *self)
 	g_queue_clear_full(&P(self)->lines, line_free);
 	g_string_truncate(P(self)->pending_text, 0);
 	P(self)->generation++;
+	/* A responder may answer with "finished" before this returns.  Nothing may
+	 * start on the strength of that until the caller has said what is next:
+	 * "stop" has still to drop the turns that were waiting. */
+	if (unheard && P(self)->responder != NULL) {
+		P(self)->interrupting = TRUE;
+		ai_voice_responder_interrupt(P(self)->responder, P(self)->provider_generation, reason);
+		P(self)->interrupting = FALSE;
+	}
 }
 /* A tool that ran has run, even in a turn since interrupted: report it for
  * any generation. */
@@ -936,56 +994,69 @@ report_tool(AiVoiceSession *self, AiEvent *event)
 						  ai_tool_result_get_is_error(result));
 }
 static void
-worker_mail(GObject *object, AiVoiceMailKind kind, guint64 generation, AiEvent *event,
-			const gchar *text, const GError *error)
+on_notice(AiVoiceResponder *responder, const gchar *text, gpointer data)
 {
-	AiVoiceSession *self = AI_VOICE_SESSION(object);
-	if (P(self)->stopped)
+	AiVoiceSession *self = data;
+	if (P(self)->stopped || text == NULL || *text == '\0')
 		return;
-	if (kind == AI_VOICE_MAIL_EVENT && event != NULL &&
-		ai_event_get_kind(event) == AI_EVENT_TOOL_FINISHED)
-		report_tool(self, event);
-	if (kind == AI_VOICE_MAIL_AGENT) {
-		/* A finished agent becomes a turn for the model, queued behind any turn
-		 * under way, so it fetches the result and says it unprompted. */
-		if (!g_hash_table_contains(P(self)->notices, text)) {
-			g_hash_table_add(P(self)->notices, g_strdup(text));
-			g_queue_push_tail(&P(self)->turns, g_strdup(text));
-		}
-	} else if (kind == AI_VOICE_MAIL_DONE) {
-		if (generation == P(self)->provider_generation) {
-			clear_progress(self);
-			clear_hold(self);
-			P(self)->provider_pending = FALSE;
-			clear_deadline(self);
-			P(self)->paused_deadline_us = 0;
-		}
-		if (generation == P(self)->generation && P(self)->runaway) {
-			/* Stopped on purpose; the cancellation is not an error to speak. */
-		} else if (generation == P(self)->generation) {
-			if (error != NULL) {
-				g_autofree gchar *line =
-					g_strdup_printf("There was an error: %s", error->message);
-				report(self, error);
-				queue_line(self, line, FALSE);
-			} else {
-				/* Streamed replies arrive with no text here, but the end
-				 * still has to close a span or a backtick left open. */
-				append_reply(self, text != NULL ? text : "", TRUE);
-				segment(self, TRUE);
-				/* No text, no tool error, nothing pronounceable: a model that
-				 * returns an empty turn, or a tool call a provider failed to
-				 * read, would otherwise end in silence the caller cannot tell
-				 * from a dropped call. */
-				if (P(self)->turn_lines == 0) {
-					g_log("ai-glib", G_LOG_LEVEL_INFO,
-						  "Provider turn ended with nothing to say; speaking the "
-						  "empty-reply message");
-					queue_line(self, P(self)->empty_reply_message, FALSE);
-				}
+	/* A finished agent becomes a turn for the model, queued behind any turn
+	 * under way, so it fetches the result and says it unprompted. */
+	if (g_hash_table_add(P(self)->notices, g_strdup(text)))
+		g_queue_push_tail(&P(self)->turns, g_strdup(text));
+	pump(self);
+}
+static void
+on_finished(AiVoiceResponder *responder, guint64 generation, const gchar *text,
+			const GError *error, gpointer data)
+{
+	AiVoiceSession *self = data;
+	/* A turn that is over, or was renumbered by a join, has nothing to add. */
+	if (P(self)->stopped || !P(self)->provider_pending ||
+		generation != P(self)->provider_generation)
+		return;
+	clear_progress(self);
+	clear_hold(self);
+	P(self)->provider_pending = FALSE;
+	clear_deadline(self);
+	P(self)->paused_deadline_us = 0;
+	if (generation == P(self)->generation && P(self)->runaway) {
+		/* Stopped on purpose; the cancellation is not an error to speak. */
+	} else if (generation == P(self)->generation) {
+		if (error != NULL) {
+			g_autofree gchar *line =
+				g_strdup_printf("There was an error: %s", error->message);
+			report(self, error);
+			queue_line(self, line, FALSE);
+		} else {
+			/* Streamed replies arrive with no text here, but the end
+			 * still has to close a span or a backtick left open. */
+			append_reply(self, text != NULL ? text : "", TRUE);
+			segment(self, TRUE);
+			/* No text, no tool error, nothing pronounceable: a model that
+			 * returns an empty turn, or a tool call a provider failed to
+			 * read, would otherwise end in silence the caller cannot tell
+			 * from a dropped call. */
+			if (P(self)->turn_lines == 0) {
+				g_log("ai-glib", G_LOG_LEVEL_INFO,
+					  "Provider turn ended with nothing to say; speaking the "
+					  "empty-reply message");
+				queue_line(self, P(self)->empty_reply_message, FALSE);
 			}
 		}
-	} else if (generation == P(self)->generation) {
+	}
+	pump(self);
+}
+static void
+on_event(AiVoiceResponder *responder, guint64 generation, AiEvent *event, gpointer data)
+{
+	AiVoiceSession *self = data;
+	if (P(self)->stopped)
+		return;
+	if (ai_event_get_kind(event) == AI_EVENT_TOOL_FINISHED)
+		report_tool(self, event);
+	if (P(self)->stopped)
+		return;
+	if (generation == P(self)->generation && P(self)->provider_pending) {
 		AiEventKind k = ai_event_get_kind(event);
 		if (k == AI_EVENT_TOOL_STARTED) {
 			/* A tool that never finishes never reaches the transcript: log its
@@ -1088,7 +1159,8 @@ audio_in(AiAudioTransport *transport, const gchar *speaker, GBytes *pcm, gpointe
 				/* Muted, the caller is not heard, so cannot interrupt: only
 				 * the words "unmute" or "hang up" reach us, as commands. */
 				if (P(self)->muted) {
-				} else if (P(self)->state == AI_VOICE_SPEAKING && P(self)->barge_in_confirm) {
+				} else if ((P(self)->state == AI_VOICE_SPEAKING && P(self)->barge_in_confirm) ||
+						   (P(self)->state == AI_VOICE_THINKING && P(self)->thinking_confirm)) {
 					if (!p->pending_barge)
 						g_log("ai-glib", G_LOG_LEVEL_INFO,
 							  "possible barge-in by %s after %u ms of speech, waiting for words",
@@ -1100,7 +1172,7 @@ audio_in(AiAudioTransport *transport, const gchar *speaker, GBytes *pcm, gpointe
 						  "barge-in by %s after %u ms of speech, cancelling %s", p->name,
 						  p->speech_ms,
 						  P(self)->state == AI_VOICE_SPEAKING ? "speaking" : "thinking");
-					interrupt_turn(self);
+					interrupt_turn(self, AI_VOICE_INTERRUPT_BARGE_IN);
 				}
 				if (p->ended) {
 					ai_speech_recognizer_cancel(P(self)->recognizer, speaker);
@@ -1287,7 +1359,7 @@ run_command(AiVoiceSession *self, const gchar *name)
 		 * be replayed at once. */
 		if (P(self)->speech != NULL)
 			P(self)->speech->notice = FALSE;
-		interrupt_turn(self);
+		interrupt_turn(self, AI_VOICE_INTERRUPT_COMMAND);
 		g_queue_clear_full(&P(self)->turns, g_free);
 		/* Finals said before the command and still being named must not
 		 * become turns after it: "stop" would be followed by an answer. */
@@ -1647,7 +1719,7 @@ confirm_barge(AiVoiceSession *self, Participant *p)
 	g_log("ai-glib", G_LOG_LEVEL_INFO, "barge-in by %s confirmed by speech, cancelling %s",
 		  p->name, P(self)->state == AI_VOICE_SPEAKING ? "speaking" : "thinking");
 	p->pending_barge = FALSE;
-	interrupt_turn(self);
+	interrupt_turn(self, AI_VOICE_INTERRUPT_BARGE_IN);
 	state(self, AI_VOICE_TRANSCRIBING);
 }
 /* A final transcript, attributed: a turn, or in room mode perhaps only heard. */
@@ -2012,16 +2084,16 @@ ai_voice_session_stop(AiVoiceSession *self)
 		g_cancellable_cancel(n->cancel);
 		naming_unref(n);
 	}
-	interrupt_turn(self);
+	interrupt_turn(self, AI_VOICE_INTERRUPT_SHUTDOWN);
 	g_hash_table_iter_init(&iter, P(self)->participants);
 	while (g_hash_table_iter_next(&iter, &key, NULL)) {
 		ai_speech_recognizer_cancel(P(self)->recognizer, key);
 		ai_voice_activity_reset(P(self)->activity, key);
 	}
 	g_hash_table_remove_all(P(self)->participants);
-	if (P(self)->worker != NULL) {
-		ai_voice_worker_stop(P(self)->worker);
-		P(self)->worker = NULL;
+	if (P(self)->responder != NULL) {
+		g_signal_handlers_disconnect_by_data(P(self)->responder, self);
+		ai_voice_responder_stop(P(self)->responder);
 	}
 	state(self, AI_VOICE_LISTENING);
 }
@@ -2041,7 +2113,7 @@ dispose(GObject *object)
 	g_clear_object(&P(self)->synthesizer);
 	g_clear_object(&P(self)->activity);
 	g_clear_object(&P(self)->conversation);
-	g_clear_object(&P(self)->turn_cancel);
+	g_clear_object(&P(self)->responder);
 	g_clear_object(&P(self)->judge);
 	g_clear_object(&P(self)->detector);
 	g_clear_object(&P(self)->name_detector);
@@ -2167,6 +2239,10 @@ get_property(GObject *object, guint id, GValue *value, GParamSpec *pspec)
 		g_value_set_object(value, P(self)->activity);
 	else if (id == PROP_CONVERSATION)
 		g_value_set_object(value, P(self)->conversation);
+	else if (id == PROP_RESPONDER)
+		g_value_set_object(value, P(self)->responder);
+	else if (id == PROP_THINKING_BARGE_IN_CONFIRM)
+		g_value_set_boolean(value, P(self)->thinking_confirm);
 	else if (id == PROP_DEADLINE_MESSAGE)
 		g_value_set_string(value, P(self)->deadline_message);
 	else if (id == PROP_TRANSCRIPTION_ERROR_MESSAGE)
@@ -2276,8 +2352,9 @@ set_property(GObject *object, guint id, const GValue *value, GParamSpec *pspec)
 		P(self)->unknown_speaker_name = name != NULL && *name != '\0' ? g_strdup(name) : NULL;
 	} else if (id == PROP_TRIM_AFTER) {
 		P(self)->trim_after = g_value_get_uint(value);
-		if (P(self)->worker != NULL)
-			ai_voice_worker_set_trim_after(P(self)->worker, P(self)->trim_after);
+		if (AI_IS_CONVERSATION_RESPONDER(P(self)->responder))
+			g_object_set(P(self)->responder, "trim-tool-results-after", P(self)->trim_after,
+						 NULL);
 	}
 	else if (id == PROP_EMPTY_REPLY_MESSAGE) {
 		g_free(P(self)->empty_reply_message);
@@ -2289,6 +2366,10 @@ set_property(GObject *object, guint id, const GValue *value, GParamSpec *pspec)
 		g_set_object(&P(self)->activity, g_value_get_object(value));
 	else if (id == PROP_CONVERSATION)
 		g_set_object(&P(self)->conversation, g_value_get_object(value));
+	else if (id == PROP_RESPONDER)
+		g_set_object(&P(self)->responder, g_value_get_object(value));
+	else if (id == PROP_THINKING_BARGE_IN_CONFIRM)
+		P(self)->thinking_confirm = g_value_get_boolean(value);
 	else if (id == PROP_DEADLINE_MESSAGE) {
 		g_free(P(self)->deadline_message);
 		P(self)->deadline_message = g_value_dup_string(value);
@@ -2305,7 +2386,7 @@ constructed(GObject *object)
 	G_OBJECT_CLASS(ai_voice_session_parent_class)->constructed(object);
 	g_return_if_fail(P(self)->transport != NULL && P(self)->recognizer != NULL &&
 					 P(self)->synthesizer != NULL && P(self)->activity != NULL &&
-					 P(self)->conversation != NULL);
+					 (P(self)->conversation != NULL || P(self)->responder != NULL));
 	g_signal_connect(P(self)->transport, "audio", G_CALLBACK(audio_in), self);
 	g_signal_connect(P(self)->transport, "participant-joined", G_CALLBACK(joined), self);
 	g_signal_connect(P(self)->transport, "participant-left", G_CALLBACK(left), self);
@@ -2317,9 +2398,14 @@ constructed(GObject *object)
 	g_signal_connect(P(self)->recognizer, "transcript", G_CALLBACK(transcript), self);
 	g_signal_connect(P(self)->recognizer, "error", G_CALLBACK(stt_error), self);
 	g_signal_connect(P(self)->synthesizer, "audio", G_CALLBACK(audio_out), self);
-	P(self)->worker = ai_voice_worker_new(P(self)->conversation, G_OBJECT(self), P(self)->context,
-									   worker_mail);
-	ai_voice_worker_set_trim_after(P(self)->worker, P(self)->trim_after);
+	if (P(self)->responder == NULL)
+		P(self)->responder =
+			AI_VOICE_RESPONDER(ai_conversation_responder_new(P(self)->conversation));
+	if (AI_IS_CONVERSATION_RESPONDER(P(self)->responder) && P(self)->trim_after != 0)
+		g_object_set(P(self)->responder, "trim-tool-results-after", P(self)->trim_after, NULL);
+	g_signal_connect(P(self)->responder, "event", G_CALLBACK(on_event), self);
+	g_signal_connect(P(self)->responder, "finished", G_CALLBACK(on_finished), self);
+	g_signal_connect(P(self)->responder, "notice", G_CALLBACK(on_notice), self);
 }
 /* Every handler must say yes: the first FALSE stops the emission. */
 static gboolean
@@ -2674,6 +2760,31 @@ ai_voice_session_class_init(AiVoiceSessionClass *klass)
 							"Exclusively owned conversation", AI_TYPE_CONVERSATION,
 							G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
 								G_PARAM_STATIC_STRINGS));
+	/**
+	 * AiVoiceSession:responder:
+	 *
+	 * What answers the caller, exclusively lent until ai_voice_session_stop().
+	 * Left out, the session makes an #AiConversationResponder from
+	 * #AiVoiceSession:conversation; given, the conversation is not used.
+	 */
+	g_object_class_install_property(
+		oc, PROP_RESPONDER,
+		g_param_spec_object("responder", "Responder", "What answers the caller",
+							AI_TYPE_VOICE_RESPONDER,
+							G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+								G_PARAM_STATIC_STRINGS));
+	/**
+	 * AiVoiceSession:thinking-barge-in-confirm:
+	 *
+	 * While a reply is being worked on, interrupt only once words are
+	 * recognized, so a cough does not throw the work away.  %FALSE interrupts
+	 * on voice activity alone.
+	 */
+	g_object_class_install_property(
+		oc, PROP_THINKING_BARGE_IN_CONFIRM,
+		g_param_spec_boolean("thinking-barge-in-confirm", "Confirm barge-in while thinking",
+							 "While thinking, interrupt only once recognized words arrive",
+							 FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 	g_object_class_install_property(
 		oc, PROP_DEADLINE_MESSAGE,
 		g_param_spec_string(
@@ -2859,6 +2970,36 @@ ai_voice_session_new(AiAudioTransport *transport, AiSpeechRecognizer *recognizer
 						"conversation", conversation, NULL);
 
 	return g_steal_pointer(&self);
+}
+/**
+ * ai_voice_session_new_with_responder:
+ * @transport: audio transport
+ * @recognizer: streaming recognizer
+ * @synthesizer: streaming synthesizer
+ * @activity: per-participant voice detector
+ * @responder: what answers the caller, exclusively lent to the session until
+ *   stop
+ *
+ * Like ai_voice_session_new(), for something that is not an #AiConversation.
+ * @responder is called, and must emit, on the constructing thread-default
+ * context.
+ *
+ * Returns: (transfer full): a listening voice session
+ */
+AiVoiceSession *
+ai_voice_session_new_with_responder(AiAudioTransport *transport,
+									AiSpeechRecognizer *recognizer,
+									AiSpeechSynthesizer *synthesizer,
+									AiVoiceActivity *activity, AiVoiceResponder *responder)
+{
+	g_return_val_if_fail(AI_IS_AUDIO_TRANSPORT(transport), NULL);
+	g_return_val_if_fail(AI_IS_SPEECH_RECOGNIZER(recognizer), NULL);
+	g_return_val_if_fail(AI_IS_SPEECH_SYNTHESIZER(synthesizer), NULL);
+	g_return_val_if_fail(AI_IS_VOICE_ACTIVITY(activity), NULL);
+	g_return_val_if_fail(AI_IS_VOICE_RESPONDER(responder), NULL);
+	return g_object_new(AI_TYPE_VOICE_SESSION, "transport", transport, "recognizer",
+						recognizer, "synthesizer", synthesizer, "activity", activity,
+						"responder", responder, NULL);
 }
 /**
  * ai_voice_session_get_state:

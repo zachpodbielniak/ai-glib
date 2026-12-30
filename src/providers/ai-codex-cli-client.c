@@ -9,7 +9,9 @@
 #include <glib/gstdio.h>
 #include "model/ai-image-content.h"
 #include "providers/ai-codex-cli-client.h"
+#include "core/ai-cli-tools-off-private.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-config-text-private.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-json-util.h"
@@ -37,11 +39,15 @@ struct _AiCodexCliClient
 
 	/* "exec" (default) or "app-server"; anything else fails closed. */
 	gchar *transport;
+	/* Where the threads' running totals outlive the process, or NULL. */
+	gchar *usage_file;
 	/* How long a turn/steer may wait for its JSON-RPC answer. */
 	guint steer_timeout_ms;
 	/* app-server: the plan of the run being started, until its channel
 	 * takes it on the first line codex writes (see CodexRpc). */
 	gpointer pending_rpc;
+	/* tools-disabled: the model catalog a tool-free run is given. */
+	AiCliToolsOff tools_off;
 };
 
 static void provider_init(AiProviderInterface *iface);
@@ -54,6 +60,7 @@ G_DEFINE_TYPE_WITH_CODE(AiCodexCliClient, ai_codex_cli_client, AI_TYPE_CLI_CLIEN
 
 enum { PROP_0, PROP_SANDBOX, PROP_SKIP_PERMISSIONS, PROP_CONTINUE_SESSION,
        PROP_ADDITIONAL_DIRECTORIES, PROP_PROFILE, PROP_SEARCH, PROP_TRANSPORT,
+       PROP_USAGE_FILE,
        PROP_STEER_TIMEOUT_MS, N_PROPS };
 static GParamSpec *properties[N_PROPS];
 
@@ -112,6 +119,7 @@ get_property(GObject *object, guint id, GValue *value, GParamSpec *pspec)
         case PROP_CONTINUE_SESSION: g_value_set_boolean(value, self->continue_session); break;
         case PROP_SEARCH: g_value_set_boolean(value, self->search); break;
         case PROP_TRANSPORT: g_value_set_string(value, self->transport); break;
+        case PROP_USAGE_FILE: g_value_set_string(value, self->usage_file); break;
         case PROP_STEER_TIMEOUT_MS: g_value_set_uint(value, self->steer_timeout_ms); break;
         default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
     }
@@ -133,6 +141,8 @@ set_property(GObject *object, guint id, const GValue *value, GParamSpec *pspec)
         case PROP_CONTINUE_SESSION: self->continue_session = g_value_get_boolean(value); break;
         case PROP_SEARCH: self->search = g_value_get_boolean(value); break;
         case PROP_TRANSPORT: codex_set_transport(self, g_value_get_string(value)); break;
+        case PROP_USAGE_FILE:
+            g_free(self->usage_file); self->usage_file = g_value_dup_string(value); break;
         case PROP_STEER_TIMEOUT_MS: self->steer_timeout_ms = g_value_get_uint(value); break;
         default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
     }
@@ -308,6 +318,305 @@ codex_effort_valid(const gchar *effort)
 	return effort == NULL || *effort == '\0' || g_strv_contains(valid, effort);
 }
 
+/*
+ * What a tools-off run turns off by name.  The model catalog below takes
+ * away the shell, apply_patch, code mode, search and sub-agents; these are
+ * the tools codex adds whatever the catalog says.  codex refuses to start
+ * on a name it does not know, so a release that renames one fails the run
+ * instead of quietly offering the tool again.
+ */
+static const gchar * const codex_no_tools_features[] = {
+	"shell_tool", "unified_exec", "view_image", "goals", "apps", "plugins",
+	"multi_agent", "image_generation", "browser_use", "computer_use",
+	"hooks", "tool_suggest", "sleep_tool", "code_mode_host"
+};
+
+static const gchar * const codex_no_tools_config[] = {
+	"tools.experimental_request_user_input.enabled=false",
+	"tools.update_plan.enabled=false",
+	/* No AGENTS.md: a text-only run reads nothing from the machine. */
+	"project_doc_max_bytes=0"
+};
+
+/*
+ * codex_no_tools_catalog:
+ * @model: the model the run asks for
+ *
+ * A model catalog with one entry, for @model, that has no tool.
+ *
+ * codex takes a model's tools from its catalog entry, and gives a model it
+ * has no entry for its *fallback* entry, which has a shell.  So the entry
+ * is always written for the exact model asked for, never looked up.
+ *
+ * Returns: (transfer full): the catalog, as JSON
+ */
+static gchar *
+codex_no_tools_catalog(const gchar *model)
+{
+	const gchar *efforts[] = { "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" };
+	g_autoptr(JsonBuilder) b = json_builder_new();
+	g_autoptr(JsonNode) root = NULL;
+	guint i;
+
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "models");
+	json_builder_begin_array(b);
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "slug");
+	json_builder_add_string_value(b, model);
+	json_builder_set_member_name(b, "display_name");
+	json_builder_add_string_value(b, model);
+	json_builder_set_member_name(b, "supported_reasoning_levels");
+	json_builder_begin_array(b);
+	for (i = 0; i < G_N_ELEMENTS(efforts); i++)
+	{
+		json_builder_begin_object(b);
+		json_builder_set_member_name(b, "effort");
+		json_builder_add_string_value(b, efforts[i]);
+		json_builder_set_member_name(b, "description");
+		json_builder_add_string_value(b, efforts[i]);
+		json_builder_end_object(b);
+	}
+	json_builder_end_array(b);
+	json_builder_set_member_name(b, "supports_reasoning_summaries");
+	json_builder_add_boolean_value(b, TRUE);
+	/* The tools, all of them absent. */
+	json_builder_set_member_name(b, "shell_type");
+	json_builder_add_string_value(b, "disabled");
+	json_builder_set_member_name(b, "apply_patch_tool_type");
+	json_builder_add_null_value(b);
+	json_builder_set_member_name(b, "tool_mode");
+	json_builder_add_null_value(b);
+	json_builder_set_member_name(b, "multi_agent_version");
+	json_builder_add_null_value(b);
+	json_builder_set_member_name(b, "supports_search_tool");
+	json_builder_add_boolean_value(b, FALSE);
+	json_builder_set_member_name(b, "node_repl_disabled");
+	json_builder_add_boolean_value(b, TRUE);
+	json_builder_set_member_name(b, "experimental_supported_tools");
+	json_builder_begin_array(b);
+	json_builder_end_array(b);
+	json_builder_set_member_name(b, "visibility");
+	json_builder_add_string_value(b, "list");
+	json_builder_set_member_name(b, "supported_in_api");
+	json_builder_add_boolean_value(b, TRUE);
+	json_builder_set_member_name(b, "priority");
+	json_builder_add_int_value(b, 1);
+	json_builder_set_member_name(b, "support_verbosity");
+	json_builder_add_boolean_value(b, FALSE);
+	json_builder_set_member_name(b, "truncation_policy");
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "mode");
+	json_builder_add_string_value(b, "tokens");
+	json_builder_set_member_name(b, "limit");
+	json_builder_add_int_value(b, 10000);
+	json_builder_end_object(b);
+	json_builder_set_member_name(b, "base_instructions");
+	json_builder_add_string_value(b,
+		"You are in a text-only conversation. You have no tools and no "
+		"access to any file, command or network. Answer in plain text.");
+	json_builder_end_object(b);
+	json_builder_end_array(b);
+	json_builder_end_object(b);
+	root = json_builder_get_root(b);
+	return json_to_string(root, FALSE);
+}
+
+/*
+ * The flags of a tools-off exec run (#AiCliClient:tools-disabled).
+ *
+ * Returns: %FALSE when the catalog could not be written, and then nothing
+ *   may be started
+ */
+static gboolean
+append_no_tools_args(AiCodexCliClient *self, GPtrArray *args)
+{
+	const gchar *model = ai_cli_client_get_model(AI_CLI_CLIENT(self));
+	g_autofree gchar *catalog = NULL;
+	g_autofree gchar *quoted = NULL;
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_VALUE);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	if (model == NULL || *model == '\0')
+		return FALSE;
+	catalog = codex_no_tools_catalog(model);
+	if (!ai_cli_tools_off_prepare(&self->tools_off, NULL, ".json", &error) ||
+	    !ai_cli_tools_off_write(&self->tools_off, catalog, &error))
+	{
+		g_warning("codex: no tool-free model catalog: %s", error->message);
+		return FALSE;
+	}
+
+	arg(args, "--ignore-user-config");
+	arg(args, "--web-search"); arg(args, "disabled");
+	/* A JSON string is a TOML basic string for any path. */
+	json_node_set_string(node, self->tools_off.file);
+	quoted = json_to_string(node, FALSE);
+	arg(args, "-c");
+	g_ptr_array_add(args, g_strconcat("model_catalog_json=", quoted, NULL));
+	for (i = 0; i < G_N_ELEMENTS(codex_no_tools_config); i++)
+	{ arg(args, "-c"); arg(args, codex_no_tools_config[i]); }
+	for (i = 0; i < G_N_ELEMENTS(codex_no_tools_features); i++)
+	{ arg(args, "--disable"); arg(args, codex_no_tools_features[i]); }
+	return TRUE;
+}
+
+/* A TOML basic string.  JSON's escapes are TOML's, but for "\/". */
+static gchar *
+codex_toml_string(const gchar *text)
+{
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_VALUE);
+	g_autofree gchar *json = NULL;
+	g_auto(GStrv) parts = NULL;
+
+	json_node_set_string(node, text);
+	json = json_to_string(node, FALSE);
+	parts = g_strsplit(json, "\\/", -1);
+	return g_strjoinv("/", parts);
+}
+
+/* The MCP servers codex's own @file declares, added to @names. */
+static gboolean
+codex_config_servers(const gchar *file, GPtrArray *names)
+{
+	g_autofree gchar *text = NULL;
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	if (!g_file_get_contents(file, &text, NULL, &error))
+	{
+		if (g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+			return TRUE;
+	}
+	else
+		found = ai_config_toml_names(text, "mcp_servers", &error);
+	if (found == NULL)
+	{
+		g_warning("codex: %s: its MCP servers cannot be left out: %s", file,
+		          error->message);
+		return FALSE;
+	}
+	for (i = 0; i < found->len; i++)
+	{
+		if (!g_ptr_array_find_with_equal_func(names, g_ptr_array_index(found, i),
+		                                      g_str_equal, NULL))
+			g_ptr_array_add(names, g_strdup(g_ptr_array_index(found, i)));
+	}
+	return TRUE;
+}
+
+/*
+ * append_exclusive_mcp_args:
+ *
+ * With #AiCliClient:exclusive-mcp-config, codex's own MCP servers left
+ * out: each one its config.toml (and the profile's file) declares is
+ * switched off by name, since codex merges a -c table over the file's and
+ * has no way to replace it, and the working directory is marked untrusted,
+ * which is what makes codex skip a project's .codex/config.toml.  Both are
+ * inline tables: a -c key is split at every dot, quoted or not.  Checked
+ * against codex 0.171.0-alpha.13.2.
+ *
+ * Emitted before the granted servers.  One that shares a name with one of
+ * the user's is left on: the grant's command and arguments replace it.
+ *
+ * Returns: %FALSE to fail closed
+ */
+static gboolean
+append_exclusive_mcp_args(AiCodexCliClient *self, GPtrArray *args)
+{
+	AiCliClient *client = AI_CLI_CLIENT(self);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GString) table = NULL;
+	g_autofree gchar *home = NULL;
+	g_autofree gchar *config = NULL;
+	const gchar *env;
+	const gchar *cwd;
+	guint i;
+
+	if (ai_cli_client_get_exclusive_mcp_config(client) == NULL)
+		return TRUE;
+
+	env = ai_cli_client_get_env(client, "CODEX_HOME");
+	if (env == NULL || *env == '\0')
+		env = g_getenv("CODEX_HOME");
+	home = env != NULL && *env != '\0'
+		? g_strdup(env) : g_build_filename(g_get_home_dir(), ".codex", NULL);
+	config = g_build_filename(home, "config.toml", NULL);
+	if (!codex_config_servers(config, names))
+		return FALSE;
+	if (self->profile != NULL && *self->profile != '\0')
+	{
+		g_autofree gchar *base = g_strconcat(self->profile, ".config.toml", NULL);
+		g_autofree gchar *file = g_build_filename(home, base, NULL);
+
+		if (!codex_config_servers(file, names))
+			return FALSE;
+	}
+
+	if (names->len > 0)
+	{
+		table = g_string_new("mcp_servers={");
+		for (i = 0; i < names->len; i++)
+		{
+			const gchar *name = g_ptr_array_index(names, i);
+			g_autofree gchar *quoted = codex_toml_string(name);
+			g_autofree gchar *ours = g_strconcat("mcp_servers.", name, ".", NULL);
+			gboolean granted = FALSE;
+			guint j;
+
+			/* A granted server of the same name is this run's. */
+			for (j = 0; self->mcp_overrides != NULL &&
+			            self->mcp_overrides[j] != NULL; j++)
+				granted |= g_str_has_prefix(self->mcp_overrides[j], ours);
+			g_string_append_printf(table, "%s%s={enabled=%s}",
+			                       i > 0 ? "," : "", quoted,
+			                       granted ? "true" : "false");
+		}
+		g_string_append_c(table, '}');
+		arg(args, "-c");
+		arg(args, table->str);
+	}
+
+	/* The folder, and the repository it is in: either may be the one the
+	 * user trusted. */
+	cwd = ai_cli_client_get_working_directory(client);
+	{
+		g_autofree gchar *dir = g_canonicalize_filename(
+			cwd != NULL && *cwd != '\0' ? cwd : ".", NULL);
+		g_autoptr(GString) projects = g_string_new("projects={");
+		gboolean first = TRUE;
+
+		for (;;)
+		{
+			g_autofree gchar *git = g_build_filename(dir, ".git", NULL);
+			gchar *up;
+
+			if (first || g_file_test(git, G_FILE_TEST_EXISTS))
+			{
+				g_autofree gchar *quoted = codex_toml_string(dir);
+
+				g_string_append_printf(projects, "%s%s={trust_level=\"untrusted\"}",
+				                       first ? "" : ",", quoted);
+				first = FALSE;
+			}
+			up = g_path_get_dirname(dir);
+			if (g_str_equal(up, dir))
+			{
+				g_free(up);
+				break;
+			}
+			g_free(dir);
+			dir = up;
+		}
+		g_string_append_c(projects, '}');
+		arg(args, "-c");
+		arg(args, projects->str);
+	}
+	return TRUE;
+}
+
 static gchar **build_app_server_argv(AiCodexCliClient *self, const gchar *system_prompt);
 
 static gchar **
@@ -320,6 +629,7 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
     const gchar *effort = ai_cli_client_get_effort_level(client);
     gboolean persist = ai_cli_client_get_session_persistence(client);
     gboolean resume = persist && ((session != NULL && *session) || self->continue_session);
+    gboolean no_tools = ai_cli_client_get_tools_disabled(client);
     (void)messages; (void)max_tokens; (void)streaming;
 
     /* Invalid policy must fail closed, including when set through GObject. */
@@ -327,6 +637,8 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
         return NULL;
     if (codex_uses_app_server(self))
     {
+        /* Only exec's tools-off flags were checked; app-server is refused. */
+        if (no_tools) return NULL;
         if (!write_image_files(self, messages)) return NULL;
         return build_app_server_argv(self, system_prompt);
     }
@@ -338,11 +650,12 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
     arg(args, "codex");
     /* Global flags precede exec; exec-only flags precede resume. */
     arg(args, "--ask-for-approval"); arg(args, "never");
-    if (self->search) arg(args, "--search");
-    if (self->profile != NULL && *self->profile)
+    if (self->search && !no_tools) arg(args, "--search");
+    if (self->profile != NULL && *self->profile && !no_tools)
     { arg(args, "--profile"); arg(args, self->profile); }
     arg(args, "exec");
-    if (self->mcp_overrides != NULL)
+    if (!no_tools && !append_exclusive_mcp_args(self, args)) return NULL;
+    if (self->mcp_overrides != NULL && !no_tools)
     {
         guint i;
         /* Keep all -c overrides at exec scope. Codex's subcommand parser
@@ -352,7 +665,13 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
     }
     arg(args, "--json");
     arg(args, "--skip-git-repo-check");
-    if (self->skip_permissions)
+    if (no_tools)
+    {
+        /* Belt and braces: nothing is left that a sandbox would hold. */
+        arg(args, "--sandbox"); arg(args, "read-only");
+        if (!append_no_tools_args(self, args)) return NULL;
+    }
+    else if (self->skip_permissions)
         arg(args, "--dangerously-bypass-approvals-and-sandbox");
     else
     {
@@ -368,7 +687,7 @@ build_argv(AiCliClient *client, GList *messages, const gchar *system_prompt,
         arg(args, "-c");
         g_ptr_array_add(args, g_strdup_printf("model_reasoning_effort=\"%s\"", effort));
     }
-    if (self->additional_directories != NULL)
+    if (self->additional_directories != NULL && !no_tools)
     {
         g_auto(GStrv) dirs = g_strsplit(self->additional_directories, ",", -1);
         guint i;
@@ -455,45 +774,400 @@ usage_tokens(JsonObject *usage, const gchar *name)
  * registration: a model with no row stays unpriced (-1), never $0.
  * Rates are dollars per million tokens; one token at $N/Mtok is
  * exactly N micro-dollars, so the product is the cost with no float.
+ *
+ * Codex's input count *includes* its cached input (exec's
+ * cached_input_tokens, app-server's cachedInputTokens), and cached
+ * input is billed at its own rate -- gpt-6-astra's is $1/MTok, a tenth
+ * of fresh input (OpenAI's pricing page, Flagship models, standard
+ * tier).  Pricing every input token at the fresh rate overstated a turn
+ * with a warm context by up to ten times its input cost (VENTURE #833).
+ *
+ * A request with more than long_threshold input tokens, cached input
+ * included, is priced at the long-context rates, for all of its input
+ * and output: "Above 272,000 input tokens, Long rates apply to all input
+ * and output tokens in that request" (OpenAI pricing page; the model page
+ * gives the same as 2x input and cache rates, 1.5x output).  The rule is
+ * per *request*, and that decides what each protocol can be priced at
+ * (VENTURE #838): see codex_cost_micros().
  */
 typedef struct
 {
     const gchar *model;
     gint64       input_per_mtok;
+    gint64       cached_input_per_mtok;
     gint64       output_per_mtok;
+    gint64       long_threshold;          /* input tokens; 0 means no long tier */
+    gint64       long_input_per_mtok;
+    gint64       long_cached_input_per_mtok;
+    gint64       long_output_per_mtok;
 } CodexPrice;
 
 static const CodexPrice CODEX_PRICES[] = {
-    { AI_CODEX_CLI_MODEL_GPT_6_ASTRA, 10, 50 },
+    { AI_CODEX_CLI_MODEL_GPT_6_ASTRA, 10, 1, 50, 272000, 20, 2, 75 },
 };
 
+/*
+ * The cost of usage codex reported, or -1.
+ *
+ * @input_tokens is codex's input count, cached included; @cached_tokens
+ * is the cached part of it (clamped to it, so a malformed line cannot
+ * make the fresh part negative).  @one_request says the counts are one
+ * model request's (app-server's per-response "last" figures), so the
+ * long-context rule can be applied to them.
+ *
+ * Without @one_request they are a turn's sum over every request it made
+ * (the difference exec's turn.completed makes, see codex_run_usage()).  A
+ * sum no larger than the threshold has no request above it, so it is
+ * priced exactly at the base rates.  A larger sum cannot be priced: it may be several short requests or one long one,
+ * and the two differ by up to 2x.  That is -1, unknown, rather than a
+ * figure that is wrong in a direction nobody can tell (VENTURE #838).
+ */
 static gint64
-codex_cost_micros(const gchar *model, gint input_tokens, gint output_tokens)
+codex_cost_micros(const gchar *model, gint input_tokens, gint cached_tokens,
+                  gint output_tokens, gboolean one_request)
 {
     guint i;
+    gint cached = CLAMP(cached_tokens, 0, MAX(input_tokens, 0));
 
     if (model == NULL || *model == '\0')
         return -1;
     for (i = 0; i < G_N_ELEMENTS(CODEX_PRICES); i++)
     {
-        if (g_ascii_strcasecmp(CODEX_PRICES[i].model, model) != 0)
+        const CodexPrice *p = &CODEX_PRICES[i];
+        gboolean is_long;
+
+        if (g_ascii_strcasecmp(p->model, model) != 0)
             continue;
-        return (gint64)input_tokens * CODEX_PRICES[i].input_per_mtok
-             + (gint64)output_tokens * CODEX_PRICES[i].output_per_mtok;
+        is_long = p->long_threshold > 0 && (gint64)input_tokens > p->long_threshold;
+        if (is_long && !one_request)
+            return -1;
+        if (is_long)
+            return (gint64)(input_tokens - cached) * p->long_input_per_mtok
+                 + (gint64)cached * p->long_cached_input_per_mtok
+                 + (gint64)output_tokens * p->long_output_per_mtok;
+        return (gint64)(input_tokens - cached) * p->input_per_mtok
+             + (gint64)cached * p->cached_input_per_mtok
+             + (gint64)output_tokens * p->output_per_mtok;
     }
     return -1;
 }
 
-/* Capture a bounded diff once, at event receipt. Never run repository diff
- * drivers, textconv filters, or a shell, and never read an unbounded pipe. */
+/* What codex counted, as it counts it: input includes the cached part. */
+typedef struct
+{
+	gint input;
+	gint cached;
+	gint cache_write;
+	gint output;
+} CodexTokens;
+
+/*
+ * What exec has reported for each thread so far.
+ *
+ * turn.completed carries the thread's running total, not the turn's own
+ * figures (codex 0.171.0-alpha.13.2: requests of 700, 1100 and 1300 input
+ * tokens in three resumed turns are reported as 700, 1800 and 3100), so a
+ * turn's usage is the difference from the last one.  Kept by thread and
+ * for the process rather than on the client, because a host rebuilds its
+ * client between two turns of one conversation -- and in
+ * #AiCodexCliClient:usage-file, when there is one, because a host restarts.
+ *
+ * Read and written under the lock: two clients may run at once.
+ */
+G_LOCK_DEFINE_STATIC(codex_totals);
+static GHashTable *codex_totals;        /* thread id -> CodexTokens */
+
+/* One run's thread and what had been counted when it began, on its
+ * response, which is the one object that is per run. */
+typedef struct
+{
+	gchar       *thread;
+	CodexTokens  before;
+	gboolean     known;
+} CodexRunBase;
+
+static void
+codex_run_base_free(gpointer data)
+{
+	CodexRunBase *base = data;
+
+	g_free(base->thread);
+	g_free(base);
+}
+
+/* How many threads a usage file remembers: the ones used last. */
+#define CODEX_USAGE_FILE_MAX_THREADS 500
+#define CODEX_USAGE_FILE_MAX_BYTES (1024 * 1024)
+
+/* The file's threads.  Missing or damaged is empty: what it would have
+ * said is then unknown, as without a file. */
+static JsonObject *
+codex_usage_file_read(const gchar *path)
+{
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *text = NULL;
+	JsonObject *threads;
+	GStatBuf st;
+	gsize length = 0;
+
+	if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    st.st_size > CODEX_USAGE_FILE_MAX_BYTES ||
+	    !g_file_get_contents(path, &text, &length, NULL) ||
+	    !json_parser_load_from_data(parser, text, (gssize)length, NULL))
+		return json_object_new();
+	threads = ai_json_get_object(ai_json_root_object(parser), "threads");
+	return threads != NULL ? json_object_ref(threads) : json_object_new();
+}
+
+/* A count of the file's, 0 when it is not there.  %FALSE for what this
+ * library never writes: read as 0, it would book the whole thread. */
 static gboolean
-capture_diff(
-	AiCliClient *client,
-	const gchar *path,
-	gboolean     added,
-	gint64       deadline,
-	gchar      **patch,
-	gboolean    *truncated
+codex_usage_file_tokens(JsonObject *entry, const gchar *name, gint *count)
+{
+	JsonNode *node = json_object_get_member(entry, name);
+	gint64 value;
+
+	*count = 0;
+	if (node == NULL)
+		return TRUE;
+	if (!JSON_NODE_HOLDS_VALUE(node) ||
+	    json_node_get_value_type(node) != G_TYPE_INT64)
+		return FALSE;
+	value = json_node_get_int(node);
+	if (value < 0 || value > G_MAXINT)
+		return FALSE;
+	*count = (gint)value;
+	return TRUE;
+}
+
+/* What @path has for @thread.  Called with the lock held. */
+static gboolean
+codex_usage_file_lookup(const gchar *path, const gchar *thread, CodexTokens *total)
+{
+	g_autoptr(JsonObject) threads = codex_usage_file_read(path);
+	JsonObject *entry = ai_json_get_object(threads, thread);
+
+	if (entry == NULL || !json_object_has_member(entry, "input_tokens") ||
+	    !json_object_has_member(entry, "output_tokens"))
+		return FALSE;
+	return codex_usage_file_tokens(entry, "input_tokens", &total->input) &&
+	       codex_usage_file_tokens(entry, "output_tokens", &total->output) &&
+	       codex_usage_file_tokens(entry, "cached_input_tokens", &total->cached) &&
+	       codex_usage_file_tokens(entry, "cache_write_input_tokens",
+	                               &total->cache_write);
+}
+
+/* The thread @threads was told of longest ago. */
+static const gchar *
+codex_usage_file_oldest(JsonObject *threads)
+{
+	JsonObjectIter iter;
+	const gchar *name;
+	const gchar *oldest = NULL;
+	gint64 oldest_at = G_MAXINT64;
+
+	json_object_iter_init(&iter, threads);
+	while (json_object_iter_next(&iter, &name, NULL))
+	{
+		JsonObject *entry = ai_json_get_object(threads, name);
+		gint64 at = entry != NULL ? ai_json_get_int(entry, "at", 0) : -1;
+
+		if (oldest == NULL || at < oldest_at)
+		{
+			oldest = name;
+			oldest_at = at;
+		}
+	}
+	return oldest;
+}
+
+/* Writes @total for @thread to @path, whole or not at all.  Called with the
+ * lock held: two clients of one process share a file. */
+static void
+codex_usage_file_store(const gchar *path, const gchar *thread, const CodexTokens *total)
+{
+	g_autoptr(JsonObject) threads = codex_usage_file_read(path);
+	g_autoptr(JsonObject) root = json_object_new();
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_OBJECT);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	JsonObject *entry = json_object_new();
+
+	json_object_set_int_member(entry, "input_tokens", total->input);
+	json_object_set_int_member(entry, "cached_input_tokens", total->cached);
+	json_object_set_int_member(entry, "cache_write_input_tokens", total->cache_write);
+	json_object_set_int_member(entry, "output_tokens", total->output);
+	json_object_set_int_member(entry, "at", g_get_real_time() / G_USEC_PER_SEC);
+	json_object_set_object_member(threads, thread, entry);
+	while (json_object_get_size(threads) > CODEX_USAGE_FILE_MAX_THREADS)
+	{
+		g_autofree gchar *oldest = g_strdup(codex_usage_file_oldest(threads));
+
+		json_object_remove_member(threads, oldest);
+	}
+
+	json_object_set_object_member(root, "threads", json_object_ref(threads));
+	json_node_set_object(node, root);
+	text = json_to_string(node, FALSE);
+	if (!g_file_set_contents_full(path, text, -1, G_FILE_SET_CONTENTS_CONSISTENT,
+	                              0600, &error))
+		g_message("codex: the thread's token total was not kept: %s",
+		          error->message);
+}
+
+static void
+codex_totals_store(AiCodexCliClient *self, const gchar *thread, const CodexTokens *total)
+{
+	G_LOCK(codex_totals);
+	if (self->usage_file != NULL && *self->usage_file != '\0')
+		codex_usage_file_store(self->usage_file, thread, total);
+	if (codex_totals == NULL)
+		codex_totals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_hash_table_replace(codex_totals, g_strdup(thread),
+	                     g_memdup2(total, sizeof *total));
+	G_UNLOCK(codex_totals);
+}
+
+/*
+ * thread.started: a new thread has counted nothing.  One that was resumed
+ * has the total its last turn ended on, here or in the usage file, and when
+ * there is none -- no such file, a thread begun elsewhere -- this turn's
+ * share of the next total cannot be told.
+ */
+static void
+codex_run_begin(AiCodexCliClient *self, AiResponse *response, const gchar *thread, gboolean resumed)
+{
+	static const CodexTokens nothing = { 0, 0, 0, 0 };
+	CodexRunBase *base;
+
+	if (response == NULL)
+		return;
+	base = g_new0(CodexRunBase, 1);
+	base->thread = g_strdup(thread);
+	base->known = !resumed;
+	if (resumed)
+	{
+		const CodexTokens *before;
+
+		G_LOCK(codex_totals);
+		before = codex_totals != NULL ? g_hash_table_lookup(codex_totals, thread) : NULL;
+		if (before != NULL)
+		{
+			base->before = *before;
+			base->known = TRUE;
+		}
+		else if (self->usage_file != NULL && *self->usage_file != '\0')
+		{
+			base->known = codex_usage_file_lookup(self->usage_file, thread,
+			                                      &base->before);
+		}
+		G_UNLOCK(codex_totals);
+	}
+	else
+	{
+		codex_totals_store(self, thread, &nothing);
+	}
+	g_object_set_data_full(G_OBJECT(response), "ai-codex-run-base", base,
+	                       codex_run_base_free);
+}
+
+/*
+ * @tokens, the total turn.completed reported, made this run's own.  A
+ * total below the one kept is not a count to go on from -- what was kept is
+ * wrong, or codex began again -- and how much of it is this run's is not
+ * known.  It is never booked whole: exec names no usage but the total.
+ *
+ * Returns: %FALSE when it is not known what this run used
+ */
+static gboolean
+codex_run_usage(AiCodexCliClient *self, AiResponse *response, CodexTokens *tokens)
+{
+	CodexRunBase *base = g_object_get_data(G_OBJECT(response), "ai-codex-run-base");
+
+	if (base == NULL)
+		return TRUE;
+	codex_totals_store(self, base->thread, tokens);
+	if (!base->known)
+		return FALSE;
+	if (tokens->input < base->before.input || tokens->output < base->before.output)
+		return FALSE;
+	tokens->input -= base->before.input;
+	tokens->output -= base->before.output;
+	tokens->cached = MAX(tokens->cached - base->before.cached, 0);
+	tokens->cache_write = MAX(tokens->cache_write - base->before.cache_write, 0);
+	return TRUE;
+}
+
+/*
+ * What @obj, the event that ends an exec turn, says the turn used, onto
+ * @response and into @events.  No usage at all, rather than a total that is
+ * not the turn's, when the thread's earlier share is not known.
+ */
+static void
+codex_exec_usage(AiCodexCliClient *self, JsonObject *obj, AiResponse *response,
+                 GPtrArray *events)
+{
+	JsonObject *u = ai_json_get_object(obj, "usage");
+	CodexTokens tokens = { 0, 0, 0, 0 };
+	g_autoptr(AiUsage) usage = NULL;
+	gint64 cost;
+
+	if (u == NULL)
+		return;
+	tokens.input = usage_tokens(u, "input_tokens");
+	tokens.cached = usage_tokens(u, "cached_input_tokens");
+	tokens.cache_write = usage_tokens(u, "cache_write_input_tokens");
+	tokens.output = usage_tokens(u, "output_tokens");
+	if (!codex_run_usage(self, response, &tokens))
+		return;
+
+	cost = codex_cost_micros(ai_cli_client_get_model(AI_CLI_CLIENT(self)),
+	                         tokens.input, tokens.cached, tokens.output, FALSE);
+	usage = ai_usage_new(tokens.input, tokens.output);
+	ai_usage_set_cache_tokens(usage,
+		json_object_has_member(u, "cached_input_tokens") ? tokens.cached : -1,
+		json_object_has_member(u, "cache_write_input_tokens")
+			? tokens.cache_write : -1);
+
+	ai_response_set_usage(response, usage);
+	/* -1, not 0, when the model has no published rate: zero would
+	 * paint the turn as free. A priced model also lands on the
+	 * response so a non-streaming caller sees the same figure. */
+	if (cost >= 0)
+		ai_response_set_cost_micros(response, cost);
+	g_ptr_array_add(events, ai_event_new_usage(usage, cost));
+}
+
+/* The most patch text one changed file contributes. */
+#define CODEX_DIFF_MAX 65536
+
+typedef struct
+{
+	gchar *dir;         /* owned; a git directory of our own, in /tmp */
+	gchar *toplevel;    /* owned; the work tree, NULL without a baseline */
+	gchar *objects;     /* owned */
+	gchar *index;       /* owned */
+} GitView;
+
+/*
+ * One short git command in the client's directory, its stdout read to
+ * @max_bytes or @deadline, whichever comes first, and never unbounded.
+ * Takes @argv's strings as they are; @git_dir, when set, replaces the
+ * repository's own directory (see GitView).
+ *
+ * Returns: %FALSE when git could not run, failed (an exit status above
+ *   @max_status) or said nothing.
+ */
+static gboolean
+git_capture(
+	AiCliClient         *client,
+	const GitView       *view,
+	const gchar * const *argv,
+	gsize                max_bytes,
+	gint                 max_status,
+	gint64               deadline,
+	gchar              **text,
+	gboolean            *truncated
 ){
 	g_autoptr(GSubprocessLauncher) launcher = NULL;
 	g_autoptr(GSubprocess) process = NULL;
@@ -502,19 +1176,38 @@ capture_diff(
 	const gchar *cwd = ai_cli_client_get_working_directory(client);
 	gboolean eof = FALSE;
 
-	*patch = NULL;
+	*text = NULL;
 	*truncated = FALSE;
 	if (g_get_monotonic_time() >= deadline) return FALSE;
 	launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
 	                                    G_SUBPROCESS_FLAGS_STDERR_SILENCE);
 	if (cwd != NULL) g_subprocess_launcher_set_cwd(launcher, cwd);
 	g_subprocess_launcher_setenv(launcher, "GIT_OPTIONAL_LOCKS", "0", TRUE);
-	process = g_subprocess_launcher_spawn(launcher, NULL,
-		"git", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
-		"diff", "--no-ext-diff",
-		"--no-textconv", "--no-color", "--no-renames", "--unified=3",
-		added ? "--no-index" : "HEAD", "--", added ? "/dev/null" : path,
-		added ? path : NULL, NULL);
+	/* An object that is missing stays missing: git would otherwise fetch it
+	 * from the remote the repository names, with the programs it names. */
+	g_subprocess_launcher_setenv(launcher, "GIT_NO_LAZY_FETCH", "1", TRUE);
+	if (view != NULL)
+	{
+		static const gchar * const ours[] = {
+			"GIT_COMMON_DIR", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+			"GIT_CONFIG", "GIT_ATTR_SOURCE", "GIT_WORK_TREE",
+			"GIT_OBJECT_DIRECTORY", "GIT_INDEX_FILE", NULL
+		};
+		guint i;
+
+		for (i = 0; ours[i] != NULL; i++)
+			g_subprocess_launcher_unsetenv(launcher, ours[i]);
+		g_subprocess_launcher_setenv(launcher, "GIT_CONFIG_NOSYSTEM", "1", TRUE);
+		g_subprocess_launcher_setenv(launcher, "GIT_CONFIG_GLOBAL", "/dev/null", TRUE);
+		g_subprocess_launcher_setenv(launcher, "GIT_DIR", view->dir, TRUE);
+		if (view->toplevel != NULL)
+		{
+			g_subprocess_launcher_setenv(launcher, "GIT_WORK_TREE", view->toplevel, TRUE);
+			g_subprocess_launcher_setenv(launcher, "GIT_OBJECT_DIRECTORY", view->objects, TRUE);
+			g_subprocess_launcher_setenv(launcher, "GIT_INDEX_FILE", view->index, TRUE);
+		}
+	}
+	process = g_subprocess_launcher_spawnv(launcher, argv, NULL);
 	if (process == NULL) return FALSE;
 	stream = g_subprocess_get_stdout_pipe(process);
 	if (!G_IS_POLLABLE_INPUT_STREAM(stream) ||
@@ -525,14 +1218,14 @@ capture_diff(
 	}
 
 	/* Poll with a shared event deadline: eight changed files cannot cause
-	 * eight independent long stalls. Stop after 64 KiB of patch data. */
-	while (output->len < 65536 && g_get_monotonic_time() < deadline)
+	 * eight independent long stalls. */
+	while (output->len < max_bytes && g_get_monotonic_time() < deadline)
 	{
 		gchar buffer[4096];
 		g_autoptr(GError) error = NULL;
 		gssize size = g_pollable_input_stream_read_nonblocking(
 			G_POLLABLE_INPUT_STREAM(stream), buffer,
-			MIN(sizeof buffer, 65536 - output->len), NULL, &error);
+			MIN(sizeof buffer, max_bytes - output->len), NULL, &error);
 		if (size > 0) g_string_append_len(output, buffer, size);
 		else if (size == 0) { eof = TRUE; break; }
 		else if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
@@ -550,12 +1243,139 @@ capture_diff(
 		if (!ai_subprocess_communicate_utf8_bounded(process, NULL, remaining,
 		                                          NULL, NULL, NULL, NULL) ||
 		    !g_subprocess_get_if_exited(process) ||
-		    g_subprocess_get_exit_status(process) > (added ? 1 : 0))
+		    g_subprocess_get_exit_status(process) > max_status)
 			return FALSE;
 	}
 	if (output->len == 0) return FALSE;
-	*patch = g_string_free(g_steal_pointer(&output), FALSE);
+	*text = g_string_free(g_steal_pointer(&output), FALSE);
 	return TRUE;
+}
+
+static void
+git_view_free(GitView *view)
+{
+	static const gchar * const names[] = { "HEAD", "config", "refs", "objects", NULL };
+	guint i;
+
+	for (i = 0; view->dir != NULL && names[i] != NULL; i++)
+	{
+		g_autofree gchar *path = g_build_filename(view->dir, names[i], NULL);
+		(void)g_remove(path);
+	}
+	if (view->dir != NULL)
+		(void)g_rmdir(view->dir);
+	g_free(view->dir);
+	g_free(view->toplevel);
+	g_free(view->objects);
+	g_free(view->index);
+	g_free(view);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GitView, git_view_free)
+
+/*
+ * The repository around the client's directory, seen without its
+ * configuration.
+ *
+ * The working directory is the agent's to write, and what is in it may
+ * claim to be a repository.  A repository's configuration names programs
+ * git runs while diffing -- filters, a file system monitor, whatever git
+ * grows next -- and this diff runs outside the agent's sandbox.  Switching
+ * the known ones off by name is a list that has already been one short.  So
+ * git is given a directory of our own, whose configuration says nothing,
+ * and only the *data* of the repository: its objects, its index, its HEAD
+ * and its work tree.  An attribute naming a filter then names nothing.
+ *
+ * `rev-parse` runs under the repository's own configuration, so it is asked
+ * for names only and never made to open an object: opening one a partial
+ * clone lacks is a fetch, and older gits ignore GIT_NO_LAZY_FETCH.  Hence
+ * HEAD as it is, not peeled to its commit.  Without a repository or a
+ * commit there is no baseline, and the view can still show a new file.
+ */
+static GitView *
+git_view_new(AiCliClient *client, gint64 deadline)
+{
+	static const gchar * const ask[] = {
+		"git", "--no-pager", "-c", "core.fsmonitor=false",
+		"-c", "safe.bareRepository=explicit",
+		"rev-parse", "--path-format=absolute", "--show-toplevel",
+		"--git-path", "objects", "--git-path", "index",
+		"--show-object-format", "HEAD", NULL
+	};
+	g_autoptr(GitView) view = g_new0(GitView, 1);
+	g_autofree gchar *answer = NULL;
+	g_autofree gchar *head_path = NULL;
+	g_autofree gchar *config_path = NULL;
+	g_autofree gchar *refs = NULL;
+	g_autofree gchar *objects = NULL;
+	g_autofree gchar *config = NULL;
+	g_autofree gchar *head = NULL;
+	const gchar *format = "sha1";
+	g_auto(GStrv) lines = NULL;
+	gboolean truncated;
+
+	view->dir = g_dir_make_tmp("ai-glib-git-XXXXXX", NULL);
+	if (view->dir == NULL) return NULL;
+
+	if (git_capture(client, NULL, ask, 16384, 0, deadline, &answer, &truncated) &&
+	    !truncated)
+		lines = g_strsplit(answer, "\n", -1);
+
+	/* Five lines and the end; a path with a newline in it has no preview. */
+	if (lines != NULL && g_strv_length(lines) == 6 && *lines[5] == '\0' &&
+	    (g_str_equal(lines[3], "sha1") || g_str_equal(lines[3], "sha256")) &&
+	    strlen(lines[4]) >= 40 &&
+	    strspn(lines[4], "0123456789abcdef") == strlen(lines[4]))
+	{
+		view->toplevel = g_strdup(lines[0]);
+		view->objects = g_strdup(lines[1]);
+		view->index = g_strdup(lines[2]);
+		format = lines[3];
+		head = g_strconcat(lines[4], "\n", NULL);
+	}
+	else head = g_strdup("ref: refs/heads/none\n");
+
+	head_path = g_build_filename(view->dir, "HEAD", NULL);
+	config_path = g_build_filename(view->dir, "config", NULL);
+	refs = g_build_filename(view->dir, "refs", NULL);
+	objects = g_build_filename(view->dir, "objects", NULL);
+	config = g_strdup_printf("[core]\n\trepositoryformatversion = 1\n\tbare = false\n"
+	                         "[extensions]\n\tobjectformat = %s\n", format);
+	if (!g_file_set_contents(head_path, head, -1, NULL) ||
+	    !g_file_set_contents(config_path, config, -1, NULL) ||
+	    g_mkdir(refs, 0700) != 0 || g_mkdir(objects, 0700) != 0)
+		return NULL;
+	return g_steal_pointer(&view);
+}
+
+/*
+ * Capture a bounded diff once, at event receipt.  Never runs a program the
+ * working directory names (GitView), nor a shell.  A submodule is another
+ * repository with a configuration of its own, so none is looked into.
+ */
+static gboolean
+capture_diff(
+	AiCliClient   *client,
+	const GitView *view,
+	const gchar   *path,
+	gboolean       added,
+	gint64         deadline,
+	gchar        **patch,
+	gboolean      *truncated
+){
+	const gchar *argv[] = {
+		"git", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+		"diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
+		"--no-color", "--no-renames", "--unified=3",
+		added ? "--no-index" : "HEAD", "--", added ? "/dev/null" : path,
+		added ? path : NULL, NULL
+	};
+
+	*patch = NULL;
+	*truncated = FALSE;
+	if (!added && view->toplevel == NULL) return FALSE;
+	return git_capture(client, view, argv, CODEX_DIFF_MAX, added ? 1 : 0,
+	                   deadline, patch, truncated);
 }
 
 /* Codex exec reports paths and kinds, not edit hunks. Supplement successful
@@ -566,6 +1386,7 @@ capture_file_changes(AiCliClient *client, JsonObject *item)
 {
 	JsonArray *changes = ai_json_get_array(item, "changes");
 	gint64 deadline = g_get_monotonic_time() + G_USEC_PER_SEC;
+	g_autoptr(GitView) view = NULL;
 	guint i;
 
 	if (changes == NULL ||
@@ -581,10 +1402,12 @@ capture_file_changes(AiCliClient *client, JsonObject *item)
 
 		if (path == NULL || *path == '\0' ||
 		    ai_json_get_string(change, "diff", NULL) != NULL) continue;
-		if (!capture_diff(client, path, FALSE, deadline, &patch, &truncated))
+		if (view == NULL && (view = git_view_new(client, deadline)) == NULL)
+			return;
+		if (!capture_diff(client, view, path, FALSE, deadline, &patch, &truncated))
 		{
 			if (g_strcmp0(ai_json_get_string(change, "kind", NULL), "add") != 0 ||
-			    !capture_diff(client, path, TRUE, deadline, &patch, &truncated)) continue;
+			    !capture_diff(client, view, path, TRUE, deadline, &patch, &truncated)) continue;
 			added = TRUE;
 		}
 		json_object_set_string_member(change, "diff", patch);
@@ -630,7 +1453,15 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
     if (g_str_equal(type, "thread.started"))
     {
         const gchar *id = ai_json_get_string(obj, "thread_id", NULL);
+        const gchar *session = ai_cli_client_get_session_id(client);
+        gboolean resumed;
+
         if (id == NULL || !*id) goto malformed;
+        /* As build_argv() decides `resume`: by id, or --last with none. */
+        resumed = session != NULL && *session != '\0'
+            ? g_str_equal(session, id)
+            : AI_CODEX_CLI_CLIENT(client)->continue_session;
+        codex_run_begin(AI_CODEX_CLI_CLIENT(client), response, id, resumed);
         if (ai_cli_client_get_session_persistence(client))
             ai_cli_client_set_session_id(client, id);
     }
@@ -665,29 +1496,15 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
             ai_json_get_string(ai_json_get_object(obj, "error"), "message",
                                ai_json_get_string(obj, "message", NULL)));
 
+        /* Codex reports none here today; the turn's own if it does. */
+        codex_exec_usage(AI_CODEX_CLI_CLIENT(client), obj, response, events);
         g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION, "%s",
                     text != NULL ? text : "Codex turn failed");
         return FALSE;
     }
     else if (g_str_equal(type, "turn.completed"))
     {
-        JsonObject *u = ai_json_get_object(obj, "usage");
-        if (u != NULL)
-        {
-            gint input_tokens = usage_tokens(u, "input_tokens");
-            gint output_tokens = usage_tokens(u, "output_tokens");
-            gint64 cost = codex_cost_micros(ai_cli_client_get_model(client),
-                                            input_tokens, output_tokens);
-            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
-
-            ai_response_set_usage(response, usage);
-            /* -1, not 0, when the model has no published rate: zero would
-             * paint the turn as free. A priced model also lands on the
-             * response so a non-streaming caller sees the same figure. */
-            if (cost >= 0)
-                ai_response_set_cost_micros(response, cost);
-            g_ptr_array_add(events, ai_event_new_usage(usage, cost));
-        }
+        codex_exec_usage(AI_CODEX_CLI_CLIENT(client), obj, response, events);
         ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
     }
     else if (g_str_has_prefix(type, "item."))
@@ -711,14 +1528,18 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
             }
         }
         else if (g_str_equal(kind, "command_execution") || g_str_equal(kind, "file_change") ||
-                 g_str_equal(kind, "mcp_tool_call") || g_str_equal(kind, "web_search"))
+                 g_str_equal(kind, "mcp_tool_call") || g_str_equal(kind, "web_search") ||
+                 g_str_equal(kind, "tool_call"))
         {
             const gchar *id = ai_json_get_string(item, "id", NULL);
+            /* "tool_call" is every tool without a kind of its own; it names it. */
+            const gchar *name = g_str_equal(kind, "tool_call")
+                ? ai_json_get_string(item, "tool", kind) : kind;
             g_autoptr(AiToolUse) tool = NULL;
             if (id == NULL) goto malformed;
             if (completed && g_str_equal(kind, "file_change"))
                 capture_file_changes(client, item);
-            tool = ai_tool_use_new(id, kind, ai_json_get_node(obj, "item"));
+            tool = ai_tool_use_new(id, name, ai_json_get_node(obj, "item"));
             if (g_str_equal(type, "item.started"))
                 g_ptr_array_add(events, ai_event_new_tool_started(tool));
             if (completed)
@@ -728,7 +1549,7 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
                 gboolean failed = g_strcmp0(ai_json_get_string(item, "status", ""), "failed") == 0 ||
                                   ai_json_get_int(item, "exit_code", 0) != 0 ||
                                   ai_json_get_node(item, "error") != NULL;
-                g_autoptr(AiToolResult) result = ai_tool_result_new_with_name(id, kind, output, failed);
+                g_autoptr(AiToolResult) result = ai_tool_result_new_with_name(id, name, output, failed);
                 g_ptr_array_add(events, ai_event_new_tool_finished(tool, result));
             }
         }
@@ -779,8 +1600,10 @@ parse_line(AiCliClient *client, const gchar *line, AiResponse *response,
  * the parse error only when it said nothing.
  */
 static void
-set_unfinished_error(AiCodexCliClient *self, GError **error)
+set_unfinished_error(AiCodexCliClient *self, AiResponse *response, GError **error)
 {
+    /* The response is dropped for the error; what it used is not. */
+    ai_cli_client_note_failed_usage(AI_CLI_CLIENT(self), response);
     if (self->last_error != NULL)
         g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION, "%s", self->last_error);
     else
@@ -798,11 +1621,15 @@ parse_output(AiCliClient *client, const gchar *json, GError **error)
     for (i = 0; lines[i] != NULL; i++)
     {
         g_autoptr(GPtrArray) events = g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
-        if (!parse_events(client, lines[i], response, events, error)) return NULL;
+        if (!parse_events(client, lines[i], response, events, error))
+        {
+            ai_cli_client_note_failed_usage(client, response);
+            return NULL;
+        }
     }
     if (ai_response_get_stop_reason(response) != AI_STOP_REASON_END_TURN)
     {
-        set_unfinished_error(AI_CODEX_CLI_CLIENT(client), error);
+        set_unfinished_error(AI_CODEX_CLI_CLIENT(client), response, error);
         return NULL;
     }
     return g_steal_pointer(&response);
@@ -835,7 +1662,9 @@ finalize(GObject *object)
     g_strfreev(self->mcp_overrides);
     g_free(self->last_error);
     g_free(self->transport);
+    g_free(self->usage_file);
     g_clear_pointer(&self->pending_rpc, codex_rpc_free);
+    ai_cli_tools_off_clear(&self->tools_off);
     G_OBJECT_CLASS(ai_codex_cli_client_parent_class)->finalize(object);
 }
 
@@ -1283,6 +2112,8 @@ typedef struct
 
 	GHashTable *streamed_items;    /* item ids that already sent deltas */
 	gint64      input_tokens;
+	gint64      cost_micros;       /* summed per response; see codex_cost_micros() */
+	gboolean    cost_unknown;      /* a response could not be priced */
 	gint64      output_tokens;
 	gboolean    have_usage;
 } CodexRpc;
@@ -1525,6 +2356,8 @@ build_app_server_argv(AiCodexCliClient *self, const gchar *system_prompt)
 	self->turn_system_prompt = g_strdup(system_prompt);
 
 	arg(args, "codex");
+	if (!append_exclusive_mcp_args(self, args))
+		return NULL;
 	if (self->mcp_overrides != NULL)
 	{
 		guint i;
@@ -2077,6 +2910,19 @@ codex_handle_response(AiCodexCliClient *self, AiCliSteerChannel *channel,
 	}
 }
 
+/* Puts what the turn has used so far on @response.  Priced one response at
+ * a time as they came: the long-context rule is per request (VENTURE #838). */
+static void
+codex_rpc_usage(CodexRpc *rpc, AiResponse *response)
+{
+	g_autoptr(AiUsage) usage = ai_usage_new(
+		(gint)CLAMP(rpc->input_tokens, 0, G_MAXINT),
+		(gint)CLAMP(rpc->output_tokens, 0, G_MAXINT));
+
+	ai_response_set_usage(response, usage);
+	ai_response_set_cost_micros(response, rpc->cost_unknown ? -1 : rpc->cost_micros);
+}
+
 /*
  * codex_turn_completed:
  * @self: the Codex client
@@ -2106,16 +2952,10 @@ codex_turn_completed(AiCodexCliClient *self, AiCliSteerChannel *channel, CodexRp
 
 	if (rpc->have_usage)
 	{
-		gint input_tokens = (gint)CLAMP(rpc->input_tokens, 0, G_MAXINT);
-		gint output_tokens = (gint)CLAMP(rpc->output_tokens, 0, G_MAXINT);
-		gint64 cost = codex_cost_micros(ai_cli_client_get_model(AI_CLI_CLIENT(self)),
-		                                input_tokens, output_tokens);
-		g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
-
-		ai_response_set_usage(response, usage);
-		if (cost >= 0)
-			ai_response_set_cost_micros(response, cost);
-		g_ptr_array_add(events, ai_event_new_usage(usage, cost));
+		codex_rpc_usage(rpc, response);
+		g_ptr_array_add(events, ai_event_new_usage(
+			ai_response_get_usage(response),
+			ai_response_get_cost_micros(response)));
 	}
 
 	if (g_str_equal(status, "completed"))
@@ -2199,12 +3039,42 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 	else if (g_str_equal(method, "thread/tokenUsage/updated"))
 	{
 		JsonObject *last = ai_json_get_object(ai_json_get_object(params, "tokenUsage"), "last");
+		JsonObject *total = ai_json_get_object(ai_json_get_object(params, "tokenUsage"), "total");
+
+		/* Not needed here, where "last" is given; kept for a later exec turn
+		 * of the same thread, which is told the total alone. */
+		if (total != NULL && rpc->thread_id != NULL)
+		{
+			CodexTokens tokens = { 0, 0, 0, 0 };
+
+			tokens.input = usage_tokens(total, "inputTokens");
+			tokens.cached = usage_tokens(total, "cachedInputTokens");
+			tokens.cache_write = usage_tokens(total, "cacheWriteInputTokens");
+			tokens.output = usage_tokens(total, "outputTokens");
+			codex_totals_store(self, rpc->thread_id, &tokens);
+		}
 
 		if (last != NULL)
 		{
+			gint64 input = CLAMP(ai_json_get_int(last, "inputTokens", 0), 0, G_MAXINT);
+			gint64 cached = CLAMP(ai_json_get_int(last, "cachedInputTokens", 0), 0, G_MAXINT);
+			gint64 output = CLAMP(ai_json_get_int(last, "outputTokens", 0), 0, G_MAXINT);
+			/* "last" is one model response's usage, so it is priced as one
+			 * request, long-context tier included. */
+			gint64 cost = codex_cost_micros(ai_cli_client_get_model(AI_CLI_CLIENT(self)),
+			                                (gint)input, (gint)cached, (gint)output, TRUE);
+
 			rpc->have_usage = TRUE;
-			rpc->input_tokens += MAX(0, ai_json_get_int(last, "inputTokens", 0));
-			rpc->output_tokens += MAX(0, ai_json_get_int(last, "outputTokens", 0));
+			rpc->input_tokens += input;
+			rpc->output_tokens += output;
+			if (cost < 0)
+				rpc->cost_unknown = TRUE;
+			else
+				rpc->cost_micros = cost > G_MAXINT64 - rpc->cost_micros
+					? G_MAXINT64 : rpc->cost_micros + cost;
+			/* On the response as it comes: a turn that fails or is
+			 * cancelled from here on has used this much. */
+			codex_rpc_usage(rpc, response);
 		}
 	}
 	else if (g_str_equal(method, "error"))
@@ -2470,8 +3340,8 @@ codex_chat_sync(AiCliClient *client, GList *messages, GCancellable *cancellable,
 	}
 	if (ai_response_get_stop_reason(run.response) != AI_STOP_REASON_END_TURN)
 	{
+		set_unfinished_error(self, run.response, error);
 		g_object_unref(run.response);
-		set_unfinished_error(self, error);
 		return NULL;
 	}
 	return run.response;
@@ -2486,6 +3356,7 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
     object_class->set_property = set_property;
     object_class->finalize = finalize;
     cli->check_exit_status = TRUE;
+    cli->takes_images = TRUE;
     cli->endpoint_applied = endpoint_applied;
     ai_cli_client_class_set_endpoint_prepare(cli, codex_endpoint_prepare,
                                              ai_codex_cli_client_prepare_endpoint_finish);
@@ -2495,15 +3366,28 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
     cli->get_executable_path = get_executable;
     cli->build_argv = build_argv;
     /*
-     * can_disable_tools stays FALSE.  codex 0.164 has no switch that
-     * turns every tool off: its tools come from ~130 feature flags, the
-     * model catalog (apply_patch_tool_type) and MCP/plugin config, so a
-     * tools-off run would be a deny list of today's names that a new
-     * release silently outgrows -- with shell_tool, unified_exec,
-     * view_image and goals off and web_search disabled, apply_patch is
-     * still offered and no config key removes it.  --sandbox read-only
-     * still reads every file.  See docs/effort-tools-local.org.
+     * can_confine_tools stays FALSE (decided for VENTURE #431).  Codex can
+     * turn its shell off (features.shell_tool=false) but nothing removes
+     * apply_patch, which edits files on this machine, and its bubblewrap
+     * sandbox fences writes, not reads: workspace-write and read-only both
+     * still read every file the user can, ~/.ssh included.  Pinning
+     * writable_roots to a checkout would leave the agent editing the host
+     * checkout and reading the host, which is the thing confinement is
+     * for not doing.  Refused rather than half-confined.
      */
+    cli->confine_tools_refusal =
+        "codex has no switch that removes apply_patch, which edits files on "
+        "this machine, and its sandbox limits writes but still lets it read "
+        "every file the user can";
+    /*
+     * tools-disabled: a one-entry model catalog with no tool in it, plus
+     * --disable for the tools codex adds by itself (append_no_tools_args).
+     * Checked against codex 0.180.0 and a loopback Responses stub: the
+     * request offers no tool, and a call the model makes anyway is
+     * answered "unsupported call".  An older codex refuses --web-search
+     * and does not start.  See docs/effort-tools-local.org.
+     */
+    cli->can_disable_tools = TRUE;
     cli->build_stdin = build_stdin;
     cli->parse_json_output = parse_output;
     cli->parse_stream_line = parse_line;
@@ -2541,6 +3425,24 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
     properties[PROP_TRANSPORT] = g_param_spec_string("transport", "Transport",
         "exec (default) or app-server; app-server is steerable",
         AI_CODEX_CLI_TRANSPORT_EXEC, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+    /**
+     * AiCodexCliClient:usage-file:
+     *
+     * A file of this library's own, written with mode 0600, in which the
+     * running token total of each thread is kept.  codex exec reports a
+     * thread's total and not the turn's, so the first turn of a thread
+     * after the host restarted has no known usage without it.  %NULL (the
+     * default) keeps the totals for the life of the process only.
+     *
+     * Several clients of one process may share it; two processes may not.
+     * It is read and written where codex's output is, a few hundred bytes
+     * at each turn's start and end.
+     *
+     * Since: 0.28.0
+     */
+    properties[PROP_USAGE_FILE] = g_param_spec_string("usage-file", "Usage File",
+        "Keeps each thread's running token total across restarts; NULL for none",
+        NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
     /**
      * AiCodexCliClient:steer-timeout-ms:
      *
@@ -2586,7 +3488,7 @@ chat_finish(AiProvider *p, GAsyncResult *result, GError **error)
     {
         GError *local_error = NULL;
 
-        set_unfinished_error(AI_CODEX_CLI_CLIENT(p), &local_error);
+        set_unfinished_error(AI_CODEX_CLI_CLIENT(p), response, &local_error);
         ai_cli_limit_reclassify(AI_CLI_CLIENT(p), &local_error);
         g_propagate_error(error, local_error);
         return NULL;

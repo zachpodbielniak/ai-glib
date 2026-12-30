@@ -19,6 +19,8 @@ struct _AiUsage
 {
     gint input_tokens;
     gint output_tokens;
+    gint cache_read_tokens;   /* -1: not reported */
+    gint cache_write_tokens;  /* -1: not reported */
     gint ref_count;
 };
 
@@ -49,6 +51,8 @@ ai_usage_new(
     self = g_slice_new0(AiUsage);
     self->input_tokens = input_tokens;
     self->output_tokens = output_tokens;
+    self->cache_read_tokens = -1;
+    self->cache_write_tokens = -1;
     self->ref_count = 1;
 
     return self;
@@ -65,12 +69,17 @@ ai_usage_new(
 AiUsage *
 ai_usage_copy(const AiUsage *self)
 {
+    AiUsage *copy;
+
     if (self == NULL)
     {
         return NULL;
     }
 
-    return ai_usage_new(self->input_tokens, self->output_tokens);
+    copy = ai_usage_new(self->input_tokens, self->output_tokens);
+    copy->cache_read_tokens = self->cache_read_tokens;
+    copy->cache_write_tokens = self->cache_write_tokens;
+    return copy;
 }
 
 /**
@@ -137,4 +146,64 @@ ai_usage_get_total_tokens(const AiUsage *self)
     g_return_val_if_fail(self != NULL, 0);
 
     return self->input_tokens + self->output_tokens;
+}
+
+/**
+ * ai_usage_set_cache_tokens:
+ * @self: an #AiUsage
+ * @read_tokens: input tokens read from the prompt cache, or -1 when the
+ *   provider did not say
+ * @write_tokens: input tokens written to the prompt cache, or -1 when the
+ *   provider did not say
+ *
+ * Records the prompt cache's part of a turn.
+ *
+ * Whether ai_usage_get_input_tokens() already includes these is the
+ * provider's own convention: Codex's input count includes its cached
+ * tokens, Claude's does not.
+ *
+ * Since: 0.26.0
+ */
+void
+ai_usage_set_cache_tokens(
+    AiUsage *self,
+    gint     read_tokens,
+    gint     write_tokens
+){
+    g_return_if_fail(self != NULL);
+
+    self->cache_read_tokens = MAX(read_tokens, -1);
+    self->cache_write_tokens = MAX(write_tokens, -1);
+}
+
+/**
+ * ai_usage_get_cache_read_tokens:
+ * @self: an #AiUsage
+ *
+ * Returns: input tokens read from the prompt cache, or -1 when unknown
+ *
+ * Since: 0.26.0
+ */
+gint
+ai_usage_get_cache_read_tokens(const AiUsage *self)
+{
+    g_return_val_if_fail(self != NULL, -1);
+
+    return self->cache_read_tokens;
+}
+
+/**
+ * ai_usage_get_cache_write_tokens:
+ * @self: an #AiUsage
+ *
+ * Returns: input tokens written to the prompt cache, or -1 when unknown
+ *
+ * Since: 0.26.0
+ */
+gint
+ai_usage_get_cache_write_tokens(const AiUsage *self)
+{
+    g_return_val_if_fail(self != NULL, -1);
+
+    return self->cache_write_tokens;
 }

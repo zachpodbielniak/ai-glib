@@ -385,6 +385,61 @@ test_fails_closed(void)
  * The protocol
  * ================================================================ */
 
+/*
+ * app-server prices cached input at its own rate too (VENTURE #833).
+ * Two usage updates: 100 input of which 60 cached, then 50 of which 40
+ * cached, with 10 and 4 output.  gpt-6-astra: fresh 50*10, cached
+ * 100*1, output 14*50 micro-dollars = 1300.  Priced all fresh it was
+ * 150*10 + 14*50 = 2200.
+ */
+#define CACHED_USAGE \
+    "send {'method':'item/completed','params':{'threadId':'thr-1','turnId':'turn-1','completedAtMs':3,'item':{'type':'agentMessage','id':'msg-1','text':'Hello'}}}\n" \
+    "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':100,'outputTokens':10,'cachedInputTokens':60,'reasoningOutputTokens':0,'totalTokens':110}}}}\n" \
+    "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':50,'outputTokens':4,'cachedInputTokens':40,'reasoningOutputTokens':0,'totalTokens':54}}}}\n"
+
+static void
+test_cached_input_priced(void)
+{
+    Fixture fx;
+    AiUsage *usage;
+
+    fixture_setup(&fx, HANDSHAKE CACHED_USAGE COMPLETED);
+    fixture_run(&fx);
+    g_assert_no_error(fx.stream_error);
+    usage = ai_response_get_usage(fx.response);
+    g_assert_nonnull(usage);
+    /* The count stays codex's, cached included. */
+    g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 150);
+    g_assert_cmpint(ai_response_get_cost_micros(fx.response), ==, 1300);
+    fixture_teardown(&fx);
+}
+
+/*
+ * app-server reports each model response's usage, so the long-context
+ * tier applies to the response it belongs to (VENTURE #838).  One
+ * response of 300000 input (100000 cached) and 1000 output is over the
+ * 272,000-token threshold: 200000*20 + 100000*2 + 1000*75 = 4275000.  One
+ * of 1000 input and 10 output is not: 1000*10 + 10*50 = 10500.  At the
+ * base rates throughout it was 2160500.
+ */
+#define LONG_USAGE \
+    "send {'method':'item/completed','params':{'threadId':'thr-1','turnId':'turn-1','completedAtMs':3,'item':{'type':'agentMessage','id':'msg-1','text':'Hello'}}}\n" \
+    "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':300000,'outputTokens':1000,'cachedInputTokens':100000,'reasoningOutputTokens':0,'totalTokens':301000}}}}\n" \
+    "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':1000,'outputTokens':10,'cachedInputTokens':0,'reasoningOutputTokens':0,'totalTokens':1010}}}}\n"
+
+static void
+test_long_context_priced(void)
+{
+    Fixture fx;
+
+    fixture_setup(&fx, HANDSHAKE LONG_USAGE COMPLETED);
+    fixture_run(&fx);
+    g_assert_no_error(fx.stream_error);
+    g_assert_cmpint(ai_usage_get_input_tokens(ai_response_get_usage(fx.response)), ==, 301000);
+    g_assert_cmpint(ai_response_get_cost_micros(fx.response), ==, 4285500);
+    fixture_teardown(&fx);
+}
+
 static void
 test_handshake_and_turn(void)
 {
@@ -482,6 +537,27 @@ test_resume_thread(void)
     g_assert_cmpstr(json_object_get_string_member(params, "threadId"), ==, "thr-old");
     g_assert_false(json_object_has_member(params, "ephemeral"));
     g_assert_cmpstr(ai_cli_client_get_session_id(AI_CLI_CLIENT(fx.client)), ==, "thr-1");
+    fixture_teardown(&fx);
+}
+
+/* codex has no such thread: an error of its own, so a caller can start over. */
+static void
+test_resume_gone(void)
+{
+    Fixture fx;
+
+    fixture_setup(&fx, "read\n"
+                  "send {'id':1,'result':{}}\n"
+                  "read\n"
+                  "read\n"
+                  "send {'id':2,'error':{'code':-32600,'message':'no rollout found for thread id thr-old'}}\n"
+                  "sleep 1\n");
+    ai_cli_client_set_session_persistence(AI_CLI_CLIENT(fx.client), TRUE);
+    ai_cli_client_set_session_id(AI_CLI_CLIENT(fx.client), "thr-old");
+    fixture_run(&fx);
+
+    g_assert_null(fx.response);
+    g_assert_error(fx.stream_error, AI_ERROR, AI_ERROR_SESSION_NOT_FOUND);
     fixture_teardown(&fx);
 }
 
@@ -665,6 +741,51 @@ test_failures_are_classified(void)
                   "send {'id':2,'error':{'code':-32600,'message':'no rollout found for thread id thr-old'}}\n"
                   "sleep 1\n",
                   AI_ERROR_CLI_EXECUTION, "no rollout found");
+}
+
+/*
+ * A turn that fails, or never ends, after codex named what its responses
+ * used: the client says so, and the next turn that succeeds clears it.
+ */
+static void
+test_failed_turn_usage(void)
+{
+    const gchar *endings[] = {
+        "send {'method':'turn/completed','params':{'threadId':'thr-1','turn':{'id':'turn-1','items':[],'status':'failed','error':{'message':'the model broke'}}}}\n"
+        "eof\n",
+        "sleep 1\n",
+        NULL
+    };
+    guint i;
+
+    for (i = 0; endings[i] != NULL; i++)
+    {
+        g_autofree gchar *script = g_strconcat(HANDSHAKE ANSWER, endings[i], NULL);
+        g_autoptr(AiUsage) usage = NULL;
+        gint64 cost = 0;
+        Fixture fx;
+
+        fixture_setup(&fx, script);
+        g_assert_null(ai_cli_client_steal_failed_usage(AI_CLI_CLIENT(fx.client), NULL));
+        fixture_run(&fx);
+        g_assert_null(fx.response);
+        usage = ai_cli_client_steal_failed_usage(AI_CLI_CLIENT(fx.client), &cost);
+        g_assert_nonnull(usage);
+        g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 5);
+        g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 7);
+        g_assert_cmpint(cost, ==, 400);
+        fixture_teardown(&fx);
+    }
+
+    {
+        Fixture fx;
+
+        fixture_setup(&fx, PLAIN_TURN);
+        fixture_run(&fx);
+        g_assert_no_error(fx.stream_error);
+        g_assert_null(ai_cli_client_steal_failed_usage(AI_CLI_CLIENT(fx.client), NULL));
+        fixture_teardown(&fx);
+    }
 }
 
 /* ================================================================
@@ -855,7 +976,10 @@ main(int argc, char *argv[])
     g_test_add_func("/ai-glib/codex-app-server/exec-is-the-default", test_exec_is_the_default);
     g_test_add_func("/ai-glib/codex-app-server/fails-closed", test_fails_closed);
     g_test_add_func("/ai-glib/codex-app-server/handshake-and-turn", test_handshake_and_turn);
+    g_test_add_func("/ai-glib/codex-app-server/cached-input-priced", test_cached_input_priced);
+    g_test_add_func("/ai-glib/codex-app-server/long-context-priced", test_long_context_priced);
     g_test_add_func("/ai-glib/codex-app-server/resume-thread", test_resume_thread);
+    g_test_add_func("/ai-glib/codex-app-server/resume-gone", test_resume_gone);
     g_test_add_func("/ai-glib/codex-app-server/config-overrides", test_config_overrides);
     g_test_add_func("/ai-glib/codex-app-server/tool-items", test_tool_items);
     g_test_add_func("/ai-glib/codex-app-server/sync-path", test_sync_path);
@@ -863,6 +987,8 @@ main(int argc, char *argv[])
     g_test_add_func("/ai-glib/codex-app-server/approvals-accepted-when-skipping",
                     test_approvals_accepted_when_skipping);
     g_test_add_func("/ai-glib/codex-app-server/failures-are-classified", test_failures_are_classified);
+    g_test_add_func("/codex-app-server/failed-turn-usage",
+                    test_failed_turn_usage);
     g_test_add_func("/ai-glib/codex-app-server/steer/delivered", test_steer_delivered);
     g_test_add_func("/ai-glib/codex-app-server/steer/turn-mismatch", test_steer_turn_mismatch);
     g_test_add_func("/ai-glib/codex-app-server/steer/no-active-turn", test_steer_no_active_turn);

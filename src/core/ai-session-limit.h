@@ -75,6 +75,10 @@ gboolean ai_session_limit_looks_synthetic(const gchar *model,
  * limit as though it had no reset at all, which is what a refusal here
  * would mean downstream.
  *
+ * On the hour the minutes are left out ("resets 1am"), and a reset more
+ * than a day away carries its date, with a year when it is not this one:
+ * "resets Dec 29, 1:30am (Zone)", "resets Jan 1, 2027, 1pm (Zone)".
+ *
  * The other CLIs say the same thing other ways, and each is read too:
  *
  * - a clock with no zone after "try again at" ("Try again at 3:45 PM.",

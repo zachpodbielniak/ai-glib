@@ -42,12 +42,19 @@
 #include "config.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <glib/gstdio.h>
+#if defined(SYS_openat2)
+#include <linux/openat2.h>
+#endif
 
 #include "providers/ai-acp-client.h"
+#include "providers/ai-acp-fs-private.h"
 #include "core/ai-cli-client-private.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
@@ -191,7 +198,7 @@ typedef struct
 	gint64             input_tokens;
 	gint64             output_tokens;
 	gboolean           have_usage;
-	gint64             cost_micros; /* -1 while unknown */
+	gint64             session_cost_micros; /* the session's running total; -1 while unknown */
 } AcpRun;
 
 static void
@@ -224,7 +231,7 @@ acp_run_new(void)
 	run->mcp_skipped = g_ptr_array_new_with_free_func(g_free);
 	run->text = g_string_new(NULL);
 	run->tools = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_tool_free);
-	run->cost_micros = -1;
+	run->session_cost_micros = -1;
 	return run;
 }
 
@@ -1262,7 +1269,13 @@ acp_session_update(AcpRun *run, JsonObject *params, AiResponse *response,
 	}
 	else if (g_str_equal(kind, "usage_update"))
 	{
-		/* {used, size, cost?: {amount, currency}}: only a dollar cost is kept. */
+		/*
+		 * {used, size, cost?: {amount, currency}}: only a dollar cost is
+		 * kept.  ACP defines cost as the *cumulative* cost of the session,
+		 * not of this turn (VENTURE #825), so it is the session total:
+		 * stored as the turn's cost, a caller adding up turns counted every
+		 * earlier turn again on each later one.
+		 */
 		JsonObject *cost = ai_json_get_object(update, "cost");
 
 		if (cost != NULL && g_strcmp0(ai_json_get_string(cost, "currency", NULL), "USD") == 0)
@@ -1272,7 +1285,7 @@ acp_session_update(AcpRun *run, JsonObject *params, AiResponse *response,
 
 			/* Rounded here; a clamped figure has nothing to round. */
 			if (micros >= 0)
-				run->cost_micros = micros < G_MAXINT64 ?
+				run->session_cost_micros = micros < G_MAXINT64 ?
 					(gint64)(amount * 1000000.0 + 0.5) : micros;
 		}
 	}
@@ -1320,10 +1333,11 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
 		                                          (gint)CLAMP(run->output_tokens, 0, G_MAXINT));
 
 		ai_response_set_usage(response, counted);
-		g_ptr_array_add(events, ai_event_new_usage(counted, run->cost_micros));
+		/* -1: the agent states the session's total, never the turn's. */
+		g_ptr_array_add(events, ai_event_new_usage(counted, -1));
 	}
-	if (run->cost_micros >= 0)
-		ai_response_set_cost_micros(response, run->cost_micros);
+	if (run->session_cost_micros >= 0)
+		ai_response_set_session_cost_micros(response, run->session_cost_micros);
 
 	if (failure != NULL)
 		acp_failure(failure, "session/prompt", &run->outcome);
@@ -1374,9 +1388,12 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
  * (file-system); `.` and `..` are folded lexically, then the deepest part
  * that exists is resolved through its symlinks and the rest appended, so
  * neither `..` nor a link can lead outside the session's cwd (realpath'd
- * when the run was planned).  The answer is the resolved path, which is
- * what is then read or replaced.  @root and @cwd are copies: this runs
- * on a worker and does not touch the run (VENTURE #322).
+ * when the run was planned).  The answer is the resolved path.  It is a
+ * check by name, and the agent runs meanwhile, so the file is then read
+ * or replaced through a descriptor of @root, resolving beneath it
+ * (ai_acp_fs_read_beneath(), VENTURE #913), never by this name.  @root
+ * and @cwd are copies: this runs on a worker and does not touch the run
+ * (VENTURE #322).
  *
  * Returns: (transfer full) (nullable): the confined path
  */
@@ -1449,6 +1466,303 @@ acp_confine(const gchar *root, const gchar *cwd, const gchar *path,
 	return (gchar *)g_steal_pointer(&full);
 }
 
+/*
+ * acp_open_beneath:
+ * @root_fd: a descriptor of the session directory
+ * @relative: a path below it, with no `.` or `..` parts
+ * @flags: open(2) flags
+ * @mode: the mode for O_CREAT
+ *
+ * Opens @relative resolving every component beneath @root_fd, so a
+ * symlink the agent planted after acp_confine() checked the name cannot
+ * lead out (VENTURE #913).  openat2(RESOLVE_BENEATH) follows a link that
+ * stays inside, as the check does.  Where the kernel or a seccomp filter
+ * lacks openat2, each component is opened with O_NOFOLLOW instead, which
+ * refuses every link: stricter, never looser.
+ *
+ * Returns: a descriptor, or -1 with errno set
+ */
+static gint
+acp_open_beneath(gint root_fd, const gchar *relative, gint flags, mode_t mode)
+{
+	g_auto(GStrv) parts = NULL;
+	gint dir_fd;
+	guint i;
+	guint n;
+
+#if defined(SYS_openat2)
+	{
+		struct open_how how;
+		long fd;
+
+		memset(&how, 0, sizeof(how));
+		how.flags = (guint64)(flags | O_CLOEXEC);
+		how.mode = (flags & O_CREAT) != 0 ? (guint64)mode : 0;
+		how.resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS;
+		fd = syscall(SYS_openat2, root_fd, relative, &how, sizeof(how));
+		if (fd >= 0 || (errno != ENOSYS && errno != EPERM))
+			return (gint)fd;
+	}
+#endif
+
+	/* component by component, following no link at all */
+	parts = g_strsplit(relative, "/", -1);
+	n = g_strv_length(parts);
+	dir_fd = dup(root_fd);
+	if (dir_fd < 0)
+		return -1;
+	for (i = 0; i < n; i++)
+	{
+		gint next;
+		gboolean last = (i + 1 == n);
+
+		if (g_str_equal(parts[i], "..") || (parts[i][0] == '\0' && n > 1))
+		{
+			close(dir_fd);
+			errno = EXDEV;
+			return -1;
+		}
+		if (g_str_equal(parts[i], ".") || parts[i][0] == '\0')
+		{
+			if (!last)
+				continue;
+			next = openat(dir_fd, ".", flags | O_CLOEXEC, mode);
+		}
+		else if (last)
+			next = openat(dir_fd, parts[i], flags | O_CLOEXEC | O_NOFOLLOW, mode);
+		else
+			next = openat(dir_fd, parts[i],
+			              O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		close(dir_fd);
+		if (next < 0)
+			return -1;
+		dir_fd = next;
+	}
+	return dir_fd;
+}
+
+gchar *
+ai_acp_fs_read_beneath(const gchar *root, const gchar *relative,
+                       gsize max_bytes, gsize *length, GError **error)
+{
+	g_autoptr(GByteArray) bytes = NULL;
+	struct stat st;
+	gint root_fd;
+	gint fd;
+	gint saved;
+
+	root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (root_fd < 0)
+	{
+		saved = errno;
+		g_set_error(error, AI_ERROR, AI_ERROR_PERMISSION_DENIED,
+		            "%s: %s", root, g_strerror(saved));
+		return NULL;
+	}
+	/* O_NONBLOCK: a fifo swapped in must not hold the worker */
+	fd = acp_open_beneath(root_fd, relative, O_RDONLY | O_NOCTTY | O_NONBLOCK, 0);
+	saved = errno;
+	close(root_fd);
+	if (fd < 0)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_PERMISSION_DENIED,
+		            "%s/%s: %s", root, relative, g_strerror(saved));
+		return NULL;
+	}
+
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (gsize)st.st_size > max_bytes)
+	{
+		close(fd);
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "%s/%s is not a regular file of at most %" G_GSIZE_FORMAT " bytes",
+		            root, relative, max_bytes);
+		return NULL;
+	}
+
+	/* read to the cap plus one, so a file that grew is still refused */
+	bytes = g_byte_array_sized_new((guint)st.st_size + 1);
+	for (;;)
+	{
+		guint8 buffer[65536];
+		gssize got = read(fd, buffer, sizeof(buffer));
+
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got < 0)
+		{
+			saved = errno;
+			close(fd);
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			            "%s/%s: %s", root, relative, g_strerror(saved));
+			return NULL;
+		}
+		if (got == 0)
+			break;
+		g_byte_array_append(bytes, buffer, (guint)got);
+		if (bytes->len > max_bytes)
+		{
+			close(fd);
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			            "%s/%s is not a regular file of at most %" G_GSIZE_FORMAT " bytes",
+			            root, relative, max_bytes);
+			return NULL;
+		}
+	}
+	close(fd);
+
+	if (length != NULL)
+		*length = bytes->len;
+	g_byte_array_append(bytes, (const guint8 *)"", 1);
+	return (gchar *)g_byte_array_free(g_steal_pointer(&bytes), FALSE);
+}
+
+/*
+ * acp_mkdirs_beneath:
+ *
+ * Creates each missing directory of @relative_dir below @root_fd.
+ * mkdirat() never follows a link in its last component, and each parent
+ * is reached through acp_open_beneath(), so no directory is made outside.
+ */
+static gboolean
+acp_mkdirs_beneath(gint root_fd, const gchar *relative_dir)
+{
+	g_auto(GStrv) parts = g_strsplit(relative_dir, "/", -1);
+	g_autoptr(GString) prefix = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; parts[i] != NULL; i++)
+	{
+		gint parent_fd;
+		gint made;
+
+		if (parts[i][0] == '\0' || g_str_equal(parts[i], "."))
+			continue;
+		parent_fd = prefix->len == 0
+			? dup(root_fd)
+			: acp_open_beneath(root_fd, prefix->str, O_RDONLY | O_DIRECTORY, 0);
+		if (parent_fd < 0)
+			return FALSE;
+		made = mkdirat(parent_fd, parts[i], 0755);
+		close(parent_fd);
+		if (made != 0 && errno != EEXIST)
+			return FALSE;
+		if (prefix->len > 0)
+			g_string_append_c(prefix, '/');
+		g_string_append(prefix, parts[i]);
+	}
+	return TRUE;
+}
+
+gboolean
+ai_acp_fs_write_beneath(const gchar *root, const gchar *relative,
+                        const gchar *content, GError **error)
+{
+	g_autofree gchar *dir = g_path_get_dirname(relative);
+	g_autofree gchar *base = g_path_get_basename(relative);
+	g_autofree gchar *temp = NULL;
+	gsize length = strlen(content);
+	gsize written = 0;
+	gint root_fd;
+	gint dir_fd = -1;
+	gint fd = -1;
+	gint saved = 0;
+	guint attempt;
+
+	if (g_str_equal(base, ".") || g_str_equal(base, "..") || g_str_equal(base, "/"))
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "%s/%s is not a file name", root, relative);
+		return FALSE;
+	}
+
+	root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (root_fd < 0)
+	{
+		saved = errno;
+		g_set_error(error, AI_ERROR, AI_ERROR_PERMISSION_DENIED,
+		            "%s: %s", root, g_strerror(saved));
+		return FALSE;
+	}
+	if (acp_mkdirs_beneath(root_fd, dir))
+		dir_fd = acp_open_beneath(root_fd, dir, O_RDONLY | O_DIRECTORY, 0);
+	saved = errno;
+	close(root_fd);
+	if (dir_fd < 0)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_PERMISSION_DENIED,
+		            "%s/%s: %s", root, dir, g_strerror(saved));
+		return FALSE;
+	}
+
+	/* a temporary file of our own beside the target, never one of theirs */
+	for (attempt = 0; attempt < 64 && fd < 0; attempt++)
+	{
+		g_free(temp);
+		temp = g_strdup_printf(".%s.%08x", base, g_random_int());
+		fd = openat(dir_fd, temp,
+		            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+		if (fd < 0 && errno != EEXIST)
+			break;
+	}
+	if (fd < 0)
+	{
+		saved = errno;
+		close(dir_fd);
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "%s/%s: %s", root, relative, g_strerror(saved));
+		return FALSE;
+	}
+
+	saved = 0;
+	while (written < length)
+	{
+		gssize put = write(fd, content + written, length - written);
+
+		if (put < 0 && errno == EINTR)
+			continue;
+		if (put < 0)
+		{
+			saved = errno;
+			break;
+		}
+		written += (gsize)put;
+	}
+	if (written == length && fsync(fd) != 0)
+		saved = errno;
+	if (close(fd) != 0 && saved == 0)
+		saved = errno;
+
+	/* rename replaces a link of that name; it never writes through one */
+	if (saved == 0 && renameat(dir_fd, temp, dir_fd, base) != 0)
+		saved = errno;
+	if (saved != 0)
+	{
+		unlinkat(dir_fd, temp, 0);
+		close(dir_fd);
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "%s/%s: %s", root, relative, g_strerror(saved));
+		return FALSE;
+	}
+	close(dir_fd);
+	return TRUE;
+}
+
+/*
+ * acp_relative_to_root:
+ *
+ * The part of @full, an acp_confine() answer, below @root.
+ */
+static const gchar *
+acp_relative_to_root(const gchar *root, const gchar *full)
+{
+	gsize skip;
+
+	if (g_str_equal(full, root))
+		return ".";
+	skip = g_str_equal(root, "/") ? 1 : strlen(root) + 1;
+	return full + skip;
+}
+
 /* fs/read_text_file {path, line?, limit?} -> {content}; line is 1-based. */
 static JsonNode *
 acp_read_file(const gchar *root, const gchar *cwd, const gchar *asked,
@@ -1458,7 +1772,6 @@ acp_read_file(const gchar *root, const gchar *cwd, const gchar *asked,
 	g_autofree gchar *contents = NULL;
 	g_autoptr(JsonBuilder) builder = NULL;
 	g_autoptr(GString) slice = NULL;
-	GStatBuf st;
 	gsize length = 0;
 	const gchar *p;
 	gint64 at = 1;
@@ -1466,13 +1779,10 @@ acp_read_file(const gchar *root, const gchar *cwd, const gchar *asked,
 
 	if (path == NULL)
 		return NULL;
-	if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > ACP_FILE_MAX)
-	{
-		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-		            "%s is not a regular file of at most %d bytes", path, ACP_FILE_MAX);
-		return NULL;
-	}
-	if (!g_file_get_contents(path, &contents, &length, error))
+	/* opened beneath the session directory, not by the name just checked */
+	contents = ai_acp_fs_read_beneath(root, acp_relative_to_root(root, path),
+	                                  ACP_FILE_MAX, &length, error);
+	if (contents == NULL)
 		return NULL;
 	if (length > ACP_FILE_MAX || !g_utf8_validate(contents, (gssize)length, NULL) ||
 	    strlen(contents) != length)
@@ -1513,7 +1823,6 @@ acp_write_file(const gchar *root, const gchar *cwd, const gchar *asked,
                const gchar *content, GError **error)
 {
 	g_autofree gchar *path = NULL;
-	g_autofree gchar *parent = NULL;
 	JsonNode *empty;
 
 	if (content == NULL || strlen(content) > ACP_FILE_MAX)
@@ -1525,14 +1834,9 @@ acp_write_file(const gchar *root, const gchar *cwd, const gchar *asked,
 	path = acp_confine(root, cwd, asked, FALSE, error);
 	if (path == NULL)
 		return NULL;
-	parent = g_path_get_dirname(path);
-	if (g_mkdir_with_parents(parent, 0755) != 0)
-	{
-		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-		            "%s: %s", parent, g_strerror(errno));
-		return NULL;
-	}
-	if (!g_file_set_contents(path, content, -1, error))
+	/* made and replaced beneath the session directory, not by name */
+	if (!ai_acp_fs_write_beneath(root, acp_relative_to_root(root, path),
+	                             content, error))
 		return NULL;
 
 	empty = json_node_new(JSON_NODE_OBJECT);
@@ -2543,6 +2847,14 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	cli->get_executable_path = get_executable;
 	cli->build_argv = build_argv;
 	/*
+	 * can_confine_tools stays FALSE for the reason tools off does: an ACP
+	 * agent runs its own tools in its own process, and the protocol has
+	 * no way to ask it for fewer.
+	 */
+	cli->confine_tools_refusal =
+		"an ACP agent runs its own tools in its own process, and the "
+		"protocol has no way to ask it not to";
+	/*
 	 * can_disable_tools stays FALSE.  The client can advertise no fs or
 	 * terminal capability, refuse every session/request_permission and
 	 * pass no MCP server, but an ACP agent runs its own tools in its own
@@ -2564,8 +2876,12 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	cli->check_exit_status = TRUE;
 	/* Unknown per agent; nothing in ACP v1 says whether it searches tools. */
 	cli->searches_tools = FALSE;
+	/* The agent has the last word: promptCapabilities.image. */
+	cli->takes_images = TRUE;
 	/* Where an agent keeps its login is the agent's business. */
 	cli->config_dir_env = NULL;
+	/* The agent's own choice of name, and only ever a JSON string. */
+	cli->session_id_is_text = TRUE;
 	ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), ACP_CLI_NAME, acp_limit_patterns);
 
 	/**

@@ -64,13 +64,12 @@ test_tmux_session_argv_plain_fresh(void)
     g_assert_cmpstr(AT(argv, 8), ==, "/work");
     g_assert_cmpstr(AT(argv, 9), ==, "--");
     g_assert_cmpstr(AT(argv, 10), ==, "/usr/bin/claude");
-    g_assert_cmpstr(AT(argv, 11), ==, "--session-id");
-    g_assert_cmpstr(AT(argv, 12), ==, "SID");
-    g_assert_cmpstr(AT(argv, 13), ==, "--settings");
-    g_assert_cmpstr(AT(argv, 14), ==, "/tmp/settings.json");
-    g_assert_cmpstr(AT(argv, 15), ==, "--model");
-    g_assert_cmpstr(AT(argv, 16), ==, "sonnet");
-    g_assert_null(g_ptr_array_index(argv, 17));
+    g_assert_cmpstr(AT(argv, 11), ==, "--session-id=SID");
+    g_assert_cmpstr(AT(argv, 12), ==, "--settings");
+    g_assert_cmpstr(AT(argv, 13), ==, "/tmp/settings.json");
+    g_assert_cmpstr(AT(argv, 14), ==, "--model");
+    g_assert_cmpstr(AT(argv, 15), ==, "sonnet");
+    g_assert_null(g_ptr_array_index(argv, 16));
 }
 
 /*
@@ -226,12 +225,11 @@ test_tmux_session_argv_ollama_fresh(void)
     g_assert_cmpstr(AT(argv, 13), ==, "--model");
     g_assert_cmpstr(AT(argv, 14), ==, "glm-5.2:cloud");
     g_assert_cmpstr(AT(argv, 15), ==, "--");
-    g_assert_cmpstr(AT(argv, 16), ==, "--session-id");
-    g_assert_cmpstr(AT(argv, 17), ==, "SID");
-    g_assert_cmpstr(AT(argv, 18), ==, "--settings");
-    g_assert_cmpstr(AT(argv, 19), ==, "/tmp/settings.json");
+    g_assert_cmpstr(AT(argv, 16), ==, "--session-id=SID");
+    g_assert_cmpstr(AT(argv, 17), ==, "--settings");
+    g_assert_cmpstr(AT(argv, 18), ==, "/tmp/settings.json");
     /* No claude --model after the wrapper. */
-    g_assert_null(g_ptr_array_index(argv, 20));
+    g_assert_null(g_ptr_array_index(argv, 19));
 
     if (old_ollama != NULL)
         g_setenv("OLLAMA_PATH", old_ollama, TRUE);
@@ -252,8 +250,7 @@ test_tmux_session_argv_ollama_resume(void)
 
     g_assert_cmpstr(AT(argv, 10), ==, "ollama");
     g_assert_cmpstr(AT(argv, 15), ==, "--");
-    g_assert_cmpstr(AT(argv, 16), ==, "--resume");
-    g_assert_cmpstr(AT(argv, 17), ==, "SID");
+    g_assert_cmpstr(AT(argv, 16), ==, "--resume=SID");
 
     if (old_ollama != NULL)
         g_setenv("OLLAMA_PATH", old_ollama, TRUE);
@@ -336,7 +333,10 @@ tmux_models_done(GObject *source, GAsyncResult *result, gpointer data)
 {
     const gchar *expected[] = {
         "fable", "opus", "sonnet", "haiku",
-        "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5"
+        "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+        "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+        "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5",
+        "claude-haiku-5-5"
     };
     g_autoptr(GError) error = NULL;
     GList *models = ai_provider_list_models_finish(AI_PROVIDER(source), result, &error);
@@ -637,21 +637,22 @@ test_encode_cwd_double_slash(void)
 }
 
 static void
-test_encode_cwd_dots_and_dashes_passthrough(void)
+test_encode_cwd_punctuation(void)
 {
-    /* Non-slash characters are byte-copied verbatim. */
+    /* Claude replaces these too; looking for the path with only its
+     * slashes replaced never found the transcript of ~/.dotfiles. */
     g_autofree gchar *out;
-    out = ai_claude_tmux_client_encode_cwd("/home/.config/my-app");
-    g_assert_cmpstr(out, ==, "-home-.config-my-app");
+    out = ai_claude_tmux_client_encode_cwd("/home/.config/my-app_2 b");
+    g_assert_cmpstr(out, ==, "-home--config-my-app-2-b");
 }
 
 static void
-test_encode_cwd_unicode_passthrough(void)
+test_encode_cwd_unicode(void)
 {
-    /* UTF-8 in directory names passes through unchanged. */
+    /* One dash a character, not one a byte; two for a surrogate pair. */
     g_autofree gchar *out;
-    out = ai_claude_tmux_client_encode_cwd("/home/\xC3\xA9");
-    g_assert_cmpstr(out, ==, "-home-\xC3\xA9");
+    out = ai_claude_tmux_client_encode_cwd("/home/\xC3\xA9/\xF0\x9F\x98\x80");
+    g_assert_cmpstr(out, ==, "-home-----");
 }
 
 /* ================================================================== */
@@ -906,6 +907,28 @@ test_parse_jsonl_simple(void)
 
     /* No cost field in the fixture. */
     g_assert_cmpfloat(cost, ==, 0.0);
+}
+
+/*
+ * With no model given, the transcript names the one that answered, and a
+ * line Claude Code made up itself is not one (VENTURE #1082).
+ */
+static void
+test_parse_jsonl_model_is_the_answering_one(void)
+{
+    g_autofree gchar *text = g_strconcat(
+        VALID_TRANSCRIPT_SIMPLE,
+        "{\"type\":\"assistant\",\"sessionId\":\"abc\","
+            "\"message\":{\"role\":\"assistant\","
+            "\"model\":\"<synthetic>\",\"content\":["
+            "{\"type\":\"text\",\"text\":\"API Error\"}]}}\n", NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(AiResponse) r = NULL;
+    gdouble cost = 0.0;
+
+    r = ai_claude_tmux_client_parse_jsonl(text, NULL, &cost, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(ai_response_get_model(r), ==, "claude-opus-4-7");
 }
 
 static void
@@ -2060,9 +2083,9 @@ main(int argc, char *argv[])
     g_test_add_func("/claude-tmux/encode-cwd/double-slash",
                     test_encode_cwd_double_slash);
     g_test_add_func("/claude-tmux/encode-cwd/dots-and-dashes",
-                    test_encode_cwd_dots_and_dashes_passthrough);
+                    test_encode_cwd_punctuation);
     g_test_add_func("/claude-tmux/encode-cwd/unicode",
-                    test_encode_cwd_unicode_passthrough);
+                    test_encode_cwd_unicode);
 
     /* continue-session */
     g_test_add_func("/claude-tmux/continue-session/picks-newest",
@@ -2088,6 +2111,8 @@ main(int argc, char *argv[])
     g_test_add_func("/claude-tmux/parse/simple", test_parse_jsonl_simple);
     g_test_add_func("/claude-tmux/parse/explicit-model-override",
                     test_parse_jsonl_explicit_model_override);
+    g_test_add_func("/claude-tmux/parse-jsonl/model-is-the-answering-one",
+                    test_parse_jsonl_model_is_the_answering_one);
     g_test_add_func("/claude-tmux/parse/no-assistant",
                     test_parse_jsonl_no_assistant);
     g_test_add_func("/claude-tmux/parse/empty", test_parse_jsonl_empty);

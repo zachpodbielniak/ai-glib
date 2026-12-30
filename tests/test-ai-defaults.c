@@ -791,7 +791,7 @@ test_native_history(Box *box, gconstpointer data)
 	argv = box_read(box, "grok.argv");
 	g_assert_null(strstr(sent, "previous question"));
 	g_assert_nonnull(strstr(sent, "new prompt"));
-	g_assert_nonnull(strstr(argv, "--resume\nlatest\n"));
+	g_assert_nonnull(strstr(argv, "--resume=latest\n"));
 	g_assert_cmpint(run_box(box, TRUE, explicit_id, NULL, NULL), ==, 0);
 	g_assert_nonnull(strstr(box->out, "older question"));
 	g_assert_null(strstr(box->out, "previous question"));
@@ -1114,7 +1114,7 @@ test_claude_native_history(Box *box, gconstpointer data)
 	g_assert_nonnull(strstr(box->out, "previous answer"));
 	g_assert_null(strstr(box->out, "older question"));
 	argv = box_read(box, "claude.argv");
-	g_assert_nonnull(strstr(argv, "--resume\nlatest\n"));
+	g_assert_nonnull(strstr(argv, "--resume=latest\n"));
 	g_assert_cmpint(run_box(box, TRUE, fresh, NULL, NULL), ==, 0);
 	g_assert_null(strstr(box->out, "previous question"));
 
@@ -1169,7 +1169,7 @@ test_cursor_native_history(Box *box, gconstpointer data)
 	g_assert_nonnull(strstr(box->out, "previous answer"));
 	g_assert_null(strstr(box->out, "older question"));
 	argv = box_read(box, "cursor.argv");
-	g_assert_nonnull(strstr(argv, "--resume\nlatest\n"));
+	g_assert_nonnull(strstr(argv, "--resume=latest\n"));
 	g_assert_cmpint(run_box(box, TRUE, fresh, NULL, NULL), ==, 0);
 	g_assert_null(strstr(box->out, "previous question"));
 
@@ -1205,7 +1205,7 @@ test_opencode_native_history(Box *box, gconstpointer data)
 	g_assert_nonnull(strstr(box->out, "previous answer"));
 	g_assert_null(strstr(box->out, "older question"));
 	argv = box_read(box, "opencode.argv");
-	g_assert_nonnull(strstr(argv, "--session\nlatest\n"));
+	g_assert_nonnull(strstr(argv, "--session=latest\n"));
 	g_assert_cmpint(run_box(box, TRUE, fresh, NULL, NULL), ==, 0);
 	g_assert_null(strstr(box->out, "previous question"));
 
@@ -1251,7 +1251,7 @@ test_agy_native_history(Box *box, gconstpointer data)
 	g_assert_nonnull(strstr(box->out, "previous answer"));
 	g_assert_null(strstr(box->out, "older question"));
 	argv = box_read(box, "agy.argv");
-	g_assert_nonnull(strstr(argv, "--conversation\nlatest\n"));
+	g_assert_nonnull(strstr(argv, "--conversation=latest\n"));
 	g_assert_cmpint(run_box(box, TRUE, fresh, NULL, NULL), ==, 0);
 	g_assert_null(strstr(box->out, "previous question"));
 

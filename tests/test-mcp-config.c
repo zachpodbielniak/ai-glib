@@ -21,7 +21,8 @@ static const gchar *SERVERS_JSON =
 	"\"clawtilla\":{\"command\":\"/usr/bin/clawtilla-mcp-server\","
 	"\"args\":[\"--agent\",\"a b\",\"--token-file\",\"/s/t\"]},"
 	"\"secret-api\":{\"command\":\"api-mcp\",\"env\":{\"API_TOKEN\":\"s3cret\"}},"
-	"\"remote\":{\"type\":\"http\",\"url\":\"https://mcp.example/\"},"
+	"\"remote\":{\"type\":\"http\",\"url\":\"https://mcp.example/\","
+		"\"headers\":{\"Authorization\":\"Bearer t0k\"}},"
 	"\"has.dot\":{\"command\":\"x\"},"
 	"\"broken\":{\"args\":[\"nothing to run\"]}"
 	"}}";
@@ -77,6 +78,7 @@ test_grok_dialect(void)
 	g_assert_nonnull(strstr(text, "[mcp_servers.clawtilla]\ncommand = \"/usr/bin/clawtilla-mcp-server\"\n"));
 	g_assert_nonnull(strstr(text, "[mcp_servers.secret-api.env]\n\"API_TOKEN\" = \"s3cret\"\n"));
 	g_assert_nonnull(strstr(text, "[mcp_servers.remote]\nurl = \"https://mcp.example/\"\n"));
+	g_assert_nonnull(strstr(text, "[mcp_servers.remote.headers]\n\"Authorization\" = \"Bearer t0k\"\n"));
 	g_assert_nonnull(strstr(text, "[mcp_servers.\"has.dot\"]"));
 	g_assert_true(skipped_names(skipped, "broken:"));
 	g_assert_cmpuint(skipped->len, ==, 1);
@@ -96,6 +98,8 @@ test_opencode_dialect(void)
 	g_assert_cmpstr(json_object_get_string_member(claw, "type"), ==, "local");
 	g_assert_cmpuint(json_array_get_length(json_object_get_array_member(claw, "command")), ==, 5);
 	g_assert_cmpstr(json_object_get_string_member(remote, "type"), ==, "remote");
+	g_assert_cmpstr(json_object_get_string_member(
+		json_object_get_object_member(remote, "headers"), "Authorization"), ==, "Bearer t0k");
 	g_assert_cmpstr(json_object_get_string_member(
 		json_object_get_object_member(secret, "environment"), "API_TOKEN"), ==, "s3cret");
 	g_assert_false(json_object_has_member(mcp, "broken"));
@@ -179,6 +183,7 @@ test_endpoint_for_grok_applies(void)
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *dir = g_dir_make_tmp("ai-mcp-ep-XXXXXX", &error);
 	g_autofree gchar *home = g_dir_make_tmp("ai-mcp-home-XXXXXX", &error);
+	g_autofree gchar *sessions = NULL;
 	g_autoptr(AiAgentEndpoint) endpoint = NULL;
 	g_autofree gchar *config = NULL;
 	g_autofree gchar *contents = NULL;
@@ -197,7 +202,9 @@ test_endpoint_for_grok_applies(void)
 	g_assert_true(ai_tool_endpoint_consumer_clear(AI_TOOL_ENDPOINT_CONSUMER(grok), &error));
 	g_unlink(endpoint->value);
 	g_rmdir(dir);
-	g_rmdir(home);
+	sessions = g_build_filename(home, "sessions", NULL);
+	g_assert_cmpint(g_rmdir(sessions), ==, 0);
+	g_assert_cmpint(g_rmdir(home), ==, 0);
 }
 
 /* Nothing that survives means no endpoint at all, not an empty grant. */

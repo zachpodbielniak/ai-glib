@@ -487,6 +487,10 @@ Load-bearing rules, each with a test in `tests/test-acp-client.c`:
   preceded by a permission request. Every path goes through
   `acp_confine()`: absolute, `..` folded, deepest existing part realpath'd,
   must stay under realpath(cwd). Do not add a file method that skips it.
+  The check is by name while the agent runs, so the I/O after it goes
+  through `ai_acp_fs_read_beneath()` / `_write_beneath()`
+  (`ai-acp-fs-private.h`): a descriptor of the session directory and
+  `openat2(RESOLVE_BENEATH)`, never the checked name again (VENTURE #913).
 - **The caller's cancellable never reaches the subprocess.** The run owns
   a `kill` cancellable; a cancel becomes `session/cancel` plus
   `shutdown-timeout-ms` of grace (an immediate kill before the prompt is
@@ -751,7 +755,10 @@ which is the point -- a CLI that keys its login on `$HOME` must not accept a
 directory and then spend the default account. Anything a subclass derives
 from one of those variables (grok's MCP overlay from `GROK_HOME`) is
 rebuilt by the base revoking and re-applying the endpoint around the change.
-claude-tmux is the trap: its claude is the shared tmux server's child, so
+A re-apply that fails under the new account undoes the change -- the old
+account back, the endpoint re-applied to it -- so `FALSE` means the client
+is still on the account it had (VENTURE #833,
+`/cli/config-dir/failed-switch-undone`). claude-tmux is the trap: its claude is the shared tmux server's child, so
 client variables reach it only through `tmux new-session -e`.
 
 ### Tool search (`searches_tools`)
@@ -761,6 +768,35 @@ itself (claude-code, claude-tmux, grok-build); `ai_cli_client_searches_tools()`
 reads it from a probe client. It occupies the LP64 padding after
 `check_exit_status`, so the class size is unchanged on 64-bit targets. Set it
 only after checking the CLI's current release; cite the evidence in a comment.
+
+### Images (`takes_images`)
+
+`AiCliClientClass.takes_images` is TRUE when the class puts an
+`AiImageContent` into what it sends (it calls
+`ai_cli_client_messages_for_images()`). A class that gains or loses that
+changes the datum with it; `/ai-glib/cli-context/takes-images` compares
+the datum with what each class builds.
+
+### Confined tools (`confine-tools`)
+
+`AiCliClient:confine-tools` takes the CLI's own host shell, file and
+web-fetch tools away and keeps the MCP servers the session names
+(docs/confine-tools.org). It is the middle of three modes: default,
+confined, tools off; tools-disabled wins when both are set. Three rules:
+
+- **A class datum, with a reason.** `can_confine_tools` and
+  `confine_tools_refusal` sit on `AiCliClientClass`; a class that cannot
+  must say why, because a host shows the sentence to a person.
+  `ai_cli_client_check_tools_internal()` refuses both switches at every
+  launch, so neither silently does nothing.
+- **Hidden beats refused, and never cut the MCP gateways.** The built-in
+  allowlist (`--tools`) is the first layer; deny rules are the second. For
+  grok an unscoped `--deny Read` also refused `search_tool`, which left the
+  agent unable to find its own tools -- path-scope file rules.
+- **Strict MCP keeps the workspace file.** `--strict-mcp-config` drops the
+  `.mcp.json` claude would find by itself, so a confined claude names it
+  with `--mcp-config`. `emit_tool_access_args()` is the one place the
+  one-shot and re-prompt argv decide tool access.
 
 ### Usage limits, rate limits and sign-out (`ai-cli-limit-private.h`)
 
@@ -797,7 +833,14 @@ proves it still catches probes) fails on one anywhere in `src/`, `bin/` or
   `providers` table in `tests/test-http-redirect.c`.
 - Build every session with `ai_http_session_new()` (set "timeout" with
   `g_object_set()` afterwards); it is guarded, so a message built elsewhere
-  is still judged by its headers when queued.
+  is still judged by its headers when queued.  It also switches libsoup's
+  connection idle timer off: libsoup 3.8's `idle_timeout()` disconnects a
+  connection a request has just taken from the pool when both land in one
+  main-loop iteration, and the request hangs for ever or the process
+  aborts (VENTURE #765, clawtilla's #396).  The check refuses
+  `g_object_new(SOUP_TYPE_SESSION, ...)`, `soup_session_set_idle_timeout()`
+  and an `"idle-timeout"` property anywhere outside the helper, and
+  `/ai-glib/redirect/session-new-no-idle-timer` asserts the helper's 0.
 - Turn the 3xx into an error with `ai_http_redirect_refused()`.
 
 The decision must be made before the request is sent: setting
@@ -919,11 +962,9 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   appended to the plain URL list so Higgsfield and ComfyUI callers are
   unchanged. Job ids carry what a poll needs (`<operation>:<task>` for
   Meshy; `<operation>:<object>:<group>:<jobs>` for PixelLab's background
-  jobs) so a fresh process resumes -- except two things held in memory on
-  purpose: a Meshy Text to 3D refine's parameters between preview and
-  refine (a lost plan is refused, never refined blind or twice; the
-  two-task id from a later poll resumes anywhere), and PixelLab's
-  synchronous results (`sync:<uuid>`, kept by the client that made them).
+  jobs) so a fresh process resumes -- except PixelLab's synchronous
+  results (`sync:<uuid>`), held by the client that made them on purpose,
+  and `animate-v3`'s once PixelLab has deleted the job.
   Shared plumbing -- redaction, error envelopes, USD parsing, data URLs --
   is `src/providers/ai-media-shared.{h,c}` (private). Meshy bills credits
   (`ai_media_job_get_credits()`, `ai_meshy_estimate_credits()` from one
@@ -931,6 +972,34 @@ implementation -- a plain `GObject`, not an `AiClient` and not an
   submit. Write PixelLab code from its OpenAPI document only: its Python
   client has no licence. See `docs/providers/meshy.org`,
   `docs/providers/pixellab.org`.
+- **PixelLab results that live in one place are kept.** `animate-v3`'s
+  frames are only in a background job PixelLab deletes, so the client that
+  sees it finish keeps the job (`pl_keep_job()`) and a 404 for it is an
+  error, where a 404 for any other background job means "done, ask the
+  object". An object's `review` / `review-expansion` status is DONE with
+  that word as the provider status: generating is over and the caller must
+  decide. `pl_object_sheet_path()` is the only download that carries the
+  token; keep it an exact match on the base URL.
+- **Music and a sound effect are different operations with different
+  result names** in `AiPixellabClient` (`music` / `music:1` from
+  `PL_RESULT_MUSIC`, `sound` from `PL_RESULT_SOUND`), never one "audio"
+  bucket: a song is two takes with loop points, a sound is one clip. A
+  music job id carries both song ids (`music:<a>,<b>:-:<job>`), and one
+  failed take does not fail the job. `character-8`'s endpoint has left
+  PixelLab's OpenAPI document though it still answers; `character-v3` is
+  the documented one.
+- **Meshy is API v2 only** (v1 stops on 2027-03-15): every create answers
+  with the task object, every task is read and deleted at
+  `openapi/v2/tasks/<id>`, and results are in `output`. v2 answers 400 for
+  a parameter it does not define, so `ms_translate_v1()` rewrites the v1
+  names that have an *exact* equivalent and drops only what never changed
+  a result; a parameter that mattered goes through for Meshy to refuse by
+  name. The estimate runs the same translation, so both agree. The
+  `text-to-3d:<preview>:<refine>` ids of 0.16 to 0.23 must keep resuming
+  (`/meshy/text-to-3d-old-ids`). `ms_models[]` and
+  `ms_flat_prices[]` are the price registration. A result that is not a
+  file is `ai_media_job_get_output()`, the service's own JSON. Creative Lab
+  is not wrapped: it has no v2.
 - **`AiAcestepClient` (`src/providers/ai-acestep-client.{h,c}`) is local
   music on acestep.cpp's `ace-server`.** `operation` (`lm` or `synth`,
   default `synth`) picks `POST /lm` or `/synth` and is stripped; every
@@ -1081,6 +1150,17 @@ Rules that are load-bearing, each with a test in `tests/test-steerable.c`:
   `ai_cli_steer_channel_settle()` on the end-of-turn line, or the CLI
   waits for EOF until the process deadline. Acknowledgements go through
   `ai_cli_steer_channel_resolve()`.
+- **A kept process is parked only at a proven boundary** (claude-code's
+  `keep-process`; `src/core/ai-cli-kept-private.h`, `stream_run_park()`).
+  The parser says the turn is over (`ai_cli_stream_turn_over()`) before it
+  settles the channel, the prompt's echo was seen, and nothing is being
+  written or awaited. Nothing reads the pipes between turns, so no read
+  may be outstanding when it is stored, and its idle timer lives on the
+  keeper thread: the turn's own context may be gone. A process that dies
+  before it takes the prompt is replaced silently; after that the turn
+  fails, never repeats. Something new that shapes the child (a variable,
+  a flag, a directory) belongs in `cli_launch_process_key()`, or a turn
+  runs in a process that does not have it. `tests/test-cli-kept.c`.
 - **The own loop splices only at the top of a round.** Steered words are
   parked and go in through `run_context_splice_pending()`, after every
   tool result of the batch, never between two. The brigade notice is the
@@ -1538,6 +1618,15 @@ A handler that asks a human **must spin a nested `GMainLoop` on
 `g_main_context_get_thread_default()`**, not the global default. Same class
 of hazard as the image-generation timeout note above.
 
+**An agent's calls are its parent's to approve.** `build_agent_executor()`
+is the only place an agent's executor is made. It leaves the policy at
+`DEFAULT`, which `executor_resolve_approval()` passes up to the executor
+that started it, takes away what the parent does not offer, and removes
+tools last, because setting features or a registry adds some. The child used
+to copy the policy and nothing else, so one yes to `agent_spawn` ran any
+command unasked (`/ai-glib/task/approval`, `/ai-glib/agent-tools/approval`).
+Frontends queue: `approval-requested` is re-entered by background agents.
+
 Never fires for the CLI wrappers: they run their own tools in their own
 process. `AiConversation` refuses `local-tools` for them for the same
 reason.
@@ -1964,6 +2053,21 @@ subclassable default (see `docs/voice.org`, Room mode in an application):
   `AiOnnxSpeakerEmbedder` always exists so the API and the GIR do not
   depend on the build; `ai-voiceprint-server` is built only with it. The
   filterbanks are `ai-speech-features.c` (private, no dependency).
+- **The session never knows who answers.** It talks to `AiVoiceResponder`
+  only; `AiConversationResponder` (over the private `ai-voice-worker`) is
+  the default. A new thing the session needs from a conversation is a
+  method there, not a reach past it. A turn number is on everything, and
+  every submitted turn finishes once -- interrupted ones too.
+- **Tell the responder last.** `interrupt_turn()` calls out after its own
+  state is settled, with `pump()` held, because a responder may finish the
+  turn before the call returns.
+- **sherpa-onnx is opened, never linked** (`ai-sherpa.c`). Its C API
+  header is vendored at the tag `tools/build-sherpa.sh` builds, and the
+  two move together: the structs are passed by layout, so another version
+  is refused by name. `tests/fake-sherpa.c` stands in for it.
+- **A speech key is in a header and nowhere else.** Not in an error or a
+  URL, even when the server repeats it: `test-voice-services` and
+  `test-voice-realtime` have servers that do.
 - **`AiVoiceSession` is derivable.** Its fields are in
   `AiVoiceSessionPrivate`, reached through `P(self)`.
 

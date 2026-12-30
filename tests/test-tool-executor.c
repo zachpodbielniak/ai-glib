@@ -208,6 +208,57 @@ test_executor_read_write (void)
     g_unlink (tmp_path);
 }
 
+/* One range of the file at PATH. */
+static gchar *
+read_range (AiToolExecutor *exec, const gchar *path, gint offset, gint limit)
+{
+    g_autofree gchar     *json = g_strdup_printf (
+        "{\"path\": \"%s\", \"offset\": %d, \"limit\": %d}", path, offset, limit);
+    g_autoptr(AiToolUse)  use  = make_tool_use ("read", json);
+    g_autoptr(GError)     err  = NULL;
+    gchar                *text = ai_tool_executor_execute (exec, use, NULL, &err);
+
+    g_assert_no_error (err);
+    g_assert_true (g_utf8_validate (text, -1, NULL));
+    return text;
+}
+
+/* A byte range never splits a character, consecutive ranges lose and repeat
+ * nothing, and a file that is not UTF-8 is still text when it comes back. */
+static void
+test_executor_read_ranges (void)
+{
+    g_autoptr(AiToolExecutor) exec   = ai_tool_executor_new ();
+    g_autoptr(GString)        joined = g_string_new (NULL);
+    g_autofree gchar         *path   = NULL;
+    g_autofree gchar         *tiny   = NULL;
+    g_autofree gchar         *latin  = NULL;
+    const gchar              *text   = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80z";
+    gint                      fd     = g_file_open_tmp ("ai-glib-test-XXXXXX", &path, NULL);
+    guint                     i;
+
+    g_assert_cmpint (fd, >=, 0);
+    close (fd);
+
+    g_assert_true (g_file_set_contents (path, text, -1, NULL));
+    for (i = 0; i < strlen (text); i += 5)
+    {
+        g_autofree gchar *part = read_range (exec, path, (gint) i, 5);
+
+        g_string_append (joined, part);
+    }
+    g_assert_cmpstr (joined->str, ==, text);
+
+    tiny = read_range (exec, path, 1, 1);
+    g_assert_cmpstr (tiny, ==, "\xc3\xa9");
+
+    g_assert_true (g_file_set_contents (path, "caf\xe9 au lait", -1, NULL));
+    latin = read_range (exec, path, 0, -1);
+    g_assert_cmpstr (latin, ==, "caf\xef\xbf\xbd au lait");
+
+    g_unlink (path);
+}
+
 /* ================================================================
  * edit
  * ================================================================ */
@@ -1479,6 +1530,8 @@ main (
                      test_executor_bash_binary_output);
     g_test_add_func ("/ai-glib/tool-executor/read-write",
                      test_executor_read_write);
+    g_test_add_func ("/ai-glib/tool-executor/read/ranges",
+                     test_executor_read_ranges);
     g_test_add_func ("/ai-glib/tool-executor/edit",
                      test_executor_edit);
     g_test_add_func ("/ai-glib/tool-executor/glob",

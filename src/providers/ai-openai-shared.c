@@ -12,6 +12,7 @@
 #include "providers/ai-openai-shared.h"
 
 #include "core/ai-enums.h"
+#include "core/ai-json-util.h"
 #include "model/ai-text-content.h"
 #include "model/ai-image-content.h"
 #include "model/ai-tool-use.h"
@@ -387,5 +388,140 @@ ai_openai_shared_serialize_messages_array(
                 emit_simple_text_message(builder, "user", "");
             }
         }
+    }
+}
+
+/* ── Streamed tool calls ──────────────────────────────────────────── */
+
+typedef struct
+{
+    gint64   index;
+    gchar   *id;            /* NULL until a chunk says it */
+    gchar   *name;
+    GString *arguments;
+} StreamCall;
+
+struct _AiOpenAIStreamCalls
+{
+    GPtrArray *calls;       /* StreamCall*, in the order they began */
+};
+
+static void
+stream_call_free(gpointer data)
+{
+    StreamCall *call = data;
+
+    g_free(call->id);
+    g_free(call->name);
+    g_string_free(call->arguments, TRUE);
+    g_free(call);
+}
+
+AiOpenAIStreamCalls *
+ai_openai_stream_calls_new(void)
+{
+    AiOpenAIStreamCalls *self = g_new0(AiOpenAIStreamCalls, 1);
+
+    self->calls = g_ptr_array_new_with_free_func(stream_call_free);
+    return self;
+}
+
+void
+ai_openai_stream_calls_free(AiOpenAIStreamCalls *self)
+{
+    if (self == NULL)
+        return;
+    g_ptr_array_unref(self->calls);
+    g_free(self);
+}
+
+/*
+ * The call a chunk belongs to: the latest at its index.  Some compatible
+ * servers send no index, and whole calls, so a second id at the same index
+ * is a second call.
+ */
+static StreamCall *
+stream_calls_find(
+    AiOpenAIStreamCalls *self,
+    gint64               index,
+    const gchar         *id
+){
+    StreamCall *call;
+    guint i;
+
+    for (i = self->calls->len; i > 0; i--)
+    {
+        call = g_ptr_array_index(self->calls, i - 1);
+        if (call->index != index)
+            continue;
+        if (id != NULL && call->id != NULL && !g_str_equal(id, call->id))
+            break;
+        return call;
+    }
+
+    call = g_new0(StreamCall, 1);
+    call->index = index;
+    call->arguments = g_string_new(NULL);
+    g_ptr_array_add(self->calls, call);
+    return call;
+}
+
+void
+ai_openai_stream_calls_add(
+    AiOpenAIStreamCalls *self,
+    JsonArray           *tool_calls
+){
+    guint length = tool_calls != NULL ? json_array_get_length(tool_calls) : 0;
+    guint i;
+
+    for (i = 0; i < length; i++)
+    {
+        JsonObject *chunk = ai_json_array_get_object(tool_calls, i);
+        JsonObject *function = ai_json_get_object(chunk, "function");
+        const gchar *id = ai_json_get_string(chunk, "id", "");
+        const gchar *name = ai_json_get_string(function, "name", "");
+        StreamCall *call;
+
+        if (chunk == NULL)
+            continue;
+
+        call = stream_calls_find(self, ai_json_get_int(chunk, "index", 0),
+                                 id[0] != '\0' ? id : NULL);
+
+        /* A later chunk repeats these empty, or not at all. */
+        if (id[0] != '\0' && call->id == NULL)
+            call->id = g_strdup(id);
+        if (name[0] != '\0')
+        {
+            g_free(call->name);
+            call->name = g_strdup(name);
+        }
+        g_string_append(call->arguments,
+                        ai_json_get_string(function, "arguments", ""));
+    }
+}
+
+void
+ai_openai_stream_calls_finish(
+    AiOpenAIStreamCalls *self,
+    AiResponse          *response
+){
+    guint i;
+
+    for (i = 0; i < self->calls->len; i++)
+    {
+        StreamCall *call = g_ptr_array_index(self->calls, i);
+        g_autofree gchar *made_up = NULL;
+        g_autoptr(AiToolUse) use = NULL;
+
+        /* A result has to name its call, so one without an id gets one. */
+        if (call->id == NULL)
+            made_up = g_strdup_printf("%" G_GINT64_FORMAT, call->index);
+
+        use = ai_tool_use_new_from_json_string(
+            call->id != NULL ? call->id : made_up, call->name,
+            call->arguments->str);
+        ai_response_add_content_block(response,
+            (AiContentBlock *)g_steal_pointer(&use));
     }
 }

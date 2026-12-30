@@ -48,6 +48,9 @@ JsonNode *
 ai_tool_use_get_input(AiToolUse *self);
 
 const gchar *
+ai_tool_use_get_thought_signature(AiToolUse *self);
+
+const gchar *
 ai_tool_use_get_input_string(
     AiToolUse   *self,
     const gchar *param_name

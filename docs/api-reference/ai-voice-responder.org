@@ -1,0 +1,46 @@
+* Answering a voice session: AiVoiceResponder and AiConversationResponder
+
+What answers the caller of an =AiVoiceSession=. How to write one, with an example: [[file:../voice.org::*Answering from something else][Answering from something else]].
+
+** AiVoiceResponder (interface)
+
+#+begin_src C
+void     ai_voice_responder_submit (AiVoiceResponder *self, guint64 turn, const gchar *text);
+gboolean ai_voice_responder_join (AiVoiceResponder *self, guint64 running, guint64 turn,
+                                  const gchar *text);
+void     ai_voice_responder_spoken (AiVoiceResponder *self, guint64 turn, const gchar *text);
+void     ai_voice_responder_interrupt (AiVoiceResponder *self, guint64 turn,
+                                       AiVoiceInterruptReason reason);
+void     ai_voice_responder_stop (AiVoiceResponder *self);
+
+/* for implementations */
+void     ai_voice_responder_emit_event (AiVoiceResponder *self, guint64 turn, AiEvent *event);
+void     ai_voice_responder_emit_text (AiVoiceResponder *self, guint64 turn, const gchar *text);
+void     ai_voice_responder_emit_finished (AiVoiceResponder *self, guint64 turn,
+                                           const gchar *text, const GError *error);
+void     ai_voice_responder_emit_notice (AiVoiceResponder *self, const gchar *text);
+#+end_src
+
+Only =submit= is required. Signals: =event (guint64, AiEvent)=, =finished (guint64, text, GError)=, =notice (text)=.
+
+| =AiVoiceInterruptReason= | Meaning |
+|--------------------------+---------|
+| =AI_VOICE_INTERRUPT_BARGE_IN= | the caller talked over it; the work may still be wanted |
+| =AI_VOICE_INTERRUPT_COMMAND= | the caller said "stop" or "mute" |
+| =AI_VOICE_INTERRUPT_DEADLINE= | =turn-deadline-ms= ran out |
+| =AI_VOICE_INTERRUPT_RUNAWAY= | the reply repeated itself past =repeat-limit= |
+| =AI_VOICE_INTERRUPT_ERROR= | the reply could not be spoken |
+| =AI_VOICE_INTERRUPT_SHUTDOWN= | the session is stopping |
+
+** AiConversationResponder
+
+The default: an =AiConversation= on a thread of its own, whose history keeps what the caller heard.
+
+#+begin_src C
+AiConversationResponder *ai_conversation_responder_new (AiConversation *conversation);
+#+end_src
+
+| Property | Default | Meaning |
+|----------+---------+---------|
+| =conversation= | | exclusively lent until =ai_voice_responder_stop()= |
+| =trim-tool-results-after= | 0 | tool output older than this many turns becomes a short note; 0 keeps it |

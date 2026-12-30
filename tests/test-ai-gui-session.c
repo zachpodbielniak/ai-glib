@@ -627,6 +627,26 @@ test_new_conversation_options(void)
 	g_assert_cmpuint(g_strv_length(original->sets), ==, 4);
 }
 
+/* A call nobody can be asked about is refused, not left to the executor's
+ * policy, which is to allow. */
+static void
+test_session_approval_needs_a_window(Fixture *fixture, gconstpointer data)
+{
+	AiGuiOptions *options = fixture_options(fixture);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiGuiSession) session =
+		ai_gui_session_new(options, "ollama", NULL, &error);
+	g_autoptr(AiToolUse) use = ai_tool_use_new("id", "bash", NULL);
+	gint answer = 0;
+
+	g_assert_no_error(error);
+	g_signal_emit_by_name(ai_gui_session_get_conversation(session),
+	                      "approval-requested", use, &answer);
+	g_assert_cmpint(answer, ==, AI_TOOL_APPROVAL_DENY);
+
+	ai_gui_options_free(options);
+}
+
 gint
 main(
 	gint   argc,
@@ -639,6 +659,8 @@ main(
 	g_test_add("/ai-gui/session/linked-work-round-trip", Fixture, NULL,
 		fixture_set_up, test_linked_work_round_trip, fixture_tear_down);
 
+	g_test_add("/ai-gui/session/approval-needs-a-window", Fixture, NULL,
+	           fixture_set_up, test_session_approval_needs_a_window, fixture_tear_down);
 	g_test_add("/ai-gui/session/basics", Fixture, NULL,
 	           fixture_set_up, test_session_basics, fixture_tear_down);
 	g_test_add("/ai-gui/session/provider-is-canonical", Fixture, NULL,

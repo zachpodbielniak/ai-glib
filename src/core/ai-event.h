@@ -42,6 +42,12 @@ G_BEGIN_DECLS
  *   still open, and the run stopped waiting for it at
  *   #AiCliClient:background-wait-ms.  The text names the work; its result
  *   was never delivered.  Since: 0.16.1
+ * @AI_EVENT_DRAFT_REFUSED: the prose this turn has streamed so far is not
+ *   part of the reply: a blocking Stop hook refused it and
+ *   #AiClaudeCodeClient:drop-refused-drafts is on.  A consumer that shows
+ *   or collects text deltas forgets the turn's text here.  The text is
+ *   what the hook said.  Never sent when refused drafts are kept.
+ *   Since: 0.25.8
  *
  * What an #AiEvent describes.
  *
@@ -51,7 +57,7 @@ G_BEGIN_DECLS
  * would gain a new bug every time one changed.  A translator per provider is
  * written once; everything downstream reads only this.
  *
- * The last two are appended rather than placed beside the stream
+ * The last three are appended rather than placed beside the stream
  * boundaries so that every earlier value keeps its number.
  */
 typedef enum
@@ -67,7 +73,8 @@ typedef enum
     AI_EVENT_ERROR,
     AI_EVENT_STREAM_END,
     AI_EVENT_TURN_CONTINUED,
-    AI_EVENT_BACKGROUND_ABANDONED
+    AI_EVENT_BACKGROUND_ABANDONED,
+    AI_EVENT_DRAFT_REFUSED
 } AiEventKind;
 
 #define AI_TYPE_EVENT (ai_event_get_type())
@@ -127,6 +134,9 @@ ai_event_new_turn_continued(const gchar *reason);
 
 AiEvent *
 ai_event_new_background_abandoned(const gchar *text);
+
+AiEvent *
+ai_event_new_draft_refused(const gchar *feedback);
 
 AiEvent *
 ai_event_ref(AiEvent *self);

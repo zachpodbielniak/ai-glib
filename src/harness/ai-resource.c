@@ -38,6 +38,11 @@ struct _AiResource
      * this and falls back to splitting the scalar, which is what makes
      * `tools: [a, b]` and `tools: a, b` indistinguishable to a caller. */
     GHashTable      *meta_lists;  /* gchar* -> GStrv */
+
+    /* What could not be read: the whole frontmatter, or single keys.
+     * Harmless for a description; not for a list of permitted tools. */
+    gboolean         broken;
+    GHashTable      *unread;      /* gchar*, a set */
 };
 
 enum
@@ -73,6 +78,7 @@ ai_resource_finalize(GObject *object)
     g_clear_pointer(&self->origin, g_free);
     g_clear_pointer(&self->meta, g_hash_table_unref);
     g_clear_pointer(&self->meta_lists, g_hash_table_unref);
+    g_clear_pointer(&self->unread, g_hash_table_unref);
 
     G_OBJECT_CLASS(ai_resource_parent_class)->finalize(object);
 }
@@ -207,6 +213,8 @@ ai_resource_init(AiResource *self)
                                        g_free, g_free);
     self->meta_lists = g_hash_table_new_full(g_str_hash, g_str_equal,
                                              g_free, (GDestroyNotify)g_strfreev);
+    self->unread = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                         g_free, NULL);
 }
 
 /* ================================================================
@@ -433,6 +441,7 @@ store_member(
      * because the file is not wrong, it just uses a shape ai-glib has no
      * use for.
      */
+    g_hash_table_add(self->unread, g_strdup(key));
     g_debug("ai_resource: frontmatter key '%s' is not a scalar or "
             "sequence; ignoring", key);
 }
@@ -472,6 +481,7 @@ parse_frontmatter(
         g_debug("ai_resource: frontmatter did not parse (%s); "
                 "continuing without metadata",
                 local_error != NULL ? local_error->message : "unknown");
+        self->broken = TRUE;
         return;
     }
 
@@ -479,6 +489,9 @@ parse_frontmatter(
 
     if (root == NULL || yaml_node_get_node_type(root) != YAML_NODE_MAPPING)
     {
+        /* Nothing but comments says nothing, and is not broken. */
+        self->broken = root != NULL &&
+                       yaml_node_get_node_type(root) != YAML_NODE_NULL;
         g_debug("ai_resource: frontmatter is not a mapping; "
                 "continuing without metadata");
         return;
@@ -694,6 +707,11 @@ ai_resource_new_from_data(
         g_autofree gchar *fm = g_strndup(text + fm_start, fm_len);
 
         parse_frontmatter(self, fm, fm_len);
+    }
+    else
+    {
+        /* Opened and never closed. */
+        self->broken = line_is_delimiter(text, line_length(text, len, 0));
     }
 
     self->body = g_strndup(text + body_start, len - body_start);
@@ -944,6 +962,51 @@ ai_resource_get_meta(
     g_return_val_if_fail(key != NULL, NULL);
 
     return g_hash_table_lookup(self->meta, key);
+}
+
+/**
+ * ai_resource_check_meta_list:
+ * @self: an #AiResource
+ * @key: a frontmatter key
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Whether ai_resource_get_meta_list() can be believed about @key.
+ *
+ * A file whose frontmatter does not parse still yields a resource, with
+ * no metadata, so an absent key can mean the file never said it or that
+ * what it said could not be read. The difference does not matter for a
+ * description. It does for a list that restricts something, such as an
+ * agent's `tools:`.
+ *
+ * Returns: %FALSE with @error set when the frontmatter could not be read,
+ *   or has @key as something other than a list of names; %TRUE when the
+ *   key is a list, an empty one included, or is not there
+ */
+gboolean
+ai_resource_check_meta_list(
+    AiResource  *self,
+    const gchar *key,
+    GError     **error
+){
+    g_return_val_if_fail(AI_IS_RESOURCE(self), FALSE);
+    g_return_val_if_fail(key != NULL, FALSE);
+
+    if (self->broken)
+    {
+        g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                    "the frontmatter of '%s' cannot be read, so its '%s' is "
+                    "not known", self->name, key);
+        return FALSE;
+    }
+
+    if (g_hash_table_contains(self->unread, key))
+    {
+        g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                    "'%s' in '%s' is not a list of names", key, self->name);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 /**

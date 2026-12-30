@@ -733,6 +733,52 @@ pass_ms(guint ms)
 		g_usleep(1000);
 	}
 }
+/*
+ * A session stopped while its provider call is still out frees everything
+ * once that call answers (VENTURE #837).  The stop cancels the turn and
+ * the executor abandons the call; the reply still completes onto the
+ * worker's context.  The worker used to let that context go as soon as
+ * its loop quit, so the reply's GTask completion attached to a context
+ * nobody held and the context, the source and the task -- with the
+ * provider it names as its source object -- kept each other alive.  The
+ * provider being finalized is what shows the task was freed.
+ */
+static void
+stop_with_reply_out(void)
+{
+	Fixture f;
+	gpointer provider;
+	gint64 limit;
+
+	setup(&f, NULL);
+	provider = f.provider;
+	g_object_add_weak_pointer(G_OBJECT(provider), &provider);
+	ai_mock_provider_set_delay_ms(f.provider, 300);
+	ai_mock_provider_push_text(f.provider, "Too late.");
+	said(&f, "hello");
+
+	/* The worker thread makes the call; wait until it has. */
+	limit = g_get_monotonic_time() + VOICE_WAIT_US;
+	while (ai_mock_provider_get_call_count(f.provider) +
+			   ai_mock_provider_get_stream_call_count(f.provider) == 0 &&
+		   g_get_monotonic_time() < limit) {
+		drain();
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(ai_mock_provider_get_call_count(f.provider) +
+						 ai_mock_provider_get_stream_call_count(f.provider), >, 0);
+
+	/* Stop and free the session with the reply still 300 ms away. */
+	teardown(&f, NULL);
+
+	/* The mock answers from this thread's context; the worker drops it. */
+	limit = g_get_monotonic_time() + VOICE_WAIT_US;
+	while (provider != NULL && g_get_monotonic_time() < limit) {
+		drain();
+		g_usleep(1000);
+	}
+	g_assert_null(provider);
+}
 /* "Stop" while an earlier final is still being named: it stays on the record,
  * as its participant since naming was abandoned, but never becomes a turn. */
 static void
@@ -2367,6 +2413,7 @@ main(int argc, char **argv)
 			   teardown);
 	g_test_add("/voice/session/speakers-in-order", Fixture, NULL, setup, speakers_in_order,
 			   teardown);
+	g_test_add_func("/voice/session/stop-with-reply-out", stop_with_reply_out);
 	g_test_add("/voice/session/speakers-stop-pending", Fixture, NULL, setup,
 			   speakers_stop_pending, teardown);
 	g_test_add("/voice/session/speakers-mute-pending", Fixture, NULL, setup,

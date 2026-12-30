@@ -114,9 +114,11 @@ argv_index_of(gchar **argv, const gchar *arg)
 {
 	gint i;
 
+	/* "--flag=value" is that flag too. */
 	for (i = 0; argv != NULL && argv[i] != NULL; i++)
 	{
-		if (g_str_equal(argv[i], arg))
+		if (g_str_has_prefix(argv[i], arg) &&
+		    (argv[i][strlen(arg)] == '\0' || argv[i][strlen(arg)] == '='))
 			return i;
 	}
 	return -1;
@@ -253,14 +255,14 @@ test_argv_claude_code(void)
 		g_auto(GStrv) argv = build_argv_for(client, FALSE);
 		at = argv_index_of(argv, "--resume");
 		g_assert_cmpint(at, >, 0);
-		g_assert_cmpstr(argv[at + 1], ==, PARENT_ID);
-		g_assert_cmpstr(argv[at + 2], ==, "--fork-session");
+		g_assert_cmpstr(argv[at], ==, "--resume=" PARENT_ID);
+		g_assert_cmpstr(argv[at + 1], ==, "--fork-session");
 	}
 	{
 		g_auto(GStrv) argv = build_argv_for(client, TRUE);
 		at = argv_index_of(argv, "--resume");
 		g_assert_cmpint(at, >, 0);
-		g_assert_cmpstr(argv[at + 2], ==, "--fork-session");
+		g_assert_cmpstr(argv[at + 1], ==, "--fork-session");
 	}
 
 	/* On, persistence off: no --resume, so nothing to fork. */
@@ -626,7 +628,7 @@ test_after_the_fork(void)
 		gint at = argv_index_of(argv, "--resume");
 
 		g_assert_cmpint(at, >, 0);
-		g_assert_cmpstr(argv[at + 1], ==, FORKED_ID);
+		g_assert_cmpstr(argv[at], ==, "--resume=" FORKED_ID);
 		g_assert_false(argv_has_fork_flag(argv));
 	}
 }

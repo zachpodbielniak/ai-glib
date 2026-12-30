@@ -40,16 +40,20 @@ Use a full Claude 5 ID instead to *pin* a generation. 1M context is the
 default and the maximum for this generation, so no =[1m]= / =-1m= suffix
 exists or is accepted.
 
-| Define                          | Model ID          |
-|---------------------------------+-------------------|
-| =AI_CLAUDE_CODE_MODEL_FABLE_5=  | ="claude-fable-5"=  |
-| =AI_CLAUDE_CODE_MODEL_OPUS_5_5= | ="claude-opus-5-5"= |
-| =AI_CLAUDE_CODE_MODEL_OPUS_5=   | ="claude-opus-5"=   |
-| =AI_CLAUDE_CODE_MODEL_SONNET_5= | ="claude-sonnet-5"= |
+| Define                            | Model ID              |
+|-----------------------------------+-----------------------|
+| =AI_CLAUDE_CODE_MODEL_FABLE_5_2=  | ="claude-fable-5-2"=  |
+| =AI_CLAUDE_CODE_MODEL_FABLE_5_1=  | ="claude-fable-5-1"=  |
+| =AI_CLAUDE_CODE_MODEL_FABLE_5=    | ="claude-fable-5"=    |
+| =AI_CLAUDE_CODE_MODEL_OPUS_5_6=   | ="claude-opus-5-6"=   |
+| =AI_CLAUDE_CODE_MODEL_OPUS_5_5=   | ="claude-opus-5-5"=   |
+| =AI_CLAUDE_CODE_MODEL_OPUS_5=     | ="claude-opus-5"=     |
+| =AI_CLAUDE_CODE_MODEL_SONNET_5_6= | ="claude-sonnet-5-6"= |
+| =AI_CLAUDE_CODE_MODEL_SONNET_5_5= | ="claude-sonnet-5-5"= |
+| =AI_CLAUDE_CODE_MODEL_SONNET_5=   | ="claude-sonnet-5"=   |
+| =AI_CLAUDE_CODE_MODEL_HAIKU_5_5=  | ="claude-haiku-5-5"=  |
 
-=ai_provider_list_models()= reports all eight: the four aliases followed by
-the pinned Claude 5 and Opus 5.5 IDs. Opus 5.5's id uses a hyphen
-(=claude-opus-5-5=). The list is advisory --- this provider passes
+=ai_provider_list_models()= reports all of these: the four aliases, then the pinned IDs. The minor version follows a hyphen (=claude-opus-5-6=), and there is no =claude-haiku-5=: Haiku went from 4.5 to 5.5. The list is advisory --- this provider passes
 any =--model= string through to the CLI verbatim without validating it.
 
 ** Ollama transport ("ollama/" models)
@@ -197,6 +201,11 @@ on_chat_complete(GObject *source, GAsyncResult *result, gpointer user_data)
     g_print("Cost: $%.6f USD\n", cost);
 }
 #+end_src
+
+*** Context compaction
+=AiClaudeCodeClient::context-compacted= is emitted when the CLI says it compacted the context: a ={"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":N}}= line on the stream-json output, which the streaming and the non-streaming path both read. It is emitted with the run's result: =previous_tokens= is =pre_tokens= (the previous result's =input_tokens= when the line has none, -1 if there was none), =current_tokens= is the result's =input_tokens=. A run with several turns reports it once.
+
+Until 0.23.1 it was inferred from =input_tokens= dropping between two results (VENTURE #827). That count is a turn's uncached input summed over every model call it made, so it drops whenever a turn makes fewer calls or reads more from the cache than the one before -- most turns -- and libreclaw ran its compaction hook on ordinary ones. Tests =/ai-glib/cli-events/cc/compaction-needs-boundary/{stream,sync}=.
 
 *** Streaming
 Claude Code supports streaming responses:
@@ -347,7 +356,7 @@ claude --print [--input-format stream-json] --output-format stream-json \
     --verbose [--replay-user-messages] --model sonnet
 #+end_src
 
-The two input flags appear only with =steerable= set. Then the prompt goes
+The two input flags appear only with =steerable= or =keep-process= set. Then the prompt goes
 in on stdin as one stream-json user event, and stdin stays open until the
 =result= line: that is what makes a streamed turn steerable
 (=AiSteerable=). Without it the prompt is plain text and stdin closes at
@@ -403,6 +412,7 @@ joins the last block, a blank line apart:
 | =assistant=, a =tool_use= / =server_tool_use= block  | closes the stretch: the text before it is one block         |
 | =user= with a =tool_result= block                    | closes the stretch (already closed by its =tool_use=)       |
 | =user= without one (=Stop hook feedback:=, any other) | not a boundary: the next text joins the last block (it is reopened if a tool call had closed it) |
+| =user= with =Stop hook feedback:=, =drop-refused-drafts= on | the turn's text so far is thrown away                    |
 | =user= with =isReplay= (a steer's echo)              | nothing: our own words, not a boundary of the model's       |
 | =assistant= with =parent_tool_use_id= set            | nothing: a sub-agent's text (=forward-subagent-text=)        |
 | =result= (the first)                                 | the closed stretches become the blocks; ="result"= only if there are none |
@@ -422,16 +432,34 @@ The reply is only what the model writes after the last refusal, so
 call, a second draft, a second refusal and the answer is the answer
 alone.  A refusal followed by no text leaves the turn with none (its
 ="result"= is empty): no block on =chat_sync= and the stream, the
-re-prompt's summary on =chat_async=.  The streamed run does not flush the
-deltas it holds for a refused turn.  It is off by default; it is for a
+re-prompt's summary on =chat_async=.  It is off by default; it is for a
 hook that refuses a draft so the model writes a better one, where every
-draft would otherwise reach the reader.
+draft would otherwise reach the reader.  A sub-agent's own refusal (a line
+with =parent_tool_use_id=) drops nothing: it is not about this reply.
+
+A streamed run cannot know that a draft will be refused, so its
+=AI_EVENT_TEXT_DELTA= events have gone out by then.  At the refusal it
+forgets the deltas it holds, and emits =AI_EVENT_DRAFT_REFUSED= with what
+the hook said: whoever shows or collects the deltas forgets the turn's
+text there.  With drafts kept there is no such event.  =AiConversation=
+does not act on it; its transcript shows the refused draft, and only the
+response leaves it out.
 
 When a hook refuses =CLAUDE_CODE_STOP_HOOK_BLOCK_CAP= drafts in a row (nine
 by default; a tool call resets the count), Claude Code ends the turn
 itself with a =system= =notification= keyed =stop-hook-block-cap= and an
-empty ="result"=.  The stream parser logs it as a warning naming the
-session.
+empty ="result"=.  With =drop-refused-drafts= that turn has no text at
+all, since no draft was accepted, and the asynchronous path does not
+re-prompt for a summary.  Every path logs it as a message naming the
+session, and sets =AiResponse:stop-hook-capped= (since 0.25.9), so a
+consumer with no text to send can say why: check
+=ai_response_get_stop_hook_capped()= and that the response has no text.
+With drafts kept the property is set too, and the drafts are the reply.
+A sub-agent's own cap (a line with =parent_tool_use_id=) is only logged.
+
+Text on a =user= line is the CLI's or a hook's, never the model's, so it is
+not emitted as =AI_EVENT_TEXT_DELTA= (it was until 0.25.8: a watcher read
+the hook's feedback as the model's prose).
 
 =structured_output= still wins over all of it.  The deltas
 (=AI_EVENT_TEXT_DELTA=, ::delta) are unchanged; because the parser has
@@ -478,6 +506,8 @@ Appended rather than added as a second block on purpose: a consumer that
 delivers each block as its own message (libreclaw does) would deliver the
 two turns as two replies, and a consumer that settles a task on a reply
 (clawtilla) would settle it on the interim and drop the report.
+
+The response's usage is the sum over those turns, cache counts included (since 0.27.0): each =result= line reports its own turn's tokens only, and the last one's used to stand for the whole run.  A cache count one of the turns did not give makes that sum unknown (-1).  Each turn still sends its own =AI_EVENT_USAGE=, and the cost is unchanged: =total_cost_usd= is a running total, so the last one is the run's.
 
 **** A turn a =Stop= hook blocked (since 0.18.2)
 A =Stop= hook that blocks (exit 2, or ={"decision":"block"}=) does not end
@@ -569,6 +599,47 @@ response read ="INTERIM"= -- and it compiles against the old library
 (the rest is compiled out when =AI_CLI_CLIENT_DEFAULT_BACKGROUND_WAIT_MS=
 is absent), so the failure can be shown by building the test against a
 copy of the tree at the previous commit.
+
+*** One process for several turns (=keep-process=, since 0.29.0)
+
+By default every turn starts its own claude, which loads the program, the session and every MCP server before the model hears a word. In a voice call that wait comes after each sentence. With =keep-process= on, a streamed turn ends at its =result= line, claude stays running, and the next turn's prompt goes into the same process.
+
+#+begin_src c
+g_object_set(client,
+             "keep-process", TRUE,
+             "keep-process-idle-ms", 120000,   /* default: five minutes */
+             NULL);
+
+/* Any number of ai_streamable_chat_stream_async() turns, then: */
+ai_claude_code_client_end_kept_process(client);
+#+end_src
+
+It is only a faster way to do the same thing: whenever the process can't be used, the turn starts a new one with =--resume=, as without the option.
+
+| What happened                                                                 | The next turn                                      |
+|-------------------------------------------------------------------------------+----------------------------------------------------|
+| nothing changed                                                               | runs in the same process                           |
+| the model, effort, tools, settings, environment or directory changed          | starts a new process; the old one is let go        |
+| =session-id= is another conversation, or =fork-session= is set                | starts a new process                               |
+| a turn that was not streamed ran in between                                   | starts a new process, since the old one missed it  |
+| the turn failed, was cancelled or ran out of time                             | starts a new process; the old one was killed       |
+| the turn left background work running                                         | starts a new process; that work is waited for first |
+| claude died between turns, or without taking the prompt                       | starts a new process, and the caller is not told   |
+| claude died after taking the prompt                                           | that turn fails: it may have acted, so it is not repeated |
+| no turn came for =keep-process-idle-ms=                                       | starts a new process                               |
+
+Things to know:
+
+- *Files read at startup.* claude reads its settings, =.mcp.json=, =CLAUDE.md= and the =mcp-config-path= file when it starts. Changing what is in one of them is not noticed; call =ai_claude_code_client_end_kept_process()= afterwards. Applying or revoking a tool endpoint does that by itself.
+- *Needs* =session-persistence=. Nothing is kept while =max-budget-usd= is set, because claude counts that limit over the life of the process.
+- *Ending it.* claude is told by closing its input, and killed with whatever it started if it is still there five seconds later. The process also goes with the client, and when the program exits.
+- *Checking.* =ai_claude_code_client_has_kept_process()= says whether one is waiting.
+- *Steering is separate.* Stdin stays open either way, but only =steerable= lets a turn be steered.
+- *Two clients on one session.* Each knows only of its own turns. Don't keep a process for a conversation something else also continues.
+
+How the next turn tells its own output from what is left of the last one: the prompt carries a uuid, and =--replay-user-messages= makes claude repeat it when it takes the prompt. Messages and results read before that are dropped. A claude that never repeats it is not kept.
+
+The tests drive a stand-in (=tests/test-cli-kept.c=). That claude keeps running after a =result= while its stdin is open, and answers a prompt written then, was seen with claude 2.1.325; see [[file:../steering.org][Steering]], "How this was verified". How much time it saves has not been measured.
 
 ** Response Format
 Every run ends with a result envelope (non-streaming runs write the
@@ -697,6 +768,8 @@ without a flag per knob.
 | Property                     | Flag                          | Notes                                             |
 |------------------------------+-------------------------------+---------------------------------------------------|
 | =continue-session=           | =--continue=                  | Pick up the directory's most recent conversation when no session id is known. An explicit id wins; persistence off suppresses it |
+| =keep-process=               | --                            | Keep claude running for the next streamed turn; see "One process for several turns" |
+| =keep-process-idle-ms=       | --                            | How long it waits for one, 0 for no limit |
 | =fork-session=               | =--fork-session=              | Branch a resumed conversation (=AiCliClient:fork-session=, one-shot, since 0.17.0 on the base class). Emitted right after =--resume <id>= or =--continue=, the only places claude accepts it. See [[file:../api-reference/ai-cli-client.org][Forking a resumed session]] |
 | =include-partial-messages=   | =--include-partial-messages=  | Streaming only; gated on the output format because claude rejects it elsewhere |
 | =include-hook-events=        | =--include-hook-events=       | Streaming only                                     |
@@ -744,7 +817,9 @@ directory the parent process was started in. It is applied now.
 On [[file:../events.org][the event stream]] this provider reports text, thinking, tool start, tool arguments, tool results and usage. Its usage event has no cost (-1): =total_cost_usd= is the session's running total, which the response carries as =ai_response_get_session_cost_micros()=. Streamed tool names (=Read=, =Edit=, =Bash=, =Agent=, =ToolSearch=, =AskUserQuestion=, ...) are in the view-layer style table, so ai-tui groups them the same way as Codex rather than falling back to =Used N tools=.
 
 True token-level streaming needs =include-partial-messages=; without it the
-deltas arrive a whole content block at a time.
+deltas arrive a whole content block at a time.  With it, claude sends each
+message whole after its pieces, and what the pieces said is not reported
+again (since 0.30.1).
 
 ** Slash commands and mentions
 This provider resolves =@= file references and its own slash commands
@@ -816,6 +891,8 @@ working agent until a reset that is not coming.
 
 *** The reset time
 
+Claude Code 2.1.355 writes a =rate_limit_event= line before the message, with the moment itself: ={"status":"rejected","resetsAt":<Unix seconds>,"rateLimitType":"five_hour"}=. A limited run takes its reset from there. The text is read when no such line came.
+
 The text says "resets 6:50pm (America/New_York)": a wall-clock time and
 an IANA zone, with *no date*. ~ai_session_limit_parse_reset()~ therefore
 returns the next occurrence of that time in that zone, and takes the
@@ -824,6 +901,8 @@ that reads the clock cannot be tested across a day boundary, and the day
 boundary is the case that matters. A limit hit at 23:00 that resets at
 06:50 is tomorrow; read as today it would be hours in the past, which
 every layer above treats as "already expired".
+
+On the hour the CLI leaves the minutes out ("resets 1am"), and a reset more than a day away has its date: "resets Dec 29, 1am (America/New_York)", or "resets Jan 1, 2027, 1pm (America/New_York)" for another year. A date without a year is in the year nearest to now.
 
 An unknown zone falls back to local rather than failing. Being an hour
 out is a much better answer than reporting no reset, which downstream
@@ -871,3 +950,7 @@ See [[file:../cli.org][CLI sandbox policies]] for provider differences and nativ
 | =--settings= with =permissions.deny= = =Read=, =Edit=, =Write=, =Bash=, =WebFetch=, =WebSearch= | merged into the caller's =settings= (JSON or file) and sandbox switch. =Read= is required: without it claude 2.1.345 expands an =@path= in the prompt into the file's contents, or a directory's listing, with no tool call, even under =--tools ""=. A deny rule beats every allow rule and =bypassPermissions= (0.20.0) |
 
 =--dangerously-skip-permissions=, =--permission-mode=, =--allowedTools= and the session's =--mcp-config= are not emitted. Checked against claude 2.1.345 with a loopback API stub: the request lists no tool, and an =@path= to a secret file no longer puts its contents in the request. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client honours =AiCliClient:confine-tools=: its own shell, file and web-fetch tools are taken away by its own flags while the MCP servers the session names stay. The exact flags, the CLI version they were checked against and the gaps are in [[file:../confine-tools.org][confine-tools.org]].

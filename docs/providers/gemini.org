@@ -202,12 +202,13 @@ Gemini uses a wire format distinct from OpenAI / Anthropic:
 - Assistant tool calls arrive as =parts:[{functionCall:{name, args}}]= inside a =role:"model"= content item. =args= is a parsed JSON object, not a string.
 - Tool results must be sent back as =parts:[{functionResponse:{name, response:{output|error}}}]= in a =role:"user"= content item. Crucially, Gemini keys the response by =name=, not by a call id.
 
-Two things to know when calling tools through Gemini:
+Three things to know when calling tools through Gemini:
 
 1. Use =ai_message_new_tool_result_with_name(id, tool_name, content, is_error)= when sending results back. The tool name is required on the wire. If you pass =NULL= for the name, ai-glib falls back to scanning earlier assistant messages for a matching =tool_use_id= --- works for simple loops but is slower and less robust than just supplying it.
 2. Gemini's API does not return tool-call IDs. ai-glib synthesizes a UUID per call so the multi-turn loop can match results back to calls internally. The synthetic ID is only used in-memory; on the wire only the tool name matters.
+3. Gemini's newer models sign each call: the part carries a =thoughtSignature= beside =functionCall= and has to come back with it unchanged. ai-glib keeps it on the =AiToolUse= (=ai_tool_use_get_thought_signature()=) and sends it back, so return the =AiToolUse= blocks you were given in the assistant message. Rebuild one and you must set its =thought-signature= property too; =ai_message_to_json()= does not carry it.
 
-The =AiToolExecutor= convenience class handles both of these automatically.
+The =AiToolExecutor= convenience class handles all three automatically.
 
 ** Context Windows
 Gemini models offer large context windows:

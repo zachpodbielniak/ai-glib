@@ -14,6 +14,7 @@
 #endif
 
 #include <glib-object.h>
+#include <json-glib/json-glib.h>
 
 G_BEGIN_DECLS
 
@@ -138,6 +139,17 @@ const gchar *
 ai_media_job_get_result_url(
 	AiMediaJob  *self,
 	const gchar *name
+);
+
+JsonNode *
+ai_media_job_get_output(
+	AiMediaJob *self
+);
+
+void
+ai_media_job_set_output(
+	AiMediaJob *self,
+	JsonNode   *output
 );
 
 gint64

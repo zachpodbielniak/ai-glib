@@ -14,6 +14,7 @@
 
 #include "config.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "providers/ai-grok-build-client.h"
@@ -72,6 +73,8 @@ struct _AiGrokBuildClient
      * add MCP servers without writing to their home or repository. */
     gchar   *home_overlay;
     gchar   *saved_grok_home;
+    gchar   *overlay_fragment;   /* the endpoint's TOML, for a rebuild */
+    gboolean overlay_isolated;
 };
 
 /*
@@ -391,6 +394,54 @@ emit_permission_args(AiGrokBuildClient *self, GPtrArray *args)
         }
     }
 
+    if (ai_cli_client_confined_internal(AI_CLI_CLIENT(self)))
+    {
+        /*
+         * Confined (#AiCliClient:confine-tools).  Checked against grok
+         * 1.0.106 with a stub MCP server and the real model:
+         *
+         * - `--tools todo_write` leaves todo_write as the only built-in;
+         *   the model's tool list was todo_write, search_tool and
+         *   use_tool, the last two being the MCP gateways --tools does
+         *   not cover, so MCP tools stay reachable.  bash, read, edit and
+         *   grep are hidden, not refused.
+         * - The deny rules are the second layer, and they hold under
+         *   bypassPermissions.  Read and Grep are scoped to paths:
+         *   `--deny Read` unscoped also refused search_tool ("deny rule
+         *   on read"), which leaves a confined agent unable to find its
+         *   own tools.  Read scoped to the root ("/" and "**") did not.
+         * - --no-subagents: a subagent is another set of the same tools.
+         *
+         * The caller's `tools` is ignored -- naming bash there would hand
+         * it back -- and its allow and deny rules still apply; a deny
+         * rule beats any allow rule.  What grok reads by itself -- MCP
+         * servers, hooks and settings of the working directory, MCP
+         * servers of the user's -- is left out at spawn, by
+         * ai_grok_build_client_spawn().
+         */
+        static const gchar * const confine_deny[] = {
+            "Bash", "Read(/**)", "Edit(/**)", "Grep(/**)", "WebFetch", NULL
+        };
+        guint i;
+
+        if (self->tools != NULL && self->tools[0] != '\0')
+            g_message("grok-build: confine-tools is set; ignoring the "
+                      "tools property '%s'", self->tools);
+        g_ptr_array_add(args, g_strdup("--tools"));
+        g_ptr_array_add(args, g_strdup("todo_write"));
+        emit_rule_flag(args, "--allow", self->allowed_tools);
+        if (self->host_mcp_granted)
+            emit_rule_flag(args, "--allow", "MCPTool(ai_host__*)");
+        emit_rule_flag(args, "--deny", self->disallowed_tools);
+        for (i = 0; confine_deny[i] != NULL; i++)
+        {
+            g_ptr_array_add(args, g_strdup("--deny"));
+            g_ptr_array_add(args, g_strdup(confine_deny[i]));
+        }
+        g_ptr_array_add(args, g_strdup("--no-subagents"));
+        return;
+    }
+
     if (self->tools != NULL) {
         g_ptr_array_add(args, g_strdup("--tools"));
         g_ptr_array_add(args, g_strdup(self->tools));
@@ -555,8 +606,7 @@ ai_grok_build_client_build_argv(
          * session already carries it from the initial call, and re-sending
          * it wastes tokens and re-injects the whole prompt.
          */
-        g_ptr_array_add(args, g_strdup("--resume"));
-        g_ptr_array_add(args, g_strdup(session_id));
+        g_ptr_array_add(args, g_strconcat("--resume=", session_id, NULL));
     }
     else if (persist && self->continue_session)
     {
@@ -668,6 +718,59 @@ grok_apply_usage(JsonObject *obj, AiResponse *response)
                          (gint)ai_json_get_int(usage_obj, "output_tokens", 0));
 
     ai_response_set_usage(response, usage);
+}
+
+/*
+ * grok_cost_micros:
+ * @obj: a result object (--output-format json, or the stream's result line)
+ * @zero_is_unknown: TRUE for streaming-messages-json
+ *
+ * The cost grok reports for this invocation, in micro-dollars, or -1.
+ *
+ * grok's headless documentation (user-guide/14-headless-mode.md, grok
+ * 1.0.112) is what decides each rule here:
+ *
+ * - total_cost_usd covers the invocation -- every turn the run made --
+ *   and "summing per-invocation ticks matches the server's usage export".
+ *   It is not a session running total as Claude Code's is, so it is the
+ *   turn's cost (VENTURE #833, which asked whether it was).
+ * - total_cost_usd_ticks is the same figure in exact integer ticks, 10^10
+ *   to the dollar; it is preferred when present.
+ * - cost_is_partial or usage_is_incomplete true means the figure misses
+ *   some calls.  The json format then omits the floats; reading only
+ *   them, a figure grok still wrote would be taken as complete.
+ * - In streaming-messages-json an unknown cost "falls back to 0", and the
+ *   field stays present and 0 when partial, so 0 there is unknown, never
+ *   free.
+ */
+static gint64
+grok_cost_micros(JsonObject *obj, gboolean zero_is_unknown)
+{
+    gdouble ticks;
+    gint64 micros;
+
+    if (ai_json_get_boolean(obj, "cost_is_partial", FALSE) ||
+        ai_json_get_boolean(obj, "usage_is_incomplete", FALSE))
+        return -1;
+
+    ticks = ai_json_get_double(obj, "total_cost_usd_ticks", -1.0);
+    if (isfinite(ticks) && ticks >= 0.0)
+    {
+        /* 10^4 ticks to the micro-dollar; clamped before the cast. */
+        if (ticks / 10000.0 >= (gdouble)G_MAXINT64)
+            micros = G_MAXINT64;
+        else
+            micros = (gint64)(ticks / 10000.0 + 0.5);
+    }
+    else
+    {
+        micros = ai_cli_client_cost_micros(
+            ai_json_get_double(obj, "total_cost_usd", -1.0));
+    }
+
+    if (zero_is_unknown && micros == 0)
+        return -1;
+    return micros;
 }
 
 /*
@@ -925,12 +1028,20 @@ ai_grok_build_client_parse_json_output(
     /* Usage */
     grok_apply_usage(obj, response);
 
-    /* Total cost; a figure that is no cost leaves the last one standing. */
+    /*
+     * The invocation's cost (see grok_cost_micros()), on the response as
+     * the streamed path puts it there: this path used to keep it only in
+     * total-cost, so a non-streaming caller saw -1 (VENTURE #833).  A
+     * figure that is no cost leaves the last total-cost standing.
+     */
     {
-        gdouble cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
+        gint64 micros = grok_cost_micros(obj, FALSE);
 
-        if (ai_cli_client_cost_micros(cost) >= 0)
-            self->total_cost = cost;
+        if (micros >= 0)
+        {
+            self->total_cost = (gdouble)micros / 1000000.0;
+            ai_response_set_cost_micros(response, micros);
+        }
     }
 
     return (AiResponse *)g_steal_pointer(&response);
@@ -1414,16 +1525,16 @@ ai_grok_build_client_parse_stream_events(
          */
         {
             AiUsage *usage = ai_response_get_usage(response);
-            gdouble cost = ai_json_get_double(obj, "total_cost_usd", -1.0);
-            gint64 micros = ai_cli_client_cost_micros(cost);
+            /* This stream writes 0 for an unknown or partial cost. */
+            gint64 micros = grok_cost_micros(obj, TRUE);
 
             g_ptr_array_add(out_events, ai_event_new_usage(usage, micros));
 
-            /* Same reasoning as the claude-code backend: the CLI's own
-             * total is the one that accounts for everything it billed. */
+            /* The CLI's own figure is the one that accounts for everything
+             * it billed (cache reads included); it is this invocation's. */
             if (micros >= 0)
             {
-                self->total_cost = cost;
+                self->total_cost = (gdouble)micros / 1000000.0;
                 ai_response_set_cost_micros(response, micros);
             }
         }
@@ -1460,7 +1571,9 @@ typedef struct
 {
     gchar *old_overlay;
     gchar *source_home;
-    gchar *fragment;
+    gchar *fragment;          /* path of the endpoint's file, or NULL */
+    gchar *fragment_text;     /* what it holds, kept for a rebuild */
+    gboolean isolated;        /* leave out the home's own MCP servers */
     gboolean revoke_only;
     gchar *created;
     gboolean host_granted;
@@ -1474,6 +1587,7 @@ grok_overlay_job_free(gpointer data)
     g_free(job->old_overlay);
     g_free(job->source_home);
     g_free(job->fragment);
+    g_free(job->fragment_text);
     g_free(job->created);
     g_free(job);
 }
@@ -1496,6 +1610,7 @@ grok_overlay_job_new(AiGrokBuildClient *self, const gchar *fragment,
     else
         job->source_home = g_strdup(ai_cli_client_get_env(client, "GROK_HOME"));
     job->revoke_only = revoke_only;
+    job->isolated = ai_cli_client_mcp_isolated_internal(client);
     if (!revoke_only)
         job->fragment = g_strdup(fragment);
     return job;
@@ -1518,7 +1633,7 @@ grok_overlay_worker(
     cancelled = g_cancellable_set_error_if_cancelled(cancellable, &error);
     /* A directory we already own is removed even when the apply is cancelled. */
     if (job->old_overlay != NULL)
-        ai_grok_home_overlay_destroy(job->old_overlay);
+        ai_grok_home_overlay_destroy(job->old_overlay, job->source_home);
     if (cancelled)
     {
         g_task_return_error(task, error);
@@ -1530,14 +1645,25 @@ grok_overlay_worker(
         return;
     }
 
-    job->created = ai_grok_home_overlay_create(job->source_home, job->fragment,
-                                               &error);
+    if (job->fragment != NULL && job->fragment[0] != '\0')
+    {
+        if (!g_file_get_contents(job->fragment, &job->fragment_text, NULL,
+                                 &error))
+        {
+            g_task_return_error(task, error);
+            return;
+        }
+        job->host_granted = ai_cli_client_mcp_config_has_host(job->fragment,
+                                                              TRUE);
+    }
+    job->created = ai_grok_home_overlay_create_full(job->source_home,
+                                                    job->fragment_text,
+                                                    job->isolated, &error);
     if (job->created == NULL)
     {
         g_task_return_error(task, error);
         return;
     }
-    job->host_granted = ai_cli_client_mcp_config_has_host(job->fragment, TRUE);
     g_task_return_boolean(task, TRUE);
 }
 
@@ -1558,6 +1684,14 @@ grok_overlay_commit_old(AiGrokBuildClient *self, GrokOverlayJob *job)
     g_clear_pointer(&self->saved_grok_home, g_free);
 }
 
+/* An endpoint was applied or revoked: what a rebuild adds is its text. */
+static void
+grok_overlay_keep_fragment(AiGrokBuildClient *self, GrokOverlayJob *job)
+{
+    g_free(self->overlay_fragment);
+    self->overlay_fragment = g_strdup(job->fragment_text);
+}
+
 static void
 grok_overlay_commit_new(AiGrokBuildClient *self, GrokOverlayJob *job)
 {
@@ -1568,6 +1702,7 @@ grok_overlay_commit_new(AiGrokBuildClient *self, GrokOverlayJob *job)
 
     self->saved_grok_home = g_strdup(job->source_home);
     self->home_overlay = g_steal_pointer(&job->created);
+    self->overlay_isolated = job->isolated;
     ai_cli_client_set_env(client, "GROK_HOME", self->home_overlay);
     self->host_mcp_granted = job->host_granted;
 }
@@ -1579,23 +1714,114 @@ grok_overlay_destroy_thread(
     gpointer      task_data,
     GCancellable *cancellable
 ){
+    GPtrArray *paths = task_data;
+
     (void)source_object;
 
     ai_cli_client_invoke_fs_hook(cancellable);
-    ai_grok_home_overlay_destroy((const gchar *)task_data);
+    ai_grok_home_overlay_destroy(g_ptr_array_index(paths, 0),
+                                 g_ptr_array_index(paths, 1));
     g_task_return_boolean(task, TRUE);
 }
 
 static void
-grok_overlay_destroy_in_background(const gchar *path)
-{
+grok_overlay_destroy_in_background(
+    const gchar *path,
+    const gchar *source_home
+){
+    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
     GTask *task;
+
+    g_ptr_array_add(paths, g_strdup(path));
+    g_ptr_array_add(paths, g_strdup(source_home));
 
     task = g_task_new(NULL, NULL, NULL, NULL);
     g_task_set_source_tag(task, grok_overlay_destroy_in_background);
-    g_task_set_task_data(task, g_strdup(path), g_free);
+    g_task_set_task_data(task, paths, (GDestroyNotify)g_ptr_array_unref);
     g_task_run_in_thread(task, grok_overlay_destroy_thread);
     g_object_unref(task);
+}
+
+/*
+ * The overlay a launch needs, whatever was set since the last endpoint
+ * was applied: isolated when the client is (confined, or given an
+ * exclusive MCP config), and there at all even when no endpoint ever was.
+ * The home it stands for is the one the client's environment names now, so
+ * an account chosen after the overlay was made is not run without it.
+ *
+ * On the launching thread, and once per change: a few links and one small
+ * file.  FALSE refuses the launch.
+ */
+static gboolean
+grok_overlay_ensure(AiGrokBuildClient *self, GError **error)
+{
+    AiCliClient *client = AI_CLI_CLIENT(self);
+    gboolean isolated = ai_cli_client_mcp_isolated_internal(client);
+    const gchar *home = ai_cli_client_get_env(client, "GROK_HOME");
+    GrokOverlayJob *job;
+    GTask *task;
+    gboolean ok;
+
+    if (self->home_overlay == NULL && !isolated)
+        return TRUE;
+    if (self->home_overlay != NULL && self->overlay_isolated == isolated &&
+        g_strcmp0(home, self->home_overlay) == 0)
+        return TRUE;
+
+    if (self->home_overlay != NULL && g_strcmp0(home, self->home_overlay) != 0)
+    {
+        /* Another account: the old overlay goes with the home it was made
+         * from, so a login renewed in it is not saved into the new one. */
+        grok_overlay_destroy_in_background(self->home_overlay,
+                                           self->saved_grok_home);
+        g_clear_pointer(&self->home_overlay, g_free);
+        g_clear_pointer(&self->saved_grok_home, g_free);
+    }
+    job = grok_overlay_job_new(self, NULL,
+                               !isolated && self->overlay_fragment == NULL);
+    job->fragment_text = g_strdup(self->overlay_fragment);
+    job->host_granted = self->host_mcp_granted;
+    task = g_task_new(NULL, NULL, NULL, NULL);
+    g_task_set_task_data(task, job, grok_overlay_job_free);
+    g_task_run_in_thread_sync(task, grok_overlay_worker);
+    ok = g_task_propagate_boolean(task, error);
+    grok_overlay_commit_old(self, job);
+    if (ok)
+        grok_overlay_commit_new(self, job);
+    g_object_unref(task);
+    return ok;
+}
+
+/*
+ * grok, with the overlay the client's settings need.  Isolated, folder
+ * trust is also switched on by name, over a config that turned it off, and
+ * the MCP servers of ~/.claude.json and Cursor's files are left out: those
+ * live in $HOME, which the overlay does not stand for.  Checked against
+ * grok 1.0.116 with MCP servers and hooks planted in every one of these
+ * places: none was started, and the endpoint's were.
+ */
+static GSubprocess *
+ai_grok_build_client_spawn(
+    AiCliClient          *client,
+    const gchar * const  *argv,
+    GSubprocessFlags      flags,
+    GError              **error
+){
+    g_autoptr(GSubprocessLauncher) launcher = NULL;
+
+    if (!grok_overlay_ensure(AI_GROK_BUILD_CLIENT(client), error))
+    {
+        g_prefix_error(error, "grok was not started: ");
+        return NULL;
+    }
+    launcher = ai_cli_client_create_launcher(client, flags);
+    if (ai_cli_client_mcp_isolated_internal(client))
+    {
+        g_subprocess_launcher_setenv(launcher, "GROK_FOLDER_TRUST", "1", TRUE);
+        g_subprocess_launcher_setenv(launcher, "GROK_CLAUDE_MCPS_ENABLED", "0", TRUE);
+        g_subprocess_launcher_setenv(launcher, "GROK_CURSOR_MCPS_ENABLED", "0", TRUE);
+    }
+    return ai_cli_launcher_spawnv(launcher, argv, error);
 }
 
 /*
@@ -1614,6 +1840,7 @@ ai_grok_build_client_finalize(GObject *object)
     g_free(self->sandbox);
     g_free(self->agent);
     g_free(self->rules);
+    g_free(self->overlay_fragment);
 
     /*
      * An overlay outliving the client would leak a directory per run.
@@ -1622,7 +1849,8 @@ ai_grok_build_client_finalize(GObject *object)
      */
     if (self->home_overlay != NULL)
     {
-        grok_overlay_destroy_in_background(self->home_overlay);
+        grok_overlay_destroy_in_background(self->home_overlay,
+                                           self->saved_grok_home);
         g_clear_pointer(&self->home_overlay, g_free);
     }
 
@@ -1677,6 +1905,7 @@ ai_grok_build_client_endpoint_applied(
     grok_overlay_commit_old(self, job);
     if (ok)
         grok_overlay_commit_new(self, job);
+    grok_overlay_keep_fragment(self, job);
     g_object_unref(task);
     return ok;
 }
@@ -1724,6 +1953,7 @@ ai_grok_build_client_prepare_overlay_finish(
     grok_overlay_commit_old(client, job);
     if (ok)
         grok_overlay_commit_new(client, job);
+    grok_overlay_keep_fragment(client, job);
     return ok;
 }
 
@@ -1817,8 +2047,12 @@ ai_grok_build_client_class_init(AiGrokBuildClientClass *klass)
     cli_class->searches_tools = TRUE;
     /* Tools off is honoured; see emit_permission_args(). */
     cli_class->can_disable_tools = TRUE;
+    /* --tools todo_write, deny rules and --no-subagents; see
+     * emit_permission_args(). */
+    cli_class->can_confine_tools = TRUE;
     cli_class->build_argv          = ai_grok_build_client_build_argv;
     cli_class->build_stdin         = ai_grok_build_client_build_stdin;
+    cli_class->spawn               = ai_grok_build_client_spawn;
     cli_class->parse_json_output   = ai_grok_build_client_parse_json_output;
     cli_class->parse_stream_line   = ai_grok_build_client_parse_stream_line;
     cli_class->parse_stream_events = ai_grok_build_client_parse_stream_events;
@@ -2132,6 +2366,7 @@ typedef struct
     GTask             *task;
     GSubprocess       *subprocess;
     gchar             *tool_summary;
+    AiResponse        *original;   /* the turn, which was paid for */
 } RetryAsyncData;
 
 static void
@@ -2141,6 +2376,7 @@ retry_async_data_free(RetryAsyncData *data)
     g_clear_object(&data->client);
     g_clear_object(&data->subprocess);
     g_free(data->tool_summary);
+    g_clear_object(&data->original);
     g_slice_free(RetryAsyncData, data);
 }
 
@@ -2163,6 +2399,13 @@ on_retry_communicate_complete(
     {
 		/* Cancelling communication closes pipes but does not terminate the child. */
 		g_subprocess_force_exit(G_SUBPROCESS(source));
+        /* Stopped by the caller: that is the answer, not a summary. */
+        if (g_cancellable_is_cancelled(g_task_get_cancellable(data->task)))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            retry_async_data_free(data);
+            return;
+        }
         goto fallback;
     }
 
@@ -2183,6 +2426,8 @@ on_retry_communicate_complete(
         ai_response_get_content_blocks(response) != NULL)
     {
         /* Re-prompt succeeded — return the synthesized text */
+        /* The turn it sums up was paid for as well. */
+        ai_cli_response_add_first_run(response, data->original);
         g_task_return_pointer(data->task, response, g_object_unref);
         retry_async_data_free(data);
         return;
@@ -2194,14 +2439,8 @@ fallback:
     g_clear_error(&error);
     g_debug("grok-build: re-prompt failed, using tool summary as fallback");
 
-    response = ai_response_new("",
-        ai_cli_client_get_model(AI_CLI_CLIENT(data->client)));
-    {
-        g_autoptr(AiTextContent) tc = ai_text_content_new(data->tool_summary);
-        ai_response_add_content_block(response,
-            (AiContentBlock *)g_steal_pointer(&tc));
-    }
-    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
+    response = ai_cli_response_with_summary(data->original,
+                                            data->tool_summary);
     g_task_return_pointer(data->task, response, g_object_unref);
     retry_async_data_free(data);
 }
@@ -2238,8 +2477,7 @@ build_retry_argv(
                  ? model : AI_GROK_BUILD_DEFAULT_MODEL));
     emit_permission_args(client, rargs);
     emit_execution_args(client, rargs);
-    g_ptr_array_add(rargs, g_strdup("--resume"));
-    g_ptr_array_add(rargs, g_strdup(sid));
+    g_ptr_array_add(rargs, g_strconcat("--resume=", sid, NULL));
     g_ptr_array_add(rargs, NULL);
 
     *out_stdin = g_strdup(
@@ -2252,17 +2490,10 @@ build_retry_argv(
 static void
 retry_could_not_start(RetryAsyncData *retry)
 {
-    AiResponse *response;
-    g_autoptr(AiTextContent) tc = NULL;
-
     g_debug("grok-build: re-prompt could not start, using fallback text");
-    response = ai_response_new("",
-        ai_cli_client_get_model(AI_CLI_CLIENT(retry->client)));
-    tc = ai_text_content_new(retry->tool_summary);
-    ai_response_add_content_block(response,
-        (AiContentBlock *)g_steal_pointer(&tc));
-    ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
-    g_task_return_pointer(retry->task, response, g_object_unref);
+    g_task_return_pointer(retry->task,
+        ai_cli_response_with_summary(retry->original, retry->tool_summary),
+        g_object_unref);
     retry_async_data_free(retry);
 }
 
@@ -2307,8 +2538,8 @@ on_retry_prepared(
             "(session=%s)",
             ai_cli_client_get_session_id(AI_CLI_CLIENT(retry->client)));
     ai_subprocess_communicate_tail_async(retry->subprocess, stdin_data,
-                                         NULL, on_retry_communicate_complete,
-                                         retry);
+                                         g_task_get_cancellable(retry->task),
+                                         on_retry_communicate_complete, retry);
 }
 
 /*
@@ -2319,7 +2550,8 @@ static gboolean
 attempt_text_retry(
     AiGrokBuildClient *client,
     GTask             *task,
-    const gchar       *tool_summary
+    const gchar       *tool_summary,
+    AiResponse        *response
 ){
     RetryAsyncData *retry;
     const gchar *sid;
@@ -2332,6 +2564,7 @@ attempt_text_retry(
     retry->client = g_object_ref(client);
     retry->task = task;
     retry->tool_summary = g_strdup(tool_summary);
+    retry->original = g_object_ref(response);
 
     ai_cli_client_prepare_argv_async(AI_CLI_CLIENT(client), build_retry_argv,
                                      NULL, g_task_get_cancellable(task),
@@ -2388,7 +2621,8 @@ on_chat_communicate_complete(
                 data->client->last_tool_summary != NULL)
             {
                 if (attempt_text_retry(data->client, data->task,
-                                       data->client->last_tool_summary))
+                                       data->client->last_tool_summary,
+                                       response))
                 {
                     g_object_unref(response);
                     data->task = NULL;   /* retry owns the task now */

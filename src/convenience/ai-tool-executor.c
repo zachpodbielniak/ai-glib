@@ -24,6 +24,7 @@
 #include <libxml/uri.h>
 
 #include "convenience/ai-tool-executor.h"
+#include "convenience/ai-tool-executor-private.h"
 #include <glib/gstdio.h>
 #include "core/ai-event.h"
 #include "core/ai-event-source.h"
@@ -48,6 +49,9 @@
 #define WEB_FETCH_MAX_BYTES (100 * 1024)  /* 100 KB */
 #define DEFAULT_MAX_TOKENS  4096
 #define WEB_FETCH_TIMEOUT_SECS 30
+/* Bytes taken off the wire. Far above the text limit, because markup is
+ * mostly not text, and far below what an endless body would cost. */
+#define WEB_FETCH_MAX_DOWNLOAD (8 * 1024 * 1024)
 /* Self-cleaning cache TTL: 15 minutes, in microseconds (monotonic clock). */
 #define WEB_FETCH_CACHE_TTL_US (15 * 60 * (gint64)G_USEC_PER_SEC)
 #define WEB_FETCH_USER_AGENT \
@@ -120,6 +124,19 @@ struct _AiToolExecutor
      * plan. */
     guint             task_depth;
 
+    /* Set on an executor built for an agent: whose approval its calls
+     * need, what to answer when that executor is gone, and what the
+     * agent is called when somebody is asked. */
+    gboolean          is_agent;
+    GWeakRef          approver;       /* AiToolExecutor */
+    AiToolApproval    orphan_policy;
+    gchar            *agent_label;    /* owned */
+    gboolean          agent_background;
+
+    /* Valid while ::approval-requested is emitted for an agent's call. */
+    const gchar      *asking_agent;   /* borrowed */
+    gboolean          asking_background;
+
     /* Where background agents live. NULL means the agent_* tools are not
      * offered at all, exactly as a NULL registry means `task` is not. */
     AiBrigade        *brigade;
@@ -132,6 +149,13 @@ struct _AiToolExecutor
      * only state here touched from other threads, hence the lock. */
     GMutex            steer_lock;
     GPtrArray        *steer_slots;
+
+    /* Provider calls whose reply has not arrived, abandoned ones
+     * included; see ai_tool_executor_get_pending_replies().  Atomic. */
+    gint              pending_replies;
+
+    AiToolExecutorTurnFunc turn_func;
+    gpointer          turn_data;
 };
 
 static void
@@ -206,10 +230,76 @@ ai_tool_approval_accumulator(
 }
 
 /*
+ * What @self says about a call made by @agent, or by its own model when
+ * @agent is NULL.
+ *
+ * An agent's executor has nobody watching it: the person, plan mode and
+ * the policy are all on the executor that started it.  So one without an
+ * answer of its own passes the question up, and the call is judged
+ * exactly as if the parent's model had made it.  When the parent is gone
+ * there is nobody to ask, and orphan_policy, taken when the agent was
+ * built, answers.
+ */
+static AiToolApproval
+executor_resolve_approval(
+    AiToolExecutor *self,
+    AiToolUse      *tool_use,
+    const gchar    *agent,
+    gboolean        background
+){
+    const gchar *name = ai_tool_use_get_name(tool_use);
+    const gchar *outer_agent;
+    gboolean outer_background;
+    g_autoptr(AiToolExecutor) approver = NULL;
+    gint answer = AI_TOOL_APPROVAL_DEFAULT;
+
+    if (name != NULL && self->always_allowed != NULL &&
+        g_hash_table_contains(self->always_allowed, name))
+    {
+        return AI_TOOL_APPROVAL_ALLOW;
+    }
+
+    /* Saved, not cleared: a handler that asks a person runs a main loop,
+     * and another agent's question can arrive inside it. */
+    outer_agent = self->asking_agent;
+    outer_background = self->asking_background;
+    self->asking_agent = agent;
+    self->asking_background = background;
+
+    g_signal_emit(self, signals[SIGNAL_APPROVAL_REQUESTED], 0, tool_use,
+                  &answer);
+
+    self->asking_agent = outer_agent;
+    self->asking_background = outer_background;
+
+    if (answer == AI_TOOL_APPROVAL_DEFAULT)
+    {
+        answer = self->approval_policy;
+    }
+
+    if (answer != AI_TOOL_APPROVAL_DEFAULT || !self->is_agent)
+    {
+        return (AiToolApproval)answer;
+    }
+
+    approver = g_weak_ref_get(&self->approver);
+
+    if (approver == NULL)
+    {
+        return self->orphan_policy;
+    }
+
+    return executor_resolve_approval(
+        approver, tool_use, agent != NULL ? agent : self->agent_label,
+        background || self->agent_background);
+}
+
+/*
  * Ask whoever is watching whether this call may run.
  *
  * Resolution order: a handler's answer, then the approval-policy property,
- * and ALLOW if that is somehow unset. With no handler connected the signal
+ * then for an agent the same two on the executor that started it, and
+ * ALLOW if that is somehow unset. With no handler connected the signal
  * accumulates to zero -- DEFAULT -- so an unwatched executor behaves exactly
  * as it did before this existed.
  */
@@ -219,22 +309,12 @@ ai_tool_executor_ask_approval(
     AiToolUse      *tool_use
 ){
     const gchar *name = ai_tool_use_get_name(tool_use);
-    gint answer = AI_TOOL_APPROVAL_DEFAULT;
+    gint answer;
 
-    if (name != NULL && self->always_allowed != NULL &&
-        g_hash_table_contains(self->always_allowed, name))
-    {
-        return AI_TOOL_APPROVAL_ALLOW;
-    }
+    answer = executor_resolve_approval(self, tool_use, NULL, FALSE);
 
-    g_signal_emit(self, signals[SIGNAL_APPROVAL_REQUESTED], 0, tool_use,
-                  &answer);
-
-    if (answer == AI_TOOL_APPROVAL_DEFAULT)
-    {
-        answer = self->approval_policy;
-    }
-
+    /* Remembered by the executor whose model asked: consent for one
+     * agent's work is not consent for its parent's. */
     if (answer == AI_TOOL_APPROVAL_ALLOW_ALWAYS && name != NULL)
     {
         if (self->always_allowed == NULL)
@@ -578,6 +658,7 @@ run_context_reply_arrived (RunContext *ctx)
     if (ctx->loop != NULL)
         return TRUE;
 
+    g_atomic_int_dec_and_test (&ctx->executor->pending_replies);
     ctx->waiting = FALSE;
     if (ctx->finished)
     {
@@ -751,6 +832,17 @@ on_run_response_common (
     GList *iter;
 
     ctx->turn_count++;
+
+    if (ctx->executor->turn_func != NULL &&
+        !ctx->executor->turn_func (ctx->executor, response,
+                                   ctx->executor->turn_data) &&
+        ai_response_has_tool_use (response))
+    {
+        ctx->error = g_error_new_literal (AI_ERROR, AI_ERROR_CANCELLED,
+                                          "stopped before the next turn");
+        run_context_finish (ctx);
+        return;
+    }
 
     if (!ai_response_has_tool_use (response))
     {
@@ -1068,6 +1160,7 @@ run_context_send (RunContext *ctx)
     if (ctx->loop == NULL)
     {
         ctx->waiting = TRUE;
+        g_atomic_int_inc (&ctx->executor->pending_replies);
         run_context_ref (ctx);   /* the call's */
         run_context_ref (ctx);   /* ours, across the call */
     }
@@ -1244,6 +1337,20 @@ tool_bash (
     return result;
 }
 
+/* The start of the UTF-8 character AT falls in. At most three bytes back:
+ * a run of more is not UTF-8, and is not a reason to wander. */
+static gsize
+read_character_start (const gchar *text, gsize at)
+{
+    gsize start = at;
+
+    while (start > 0 && at - start < 3
+           && (((guchar) text[start]) & 0xC0) == 0x80)
+        start--;
+
+    return (((guchar) text[start]) & 0xC0) == 0x80 ? at : start;
+}
+
 static gchar *
 tool_read (
     AiToolExecutor  *self,
@@ -1256,8 +1363,8 @@ tool_read (
     gsize             length;
     gint              offset;
     gint              limit;
-    const gchar      *start;
-    gsize             available;
+    gsize             begin;
+    gsize             end;
     g_autofree gchar *resolved = NULL;
 
     (void)cancellable;
@@ -1284,13 +1391,29 @@ tool_read (
     if ((gsize)offset >= length)
         return g_strdup ("");
 
-    start     = contents + (gsize)offset;
-    available = length   - (gsize)offset;
+    /*
+     * Offsets are bytes, and the result is text on its way into a JSON
+     * string.  Both ends step back to the start of the character they fall
+     * in, so consecutive ranges still meet with nothing lost or repeated;
+     * what is not UTF-8 at all becomes U+FFFD.
+     */
+    begin = read_character_start (contents, (gsize)offset);
+    end   = length;
+    if (limit > 0 && (gsize)limit < length - (gsize)offset)
+    {
+        end = read_character_start (contents, (gsize)offset + (gsize)limit);
 
-    if (limit > 0 && (gsize)limit < available)
-        available = (gsize)limit;
+        /* A limit smaller than the character still returns it. */
+        if (end <= begin)
+        {
+            end = begin + 1;
+            while (end < length && end - begin < 4
+                   && (((guchar) contents[end]) & 0xC0) == 0x80)
+                end++;
+        }
+    }
 
-    return g_strndup (start, available);
+    return g_utf8_make_valid (contents + begin, (gssize)(end - begin));
 }
 
 static gchar *
@@ -2395,19 +2518,45 @@ html_to_text (const gchar *html, gsize len, const gchar *encoding,
 static void
 web_fetch_truncate (GString *body, gsize max)
 {
-    const gchar *valid_end;
-    gsize        cut = max;
+    gsize cut = max;
 
     if (body->len <= max)
         return;
 
-    /* Never split a multi-byte UTF-8 sequence: if the prefix up to the cap
-     * is not valid UTF-8, back the cut up to the last good boundary. */
-    if (!g_utf8_validate (body->str, (gssize)cut, &valid_end))
-        cut = (gsize)(valid_end - body->str);
+    /* Back off any continuation bytes, so the cut is on a character. Not
+     * g_utf8_validate(): that stops at the first bad byte, which in a page
+     * that was never UTF-8 is wherever the first accent is. */
+    while (cut > 0 && (((guchar) body->str[cut]) & 0xC0) == 0x80)
+        cut--;
 
     g_string_truncate (body, cut);
     g_string_append (body, "\n\n[truncated at 100 KB]");
+}
+
+/* Append DATA to BODY as valid UTF-8, read as CHARSET when the server named
+ * one it is really in. What cannot be read becomes U+FFFD: the text is on its
+ * way into a JSON string. */
+static void
+web_fetch_append_text (GString *body, const gchar *data, gsize size,
+                       const gchar *charset)
+{
+    g_autofree gchar *text      = NULL;
+    g_autofree gchar *converted = NULL;
+    gsize             read      = 0;
+    gsize             written   = 0;
+
+    if (size == 0)
+        return;
+
+    if (charset != NULL && charset[0] != '\0'
+        && g_ascii_strcasecmp (charset, "utf-8") != 0)
+        converted = g_convert (data, (gssize) size, "UTF-8", charset,
+                               &read, &written, NULL);
+
+    text = (converted != NULL)
+           ? g_utf8_make_valid (converted, (gssize) written)
+           : g_utf8_make_valid (data, (gssize) size);
+    g_string_append (body, text);
 }
 
 /* Build the model-facing body (transfer full) from a fetched response.
@@ -2447,7 +2596,7 @@ web_fetch_build_body (
         if (text != NULL)
             g_string_append (body, text);
         else
-            g_string_append_len (body, data, (gssize)size);
+            web_fetch_append_text (body, data, size, charset);
     }
     else if (content_type == NULL
              || g_str_has_prefix (content_type, "text/")
@@ -2455,16 +2604,23 @@ web_fetch_build_body (
              || g_ascii_strcasecmp (content_type, "application/xml") == 0
              || g_ascii_strcasecmp (content_type, "application/javascript") == 0)
     {
-        g_string_append_len (body, data, (gssize)size);
+        web_fetch_append_text (body, data, size, charset);
     }
     else
     {
         g_string_append_printf (body,
-            "[binary content: %" G_GSIZE_FORMAT " bytes, type %s "
-            "\xe2\x80\x94 not returned as text]", size, content_type);
+            "[binary content: %s%" G_GSIZE_FORMAT " bytes, type %s "
+            "\xe2\x80\x94 not returned as text]",
+            size >= WEB_FETCH_MAX_DOWNLOAD ? "at least " : "",
+            size, content_type);
     }
 
-    web_fetch_truncate (body, WEB_FETCH_MAX_BYTES);
+    /* Markup can be 8 MB and leave little text: without a note of its own,
+     * a page cut off the wire would read as one that ended there. */
+    if (size >= WEB_FETCH_MAX_DOWNLOAD && body->len <= WEB_FETCH_MAX_BYTES)
+        g_string_append (body, "\n\n[only the first 8 MB was read]");
+    else
+        web_fetch_truncate (body, WEB_FETCH_MAX_BYTES);
 
     return g_string_free (body, FALSE);
 }
@@ -2560,7 +2716,33 @@ web_fetch_should_upgrade (const gchar *url)
     return TRUE;
 }
 
-/* GET URL with our headers; returns body bytes and (transfer full) *out_msg. */
+/* Read at most MAX bytes of STREAM. */
+static GBytes *
+web_fetch_read_bounded (GInputStream *stream, gsize max,
+                        GCancellable *cancellable, GError **error)
+{
+    g_autoptr(GByteArray) all = g_byte_array_new ();
+    guint8                chunk[16384];
+
+    while (all->len < max)
+    {
+        gssize n = g_input_stream_read (stream, chunk,
+                                        MIN (sizeof chunk, max - all->len),
+                                        cancellable, error);
+
+        if (n < 0)
+            return NULL;
+        if (n == 0)
+            break;
+        g_byte_array_append (all, chunk, (guint) n);
+    }
+
+    return g_byte_array_free_to_bytes (g_steal_pointer (&all));
+}
+
+/* GET URL with our headers; returns the body's first WEB_FETCH_MAX_DOWNLOAD
+ * bytes and (transfer full) *out_msg. The limit is applied while reading: the
+ * URL is a model's choice, and a body can be endless. */
 static GBytes *
 web_fetch_get (
     SoupSession   *session,
@@ -2571,6 +2753,7 @@ web_fetch_get (
 ){
     SoupMessage        *msg;
     SoupMessageHeaders *req_headers;
+    g_autoptr(GInputStream) stream = NULL;
     GBytes             *bytes;
 
     /*
@@ -2592,7 +2775,11 @@ web_fetch_get (
         "text/html,application/xhtml+xml,text/plain,"
         "application/json;q=0.9,*/*;q=0.8");
 
-    bytes = soup_session_send_and_read (session, msg, cancellable, error);
+    stream = soup_session_send (session, msg, cancellable, error);
+    bytes  = (stream != NULL)
+             ? web_fetch_read_bounded (stream, WEB_FETCH_MAX_DOWNLOAD,
+                                       cancellable, error)
+             : NULL;
     if (bytes == NULL)
     {
         g_object_unref (msg);
@@ -3446,42 +3633,122 @@ normalise_tool_name (const gchar *declared)
     return g_steal_pointer (&lower);
 }
 
+static void
+weak_ref_free (gpointer data)
+{
+    g_weak_ref_clear (data);
+    g_free (data);
+}
+
+/* An agent's call to a tool its parent's host replaced. */
+static gchar *
+run_parent_tool (
+    AiToolUse     *tool_use,
+    GCancellable  *cancellable,
+    GError       **error,
+    gpointer       user_data
+){
+    g_autoptr(AiToolExecutor) parent = g_weak_ref_get (user_data);
+
+    if (parent == NULL)
+    {
+        g_set_error (error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+                     "%s: the session that provided this tool has ended",
+                     ai_tool_use_get_name (tool_use));
+        return NULL;
+    }
+
+    return ai_tool_executor_execute (parent, tool_use, cancellable, error);
+}
+
 /*
  * Build the child executor an agent runs inside.
  *
- * The allowlist is applied by *removing* tools, not by refusing calls to
- * them: an agent whose `tools:` omits bash has no bash to call, so
- * calling it is not denied, it is unrepresentable. That is the same
- * argument ai_agent_new() already makes about owning an executor apiece.
+ * It can do no more than its parent.  Approval is the parent's: the
+ * policy is left at DEFAULT, which passes each question up (see
+ * executor_resolve_approval()).  The tools are the parent's too: a
+ * built-in the parent does not offer is taken away, and one its host
+ * replaced with a callback stays that callback, or an agent would get
+ * the plain `bash` the host had wrapped.
  *
- * An agent that declares no tools inherits everything, which is what
- * claude-code does and what the files on disk assume.
+ * @agent, when given, narrows that further. The allowlist is applied by
+ * *removing* tools, not by refusing calls to them: an agent whose
+ * `tools:` omits bash has no bash to call, so calling it is not denied,
+ * it is unrepresentable. That is the same argument ai_agent_new() already
+ * makes about owning an executor apiece.
+ *
+ * An agent that declares no tools inherits everything the parent has,
+ * which is what claude-code does and what the files on disk assume. An
+ * empty list is a declaration: that agent has none.
+ *
+ * Returns: %NULL with @error set when the file's `tools:` cannot be
+ * read. Running it with every tool would give an agent somebody had
+ * limited, in a file with a stray colon, exactly what they took away.
+ *
+ * Everything that can add a tool is set before any is removed: changing
+ * the features afterwards put `task` and `skill` back into an agent
+ * whose allowlist left them out.
  */
 static AiToolExecutor *
 build_agent_executor (
     AiToolExecutor *self,
-    AiResource     *agent
+    AiResource     *agent,
+    const gchar    *label,
+    gboolean        background,
+    GError        **error
 ){
-    AiToolExecutor *child = ai_tool_executor_new ();
-    g_auto(GStrv)   declared = ai_resource_get_meta_list (agent, "tools");
+    AiToolExecutor        *child;
+    g_auto(GStrv)          declared = NULL;
+    g_autoptr(GHashTable)  allowed = NULL;
+    g_autoptr(GPtrArray)   names = g_ptr_array_new_with_free_func (g_free);
+    AiToolFeatures         features = self->features;
+    GList                 *iter;
+    guint                  i;
+
+    if (agent != NULL && !ai_resource_check_meta_list (agent, "tools", error))
+        return NULL;
+
+    child = ai_tool_executor_new ();
+
+    /* A background agent may not start further ones. One level of
+     * fan-out is delegation; agents spawning agents unattended is a fork
+     * bomb that bills. */
+    if (background)
+        features &= ~(AiToolFeatures) AI_TOOL_FEATURE_BACKGROUND;
+
+    child->is_agent = TRUE;
+    g_weak_ref_set (&child->approver, self);
+    child->approval_policy = AI_TOOL_APPROVAL_DEFAULT;
+    child->agent_label = g_strdup (label);
+    child->agent_background = background;
+
+    /* Somebody was watching when this agent started, so once they are
+     * gone the answer is no.  With nobody watching it is the policy, as
+     * it would have been all along. */
+    if (g_signal_has_handler_pending (
+            self, signals[SIGNAL_APPROVAL_REQUESTED], 0, TRUE))
+        child->orphan_policy = AI_TOOL_APPROVAL_DENY;
+    else if (self->is_agent &&
+             self->approval_policy == AI_TOOL_APPROVAL_DEFAULT)
+        child->orphan_policy = self->orphan_policy;
+    else
+        child->orphan_policy = self->approval_policy;
 
     ai_tool_executor_set_working_directory (child, self->working_directory);
+    ai_tool_executor_set_features (child, features);
     ai_tool_executor_set_resource_registry (child, self->registry);
-    ai_tool_executor_set_approval_policy (child, self->approval_policy);
     child->task_depth = self->task_depth + 1;
 
     if (self->search_provider != NULL)
         ai_tool_executor_set_search_provider (child, self->search_provider);
 
-    if (declared == NULL || declared[0] == NULL)
-        return child;
+    if (agent != NULL)
+        declared = ai_resource_get_meta_list (agent, "tools");
 
+    if (declared != NULL)
     {
-        g_autoptr(GHashTable) allowed =
-            g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
-        g_autoptr(GPtrArray)  doomed = g_ptr_array_new_with_free_func (g_free);
-        GList                *iter;
-        guint                 i;
+        allowed = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                         NULL);
 
         for (i = 0; declared[i] != NULL; i++)
         {
@@ -3490,19 +3757,36 @@ build_agent_executor (
             if (mapped != NULL)
                 g_hash_table_add (allowed, mapped);
         }
+    }
 
-        for (iter = ai_tool_executor_get_tools (child); iter != NULL;
-             iter = iter->next)
+    for (iter = child->tools; iter != NULL; iter = iter->next)
+        g_ptr_array_add (names, g_strdup (ai_tool_get_name (iter->data)));
+
+    for (i = 0; i < names->len; i++)
+    {
+        const gchar *name = g_ptr_array_index (names, i);
+
+        if (!executor_offers_tool (self, name) ||
+            (allowed != NULL && !g_hash_table_contains (allowed, name)))
         {
-            const gchar *name = ai_tool_get_name (iter->data);
-
-            if (name != NULL && !g_hash_table_contains (allowed, name))
-                g_ptr_array_add (doomed, g_strdup (name));
+            ai_tool_executor_unregister (child, name);
         }
+        else if (g_hash_table_contains (self->callbacks, name))
+        {
+            GWeakRef *parent = g_new0 (GWeakRef, 1);
 
-        for (i = 0; i < doomed->len; i++)
-            ai_tool_executor_unregister (child,
-                                         g_ptr_array_index (doomed, i));
+            g_weak_ref_init (parent, self);
+
+            for (iter = self->tools; iter != NULL; iter = iter->next)
+            {
+                if (g_strcmp0 (ai_tool_get_name (iter->data), name) == 0)
+                    break;
+            }
+
+            ai_tool_executor_register_callback (child, iter->data,
+                                                run_parent_tool, parent,
+                                                weak_ref_free);
+        }
     }
 
     return child;
@@ -3606,7 +3890,13 @@ tool_task (
     if (provider == NULL)
         return NULL;
 
-    child = build_agent_executor (self, agent);
+    child = build_agent_executor (self, agent, agent_name, FALSE, error);
+
+    if (child == NULL)
+    {
+        g_prefix_error (error, "task: cannot run agent '%s': ", agent_name);
+        return NULL;
+    }
 
     /* One stream: a frontend watching the parent sees the child's tool
      * calls too, tagged with whose they are. */
@@ -3623,6 +3913,10 @@ tool_task (
 
     g_signal_handler_disconnect (child, event_id);
     g_list_free (messages);
+
+    /* "Deny and stop" was said about this turn; the agent is part of it. */
+    if (child->denied_all)
+        self->denied_all = TRUE;
 
     if (result == NULL)
         return NULL;
@@ -3794,32 +4088,21 @@ tool_agent_spawn (
 
     /*
      * A background agent gets the same executor a foreground `task` would
-     * -- the agent file's tool allowlist applied structurally -- with one
-     * subtraction: it may not start further background agents. One level
-     * of fan-out is delegation; agents spawning agents unattended is a
-     * fork bomb that bills.
+     * -- the agent file's tool allowlist applied structurally -- except
+     * that it may not start further background agents.
      */
+    child = build_agent_executor (self, definition, id, TRUE, error);
+
+    if (child == NULL)
+    {
+        g_prefix_error (error, "agent_spawn: cannot run agent '%s': ",
+                        agent_name);
+        return NULL;
+    }
+
     if (definition != NULL)
-    {
-        child = build_agent_executor (self, definition);
         ai_agent_set_system_prompt (agent, ai_resource_get_body (definition));
-    }
-    else
-    {
-        child = ai_tool_executor_new ();
-        ai_tool_executor_set_working_directory (child,
-                                                self->working_directory);
-        ai_tool_executor_set_resource_registry (child, self->registry);
-        ai_tool_executor_set_approval_policy (child, self->approval_policy);
 
-        if (self->search_provider != NULL)
-            ai_tool_executor_set_search_provider (child,
-                                                  self->search_provider);
-    }
-
-    ai_tool_executor_set_features (
-        child, ai_tool_executor_get_features (child) &
-                   ~(AiToolFeatures) AI_TOOL_FEATURE_BACKGROUND);
     ai_agent_set_executor (agent, child);
 
     if (!ai_brigade_start (self->brigade, agent, prompt, error))
@@ -4289,6 +4572,8 @@ ai_tool_executor_finalize (GObject *object)
     g_clear_pointer (&self->todos, g_ptr_array_unref);
     g_clear_object (&self->registry);
     g_clear_object (&self->brigade);
+    g_weak_ref_clear (&self->approver);
+    g_clear_pointer (&self->agent_label, g_free);
     executor_unwatch_provider (self);
     g_clear_pointer (&self->steer_slots, g_ptr_array_unref);
     g_mutex_clear (&self->steer_lock);
@@ -4446,6 +4731,12 @@ ai_tool_executor_class_init (AiToolExecutorClass *klass)
      * has not run, and nothing else about the turn may proceed until the
      * answer arrives.
      *
+     * It also fires for the calls of the agents this executor starts with
+     * `task` and `agent_spawn`, at any depth: an agent needs the same
+     * approval its parent does. ai_tool_executor_get_approval_agent() says
+     * whose call it is. A background agent asks whenever it gets there,
+     * which may be between runs or while another question is still open.
+     *
      * This never fires for the CLI wrapper providers. They run their own
      * tools inside their own process, so approval there is
      * #AiClaudeCodeClient:permission-mode and its siblings, not this.
@@ -4561,6 +4852,9 @@ ai_tool_executor_set_property (
  * ai_tool_executor_get_approval_policy:
  * @self: an #AiToolExecutor
  *
+ * An executor built for an agent has %AI_TOOL_APPROVAL_DEFAULT here: it
+ * asks the executor that started it.
+ *
  * Returns: what a %AI_TOOL_APPROVAL_DEFAULT answer resolves to
  */
 AiToolApproval
@@ -4569,6 +4863,33 @@ ai_tool_executor_get_approval_policy (AiToolExecutor *self)
     g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), AI_TOOL_APPROVAL_ALLOW);
 
     return self->approval_policy;
+}
+
+/**
+ * ai_tool_executor_get_approval_agent:
+ * @self: an #AiToolExecutor
+ * @background: (out) (optional): whether it is a background agent
+ *
+ * Whose call #AiToolExecutor::approval-requested is about.
+ *
+ * Meaningful only inside a handler of that signal. A handler that asks a
+ * person should say it: "reviewer wants to run bash" is a different
+ * question from the conversation's own model asking.
+ *
+ * Returns: (transfer none) (nullable): the agent's name, or its id for a
+ *   background agent; %NULL when the call is this executor's own model's
+ */
+const gchar *
+ai_tool_executor_get_approval_agent (
+    AiToolExecutor *self,
+    gboolean       *background
+){
+    g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), NULL);
+
+    if (background != NULL)
+        *background = self->asking_background;
+
+    return self->asking_agent;
 }
 
 /**
@@ -4644,6 +4965,8 @@ ai_tool_executor_init (AiToolExecutor *self)
     self->features        = AI_TOOL_FEATURE_ALL;
     self->max_tool_result_bytes = 64 * 1024;
     self->task_depth      = 0;
+    self->orphan_policy   = AI_TOOL_APPROVAL_DENY;
+    g_weak_ref_init (&self->approver, NULL);
     self->todos           = g_ptr_array_new_with_free_func (
                                 (GDestroyNotify)ai_todo_free);
     self->callbacks       = g_hash_table_new_full (g_str_hash, g_str_equal,
@@ -6100,4 +6423,29 @@ ai_tool_executor_run_full_finish (
 
     run_result_free (run_result);
     return text;
+}
+
+/*
+ * ai_tool_executor_get_pending_replies:
+ *
+ * See the private header.
+ */
+guint
+ai_tool_executor_get_pending_replies (AiToolExecutor *self)
+{
+    g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), 0);
+
+    return (guint)MAX (g_atomic_int_get (&self->pending_replies), 0);
+}
+
+void
+ai_tool_executor_set_turn_func (
+    AiToolExecutor         *self,
+    AiToolExecutorTurnFunc  func,
+    gpointer                user_data
+){
+    g_return_if_fail (AI_IS_TOOL_EXECUTOR (self));
+
+    self->turn_func = func;
+    self->turn_data = user_data;
 }

@@ -105,4 +105,16 @@ const gchar *ai_mock_provider_get_last_system_prompt (AiMockProvider *self);
  */
 void ai_mock_provider_set_delay_ms (AiMockProvider *self, guint ms);
 
+/**
+ * ai_mock_provider_set_usage:
+ * @self: an #AiMockProvider
+ * @input_tokens: what each reply reports having read
+ * @output_tokens: what each reply reports having written
+ *
+ * Makes every later reply report usage, so budgets are testable.  Without
+ * this a reply reports none.
+ */
+void ai_mock_provider_set_usage (AiMockProvider *self, gint input_tokens,
+                                 gint output_tokens);
+
 G_END_DECLS

@@ -459,6 +459,12 @@ ai_tool_executor_run_full_finish (
 AiToolApproval
 ai_tool_executor_get_approval_policy (AiToolExecutor *self);
 
+const gchar *
+ai_tool_executor_get_approval_agent (
+    AiToolExecutor *self,
+    gboolean       *background
+);
+
 void
 ai_tool_executor_set_approval_policy (
     AiToolExecutor *self,

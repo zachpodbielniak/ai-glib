@@ -7,7 +7,7 @@ printf '%s\n' "$input" > "$HOME/input"
 printf '%s\n' "$@" > "$HOME/argv"
 pwd -P > "$HOME/cwd"
 # Real agy rejects contradictory effort flags, including the base client's
-# medium default alongside the default gemini-3.7-flash-high model.
+# medium default alongside the default gemini-4-neon-high model.
 model=
 effort=
 while [[ $# -gt 0 ]]

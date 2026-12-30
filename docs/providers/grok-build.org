@@ -268,6 +268,13 @@ This is the cost of the *last* response, refreshed on every parse — not a
 running total across the session. Read it in the completion callback if you
 want to accumulate it yourself.
 
+The same figure is on the response as =ai_response_get_cost_micros()=, on the streaming and the non-streaming path alike (before 0.23.1 the non-streaming path left the response at -1; VENTURE #833). grok's headless documentation (=user-guide/14-headless-mode.md=, grok 1.0.112) decides how it is read:
+
+- =total_cost_usd= covers the invocation -- every turn that run made -- and "summing per-invocation ticks matches the server's usage export". It is the turn's cost, not a session running total as Claude Code's is, so =ai_response_get_session_cost_micros()= stays -1.
+- =total_cost_usd_ticks= (10^10 to the dollar) is the exact form and is preferred when present.
+- =cost_is_partial= or =usage_is_incomplete= true makes the cost unknown (-1).
+- In =streaming-messages-json= grok writes 0 when the cost is unknown or partial, so a 0 there is -1, never free. In =json= the field is omitted instead, so a 0 there is taken as written.
+
 *** From Bindings
 The client is fully introspectable; nothing about it needs C:
 
@@ -567,16 +574,22 @@ runs by hand starts by failing to reach a server that died with the editor.
 relocate auth, sessions and plugins. The overlay keeps them: a temporary
 directory of symlinks back to the real home, with =config.toml= replaced by the
 user's own plus the appended fragment. Directory symlinks are followed on path
-resolution, so new session files still land in the real =sessions/= and an
-=auth.json= write still reaches the real file.
+resolution, so new session files still land in the real =sessions/= (which is
+made first when the home has none) and an =auth.json= written in place reaches
+the real file. One that grok writes by renaming a new file over it replaces the
+link instead; when the overlay is removed, a login that is newer than the real
+one and is a JSON object is saved to the real =auth.json=. Nothing else is
+copied back: whatever else grok made in the overlay is cache and goes with it.
 
 Appending a fragment that begins with a =[table]= header is always syntactically
 safe, because a table header ends whatever table preceded it. The one hazard is
 a duplicate table name --- name the server with a nonce.
 
 Revoking removes the overlay. The copy, the stamp check and the unlink run on a worker. The synchronous =endpoint_applied= joins that worker, so apply is finished when it returns; finalize only schedules the removal and does not restore =GROK_HOME= (VENTURE #322). =ai_grok_home_overlay_destroy()= refuses any path
-without the stamp file it writes, and unlinks entries rather than descending, so
-it can never damage the real home through a symlink.
+without the stamp file it writes, and removes links as links and descends only
+into real directories inside the overlay, so it can never damage the real home
+through a symlink. An overlay that cannot be removed keeps its stamp and is
+reported.
 
 ** =grok agent --plugin-dir= is a trap
 
@@ -660,3 +673,7 @@ Two layers, each enough on its own against grok 1.0.106 with a loopback API stub
 - =--deny '*'= is a permission rule on every tool, MCP tools included; it wins over =--allow=, =--always-approve= and =bypassPermissions=, and stops grok expanding an =@path= in the prompt into the file.
 
 The first layer would fail open if =todo_write= were renamed (an unknown =--tools= name restricts nothing, with a warning); the deny rule would still hold. See [[file:../effort-tools-local.org::*Tools-off CLI agents][Tools-off CLI agents]].
+
+* Confined tools (=confine-tools=, Since 0.23.0)
+
+This client honours =AiCliClient:confine-tools=: its own shell, file and web-fetch tools are taken away by its own flags while the MCP servers the session names stay. The exact flags, the CLI version they were checked against and the gaps are in [[file:../confine-tools.org][confine-tools.org]].

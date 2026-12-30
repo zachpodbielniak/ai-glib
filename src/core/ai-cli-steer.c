@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "core/ai-cli-steer-private.h"
+#include "core/ai-subprocess-util.h"
 #include "core/ai-steerable-private.h"
 
 /* ------------------------------------------------------------------ */
@@ -68,6 +69,14 @@ struct _AiCliSteerChannel
 
     AiCliSteerInputFailed input_failed;
     gpointer              input_failed_data;
+
+    /*
+     * Set while the run means to keep the process for another turn: a
+     * settled channel with nothing left to say then calls this instead
+     * of closing stdin.
+     */
+    AiCliSteerDrained     drained;
+    gpointer              drained_data;
 };
 
 /* The client's live channels, newest last.  Kept as object data so the
@@ -132,31 +141,6 @@ channel_ref(AiCliSteerChannel *channel)
 /* ------------------------------------------------------------------ */
 /* Channel lifetime                                                    */
 /* ------------------------------------------------------------------ */
-
-/*
- * A CLI that dies while a steer is being written turns the write into
- * SIGPIPE, and SIGPIPE's default action kills the *caller* -- a daemon
- * steering an agent whose CLI just exited.  The steer path writes into
- * pipes at moments the child chooses to exit, which the one-shot prompt
- * write never did, so it is ignored here, once, and only when nobody
- * has installed a handler of their own.  ai-mcp-host.c does the same.
- */
-static void
-steer_ignore_sigpipe(void)
-{
-    static gsize once = 0;
-
-    if (g_once_init_enter(&once))
-    {
-        struct sigaction current;
-
-        if (sigaction(SIGPIPE, NULL, &current) == 0 &&
-            current.sa_handler == SIG_DFL)
-            signal(SIGPIPE, SIG_IGN);
-
-        g_once_init_leave(&once, 1);
-    }
-}
 
 #define STEER_OPEN_INPUT_KEY "ai-cli-steer-open-input"
 #define STEER_PROTOCOL_INPUT_KEY "ai-cli-steer-protocol-input"
@@ -246,7 +230,7 @@ ai_cli_steer_channel_new(
     g_return_val_if_fail(AI_IS_CLI_CLIENT(client), NULL);
     g_return_val_if_fail(G_IS_OUTPUT_STREAM(input), NULL);
 
-    steer_ignore_sigpipe();
+    ai_subprocess_ignore_sigpipe();
 
     channel = g_new0(AiCliSteerChannel, 1);
     channel->ref_count = 1;
@@ -540,7 +524,42 @@ channel_maybe_close(AiCliSteerChannel *channel)
         g_hash_table_size(channel->awaiting) > 0)
         return;
 
-    channel_close_input(channel);
+    if (channel->drained != NULL)
+        channel->drained(channel->drained_data);
+    else
+        channel_close_input(channel);
+}
+
+void
+ai_cli_steer_channel_hold_input(
+    AiCliSteerChannel *channel,
+    AiCliSteerDrained  drained,
+    gpointer           user_data
+){
+    g_return_if_fail(channel != NULL);
+
+    channel->drained = drained;
+    channel->drained_data = user_data;
+}
+
+gboolean
+ai_cli_steer_channel_is_drained(AiCliSteerChannel *channel)
+{
+    g_return_val_if_fail(channel != NULL, FALSE);
+
+    return channel->settled && !channel->writing && channel->input != NULL &&
+           g_queue_is_empty(&channel->writes) &&
+           g_hash_table_size(channel->awaiting) == 0;
+}
+
+void
+ai_cli_steer_channel_detach_input(AiCliSteerChannel *channel)
+{
+    g_return_if_fail(channel != NULL);
+    g_return_if_fail(!channel->writing);
+
+    channel->drained = NULL;
+    g_clear_object(&channel->input);
 }
 
 /* ------------------------------------------------------------------ */

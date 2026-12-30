@@ -19,8 +19,8 @@ These implement =AiMediaGenerator= rather than =AiProvider=: no chat, a queued j
 | [[file:higgsfield.org][Higgsfield]] | =AiHiggsfieldClient= | set by the caller (key id + secret); no environment variable | endpoint paths, e.g. =higgsfield-ai/soul/v2/standard= |
 | [[file:comfyui.org][ComfyUI]] (self-hosted) | =AiComfyuiClient= | none; optional bearer token for an authenticating proxy, set by the caller | your own workflow, exported in API format, with ={{prompt}}=-style placeholders |
 | [[file:acestep.org][ACE-Step]] (local, acestep.cpp's ace-server) | =AiAcestepClient= | none; optional bearer key, set by the caller | operations: =lm= (plan a song), =synth= (render it); =compose= / =render= wrap both |
-| [[file:meshy.org][Meshy]] | =AiMeshyClient= | set by the caller (bearer key); no environment variable | operations: =text-to-3d=, =image-to-3d=, =multi-image-to-3d=, =retexture=, =remesh=, =rig=, =animate= |
-| [[file:pixellab.org][PixelLab]] | =AiPixellabClient= | set by the caller (bearer token); no environment variable | operations: =image= (pixflux, or pixen), =bitforge=, =rotate=, =inpaint=, =animate=, =character-4=, =character-8=, =character-animate=, =tileset-topdown=, =tileset-sidescroller=, =isometric-tile=, =map-object= |
+| [[file:meshy.org][Meshy]] | =AiMeshyClient= | set by the caller (bearer key); no environment variable | operations: =text-to-3d=, =image-to-3d=, =multi-image-to-3d=, =retexture=, =remesh=, =convert=, =resize=, =rig=, =rig-check=, =animate=, =text-to-motion=, =video-to-motion=, =uv-unwrap=, =model-edit=, =text-to-image=, =image-to-image=, =relief=, =print-analyze=, =print-repair=, =print-split=, =print-multi-color= |
+| [[file:pixellab.org][PixelLab]] | =AiPixellabClient= | set by the caller (bearer token); no environment variable | operations: =image= (pixflux, or pixen), =bitforge=, =rotate=, =inpaint=, =animate=, =character-4=, =character-8=, =character-animate=, =tileset-topdown=, =tileset-sidescroller=, =isometric-tile=, =map-object=, =character-v3=, =animate-v3=, =remove-background=, =object-1=, =object-8=, =object-animate=, =object-state=, =object-expand=, =object-select=, =object-dismiss=; =music=, =music-loop=, =sound-effect=, =music-style=, =music-lyrics= |
 
 *** CLI Wrapper Providers
 | Provider                                         | Client Class         | Environment Variable          | Default Model                      |
@@ -29,7 +29,7 @@ These implement =AiMediaGenerator= rather than =AiProvider=: no chat, a queued j
 | [[file:claude-code-tmux.org][Claude Code (tmux)]] | =AiClaudeTmuxClient= | =CLAUDE_CODE_PATH= (optional) | sonnet                             |
 | [[file:opencode.org][OpenCode]]                   | =AiOpenCodeClient=   | =OPENCODE_PATH= (optional)    | anthropic/claude-sonnet-5          |
 | [[file:grok-build.org][Grok Build]]              | =AiGrokBuildClient=  | =GROK_PATH= (optional)        | grok-4.7                           |
-| [[file:antigravity.org][Antigravity]]            | =AiAntigravityClient= | =AGY_PATH= (optional)        | gemini-3.7-flash-high              |
+| [[file:antigravity.org][Antigravity]]            | =AiAntigravityClient= | =AGY_PATH= (optional)        | gemini-4-neon-high              |
 | [[file:cursor.org][Cursor]]                  | =AiCursorClient=      | =CURSOR_AGENT_PATH= / =CURSOR_PATH= | auto                          |
 | [[file:codex-cli.org][Codex CLI]]                | =AiCodexCliClient=    | =CODEX_PATH= (optional)       | gpt-6-astra                        |
 | [[file:acp.org][ACP agent]]                   | =AiAcpClient=         | =AI_ACP_COMMAND= (or =command=) | default (the agent's own)        |
@@ -128,8 +128,8 @@ if (error != NULL)
 }
 #+end_src
 
-*** Usage limits, rate limits and sign-out from the CLI wrappers
-A wrapped CLI reports a usage limit, a 429 and an expired login as the same failed run: a non-zero exit, an error event, a line on stderr. Without help a caller sees =AI_ERROR_CLI_EXECUTION= for all three. ai-glib reads the CLI's own words and returns the error they mean:
+*** Usage limits, rate limits, sign-out and a lost conversation from the CLI wrappers
+A wrapped CLI reports a usage limit, a 429, an expired login and a conversation it cannot resume as the same failed run: a non-zero exit, an error event, a line on stderr. Without help a caller sees =AI_ERROR_CLI_EXECUTION= for all of them. ai-glib reads the CLI's own words and returns the error they mean:
 
 | Code                          | Meaning                                       | Examples                                                                                   |
 |-------------------------------+-----------------------------------------------+--------------------------------------------------------------------------------------------|
@@ -137,14 +137,19 @@ A wrapped CLI reports a usage limit, a 429 and an expired login as the same fail
 | =AI_ERROR_RATE_LIMITED=       | Throttled; retry later                        | codex "429 Too Many Requests", grok "You've hit the rate limit for your plan", cursor "[resource_exhausted]" |
 | =AI_ERROR_INVALID_API_KEY=    | Signed out, or the credentials were refused   | codex "Please log out and sign in again", grok "Not logged in", cursor "Authentication required" |
 | =AI_ERROR_INSUFFICIENT_QUOTA= | No credits or quota left; a billing question  | codex "Quota exceeded", grok "run out of credits", agy "Your AI credits balance is too low" |
+| =AI_ERROR_SESSION_NOT_FOUND=  | The conversation to resume is not in the CLI's store; clear the id and run again | claude "No conversation found with session ID", grok "No session found with ID", codex "no rollout found for thread id", opencode "Session not found" |
 
 - claude-code recognises its limit from the synthetic message instead (see =claude-code.org=); codex, grok-build, opencode, cursor and antigravity use per-CLI phrase tables. Each table sits next to its provider's =class_init=, with the source of every phrase cited.
 - A session limit's message has claude-code's shape: =ai_session_limit_format()='s sentence, then the =ai-glib-session-limit: reset=<unix>= notice, then the CLI's words in parentheses. A supervisor that already parks on claude-code's notice parks on these.
 - A rate limit that says when to retry carries the same notice, so the same supervisor can wait it out.
-- The reset is read by =ai_session_limit_parse_reset()=. It understands "resets 6:50pm (Zone)", codex's "Try again at 3:45 PM" and "Try again at Sep 5th, 2025 3:45 PM", durations after "try again in", "resets in", "reset after", "retry in" ("3h 20m", "3 days 2 hours 5 minutes", "53h16m34s", "23.5s"), and Retry-After values ("Retry-After: 120"). A phrase with no number ("try again later") leaves the reset unknown, 0 in the notice.
+- The reset is read by =ai_session_limit_parse_reset()=. It understands "resets 6:50pm (Zone)", "resets 1am (Zone)", "resets Dec 29, 1am (Zone)", codex's "Try again at 3:45 PM" and "Try again at Sep 5th, 2025 3:45 PM", durations after "try again in", "resets in", "reset after", "retry in" ("3h 20m", "3 days 2 hours 5 minutes", "53h16m34s", "23.5s"), and Retry-After values ("Retry-After: 120"). A phrase with no number ("try again later") leaves the reset unknown, 0 in the notice.
 - Only =AI_ERROR_CLI_EXECUTION= and =AI_ERROR_CLI_PARSE_ERROR= are reclassified, on every exit path: =ai_provider_chat_finish()=, =ai_streamable_chat_stream_finish()= and =ai_cli_client_chat_sync()=. A failure no phrase matches is returned unchanged.
+- =AI_ERROR_SESSION_NOT_FOUND= (since 0.27.0) is for a client with a session id only, and is looked for before the phrase tables: grok ends the same message with a hint to sign in, which read as =AI_ERROR_INVALID_API_KEY=. One list serves every CLI. The words must be about the client's own session id or be the whole line, so a tool's "session not found" is not taken for it, not even on a stream-json line, which carries the id whatever it says. The id stays set: ai-glib does not decide to give a conversation up. =ai_cli_client_set_session_id(client, NULL)= and a second run start a new one. The wording of cursor-agent and agy is not on record; they are matched by the shape the others share.
 - Cursor's monthly reset is a date with no time, so a Cursor usage limit carries no reset.
 - A streaming run that exits non-zero, wrote nothing on stdout and explained itself on stderr is an error even for the CLIs whose JSON envelope otherwise decides success. cursor-agent reports every one of these conditions that way.
+
+*** What a re-prompted turn cost
+A turn that ended with no text is followed on =ai_provider_chat_async()= by a second run that asks for a summary. The response's usage and cost are of both runs, on claude-code, grok-build, antigravity, cursor and opencode alike (since 0.27.0; before it only opencode added them), and a re-prompt that fails returns the first run's response with a placeholder for its text, so what it cost is not lost. A price that one of the two runs did not give makes the sum unknown (-1).
 
 *** Tool search (=searches_tools=)
 =ai_cli_client_searches_tools()= says whether a CLI looks its MCP tools up itself as it needs them, instead of loading every tool's schema into the model's context. It is a class datum (=AiCliClientClass.searches_tools=), so a probe client that is never run answers for its class.
@@ -161,6 +166,17 @@ A wrapped CLI reports a usage limit, a 429 and an expired login as the same fail
 | acp         | No             | ACP v1 does not say; an agent that searches its tools still works, it is only not told the catalogue may be large |
 
 Re-check a CLI against its current release before changing its answer.
+
+*** Images in a message (=takes_images=, since 0.30.0)
+=ai_cli_client_takes_images()= says whether an =AiImageContent= in the newest message reaches the model as a picture. With a CLI that does not take one the model is told only its type and size, so ask first, and name the file's path in the text when the answer is no: most agents can open a picture they are told about.
+
+| Client                           | Takes images | How                                                     |
+|----------------------------------+--------------+---------------------------------------------------------|
+| claude-code                      | Yes          | an image block in the stream-json user event            |
+| codex                            | Yes          | a private file, as =--image= or a =localImage= input    |
+| antigravity                      | Yes          | an image block in the user event                        |
+| acp                              | Yes          | if the agent says so when it starts; otherwise left out, with an =AI_EVENT_STATUS= |
+| claude-tmux, grok-build, opencode, cursor | No  | a line with its type and size                           |
 
 *** Steering a running turn (=AiSteerable=)
 Every client is an =AiSteerable=; =ai_steerable_can_steer()= says whether words can be put into a turn that is already running. See [[file:../steering.org][Steering]].
@@ -180,6 +196,7 @@ No HTTP request that carries a credential follows a redirect, not even to its ow
 - A refused redirect is =AI_ERROR_NETWORK_ERROR= with a message that starts "Redirect refused (HTTP 307)" and says why.
 - A public URL is the one exception: a generated image's or video's download link, and the page =web_fetch= reads. It carries no credential and came from outside, and a hop to a CDN or another host is how such links work, so it follows a redirect wherever libsoup would. If a credential header is on it when it is sent, it is refused like any other.
 - Covered: every HTTP request ai-glib makes. Each =SoupMessage= is built by one private constructor that makes the call site say what the request carries, and each =SoupSession= by one that guards it, so a message that reaches a session by another road is still judged by its headers when it is queued. =tests/check-http-constructors.sh=, run by =make test=, fails the build on a bare =soup_message_new*()= or =soup_session_new*()= anywhere else in =src/=, =bin/= or =gui/=.
+- Every =SoupSession= ai-glib makes has libsoup's connection idle timer switched off (="idle-timeout"= 0). libsoup 3.8 disconnects a pooled connection when its idle timer falls due in the same main-loop iteration a request takes it, without checking that the connection is now in use; the request then hangs for ever, or the process aborts in =soup_message_io_get_response_istream()= (VENTURE #765). Without the timer, libsoup drops a connection the server closed when it is next wanted and restarts a request that loses that race. The same check refuses =g_object_new(SOUP_TYPE_SESSION, ...)=, =soup_session_set_idle_timeout()= and an ="idle-timeout"= property outside the helper.
 
 **** What each request declares
 | Request                                                               | Declared                       | Redirect                                      |

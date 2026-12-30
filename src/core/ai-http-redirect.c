@@ -265,6 +265,24 @@ ai_http_session_new(void)
 {
     SoupSession *session = soup_session_new();
 
+    /*
+     * libsoup 3.8's connection idle timer (soup-connection.c
+     * idle_timeout()) disconnects without asking whether the connection
+     * is still idle.  Taking a pooled connection disarms the timer with
+     * g_source_set_ready_time(-1), which does nothing to a source
+     * g_main_dispatch() already collected as ready in that iteration, so
+     * a request that picks up a connection in the iteration its timer
+     * falls due loses it: the request hangs for ever, or, with its
+     * headers already read, libsoup aborts the process in
+     * soup_message_io_get_response_istream() (clawtilla VENTURE #396,
+     * ai-glib VENTURE #765).  Sessions here are long-lived and shared --
+     * every provider's, a cached AiLibresearchSearch's -- so a poll at the
+     * 60-second default lands there routinely.  With no timer libsoup
+     * drops a connection the server closed when it is next wanted, and
+     * restarts a request that loses that race.
+     */
+    soup_session_set_idle_timeout(session, 0);
+
     ai_http_guard_session(session);
     return session;
 }
