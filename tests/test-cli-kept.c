@@ -21,6 +21,7 @@
 
 #include "ai-glib.h"
 #include "core/ai-steerable.h"
+#include "core/ai-cli-client-private.h"
 #include "core/ai-cli-kept-private.h"
 
 /*
@@ -30,6 +31,7 @@
  *
  *   DIE-UNTAKEN   a process on its second turn or later exits without
  *                 saying it took the prompt; a new one answers
+ *   DIE-WHEN-TOLD the same, but only once the file "die" is there
  *   DIE-TAKEN     exits after saying so
  *   SLOW          answers after thirty seconds
  *   LEFTOVER      writes another whole turn after the result
@@ -56,7 +58,7 @@
 	"  n=$((n + 1))\n" \
 	"  printf '%%s\\n' \"$line\" >> \"$d/stdin.log\"\n" \
 	"  case \"$line\" in *DIE-UNTAKEN*) [ $n -gt 1 ] && exit 3 ;; esac\n" \
-	"  case \"$line\" in *SLEEP-DIE*) [ \"$n\" -gt 1 ] && { echo ready > \"$d/ready\"; sleep 1; exit 3; } ;; esac\n" \
+	"  case \"$line\" in *DIE-WHEN-TOLD*) [ \"$n\" -gt 1 ] && { echo ready > \"$d/ready\"; until [ -e \"$d/die\" ]; do sleep 0.05; done; exit 3; } ;; esac\n" \
 	"  echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}'\n" \
 	"  case \"$line\" in *MUTE*) ;; *) took \"$line\" ;; esac\n" \
 	"  case \"$line\" in\n" \
@@ -179,7 +181,8 @@ static void
 fixture_teardown(Fixture *fx, gconstpointer data)
 {
 	const gchar *names[] = {
-		"claude", "pids", "argv.log", "stdin.log", "eof", "env.log", "ready"
+		"claude", "pids", "argv.log", "stdin.log", "eof", "env.log", "ready",
+		"die"
 	};
 	g_auto(GStrv) pids = fixture_lines(fx, "pids");
 	guint i;
@@ -793,44 +796,279 @@ set_clean_base(Fixture *fx)
 }
 
 static void
-test_restart_after_base_returns_does_not_keep_the_parent(Fixture *fx,
-                                                        gconstpointer data)
+inherit_base(Fixture *fx)
 {
-	g_autofree gchar *ready = g_build_filename(fx->dir, "ready", NULL);
-	g_autofree gchar *envlog = NULL;
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), NULL, NULL));
+}
+
+static void
+set_empty_base(Fixture *fx)
+{
+	const gchar *envp[] = { NULL };
+
+	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), envp, NULL));
+}
+
+static void
+set_env_first(Fixture *fx)
+{
+	ai_cli_client_set_env(AI_CLI_CLIENT(fx->client), "AI_GLIB_TEST_LEAK",
+	                      "first");
+}
+
+static void
+set_env_second(Fixture *fx)
+{
+	ai_cli_client_set_env(AI_CLI_CLIENT(fx->client), "AI_GLIB_TEST_LEAK",
+	                      "second");
+}
+
+static void
+unset_env(Fixture *fx)
+{
+	ai_cli_client_unset_env(AI_CLI_CLIENT(fx->client), "AI_GLIB_TEST_LEAK");
+}
+
+static void
+set_environment_second(Fixture *fx)
+{
+	g_autoptr(GHashTable) env = g_hash_table_new(g_str_hash, g_str_equal);
+
+	g_hash_table_insert(env, "AI_GLIB_TEST_LEAK", "second");
+	ai_cli_client_set_environment(AI_CLI_CLIENT(fx->client), env);
+}
+
+static AiAgentEndpoint *
+endpoint_with_env(void)
+{
+	AiAgentEndpoint *endpoint = ai_agent_endpoint_new(AI_ENDPOINT_KIND_ENV,
+	                                                  NULL);
+
+	ai_agent_endpoint_set_env(endpoint, "AI_GLIB_TEST_LEAK", "endpoint");
+	return endpoint;
+}
+
+static void
+apply_endpoint(Fixture *fx)
+{
+	g_autoptr(AiAgentEndpoint) endpoint = endpoint_with_env();
+	g_autoptr(GError) error = NULL;
+
+	ai_tool_endpoint_consumer_apply(AI_TOOL_ENDPOINT_CONSUMER(fx->client),
+	                                endpoint, &error);
+	g_assert_no_error(error);
+}
+
+static gboolean
+prepare_nothing_async(AiCliClient *client, const AiAgentEndpoint *endpoint,
+                      GCancellable *cancellable, GAsyncReadyCallback callback,
+                      gpointer user_data)
+{
+	g_autoptr(GTask) task = g_task_new(client, cancellable, callback,
+	                                   user_data);
+
+	(void)endpoint;
+
+	g_task_return_boolean(task, TRUE);
+	return TRUE;
+}
+
+static gboolean
+prepare_nothing_finish(AiCliClient *client, GAsyncResult *result,
+                       GError **error)
+{
+	(void)client;
+
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+static void
+on_endpoint_applied(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(GError) error = NULL;
+
+	ai_tool_endpoint_consumer_apply_finish(AI_TOOL_ENDPOINT_CONSUMER(source),
+	                                       result, &error);
+	g_assert_no_error(error);
+	*(gboolean *)user_data = TRUE;
+}
+
+static void
+give_claude_a_prepare_hook(Fixture *fx)
+{
+	ai_cli_client_class_set_endpoint_prepare(
+		AI_CLI_CLIENT_GET_CLASS(fx->client), prepare_nothing_async,
+		prepare_nothing_finish);
+}
+
+static void
+apply_endpoint_with_prepare_hook(Fixture *fx)
+{
+	g_autoptr(AiAgentEndpoint) endpoint = endpoint_with_env();
+	gboolean applied = FALSE;
+
+	give_claude_a_prepare_hook(fx);
+	ai_tool_endpoint_consumer_apply_async(
+		AI_TOOL_ENDPOINT_CONSUMER(fx->client), endpoint, NULL,
+		on_endpoint_applied, &applied);
+	turn_wait(fx, &applied);
+}
+
+static void
+assert_answered_with_leak(Fixture *fx, const gchar *expected)
+{
+	g_autofree gchar *envlog = fixture_read(fx, "env.log");
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *pid = NULL;
-	g_autofree gchar *needle = NULL;
-	GMainContext *context = g_main_context_get_thread_default();
-	gint64 deadline;
+	g_autofree gchar *line_start = NULL;
+	g_autofree gchar *leak = NULL;
+	const gchar *line;
 
-	(void)data;
-
-	set_clean_base(fx);
-	turn(fx, "one");
-	assert_answered_by(fx, 0, 1);
-	assert_kept(fx, TRUE);
-
-	turn_start(fx, "SLEEP-DIE");
-	deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
-	while (!g_file_test(ready, G_FILE_TEST_EXISTS))
-	{
-		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
-		g_main_context_iteration(context, TRUE);
-	}
-	g_assert_true(ai_cli_client_set_base_environ(AI_CLI_CLIENT(fx->client), NULL, NULL));
-	turn_wait(fx, &fx->done);
-	g_assert_no_error(fx->error);
-
-	set_clean_base(fx);
-	turn(fx, "three");
 	g_assert_no_error(fx->error);
 	text = ai_response_get_text(fx->response);
 	g_assert_nonnull(text);
 	pid = g_strndup(text, strcspn(text, ":"));
-	needle = g_strdup_printf("%s leak=\n", pid);
-	envlog = fixture_read(fx, "env.log");
-	g_assert_nonnull(strstr(envlog, needle));
+	line_start = g_strdup_printf("%s leak=", pid);
+	line = strstr(envlog, line_start);
+	g_assert_nonnull(line);
+	line += strlen(line_start);
+	leak = g_strndup(line, strcspn(line, "\n"));
+	g_assert_cmpstr(leak, ==, expected);
+}
+
+static void
+kept_process_dies_in_a_turn_after(Fixture *fx, ChangeFunc change)
+{
+	g_autofree gchar *ready = g_build_filename(fx->dir, "ready", NULL);
+	g_autofree gchar *die = g_build_filename(fx->dir, "die", NULL);
+	GMainContext *context = g_main_context_get_thread_default();
+	g_autoptr(GError) error = NULL;
+	gint64 deadline;
+
+	turn(fx, "one");
+	assert_answered_by(fx, 0, 1);
+	assert_kept(fx, TRUE);
+
+	turn_start(fx, "DIE-WHEN-TOLD");
+	deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	while (!g_file_test(ready, G_FILE_TEST_EXISTS))
+	{
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_main_context_iteration(context, FALSE);
+		g_usleep(1000);
+	}
+	change(fx);
+	g_file_set_contents(die, "", 0, &error);
+	g_assert_no_error(error);
+	turn_wait(fx, &fx->done);
+	assert_answered_by(fx, 1, 1);
+}
+
+static void
+test_restart_after_base_returns_does_not_keep_the_parent(Fixture *fx,
+                                                        gconstpointer data)
+{
+	(void)data;
+
+	set_clean_base(fx);
+	kept_process_dies_in_a_turn_after(fx, inherit_base);
+	assert_answered_with_leak(fx, "parent");
+
+	set_clean_base(fx);
+	turn(fx, "three");
+	assert_answered_with_leak(fx, "");
+}
+
+static void
+test_restart_after_set_env_is_not_used_for_the_old_value(Fixture *fx,
+                                                        gconstpointer data)
+{
+	(void)data;
+
+	set_env_first(fx);
+	kept_process_dies_in_a_turn_after(fx, set_env_second);
+	assert_answered_with_leak(fx, "second");
+
+	set_env_first(fx);
+	turn(fx, "three");
+	assert_answered_with_leak(fx, "first");
+}
+
+static void
+test_restart_after_unset_env_is_not_used_for_the_old_value(Fixture *fx,
+                                                          gconstpointer data)
+{
+	(void)data;
+
+	set_env_first(fx);
+	kept_process_dies_in_a_turn_after(fx, unset_env);
+	assert_answered_with_leak(fx, "parent");
+
+	set_env_first(fx);
+	turn(fx, "three");
+	assert_answered_with_leak(fx, "first");
+}
+
+static void
+test_restart_after_set_environment_is_not_used_for_the_old_value(
+	Fixture *fx, gconstpointer data)
+{
+	(void)data;
+
+	set_env_first(fx);
+	kept_process_dies_in_a_turn_after(fx, set_environment_second);
+	assert_answered_with_leak(fx, "second");
+
+	set_env_first(fx);
+	turn(fx, "three");
+	assert_answered_with_leak(fx, "first");
+}
+
+static void
+assert_restart_after_endpoint_is_not_kept(Fixture *fx, ChangeFunc apply)
+{
+	kept_process_dies_in_a_turn_after(fx, apply);
+	assert_answered_with_leak(fx, "endpoint");
+	assert_kept(fx, FALSE);
+
+	turn(fx, "three");
+	assert_answered_with_leak(fx, "endpoint");
+
+	ai_tool_endpoint_consumer_apply(AI_TOOL_ENDPOINT_CONSUMER(fx->client),
+	                                NULL, NULL);
+	turn(fx, "four");
+	assert_answered_with_leak(fx, "parent");
+}
+
+static void
+test_restart_after_endpoint_is_not_kept(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+
+	assert_restart_after_endpoint_is_not_kept(fx, apply_endpoint);
+}
+
+static void
+test_restart_after_prepared_endpoint_is_not_kept(Fixture *fx,
+                                                 gconstpointer data)
+{
+	(void)data;
+
+	assert_restart_after_endpoint_is_not_kept(
+		fx, apply_endpoint_with_prepare_hook);
+}
+
+static void
+test_empty_base_is_not_an_inherited_one(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+
+	turn(fx, "one");
+	assert_answered_with_leak(fx, "parent");
+
+	set_empty_base(fx);
+	turn(fx, "two");
+	assert_answered_with_leak(fx, "");
 }
 
 /* fixture_teardown() checks that the process goes with the client. */
@@ -877,6 +1115,18 @@ main(int argc, char *argv[])
 	ADD("client-goes", test_client_goes);
 	ADD("restart-after-base-returns-does-not-keep-the-parent",
 	    test_restart_after_base_returns_does_not_keep_the_parent);
+	ADD("restart-after-set-env-is-not-used-for-the-old-value",
+	    test_restart_after_set_env_is_not_used_for_the_old_value);
+	ADD("restart-after-unset-env-is-not-used-for-the-old-value",
+	    test_restart_after_unset_env_is_not_used_for_the_old_value);
+	ADD("restart-after-set-environment-is-not-used-for-the-old-value",
+	    test_restart_after_set_environment_is_not_used_for_the_old_value);
+	ADD("restart-after-endpoint-is-not-kept",
+	    test_restart_after_endpoint_is_not_kept);
+	ADD("restart-after-prepared-endpoint-is-not-kept",
+	    test_restart_after_prepared_endpoint_is_not_kept);
+	ADD("empty-base-is-not-an-inherited-one",
+	    test_empty_base_is_not_an_inherited_one);
 
 	for (i = 0; i < G_N_ELEMENTS(changes); i++)
 	{
