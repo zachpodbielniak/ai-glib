@@ -1224,11 +1224,13 @@ test_stream_error_line(void)
 	"{\"type\":\"assistant\",\"message\":{\"type\":\"message\",\"content\":"  \
 	"[{\"type\":\"text\",\"text\":\"pong\"}],\"stop_reason\":null}}\n"
 
-#define NDJSON_FAILED_RESULT(errors)                                         \
+#define NDJSON_FAILED_RESULT(errors) NDJSON_FAILED_RESULT_AND(errors, "")
+
+#define NDJSON_FAILED_RESULT_AND(errors, members)                            \
 	"{\"type\":\"result\",\"subtype\":\"error_during_execution\","        \
 	"\"is_error\":true,\"stop_reason\":null,\"total_cost_usd\":0.05,"     \
 	"\"usage\":{\"input_tokens\":22608,\"output_tokens\":116},"           \
-	"\"errors\":[" errors "],\"session_id\":\"sess-bg\"}\n"
+	"\"errors\":[" errors "]," members "\"session_id\":\"sess-bg\"}\n"
 
 #define WAIT_RAN_OUT                                                         \
 	"the wait for background work ran out after 5s and exit stopped 1 "   \
@@ -1347,6 +1349,31 @@ test_stream_background_wait_over_with_another_error_fails(void)
 	assert_stream_stays_a_failure(
 		NDJSON_TURN_TEXT
 		NDJSON_FAILED_RESULT("\"disk full\"," ERROR_WAIT_RAN_OUT),
+		"disk full");
+}
+
+static void
+test_stream_background_wait_over_with_an_error_member_fails(void)
+{
+	assert_stream_stays_a_failure(
+		NDJSON_TURN_TEXT
+		NDJSON_FAILED_RESULT_AND(ERROR_WAIT_RAN_OUT,
+		                         "\"error\":\"disk full\","),
+		"disk full");
+	assert_stream_stays_a_failure(
+		NDJSON_TURN_TEXT
+		NDJSON_FAILED_RESULT_AND(ERROR_WAIT_RAN_OUT,
+		                         "\"error\":{\"message\":\"disk full\"},"),
+		"disk full");
+}
+
+static void
+test_stream_background_wait_over_with_a_message_member_fails(void)
+{
+	assert_stream_stays_a_failure(
+		NDJSON_TURN_TEXT
+		NDJSON_FAILED_RESULT_AND(ERROR_WAIT_RAN_OUT,
+		                         "\"message\":\"disk full\","),
 		"disk full");
 }
 
@@ -1736,6 +1763,10 @@ main(
 	                test_stream_background_wait_over_without_text_fails);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-another-error",
 	                test_stream_background_wait_over_with_another_error_fails);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-error-member",
+	                test_stream_background_wait_over_with_an_error_member_fails);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-message-member",
+	                test_stream_background_wait_over_with_a_message_member_fails);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/other-error-after-text",
 	                test_stream_other_error_after_text_fails);
 	g_test_add_func("/ai-glib/grok-build-subprocess/sync/background-wait-over",

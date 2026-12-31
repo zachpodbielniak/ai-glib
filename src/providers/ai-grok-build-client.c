@@ -844,10 +844,12 @@ static gchar *
 grok_dup_background_wait_over(JsonObject *obj)
 {
     JsonArray *errors = ai_json_get_array(obj, "errors");
+    const gchar *reported = grok_string_member(obj, "message", "error");
     const gchar *reason;
     const gchar *hint;
 
     if (errors == NULL || json_array_get_length(errors) != 1 ||
+        (reported != NULL && reported[0] != '\0') ||
         grok_object_carries_error(obj))
         return NULL;
 

@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.31.5 - 2026-12-31
+
+** Fixed
+- Grok Build: a failed result line with a text in =message= beside grok's background wait message fails the turn with that text.  It ended as an answer and the other text was lost.
+
 * 0.31.4 - 2026-12-30
 
 ** Added

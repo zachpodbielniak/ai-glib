@@ -964,6 +964,30 @@ test_grok_build_parse_stream_error_line(void)
 	                ==, AI_STOP_REASON_ERROR);
 }
 
+static void
+test_grok_build_parse_stream_background_wait_over_outside_a_run(void)
+{
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	g_autoptr(AiResponse) resp = ai_response_new("", "grok-4.6");
+	g_autoptr(GPtrArray) events =
+		g_ptr_array_new_with_free_func((GDestroyNotify)ai_event_unref);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(AI_CLI_CLIENT_GET_CLASS(client)->parse_stream_events(
+		AI_CLI_CLIENT(client),
+		"{\"type\":\"result\",\"subtype\":\"error_during_execution\","
+		"\"is_error\":true,\"errors\":[\"the wait for background work ran "
+		"out after 5s and exit stopped 1 background task (task-1)\"]}",
+		resp, events, &error));
+
+	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_nonnull(strstr(error->message,
+	                        "the wait for background work ran out after 5s"));
+	g_assert_cmpint(ai_response_get_stop_reason(resp),
+	                ==, AI_STOP_REASON_ERROR);
+	g_assert_cmpuint(events->len, ==, 0);
+}
+
 /* Blank and non-JSON lines are ignored, not errors. */
 static void
 test_grok_build_parse_stream_noise(void)
@@ -2418,6 +2442,8 @@ main(
 	                test_grok_build_parse_stream_result_no_double_text);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/error-line",
 	                test_grok_build_parse_stream_error_line);
+	g_test_add_func("/ai-glib/grok-build-client/parse-stream/background-wait-over-outside-a-run",
+	                test_grok_build_parse_stream_background_wait_over_outside_a_run);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/noise",
 	                test_grok_build_parse_stream_noise);
 	g_test_add_func("/ai-glib/grok-build-client/parse-stream/missing-event",
