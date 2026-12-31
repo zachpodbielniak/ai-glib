@@ -1368,6 +1368,16 @@ test_stream_background_wait_over_with_an_error_member_fails(void)
 }
 
 static void
+test_stream_background_wait_over_with_a_message_member_fails(void)
+{
+	assert_stream_stays_a_failure(
+		NDJSON_TURN_TEXT
+		NDJSON_FAILED_RESULT_AND(ERROR_WAIT_RAN_OUT,
+		                         "\"message\":\"disk full\","),
+		"disk full");
+}
+
+static void
 test_stream_other_error_after_text_fails(void)
 {
 	assert_stream_stays_a_failure(
@@ -1755,6 +1765,8 @@ main(
 	                test_stream_background_wait_over_with_another_error_fails);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-error-member",
 	                test_stream_background_wait_over_with_an_error_member_fails);
+	g_test_add_func("/ai-glib/grok-build-subprocess/stream/background-wait-over-message-member",
+	                test_stream_background_wait_over_with_a_message_member_fails);
 	g_test_add_func("/ai-glib/grok-build-subprocess/stream/other-error-after-text",
 	                test_stream_other_error_after_text_fails);
 	g_test_add_func("/ai-glib/grok-build-subprocess/sync/background-wait-over",
