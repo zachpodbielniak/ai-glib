@@ -1111,9 +1111,10 @@ handle_answer(
 	pending = (Pending *)g_hash_table_lookup(link->pending, &id);
 	if (pending == NULL)
 	{
-		/* Usually the late answer to a request we gave up on. */
+		/* The late answer to a request we gave up on is not a fault. */
 		g_debug("MCP server '%s': an answer to nothing", link->config->name);
-		link_bad_message(link);
+		if (id <= 0 || id > link->next_id)
+			link_bad_message(link);
 		return;
 	}
 
