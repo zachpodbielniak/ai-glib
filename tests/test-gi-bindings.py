@@ -572,7 +572,7 @@ def main():
     # say what it carried.
     assert (AiGlib.NativeSession.kind_for_provider("claude-code")
             == AiGlib.NativeSessionKind.JSONL)
-    assert (AiGlib.NativeSession.kind_for_provider("opencode")
+    assert (AiGlib.NativeSession.kind_for_provider("no-such-provider")
             == AiGlib.NativeSessionKind.UNSUPPORTED)
 
     with tempfile.TemporaryDirectory() as box:
