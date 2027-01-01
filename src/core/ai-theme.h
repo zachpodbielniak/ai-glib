@@ -297,6 +297,7 @@ ai_theme_role_for_tag(AiStyleTag tag)
 	{
 		case AI_STYLE_USER_PROMPT:
 		case AI_STYLE_HEADING:
+		case AI_STYLE_STRONG:
 			return AI_THEME_ROLE_TEXT;
 
 		case AI_STYLE_DIM:
@@ -304,16 +305,20 @@ ai_theme_role_for_tag(AiStyleTag tag)
 		case AI_STYLE_LINK:
 		case AI_STYLE_MARKER:
 		case AI_STYLE_SYNTAX_COMMENT:
+		case AI_STYLE_STRIKE:
+		case AI_STYLE_RULE:
 			return AI_THEME_ROLE_MUTED;
 
 		case AI_STYLE_TOOL_NAME:
 		case AI_STYLE_COMMAND:
 		case AI_STYLE_SYNTAX_KEYWORD:
+		case AI_STYLE_SUBHEADING:
 			return AI_THEME_ROLE_ACCENT;
 
 		case AI_STYLE_TOOL_TARGET:
 		case AI_STYLE_CODE:
 		case AI_STYLE_MENTION:
+		case AI_STYLE_MATH:
 			return AI_THEME_ROLE_CYAN;
 
 		case AI_STYLE_TOOL_OK:
@@ -341,6 +346,8 @@ ai_theme_role_for_tag(AiStyleTag tag)
 
 		case AI_STYLE_DEFAULT:
 		case AI_STYLE_TODO_PENDING:
+		case AI_STYLE_EMPHASIS:
+		case AI_STYLE_GRID:
 		default:
 			/*
 			 * A tag this build does not know about draws as ordinary
@@ -365,6 +372,8 @@ ai_theme_emphasis_for_tag(AiStyleTag tag)
 	{
 		case AI_STYLE_USER_PROMPT:
 		case AI_STYLE_HEADING:
+		case AI_STYLE_SUBHEADING:
+		case AI_STYLE_STRONG:
 		case AI_STYLE_TOOL_NAME:
 		case AI_STYLE_COMMAND:
 		case AI_STYLE_TODO_ACTIVE:
@@ -378,6 +387,8 @@ ai_theme_emphasis_for_tag(AiStyleTag tag)
 		case AI_STYLE_THINKING:
 		case AI_STYLE_MARKER:
 		case AI_STYLE_TODO_DONE:
+		case AI_STYLE_STRIKE:
+		case AI_STYLE_RULE:
 			return AI_THEME_EMPHASIS_FAINT;
 
 		default:

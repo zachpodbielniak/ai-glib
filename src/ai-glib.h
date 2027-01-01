@@ -57,6 +57,7 @@
 
 /* View layer: a UI-agnostic model of a conversation */
 #include "view/ai-style.h"
+#include "view/ai-markup-doc.h"
 #include "view/ai-tool-call.h"
 #include "view/ai-tool-style.h"
 #include "view/ai-view-block.h"

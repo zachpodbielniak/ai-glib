@@ -82,6 +82,7 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/core/ai-mcp-config.h \
 	$(SRCDIR)/core/ai-prompt-scorer.h \
 	$(SRCDIR)/view/ai-style.h \
+	$(SRCDIR)/view/ai-markup-doc.h \
 	$(SRCDIR)/view/ai-tool-call.h \
 	$(SRCDIR)/view/ai-tool-style.h \
 	$(SRCDIR)/view/ai-view-block.h \
@@ -215,6 +216,10 @@ LIB_SOURCES = \
 	$(SRCDIR)/view/ai-view-block.c \
 	$(SRCDIR)/view/ai-view-blocks.c \
 	$(SRCDIR)/view/ai-markup.c \
+	$(SRCDIR)/view/ai-markup-code.c \
+	$(SRCDIR)/view/ai-markup-doc.c \
+	$(SRCDIR)/view/ai-markup-math.c \
+	$(SRCDIR)/view/ai-markup-mermaid.c \
 	$(SRCDIR)/view/ai-lsp.c \
 	$(SRCDIR)/view/ai-view-tool-block.c \
 	$(SRCDIR)/view/ai-tool-preview.c \

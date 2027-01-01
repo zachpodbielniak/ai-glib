@@ -47,6 +47,15 @@ G_BEGIN_DECLS
  * @AI_STYLE_SYNTAX_NUMBER: a numeric literal
  * @AI_STYLE_SYNTAX_TYPE: a type name
  * @AI_STYLE_SYNTAX_FUNCTION: a function or callable name
+ * @AI_STYLE_STRONG: strong text inside prose
+ * @AI_STYLE_EMPHASIS: emphasised (slanted) text inside prose
+ * @AI_STYLE_STRIKE: struck-out text
+ * @AI_STYLE_SUBHEADING: a heading of the third level or deeper
+ * @AI_STYLE_GRID: text placed in columns --- a table cell, a diagram label.
+ *   It lines up only in a fixed-width face
+ * @AI_STYLE_RULE: lines drawn with characters --- table and diagram borders,
+ *   horizontal rules. Fixed width, like %AI_STYLE_GRID
+ * @AI_STYLE_MATH: a formula written with Unicode characters
  *
  * How a run of characters should look.
  *
@@ -87,6 +96,13 @@ typedef enum
 	AI_STYLE_SYNTAX_NUMBER,
 	AI_STYLE_SYNTAX_TYPE,
 	AI_STYLE_SYNTAX_FUNCTION,
+	AI_STYLE_STRONG,
+	AI_STYLE_EMPHASIS,
+	AI_STYLE_STRIKE,
+	AI_STYLE_SUBHEADING,
+	AI_STYLE_GRID,
+	AI_STYLE_RULE,
+	AI_STYLE_MATH,
 
     /*< private >*/
     AI_STYLE_N_TAGS
@@ -185,6 +201,39 @@ ai_rendered_text_append_printf(
     const gchar    *format,
     ...
 ) G_GNUC_PRINTF(3, 4);
+
+void
+ai_rendered_text_append_rendered(
+    AiRenderedText *self,
+    AiRenderedText *other
+);
+
+guint
+ai_rendered_text_get_n_links(AiRenderedText *self);
+
+gboolean
+ai_rendered_text_get_link(
+    AiRenderedText  *self,
+    guint            index_,
+    guint           *out_start,
+    guint           *out_len,
+    const gchar    **out_target
+);
+
+const gchar *
+ai_rendered_text_get_link_at(
+    AiRenderedText *self,
+    guint           offset
+);
+
+gboolean
+ai_rendered_text_get_source_range(
+    AiRenderedText *self,
+    guint           start,
+    guint           len,
+    guint          *out_start,
+    guint          *out_len
+);
 
 AiRenderedText *
 ai_rendered_text_wrap(
