@@ -1,0 +1,80 @@
+#+title: Notes: catalog
+#+description: What the catalog stream built, for the frontends, AGENTS.md and the changelog
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* API for the frontends
+Everything is asynchronous on the thread-default context, GI-usable and documented in =docs/provider-health.org=, =docs/models.org=, =docs/providers/acp-presets.org= and =docs/providers/pi.org=.
+
+** Providers by name (please switch to these)
+A preset (=copilot=, =kiro=, =muse-code=, =fx=) has no =AiProviderType=. A frontend that walks the enum does not offer it, and one that stores the enum with a session loses it.
+
+| Instead of | Use |
+|------------+-----|
+| walking =AI_TYPE_PROVIDER_TYPE= | =ai_provider_factory_list_names()= |
+| =ai_provider_type_to_string(type)= in a saved session | =ai_provider_factory_dup_name(provider)= |
+| =ai_provider_factory_resolve_defaults()= | =ai_provider_factory_resolve_name()= |
+| building, then setting model and effort | =ai_provider_factory_new_with_model(name, model, effort, config, &error)=: a preset takes them on its command line, so changing one means a new client |
+
+=AI_PROVIDER_PI= is a new enum value, last in the list.
+
+** Health (gap 15)
+- =ai_provider_health_monitor_new(config)=, =_check_all_async()=, =::changed(name)=, =_get(name)=, =_list()=, =_set_provider(name, client)=, property =checking=.
+- Draw =state=, =name=, =message= and =fix_command=; the message is complete. Offer the command to copy, or to run in a terminal the user sees. Do not run it unasked.
+- =account= may be an e-mail address. Keep it out of logs and exports.
+
+** Models (gap 16)
+- =ai_model_catalog_new()=, once =_load_async()=, then =_refresh_async(provider, 86400, ...)= when a picker opens. =::changed=.
+- Picker: =_list(provider, FALSE)=; hide =listed == AI_TRI_FALSE=; mark =deprecated= and =preview=.
+- Context meter: =_get_context_window(provider_name, model)=; 0 means show no meter.
+- Effort menu: =ai_model_info_get_efforts()=, which may have words =AiEffortLevel= does not (=none=, =ultra=).
+
+** First run (gap 60)
+- =AiSetupPlan=: =_set_health()=, =_list_choices(step)=, =_choose()=, =_dup_problem()=, =_next()=, =_back()=, =_dup_summary()=, =_save_async(app)=, =_list_unsaved()=.
+- After a save, apply =_list_unsaved()= (=permission-mode=, =keymap=, =theme=) and make a new =AiConfig=: the asynchronous save does not change one you hold.
+
+** Registry (gap 19)
+=ai_acp_registry_fetch_async(NULL, ...)= when the user opens a "more agents" list, and =ai_acp_presets_register()= with the picked one. Registrations last for the process; keep the picked id, name and argv in the host's settings and register it again at start with =ai_acp_preset_new()=.
+
+* Wanted from other streams
+- *keys* (=ai-config.*=): =default_provider= and =apps.*.default_provider= should take a preset id. Today they are an =AiProviderType=, so =AiSetupPlan= refuses a preset as the default (=can_be_saved()= in =ai-setup-plan.c= is the one place to relax), and =provider_name_map= lacks =pi=. Keys for the permission mode, the keymap and the theme would let =ai_setup_plan_save()= write them; then =_list_unsaved()= shrinks.
+- *interact* (=ai-acp-client.c=): nothing is needed for the presets to run. If a per-session model request becomes stable in ACP, =ai_acp_preset_takes_model()= should go with it. fx, Kiro V3 and Copilot offer modes, which =AiPermissionMode= could map.
+- *Whoever owns =src/core/ai-provider.c=*: =ai_provider_get_supported_efforts()= has no case for =AI_PROVIDER_PI=; it takes low to xhigh.
+- *tui* (=bin/ai.c=): the static provider table of =--list-providers= and =ai-launch.h= lack =pi= and the presets; =-p copilot= needs =ai_provider_factory_resolve_name()=.
+- *view* (=ai-tool-style.c=): Pi's tools are called =read=, =bash=, =edit=, =write=, =grep=, =find= and =ls=.
+
+* Rows for docs/providers/index.org and docs/index.org
+#+begin_example
+| [[file:pi.org][Pi]] | =AiPiClient= | =PI_PATH= (optional) | default (Pi's own) |
+| [[file:acp-presets.org][Copilot, Kiro, Muse Code, fx]] | =AiAcpClient= | none | default (the agent's own) |
+#+end_example
+Also the environment table of AGENTS.md: =PI_PATH= (override =pi= path).
+
+* Changelog lines
+- =AiProviderHealth= and =AiProviderHealthMonitor=: whether each provider is installed, signed in and reachable, with a sentence and the command that fixes it. Passive: no login, no model call, no credential read.
+- =AiModelCatalog=: context window, output limit, modalities, efforts and status of each provider's models, from a dated table, your =models.yaml= and the provider's own list. Codex is asked over =codex app-server=.
+- New provider =pi= (=AiPiClient=), and =copilot=, =kiro=, =muse-code= and =fx= as ACP presets. =ai_acp_registry_fetch_async()= reads the public ACP registry and installs nothing.
+- =AiSetupPlan=: the steps and rules of a first-run wizard.
+- =ai_provider_factory_list_names()=, =_dup_name()=, =_resolve_name()= and =_new_with_model()=.
+
+* Rules for AGENTS.md
+- *Health probes are passive.* A row in =HEALTH_SPECS= names a status command only when it is known to read and not to act; otherwise it has none and the answer is unset. Probes run in =/=. No credential value reaches a message: =parse_codex_status()= cuts the key off, and =tests/test-provider-health.c= checks every message for one.
+- *Unknown is not no.* An unrecognised answer leaves =AI_TRI_UNSET=.
+- *=data/models.yaml= states only what its =source= page states.* A missing figure is left out. Its =updated= date decides between the compiled-in and the installed copy.
+- *A list only fills gaps.* =apply_live()= never lets a provider's list override a table; only a list the provider really answered (=complete=) marks a model as gone.
+- *A preset is named, never typed.* Store =ai_provider_factory_dup_name()=. A registry preset's =npx= and =uvx= keep the flag that refuses to download.
+- *Pi's outcome is known at the end of its output*, not at its exit status nor at an errored message: it retries by itself.
+- =ai_probe_run()= (=src/core/ai-probe-private.h=) is how a worker asks a program one question: time, output and process tree are bounded. Do not use =g_subprocess_communicate()= for that.
+
+* Checked against the real thing, and not
+- Real, on this machine, 2027-01-01: version and sign-in of claude 2.1.358, codex 0.163.0, grok 1.0.122, opencode 2.4.4, pi 0.73.1 and Ollama 0.40.21; the model lists of codex, grok and pi; =AiPiClient= with pi 0.73.1 against a loopback model server (turn, tool call, resume, fork, tools off). No model was called.
+- Stand-ins only: Copilot, Kiro, Muse Code, fx, Cursor and Antigravity, which are not installed here.
+- The registry's file was read from its documented format, not saved and parsed whole.
+
+* Not done
+- Pi has a steerable =--mode rpc= and takes images there; only =--mode json= is wrapped.
+- =data/models.yaml= has no limits for the Gemini 3.x models and no output limit for Gemini 4 and Grok: the pages read do not state them, or state them two ways. Codex entries are the three its server sent this machine; the others arrive with a refresh.
+- Antigravity has no install command in its row: none was found in its public documentation.

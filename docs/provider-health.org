@@ -1,0 +1,75 @@
+#+title: Provider health
+#+description: AiProviderHealth and its monitor, and the plan of a first run
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What it answers
+Whether a provider can be used, and what to do when it cannot: one word (=AiHealthState=), a sentence, and where there is one, the exact command a person runs to fix it. Behind that are the facts: the program and its version, whether it is signed in and as whom, whether an API key is set, whether a local server answers, and whether the program knows of a newer version of itself.
+
+#+begin_src c
+g_autoptr(AiProviderHealthMonitor) monitor = ai_provider_health_monitor_new(config);
+
+g_signal_connect(monitor, "changed", G_CALLBACK(on_provider_checked), view);   /* each, as it arrives */
+ai_provider_health_monitor_check_all_async(monitor, NULL, on_all_checked, view);
+#+end_src
+
+=ai_provider_health_check_async()= checks one client without a monitor. Since 0.32.0.
+
+* What it does not do
+- It never signs in, runs a model, or starts a project's hooks or MCP servers. Programs run in =/=, where there is no project.
+- It never reads, keeps or shows a credential. =ai_provider_health_get_api_key_source()= is the variable's /name/. Codex's status line ends with part of the key; that part is cut off. =ai_provider_health_get_account()= may be an e-mail address: show it to the user only.
+- It never guesses. An answer in words it does not know is =AI_TRI_UNSET=, not "signed out".
+- It asks no server whether a key works, and nobody over the network whether there is an update.
+
+* Whose program, whose login
+The client given decides: its =executable-path=, its environment (=ai_cli_client_set_env()=, =ai_cli_client_set_base_environ()=) and its account directory. Give the monitor a client of yours with =ai_provider_health_monitor_set_provider()=. This process's environment is not consulted for a CLI, except for the =*_PATH= overrides, which are the host's.
+
+* How each one is asked
+| Provider | Signed in? | Update? |
+|----------+------------+---------|
+| =claude-code=, =claude-tmux= | =claude auth status --json= | |
+| =codex-cli= | =codex login status= | =$CODEX_HOME/version.json= |
+| =grok-build= | the first line of =grok models= | =$GROK_HOME/version.json= |
+| =cursor= | =cursor-agent status= | |
+| =pi= | =pi --list-models --offline --no-extensions= lists a model or none | |
+| =kiro= | =kiro-cli whoami --format json= | |
+| =fx= | =fx status --json=, =auth= | |
+| =opencode=, =copilot=, =muse-code=, =antigravity=, other ACP agents | not known | |
+
+- =opencode auth list= would answer, but starts a server to do it.
+- =grok models= and =kiro-cli whoami= may ask their own service; nothing is sent but what the program itself sends.
+- The commands of claude, codex, grok and pi were checked on a machine that has them. Those of cursor, kiro and fx are from their documentation; kiro's and fx's JSON fields are not documented, so only what is needed is read.
+- A version file is the program's own note. "Something newer" is believed at any age; "nothing newer" for a week.
+
+* Versions
+=--version= is asked once for each file: a program that was replaced (another inode, size or time) is asked again. =ai_provider_health_get_checked_version()= is the newest ai-glib was checked against, and a different one is no fault. =ai_provider_health_get_minimum_version()= is set only where an older one is known not to work (kiro-cli before 1.25 has no =acp=).
+
+* Bounds
+Ten seconds for each answer (=timeout-ms=), a mebibyte of output, four providers at a time, all on worker threads. A program that hangs is killed with everything it started.
+
+* HTTP providers
+An API with a key is =ok= and "not tried"; without one it is an error whose fix is the =export= line. Ollama is asked for =/api/version=, without its key. An OpenAI-compatible server on this machine is connected to and sent nothing; one elsewhere is not tried.
+
+* The first run: =AiSetupPlan=
+The steps of a wizard as data: agents, provider, model, permissions, keys, theme, review. The plan decides the order, the choices, which one is recommended, and what is wrong with a choice; a frontend draws them.
+
+#+begin_src c
+g_autoptr(AiSetupPlan) plan = ai_setup_plan_new(catalog);
+
+ai_setup_plan_set_health(plan, answers);                       /* again, as they arrive */
+choices = ai_setup_plan_list_choices(plan, AI_SETUP_STEP_PROVIDER);
+ai_setup_plan_choose(plan, AI_SETUP_STEP_PROVIDER, "codex-cli", &error);
+problem = ai_setup_plan_dup_problem(plan, AI_SETUP_STEP_PROVIDER);   /* NULL: nothing wrong */
+ai_setup_plan_save_async(plan, "ai-tui", NULL, on_saved, view);
+#+end_src
+
+- The provider list puts what is ready first; the first ready one is recommended. One that is not ready can still be chosen.
+- A model id that no catalog knows is accepted. A retired one is a problem that names its replacement.
+- =ai_setup_plan_save()= writes the default provider and model through =ai_config_save_defaults()=. =AiConfig= holds nothing else of the plan's, so =ai_setup_plan_list_unsaved()= hands the permission mode, the keys and the theme to the host.
+- =ai --setup= (=bin/ai-setup.h=) is unchanged.
+
+* Tests
+=tests/test-provider-health.c= (stub programs in a sandbox with its own =PATH= and =HOME=: well, signed out, absent, hanging, flooding, the wrong program) and =tests/test-setup-plan.c=.
