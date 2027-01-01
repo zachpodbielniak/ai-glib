@@ -1,0 +1,13 @@
+{"wire":1,"provider":"gemini","source":"constructed","note":"from the provider's published API and the samples in tests/test-http-chat.c","model":"gemini-2.5-flash","settings":{"model":"gemini-2.5-flash"}}
+{"t":0,"kind":"turn","text":"What is the weather in Oslo?","stream":true}
+{"n":1,"t":1000,"kind":"request","method":"POST","path":"*","headers":{"content-type":"application/json"},"text":"*"}
+{"n":1,"t":2000,"kind":"response","status":200,"content_type":"text/event-stream"}
+{"n":1,"t":3000,"kind":"body","text":"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Let me \"}]}}]}"}
+{"n":1,"t":4000,"kind":"body","text":""}
+{"n":1,"t":5000,"kind":"body","text":"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"look.\"}]}}]}"}
+{"n":1,"t":6000,"kind":"body","text":""}
+{"n":1,"t":7000,"kind":"body","text":"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"get_weather\",\"args\":{\"city\":\"Oslo\"}}}]}}]}"}
+{"n":1,"t":8000,"kind":"body","text":""}
+{"n":1,"t":9000,"kind":"body","text":"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":5,\"totalTokenCount\":14}}"}
+{"n":1,"t":10000,"kind":"body","text":""}
+{"n":1,"t":11000,"kind":"end"}

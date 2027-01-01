@@ -1,0 +1,49 @@
+# antigravity, constructed
+
+## events of turn 1
+thinking-delta "One command."
+text-delta "Run"
+text-delta "ning it."
+tool-started id=step-2 name=run_command input={"CommandLine":"echo hi"}
+tool-started id=step-2 name=run_command input={"CommandLine":"echo hi"}
+tool-finished id=step-2 error=no "hi\n"
+text-delta "It said hi."
+usage in=5 out=8 cost=-1
+stream-end
+
+## response of turn 1
+stop end_turn
+model "gemini-3.7-flash-high"
+id ""
+usage in=5 out=8
+cost turn=-1 session=-1
+block AiTextContent
+text "Running it.It said hi."
+
+## sent
+$ 1
+  --input-format
+  stream-json
+  --output-format
+  stream-json
+  --print-timeout
+  10s
+  --model
+  gemini-3.7-flash-high
+  --disable-slash-commands
+> 1
+  {"event":"user","message":{"content":"Say hi with echo\n\nIMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone."}}
+  (closed)
+
+## transcript
+> Say hi with echo
+
+✳ thinking ›
+
+Running it.
+
+Used 1 tool ›
+
+It said hi.
+
+5 in / 8 out

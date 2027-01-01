@@ -1,0 +1,12 @@
+{"wire":1,"provider":"claude-code","source":"constructed","note":"from the message shapes in docs/providers/claude-code.org and tests/test-cli-events.c","model":"claude-sonnet-5","settings":{"model":"claude-sonnet-5"}}
+{"t":0,"kind":"turn","text":"List the files and the date","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-0001\",\"tools\":[\"Bash\",\"Read\"],\"model\":\"claude-sonnet-5\"}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Two commands at once.\"}]}}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Checking both.\"}]}}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"Bash\",\"input\":{\"command\":\"date +%Y\"}}]}}"}
+{"n":1,"t":6000,"kind":"stdout","text":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_2\",\"content\":\"2027\",\"is_error\":false}]}}"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"a.txt\\nb.txt\",\"is_error\":false}]}}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Two files, and it is 2027.\"}]}}"}
+{"n":1,"t":9000,"kind":"stdout","text":"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Two files, and it is 2027.\",\"stop_reason\":\"end_turn\",\"num_turns\":2,\"session_id\":\"sess-0001\",\"total_cost_usd\":0.0123,\"usage\":{\"input_tokens\":12,\"output_tokens\":34}}"}
+{"n":1,"t":10000,"kind":"exit","status":0}

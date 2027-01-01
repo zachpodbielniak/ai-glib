@@ -1,0 +1,23 @@
+{"wire":1,"provider":"grok","source":"constructed","note":"from the provider's published API and the samples in tests/test-http-chat.c","model":"grok-4","settings":{"model":"grok-4"}}
+{"t":0,"kind":"turn","text":"What is the weather in Oslo?","stream":true}
+{"n":1,"t":1000,"kind":"request","method":"POST","path":"/v1/chat/completions","headers":{"content-type":"application/json"},"text":"*"}
+{"n":1,"t":2000,"kind":"response","status":200,"content_type":"text/event-stream"}
+{"n":1,"t":3000,"kind":"body","text":"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}"}
+{"n":1,"t":4000,"kind":"body","text":""}
+{"n":1,"t":5000,"kind":"body","text":"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Let me \"},\"finish_reason\":null}]}"}
+{"n":1,"t":6000,"kind":"body","text":""}
+{"n":1,"t":7000,"kind":"body","text":"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"look.\"},\"finish_reason\":null}]}"}
+{"n":1,"t":8000,"kind":"body","text":""}
+{"n":1,"t":9000,"kind":"body","text":"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}"}
+{"n":1,"t":10000,"kind":"body","text":""}
+{"n":1,"t":11000,"kind":"body","text":"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}]}"}
+{"n":1,"t":12000,"kind":"body","text":""}
+{"n":1,"t":13000,"kind":"body","text":"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Oslo\\\"}\"}}]},\"finish_reason\":null}]}"}
+{"n":1,"t":14000,"kind":"body","text":""}
+{"n":1,"t":15000,"kind":"body","text":"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"}
+{"n":1,"t":16000,"kind":"body","text":""}
+{"n":1,"t":17000,"kind":"body","text":"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":5,\"total_tokens\":14}}"}
+{"n":1,"t":18000,"kind":"body","text":""}
+{"n":1,"t":19000,"kind":"body","text":"data: [DONE]"}
+{"n":1,"t":20000,"kind":"body","text":""}
+{"n":1,"t":21000,"kind":"end"}

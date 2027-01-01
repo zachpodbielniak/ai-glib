@@ -1,0 +1,15 @@
+{"wire":1,"provider":"grok-build","source":"constructed","note":"from docs/providers/grok-build.org and the stream samples in tests/test-cli-events.c","model":"grok-4.7","settings":{"model":"grok-4.7"}}
+{"t":0,"kind":"turn","text":"Build it","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-g1\"}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Run make.\"}}}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Build\"}}}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ing.\"}}}"}
+{"n":1,"t":6000,"kind":"stdout","text":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"run_terminal_command\",\"input\":{}}}}"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\"}}}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"make\\\"}\"}}}"}
+{"n":1,"t":9000,"kind":"stdout","text":"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Building.\"},{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"run_terminal_command\",\"input\":{\"command\":\"make\"}}]}}"}
+{"n":1,"t":10000,"kind":"stdout","text":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"built\",\"is_error\":false}]}}"}
+{"n":1,"t":11000,"kind":"stdout","text":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"It builds.\"}}}"}
+{"n":1,"t":12000,"kind":"stdout","text":"{\"type\":\"result\",\"is_error\":false,\"result\":\"Building.It builds.\",\"session_id\":\"sess-g1\",\"total_cost_usd\":0.002,\"usage\":{\"input_tokens\":21,\"output_tokens\":9}}"}
+{"n":1,"t":13000,"kind":"exit","status":0}

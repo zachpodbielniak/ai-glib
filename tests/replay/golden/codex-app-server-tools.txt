@@ -1,0 +1,38 @@
+# codex-cli, constructed
+
+## events of turn 1
+stream-start
+tool-started id=cmd-1 name=command_execution input={"type":"commandExecution","id":"cmd-1","command":"ls","cwd":"/work","status":"inProgress","commandActions":[]}
+tool-finished id=cmd-1 error=no "a.txt\n"
+text-delta "One "
+text-delta "file."
+usage in=50 out=7 cost=490
+stream-end
+
+## response of turn 1
+stop end_turn
+model "gpt-6-astra"
+id ""
+usage in=50 out=7
+cost turn=490 session=-1
+block AiTextContent
+text "One file."
+
+## sent
+$ 1
+  app-server
+> 1
+  {"id":1,"method":"initialize","params":{"clientInfo":{"name":"ai-glib","title":"ai-glib","version":"<version>"}}}
+  {"method":"initialized"}
+  {"id":2,"method":"thread/start","params":{"model":"gpt-6-astra","cwd":"/work","approvalPolicy":"never","sandbox":"read-only"}}
+  {"id":3,"method":"turn/start","params":{"input":[{"type":"text","text":"List the files"}],"effort":"medium","threadId":"thr-1"}}
+  (closed)
+
+## transcript
+> List the files
+
+Ran ls ›
+
+One file.
+
+50 in / 7 out  $0.0005

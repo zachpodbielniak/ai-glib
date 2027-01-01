@@ -1,0 +1,5 @@
+{"wire":1,"provider":"cursor","source":"constructed","note":"the sentence is the CLI's own, quoted in src/providers/ai-cursor-client.c","model":"auto","settings":{"model":"auto"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stderr","text":"Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable."}
+{"n":1,"t":3000,"kind":"exit","status":1}

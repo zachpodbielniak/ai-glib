@@ -46,6 +46,8 @@ include config.mk
 PUBLIC_HEADERS = \
 	$(SRCDIR)/ai-glib.h \
 	$(SRCDIR)/core/ai-decider.h \
+	$(SRCDIR)/core/ai-wire-log.h \
+	$(SRCDIR)/core/ai-trace.h \
 	$(SRCDIR)/model/ai-decision.h \
 	$(SRCDIR)/providers/ai-laya-client.h \
 	$(SRCDIR)/providers/ai-higgsfield-client.h \
@@ -169,6 +171,9 @@ PUBLIC_HEADERS = \
 
 # Library source files
 LIB_SOURCES = \
+	$(SRCDIR)/core/ai-log-sink.c \
+	$(SRCDIR)/core/ai-wire-log.c \
+	$(SRCDIR)/core/ai-trace.c \
 	$(SRCDIR)/core/ai-decider.c \
 	$(SRCDIR)/model/ai-decision.c \
 	$(SRCDIR)/providers/ai-laya-client.c \
@@ -611,6 +616,7 @@ $(OUTDIR)/tests/test-ai-tui-herdr: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-mcp-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-decision-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-benchmark-cli: $(BIN_BINARIES)
+$(OUTDIR)/tests/test-trace-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-linked-work-tui: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-cli-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-tui-update: $(BIN_BINARIES)
@@ -650,6 +656,12 @@ test: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
 	@$(MAKE) --no-print-directory test-gir-clean
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
+
+# Write tests/replay/golden/ again from what the providers do now.  Never
+# part of a test run: read the diff before committing it.
+.PHONY: replay-update
+replay-update: $(OUTDIR)/tests/test-replay
+	AI_REPLAY_UPDATE=1 $(OUTDIR)/tests/test-replay -p /replay/golden
 
 # The newest heading in CHANGELOG.org must name the version in config.mk.
 # Catches a bump without its entry, and an entry without its bump.

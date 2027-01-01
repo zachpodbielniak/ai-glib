@@ -1,0 +1,5 @@
+{"wire":1,"provider":"claude-code","source":"constructed","note":"from the message shapes in docs/providers/claude-code.org and tests/test-cli-events.c, --output-format json","model":"claude-sonnet-5","settings":{"model":"claude-sonnet-5"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":false,"system":"Be brief."}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Hello.\",\"stop_reason\":\"end_turn\",\"num_turns\":2,\"session_id\":\"sess-0001\",\"total_cost_usd\":0.0123,\"usage\":{\"input_tokens\":12,\"output_tokens\":34}}"}
+{"n":1,"t":3000,"kind":"exit","status":0}
