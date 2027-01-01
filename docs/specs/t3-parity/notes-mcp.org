@@ -59,5 +59,6 @@ Section "MCP servers as tools (=src/mcp/=)":
 - Sampling and elicitation are not offered and are refused when asked for. Progress and log notifications are ignored.
 - A session is not ended with HTTP DELETE, and a broken answer stream is not resumed with =Last-Event-ID=; the call fails.
 - Servers that are idle are not stopped. A tool's input is not checked against its schema; the server does that.
+- An agent gets the MCP tools its parent had registered when it started. With =tool_search= on, what an agent loads is registered on the parent and not on the agent, so a large catalogue is of little use to agents.
 - MCP Apps: =tool-input-partial=, =fullscreen= and =pip=, and =baseUriDomains= are left out.
-- Not run against a real third-party server or a real web view here; tests use =tests/fixtures/fake-mcp-server.bash=, a loopback HTTP server and =AiMockProvider=. That Gemini takes =parametersJsonSchema= is from its documentation, not from a call.
+- Not run against a real third-party server or a real web view here; tests use =tests/fixtures/fake-mcp-server.bash=, a loopback HTTP server and =AiMockProvider=. That Gemini takes =parametersJsonSchema= is from its API reference, not from a call.
