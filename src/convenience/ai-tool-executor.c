@@ -137,6 +137,12 @@ struct _AiToolExecutor
     AiToolApproval    orphan_policy;
     gchar            *agent_label;    /* owned */
     gboolean          agent_background;
+    GHashTable       *agent_allowed;  /* owned: names, or NULL for all */
+    GHashTable       *agent_withheld; /* owned: names taken away by hand */
+
+    /* The executors built for agents of this one (GWeakRef*), which are
+     * told of a tool registered or taken away after they were built. */
+    GPtrArray        *agents;
 
     /* Valid while ::approval-requested is emitted for an agent's call. */
     const gchar      *asking_agent;   /* borrowed */
@@ -3672,6 +3678,96 @@ run_parent_tool (
     return ai_tool_executor_execute (parent, tool_use, cancellable, error);
 }
 
+/* Take @name off the list and out of the callbacks. */
+static void
+executor_remove_tool (AiToolExecutor *self, const gchar *name)
+{
+    GList *iter;
+
+    g_hash_table_remove (self->callbacks, name);
+
+    for (iter = self->tools; iter != NULL; iter = iter->next)
+    {
+        if (g_strcmp0 (ai_tool_get_name (iter->data), name) != 0)
+            continue;
+
+        g_object_unref (iter->data);
+        self->tools = g_list_delete_link (self->tools, iter);
+        return;
+    }
+}
+
+/*
+ * May this agent have a callback tool of its parent's?
+ *
+ * Its `tools:` list decides, or everything for one that has none.  Never
+ * the tools that start or steer other agents, host's version or not: an
+ * agent cannot spawn, and how deep `task` goes is counted elsewhere.  Nor
+ * another agent's way to hand in its result.  A tool taken off the agent
+ * by hand is gone for good, however often its parent registers it.
+ */
+static gboolean
+agent_may_have (AiToolExecutor *child, const gchar *name)
+{
+    g_autofree gchar *lower = g_ascii_strdown (name, -1);
+
+    if (g_str_has_prefix (name, "agent_") || g_str_equal (name, "task") ||
+        g_str_equal (name, "skill") || g_str_equal (name, "submit_output"))
+        return FALSE;
+
+    if (child->agent_withheld != NULL &&
+        g_hash_table_contains (child->agent_withheld, name))
+        return FALSE;
+
+    return child->agent_allowed == NULL ||
+           g_hash_table_contains (child->agent_allowed, name) ||
+           g_hash_table_contains (child->agent_allowed, lower);
+}
+
+/* Give @child its parent's version of a tool: the call runs there, and is
+ * approved there like any other of the agent's. */
+static void
+agent_take_callback (AiToolExecutor *child, AiToolExecutor *parent, AiTool *tool)
+{
+    GWeakRef *weak = g_new0 (GWeakRef, 1);
+
+    g_weak_ref_init (weak, parent);
+    ai_tool_executor_register_callback (child, tool, run_parent_tool, weak,
+                                        weak_ref_free);
+}
+
+/* A tool came or went on @self after its agents were built. */
+static void
+executor_tell_agents (AiToolExecutor *self, const gchar *name, AiTool *tool)
+{
+    guint i;
+
+    if (self->agents == NULL)
+        return;
+
+    for (i = self->agents->len; i > 0; i--)
+    {
+        g_autoptr(AiToolExecutor) child =
+            g_weak_ref_get (g_ptr_array_index (self->agents, i - 1));
+
+        if (child == NULL)
+            g_ptr_array_remove_index_fast (self->agents, i - 1);
+        else if (tool == NULL)
+        {
+            CallbackEntry *entry = g_hash_table_lookup (child->callbacks, name);
+
+            /* Only what it has from here. */
+            if (entry != NULL && entry->fn == run_parent_tool)
+            {
+                executor_remove_tool (child, name);
+                executor_tell_agents (child, name, NULL);
+            }
+        }
+        else if (agent_may_have (child, name))
+            agent_take_callback (child, self, tool);
+    }
+}
+
 /*
  * Build the child executor an agent runs inside.
  *
@@ -3681,6 +3777,10 @@ run_parent_tool (
  * built-in the parent does not offer is taken away, and one its host
  * replaced with a callback stays that callback, or an agent would get
  * the plain `bash` the host had wrapped.
+ *
+ * The host's other callback tools are the parent's too, and so are ones it
+ * registers later, such as an MCP server's that are loaded when searched
+ * for: see agent_may_have() and executor_tell_agents().
  *
  * @agent, when given, narrows that further. The allowlist is applied by
  * *removing* tools, not by refusing calls to them: an agent whose
@@ -3700,6 +3800,8 @@ run_parent_tool (
  * there, or NULL for the parent's own.  A parent without a registry gives
  * none: another project's does not grant `task` and `skill`.
  *
+ * @saved is the list an agent read back from disk had, in place of a file's.
+ *
  * Everything that can add a tool is set before any is removed: changing
  * the features afterwards put `task` and `skill` back into an agent
  * whose allowlist left them out.
@@ -3712,11 +3814,12 @@ build_agent_executor (
     gboolean            background,
     const gchar        *directory,
     AiResourceRegistry *registry,
+    const gchar * const *saved,
     GError            **error
 ){
     AiToolExecutor        *child;
     g_auto(GStrv)          declared = NULL;
-    g_autoptr(GHashTable)  allowed = NULL;
+    GHashTable            *allowed = NULL;
     g_autoptr(GPtrArray)   names = g_ptr_array_new_with_free_func (g_free);
     AiToolFeatures         features = self->features;
     GList                 *iter;
@@ -3764,6 +3867,8 @@ build_agent_executor (
 
     if (agent != NULL)
         declared = ai_resource_get_meta_list (agent, "tools");
+    else if (saved != NULL)
+        declared = g_strdupv ((gchar **) saved);
 
     if (declared != NULL)
     {
@@ -3776,7 +3881,9 @@ build_agent_executor (
 
             if (mapped != NULL)
                 g_hash_table_add (allowed, mapped);
+            g_hash_table_add (allowed, g_strdup (declared[i]));
         }
+        child->agent_allowed = allowed;
     }
 
     for (iter = child->tools; iter != NULL; iter = iter->next)
@@ -3789,24 +3896,36 @@ build_agent_executor (
         if (!executor_offers_tool (self, name) ||
             (allowed != NULL && !g_hash_table_contains (allowed, name)))
         {
-            ai_tool_executor_unregister (child, name);
+            executor_remove_tool (child, name);
         }
         else if (g_hash_table_contains (self->callbacks, name))
         {
-            GWeakRef *parent = g_new0 (GWeakRef, 1);
-
-            g_weak_ref_init (parent, self);
-
             for (iter = self->tools; iter != NULL; iter = iter->next)
             {
                 if (g_strcmp0 (ai_tool_get_name (iter->data), name) == 0)
                     break;
             }
 
-            ai_tool_executor_register_callback (child, iter->data,
-                                                run_parent_tool, parent,
-                                                weak_ref_free);
+            agent_take_callback (child, self, iter->data);
         }
+    }
+
+    for (iter = self->tools; iter != NULL; iter = iter->next)
+    {
+        const gchar *name = ai_tool_get_name (iter->data);
+
+        if (g_hash_table_contains (self->callbacks, name) &&
+            !executor_offers_tool (child, name) && agent_may_have (child, name))
+            agent_take_callback (child, self, iter->data);
+    }
+
+    if (self->agents == NULL)
+        self->agents = g_ptr_array_new_with_free_func (weak_ref_free);
+    {
+        GWeakRef *weak = g_new0 (GWeakRef, 1);
+
+        g_weak_ref_init (weak, child);
+        g_ptr_array_add (self->agents, weak);
     }
 
     return child;
@@ -3911,7 +4030,7 @@ tool_task (
         return NULL;
 
     child = build_agent_executor (self, agent, agent_name, FALSE, NULL, NULL,
-                                  error);
+                                  NULL, error);
 
     if (child == NULL)
     {
@@ -4310,13 +4429,17 @@ executor_create_agent (
      * that it may not start further background agents.
      */
     child = build_agent_executor (self, definition, id, TRUE, directory,
-                                  registry, error);
+                                  registry, NULL, error);
 
     if (child == NULL)
     {
         g_prefix_error (error, "cannot run agent '%s': ", request->definition);
         return NULL;
     }
+
+    /* Streamed, so that its transcript grows while it works -- unless the
+     * conversation is not, which is how an endpoint that cannot is used. */
+    child->stream = self->active_provider == NULL || self->stream;
 
     ai_agent_set_executor (agent, child);
     ai_agent_set_working_directory (agent, child->working_directory);
@@ -4353,11 +4476,9 @@ executor_revive_agent (
     g_autoptr(AiToolExecutor)     child = NULL;
     g_autoptr(AiProvider)         provider = NULL;
     g_autoptr(AiResourceRegistry) registry = NULL;
-    g_autoptr(GPtrArray)          names = NULL;
+    static const gchar * const    none[] = { NULL };
     const gchar * const          *saved;
     const gchar                  *directory = ai_agent_get_working_directory (agent);
-    GList                        *iter;
-    guint                         i;
 
     (void)brigade;
 
@@ -4408,21 +4529,15 @@ executor_revive_agent (
     if (ai_agent_get_project (agent) != NULL && directory != NULL)
         registry = registry_for (directory);
 
+    /* A record without a list had no tools, rather than all of them. */
+    saved = ai_agent_get_saved_tools_internal (agent);
     child = build_agent_executor (self, NULL, ai_agent_get_id (agent), TRUE,
-                                  directory, registry, error);
+                                  directory, registry,
+                                  saved != NULL ? saved : none, error);
     if (child == NULL)
         return FALSE;
 
-    saved = ai_agent_get_saved_tools_internal (agent);
-    names = g_ptr_array_new_with_free_func (g_free);
-    for (iter = child->tools; iter != NULL; iter = iter->next)
-        g_ptr_array_add (names, g_strdup (ai_tool_get_name (iter->data)));
-
-    for (i = 0; i < names->len; i++)
-        if (saved == NULL ||
-            !g_strv_contains (saved, g_ptr_array_index (names, i)))
-            ai_tool_executor_unregister (child, g_ptr_array_index (names, i));
-
+    child->stream = self->active_provider == NULL || self->stream;
     if (provider != NULL)
         ai_agent_set_provider (agent, provider);
     ai_agent_set_executor (agent, child);
@@ -5160,6 +5275,9 @@ ai_tool_executor_finalize (GObject *object)
     g_clear_object (&self->brigade);
     g_weak_ref_clear (&self->approver);
     g_clear_pointer (&self->agent_label, g_free);
+    g_clear_pointer (&self->agent_allowed, g_hash_table_unref);
+    g_clear_pointer (&self->agent_withheld, g_hash_table_unref);
+    g_clear_pointer (&self->agents, g_ptr_array_unref);
     executor_unwatch_provider (self);
     g_clear_pointer (&self->steer_slots, g_ptr_array_unref);
     g_mutex_clear (&self->steer_lock);
@@ -5267,7 +5385,8 @@ ai_tool_executor_class_init (AiToolExecutorClass *klass)
      * Which optional tool groups this executor is willing to offer, as
      * #AiToolFeatures.
      *
-     * Defaults to %AI_TOOL_FEATURE_ALL. Clearing a bit removes that
+     * Defaults to %AI_TOOL_FEATURE_ALL, which is not every bit there is:
+     * a group that has to be asked for is outside it. Clearing a bit removes that
      * group's tools immediately, and setting it back adds them again if
      * the thing they run on is present.
      */
@@ -5275,7 +5394,7 @@ ai_tool_executor_class_init (AiToolExecutorClass *klass)
         g_param_spec_uint ("features",
                            "Features",
                            "Optional tool groups this executor may offer",
-                           AI_TOOL_FEATURE_NONE, AI_TOOL_FEATURE_ALL,
+                           AI_TOOL_FEATURE_NONE, G_MAXUINT,
                            AI_TOOL_FEATURE_ALL,
                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
@@ -6664,6 +6783,8 @@ ai_tool_executor_register_callback (
     {
         self->tools = g_list_append (self->tools, g_object_ref (tool));
     }
+
+    executor_tell_agents (self, name, tool);
 }
 
 void
@@ -6671,24 +6792,24 @@ ai_tool_executor_unregister (
     AiToolExecutor *self,
     const gchar    *tool_name
 ){
-    GList *iter;
+    /* The name may be the tool's own, which this is about to free. */
+    g_autofree gchar *name = NULL;
 
     g_return_if_fail (AI_IS_TOOL_EXECUTOR (self));
     g_return_if_fail (tool_name != NULL);
 
-    g_hash_table_remove (self->callbacks, tool_name);
+    name = g_strdup (tool_name);
 
-    for (iter = self->tools; iter != NULL; iter = iter->next)
+    if (self->is_agent)
     {
-        AiTool *tool = iter->data;
-
-        if (g_strcmp0 (ai_tool_get_name (tool), tool_name) == 0)
-        {
-            g_object_unref (tool);
-            self->tools = g_list_delete_link (self->tools, iter);
-            break;
-        }
+        if (self->agent_withheld == NULL)
+            self->agent_withheld = g_hash_table_new_full (g_str_hash, g_str_equal,
+                                                          g_free, NULL);
+        g_hash_table_add (self->agent_withheld, g_strdup (name));
     }
+
+    executor_remove_tool (self, name);
+    executor_tell_agents (self, name, NULL);
 }
 
 /**

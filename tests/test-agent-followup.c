@@ -405,7 +405,12 @@ test_transcript_is_a_conversations(void)
 	                           &done);
 	spin_until(done);
 
-	start(brigade, two, "a", "look around");
+	{
+		g_autoptr(AiAgent) agent = ai_agent_new("a", AI_PROVIDER(two));
+
+		ai_tool_executor_set_stream(ai_agent_get_executor(agent), TRUE);
+		g_assert_true(ai_brigade_start(brigade, agent, "look around", NULL));
+	}
 	spin_until(ai_brigade_is_settled(brigade, "a"));
 
 	expected = ai_transcript_to_text(

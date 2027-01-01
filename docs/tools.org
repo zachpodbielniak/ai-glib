@@ -301,7 +301,9 @@ is what claude-code does and what the files on disk assume.
 
 Either way the child has no tool the parent lacks, and a built-in the host
 replaced with =ai_tool_executor_register_callback()= is the host's version
-in the child too. The host's other callbacks are not passed on.
+in the child too. The host's other callback tools go with them when the agent's =tools:= list names them, or when it has no list. Their calls run in the parent and are approved there.
+
+A tool the host registers while an agent is running, such as one of an MCP server's that =tool_search= loads, reaches the agent by the same rule, and is taken away from it when the host takes it away. A tool unregistered from the agent itself stays gone. Never passed on: =agent_*=, =task= and =skill= where the agent does not have them by right, and =submit_output=.
 
 The child inherits the parent's working directory, resource registry,
 search provider and features.

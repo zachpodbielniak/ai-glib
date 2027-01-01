@@ -753,9 +753,10 @@ run_launch (Run *run)
      * what the earlier ones left. */
     if (limit > 0) limit = limit > spent ? limit - spent : 1;
 
-    /* Streamed, so that its transcript grows while it works and a CLI that
-     * takes words mid-turn has a turn to take them in. */
-    ai_tool_executor_set_stream (run->executor, TRUE);
+    /* A CLI takes words mid-turn only in a turn that streams.  For an API
+     * it is the executor's own setting: some endpoints cannot. */
+    if (run->cli)
+        ai_tool_executor_set_stream (run->executor, TRUE);
 
     /*
      * The agent's own cancellable, not the caller's. Cancelling an agent

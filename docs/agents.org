@@ -203,7 +203,7 @@ survives all the way to the status listing.
 ** Reading an agent
 =ai_agent_get_transcript()= is an =AiTranscript= like a conversation's, built from the same events and growing while the agent works, so a front-end opens an agent with the view it already has. =ai_agent_get_history()= is the messages. The agent is also an =AiEventSource=.
 
-Agents stream. Without that a transcript would fill in one reply at a time, and an engine that takes words mid-turn would have no turn to take them in.
+Agents stream, so the transcript fills in as they write and an engine that takes words mid-turn has a turn to take them in. One started from a conversation that does not stream does not either, since that is how an endpoint that cannot stream is used; a wrapped CLI always does.
 
 =ai_agent_get_pending_approval()= is the tool call of this agent's that somebody is being asked about, and =AiBrigade::agent-changed= says when it appears and goes. The agent is =AI_AGENT_STATE_WAITING_INPUT= meanwhile. A call that is decided without asking anybody changes neither. The answer is given where the question was asked, in the conversation's =approval-requested= handler.
 

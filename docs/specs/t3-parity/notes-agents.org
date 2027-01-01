@@ -78,6 +78,8 @@ For each: =ai_ssh_worker_new()=, =_set_directory()=, =_set_program()=, =ai_briga
 ** view
 One row each in =ai-tool-style.c=: =agent_send= ("Messaged", agent, =agent_id=) and =submit_output= ("Handed in", result). Until then they render under the generic verb.
 ** mcp
+The =features= property takes any bit (=AI_TOOL_FEATURE_HTML= is 1 << 8 and outside =ALL=), and an agent inherits its parent's bits. Callback tools reach agents, late ones included: =build_agent_executor()= copies what the agent's list allows, and =executor_tell_agents()= follows registration and removal on the parent. The list still is the grant, since an agent with a =tools:= list gets a late tool only when the list names it. An agent without one may use whatever its parent can, as before.
+
 =AiTool= can only describe flat parameters, so =submit_output= flattens its schema and carries the whole of it in the description. If =AiTool= gets a way to take a schema as it is, =build_submit_tool()= in =ai-local-worker.c= should use it.
 
 * Changelog
@@ -89,10 +91,12 @@ One row each in =ai-tool-style.c=: =agent_send= ("Messaged", agent, =agent_id=) 
 - Every agent has a transcript of its own, and says when it waits for an approval.
 - =AiAgentIsolation= is now actually used: made before a run, measured and taken away after it, whichever way it ended.
 - =agent_result= keeps a collected agent reachable instead of dropping it, and no longer takes a queued one. The MCP host gains =agent_send= and =agent_list=.
+- Agents can use the host's own callback tools, including ones registered while they run, when their =tools:= list allows it.
 - Fixed: =agent_wait= collected an agent that was still queued, which dropped it before it ran.
 - Fixed: an agent that inherited the conversation's provider shared the object, so a streaming conversation's words turned up in the agent's output.
 
 * For AGENTS.md, "Background agents"
+- *A parent's callback tools are its agents' by the same list*, now and when registered later (=agent_may_have()=). Internal removal is =executor_remove_tool()=; =ai_tool_executor_unregister()= on an agent's executor is for good.
 - *REFUSED starts the next run; anything else is never repeated.* =ai_brigade_send()= answers =STEERED= before the outcome is known, and =on_steered()= is the one place that turns a refusal into mail. =ai_brigade_is_settled()= is false until then; =agent_wait= and =ai_brigade_reap()= ask it, not =is_live=.
 - *A restored agent is dormant.* It has no executor and cannot run until =ai_agent_set_executor()= or the brigade's revive function gives it one. Its tools are its saved list *intersected* with what the parent offers. Nothing resumes an interrupted agent but =ai_brigade_resume()= and =ai_brigade_send()=.
 - *Store I/O is the writer thread's* (=ai-agent-store-writer.c=). The loop takes a snapshot, which is references and short strings; the history is serialised on the thread. =/ai-glib/agent-store/loop-keeps-beating=.
