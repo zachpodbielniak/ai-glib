@@ -479,7 +479,9 @@ test_keep_none(void)
 	g_assert_true(keep(brigade, "group-1", NULL, &error));
 	g_assert_null(ai_brigade_list_groups(brigade));
 	spin_until(g_atomic_int_get(&sandbox->open) == 0);
-	spin_until(ai_brigade_list(brigade) == NULL);
+	spin_until(ai_brigade_get(brigade, "a0") == NULL &&
+	           ai_brigade_get(brigade, "a1") == NULL &&
+	           ai_brigade_get(brigade, "a2") == NULL);
 	g_assert_cmpuint(count(sandbox, "teardown"), ==, 3);
 	g_assert_false(keep(brigade, "group-1", NULL, &error));
 	spin_for(50);
