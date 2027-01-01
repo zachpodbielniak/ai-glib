@@ -25,6 +25,10 @@
 
 #include "convenience/ai-tool-executor.h"
 #include "convenience/ai-tool-executor-private.h"
+#include "agent/ai-agent-private.h"
+#include "agent/ai-brigade-private.h"
+#include "harness/ai-project.h"
+#include "providers/ai-acp-client.h"
 #include <glib/gstdio.h>
 #include "core/ai-event.h"
 #include "core/ai-event-source.h"
@@ -415,6 +419,8 @@ static void ai_tool_executor_set_property (GObject *object, guint prop_id,
                                            GParamSpec *pspec);
 static void on_run_response_common (RunContext *ctx, AiResponse *response);
 static gboolean executor_offers_tool (AiToolExecutor *self, const gchar *name);
+static gchar *executor_list_agent_ids (AiToolExecutor *self);
+static void executor_sync_background_tools (AiToolExecutor *self);
 static AiProvider *executor_resolve_agent_provider (AiToolExecutor *self,
                                                     const gchar *provider_name,
                                                     const gchar *model,
@@ -3685,17 +3691,23 @@ run_parent_tool (
  * read. Running it with every tool would give an agent somebody had
  * limited, in a file with a stray colon, exactly what they took away.
  *
+ * @directory and @registry are another project's, for an agent that works
+ * there, or NULL for the parent's own.  A parent without a registry gives
+ * none: another project's does not grant `task` and `skill`.
+ *
  * Everything that can add a tool is set before any is removed: changing
  * the features afterwards put `task` and `skill` back into an agent
  * whose allowlist left them out.
  */
 static AiToolExecutor *
 build_agent_executor (
-    AiToolExecutor *self,
-    AiResource     *agent,
-    const gchar    *label,
-    gboolean        background,
-    GError        **error
+    AiToolExecutor     *self,
+    AiResource         *agent,
+    const gchar        *label,
+    gboolean            background,
+    const gchar        *directory,
+    AiResourceRegistry *registry,
+    GError            **error
 ){
     AiToolExecutor        *child;
     g_auto(GStrv)          declared = NULL;
@@ -3734,9 +3746,12 @@ build_agent_executor (
     else
         child->orphan_policy = self->approval_policy;
 
-    ai_tool_executor_set_working_directory (child, self->working_directory);
+    ai_tool_executor_set_working_directory (
+        child, directory != NULL ? directory : self->working_directory);
     ai_tool_executor_set_features (child, features);
-    ai_tool_executor_set_resource_registry (child, self->registry);
+    ai_tool_executor_set_resource_registry (
+        child, self->registry != NULL && registry != NULL ? registry
+                                                          : self->registry);
     child->task_depth = self->task_depth + 1;
 
     if (self->search_provider != NULL)
@@ -3890,7 +3905,8 @@ tool_task (
     if (provider == NULL)
         return NULL;
 
-    child = build_agent_executor (self, agent, agent_name, FALSE, error);
+    child = build_agent_executor (self, agent, agent_name, FALSE, NULL, NULL,
+                                  error);
 
     if (child == NULL)
     {
@@ -4005,59 +4021,224 @@ executor_resolve_agent_provider (
     return AI_PROVIDER (g_steal_pointer (&built));
 }
 
-static gchar *
-tool_agent_spawn (
-    AiToolExecutor  *self,
-    AiToolUse       *tool_use,
-    GCancellable    *cancellable,
-    GError         **error
-){
-    const gchar             *prompt;
-    const gchar             *description;
-    const gchar             *agent_name;
-    const gchar             *provider_name;
-    const gchar             *model;
-    AiResource              *definition = NULL;
-    g_autoptr(AiProvider)    provider   = NULL;
-    g_autoptr(AiAgent)       agent      = NULL;
-    g_autoptr(AiToolExecutor) child     = NULL;
-    g_autofree gchar        *id         = NULL;
+/*
+ * A provider of the agent's own, like the conversation's.
+ *
+ * The agent streams, and a provider tells everybody listening to it what
+ * it is saying.  Sharing the conversation's would put the conversation's
+ * words in the agent's transcript and the agent's in the conversation's.
+ * A client is copied by its properties, the configuration -- with the
+ * keys in it -- being one of them.  What belongs to a conversation rather
+ * than to a provider is left out: resuming the parent's session would
+ * write to it, and its endpoint carries the parent's own grant.
+ */
+static AiProvider *
+copy_provider (AiProvider *provider)
+{
+    static const gchar * const personal[] = {
+        "session-id", "continue-session", "fork-session", "tool-endpoint",
+        NULL
+    };
+    g_autofree GParamSpec **specs = NULL;
+    g_autoptr(GPtrArray)    names = NULL;
+    g_autoptr(GArray)       values = NULL;
+    GObject                *copy;
+    guint                   n;
+    guint                   i;
 
-    (void)cancellable;
+    if (!AI_IS_CLIENT (provider) && !AI_IS_CLI_CLIENT (provider))
+        return g_object_ref (provider);
 
-    prompt        = ai_tool_use_get_input_string (tool_use, "prompt");
-    description   = ai_tool_use_get_input_string (tool_use, "description");
-    agent_name    = ai_tool_use_get_input_string (tool_use, "agent");
-    provider_name = ai_tool_use_get_input_string (tool_use, "provider");
-    model         = ai_tool_use_get_input_string (tool_use, "model");
+    specs  = g_object_class_list_properties (G_OBJECT_GET_CLASS (provider), &n);
+    names  = g_ptr_array_new ();
+    values = g_array_new (FALSE, TRUE, sizeof (GValue));
+    g_array_set_clear_func (values, (GDestroyNotify)g_value_unset);
 
-    if (prompt == NULL || prompt[0] == '\0')
+    for (i = 0; i < n; i++)
     {
-        g_set_error_literal (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                             "agent_spawn: missing required parameter: prompt");
+        GValue value = G_VALUE_INIT;
+
+        if ((specs[i]->flags & G_PARAM_READWRITE) != G_PARAM_READWRITE ||
+            g_strv_contains (personal, specs[i]->name))
+            continue;
+
+        g_value_init (&value, specs[i]->value_type);
+        g_object_get_property (G_OBJECT (provider), specs[i]->name, &value);
+        g_ptr_array_add (names, (gpointer)specs[i]->name);
+        g_array_append_val (values, value);
+    }
+
+    copy = g_object_new_with_properties (G_OBJECT_TYPE (provider), names->len,
+                                         (const gchar **)names->pdata,
+                                         (const GValue *)values->data);
+
+    return AI_PROVIDER (copy);
+}
+
+/* A streamed claude-code turn takes words while it runs only when it was
+ * told to keep listening, which its client leaves off by default. */
+static void
+make_steerable (AiProvider *provider)
+{
+    GParamSpec *spec = g_object_class_find_property (
+        G_OBJECT_GET_CLASS (provider), "steerable");
+
+    if (spec != NULL && spec->value_type == G_TYPE_BOOLEAN &&
+        (spec->flags & G_PARAM_WRITABLE) != 0)
+        g_object_set (provider, "steerable", TRUE, NULL);
+}
+
+/* What an agent is to be.  Every member but the first may be NULL. */
+typedef struct
+{
+    const gchar *description;
+    const gchar *definition;    /* an agent file's name */
+    const gchar *provider;
+    const gchar *model;
+    const gchar *project;       /* a directory, or a known project's name */
+    const gchar *machine;       /* one the person registered */
+    const gchar *schema;
+    gboolean     isolate;
+} AgentRequest;
+
+/*
+ * Where "project" is: an absolute directory, `~/...`, or the name of a
+ * project this machine has had a session in.
+ *
+ * @identity is what the project is called everywhere else.  For a bare
+ * directory that is the directory: finding its repository means running
+ * git, and the label comes out the same.
+ */
+static gboolean
+find_project (
+    const gchar  *wanted,
+    gchar       **directory,
+    gchar       **identity,
+    GError      **error
+){
+    g_autofree gchar *path = NULL;
+
+    if (g_str_has_prefix (wanted, "~/"))
+        path = g_build_filename (g_get_home_dir (), wanted + 2, NULL);
+    else if (g_path_is_absolute (wanted))
+        path = g_canonicalize_filename (wanted, NULL);
+
+    if (path == NULL)
+    {
+        g_autolist(AiProject)  projects = ai_project_list (NULL, NULL);
+        AiProject             *project = ai_project_find (projects, wanted,
+                                                          error);
+
+        if (project == NULL)
+        {
+            g_prefix_error (error, "project: ");
+            return FALSE;
+        }
+
+        path = g_strdup (ai_project_get_root (project));
+        *identity = g_strdup (ai_project_get_id (project));
+    }
+
+    if (path == NULL || !g_file_test (path, G_FILE_TEST_IS_DIR))
+    {
+        g_clear_pointer (identity, g_free);
+        g_set_error (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                     "project: %s is not a directory",
+                     path != NULL ? path : wanted);
+        return FALSE;
+    }
+
+    if (*identity == NULL) *identity = g_strdup (path);
+    *directory = g_steal_pointer (&path);
+    return TRUE;
+}
+
+static AiResourceRegistry *
+registry_for (const gchar *directory)
+{
+    AiResourceRegistry *registry = ai_resource_registry_new ();
+
+    ai_resource_registry_set_working_directory (registry, directory);
+    ai_resource_registry_scan (registry);
+    return registry;
+}
+
+/*
+ * An agent ready to start, or a reason the model can act on.
+ *
+ * Everything the model could have got wrong is checked before anything
+ * about the environment, so "no agent named 'reviewr'" reaches it instead
+ * of being buried under a configuration problem it can do nothing about.
+ * Same ordering as `task`.
+ */
+static AiAgent *
+executor_create_agent (
+    AiToolExecutor      *self,
+    const AgentRequest  *request,
+    GError             **error
+){
+    g_autoptr(AiAgent)            agent = NULL;
+    g_autoptr(AiProvider)         provider = NULL;
+    g_autoptr(AiToolExecutor)     child = NULL;
+    g_autoptr(AiResourceRegistry) registry = NULL;
+    g_autofree gchar             *id = NULL;
+    g_autofree gchar             *directory = NULL;
+    g_autofree gchar             *identity = NULL;
+    AiResource                   *definition = NULL;
+
+    if (request->machine != NULL &&
+        ai_brigade_get_machine (self->brigade, request->machine) == NULL)
+    {
+        g_auto(GStrv)     names = ai_brigade_list_machines (self->brigade);
+        g_autofree gchar *known = g_strjoinv (", ", names);
+
+        g_set_error (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                     "no machine named '%s'. Available: %s", request->machine,
+                     known[0] != '\0' ? known : "(none)");
         return NULL;
     }
 
-    /*
-     * Everything the model could have got wrong is checked before
-     * anything about the environment, so "no agent named 'reviewr'"
-     * reaches it instead of being buried under a configuration problem
-     * it can do nothing about. Same ordering as `task`.
-     */
-    if (agent_name != NULL && agent_name[0] != '\0')
+    if (request->machine != NULL && (request->isolate ||
+                                     request->definition != NULL))
+    {
+        g_set_error_literal (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                             "an agent on another machine cannot use an agent "
+                             "definition or a sandbox from this one");
+        return NULL;
+    }
+
+    if (request->isolate && ai_brigade_get_isolation (self->brigade) == NULL)
+    {
+        g_set_error_literal (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                             "no sandbox is available here; leave out "
+                             "'isolate'");
+        return NULL;
+    }
+
+    /* There, a project is a directory there. */
+    if (request->project != NULL && request->machine != NULL)
+        directory = g_strdup (request->project);
+    else if (request->project != NULL)
+    {
+        if (!find_project (request->project, &directory, &identity, error))
+            return NULL;
+        registry = registry_for (directory);
+    }
+
+    if (request->definition != NULL)
     {
         if (self->registry == NULL)
         {
             g_set_error_literal (error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
-                                 "agent_spawn: no agent definitions are "
-                                 "available; omit 'agent' for a "
-                                 "general-purpose one");
+                                 "no agent definitions are available; omit "
+                                 "'agent' for a general-purpose one");
             return NULL;
         }
 
-        definition = ai_resource_registry_lookup (self->registry,
-                                                  AI_RESOURCE_AGENT,
-                                                  agent_name);
+        /* The project's own reviewer before anybody else's. */
+        definition = ai_resource_registry_lookup (
+            registry != NULL ? registry : self->registry, AI_RESOURCE_AGENT,
+            request->definition);
 
         if (definition == NULL)
         {
@@ -4065,45 +4246,367 @@ tool_agent_spawn (
                 executor_list_resource_names (self, AI_RESOURCE_AGENT);
 
             g_set_error (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                         "agent_spawn: no agent named '%s'. Available: %s",
-                         agent_name,
+                         "no agent named '%s'. Available: %s",
+                         request->definition,
                          available != NULL ? available : "(none)");
             return NULL;
         }
     }
 
-    provider = executor_resolve_agent_provider (self, provider_name, model,
-                                                error);
+    id = ai_brigade_generate_id (self->brigade,
+                                 request->definition != NULL
+                                     ? request->definition : "agent");
+    agent = ai_agent_new (id, NULL);
 
+    if (request->schema != NULL &&
+        !ai_agent_set_output_schema (agent, request->schema, error))
+        return NULL;
+
+    ai_agent_set_description (agent, request->description);
+    ai_agent_set_max_tokens (agent, AI_TOOL_EXECUTOR_AGENT_MAX_TOKENS);
+    ai_agent_set_isolated (agent, request->isolate);
+    ai_agent_set_project (agent, identity);
+
+    if (request->machine != NULL)
+    {
+        /* Its provider, its tools and its approvals are that machine's. */
+        ai_agent_set_machine (agent, request->machine);
+        ai_agent_set_provider_name (agent, request->provider);
+        ai_agent_set_model (agent, request->model);
+        ai_agent_set_working_directory (agent, directory);
+        return g_steal_pointer (&agent);
+    }
+
+    provider = executor_resolve_agent_provider (self, request->provider,
+                                                request->model, error);
     if (provider == NULL)
         return NULL;
 
-    id = ai_brigade_generate_id (self->brigade,
-                                 agent_name != NULL ? agent_name : "agent");
+    /* The inherited one is the conversation's own object. */
+    if (provider == self->active_provider)
+    {
+        g_object_unref (provider);
+        provider = copy_provider (self->active_provider);
+    }
+    make_steerable (provider);
+    ai_agent_set_provider (agent, provider);
 
-    agent = ai_agent_new (id, provider);
-    ai_agent_set_description (agent, description != NULL ? description
-                                                         : prompt);
-    ai_agent_set_max_tokens (agent, AI_TOOL_EXECUTOR_AGENT_MAX_TOKENS);
+    /* What it runs is what it is priced as. */
+    if (AI_IS_CLIENT (provider))
+        ai_agent_set_model (agent, ai_client_get_model (AI_CLIENT (provider)));
+    else if (AI_IS_CLI_CLIENT (provider))
+        ai_agent_set_model (agent,
+            ai_cli_client_get_model (AI_CLI_CLIENT (provider)));
 
     /*
      * A background agent gets the same executor a foreground `task` would
      * -- the agent file's tool allowlist applied structurally -- except
      * that it may not start further background agents.
      */
-    child = build_agent_executor (self, definition, id, TRUE, error);
+    child = build_agent_executor (self, definition, id, TRUE, directory,
+                                  registry, error);
 
     if (child == NULL)
     {
-        g_prefix_error (error, "agent_spawn: cannot run agent '%s': ",
-                        agent_name);
+        g_prefix_error (error, "cannot run agent '%s': ", request->definition);
         return NULL;
     }
 
+    ai_agent_set_executor (agent, child);
+    ai_agent_set_working_directory (agent, child->working_directory);
+
     if (definition != NULL)
         ai_agent_set_system_prompt (agent, ai_resource_get_body (definition));
+    else if (directory != NULL)
+    {
+        g_autofree gchar *name = ai_project_label_for_path (identity);
+        g_autofree gchar *where = g_strdup_printf (
+            "You are working on the project \"%s\", in %s.", name, directory);
 
+        ai_agent_set_system_prompt (agent, where);
+    }
+
+    return g_steal_pointer (&agent);
+}
+
+/*
+ * Give an agent read back from disk a provider and its tools again.
+ *
+ * Its tools are what it had when it was saved *and* what this executor
+ * offers now: a record can only take away.  Whose approval they need is
+ * settled the way it is for a new agent.
+ */
+static gboolean
+executor_revive_agent (
+    AiBrigade  *brigade,
+    AiAgent    *agent,
+    gpointer    data,
+    GError    **error
+){
+    g_autoptr(AiToolExecutor)     self = g_weak_ref_get (data);
+    g_autoptr(AiToolExecutor)     child = NULL;
+    g_autoptr(AiProvider)         provider = NULL;
+    g_autoptr(AiResourceRegistry) registry = NULL;
+    g_autoptr(GPtrArray)          names = NULL;
+    const gchar * const          *saved;
+    const gchar                  *directory = ai_agent_get_working_directory (agent);
+    GList                        *iter;
+    guint                         i;
+
+    (void)brigade;
+
+    if (self == NULL)
+    {
+        g_set_error_literal (error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+                             "the session whose tools the agent had is gone");
+        return FALSE;
+    }
+
+    if (directory != NULL && !g_file_test (directory, G_FILE_TEST_IS_DIR))
+    {
+        g_set_error (error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+                     "agent '%s' worked in %s, which is not there any more",
+                     ai_agent_get_id (agent), directory);
+        return FALSE;
+    }
+
+    if (ai_agent_get_provider (agent) == NULL)
+    {
+        g_autofree gchar *name = ai_agent_dup_provider_name (agent);
+        g_autofree gchar *session = ai_agent_dup_session_id (agent);
+
+        if (name == NULL)
+        {
+            g_set_error (error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+                         "nothing says which provider agent '%s' ran on",
+                         ai_agent_get_id (agent));
+            return FALSE;
+        }
+
+        provider = executor_resolve_agent_provider (
+            self, name, ai_agent_get_model (agent), error);
+        if (provider == NULL)
+            return FALSE;
+
+        make_steerable (provider);
+
+        /* Checked here as well as there: a file said it, and the client
+         * warns about one it will not take. */
+        if (AI_IS_CLI_CLIENT (provider) &&
+            (ai_cli_session_id_is_valid (session) ||
+             (AI_IS_ACP_CLIENT (provider) &&
+              ai_cli_session_id_is_text (session))))
+            ai_cli_client_set_session_id (AI_CLI_CLIENT (provider), session);
+    }
+
+    if (ai_agent_get_project (agent) != NULL && directory != NULL)
+        registry = registry_for (directory);
+
+    child = build_agent_executor (self, NULL, ai_agent_get_id (agent), TRUE,
+                                  directory, registry, error);
+    if (child == NULL)
+        return FALSE;
+
+    saved = ai_agent_get_saved_tools_internal (agent);
+    names = g_ptr_array_new_with_free_func (g_free);
+    for (iter = child->tools; iter != NULL; iter = iter->next)
+        g_ptr_array_add (names, g_strdup (ai_tool_get_name (iter->data)));
+
+    for (i = 0; i < names->len; i++)
+        if (saved == NULL ||
+            !g_strv_contains (saved, g_ptr_array_index (names, i)))
+            ai_tool_executor_unregister (child, g_ptr_array_index (names, i));
+
+    if (provider != NULL)
+        ai_agent_set_provider (agent, provider);
     ai_agent_set_executor (agent, child);
+
+    return TRUE;
+}
+
+/* "provider/model"; the model may have slashes of its own. */
+static void
+split_target (const gchar *target, gchar **provider, gchar **model)
+{
+    const gchar *slash = target != NULL ? strchr (target, '/') : NULL;
+
+    *provider = slash != NULL ? g_strndup (target, (gsize)(slash - target))
+                              : g_strdup (target);
+    *model = slash != NULL && slash[1] != '\0' ? g_strdup (slash + 1) : NULL;
+}
+
+/**
+ * ai_tool_executor_create_agent:
+ * @self: an #AiToolExecutor with a brigade
+ * @target: (nullable): what it runs on, as `provider` or `provider/model`,
+ *   or %NULL for what the run in progress uses
+ * @definition: (nullable): an agent file's name, or %NULL for a general one
+ * @project: (nullable): another project for it to work in: a directory, or
+ *   the name of one ai_project_list() knows
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Makes an agent the way the `agent_spawn` tool does, without starting it.
+ *
+ * It has the tools @self offers and no others, less what @definition leaves
+ * out, and its calls are approved where @self's are.  Anything else about
+ * it -- a budget, an output schema, a sandbox, another worker -- can be set
+ * before ai_brigade_start() or ai_brigade_fan_out().
+ *
+ * Returns: (transfer full) (nullable): an idle agent, or %NULL
+ */
+AiAgent *
+ai_tool_executor_create_agent (
+    AiToolExecutor  *self,
+    const gchar     *target,
+    const gchar     *definition,
+    const gchar     *project,
+    GError         **error
+){
+    g_autofree gchar *provider = NULL;
+    g_autofree gchar *model = NULL;
+    AgentRequest      request = { 0 };
+
+    g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), NULL);
+
+    if (self->brigade == NULL)
+    {
+        g_set_error_literal (error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+                             "background agents are not enabled");
+        return NULL;
+    }
+
+    split_target (target, &provider, &model);
+    request.definition = definition;
+    request.provider = provider;
+    request.model = model;
+    request.project = project;
+
+    return executor_create_agent (self, &request, error);
+}
+
+/**
+ * ai_tool_executor_fan_out:
+ * @self: an #AiToolExecutor with a brigade
+ * @prompt: what to ask
+ * @targets: (array zero-terminated=1): what to ask it of, each as
+ *   `provider` or `provider/model`
+ * @isolate: whether each gets a sandbox of its own
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Asks several models the same thing at once; see ai_brigade_fan_out().
+ * Every target is checked before any is asked.
+ *
+ * Returns: (transfer none) (nullable): the group, or %NULL with nothing
+ *   started
+ */
+AiAgentGroup *
+ai_tool_executor_fan_out (
+    AiToolExecutor       *self,
+    const gchar          *prompt,
+    const gchar * const  *targets,
+    gboolean              isolate,
+    GError              **error
+){
+    g_autolist(AiAgent) agents = NULL;
+    guint               i;
+
+    g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), NULL);
+
+    for (i = 0; targets != NULL && targets[i] != NULL; i++)
+    {
+        AiAgent          *agent;
+        g_autofree gchar *what = executor_first_line (prompt, 60);
+
+        if (i >= AI_TOOL_EXECUTOR_FAN_OUT_MAX)
+        {
+            g_set_error (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                         "at most %d models can be asked at once",
+                         AI_TOOL_EXECUTOR_FAN_OUT_MAX);
+            return NULL;
+        }
+
+        agent = ai_tool_executor_create_agent (self, targets[i], NULL, NULL,
+                                               error);
+        if (agent == NULL)
+        {
+            g_prefix_error (error, "%s: ", targets[i]);
+            return NULL;
+        }
+
+        ai_agent_set_description (agent, what);
+        agents = g_list_append (agents, agent);
+    }
+
+    if (self->brigade == NULL)
+    {
+        g_set_error_literal (error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+                             "background agents are not enabled");
+        return NULL;
+    }
+
+    return ai_brigade_fan_out (self->brigade, agents, prompt, isolate, error);
+}
+
+/* A parameter that was given, and not as an empty string, which is how
+ * several models say "omitted". */
+static const gchar *
+given (AiToolUse *tool_use, const gchar *name)
+{
+    const gchar *value = ai_tool_use_get_input_string (tool_use, name);
+
+    return value != NULL && value[0] != '\0' ? value : NULL;
+}
+
+static gchar *
+tool_agent_spawn (
+    AiToolExecutor  *self,
+    AiToolUse       *tool_use,
+    GCancellable    *cancellable,
+    GError         **error
+){
+    AgentRequest       request = { 0 };
+    g_autoptr(AiAgent) agent = NULL;
+    g_autofree gchar  *schema = NULL;
+    const gchar       *prompt = given (tool_use, "prompt");
+    JsonNode          *input = ai_tool_use_get_input (tool_use);
+
+    (void)cancellable;
+
+    if (prompt == NULL)
+    {
+        g_set_error_literal (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                             "agent_spawn: missing required parameter: prompt");
+        return NULL;
+    }
+
+    request.description = given (tool_use, "description");
+    if (request.description == NULL) request.description = prompt;
+    request.definition = given (tool_use, "agent");
+    request.provider = given (tool_use, "provider");
+    request.model = given (tool_use, "model");
+    request.project = given (tool_use, "project");
+    request.machine = given (tool_use, "machine");
+    request.isolate = ai_tool_use_get_input_boolean (tool_use, "isolate", FALSE);
+
+    /* Declared a string, for providers that refuse an object without
+     * properties; a model that sends the object itself is understood. */
+    request.schema = given (tool_use, "output_schema");
+    if (request.schema == NULL && input != NULL && JSON_NODE_HOLDS_OBJECT (input))
+    {
+        JsonNode *node = ai_json_get_node (json_node_get_object (input),
+                                           "output_schema");
+
+        if (node != NULL && JSON_NODE_HOLDS_OBJECT (node))
+            request.schema = schema = json_to_string (node, FALSE);
+    }
+
+    agent = executor_create_agent (self, &request, error);
+
+    if (agent == NULL)
+    {
+        g_prefix_error (error, "agent_spawn: ");
+        return NULL;
+    }
 
     if (!ai_brigade_start (self->brigade, agent, prompt, error))
         return NULL;
@@ -4111,8 +4614,63 @@ tool_agent_spawn (
     return g_strdup_printf (
         "Started agent '%s' (%s). It is running in the background; you will "
         "be told when it finishes. Use agent_status to check on it, "
-        "agent_result to collect its answer.",
-        id, ai_agent_state_to_string (ai_agent_get_state (agent)));
+        "agent_send to tell it more, agent_result to collect its answer.",
+        ai_agent_get_id (agent),
+        ai_agent_state_to_string (ai_agent_get_state (agent)));
+}
+
+static gchar *
+tool_agent_send (
+    AiToolExecutor  *self,
+    AiToolUse       *tool_use,
+    GCancellable    *cancellable,
+    GError         **error
+){
+    const gchar *wanted = given (tool_use, "agent_id");
+    const gchar *message = given (tool_use, "message");
+
+    (void)cancellable;
+
+    if (wanted == NULL || message == NULL)
+    {
+        g_set_error_literal (error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                             "agent_send: missing required parameter(s): "
+                             "agent_id, message");
+        return NULL;
+    }
+
+    switch (ai_brigade_send (self->brigade, wanted, message, error))
+    {
+        case AI_AGENT_SEND_STEERED:
+            return g_strdup_printf ("Agent '%s' is working and is being told "
+                                    "now. You will hear when it finishes.",
+                                    wanted);
+        case AI_AGENT_SEND_QUEUED:
+            return g_strdup_printf ("Agent '%s' will be told as soon as it can "
+                                    "take it. You will hear when it finishes.",
+                                    wanted);
+        case AI_AGENT_SEND_STARTED:
+            return g_strdup_printf ("Agent '%s' is working again, with "
+                                    "everything it knew before. You will hear "
+                                    "when it finishes.", wanted);
+        case AI_AGENT_SEND_FAILED:
+        default:
+            break;
+    }
+
+    if (ai_brigade_get (self->brigade, wanted) == NULL)
+    {
+        g_autofree gchar *known = executor_list_agent_ids (self);
+
+        g_prefix_error (error, "agent_send: known agents: %s; ",
+                        known != NULL ? known : "(none)");
+    }
+    else
+    {
+        g_prefix_error (error, "agent_send: ");
+    }
+
+    return NULL;
 }
 
 /* One agent's line in a status listing. */
@@ -4156,11 +4714,8 @@ executor_append_agent_status (
      * running agent's half-written answer pasted in full would crowd out
      * every other agent on the list.
      */
-    if (self->brigade != NULL && ai_brigade_get_worker (self->brigade) != NULL)
-    {
-        peek = ai_agent_worker_read_output (
-            ai_brigade_get_worker (self->brigade), agent, NULL);
-    }
+    if (self->brigade != NULL)
+        peek = ai_brigade_read_output (self->brigade, ai_agent_get_id (agent));
 
     if (peek != NULL && peek[0] != '\0')
     {
@@ -4168,6 +4723,11 @@ executor_append_agent_status (
 
         g_string_append_printf (out, "    so far: %s\n", snippet);
     }
+
+    if (ai_agent_get_pending_approval (agent) != NULL)
+        g_string_append_printf (out, "    waiting for somebody to allow: %s\n",
+                                ai_tool_use_get_name (
+                                    ai_agent_get_pending_approval (agent)));
 
     if (ai_agent_get_error (agent) != NULL)
         g_string_append_printf (out, "    error: %s\n",
@@ -4277,14 +4837,28 @@ on_wait_agent_finished (
 ){
     AgentWait *wait = user_data;
 
-    (void)brigade;
     (void)state;
 
-    if (wait->wanted != NULL && g_strcmp0 (wait->wanted, agent_id) != 0)
+    if (wait->finished != NULL ||
+        (wait->wanted != NULL && g_strcmp0 (wait->wanted, agent_id) != 0))
+        return;
+
+    /* It has a message still to answer, and that is the answer wanted. */
+    if (!ai_brigade_is_settled (brigade, agent_id))
         return;
 
     wait->finished = g_strdup (agent_id);
     g_main_loop_quit (wait->loop);
+}
+
+/* A message whose fate was unknown when its agent finished has one now. */
+static void
+on_wait_agent_changed (
+    AiBrigade   *brigade,
+    const gchar *agent_id,
+    gpointer     user_data
+){
+    on_wait_agent_finished (brigade, agent_id, 0, user_data);
 }
 
 static gboolean
@@ -4320,6 +4894,7 @@ tool_agent_wait (
     gint64            seconds;
     AgentWait         wait = { 0 };
     gulong            finished_id;
+    gulong            changed_id;
     gulong            cancel_id = 0;
     g_autoptr(GMainContext) context = NULL;
 
@@ -4346,7 +4921,7 @@ tool_agent_wait (
         }
 
         /* Already done: answer without spinning a loop at all. */
-        if (!ai_agent_state_is_live (ai_agent_get_state (agent)))
+        if (ai_brigade_is_settled (self->brigade, wanted))
             return ai_brigade_reap (self->brigade, wanted, error);
     }
     else
@@ -4369,7 +4944,8 @@ tool_agent_wait (
         {
             AiAgent *candidate = iter->data;
 
-            if (!ai_agent_state_is_live (ai_agent_get_state (candidate)))
+            if (ai_brigade_is_settled (self->brigade,
+                                       ai_agent_get_id (candidate)))
             {
                 g_autofree gchar *id =
                     g_strdup (ai_agent_get_id (candidate));
@@ -4410,6 +4986,8 @@ tool_agent_wait (
     finished_id = g_signal_connect (self->brigade, "agent-finished",
                                     G_CALLBACK (on_wait_agent_finished),
                                     &wait);
+    changed_id = g_signal_connect (self->brigade, "agent-changed",
+                                   G_CALLBACK (on_wait_agent_changed), &wait);
 
     {
         GSource *source = g_timeout_source_new_seconds ((guint) seconds);
@@ -4430,6 +5008,7 @@ tool_agent_wait (
         g_cancellable_disconnect (cancellable, cancel_id);
 
     g_signal_handler_disconnect (self->brigade, finished_id);
+    g_signal_handler_disconnect (self->brigade, changed_id);
 
     if (wait.timeout_id != 0)
     {
@@ -4508,7 +5087,7 @@ tool_agent_cancel (
         return NULL;
     }
 
-    if (!ai_agent_state_is_live (ai_agent_get_state (agent)))
+    if (ai_agent_state_is_settled (ai_agent_get_state (agent)))
         return g_strdup_printf ("Agent '%s' had already %s.", wanted,
                                 ai_agent_state_to_string (
                                     ai_agent_get_state (agent)));
@@ -4551,6 +5130,7 @@ static const ToolEntry BUILTIN_TOOLS[] = {
     { "agent_result", tool_agent_result },
     { "agent_wait",   tool_agent_wait   },
     { "agent_cancel", tool_agent_cancel },
+    { "agent_send",   tool_agent_send   },
     { NULL, NULL }
 };
 
@@ -5414,6 +5994,75 @@ executor_sync_subagent_tools (AiToolExecutor *self)
     }
 }
 
+/* Made from the brigade as it is: a sandbox and machines are offered only
+ * where there are some, or a model would ask for what is not there. */
+static AiTool *
+build_spawn_tool (AiToolExecutor *self)
+{
+    AiTool *tool;
+
+    tool = ai_tool_new ("agent_spawn",
+                        "Start an agent working in the background and "
+                        "return immediately with its id. Use it for work "
+                        "that can proceed while you carry on -- a long "
+                        "search, a second opinion, a build. You are told "
+                        "when it finishes; check on it with agent_status "
+                        "and collect its answer with agent_result.");
+    ai_tool_add_parameter (tool, "prompt", "string",
+                           "What the agent should do. It sees nothing of "
+                           "this conversation, so say everything it needs.",
+                           TRUE);
+    ai_tool_add_parameter (tool, "description", "string",
+                           "Three or four words naming the work, for the "
+                           "status listing. E.g. 'audit the search code'.",
+                           FALSE);
+    ai_tool_add_parameter (tool, "agent", "string",
+                           "An agent definition to run it as, which sets "
+                           "its instructions and limits its tools. Omit "
+                           "for a general-purpose agent.",
+                           FALSE);
+    ai_tool_add_parameter (tool, "provider", "string",
+                           "Which provider to run it on -- claude, openai, "
+                           "gemini, grok, ollama, claude-code, opencode, "
+                           "grok-build. Omit to use this conversation's.",
+                           FALSE);
+    ai_tool_add_parameter (tool, "model", "string",
+                           "Which model, as that provider names it. Omit "
+                           "for the provider's default.",
+                           FALSE);
+    ai_tool_add_parameter (tool, "project", "string",
+                           "Another project to work in: its directory, or "
+                           "its name. The agent gets that project's own "
+                           "agents and skills. Omit for this one.",
+                           FALSE);
+    ai_tool_add_parameter (tool, "output_schema", "string",
+                           "A JSON Schema, as JSON text, that the answer "
+                           "must fit; agent_result then returns JSON. "
+                           "Supported: type, properties, required, items, "
+                           "enum, const, additionalProperties and the "
+                           "minimum/maximum keywords.",
+                           FALSE);
+
+    /* Only where there is something for them to name. */
+    if (ai_brigade_get_isolation (self->brigade) != NULL)
+        ai_tool_add_parameter (tool, "isolate", "boolean",
+                               "Give it its own copy of the files, so it "
+                               "cannot get in the way of other work.",
+                               FALSE);
+    {
+        g_auto(GStrv) machines = ai_brigade_list_machines (self->brigade);
+
+        if (machines[0] != NULL)
+            ai_tool_add_enum_parameter (tool, "machine",
+                                        "Another machine to run it on, "
+                                        "with that machine's files. Omit "
+                                        "for this one.",
+                                        (const gchar **)machines, FALSE);
+    }
+
+    return tool;
+}
+
 /*
  * Add or remove the `agent_*` tools to match the current state.
  *
@@ -5437,41 +6086,27 @@ executor_sync_background_tools (AiToolExecutor *self)
         ai_tool_executor_unregister (self, "agent_result");
         ai_tool_executor_unregister (self, "agent_wait");
         ai_tool_executor_unregister (self, "agent_cancel");
+        ai_tool_executor_unregister (self, "agent_send");
         return;
     }
 
     {
         AiTool *tool;
 
-        tool = ai_tool_new ("agent_spawn",
-                            "Start an agent working in the background and "
-                            "return immediately with its id. Use it for work "
-                            "that can proceed while you carry on -- a long "
-                            "search, a second opinion, a build. You are told "
-                            "when it finishes; check on it with agent_status "
-                            "and collect its answer with agent_result.");
-        ai_tool_add_parameter (tool, "prompt", "string",
-                               "What the agent should do. It sees nothing of "
-                               "this conversation, so say everything it needs.",
-                               TRUE);
-        ai_tool_add_parameter (tool, "description", "string",
-                               "Three or four words naming the work, for the "
-                               "status listing. E.g. 'audit the search code'.",
-                               FALSE);
-        ai_tool_add_parameter (tool, "agent", "string",
-                               "An agent definition to run it as, which sets "
-                               "its instructions and limits its tools. Omit "
-                               "for a general-purpose agent.",
-                               FALSE);
-        ai_tool_add_parameter (tool, "provider", "string",
-                               "Which provider to run it on -- claude, openai, "
-                               "gemini, grok, ollama, claude-code, opencode, "
-                               "grok-build. Omit to use this conversation's.",
-                               FALSE);
-        ai_tool_add_parameter (tool, "model", "string",
-                               "Which model, as that provider names it. Omit "
-                               "for the provider's default.",
-                               FALSE);
+        tool = build_spawn_tool (self);
+        self->tools = g_list_append (self->tools, tool);
+
+        tool = ai_tool_new ("agent_send",
+                            "Tell a background agent something more. One that "
+                            "is working is told while it works where possible; "
+                            "one that has finished, even if you have collected "
+                            "its answer, goes on with everything it knew. Use "
+                            "this to correct or continue an agent instead of "
+                            "starting another.");
+        ai_tool_add_parameter (tool, "agent_id", "string",
+                               "The agent to tell.", TRUE);
+        ai_tool_add_parameter (tool, "message", "string",
+                               "What to tell it.", TRUE);
         self->tools = g_list_append (self->tools, tool);
 
         tool = ai_tool_new ("agent_status",
@@ -5485,8 +6120,9 @@ executor_sync_background_tools (AiToolExecutor *self)
         self->tools = g_list_append (self->tools, tool);
 
         tool = ai_tool_new ("agent_result",
-                            "Collect a finished agent's answer and forget the "
-                            "agent. Fails if it is still running -- use "
+                            "Collect a finished agent's answer and take it "
+                            "off the list; agent_send can still reach it. "
+                            "Fails if it is still running -- use "
                             "agent_wait for that.");
         ai_tool_add_parameter (tool, "agent_id", "string",
                                "The agent to collect.", TRUE);
@@ -5547,6 +6183,30 @@ ai_tool_executor_set_resource_registry (
                               properties[PROP_RESOURCE_REGISTRY]);
 }
 
+/* What agent_spawn says of sandboxes and machines is part of it.  Only it
+ * is made again, and only where it is still the built-in: one the host
+ * took away stays away, and one it replaced stays replaced. */
+static void
+on_brigade_facilities_changed (AiBrigade *brigade, AiToolExecutor *self)
+{
+    GList *iter;
+
+    (void)brigade;
+
+    if (g_hash_table_contains (self->callbacks, "agent_spawn"))
+        return;
+
+    for (iter = self->tools; iter != NULL; iter = iter->next)
+    {
+        if (g_strcmp0 (ai_tool_get_name (iter->data), "agent_spawn") != 0)
+            continue;
+
+        g_object_unref (iter->data);
+        iter->data = build_spawn_tool (self);
+        return;
+    }
+}
+
 /**
  * ai_tool_executor_set_brigade:
  * @self: an #AiToolExecutor
@@ -5570,10 +6230,35 @@ ai_tool_executor_set_brigade (
     g_return_if_fail (AI_IS_TOOL_EXECUTOR (self));
     g_return_if_fail (brigade == NULL || AI_IS_BRIGADE (brigade));
 
-    if (!g_set_object (&self->brigade, brigade))
+    if (self->brigade == brigade)
         return;
 
+    if (self->brigade != NULL)
+    {
+        g_signal_handlers_disconnect_by_func (
+            self->brigade, G_CALLBACK (on_brigade_facilities_changed), self);
+        g_clear_object (&self->brigade);
+    }
+
+    if (brigade != NULL)
+    {
+        GWeakRef *weak = g_new0 (GWeakRef, 1);
+
+        self->brigade = g_object_ref (brigade);
+        g_signal_connect_object (brigade, "facilities-changed",
+                                 G_CALLBACK (on_brigade_facilities_changed),
+                                 self, 0);
+
+        /* An agent read back from disk gets this executor's tools and
+         * this executor's approval, like one it had started. */
+        g_weak_ref_init (weak, self);
+        ai_brigade_set_revive_func_internal (brigade, executor_revive_agent,
+                                             weak, weak_ref_free);
+    }
+
     executor_sync_background_tools (self);
+    if (brigade != NULL)
+        on_brigade_facilities_changed (brigade, self);
 
     g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_BRIGADE]);
 }
