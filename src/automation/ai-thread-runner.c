@@ -53,6 +53,7 @@
 #include "core/ai-steerable.h"
 #include "harness/ai-work-session.h"
 #include "model/ai-message.h"
+#include "providers/ai-claude-code-client.h"
 #include "providers/ai-codex-cli-client.h"
 #include "providers/ai-grok-build-client.h"
 #include "view/ai-conversation.h"
@@ -117,6 +118,7 @@ struct _AiThreadRunner
 	gchar          *denied_tool;
 	gchar          *denied_input;
 	gchar          *once_rule;
+	GHashTable     *calls;       /* tool use id -> AiToolUse, this turn's */
 
 	/* Touched only by the pulse's worker, one at a time. */
 	GHashTable     *io_seen;
@@ -153,6 +155,7 @@ ai_thread_runner_finalize(GObject *object)
 	g_queue_clear_full(&self->prompts, (GDestroyNotify)ai_thread_item_free);
 	g_ptr_array_unref(self->consumed);
 	g_hash_table_unref(self->io_seen);
+	g_hash_table_unref(self->calls);
 	g_clear_object(&self->io_work);
 	g_clear_object(&self->conversation);
 	g_clear_object(&self->given_provider);
@@ -263,6 +266,7 @@ ai_thread_runner_init(AiThreadRunner *self)
 	g_queue_init(&self->prompts);
 	self->consumed = g_ptr_array_new_with_free_func(g_free);
 	self->io_seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->calls = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->io_lock = -1;
 }
 
@@ -728,7 +732,12 @@ note_cli_result(AiThreadRunner *self, AiEvent *event)
 {
 	AiToolResult *result = ai_event_get_tool_result(event);
 	AiToolUse    *use = ai_event_get_tool_use(event);
+	const gchar  *id = ai_event_get_tool_use_id(event);
 	const gchar  *content = result != NULL ? ai_tool_result_get_content(result) : NULL;
+
+	/* Most CLIs name the call a result answers by its id alone. */
+	if (use == NULL && id != NULL)
+		use = g_hash_table_lookup(self->calls, id);
 
 	if (use == NULL || content == NULL || !ai_tool_result_get_is_error(result))
 		return;
@@ -799,7 +808,13 @@ on_event(AiEventSource *source, AiEvent *event, gpointer user_data)
 	{
 	case AI_EVENT_TOOL_STARTED:
 		if (ai_event_get_tool_use(event) != NULL)
+		{
+			if (ai_event_get_tool_use_id(event) != NULL)
+				g_hash_table_replace(self->calls, g_strdup(ai_event_get_tool_use_id(event)),
+				                     g_object_ref(ai_event_get_tool_use(event)));
+
 			note_cli_question(self, ai_event_get_tool_use(event));
+		}
 		/* fall through */
 	case AI_EVENT_TEXT_DELTA:
 	case AI_EVENT_THINKING_DELTA:
@@ -988,6 +1003,29 @@ last_reply(AiConversation *conversation, guint after)
 	return NULL;
 }
 
+/*
+ * Claude Code states what its session has cost so far, not what the turn
+ * did, and only at the end; the difference is this turn's.
+ */
+static void
+note_session_cost(AiThreadRunner *self, GObject *provider)
+{
+	gint64 before;
+	gint64 total;
+
+	if (!AI_IS_CLAUDE_CODE_CLIENT(provider) || self->turn_cost > 0)
+		return;
+
+	total = (gint64)(ai_claude_code_client_get_total_cost(AI_CLAUDE_CODE_CLIENT(provider)) * 1e6);
+	g_object_get(self->record, "session-cost-micros", &before, NULL);
+
+	if (total <= 0)
+		return;
+
+	self->turn_cost = total >= before ? total - before : total;
+	g_object_set(self->record, "session-cost-micros", total, NULL);
+}
+
 static void
 finish_turn(AiThreadRunner *self, const GError *error)
 {
@@ -999,6 +1037,7 @@ finish_turn(AiThreadRunner *self, const GError *error)
 	gint64            steps, worked, cost, limit;
 
 	g_clear_object(&self->turn);
+	note_session_cost(self, provider);
 	reply = last_reply(self->conversation, self->turn_first);
 	g_object_get(self->record, "steps", &steps, "worked-us", &worked, "cost-micros", &cost, NULL);
 	g_object_set(self->record, "steps", steps + self->turn_steps, "worked-us", worked + self->turn_worked_us,
@@ -1104,6 +1143,7 @@ start_turn(AiThreadRunner *self)
 	self->turn_worked_us = 0;
 	self->after_result = FALSE;
 	self->tick_us = g_get_monotonic_time();
+	g_hash_table_remove_all(self->calls);
 
 	if (item->kind == AI_THREAD_POST_FRESH)
 	{
@@ -1506,6 +1546,13 @@ on_signal(gpointer user_data)
 	return G_SOURCE_CONTINUE;
 }
 
+static gboolean
+on_cancelled_here(gpointer user_data)
+{
+	on_signal(user_data);
+	return G_SOURCE_REMOVE;
+}
+
 /* The caller's cancellable may fire on any thread; this runs on ours. */
 static void
 on_outer_cancelled(GCancellable *cancellable, gpointer user_data)
@@ -1514,7 +1561,7 @@ on_outer_cancelled(GCancellable *cancellable, gpointer user_data)
 	g_autoptr(GSource)  source = g_idle_source_new();
 
 	(void)cancellable;
-	g_source_set_callback(source, G_SOURCE_FUNC(on_signal), g_object_ref(self), g_object_unref);
+	g_source_set_callback(source, on_cancelled_here, g_object_ref(self), g_object_unref);
 	g_source_attach(source, self->context);
 }
 

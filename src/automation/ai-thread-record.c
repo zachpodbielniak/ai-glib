@@ -95,6 +95,7 @@ enum
 	INT_STEPS,
 	INT_WORKED_US,
 	INT_COST_MICROS,
+	INT_SESSION_COST_MICROS,
 	INT_PID,
 	N_INT
 };
@@ -112,6 +113,7 @@ static const struct
 	{ "steps", "steps", "Model steps taken so far", 0 },
 	{ "worked-us", "worked_us", "Working time so far", 0 },
 	{ "cost-micros", "cost_micros", "Cost so far, as the provider reported it", 0 },
+	{ "session-cost-micros", "session_cost_micros", "What the provider's session has cost in all", 0 },
 	{ "pid", "pid", "The process running it", 0 }
 };
 
@@ -550,6 +552,7 @@ ai_thread_record_start_fresh(AiThreadRecord *self)
 {
 	g_return_if_fail(AI_IS_THREAD_RECORD(self));
 	self->fresh_from = self->messages->len;
+	self->number[INT_SESSION_COST_MICROS] = 0;
 	set_text(self, TEXT_SESSION_ID, NULL);
 }
 
@@ -646,6 +649,7 @@ ai_thread_record_configure(AiThreadRecord *self, const gchar *name, const gchar 
 		{
 			set_text(self, TEXT_SESSION_ID, NULL);
 			set_text(self, TEXT_MODEL, NULL);
+			self->number[INT_SESSION_COST_MICROS] = 0;
 		}
 
 		set_text(self, TEXT_PROVIDER, value);
@@ -816,7 +820,8 @@ ai_thread_record_dup_details(AiThreadRecord *self)
 	if (self->number[INT_MAX_COST_MICROS] > 0)
 		g_string_append_printf(out, ", $%.2f", (gdouble)self->number[INT_MAX_COST_MICROS] / 1e6);
 
-	g_string_append_printf(out, "\n  Used        %" G_GINT64_FORMAT " turns, %s", self->number[INT_STEPS], worked);
+	g_string_append_printf(out, "\n  Used        %" G_GINT64_FORMAT " turn%s, %s", self->number[INT_STEPS],
+	                       self->number[INT_STEPS] == 1 ? "" : "s", worked);
 
 	if (self->number[INT_COST_MICROS] > 0)
 		g_string_append_printf(out, ", $%.4f", (gdouble)self->number[INT_COST_MICROS] / 1e6);

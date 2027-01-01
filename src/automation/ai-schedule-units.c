@@ -241,7 +241,8 @@ ai_scheduler_dup_units(AiScheduler *self, const gchar *program, gboolean timers,
 		g_hash_table_insert(units, g_strdup_printf("ai-schedule-%s.timer", id), timer);
 		g_hash_table_insert(units, g_strdup_printf("ai-schedule-%s.service", id),
 			g_strdup_printf("[Unit]\nDescription=ai schedule %s: %s\n\n[Service]\nType=oneshot\n"
-			                "ExecStart=%s schedule run %s --once%s\nKillMode=process\n", id, label, exec, id,
+			                "ExecStart=%s schedule run %s --once%s\nSuccessExitStatus=2\n"
+			                "KillMode=process\n", id, label, exec, id,
 			                directory != NULL ? directory : ""));
 	}
 

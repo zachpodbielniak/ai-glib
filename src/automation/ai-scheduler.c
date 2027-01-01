@@ -44,6 +44,8 @@
 
 #define LOCK_WAIT_MS   5000
 #define MAX_SCHEDULES  500
+/* How long a launched thread may leave its message unread. */
+#define PICKUP_US      (120 * (gint64)G_USEC_PER_SEC)
 #define IDLE_US        (5 * (gint64)G_USEC_PER_SEC)
 #define BUSY_US        (1 * (gint64)G_USEC_PER_SEC)
 #define MIN_DELAY_US   (200 * (gint64)1000)
@@ -213,16 +215,18 @@ ai_scheduler_class_init(AiSchedulerClass *klass)
 	 * AiScheduler::run-started:
 	 * @self: the scheduler
 	 * @schedule_id: the schedule
+	 * @label: its name, or the start of its prompt
 	 * @run_id: the run
 	 * @thread_id: the thread it is in
 	 */
 	signals[SIGNAL_RUN_STARTED] = g_signal_new("run-started", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
-		0, NULL, NULL, NULL, G_TYPE_NONE, 3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+		0, NULL, NULL, NULL, G_TYPE_NONE, 4, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
 
 	/**
 	 * AiScheduler::run-changed:
 	 * @self: the scheduler
 	 * @schedule_id: the schedule
+	 * @label: its name, or the start of its prompt
 	 * @run_id: the run
 	 * @outcome: how it stands now
 	 * @detail: (nullable): a sentence
@@ -230,7 +234,8 @@ ai_scheduler_class_init(AiSchedulerClass *klass)
 	 * A run needs the person, goes on after an answer, or ended.
 	 */
 	signals[SIGNAL_RUN_CHANGED] = g_signal_new("run-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
-		0, NULL, NULL, NULL, G_TYPE_NONE, 4, G_TYPE_STRING, G_TYPE_STRING, AI_TYPE_SCHEDULE_OUTCOME, G_TYPE_STRING);
+		0, NULL, NULL, NULL, G_TYPE_NONE, 5, G_TYPE_STRING, G_TYPE_STRING,
+		G_TYPE_STRING, AI_TYPE_SCHEDULE_OUTCOME, G_TYPE_STRING);
 
 	/**
 	 * AiScheduler::notice:
@@ -714,6 +719,7 @@ typedef struct
 {
 	guint             signal;
 	gchar            *schedule_id;
+	gchar            *label;
 	gchar            *run_id;
 	gchar            *text;
 	AiScheduleOutcome outcome;
@@ -733,6 +739,7 @@ typedef struct
 	GList   *watches;
 	gint64   next_us;
 	gint     started;
+	gchar   *label;     /* of the schedule being looked at */
 } Pass;
 
 static void
@@ -741,6 +748,7 @@ event_free(gpointer data)
 	Event *event = data;
 
 	g_free(event->schedule_id);
+	g_free(event->label);
 	g_free(event->run_id);
 	g_free(event->text);
 	g_free(event);
@@ -762,6 +770,7 @@ pass_free(Pass *pass)
 {
 	g_list_free_full(pass->events, event_free);
 	g_list_free_full(pass->watches, watch_wanted_free);
+	g_free(pass->label);
 	g_free(pass);
 }
 
@@ -773,6 +782,7 @@ add_event(Pass *pass, guint signal, const gchar *schedule_id, const gchar *run_i
 
 	event->signal = signal;
 	event->schedule_id = g_strdup(schedule_id);
+	event->label = g_strdup(pass->label);
 	event->run_id = g_strdup(run_id);
 	event->outcome = outcome;
 	event->text = text;
@@ -807,12 +817,13 @@ reconcile(AiScheduler *self, AiSchedule *schedule, gint64 now_us, Pass *pass)
 	const gchar              *thread_id = NULL;
 	AiScheduleOutcome         before = AI_SCHEDULE_OUTCOME_RUNNING;
 	AiScheduleOutcome         outcome;
+	gint64                    started_us = 0;
 	guint                     i;
 
 	if (run_id == NULL)
 		return FALSE;
 
-	for (i = 0; ai_schedule_get_run(schedule, i, &this_run, NULL, NULL, NULL, NULL, &before, &thread_id, NULL); i++)
+	for (i = 0; ai_schedule_get_run(schedule, i, &this_run, NULL, NULL, &started_us, NULL, &before, &thread_id, NULL); i++)
 	{
 		if (g_strcmp0(this_run, run_id) == 0)
 			break;
@@ -832,6 +843,16 @@ reconcile(AiScheduler *self, AiSchedule *schedule, gint64 now_us, Pass *pass)
 		switch (record != NULL ? ai_thread_record_get_state(record) : AI_THREAD_STATE_STOPPED)
 		{
 		case AI_THREAD_STATE_QUEUED:
+			outcome = AI_SCHEDULE_OUTCOME_RUNNING;
+
+			/* Started, and nobody came. Not launched again: what kept
+			 * the first from starting is still there. */
+			if (now_us - started_us > PICKUP_US && !ai_thread_is_running(self->thread_store, thread_id))
+			{
+				outcome = AI_SCHEDULE_OUTCOME_FAILED;
+				detail = g_strdup("no process picked up its message; see the thread's log");
+			}
+			break;
 		case AI_THREAD_STATE_WORKING:
 			outcome = AI_SCHEDULE_OUTCOME_RUNNING;
 			break;
@@ -1005,6 +1026,8 @@ pass_one(AiScheduler *self, const gchar *id, gint64 now_us, Pass *pass)
 	}
 
 	label = label_of(schedule);
+	g_free(pass->label);
+	pass->label = g_strdup(label);
 	dirty = reconcile(self, schedule, now_us, pass);
 
 	if (!ai_loop_schedule_is_disabled())
@@ -1093,10 +1116,11 @@ emit_events(AiScheduler *self, Pass *pass)
 		Event *event = l->data;
 
 		if (event->signal == SIGNAL_RUN_STARTED)
-			g_signal_emit(self, signals[SIGNAL_RUN_STARTED], 0, event->schedule_id, event->run_id, event->text);
-		else if (event->signal == SIGNAL_RUN_CHANGED)
-			g_signal_emit(self, signals[SIGNAL_RUN_CHANGED], 0, event->schedule_id, event->run_id, event->outcome,
+			g_signal_emit(self, signals[SIGNAL_RUN_STARTED], 0, event->schedule_id, event->label, event->run_id,
 			              event->text);
+		else if (event->signal == SIGNAL_RUN_CHANGED)
+			g_signal_emit(self, signals[SIGNAL_RUN_CHANGED], 0, event->schedule_id, event->label, event->run_id,
+			              event->outcome, event->text);
 		else
 			g_signal_emit(self, signals[SIGNAL_NOTICE], 0, event->text);
 	}

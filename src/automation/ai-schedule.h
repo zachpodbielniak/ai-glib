@@ -223,6 +223,9 @@ ai_schedule_trigger(
 	GError      **error
 );
 
+gchar *
+ai_schedule_new_hook_secret(void);
+
 gboolean
 ai_schedule_enable_hook(
 	AiSchedule   *self,

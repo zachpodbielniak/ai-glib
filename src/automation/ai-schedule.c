@@ -1494,6 +1494,17 @@ ai_schedule_trigger(AiSchedule *self, const gchar *trigger, const gchar *prompt,
 }
 
 /**
+ * ai_schedule_new_hook_secret:
+ *
+ * Returns: (transfer full): a signing secret, 256 bits from the kernel
+ */
+gchar *
+ai_schedule_new_hook_secret(void)
+{
+	return ai_automation_new_token();
+}
+
+/**
  * ai_schedule_enable_hook:
  * @self: a schedule
  * @secret: (nullable): the HMAC-SHA256 secret the sender signs with, or
