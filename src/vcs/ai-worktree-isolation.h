@@ -22,7 +22,7 @@ G_BEGIN_DECLS
 #define AI_TYPE_WORKTREE_ISOLATION (ai_worktree_isolation_get_type())
 G_DECLARE_FINAL_TYPE(AiWorktreeIsolation, ai_worktree_isolation, AI, WORKTREE_ISOLATION, GObject)
 
-AiWorktreeIsolation *ai_worktree_isolation_new(const gchar *directory);
+AiWorktreeIsolation *ai_worktree_isolation_new(const gchar *directory, const gchar *session);
 
 AiWorktrees         *ai_worktree_isolation_get_worktrees(AiWorktreeIsolation *self);
 AiWorktree          *ai_worktree_isolation_ref_worktree(AiWorktreeIsolation *self, const gchar *agent_id);

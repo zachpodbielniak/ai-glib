@@ -461,7 +461,7 @@ test_isolation(VcsFixture *f, gconstpointer data)
 
 	(void)data;
 	vcs_seed(f->repo);
-	isolation = ai_worktree_isolation_new(inside);
+	isolation = ai_worktree_isolation_new(inside, NULL);
 	label = ai_agent_isolation_describe(AI_AGENT_ISOLATION(isolation));
 	g_assert_cmpstr(label, ==, "git worktree");
 	g_assert_true(ai_agent_isolation_prepare(AI_AGENT_ISOLATION(isolation), tidy, &tidy_cwd, &env, &error));
@@ -485,6 +485,303 @@ test_isolation(VcsFixture *f, gconstpointer data)
 	vcs_assert_file(busy_cwd, "result.txt", "found it\n");
 	reason = ai_worktree_isolation_dup_kept_reason(isolation, "busy");
 	g_assert_cmpstr(reason, ==, "it has uncommitted changes");
+}
+
+static AiAgent *
+new_agent(const gchar *id)
+{
+	g_autoptr(AiMockProvider) provider = ai_mock_provider_new();
+
+	return ai_agent_new(id, AI_PROVIDER(provider));
+}
+
+static gchar *
+prepare(AiWorktreeIsolation *isolation, AiAgent *agent)
+{
+	g_autoptr(GError) error = NULL;
+	gchar *cwd = NULL;
+
+	g_assert_true(ai_agent_isolation_prepare(AI_AGENT_ISOLATION(isolation), agent, &cwd, NULL, &error));
+	g_assert_no_error(error);
+	return cwd;
+}
+
+/* Another process, the same session: the sandbox is found by the id. */
+static void
+test_isolation_restart(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiWorktreeIsolation) before = NULL;
+	g_autoptr(AiWorktreeIsolation) after = NULL;
+	g_autoptr(AiWorktreeIsolation) other = NULL;
+	g_autoptr(AiAgent) agent = new_agent("agent-1");
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *theirs = NULL;
+	g_autofree gchar *names = NULL;
+	guint files = 0, added = 0, removed = 0;
+
+	(void)data;
+	vcs_seed(f->repo);
+	before = ai_worktree_isolation_new(f->repo, "s1");
+	first = prepare(before, agent);
+	g_assert_nonnull(strstr(first, "/project-agent-1-"));
+	vcs_write(first, "half.txt", "1\n2\n");
+	vcs_write(first, "one.txt", "first\n");
+	g_clear_object(&before);
+
+	/* Somebody else's agent-1 is another agent. */
+	other = ai_worktree_isolation_new(f->repo, "s2");
+	theirs = prepare(other, agent);
+	g_assert_cmpstr(theirs, !=, first);
+	ai_agent_isolation_teardown(AI_AGENT_ISOLATION(other), agent);
+	g_assert_false(g_file_test(theirs, G_FILE_TEST_EXISTS));
+
+	after = ai_worktree_isolation_new(f->repo, "s1");
+	g_assert_true(ai_agent_isolation_get_diffstat(AI_AGENT_ISOLATION(after), agent, &files, &added, &removed));
+	g_assert_cmpuint(files, ==, 2);
+	g_assert_cmpuint(added, ==, 2);
+	g_assert_cmpuint(removed, ==, 2);
+	again = prepare(after, agent);
+	g_assert_cmpstr(again, ==, first);
+	vcs_assert_file(again, "half.txt", "1\n2\n");
+	ai_agent_isolation_teardown(AI_AGENT_ISOLATION(after), agent);
+	vcs_assert_file(again, "half.txt", "1\n2\n");
+	vcs_remove(again, "half.txt");
+	vcs_git(again, "checkout", "-q", "one.txt");
+	ai_agent_isolation_teardown(AI_AGENT_ISOLATION(after), agent);
+	g_assert_false(g_file_test(first, G_FILE_TEST_EXISTS));
+	names = vcs_git_out(f->repo, "branch", "--format=%(refname:short)");
+	g_assert_cmpstr(names, ==, "main");
+}
+
+/* Committed, edited, new, deleted, executable: into a parent that has
+ * uncommitted work of its own, whose index nobody touches. */
+static void
+test_isolation_keep(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiWorktreeIsolation) isolation = NULL;
+	g_autoptr(AiAgent) agent = new_agent("worker");
+	g_autoptr(AiWorktree) worktree = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *cwd = NULL;
+	g_autofree gchar *tool = NULL;
+	g_autofree gchar *kept_tool = g_build_filename(f->repo, "tool", NULL);
+	g_autofree gchar *head = NULL;
+	g_autofree gchar *head_after = NULL;
+	g_autofree gchar *index = NULL;
+	g_autofree gchar *index_after = NULL;
+	g_autofree gchar *branch = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_git(f->repo, "config", "core.autocrlf", "true");
+	vcs_write(f->repo, "both.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+	vcs_git(f->repo, "add", "-A");
+	vcs_git(f->repo, "commit", "-qm", "both");
+	isolation = ai_worktree_isolation_new(f->repo, "s1");
+	cwd = prepare(isolation, agent);
+	worktree = ai_worktree_isolation_ref_worktree(isolation, "worker");
+	branch = g_strdup(ai_worktree_get_branch(worktree));
+	tool = g_build_filename(cwd, "tool", NULL);
+
+	vcs_write(cwd, "committed.txt", "c\r\n");
+	vcs_git(cwd, "add", "-A");
+	vcs_git(cwd, "commit", "-qm", "the agent's own");
+	vcs_write(cwd, "both.txt", "ONE\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n");
+	vcs_write(cwd, "new/unix.txt", "stays unix\n");
+	vcs_write(cwd, "tool", "#!/bin/sh\n");
+	g_chmod(tool, 0755);
+	vcs_remove(cwd, "dir/two.txt");
+
+	vcs_write(f->repo, "both.txt", "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\nNINE\r\n");
+	vcs_write(f->repo, "mine.txt", "typed\n");
+	head = vcs_git_out(f->repo, "rev-parse", "HEAD");
+	index = vcs_sha(f->repo, ".git/index");
+	g_assert_true(ai_agent_isolation_keep(AI_AGENT_ISOLATION(isolation), agent, &error));
+	g_assert_no_error(error);
+	vcs_assert_file(f->repo, "both.txt", "ONE\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\nNINE\r\n");
+	vcs_assert_file(f->repo, "committed.txt", "c\r\n");
+	vcs_assert_file(f->repo, "new/unix.txt", "stays unix\n");
+	vcs_assert_file(f->repo, "mine.txt", "typed\n");
+	g_assert_true(g_file_test(kept_tool, G_FILE_TEST_IS_EXECUTABLE));
+	g_assert_false(vcs_exists(f->repo, "dir/two.txt"));
+	head_after = vcs_git_out(f->repo, "rev-parse", "HEAD");
+	index_after = vcs_sha(f->repo, ".git/index");
+	g_assert_cmpstr(head, ==, head_after);
+	g_assert_cmpstr(index, ==, index_after);
+
+	/* One more change after that is not taken: it stays. */
+	vcs_write(cwd, "late.txt", "l\n");
+	ai_agent_isolation_teardown(AI_AGENT_ISOLATION(isolation), agent);
+	vcs_assert_file(cwd, "late.txt", "l\n");
+	g_assert_true(ai_agent_isolation_keep(AI_AGENT_ISOLATION(isolation), agent, &error));
+	g_assert_no_error(error);
+	vcs_assert_file(f->repo, "late.txt", "l\n");
+	ai_agent_isolation_teardown(AI_AGENT_ISOLATION(isolation), agent);
+	g_assert_false(g_file_test(cwd, G_FILE_TEST_EXISTS));
+	/* Its commit is a commit nobody else has. */
+	g_assert_true(has_branch(f->repo, branch));
+}
+
+/* Nothing is touched, and the error says where the work is. */
+static void
+test_isolation_conflict(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiWorktreeIsolation) isolation = NULL;
+	g_autoptr(AiAgent) agent = new_agent("worker");
+	g_autoptr(AiAgent) stranger = new_agent("stranger");
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *cwd = NULL;
+	g_autofree gchar *nested = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	isolation = ai_worktree_isolation_new(f->repo, "s1");
+	cwd = prepare(isolation, agent);
+	vcs_write(cwd, "one.txt", "agent\n");
+	vcs_write(cwd, "fine.txt", "fine\n");
+	vcs_write(f->repo, "one.txt", "person\n");
+	g_assert_false(ai_agent_isolation_keep(AI_AGENT_ISOLATION(isolation), agent, &error));
+	g_assert_nonnull(strstr(error->message, "one.txt"));
+	g_assert_nonnull(strstr(error->message, cwd));
+	g_assert_nonnull(strstr(error->message, "ai/worker-"));
+	g_clear_error(&error);
+	vcs_assert_file(f->repo, "one.txt", "person\n");
+	g_assert_false(vcs_exists(f->repo, "fine.txt"));
+	ai_agent_isolation_teardown(AI_AGENT_ISOLATION(isolation), agent);
+	vcs_assert_file(cwd, "one.txt", "agent\n");
+
+	/* In the way, and not ours to replace: an ignored file. */
+	vcs_git(f->repo, "checkout", "-q", "one.txt");
+	vcs_write(cwd, ".gitignore", "");
+	vcs_write(cwd, "run.log", "agent's\n");
+	vcs_write(f->repo, "run.log", "person's\n");
+	g_assert_false(ai_agent_isolation_keep(AI_AGENT_ISOLATION(isolation), agent, &error));
+	g_assert_nonnull(strstr(error->message, "run.log"));
+	g_clear_error(&error);
+	vcs_assert_file(f->repo, "run.log", "person's\n");
+	vcs_assert_file(f->repo, "one.txt", "first\nsecond\nthird\n");
+
+	/* A repository of its own cannot be carried over, so nothing is. */
+	vcs_remove(f->repo, "run.log");
+	nested = g_build_filename(cwd, "nested", NULL);
+	g_mkdir_with_parents(nested, 0755);
+	vcs_git(nested, "init", "-q");
+	vcs_write(nested, "x", "x\n");
+	g_assert_false(ai_agent_isolation_keep(AI_AGENT_ISOLATION(isolation), agent, &error));
+	g_assert_nonnull(strstr(error->message, "nested/"));
+	g_clear_error(&error);
+	g_assert_false(vcs_exists(f->repo, "fine.txt"));
+
+	g_assert_false(ai_agent_isolation_keep(AI_AGENT_ISOLATION(isolation), stranger, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+	g_assert_false(ai_agent_isolation_get_diffstat(AI_AGENT_ISOLATION(isolation), stranger, NULL, NULL, NULL));
+}
+
+static void
+mark_settled(AiBrigade *brigade, const gchar *group, gpointer data)
+{
+	(void)brigade;
+	(void)group;
+	*(gboolean *)data = TRUE;
+}
+
+/* The whole way: a real brigade, two agents that write with bash, one kept
+ * and the other decided against. */
+static void
+test_fan_out(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiBrigade) brigade = ai_brigade_new();
+	g_autoptr(AiLocalWorker) worker = ai_local_worker_new();
+	g_autoptr(AiWorktreeIsolation) isolation = NULL;
+	g_autolist(AiAgent) agents = NULL;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	AiWorktree *places[3];
+	AiAgentGroup *group;
+	static const gchar *const ids[] = { "left", "right", "idle" };
+	VcsWait wait = { 0 };
+	gboolean settled = FALSE;
+	guint i, files = 0, added = 0;
+	gint64 deadline = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+
+	(void)data;
+	vcs_seed(f->repo);
+	isolation = ai_worktree_isolation_new(f->repo, "s1");
+	ai_brigade_set_worker(brigade, AI_AGENT_WORKER(worker));
+	ai_brigade_set_isolation(brigade, AI_AGENT_ISOLATION(isolation));
+	g_signal_connect(brigade, "group-settled", G_CALLBACK(mark_settled), &settled);
+	for (i = 0; i < 3; i++)
+	{
+		g_autoptr(AiToolExecutor) tools = ai_tool_executor_new();
+		g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+		AiAgent *agent;
+
+		if (i < 2)
+		{
+			g_autofree gchar *call = g_strdup_printf("{\"command\":\"echo %s > answer.txt\"}", ids[i]);
+
+			ai_mock_provider_push_tool_use(mock, "bash", call);
+		}
+		agent = ai_agent_new(ids[i], AI_PROVIDER(mock));
+		ai_agent_set_executor(agent, tools);
+		agents = g_list_append(agents, agent);
+	}
+	group = ai_brigade_fan_out(brigade, agents, "write the answer", TRUE, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(group);
+	while (!settled || !ai_agent_get_diffstat(agents->data, &files, &added, NULL))
+	{
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_main_context_iteration(NULL, TRUE);
+	}
+	g_assert_cmpuint(files, ==, 1);
+	g_assert_cmpuint(added, ==, 1);
+	g_assert_false(vcs_exists(f->repo, "answer.txt"));
+	for (i = 0; i < 3; i++)
+	{
+		places[i] = ai_worktree_isolation_ref_worktree(isolation, ids[i]);
+		g_assert_nonnull(places[i]);
+	}
+	vcs_assert_file(ai_worktree_get_path(places[1]), "answer.txt", "right\n");
+
+	ai_brigade_keep_async(brigade, ai_agent_group_get_id(group), "left", NULL, vcs_wait_done, &wait);
+	result = vcs_wait_run(&wait);
+	g_assert_true(ai_brigade_keep_finish(brigade, result, &error));
+	g_assert_no_error(error);
+	vcs_assert_file(f->repo, "answer.txt", "left\n");
+	g_assert_false(g_file_test(ai_worktree_get_path(places[0]), G_FILE_TEST_EXISTS));
+	while (g_file_test(ai_worktree_get_path(places[2]), G_FILE_TEST_EXISTS))
+	{
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	/* Decided against is not thrown away: it did something. */
+	{
+		g_autofree gchar *reason = NULL;
+
+		while ((reason = ai_worktree_isolation_dup_kept_reason(isolation, "right")) == NULL)
+		{
+			g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(1000);
+		}
+		g_assert_cmpstr(reason, ==, "it has uncommitted changes");
+	}
+	vcs_assert_file(ai_worktree_get_path(places[1]), "answer.txt", "right\n");
+	for (i = 0; i < 3; i++)
+		g_object_unref(places[i]);
+	/* A worker may still be looking at the last one; the repository must
+	 * not go from under it. */
+	g_clear_object(&result);
+	g_clear_object(&brigade);
+	while (g_atomic_int_get((gint *)&G_OBJECT(isolation)->ref_count) > 1)
+	{
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
 }
 
 static void
@@ -548,6 +845,10 @@ main(int argc, char **argv)
 	ADD("cleanup", test_cleanup);
 	ADD("prune", test_prune);
 	ADD("isolation", test_isolation);
+	ADD("isolation-restart", test_isolation_restart);
+	ADD("isolation-keep", test_isolation_keep);
+	ADD("isolation-conflict", test_isolation_conflict);
+	ADD("fan-out", test_fan_out);
 	ADD("async", test_async);
 	return g_test_run();
 }

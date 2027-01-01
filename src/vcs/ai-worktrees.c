@@ -20,9 +20,9 @@
  * a merge half way, a session still in there.
  */
 
-#include "vcs/ai-worktrees.h"
+#include "vcs/ai-worktrees-private.h"
 #include "vcs/ai-checkpoint-store.h"
-#include "vcs/ai-vcs-private.h"
+#include "vcs/ai-vcs-snapshot-private.h"
 
 #include "core/ai-json-util.h"
 
@@ -49,6 +49,7 @@ struct _AiWorktree
 	gchar    *base;          /* commit it was made at */
 	gchar    *base_name;     /* what that was called */
 	gchar    *session;
+	gchar    *taken;         /* "<state> <head>" when its work is out */
 	gint64    created;
 	gint64    last_used;
 	gboolean  main;
@@ -73,6 +74,7 @@ ai_worktree_finalize(GObject *object)
 	g_free(self->base);
 	g_free(self->base_name);
 	g_free(self->session);
+	g_free(self->taken);
 	g_free(self->warning);
 	G_OBJECT_CLASS(ai_worktree_parent_class)->finalize(object);
 }
@@ -274,6 +276,7 @@ struct _AiWorktreeCheck
 	gchar       *reason;
 	gboolean     can_remove;
 	gboolean     has_changes;
+	gboolean     taken;
 	gboolean     has_submodules;
 	guint        unpushed;
 	guint        ignored;
@@ -768,6 +771,7 @@ record_read(AiWorktree *worktree)
 	if (!ai_vcs_oid_is_valid(worktree->base))
 		g_clear_pointer(&worktree->base, g_free);
 	worktree->base_name = ai_vcs_unescape_path(ai_json_get_string(object, "base-name", NULL));
+	worktree->taken = g_strdup(ai_json_get_string(object, "taken", NULL));
 	worktree->created = ai_json_get_int(object, "created", 0);
 	worktree->last_used = MAX(worktree->last_used, ai_json_get_int(object, "used", 0));
 	worktree->settled = ai_json_get_boolean(object, "settled", FALSE);
@@ -804,6 +808,11 @@ record_write(AiWorktree *worktree, GError **error)
 
 		json_builder_set_member_name(builder, "base-name");
 		json_builder_add_string_value(builder, name);
+	}
+	if (worktree->taken != NULL)
+	{
+		json_builder_set_member_name(builder, "taken");
+		json_builder_add_string_value(builder, worktree->taken);
 	}
 	json_builder_set_member_name(builder, "created");
 	json_builder_add_int_value(builder, worktree->created);
@@ -950,6 +959,32 @@ ai_worktrees_list(AiWorktrees *self, GCancellable *cancellable, GError **error)
 	for (i = items != NULL ? items->len : 0; i > 0; i--)
 		list = g_list_prepend(list, g_object_ref(g_ptr_array_index(items, i - 1)));
 	return list;
+}
+
+AiWorktree *
+ai_worktrees_find_for_session(AiWorktrees *self, const gchar *session, GCancellable *cancellable, GError **error)
+{
+	g_autoptr(GPtrArray) items = list_worktrees(self, cancellable, error);
+	AiWorktree *found = NULL;
+	guint i;
+
+	for (i = 0; items != NULL && i < items->len; i++)
+	{
+		AiWorktree *item = g_ptr_array_index(items, i);
+
+		if (item->managed && !item->missing && g_strcmp0(item->session, session) == 0 &&
+		    (found == NULL || item->created > found->created))
+			found = item;
+	}
+	return found != NULL ? g_object_ref(found) : NULL;
+}
+
+gboolean
+ai_worktree_set_taken(AiWorktree *self, const gchar *state, const gchar *head, GError **error)
+{
+	g_free(self->taken);
+	self->taken = g_strdup_printf("%s %s", state, head != NULL ? head : "");
+	return record_write(self, error);
 }
 
 /* ---- making one -------------------------------------------------------------- */
@@ -1367,6 +1402,28 @@ contains_path(const gchar *root, const gchar *path)
 	return strncmp(root, path, length) == 0 && (path[length] == '\0' || path[length] == '/');
 }
 
+/* Whether what is in it now is what was taken out of it. */
+static gboolean
+is_taken(AiWorktree *worktree, GCancellable *cancellable)
+{
+	g_autoptr(AiVcsRepo) repo = NULL;
+	g_autoptr(AiVcsSnapshot) snapshot = NULL;
+	g_autofree gchar *now = NULL;
+	gint lock;
+
+	if (worktree->taken == NULL)
+		return FALSE;
+	repo = ai_vcs_repo_open(worktree->path, cancellable, NULL);
+	if (repo == NULL || (lock = ai_vcs_repo_lock(repo, cancellable, NULL)) < 0)
+		return FALSE;
+	snapshot = ai_vcs_snapshot_take(repo, &ai_vcs_default_limits, cancellable, NULL);
+	ai_vcs_unlock(lock);
+	if (snapshot == NULL || snapshot->skipped->len > 0)
+		return FALSE;
+	now = g_strdup_printf("%s %s", snapshot->files_tree, worktree->head != NULL ? worktree->head : "");
+	return g_str_equal(now, worktree->taken);
+}
+
 static AiWorktreeCheck *
 check_worktree(AiWorktrees *self, AiWorktree *worktree, GCancellable *cancellable, GError **error)
 {
@@ -1400,12 +1457,14 @@ check_worktree(AiWorktrees *self, AiWorktree *worktree, GCancellable *cancellabl
 	if (sessions->len > 0)
 		add_reason(check, "a session is working in it");
 
+	check->taken = is_taken(worktree, cancellable);
 	status = ai_vcs_git_line(worktree->path, cancellable, NULL, "status", "--porcelain", "--untracked-files=normal",
 	                         "--ignore-submodules=none", NULL);
 	if (status == NULL || *status != '\0')
 	{
 		check->has_changes = TRUE;
-		add_reason(check, status != NULL ? "it has uncommitted changes" : "its changes could not be listed");
+		if (!check->taken)
+			add_reason(check, status != NULL ? "it has uncommitted changes" : "its changes could not be listed");
 	}
 	check_operations(check, worktree->git_dir);
 	check_ignored(check, worktree->path, cancellable);
@@ -1432,7 +1491,8 @@ check_worktree(AiWorktrees *self, AiWorktree *worktree, GCancellable *cancellabl
 	else if (unpushed > 0 && !check->merged)
 	{
 		check->unpushed = (guint)unpushed;
-		add_reason(check, "it has %d commit%s that %s nowhere else", unpushed, unpushed == 1 ? "" : "s",
+		if (!check->taken)
+			add_reason(check, "it has %d commit%s that %s nowhere else", unpushed, unpushed == 1 ? "" : "s",
 		           unpushed == 1 ? "is" : "are");
 	}
 	/* A cancelled look found nothing out. */
@@ -1497,7 +1557,7 @@ remove_checked(AiWorktreeCheck *check, const gchar *main_path, gboolean force, G
 	/* Forced means "I do not need it", which people say too early. What
 	 * was not committed is kept as a checkpoint; no branch with commits of
 	 * its own is deleted either. */
-	if (force && check->has_changes)
+	if (force && check->has_changes && !check->taken)
 	{
 		g_autofree gchar *leaf = g_path_get_basename(worktree->path);
 		g_autoptr(AiCheckpointStore) store =
@@ -1515,7 +1575,7 @@ remove_checked(AiWorktreeCheck *check, const gchar *main_path, gboolean force, G
 	g_ptr_array_add(argv, (gpointer)"remove");
 	/* Git looks once more itself, unless it has to be forced: it refuses
 	 * any worktree with submodules, changed or not. */
-	if (force || check->has_submodules)
+	if (force || check->has_submodules || check->taken)
 		g_ptr_array_add(argv, (gpointer)"--force");
 	if (force && worktree->locked)
 		g_ptr_array_add(argv, (gpointer)"--force");

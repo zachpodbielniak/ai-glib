@@ -147,7 +147,20 @@ With =force= uncommitted files are saved as a checkpoint first, whose commit is 
 =ai_worktrees_cleanup_async()= does this for every worktree ai-glib made that the policy covers: =MERGED=, =IDLE= for =idle-days= (14), =SETTLED=. With =dry_run= it only says what would happen. =ai_worktrees_prune_async()= forgets worktrees whose directory is gone.
 
 ** Agents
-=AiWorktreeIsolation= is an =AiAgentIsolation=: =prepare= gives an agent a worktree at the commit its parent has checked out, starting in the same subdirectory, and =teardown= removes it if the agent left nothing in it. Otherwise it stays and =ai_worktree_isolation_dup_kept_reason()= says why. The interface has no asynchronous half, so both belong on a worker.
+#+begin_src c
+isolation = ai_worktree_isolation_new(directory, session_id);
+ai_brigade_set_isolation(brigade, AI_AGENT_ISOLATION(isolation));
+#+end_src
+
+=AiWorktreeIsolation= is the =AiAgentIsolation= for a repository.
+
+- *Prepare* gives an agent a worktree at the commit its parent has checked out, starting in the same subdirectory. It is called =<project>-<agent>-<session>=, on =ai/<agent>-<session>=, the session being eight letters that stand for it. Which agent it belongs to is in its record, so with the same session id a follow-up, or an agent that was interrupted before a restart, goes on in the same worktree.
+- *Diffstat* is everything between that commit and the files as they are, committed or not.
+- *Keep* merges what the agent did with what the parent has now, uncommitted changes included. The merge is made among git's objects, so a conflict is known before a file is touched. Then a safety checkpoint is taken and the files are changed the way a restore changes them: the parent's index, HEAD and branch stay, and the result is uncommitted. Undo it by restoring the newest checkpoint of the session.
+- Keep refuses, touches nothing, and says where the worktree and its branch are: on a conflict, with the files; when something ignored or too large to store is in the way; when the agent left something that cannot be carried over, such as a repository of its own, a submodule that moved or a file past the size limit; while the parent has a conflict of its own. When a file cannot be written the others are put back.
+- *Teardown* removes the worktree when the agent left nothing in it, or keep took it all out and nothing changed since. Otherwise it stays and =ai_worktree_isolation_dup_kept_reason()= says why. So an agent that somebody decided against leaves its worktree if it did anything: =ai_worktrees_remove_async()= with =force= is for a person who wants it gone. A branch with commits of its own stays even after keep, since keep takes their contents and not the commits.
+
+A process that is killed while git makes a worktree leaves one without a record. Nothing here reuses or removes it; =git worktree list= shows it.
 
 * Several repositories
 =AiRepositorySet= looks at the project's folder, at each folder in it, and one level deeper inside folders that are no repository. Hidden folders, symlinks, a second worktree of the same repository and what =repositories.ignore= names are left out.

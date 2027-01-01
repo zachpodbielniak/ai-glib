@@ -30,7 +30,7 @@
  *  - The index, HEAD, branches and hooks are never touched at all.
  */
 
-#include "vcs/ai-checkpoint-store.h"
+#include "vcs/ai-checkpoint-store-private.h"
 #include "vcs/ai-vcs-snapshot-private.h"
 
 #include "core/ai-json-util.h"
@@ -2247,6 +2247,129 @@ ai_checkpoint_store_restore(
 out:
 	ai_vcs_unlock(lock);
 	return g_steal_pointer(&result);
+}
+
+void
+ai_vcs_edit_free(gpointer data)
+{
+	AiVcsEdit *edit = data;
+
+	g_free(edit->path);
+	g_free(edit->mode);
+	g_free(edit->oid);
+	g_free(edit);
+}
+
+/* The plan that makes @edits, with @safety's contents as what is there. */
+static AiCheckpointPlan *
+plan_edits(AiVcsRepo *repo, AiCheckpoint *safety, GPtrArray *edits, GError **error)
+{
+	g_autoptr(AiCheckpointPlan) plan = g_object_new(AI_TYPE_CHECKPOINT_PLAN, NULL);
+	g_autoptr(GHashTable) present = read_tree(repo, safety->files_tree, NULL, error);
+	guint i;
+
+	if (present == NULL)
+		return NULL;
+	plan->target = g_object_new(AI_TYPE_CHECKPOINT, NULL);
+	plan->target->base_mode = safety->base_mode;
+	for (i = 0; i < edits->len; i++)
+	{
+		const AiVcsEdit *edit = g_ptr_array_index(edits, i);
+		const TreeEntry *from = g_hash_table_lookup(present, edit->path);
+		gpointer usual = g_hash_table_lookup(safety->modes, edit->path);
+		Change *change;
+
+		if (from == NULL && edit->oid == NULL)
+			continue;
+		if (from == NULL && something_in_the_way(repo, edit->path))
+		{
+			g_autofree gchar *shown = ai_vcs_display_path(edit->path);
+
+			g_set_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+			            "%s is there already and is ignored or could not be stored first", shown);
+			return NULL;
+		}
+		change = add_change(plan, edit->path, edit->oid == NULL ? AI_CHECKPOINT_ACTION_DELETE :
+		                    from == NULL ? AI_CHECKPOINT_ACTION_CREATE : AI_CHECKPOINT_ACTION_OVERWRITE, NULL);
+		change->old_oid = from != NULL ? g_strdup(from->oid) : NULL;
+		change->new_oid = g_strdup(edit->oid);
+		change->new_mode = g_strdup(edit->mode);
+		/* A file keeps permissions of its own, unless they are the change. */
+		if (edit->permissions != 0)
+			g_hash_table_insert(plan->target->modes, g_strdup(edit->path), GUINT_TO_POINTER(edit->permissions));
+		else if (usual != NULL && from != NULL && g_strcmp0(from->mode, edit->mode) == 0)
+			g_hash_table_insert(plan->target->modes, g_strdup(edit->path), usual);
+	}
+	g_ptr_array_sort(plan->changes, compare_changes);
+	return g_steal_pointer(&plan);
+}
+
+gboolean
+ai_checkpoint_store_apply_edits(
+	AiCheckpointStore  *self,
+	const gchar        *label,
+	const gchar        *expected_state,
+	GPtrArray          *edits,
+	GError            **error
+){
+	g_autoptr(AiVcsRepo) repo = ai_vcs_repo_open(self->directory, NULL, error);
+	g_autoptr(AiCheckpoint) safety = NULL;
+	g_autoptr(AiCheckpointPlan) plan = NULL;
+	g_autoptr(AiCheckpointPlan) back = NULL;
+	g_autoptr(AiCheckpointPlan) undone = NULL;
+	g_autoptr(GPtrArray) writes = g_ptr_array_new();
+	g_autoptr(GArray) sizes = NULL;
+	g_autofree gchar *journal = NULL;
+	g_autofree gchar *why = NULL;
+	gboolean ok = FALSE;
+	gint lock;
+	guint i;
+
+	if (repo == NULL || (lock = ai_vcs_repo_lock(repo, NULL, error)) < 0)
+		return FALSE;
+	safety = capture_locked(self, repo, AI_CHECKPOINT_SAFETY, -1, label, NULL, error);
+	if (safety == NULL)
+		goto out;
+	if (g_strcmp0(safety->files_tree, expected_state) != 0)
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG, "Files changed meanwhile; nothing was touched");
+		goto out;
+	}
+	plan = plan_edits(repo, safety, edits, error);
+	if (plan == NULL)
+		goto out;
+	sizes = preflight(repo, plan, writes, NULL, error);
+	if (sizes == NULL || !journal_write(self, repo, safety, safety, error))
+		goto out;
+	apply_plan(repo, plan, writes, sizes);
+	ok = plan->n_failed == 0;
+	if (ok)
+	{
+		journal = journal_path(repo);
+		g_unlink(journal);
+	}
+out:
+	ai_vcs_unlock(lock);
+	if (ok || plan == NULL || plan->n_failed == 0)
+		return ok;
+
+	/* Some files were changed and some would not be: put the first back.
+	 * The note of an unfinished restore stays until that has worked. */
+	for (i = 0; i < plan->changes->len && why == NULL; i++)
+	{
+		const Change *change = g_ptr_array_index(plan->changes, i);
+		g_autofree gchar *shown = ai_vcs_display_path(change->path);
+
+		if (!change->done && change->detail != NULL)
+			why = g_strdup_printf("%s: %s", shown, change->detail);
+	}
+	back = ai_checkpoint_store_plan_restore(self, safety, NULL, NULL);
+	undone = back != NULL ? ai_checkpoint_store_restore(self, back, AI_CHECKPOINT_RESTORE_SHARED, NULL, NULL) : NULL;
+	if (undone != NULL && undone->n_failed == 0)
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s; the files were put back", why);
+	else
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s; what was there before is checkpoint %u", why, safety->number);
+	return FALSE;
 }
 
 /**

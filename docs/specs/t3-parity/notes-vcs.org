@@ -43,11 +43,12 @@ All of it is =_async= on a worker; the functions without the suffix block and mu
 ** Dev servers (gap 51)
 - Set =AI_GLIB_SESSION= to the session's id in the environment of CLI providers and project scripts, and add their pids with =ai_dev_servers_add_process()=. Without either nothing is found.
 
-* For stream agents
-- =AiWorktreeIsolation= implements =AiAgentIsolation= as it is. =prepare= and =teardown= block for as long as a checkout takes: run them with =g_task_run_in_thread()=. They are safe to run for several agents at once.
-- Pass =ai_agent_get_cancellable()= as usual; =teardown= ignores it on purpose.
-- The session recorded for the worktree is the agent's id.
-- An asynchronous pair in =AiAgentIsolationInterface= would be better; there is room in =_reserved=. I did not change the interface.
+* Agents in worktrees
+- =ai_brigade_set_isolation(brigade, AI_AGENT_ISOLATION(ai_worktree_isolation_new(directory, session_id)))=. The session id must be the one that survives a restart, the same as for =AiFileAgentStore=: two sessions both have an =agent-1=.
+- =prepare=, =keep=, =get_diffstat= and =teardown= are implemented and run on the brigade's worker. =tests/test-vcs-worktrees.c= (=fan-out=) takes three agents through a real brigade.
+- After =ai_brigade_keep_async()= the others' worktrees with changes are still there, on purpose. Offer to remove them: =ai_worktree_isolation_ref_worktree()= and =ai_worktree_isolation_dup_kept_reason()=, then =ai_worktrees_remove_async(..., TRUE, ...)=, which saves their changes as a checkpoint first.
+- A kept agent's work is uncommitted in the parent's files. Say so, and offer the diff (=AI_DIFF_KIND_UNCOMMITTED=).
+- An agent does not see what the parent has not committed.
 
 * For stream view
 A style tag for the changed words inside a changed line, =AI_STYLE_ADDED_WORD= and =AI_STYLE_REMOVED_WORD= or the like, would let =AiDiffRendering= put them in the spans. Until then they are in =ai_diff_rendering_get_emphasis()=.
@@ -81,6 +82,10 @@ have a test in `tests/test-vcs-*.c`:
   (`ai_vcs_open_parent()`). Never by joined path.
 - **A worktree is removed after `check_worktree()` only.** A new place work
   can hide is a new check there.
+- **Keeping an agent's work is a merge of three trees, then
+  `ai_checkpoint_store_apply_edits()`**: conflicts are found before a file
+  is touched, and the record says what was taken (`ai_worktree_set_taken()`),
+  which is the only thing that lets a worktree with changes be removed.
 - **A project script runs through `ai_project_file_spawn()` only**, which
   compares the hash of what was approved. The file can make permissions
   stricter and never looser.
@@ -105,6 +110,7 @@ have a test in `tests/test-vcs-*.c`:
 - =[[file:vcs-forge.org][Forges and issue trackers]]= - Commit, push, pull requests; Jira, Linear and Bitbucket
 
 * Not done, and why
+- An agent's commits are not merged as commits when its work is kept: their contents are, and the branch stays.
 - No request was made to GitHub, GitLab, Gitea, Jira, Linear or Bitbucket. The endpoints are from their documentation as I know it; =gh=, =glab= and =tea= are stand-ins in the tests, and only their flags were compared with the installed programs' =--help=.
 - =fj= is not supported: it cannot pass an API request through.
 - GitLab review comments are one note and not threads on lines: a thread on an unchanged line needs both line numbers, and half a review posted is worse than one note.
