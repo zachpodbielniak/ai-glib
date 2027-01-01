@@ -129,6 +129,7 @@ test_takes_images(void)
 		{ AI_CLI_CLIENT(ai_grok_build_client_new()), FALSE },
 		{ AI_CLI_CLIENT(ai_opencode_client_new()), FALSE },
 		{ AI_CLI_CLIENT(ai_cursor_client_new()), FALSE },
+		{ AI_CLI_CLIENT(ai_pi_client_new()), FALSE },
 	};
 	guint i;
 

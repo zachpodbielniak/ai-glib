@@ -62,6 +62,7 @@ Any kind can be denied, and any kind can be closed with =ai_interaction_cancel()
 | local tools of an HTTP provider | with an access mode set | no | no | no | =AiConversation= |
 | =opencode=, =grok-build= | no | no | no | no | their headless modes take one prompt and no input; both also speak ACP (=opencode acp=, =grok agent stdio=): use the =acp= provider |
 | =cursor=, =antigravity= | no | no | no | no | =--print= takes no input mid-turn |
+| =pi= | no | no | no | no | it has no approvals: it runs every tool it has, so its only mode is full-access, and =tools= is what limits it |
 | =claude-tmux= | no | no | no | no | it reads a finished transcript |
 
 =ai_interactive_can_ask()= answers for a client as it is set up now, and =ai_interactive_get_refusal()= says why not in a sentence to show.

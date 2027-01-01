@@ -37,6 +37,7 @@ ai_provider_type_get_type(void)
             { AI_PROVIDER_CURSOR, "AI_PROVIDER_CURSOR", "cursor" },
             { AI_PROVIDER_OPENAI_COMPATIBLE, "AI_PROVIDER_OPENAI_COMPATIBLE", "openai-compatible" },
             { AI_PROVIDER_ACP, "AI_PROVIDER_ACP", "acp" },
+            { AI_PROVIDER_PI, "AI_PROVIDER_PI", "pi" },
             { 0, NULL, NULL }
         };
 
@@ -309,6 +310,8 @@ ai_provider_type_to_string(AiProviderType provider)
             return "cursor";
         case AI_PROVIDER_ACP:
             return "acp";
+        case AI_PROVIDER_PI:
+            return "pi";
         default:
             return "unknown";
     }
@@ -404,6 +407,10 @@ ai_provider_type_from_string(const gchar *str)
              g_ascii_strcasecmp(str, "cursor-agent") == 0)
     {
         return AI_PROVIDER_CURSOR;
+    }
+    else if (g_ascii_strcasecmp(str, "pi") == 0)
+    {
+        return AI_PROVIDER_PI;
     }
 
     return AI_PROVIDER_CLAUDE;

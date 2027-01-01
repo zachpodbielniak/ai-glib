@@ -24,7 +24,9 @@ ai-glib provides a unified interface to multiple AI providers through a GObject-
 | [[file:providers/antigravity.org][Antigravity]]      | Google's =agy= coding agent CLI (headless)     | gemini-4-neon-high              |
 | [[file:providers/cursor.org][Cursor]]            | Cursor's =cursor-agent= CLI (headless)         | auto                               |
 | [[file:providers/codex-cli.org][Codex CLI]] | OpenAI =codex exec= CLI (headless) | gpt-6-astra |
+| [[file:providers/pi.org][Pi]] | The =pi= coding agent (headless), for the models of many services | default (Pi's own) |
 | [[file:providers/acp.org][ACP agent]] | Any Agent Client Protocol agent (JSON-RPC over stdio) | default (the agent's own) |
+| [[file:providers/acp-presets.org][GitHub Copilot, Kiro, Muse Code, fx]] | Agents that speak ACP, by name | default (the agent's own) |
 
 The two Claude Code providers also accept =ollama/<model>= model ids, which
 route the turn through =ollama launch claude= (the Ollama-as-transport mode);
@@ -43,7 +45,10 @@ see their provider pages.
 - [[file:tui.org][ai-tui]] - The terminal agent harness
 - [[file:gui.org][ai-gui]] - The GTK4 desktop client
 - [[file:message-queue.org][Queued follow-ups and /btw]] - Coalesced next turns and independent side questions
-- [[file:mcp.org][MCP hosting]] - Opt-in conversation, TODO, and agent control with CLI provider injection
+- [[file:mcp.org][MCP]] - Servers as tools for every provider, project approval, =tool_search=, MCP Apps; and ai-glib as a server
+- [[file:keys.org][Keys and the minibuffer]] - Key sequences, profiles, which-key, named actions and prompts
+- [[file:provider-health.org][Provider health and the first run]] - What is installed and signed in, and what to do about the rest
+- [[file:models.org][Models]] - Context windows, limits, efforts and status, and your own =models.yaml=
 - [[file:cli.org][The =ai= CLI]] - Command-line front-end for every provider
 - [[file:cli-reporting.org][CLI usage and history reports]] - Native account reporting through C, text, and JSON
 - [[file:updating.org][Versions and self-update]] - Build provenance, =--check-update=, =--update= and =/update=
@@ -70,6 +75,9 @@ see their provider pages.
 - [[file:providers/antigravity.org][Antigravity]] - Google =agy= CLI wrapper (headless agent)
 - [[file:providers/cursor.org][Cursor]] - Cursor =cursor-agent= CLI wrapper (headless agent)
 - [[file:providers/codex-cli.org][Codex CLI]] - OpenAI =codex exec= CLI wrapper
+- [[file:providers/pi.org][Pi]] - =pi= CLI wrapper (headless agent, many services)
+- [[file:providers/acp.org][ACP agent]] - Any agent that speaks the Agent Client Protocol
+- [[file:providers/acp-presets.org][ACP presets and the registry]] - GitHub Copilot, Kiro, Muse Code and fx by name
 
 *** Tools & Search
 - [[file:tool-executor.org][Tool Executor]] - Built-in tools and the multi-turn tool-use loop
@@ -84,6 +92,8 @@ see their provider pages.
 *** Observing a turn
 - [[file:events.org][The event stream]] - Watch a turn happen: text, reasoning, tool calls, usage
 - [[file:interactions.org][Interactions]] - Approvals, questions and plans in the middle of a turn; access modes; remembered approvals
+- [[file:tracing.org][Recording and tracing]] - =ai trace=, redacted recordings, replay, spans and OTLP
+- [[file:testing.org][Testing]] - Replayed exchanges and the provider contract
 - [[file:steering.org][Steering]] - Words into a running turn: the tri-state, and what each engine offers
 - [[file:transcript.org][The transcript]] - A renderable model of a conversation, and the Emacs recipe
 - [[file:agents.org][Agents & Brigades]] - Orchestrating agent runs, and background agents on any provider

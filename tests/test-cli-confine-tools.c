@@ -231,6 +231,7 @@ test_can_confine_tools(void)
 		{ AI_TYPE_CURSOR_CLIENT,      FALSE },
 		{ AI_TYPE_ANTIGRAVITY_CLIENT, FALSE },
 		{ AI_TYPE_ACP_CLIENT,         FALSE },
+		{ AI_TYPE_PI_CLIENT,          FALSE },
 	};
 	guint i;
 
@@ -288,6 +289,7 @@ test_refused(void)
 		AI_TYPE_CURSOR_CLIENT,
 		AI_TYPE_ANTIGRAVITY_CLIENT,
 		AI_TYPE_ACP_CLIENT,
+		AI_TYPE_PI_CLIENT,
 	};
 	const gchar *argv[] = { "/bin/true", NULL };
 	guint i;

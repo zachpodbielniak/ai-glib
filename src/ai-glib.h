@@ -119,6 +119,12 @@
 #include "providers/ai-antigravity-client.h"
 #include "providers/ai-cursor-client.h"
 #include "providers/ai-acp-client.h"
+#include "providers/ai-acp-preset.h"
+#include "providers/ai-pi-client.h"
+#include "core/ai-model-info.h"
+#include "core/ai-model-catalog.h"
+#include "core/ai-provider-health.h"
+#include "core/ai-setup-plan.h"
 #include "providers/ai-codex-cli-client.h"
 
 /* Convenience API */

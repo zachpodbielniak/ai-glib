@@ -26,6 +26,8 @@
  *      print-timeout is print-only, without the wrapper's automatic timeout.
  * Cursor: model-params, mode, sandbox, workspace, endpoint, add-dir, plugins,
  *         worktree options, auto-review, approve-mcps, trust; headers exec-only.
+ * Pi: model-provider, tools, skills, extensions, no-context-files, session-dir,
+ *     offline; fork takes the session id. It asks for no permission.
  * Codex: profile, search, add-dir, explicit sandbox, TOML effort/instructions.
  *         No automatic ephemeral, skip-git-repo-check or approval policy.
  *
@@ -40,6 +42,14 @@ ai_launch_provider_type(AiProviderType type)
 {
 	return type == AI_PROVIDER_CLAUDE || type == AI_PROVIDER_CLAUDE_TMUX
 		? AI_PROVIDER_CLAUDE_CODE : type;
+}
+
+/* The same for a name. An #AiAcpPreset has none of these modes, and keeps its. */
+static inline const gchar *
+ai_launch_provider_name(const gchar *name)
+{
+	return g_strcmp0(name, "claude") == 0 || g_strcmp0(name, "claude-tmux") == 0
+		? "claude-code" : name;
 }
 
 /* Read only known scalar/strv types, never transform arbitrary boxed values.
@@ -262,7 +272,7 @@ ai_launch_run(GObject *provider, gboolean command_only, gboolean print_mode,
 	AiProviderType type;
 	const AiAgentEndpoint *endpoint;
 	const gchar *explicit_path;
-	gboolean claude, resume, ollama, stdin_substitution = FALSE;
+	gboolean claude, pi, resume, ollama, stdin_substitution = FALSE;
 	guint i, n_properties;
 	gint saved_cwd = -1, saved_errno;
 
@@ -275,7 +285,8 @@ ai_launch_run(GObject *provider, gboolean command_only, gboolean print_mode,
 	klass = AI_CLI_CLIENT_GET_CLASS(client);
 	type = ai_launch_provider_type(ai_provider_get_provider_type(AI_PROVIDER(provider)));
 	claude = type == AI_PROVIDER_CLAUDE_CODE;
-	if (!claude && type != AI_PROVIDER_OPENCODE && type != AI_PROVIDER_GROK_BUILD &&
+	pi = type == AI_PROVIDER_PI;
+	if (!claude && !pi && type != AI_PROVIDER_OPENCODE && type != AI_PROVIDER_GROK_BUILD &&
 		type != AI_PROVIDER_ANTIGRAVITY && type != AI_PROVIDER_CURSOR && type != AI_PROVIDER_CODEX_CLI)
 	{
 		g_printerr("ai-glib launch: unsupported native CLI provider\n");
@@ -390,13 +401,18 @@ ai_launch_run(GObject *provider, gboolean command_only, gboolean print_mode,
 			model = combined;
 		}
 	}
-	if (!ollama)
+	if (pi)
+		ai_launch_option(provider, seen, args, "model-provider", "--provider", FALSE);
+	/* Pi's own default is a word of ours, not of its. */
+	if (!ollama && !(pi && g_strcmp0(model, AI_PI_DEFAULT_MODEL) == 0))
 		ai_launch_value(args, "--model", model);
 	if (claude || type == AI_PROVIDER_ANTIGRAVITY)
 		ai_launch_value(args, "--effort", type == AI_PROVIDER_ANTIGRAVITY &&
 			(g_strcmp0(effort, "xhigh") == 0 || g_strcmp0(effort, "max") == 0) ? "high" : effort);
 	else if (type == AI_PROVIDER_GROK_BUILD)
 		ai_launch_value(args, "--reasoning-effort", g_strcmp0(effort, "max") == 0 ? "xhigh" : effort);
+	else if (pi)
+		ai_launch_value(args, "--thinking", g_strcmp0(effort, "max") == 0 ? "xhigh" : effort);
 	else if (type == AI_PROVIDER_CODEX_CLI)
 		ai_launch_config(args, "model_reasoning_effort", effort);
 	else if (type == AI_PROVIDER_OPENCODE && print_mode)
@@ -412,6 +428,12 @@ ai_launch_run(GObject *provider, gboolean command_only, gboolean print_mode,
 			ai_launch_value(args, "--system-prompt", system);
 		else if (type == AI_PROVIDER_GROK_BUILD)
 			ai_launch_value(args, "--system-prompt-override", system);
+		else if (pi)
+		{
+			/* As the wrapper does. Two words: Pi has no --flag=value. */
+			ai_launch_arg(args, "--append-system-prompt");
+			ai_launch_arg(args, system);
+		}
 		else if (type == AI_PROVIDER_CODEX_CLI)
 			ai_launch_config(args, "developer_instructions", system);
 		else
@@ -568,6 +590,17 @@ ai_launch_run(GObject *provider, gboolean command_only, gboolean print_mode,
 	}
 	else if (!(type == AI_PROVIDER_CODEX_CLI && skip != NULL))
 		ai_launch_value(args, "--sandbox", sandbox);
+	if (pi)
+	{
+		ai_launch_option(provider, seen, args, "tools", "--tools", FALSE);
+		ai_launch_option(provider, seen, args, "no-extensions", "--no-extensions", FALSE);
+		ai_launch_option(provider, seen, args, "extensions", "--extension", TRUE);
+		ai_launch_option(provider, seen, args, "no-skills", "--no-skills", FALSE);
+		ai_launch_option(provider, seen, args, "skills", "--skill", TRUE);
+		ai_launch_option(provider, seen, args, "no-context-files", "--no-context-files", FALSE);
+		ai_launch_option(provider, seen, args, "session-dir", "--session-dir", FALSE);
+		ai_launch_option(provider, seen, args, "offline", "--offline", FALSE);
+	}
 	if (type != AI_PROVIDER_OPENCODE && type != AI_PROVIDER_GROK_BUILD)
 		ai_launch_option(provider, seen, args, "additional-directories", "--add-dir", TRUE);
 	if (type != AI_PROVIDER_CODEX_CLI && type != AI_PROVIDER_CURSOR)
@@ -648,6 +681,13 @@ ai_launch_run(GObject *provider, gboolean command_only, gboolean print_mode,
 		ai_launch_arg(args, "--");
 		if (session != NULL && *session != '\0') ai_launch_arg(args, session);
 	}
+	else if (pi && session != NULL && *session != '\0')
+	{
+		/* --fork takes the place of --session. */
+		g_autofree gchar *fork = ai_launch_property(provider, seen, "fork-session");
+
+		ai_launch_value(args, fork != NULL ? "--fork" : "--session", session);
+	}
 	else if (session != NULL && *session != '\0')
 		ai_launch_value(args, type == AI_PROVIDER_OPENCODE ? "--session" :
 			type == AI_PROVIDER_ANTIGRAVITY ? "--conversation" : "--resume", session);
@@ -724,6 +764,17 @@ ai_launch_run(GObject *provider, gboolean command_only, gboolean print_mode,
 			ai_launch_pair(args, "--single", prompt);
 		else
 			ai_launch_value(args, "--prompt-file", "/dev/stdin");
+	}
+	else if (pi)
+	{
+		if (print_mode)
+			ai_launch_arg(args, "--print");
+		/* Pi has no "--": a first "-" is an option and a first "@" a file,
+		 * whatever follows. A space in front makes it words again. */
+		if (prompt != NULL && (*prompt == '-' || *prompt == '@'))
+			g_ptr_array_add(args, g_strconcat(" ", prompt, NULL));
+		else if (prompt != NULL && *prompt != '\0')
+			ai_launch_arg(args, prompt);
 	}
 	else if (prompt != NULL || (type == AI_PROVIDER_CODEX_CLI && print_mode))
 	{

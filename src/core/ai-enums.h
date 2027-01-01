@@ -40,6 +40,8 @@ G_BEGIN_DECLS
  * @AI_PROVIDER_OPENAI_COMPATIBLE: User-configured OpenAI-compatible HTTP API
  * @AI_PROVIDER_ACP: Any agent speaking the Agent Client Protocol (ACP,
  *   JSON-RPC over stdio), started from a configured command line
+ * @AI_PROVIDER_PI: Pi coding agent CLI wrapper (the `pi` binary in
+ *   `--mode json`).  Since: 0.32.0
  *
  * Enumeration of supported AI providers.
  */
@@ -58,7 +60,8 @@ typedef enum
     AI_PROVIDER_CURSOR,
     AI_PROVIDER_CODEX_CLI,
     AI_PROVIDER_OPENAI_COMPATIBLE,
-    AI_PROVIDER_ACP
+    AI_PROVIDER_ACP,
+    AI_PROVIDER_PI
 } AiProviderType;
 
 GType ai_provider_type_get_type(void);

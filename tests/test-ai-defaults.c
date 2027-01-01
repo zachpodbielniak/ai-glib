@@ -406,7 +406,7 @@ test_invalid_retry(Box *box, gconstpointer data)
 {
 	const gchar *args[] = { "--setup", NULL };
 	g_autofree gchar *input = g_strdup_printf(
-		"bad\n0\n5\n1\n-1\n99999\n%u\n0\n99999\n2\n\ndefault\nmanual\nmaybe\ny\n",
+		"bad\n0\n9\n1\n-1\n99999\n%u\n0\n99999\n2\n\ndefault\nmanual\nmaybe\ny\n",
 		provider_choice(AI_PROVIDER_GROK_BUILD));
 
 	(void)data;
@@ -454,6 +454,55 @@ test_setup_update_check(Box *box, gconstpointer data)
 		g_autofree gchar *after = box_read(box, CONFIG_FILE);
 		g_assert_cmpstr(after, ==, bad);
 	}
+}
+
+/* A preset is the next number after the providers, and is saved by its name;
+ * the frontend that reads it back runs that agent. */
+static void
+test_setup_preset(Box *box, gconstpointer data)
+{
+	const gchar *args[] = { "--setup", NULL };
+	const gchar *dry[] = { "--dry-run", "hi", NULL };
+	g_autoptr(GEnumClass) klass = g_type_class_ref(AI_TYPE_PROVIDER_TYPE);
+	g_autofree gchar *input = g_strdup_printf("1\n%u\n1\ny\n", klass->n_values + 1);
+
+	(void)data;
+	box_write(box, CONFIG_FILE, "# mine\ntimeout: 7   # short\n");
+	g_assert_cmpint(run_box(box, FALSE, args, input, NULL), ==, 0);
+	assert_saved(box, "apps/ai/default_provider", "copilot");
+	{
+		g_autofree gchar *text = box_read(box, CONFIG_FILE);
+
+		g_assert_true(g_str_has_prefix(text, "# mine\ntimeout: 7   # short\n"));
+	}
+	g_assert_cmpint(run_box(box, FALSE, dry, "", NULL), ==, 0);
+	g_assert_nonnull(strstr(box->out, "--acp --stdio"));
+}
+
+/* Scope 5: three questions, each of which can be left alone. */
+static void
+test_setup_interface(Box *box, gconstpointer data)
+{
+	const gchar *args[] = { "--setup", NULL };
+	const gchar *before = "# mine\nui:\n  keymap: doom   # leader\n";
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *after = NULL;
+
+	(void)data;
+	box_write(box, CONFIG_FILE, before);
+	/* leave, leave, leave: nothing to write */
+	g_assert_cmpint(run_box(box, FALSE, args, "5\n1\n1\n1\n", NULL), ==, 0);
+	g_assert_nonnull(strstr(box->out, "Nothing to change"));
+	g_assert_nonnull(strstr(box->out, "Leave it (doom)"));
+	g_assert_cmpint(run_box(box, FALSE, args, "5\n6\n1\n2\nn\n", NULL), ==, 0);
+	g_assert_cmpint(run_box(box, FALSE, args, "5\n6\n1\n2\n", NULL), ==, 0);
+	g_assert_cmpint(run_box(box, FALSE, args, "5\n6\nq\n", NULL), ==, 0);
+	kept = box_read(box, CONFIG_FILE);
+	g_assert_cmpstr(kept, ==, before);
+	g_assert_cmpint(run_box(box, FALSE, args, "5\n6\n1\n2\ny\n", NULL), ==, 0);
+	after = box_read(box, CONFIG_FILE);
+	g_assert_cmpstr(after, ==, "# mine\nui:\n  keymap: doom   # leader\n"
+	                           "  permission-mode: plan\n  theme: catppuccin-mocha\n");
 }
 
 /* A confirmed wizard cannot repair malformed/ambiguous YAML by overwriting it. */
@@ -1290,6 +1339,8 @@ main(int argc, char *argv[])
 	ADD("setup/cancel-eof", test_cancel);
 	ADD("setup/invalid-retry", test_invalid_retry);
 	ADD("setup/update-check", test_setup_update_check);
+	ADD("setup/preset", test_setup_preset);
+	ADD("setup/interface", test_setup_interface);
 	ADD("setup/malformed-unchanged", test_malformed);
 	ADD("setup/http-fallback", test_http_fallback);
 	ADD("setup/library-independent", test_library_independent);

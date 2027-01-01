@@ -143,6 +143,12 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/providers/ai-antigravity-client.h \
 	$(SRCDIR)/providers/ai-cursor-client.h \
 	$(SRCDIR)/providers/ai-acp-client.h \
+	$(SRCDIR)/providers/ai-acp-preset.h \
+	$(SRCDIR)/providers/ai-pi-client.h \
+	$(SRCDIR)/core/ai-model-info.h \
+	$(SRCDIR)/core/ai-model-catalog.h \
+	$(SRCDIR)/core/ai-provider-health.h \
+	$(SRCDIR)/core/ai-setup-plan.h \
 	$(SRCDIR)/providers/ai-codex-cli-client.h \
 	$(SRCDIR)/convenience/ai-simple.h \
 	$(SRCDIR)/convenience/ai-search-provider.h \
@@ -235,6 +241,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-http-redirect.c \
 	$(SRCDIR)/core/ai-enums.c \
 	$(SRCDIR)/core/ai-config.c \
+	$(SRCDIR)/core/ai-yaml-edit.c \
 	$(SRCDIR)/core/ai-provider.c \
 	$(SRCDIR)/core/ai-streamable.c \
 	$(SRCDIR)/core/ai-steerable.c \
@@ -327,6 +334,14 @@ LIB_SOURCES = \
 	$(SRCDIR)/providers/ai-antigravity-client.c \
 	$(SRCDIR)/providers/ai-cursor-client.c \
 	$(SRCDIR)/providers/ai-acp-client.c \
+	$(SRCDIR)/providers/ai-acp-preset.c \
+	$(SRCDIR)/providers/ai-pi-client.c \
+	$(SRCDIR)/core/ai-probe.c \
+	$(SRCDIR)/core/ai-model-info.c \
+	$(SRCDIR)/core/ai-model-live.c \
+	$(SRCDIR)/core/ai-model-catalog.c \
+	$(SRCDIR)/core/ai-provider-health.c \
+	$(SRCDIR)/core/ai-setup-plan.c \
 	$(SRCDIR)/providers/ai-codex-cli-client.c \
 	$(SRCDIR)/providers/ai-grok-home-overlay.c \
 	$(SRCDIR)/convenience/ai-simple.c \
@@ -536,6 +551,18 @@ $(OUTDIR)/ai-build-stamp.h: FORCE | $(OUTDIR)
 		"$(PREFIX)" "$(LIBDIR)" "$(INCLUDEDIR)" "$(BUILD_TYPE)"
 
 $(OBJDIR)/core/ai-build-info.o: $(OUTDIR)/ai-build-stamp.h
+
+# data/models.yaml as a C string, so the model table is there without an
+# installed file.  gnu89 promises literals of 509 bytes only, but gcc has
+# no such limit and -pedantic is not used.
+$(OUTDIR)/ai-models-data.h: $(DATADIR)/models.yaml | $(OUTDIR)
+	@echo "Generating ai-models-data.h..."
+	@{ echo '/* Generated from data/models.yaml. */'; \
+	   echo 'static const gchar ai_models_yaml[] ='; \
+	   sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $<; \
+	   echo ';'; } > $@.tmp && mv -f $@.tmp $@
+
+$(OBJDIR)/core/ai-model-catalog.o: $(OUTDIR)/ai-models-data.h
 
 # Shared library
 .PHONY: shared
@@ -918,6 +945,8 @@ endif
 	install -m 644 $(LIB_STATIC) $(DESTDIR)$(LIBDIR)/
 	cd $(DESTDIR)$(LIBDIR) && ln -sf $(notdir $(LIB_SHARED)) $(LIB_SONAME)
 	cd $(DESTDIR)$(LIBDIR) && ln -sf $(LIB_SONAME) $(LIB_NAME).so
+	install -d $(DESTDIR)$(PREFIX)/share/ai-glib
+	install -m 644 $(DATADIR)/models.yaml $(DESTDIR)$(PREFIX)/share/ai-glib/
 	install -m 644 $(OUTDIR)/ai-version.h $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0/
 #
 # Every header in PUBLIC_HEADERS, in the subdirectory it already names,
@@ -952,6 +981,7 @@ uninstall:
 	-rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME) 2>/dev/null || true
 	rm -rf $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/org.copyleft.AiGlib.Gui.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/ai-glib/models.yaml
 	rm -f $(DESTDIR)$(LIBDIR)/girepository-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).typelib
 	rm -f $(DESTDIR)$(PREFIX)/share/gir-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).gir
 	@echo "Uninstallation complete!"

@@ -101,6 +101,10 @@ ai-tui's existing approval of local tools still works and is asked first; anythi
 - Still to do by whoever has the composer: =ai_conversation_send_images_async()= and =AiPromptQueue= refuse a block that is not an image (=notes-view.org=, "context").
 - For AGENTS.md: *a builder that meets a block it has no place for says so.* =/ai-glib/http-chat/all/documents= runs every HTTP provider; add a new one to its table.
 
+* After the merge of the catalog stream
+- =pi= has one access mode, full-access: it has no approvals. Anything else is refused with that reason and changes nothing. Plan mode for it could be its =tools= allowlist; not done.
+- Seen failing under load only, each passing alone: =/mcp-tools/shutdown-is-orderly= and =/store/thread/heartbeat= (a leftover reference at the end). Not this stream's.
+
 * Changelog lines
 - Agents can ask in the middle of a turn: permissions, questions, plans and forms from claude-code, codex (app-server) and ACP agents arrive as an =AiInteraction= on one signal, on the client or on =AiConversation=. With nobody listening nothing changes.
 - =access-mode=: one vocabulary (supervised, accept-edits, auto, full-access, plan) for every provider and for local tools. A mode a provider does not enforce becomes supervised, with a reason.

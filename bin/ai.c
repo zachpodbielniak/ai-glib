@@ -135,7 +135,8 @@ static const GOptionEntry option_entries[] = {
 	  "Maximum historical periods (1..1000; default 20)", "N" },
 	{ "provider", 'p', 0, G_OPTION_ARG_STRING, &opt_provider,
 	  "Provider: claude, openai, gemini, grok, ollama, claude-code, "
-	  "claude-tmux, opencode, grok-build, antigravity (agy), cursor, codex-cli, acp "
+	  "claude-tmux, opencode, grok-build, antigravity (agy), cursor, codex-cli, pi, acp, "
+	  "or an ACP preset (copilot, kiro, muse-code, fx) "
 	  "(omitted/default: saved ai defaults)", "NAME" },
 	{ "model", 'm', 0, G_OPTION_ARG_STRING, &opt_model,
 	  "Model id (omitted/default: matching ai saved model, else native). For claude-code/claude-tmux, "
@@ -452,63 +453,32 @@ apply_property_overrides(GObject *provider)
 }
 
 /*
- * Create the concrete provider object for @ptype using @config and apply
+ * Create the concrete provider called @name using @config and apply
  * the common knobs (model, system prompt, max tokens, temperature, effort,
  * skip-permissions). Returns a floating-free owned GObject, or NULL on a
- * genuinely unknown provider type. (transfer full)
+ * genuinely unknown provider. (transfer full)
  */
 static GObject *
-make_provider(AiConfig *config, AiProviderType ptype)
+make_provider(AiConfig *config, const gchar *name)
 {
+	g_autoptr(AiAcpPreset) preset = NULL;
 	GObject *provider = NULL;
 
-	switch (ptype)
-	{
-	case AI_PROVIDER_CLAUDE:
-		provider = G_OBJECT(ai_claude_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_OPENAI_COMPATIBLE:
-		provider = G_OBJECT(ai_openai_compatible_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_OPENAI:
-		provider = G_OBJECT(ai_openai_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_GEMINI:
-		provider = G_OBJECT(ai_gemini_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_GROK:
-		provider = G_OBJECT(ai_grok_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_OLLAMA:
-		provider = G_OBJECT(ai_ollama_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_CLAUDE_CODE:
-		provider = G_OBJECT(ai_claude_code_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_CLAUDE_TMUX:
-		provider = G_OBJECT(ai_claude_tmux_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_OPENCODE:
-		provider = G_OBJECT(ai_opencode_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_GROK_BUILD:
-		provider = G_OBJECT(ai_grok_build_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_ANTIGRAVITY:
-		provider = G_OBJECT(ai_antigravity_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_CODEX_CLI:
-		provider = G_OBJECT(ai_codex_cli_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_CURSOR:
-		provider = G_OBJECT(ai_cursor_client_new_with_config(config));
-		break;
-	case AI_PROVIDER_ACP:
-		provider = G_OBJECT(ai_acp_client_new_with_config(config));
-		break;
-	default:
+	/* A preset takes its model and effort on the agent's command line, so
+	 * they are chosen before there is an object to set them on. */
+	if (ai_provider_type_from_string(name) == AI_PROVIDER_CLAUDE && !g_str_equal(name, "claude"))
+		preset = ai_acp_presets_lookup(name);
+	provider = ai_provider_factory_new_with_model(name,
+		preset != NULL ? opt_model : NULL, preset != NULL ? opt_effort : NULL,
+		config, NULL);
+	if (provider == NULL)
 		return NULL;
-	}
+	if (preset != NULL && opt_model != NULL && !ai_acp_preset_takes_model(preset))
+		g_printerr("note: %s takes no model on its command line; ignoring '%s'\n",
+		           ai_acp_preset_get_name(preset), opt_model);
+	if (preset != NULL && opt_effort != NULL && !ai_acp_preset_takes_effort(preset))
+		g_printerr("note: %s takes no effort on its command line; ignoring '%s'\n",
+		           ai_acp_preset_get_name(preset), opt_effort);
 
 	/* Apply the knobs to whichever base class this provider is. */
 	if (AI_IS_CLIENT(provider))
@@ -528,12 +498,12 @@ make_provider(AiConfig *config, AiProviderType ptype)
 		/* Chat and media both run until the child exits. --set
 		 * process-timeout-ms is applied later and is the opt-in bound. */
 		ai_cli_client_set_process_timeout_ms(c, 0);
-		if (opt_model != NULL &&
+		if (opt_model != NULL && preset == NULL &&
 		    !(AI_IS_GROK_BUILD_CLIENT(provider) && (opt_image_gen || opt_video_gen)))
 			ai_cli_client_set_model(c, opt_model);
 		if (opt_system != NULL)
 			ai_cli_client_set_system_prompt(c, opt_system);
-		if (opt_effort != NULL)
+		if (opt_effort != NULL && preset == NULL)
 			ai_cli_client_set_effort_level(c, opt_effort);
 	}
 
@@ -578,8 +548,7 @@ make_provider(AiConfig *config, AiProviderType ptype)
 		else
 		{
 			g_printerr("note: provider '%s' has no sessions to continue; "
-			           "ignoring --continue\n",
-			           ai_provider_type_to_string(ptype));
+			           "ignoring --continue\n", name);
 		}
 	}
 
@@ -593,47 +562,51 @@ make_provider(AiConfig *config, AiProviderType ptype)
 static void
 list_providers(void)
 {
-	static const AiProviderType all[] = {
-		AI_PROVIDER_CLAUDE, AI_PROVIDER_OPENAI, AI_PROVIDER_GEMINI,
-		AI_PROVIDER_GROK, AI_PROVIDER_OLLAMA, AI_PROVIDER_CLAUDE_CODE,
-		AI_PROVIDER_CLAUDE_TMUX, AI_PROVIDER_OPENCODE,
-		AI_PROVIDER_GROK_BUILD, AI_PROVIDER_ANTIGRAVITY,
-		AI_PROVIDER_CURSOR, AI_PROVIDER_CODEX_CLI, AI_PROVIDER_OPENAI_COMPATIBLE,
-		AI_PROVIDER_ACP
-	};
-	gsize i;
+	GList *names = ai_provider_factory_list_names();
+	GList *item;
 
 	printf("Providers:\n");
-	for (i = 0; i < G_N_ELEMENTS(all); i++)
+	for (item = names; item != NULL; item = item->next)
 	{
-		const gchar *name = ai_provider_type_to_string(all[i]);
+		const gchar *name = item->data;
+		g_autoptr(AiAcpPreset) preset = NULL;
 		const gchar *kind;
 		const gchar *note = "";
 
-		switch (all[i])
+		switch (ai_provider_type_from_string(name))
 		{
 		case AI_PROVIDER_CLAUDE_CODE:
 		case AI_PROVIDER_CLAUDE_TMUX:
 			kind = "CLI";
-			note = "  (model \"ollama/<name>\" => ollama launch claude)";
+			note = "(model \"ollama/<name>\" => ollama launch claude)";
 			break;
 		case AI_PROVIDER_OPENCODE:
 		case AI_PROVIDER_GROK_BUILD:
 		case AI_PROVIDER_ANTIGRAVITY:
 		case AI_PROVIDER_CODEX_CLI:
 		case AI_PROVIDER_CURSOR:
+		case AI_PROVIDER_PI:
 			kind = "CLI";
 			break;
 		case AI_PROVIDER_ACP:
 			kind = "CLI";
-			note = "  (agent command: --set command=\"...\" or AI_ACP_COMMAND)";
+			note = "(agent command: --set command=\"...\" or AI_ACP_COMMAND)";
 			break;
 		default:
 			kind = "HTTP";
+			/* A name with no type of its own reads as Claude's. */
+			if (!g_str_equal(name, "claude"))
+				preset = ai_acp_presets_lookup(name);
 			break;
 		}
-		printf("  %-14s %-4s%s\n", name, kind, note);
+		if (preset != NULL)
+			printf("  %-14s CLI   (%s, an ACP preset)\n", name, ai_acp_preset_get_name(preset));
+		else if (note[0] != '\0')
+			printf("  %-14s %-4s  %s\n", name, kind, note);
+		else
+			printf("  %-14s %s\n", name, kind);
 	}
+	g_list_free_full(names, g_free);
 }
 
 /* ---------------------------------------------------------------- */
@@ -648,9 +621,9 @@ list_providers(void)
  * spawn a CLI we can introspect.
  */
 static int
-dry_run(GObject *provider, AiProviderType ptype, GList *messages)
+dry_run(GObject *provider, const gchar *name, GList *messages)
 {
-	if (ptype == AI_PROVIDER_CLAUDE_TMUX)
+	if (AI_IS_CLAUDE_TMUX_CLIENT(provider))
 	{
 		g_autoptr(GError) error = NULL;
 		g_autoptr(GPtrArray) argv = NULL;
@@ -712,7 +685,7 @@ dry_run(GObject *provider, AiProviderType ptype, GList *messages)
 				/* A provider that fails closed (acp without a command,
 				 * an invalid codex policy) builds no argv at all. */
 				g_printerr("error: %s cannot build a command line with these "
-				           "settings\n", ai_provider_type_to_string(ptype));
+				           "settings\n", name);
 				return 1;
 			}
 			exe = ai_cli_client_resolve_executable(
@@ -734,7 +707,7 @@ dry_run(GObject *provider, AiProviderType ptype, GList *messages)
 
 	printf("[dry-run] provider=%s model=%s (no CLI subprocess for this "
 	       "provider)\n",
-	       ai_provider_type_to_string(ptype),
+	       name,
 	       opt_model ? opt_model : "(default)");
 	return 0;
 }
@@ -1113,7 +1086,7 @@ list_image_models(AiConfig *config, const gchar *provider_name)
 		    ai_provider_type_from_string(provider_name) != all[i])
 			continue;
 
-		provider = make_provider(config, all[i]);
+		provider = make_provider(config, ai_provider_type_to_string(all[i]));
 		if (provider == NULL || !AI_IS_IMAGE_GENERATOR(provider))
 			continue;
 
@@ -1420,7 +1393,7 @@ main(int argc, char *argv[])
 	g_autoptr(GError)         error = NULL;
 	g_autoptr(AiConfig)       config = NULL;
 	GObject                  *provider = NULL;
-	AiProviderType            ptype;
+	g_autofree gchar         *provider_name = NULL;
 	g_autofree gchar         *resolved_model = NULL;
 	g_autofree gchar         *prompt = NULL;
 	AiMessage                *msg;
@@ -1629,21 +1602,21 @@ main(int argc, char *argv[])
 	{
 		if (opt_provider == NULL)
 			return list_image_models(config, NULL);
-		if (!ai_provider_factory_resolve_defaults(config, "ai", opt_provider,
-		                                          NULL, &ptype, &resolved_model, &error))
+		if (!ai_provider_factory_resolve_name(config, "ai", opt_provider,
+		                                      NULL, &provider_name, &resolved_model, &error))
 		{
 			g_printerr("ai: %s\n", error->message);
 			return 2;
 		}
-		return list_image_models(config, ai_provider_type_to_string(ptype));
+		return list_image_models(config, provider_name);
 	}
 
 	/* Omitted CLI options mean explicit default, not the library's legacy
 	 * NULL-provider path through AI_PROVIDER. */
-	if (!ai_provider_factory_resolve_defaults(config, "ai",
-	                                          opt_provider != NULL ? opt_provider : "default",
-	                                          opt_model != NULL ? opt_model : "default",
-	                                          &ptype, &resolved_model, &error))
+	if (!ai_provider_factory_resolve_name(config, "ai",
+	                                      opt_provider != NULL ? opt_provider : "default",
+	                                      opt_model != NULL ? opt_model : "default",
+	                                      &provider_name, &resolved_model, &error))
 	{
 		g_printerr("ai: %s\n", error->message);
 		return 2;
@@ -1662,11 +1635,19 @@ main(int argc, char *argv[])
 
 	/* Resolve the app's saved model before mapping HTTP Claude to its real CLI. */
 	if (opt_launch || opt_launch_cmd || opt_launch_cmd_print)
-		ptype = ai_launch_provider_type(ptype);
-	provider = make_provider(config, ptype);
+	{
+		const gchar *native = ai_launch_provider_name(provider_name);
+
+		if (native != provider_name)
+		{
+			g_free(provider_name);
+			provider_name = g_strdup(native);
+		}
+	}
+	provider = make_provider(config, provider_name);
 	if (provider == NULL)
 	{
-		g_printerr("ai: unknown provider '%s'\n", ai_provider_type_to_string(ptype));
+		g_printerr("ai: unknown provider '%s'\n", provider_name);
 		return 2;
 	}
 
@@ -1707,7 +1688,7 @@ main(int argc, char *argv[])
 				g_autoptr(JsonNode) root = NULL;
 				json_builder_begin_object(builder);
 				json_builder_set_member_name(builder, "schema_version"); json_builder_add_int_value(builder, 1);
-				json_builder_set_member_name(builder, "provider"); json_builder_add_string_value(builder, ai_provider_type_to_string(ptype));
+				json_builder_set_member_name(builder, "provider"); json_builder_add_string_value(builder, provider_name);
 				json_builder_set_member_name(builder, "kind"); json_builder_add_string_value(builder, opt_usage ? "usage" : "history");
 				json_builder_set_member_name(builder, "availability"); json_builder_add_string_value(builder,
 					g_error_matches(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED) ? "unsupported" : "error");
@@ -1850,7 +1831,7 @@ main(int argc, char *argv[])
 
 	if (opt_dry_run)
 	{
-		status = dry_run(provider, ptype, messages);
+		status = dry_run(provider, provider_name, messages);
 	}
 	else if (opt_stream && AI_IS_STREAMABLE(provider))
 	{
@@ -1864,7 +1845,7 @@ main(int argc, char *argv[])
 
 		if (opt_stream)
 			g_printerr("note: provider '%s' does not support streaming; "
-			           "using a single response\n", ai_provider_type_to_string(ptype));
+			           "using a single response\n", provider_name);
 
 		resp = sync_chat(provider, messages, &error);
 		if (resp == NULL)

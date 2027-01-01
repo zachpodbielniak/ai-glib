@@ -88,6 +88,23 @@ ai_setup_pick(const gchar *prompt, guint count)
 	}
 }
 
+/* The last question; anything but a yes is a no. */
+static gboolean
+ai_setup_confirm(void)
+{
+	for (;;)
+	{
+		g_autofree gchar *answer = ai_setup_read("Save? [y/N]: ");
+
+		if (answer == NULL || answer[0] == '\0' ||
+		    g_ascii_strcasecmp(answer, "n") == 0 || g_ascii_strcasecmp(answer, "no") == 0)
+			return FALSE;
+		if (g_ascii_strcasecmp(answer, "y") == 0 || g_ascii_strcasecmp(answer, "yes") == 0)
+			return TRUE;
+		g_print("Enter y to save, or n to cancel.\n");
+	}
+}
+
 /* Scope 4: write updates.check and nothing else. q leaves the file alone. */
 static gint
 ai_setup_updates(AiConfig *config)
@@ -134,12 +151,86 @@ cancelled:
 	return 0;
 }
 
+/*
+ * Scope 5: how much an agent may do, the keys and the colours, for every
+ * application. The choices and their words are the plan's, the same a
+ * window's first run shows. Each question can be passed over, and what was
+ * passed over is not written.
+ */
+static gint
+ai_setup_interface(AiConfig *config)
+{
+	static const struct {
+		AiSetupStep step;
+		const gchar *name;
+	} steps[] = {
+		{ AI_SETUP_STEP_PERMISSIONS, "ui.permission-mode" },
+		{ AI_SETUP_STEP_KEYMAP, "ui.keymap" },
+		{ AI_SETUP_STEP_THEME, "ui.theme" }
+	};
+	g_autoptr(AiSetupPlan) plan = ai_setup_plan_new(NULL);
+	g_autoptr(GPtrArray) settings = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(steps); i++)
+	{
+		const gchar *current = i == 0 ? ai_config_get_permission_mode(config, NULL) :
+			i == 1 ? ai_config_get_keymap(config, NULL) : ai_config_get_theme(config, NULL);
+		GList *choices = ai_setup_plan_list_choices(plan, steps[i].step);
+		GList *item;
+		guint count = 1;
+		guint choice;
+
+		g_print("\n%s: %s\n  1. Leave it (%s)\n",
+		        ai_setup_plan_get_step_title(plan, steps[i].step),
+		        ai_setup_plan_get_step_help(plan, steps[i].step),
+		        current != NULL ? current : "not chosen");
+		for (item = choices; item != NULL; item = item->next)
+		{
+			const gchar *detail = ai_setup_choice_get_detail(item->data);
+
+			g_print("  %u. %s%s%s\n", ++count, ai_setup_choice_get_value(item->data),
+			        detail != NULL ? " - " : "", detail != NULL ? detail : "");
+		}
+		choice = ai_setup_pick("Choice: ", count);
+		if (choice > 1)
+			g_ptr_array_add(settings, g_strconcat(steps[i].name, "=",
+				ai_setup_choice_get_value(g_list_nth_data(choices, choice - 2)), NULL));
+		g_list_free_full(choices, (GDestroyNotify)ai_setup_choice_unref);
+		if (choice == 0)
+			goto cancelled;
+	}
+	if (settings->len == 0)
+	{
+		g_print("Nothing to change.\n");
+		return 0;
+	}
+	g_print("\nSave for every application:\n");
+	for (i = 0; i < settings->len; i++)
+		g_print("  %s\n", (const gchar *)g_ptr_array_index(settings, i));
+	g_ptr_array_add(settings, NULL);
+	if (!ai_setup_confirm())
+		goto cancelled;
+	if (!ai_config_save_settings(config, NULL, (const gchar * const *)settings->pdata, &error))
+	{
+		g_printerr("ai: could not save defaults: %s\n", error->message);
+		return 1;
+	}
+	g_print("Saved. Run ai --setup again to change another scope.\n");
+	return 0;
+
+cancelled:
+	g_print("Setup cancelled; nothing saved.\n");
+	return 0;
+}
+
 /* Select and confirm one independent scope; no mutation precedes confirmation. */
 static gint
 ai_setup_run(AiConfig *config)
 {
 	const gchar *scopes[] = { "ai", "ai-tui", NULL };
-	g_autoptr(GEnumClass) providers = g_type_class_ref(AI_TYPE_PROVIDER_TYPE);
+	GList *providers = ai_provider_factory_list_names();
 	g_autoptr(GObject) provider = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *model = NULL;
@@ -147,34 +238,42 @@ ai_setup_run(AiConfig *config)
 	g_autoptr(GSource) deadline = NULL;
 	const gchar *app;
 	const gchar *saved_model;
-	AiProviderType selected;
+	g_autofree gchar *selected = NULL;
 	gboolean checks = FALSE;
 	guint scope, choice, i, count;
 	guint timeout;
 	GList *item;
+	gint status = 0;
 
 	g_print("ai-glib defaults setup\n"
 	        "Each scope is independent. q/cancel or EOF leaves files unchanged.\n\n");
 	for (i = 0; i < G_N_ELEMENTS(scopes); i++)
 	{
-		AiProviderType saved = scopes[i] != NULL ?
-			ai_config_get_app_provider(config, scopes[i]) :
-			ai_config_get_default_provider(config);
+		g_autofree gchar *saved = scopes[i] != NULL ?
+			ai_config_dup_app_provider_name(config, scopes[i]) :
+			ai_config_dup_default_provider_name(config);
 
 		saved_model = scopes[i] != NULL ? ai_config_get_app_model(config, scopes[i]) :
 			ai_config_get_default_model(config);
 		g_print("  %u. %s (current: %s / %s)\n", i + 1,
 		        scopes[i] != NULL ? scopes[i] : "library",
-		        ai_provider_type_to_string(saved),
+		        saved != NULL ? saved : "unknown",
 		        saved_model != NULL && saved_model[0] != '\0' ? saved_model : "native");
 	}
 	g_object_get(config, "update-check", &checks, NULL);
 	g_print("  4. background update checks (current: %s)\n", checks ? "on" : "off");
-	scope = ai_setup_pick("Scope: ", 4);
+	g_print("  5. permissions, keys and theme (current: %s / %s / %s)\n",
+	        ai_config_get_permission_mode(config, NULL) != NULL ? ai_config_get_permission_mode(config, NULL) : "not chosen",
+	        ai_config_get_keymap(config, NULL),
+	        ai_config_get_theme(config, NULL) != NULL ? ai_config_get_theme(config, NULL) : "not chosen");
+	scope = ai_setup_pick("Scope: ", 5);
 	if (scope == 0)
 		goto cancelled;
-	if (scope == 4)
-		return ai_setup_updates(config);
+	if (scope >= 4)
+	{
+		status = scope == 4 ? ai_setup_updates(config) : ai_setup_interface(config);
+		goto done;
+	}
 	app = scopes[scope - 1];
 	if (g_getenv("AI_PROVIDER") != NULL && g_getenv("AI_PROVIDER")[0] != '\0')
 		g_print("Warning: AI_PROVIDER overrides omitted provider selections; "
@@ -184,19 +283,19 @@ ai_setup_run(AiConfig *config)
 		g_print("Warning: AI_GLIB_DEFAULT_PROVIDER/AI_GLIB_DEFAULT_MODEL override "
 		        "saved library defaults, not app defaults.\n");
 	g_print("\nProviders\n");
-	for (i = 0; i < providers->n_values; i++)
-		g_print("  %u. %s\n", i + 1,
-		        ai_provider_type_to_string((AiProviderType)providers->values[i].value));
-	choice = ai_setup_pick("Provider: ", providers->n_values);
+	count = 0;
+	for (item = providers; item != NULL; item = item->next)
+		g_print("  %u. %s\n", ++count, (const gchar *)item->data);
+	choice = ai_setup_pick("Provider: ", count);
 	if (choice == 0)
 		goto cancelled;
-	selected = (AiProviderType)providers->values[choice - 1].value;
+	selected = g_strdup(g_list_nth_data(providers, choice - 1));
 
 	/* Bound network discovery, with no retries, without persisting those knobs. */
 	timeout = CLAMP(ai_config_get_timeout(config), 1, 10);
 	ai_config_set_timeout(config, timeout);
 	ai_config_set_max_retries(config, 0);
-	provider = ai_provider_factory_new(selected, config, &error);
+	provider = ai_provider_factory_new_from_string(selected, config, &error);
 	state = g_new0(AiSetupModels, 1);
 	state->refs = 1;
 	state->loop = g_main_loop_new(NULL, FALSE);
@@ -244,29 +343,23 @@ ai_setup_run(AiConfig *config)
 	else if (choice > 2)
 		model = g_strdup((const gchar *)g_list_nth_data(state->models, choice - 3));
 	g_print("\nSave %s defaults: provider=%s, model=%s\n",
-	        app != NULL ? app : "library", ai_provider_type_to_string(selected),
+	        app != NULL ? app : "library", selected,
 	        model != NULL ? model : "native");
-	for (;;)
-	{
-		g_autofree gchar *answer = ai_setup_read("Save? [y/N]: ");
-
-		if (answer == NULL || answer[0] == '\0' ||
-		    g_ascii_strcasecmp(answer, "n") == 0 || g_ascii_strcasecmp(answer, "no") == 0)
-			goto cancelled;
-		if (g_ascii_strcasecmp(answer, "y") == 0 || g_ascii_strcasecmp(answer, "yes") == 0)
-			break;
-		g_print("Enter y to save, or n to cancel.\n");
-	}
+	if (!ai_setup_confirm())
+		goto cancelled;
 	g_clear_error(&error);
-	if (!ai_config_save_defaults(config, app, selected, model, &error))
+	if (!ai_config_save_default_provider(config, app, selected, model, &error))
 	{
 		g_printerr("ai: could not save defaults: %s\n", error->message);
-		return 1;
+		status = 1;
 	}
-	g_print("Defaults saved. Run ai --setup again to change another scope.\n");
-	return 0;
+	else
+		g_print("Defaults saved. Run ai --setup again to change another scope.\n");
+	goto done;
 
 cancelled:
 	g_print("Setup cancelled; nothing saved.\n");
-	return 0;
+done:
+	g_list_free_full(providers, g_free);
+	return status;
 }

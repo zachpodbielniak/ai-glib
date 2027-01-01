@@ -432,6 +432,7 @@ test_supported_efforts(void)
 	g_autoptr(AiClient) openai = client_for(AI_PROVIDER_OPENAI, NULL, NULL);
 	g_autoptr(AiClaudeCodeClient) code = ai_claude_code_client_new();
 	g_autoptr(AiCodexCliClient) codex = ai_codex_cli_client_new();
+	g_autoptr(AiPiClient) pi = ai_pi_client_new();
 	struct { AiProvider *p; const gchar *model; const gchar *want; } cases[] = {
 		{ AI_PROVIDER(ollama), "gpt-oss:20b", "low,medium,high" },
 		{ AI_PROVIDER(ollama), "library/qwen3:30b", "low,high" },
@@ -442,6 +443,7 @@ test_supported_efforts(void)
 		{ AI_PROVIDER(openai), "gpt-4.1", "" },
 		{ AI_PROVIDER(code), NULL, "low,medium,high,xhigh,max" },
 		{ AI_PROVIDER(codex), NULL, "" },
+		{ AI_PROVIDER(pi), NULL, "low,medium,high,xhigh" },
 	};
 	guint i;
 

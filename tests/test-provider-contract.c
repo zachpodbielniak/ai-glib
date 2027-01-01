@@ -85,6 +85,23 @@
 	"eof\nsend {'type':'thread.started','thread_id':'th'}\nsend {'type':'turn.started'}\n" \
 	"send {'type':'turn.failed','error':{'message':'" text "'}}\n"
 
+/* Pi's --mode json: the failure is on the message, and the exit status 0. */
+#define PI_UPDATE(kind, text) \
+	"send {'type':'message_update','message':{},'assistantMessageEvent':{'type':'" kind "'," \
+	"'contentIndex':0,'delta':'" text "'}}\n"
+#define PI_END(content, rest) \
+	"send {'type':'message_end','message':{'role':'assistant','content':[" content "]" rest "}}\n"
+#define PI_TOOL(id) \
+	"send {'type':'tool_execution_start','toolCallId':'" id "','toolName':'bash'," \
+	"'args':{'command':'ls " id "'}}\n"
+#define PI_TOOL_DONE(id) \
+	"send {'type':'tool_execution_end','toolCallId':'" id "','toolName':'bash'," \
+	"'result':{'content':[{'type':'text','text':'done'}]},'isError':false}\n"
+#define PI_FAILED(text) \
+	"eof\nsend {'type':'agent_start'}\n" \
+	PI_END("", ",'stopReason':'error','errorMessage':'" text "'") \
+	"send {'type':'agent_end','messages':[]}\n"
+
 static const ContractProvider providers[] = {
 	{
 		"claude-code", "claude-code", NULL,
@@ -284,6 +301,27 @@ static const ContractProvider providers[] = {
 		ACP_FAILED("{'code':-32000,'message':'Please run /login'}"),
 		ACP_FAILED("{'code':-32603,'message':'Internal error','data':{'message':'429 Too Many Requests'}}"),
 		ACP_FAILED("{'code':-32603,'message':'You have reached your usage limit. Try again in 2h.'}"),
+		FALSE,
+		{ { CONTRACT_MEETS, NULL } }
+	},
+	{
+		"pi", "pi", NULL,
+		"eof\nsend {'type':'session','version':3,'id':'s'}\nsend {'type':'agent_start'}\n",
+		"send {'type':'message_start','message':{'role':'assistant'}}\n"
+		PI_UPDATE("text_delta", "Hel") PI_UPDATE("text_delta", "lo")
+		PI_END(TEXT_BLOCK, ",'stopReason':'stop'"),
+		PI_UPDATE("thinking_delta", "Hmm"),
+		{ NULL, NULL },
+		PI_TOOL("t1"), PI_TOOL_DONE("t1"),
+		PI_TOOL("t2"), PI_TOOL_DONE("t2"),
+		"send {'type':'from_the_future','x':[1]}\nsend not json\n",
+		PI_END("", ",'usage':{'input':5,'output':7},'stopReason':'stop'")
+		"send {'type':'agent_end','messages':[]}\n",
+		NULL,
+		PI_FAILED("the model broke"),
+		PI_FAILED("No API key found for anthropic."),
+		PI_FAILED("429 rate_limit_error"),
+		PI_FAILED("You have hit your usage limit. Try again in 3h 20m."),
 		FALSE,
 		{ { CONTRACT_MEETS, NULL } }
 	}
