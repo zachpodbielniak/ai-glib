@@ -83,6 +83,10 @@ ai_trace_note_request(
 	SoupMessage *message
 );
 
+/* The headers of a streamed response are in. */
+void
+ai_trace_note_status(SoupMessage *message);
+
 void
 ai_trace_note_response(
 	SoupMessage *message,

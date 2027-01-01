@@ -1453,6 +1453,37 @@ trace_failure(const GError *error)
 		: NULL;
 }
 
+/*
+ * Closes the calls nobody reported on: @source's own when it is given,
+ * else those that belong to the turn @turn, which is ending.
+ */
+static void
+trace_close_tools(AiTrace *trace, GObject *source, guint64 turn)
+{
+	g_autoptr(GPtrArray) spans = g_ptr_array_new_with_free_func(g_free);
+	GHashTableIter iter;
+	gpointer value;
+	guint i;
+
+	g_mutex_lock(&trace->lock);
+	g_hash_table_iter_init(&iter, trace->tools);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		ToolCall *call = value;
+		TraceSpan *open = g_hash_table_lookup(trace->open, &call->span);
+
+		if (source != NULL ? call->source != source
+		                   : open != NULL && open->parent != turn)
+			continue;
+		g_ptr_array_add(spans, g_memdup2(&call->span, sizeof call->span));
+		g_hash_table_iter_remove(&iter);
+	}
+	g_mutex_unlock(&trace->lock);
+
+	for (i = 0; i < spans->len; i++)
+		ai_trace_end(trace, *(guint64 *)g_ptr_array_index(spans, i), "unfinished");
+}
+
 void
 ai_trace_note_turn_ended(GObject *conversation, const GError *error)
 {
@@ -1466,6 +1497,7 @@ ai_trace_note_turn_ended(GObject *conversation, const GError *error)
 		return;
 
 	failure = trace_failure(error);
+	trace_close_tools(state->trace, NULL, state->span);
 	trace_state_close(state, failure);
 	g_object_set_qdata(conversation, trace_state_quark(), NULL);
 }
@@ -1563,38 +1595,6 @@ trace_note_tool(AiTrace *trace, GObject *source, AiEvent *event, TraceState *sta
 	}
 }
 
-/*
- * What a provider asked for and never reported on: closed with its
- * request, unless a turn is going on in which somebody else runs it.
- */
-static void
-trace_close_tools(AiTrace *trace, GObject *source)
-{
-	g_autoptr(GPtrArray) spans = g_ptr_array_new_with_free_func(g_free);
-	GHashTableIter iter;
-	gpointer value;
-	guint i;
-
-	if (trace_turn_of(source) != 0)
-		return;
-
-	g_mutex_lock(&trace->lock);
-	g_hash_table_iter_init(&iter, trace->tools);
-	while (g_hash_table_iter_next(&iter, NULL, &value))
-	{
-		ToolCall *call = value;
-
-		if (call->source != source)
-			continue;
-		g_ptr_array_add(spans, g_memdup2(&call->span, sizeof call->span));
-		g_hash_table_iter_remove(&iter);
-	}
-	g_mutex_unlock(&trace->lock);
-
-	for (i = 0; i < spans->len; i++)
-		ai_trace_end(trace, *(guint64 *)g_ptr_array_index(spans, i), "unfinished");
-}
-
 void
 ai_trace_note_event(GObject *source, AiEvent *event)
 {
@@ -1640,13 +1640,11 @@ ai_trace_note_event(GObject *source, AiEvent *event)
 		{
 			g_autofree gchar *failure = trace_failure(ai_event_get_error(event));
 
-			/* An HTTP request ends with its body; see note_response(). */
-			if (!state->http || failure != NULL)
-			{
-				trace_state_close(state, failure);
-				g_object_set_qdata(source, trace_state_quark(), NULL);
-			}
-			trace_close_tools(trace, source);
+			trace_state_close(state, failure);
+			g_object_set_qdata(source, trace_state_quark(), NULL);
+			/* In a turn somebody else may yet run what was asked for. */
+			if (trace_turn_of(source) == 0)
+				trace_close_tools(trace, source, 0);
 		}
 		break;
 	default:
@@ -1769,6 +1767,17 @@ ai_trace_note_request(GObject *client, SoupMessage *message)
 	state = trace_request_open(trace, client, 0);
 	state->http = TRUE;
 	trace_set_client(message, client);
+}
+
+void
+ai_trace_note_status(SoupMessage *message)
+{
+	g_autoptr(GObject) client = trace_dup_client(message);
+	TraceState *state = trace_state_of(client);
+
+	if (state != NULL && state->http)
+		ai_trace_set_number(state->trace, state->span, "status",
+		                    soup_message_get_status(message));
 }
 
 void

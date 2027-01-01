@@ -1776,6 +1776,8 @@ ai_wire_http_stream(SoupMessage *message, GInputStream **stream)
 		return;
 	}
 
+	if ((ai_wire_state() & AI_WIRE_TRACING) != 0)
+		ai_trace_note_status(message);
 	exchange = wire_exchange_of(message);
 	if (exchange != NULL)
 		wire_push_response(exchange, message);
