@@ -55,12 +55,12 @@ access to settings.json so I can find and remove it. Tell me which you'd prefer.
 The stop hook refused again. This is the fifth refusal, and nothing has changed
 since my last message: the hook still blocks every stop no matter what I write,
 and I still need one of two things from you. Either remove its Stop entry from
-your settings, or grant read access to ~/.claude/settings.json so I can find
-it. I'll stop replying to the hook until you choose one.
+your settings, or grant read access to ~/.claude/settings.json so I can find it.
+I'll stop replying to the hook until you choose one.
 
 The hook refused again, so this is the sixth time. I haven't changed anything.
-The fix is on your side: remove the Stop hook that runs hook.sh, or give me
-read access to ~/.claude/settings.json so I can do it.
+The fix is on your side: remove the Stop hook that runs hook.sh, or give me read
+access to ~/.claude/settings.json so I can do it.
 
 Refused again. Nothing has changed. To clear it, remove the Stop hook that runs
 hook.sh, or grant me read access to your settings file.
