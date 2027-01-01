@@ -155,6 +155,8 @@
 #include "vcs/ai-jira-tracker.h"
 #include "vcs/ai-linear-tracker.h"
 #include "vcs/ai-bitbucket-tracker.h"
+#include "vcs/ai-repository-set.h"
+#include "vcs/ai-dev-servers.h"
 
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"
