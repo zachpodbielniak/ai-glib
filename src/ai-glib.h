@@ -157,6 +157,14 @@
 #include "keys/ai-keymap.h"
 #include "keys/ai-minibuffer.h"
 #include "keys/ai-actions.h"
+#include "automation/ai-schedule.h"
+#include "automation/ai-scheduler.h"
+#include "automation/ai-thread-record.h"
+#include "automation/ai-thread.h"
+#include "automation/ai-thread-runner.h"
+#include "automation/ai-watch.h"
+#include "automation/ai-webhooks.h"
+#include "automation/ai-notifier.h"
 
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"

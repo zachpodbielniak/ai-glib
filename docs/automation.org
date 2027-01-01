@@ -1,0 +1,169 @@
+#+title: Automation
+#+description: Schedules that outlive a session, pull request watches, webhooks and notifications
+#+authors: ai-glib contributors
+#+categories: ai-glib docs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What this is
+A *schedule* runs a prompt at a time, or when something happens, with no session open. Each run is a [[file:threads.org][headless thread]]. Four parts:
+
+| Type | Does |
+|------+------|
+| =AiScheduler= | Keeps the schedules, starts runs, records how they went |
+| =AiWatch= | Reads a pull request and says what changed |
+| =AiWebhooks= | Turns an HTTP delivery into a run |
+| =AiNotifier= | Tells a person who is looking elsewhere |
+
+[[file:loops-and-goals.org][Loops and goals]] are not this. They belong to an open session, go into its conversation and end with it.
+
+* Quick start
+#+begin_example
+ai schedule add "weekdays 08:30" "summarise what changed here since yesterday"
+ai schedule add "cron */30 9-17 * * mon-fri" "check the build" --missed skip
+ai schedule add event "address this" --watch https://github.com/me/app/pull/7 --thread same
+ai schedule run                  # in the foreground, until Ctrl+C
+ai schedule units --install      # or leave it to systemd
+#+end_example
+
+*Something has to run them.* =ai schedule list= says so when no =ai schedule run= is active.
+
+* When
+| You write | Runs |
+|-----------+------|
+| =once 2027-01-05 09:00=, =in 30m= | Once |
+| =every 2h= | Every span of real time, from when you wrote it. One minute to a year |
+| =daily 09:00=, =weekdays 09:00=, =weekly mon,thu 09:00= | At that local time |
+| =cron 0 9 * * 1-5= | Five fields; names (=mon=, =jan=), =5-7= for Friday to Sunday, =@hourly= =@daily= =@weekly= =@monthly= =@yearly= |
+| =event= | Only when a webhook, a pull request or you start it |
+
+A time that never comes (=0 0 31 2 *=) or has passed is refused. =ai schedule next ID= shows the slots to come.
+
+** Time zones and clock changes
+A schedule has an IANA zone, the machine's when you wrote it or =--time-zone=, and is read in it wherever the machine goes.
+
+- *Fixed times run once a day.* A time the clocks jump over runs at the instant it would have been without the jump: 02:30 reads 03:30 that day. A time that comes twice runs the first time.
+- *Spans follow real time.* =every=, and cron with =*= for the minute or hour, run through both passes of a repeated hour and none of a skipped one.
+
+** A slot nothing was there for
+=--missed catch-up= (the default) runs once as soon as it can, however many slots went by. =--missed skip= records it as missed and waits for the next. A slot is missed after 90 seconds.
+
+*One schedule never runs twice at once.* A slot that comes while the last run is going, or waiting for you, is held and fires once when it ends (=catch-up=), or is recorded as skipped (=skip=). Webhook and pull request runs queue, at most 20.
+
+* A run
+| Option | Default |
+|--------+---------|
+| =--thread new= or =same=, or a thread's id | =new= |
+| =--cwd DIR=, =--worktree= | where you wrote it, no |
+| =--provider=, =--model= | the saved defaults |
+| =--permission= | =supervised= |
+| =--max-turns=, =--max-time=, =--max-cost= | 50, 1h, none |
+
+*Supervised unless you wrote otherwise.* Nothing else loosens it: not the provider's saved settings, not a word in the file it does not know, not what the thread of a =same= schedule was last left with. A run that needs an approval or asks something is parked as *needs you*, and =ai thread answer= is how you answer.
+
+| Outcome | Means |
+|---------+-------|
+| running, needs-you | It is not over |
+| done | The thread finished its turn |
+| failed | It failed, reached a bound, or could not be started |
+| stopped | You stopped or deleted its thread |
+| missed, skipped | It did not run |
+
+=ai schedule history ID= has the last 50. A slot is taken by writing it down before anything starts, so a crash loses a run at worst and never repeats one. A run that could not start is not tried again before its next slot.
+
+=ai schedule now ID= runs it once, even when it is paused. =AI_LOOP_DISABLE= stops schedules from starting anything, as it does loops.
+
+* Running them
+** In the foreground
+=ai schedule run= until Ctrl+C or SIGTERM. Runs in progress are processes of their own and go on. A second one is refused. =--once= starts what is due, waits for it, and ends: exit 1 when a run failed, 2 when one needs you.
+
+** With systemd
+=ai schedule units= prints one user service that keeps =ai schedule run= going. =--timers= prints a timer and a service for each schedule instead, so no process stays between runs; event schedules need the service and are named as left out. =--install= writes the files to =$XDG_CONFIG_HOME/systemd/user=.
+
+*Nothing is enabled or started for you.* The commands are printed. Two things to know: a user unit's =PATH= is systemd's, so a CLI outside it needs its =*_PATH= variable in a drop-in; and units end with your login unless lingering is on.
+
+The units say =KillMode=process=. Without it systemd would end a run together with the program that started it.
+
+* Pull requests
+=--watch URL= runs the schedule when the pull or merge request changes, with the change after your prompt. It uses =gh= for GitHub, =glab= for GitLab and =tea= for Forgejo and Gitea, signed in as you. Only =ai schedule run= watches; =--once= and timers do not.
+
+| Change | When |
+|--------+------|
+| checks-failed | A check failed that had not on this head |
+| checks-passed | All finished, none failed, on two reads in a row |
+| review, approved, comment | Somebody said something |
+| conflict | It does not merge, on two reads in a row |
+| merged, closed | And the watch ends |
+
+- The first read is the baseline: what was already so is not news.
+- Changes are held until ten seconds pass without another, so a review with five comments is one run.
+- Reads are a minute apart at first and further apart while nothing happens, up to ten minutes. On GitHub an unchanged pull request costs nothing against the rate limit (=ETag=, =304=).
+- It ends by itself after ten wakes in a row that were only talk, which is what stops two bots answering each other, and after five failed reads in a row.
+- What your own account wrote does not count, where the forge says so (GitHub comments). The agent posts as you.
+
+* Webhooks
+#+begin_example
+ai schedule add event "triage: {{body.issue.title}}" --filter body.action=opened
+ai schedule hook ID enable       # prints the address, and a signing secret once
+ai schedule run --webhooks 8377
+#+end_example
+
+Off unless =--webhooks= is given, and on loopback unless an address is. Put a reverse proxy or a tunnel in front of it; beyond loopback an unsigned hook is refused, because plain HTTP shows the address to everybody on the way.
+
+- *The address* is =POST /hook/TOKEN=, 256 random bits. It is a secret. =enable= again replaces it.
+- *The signature* is HMAC-SHA256 of the body in =X-Hub-Signature-256= (=--signature-header=), as GitHub, Forgejo and Gitea send it. =--signature-header X-Gitlab-Token= compares the secret itself, which is what GitLab sends.
+- *Filters* (=--filter=, all must hold): =body.action=opened|reopened=, =body.draft!=true=, =header:X-GitHub-Event=push=.
+- *A delivery runs once* in 24 hours. It is named by =X-GitHub-Delivery= and its relatives, or =--dedupe body.id=.
+- *Limits*: 1 MiB, checked before the body is read; 30 a minute for each hook.
+
+| Status | Means |
+|--------+-------|
+| 202 | =accepted=, or =filtered= |
+| 200 | =duplicate= |
+| 401, 403 | Wrong signature; unsigned beyond loopback |
+| 404 | No such hook, and every other question a stranger might ask |
+| 411, 413 | No length given; too large |
+| 429, 503 | Too many; paused |
+
+=ai schedule hook ID deliveries= has the last 100: time, size, sender and outcome. What was sent is not kept.
+
+** What a sender can do
+Start that schedule, with your prompt, permissions and bounds. Nothing else. ={{body.path}}= puts a value in the prompt, ={{body}}= the whole body, and a prompt with neither has the body after it. Every value is framed as external data, cut to 4000 bytes, and broken so that =$NAME=, =@path=, a leading =/command= and =!`cmd`= in it start nothing. Values are never searched for placeholders. The same framing is used for everything written on a forge.
+
+It is still text a model reads. The bounds and the permission mode are what limits a prompt that talks it into something; keep both tight on a hook strangers can reach.
+
+* Notifications
+=ai schedule run --notify= shows desktop notifications for needs you, finished and failed. =--notify-command CMD= starts a program of yours with the kind and the title as its last arguments (and =AI_NOTIFY_KIND=, =AI_NOTIFY_TITLE=, =AI_NOTIFY_KEY=), never through a shell.
+
+- Titles only, unless =--notify-content=: a lock screen shows notifications too.
+- The one action is Open. Approving from a bubble that cannot show what is approved is not offered.
+- Nothing about what you are looking at, and a burst is one notification.
+
+* Where things are
+#+begin_example
+$XDG_STATE_HOME/ai-glib/schedules/
+  ID.json          the schedule, its runs, its hook address and secret (0600)
+  ID.lock          held while it is changed
+  ID.deliveries    the webhook log
+  runner.lock      held by `ai schedule run`
+#+end_example
+
+The file is the truth, by the loop store's rules: atomic writes, symlinks refused, a random revision, a bad file costs itself only. Every change locks, reads, changes and writes, so a shell, a window and a runner can all touch one schedule.
+
+* In the library
+#+begin_src c
+g_autoptr(AiScheduler) scheduler = ai_scheduler_new(NULL);
+g_autoptr(AiSchedule)  schedule = ai_schedule_new(prompt);
+
+ai_schedule_set_when(schedule, "daily 09:00", now, &error);
+ai_scheduler_save(scheduler, schedule, &error);      /* blocks: on a worker */
+
+g_signal_connect(scheduler, "run-changed", G_CALLBACK(on_run_changed), app);
+ai_scheduler_start(scheduler);                       /* does not block */
+#+end_src
+
+- Start, stop, wake and the signals belong to the loop. Everything else on =AiScheduler= may block and is safe from any thread. =ai_scheduler_save()= refuses with =G_IO_ERROR_WRONG_ETAG= when somebody changed the schedule since it was read.
+- Every function that depends on the time takes it. =ai_schedule_compute_next()= and =ai_scheduler_poll()= run a year in milliseconds.
+- =AiWatch= works by itself: connect =::changed=, call =ai_watch_take_changes()= in the handler, and =ai_watch_dup_prompt()= for a model. Keep =ai_watch_dup_state()= when =ai_watch_has_changes()= is false.
+- =AiNotifier= in a terminal: set =terminal= and write what =::terminal= hands you. Set =focused-key= to what is on screen.

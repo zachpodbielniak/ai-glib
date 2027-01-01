@@ -37,6 +37,8 @@
 #include "ai-cli-update.h"
 #include "ai-loop-cli.h"
 #include "ai-project-cli.h"
+#include "ai-thread-cli.h"
+#include "ai-schedule-cli.h"
 #include "ai-benchmark-cli.h"
 #include "ai-trace-cli.h"
 
@@ -1434,6 +1436,12 @@ main(int argc, char *argv[])
 	if (argc > 1 && g_str_equal(argv[1], "project"))
 		return project_cli_main(argc - 1, argv + 1);
 
+	if (argc > 1 && g_str_equal(argv[1], "thread"))
+		return thread_cli_main(argc - 1, argv + 1);
+
+	if (argc > 1 && g_str_equal(argv[1], "schedule"))
+		return schedule_cli_main(argc - 1, argv + 1);
+
 	if (argc > 1 && g_str_equal(argv[1], "benchmark"))
 		return benchmark_cli_main(argc - 1, argv + 1);
 
@@ -1447,6 +1455,8 @@ main(int argc, char *argv[])
 		ctx,
 		"Use ai decide --help for probability-based classification.\n"
 		"Use ai project --help to list and inspect projects.\n"
+		"Use ai thread --help to run conversations without a window.\n"
+		"Use ai schedule --help to run prompts at a time or on an event.\n"
 		"Use ai benchmark --help to compare providers, models and decision models.\n"
 		"Use ai trace --help to record, replay and time what a provider does.\n"
 		"Send PROMPT (from the argument or stdin) to an AI provider and "
