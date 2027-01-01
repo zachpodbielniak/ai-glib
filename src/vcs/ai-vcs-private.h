@@ -140,6 +140,9 @@ GArray *ai_vcs_repo_object_sizes(
 	GError       **error
 );
 
+/* origin's default branch, or a local main or master; NULL with @error. */
+gchar *ai_vcs_default_base(AiVcsRepo *repo, GCancellable *cancellable, GError **error);
+
 /* Worktree root holding @directory by looking for .git, or NULL. */
 gchar *ai_vcs_find_root(const gchar *directory);
 

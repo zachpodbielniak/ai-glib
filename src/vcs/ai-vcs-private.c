@@ -659,6 +659,30 @@ ai_vcs_repo_object_sizes(
 	return g_steal_pointer(&sizes);
 }
 
+/*
+ * What a branch is usually compared with: the remote's default branch, then
+ * a local main or master.
+ */
+gchar *
+ai_vcs_default_base(AiVcsRepo *repo, GCancellable *cancellable, GError **error)
+{
+	static const gchar *const names[] = { "origin/main", "origin/master", "main", "master" };
+	gchar *name = ai_vcs_git_line(repo->root, cancellable, NULL, "rev-parse", "--verify", "--quiet",
+	                              "--abbrev-ref", "origin/HEAD", NULL);
+	guint i;
+
+	if (name != NULL && *name != '\0' && !g_str_equal(name, "origin/HEAD"))
+		return name;
+	g_free(name);
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+		if (ai_vcs_git_ok(repo->root, cancellable, "rev-parse", "--verify", "--quiet", names[i], NULL))
+			return g_strdup(names[i]);
+	if (!g_cancellable_set_error_if_cancelled(cancellable, error))
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		                    "No main branch was found to compare with; name one");
+	return NULL;
+}
+
 gchar *
 ai_vcs_find_root(const gchar *directory)
 {

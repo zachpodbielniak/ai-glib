@@ -147,6 +147,8 @@
 #include "vcs/ai-diff-source.h"
 #include "vcs/ai-diff-render.h"
 #include "vcs/ai-review.h"
+#include "vcs/ai-worktrees.h"
+#include "vcs/ai-worktree-isolation.h"
 
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"
