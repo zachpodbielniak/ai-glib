@@ -25,7 +25,9 @@ static const Provider providers[] = {
 	{ "antigravity", "AGY_PATH", "agy", "--dangerously-skip-permissions", "--conversation" },
 	{ "cursor", "CURSOR_AGENT_PATH", "cursor", "--force", "--resume" },
 	{ "codex-cli", "CODEX_PATH", "codex", "--dangerously-bypass-approvals-and-sandbox", "resume" },
-	{ "claude", "CLAUDE_CODE_PATH", "claude", "--dangerously-skip-permissions", "--resume" }
+	{ "claude", "CLAUDE_CODE_PATH", "claude", "--dangerously-skip-permissions", "--resume" },
+	/* it asks for no permission, so there is none to skip */
+	{ "pi", "PI_PATH", "pi", NULL, "--session" }
 };
 static const gchar *modes[] = { "--launch", "--launch-cmd", "--launch-cmd-print" };
 static gchar *binaries[2];
@@ -327,7 +329,8 @@ test_provider_modes(Fixture *f, gconstpointer data)
 	g_assert_cmpint(arg_index(argv, "--input-format"), ==, -1);
 	g_assert_cmpint(arg_index(argv, "--include-partial-messages"), ==, -1);
 	g_assert_cmpint(arg_index(argv, "--stream-partial-output"), ==, -1);
-	g_assert_cmpint(arg_index(argv, p->skip), ==, -1);
+	if (p->skip != NULL)
+		g_assert_cmpint(arg_index(argv, p->skip), ==, -1);
 	if (strcmp(p->executable, "agy") == 0)
 	{
 		attached = g_strconcat(print ? "--print=" : "--prompt-interactive=", prompt, NULL);
@@ -352,6 +355,14 @@ test_provider_modes(Fixture *f, gconstpointer data)
 		else
 			assert_pair(argv, "--single", prompt);
 	}
+	else if (strcmp(p->executable, "pi") == 0)
+	{
+		/* It has no "--"; a space keeps a leading dash from being an option. */
+		attached = g_strconcat(c->leading_dash ? " " : "", prompt, NULL);
+		g_assert_cmpstr(argv[g_strv_length(argv) - 1], ==, attached);
+		g_assert_cmpint(arg_index(argv, "--"), ==, -1);
+		g_assert_cmpint(arg_index(argv, "--mode"), ==, -1);
+	}
 	else
 		assert_pair(argv, "--", prompt);
 	if (!print)
@@ -363,7 +374,8 @@ test_provider_modes(Fixture *f, gconstpointer data)
 		g_assert_cmpint(arg_index(argv, "exec"), ==, -1);
 		g_assert_cmpint(arg_index(argv, "--prompt-file"), ==, -1);
 	}
-	else if (strcmp(p->executable, "claude") == 0 || strcmp(p->executable, "cursor") == 0)
+	else if (strcmp(p->executable, "claude") == 0 || strcmp(p->executable, "cursor") == 0 ||
+	         strcmp(p->executable, "pi") == 0)
 		g_assert_cmpint(arg_index(argv, "--print"), >=, 0);
 	else if (strcmp(p->executable, "opencode") == 0)
 	{
@@ -449,7 +461,8 @@ test_properties(Fixture *f, gconstpointer data)
 		g_assert_cmpint(run->status, ==, 0);
 		assert_pair(argv, "--model", "override-model");
 		g_assert_cmpint(arg_index(argv, "flag-model"), ==, -1);
-		g_assert_cmpint(arg_index(argv, p->skip), >=, 0);
+		if (p->skip != NULL)
+			g_assert_cmpint(arg_index(argv, p->skip), >=, 0);
 		if (strcmp(p->executable, "grok") == 0)
 			assert_pair(argv, "--permission-mode", "bypassPermissions");
 		if (strcmp(p->executable, "opencode") == 0)
@@ -488,6 +501,27 @@ test_properties(Fixture *f, gconstpointer data)
 		assert_pair(argv, "--command", "test");
 		assert_pair(argv, "--dir", "/remote/project");
 		g_assert_cmpint(arg_index(argv, "fixture-secret"), ==, -1);
+	}
+	if (strcmp(p->executable, "pi") == 0)
+	{
+		const gchar *args[] = { modes[c->mode], "-p", p->name, "-s", "Be brief.",
+			"--set", "effort-level=max", "--set", "tools=read,ls", "--set", "skills=a, b",
+			"--set", "no-context-files", "--set", "model-provider=anthropic",
+			"--set", "session-id=s-1", "--set", "fork-session", "@file", NULL };
+		g_autoptr(Run) run = execute_command(f, c, args, "", 0);
+		g_auto(GStrv) argv = record_argv(f);
+
+		g_assert_cmpint(run->status, ==, 0);
+		assert_pair(argv, "--append-system-prompt", "Be brief.");
+		assert_pair(argv, "--thinking", "xhigh");
+		assert_pair(argv, "--provider", "anthropic");
+		assert_pair(argv, "--tools", "read,ls");
+		assert_pair(argv, "--skill", "a");
+		assert_pair(argv, "--fork", "s-1");
+		g_assert_cmpint(arg_index(argv, "--session"), ==, -1);
+		g_assert_cmpint(arg_index(argv, "--model"), ==, -1);
+		g_assert_cmpint(arg_index(argv, "--no-context-files"), >=, 0);
+		g_assert_cmpint(arg_index(argv, " @file"), >=, 0);
 	}
 	if (strcmp(p->executable, "claude") == 0)
 	{

@@ -57,6 +57,8 @@ test_provider_type_from_string(void)
 	g_assert_cmpint(ai_provider_type_from_string("antigravity"), ==, AI_PROVIDER_ANTIGRAVITY);
 	g_assert_cmpint(ai_provider_type_from_string("agy"), ==, AI_PROVIDER_ANTIGRAVITY);
 	g_assert_cmpint(ai_provider_type_from_string("AGY"), ==, AI_PROVIDER_ANTIGRAVITY);
+	g_assert_cmpint(ai_provider_type_from_string("pi"), ==, AI_PROVIDER_PI);
+	g_assert_cmpstr(ai_provider_type_to_string(AI_PROVIDER_PI), ==, "pi");
 	g_assert_cmpint(ai_provider_type_from_string("cursor"), ==, AI_PROVIDER_CURSOR);
 	g_assert_cmpint(ai_provider_type_from_string("cursor-agent"), ==, AI_PROVIDER_CURSOR);
 	g_assert_cmpint(ai_provider_type_from_string("CURSOR"), ==, AI_PROVIDER_CURSOR);

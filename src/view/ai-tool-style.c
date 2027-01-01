@@ -49,6 +49,10 @@ static const AiToolStyle BUILTIN_STYLES[] = {
     { "agent_wait",   "Waited for","agent",   "agents",   AI_TOOL_CATEGORY_TASK,       "agent_id", FALSE },
     { "agent_cancel", "Stopped",   "agent",   "agents",   AI_TOOL_CATEGORY_TASK,       "agent_id", FALSE },
 
+    /* Pi's; its read, bash, edit, write, grep and ls are the rows above, with
+     * the same parameters. */
+    { "find",         "Searched",  "pattern", "patterns", AI_TOOL_CATEGORY_SEARCH,     "pattern", FALSE },
+
     /* What the wrapped CLIs call theirs */
     { "Bash",         "Ran",       "command", "commands", AI_TOOL_CATEGORY_COMMAND,    "command", FALSE },
     { "Read",         "Read",      "file",    "files",    AI_TOOL_CATEGORY_FILE_READ,  "file_path", FALSE },

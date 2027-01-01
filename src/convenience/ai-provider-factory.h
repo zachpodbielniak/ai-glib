@@ -46,6 +46,32 @@ ai_provider_factory_new_from_string(
 );
 
 GObject *
+ai_provider_factory_new_with_model(
+    const gchar  *name,
+    const gchar  *model,
+    const gchar  *effort,
+    AiConfig     *config,
+    GError      **error
+);
+
+gchar *
+ai_provider_factory_dup_name(GObject *provider);
+
+GList *
+ai_provider_factory_list_names(void);
+
+gboolean
+ai_provider_factory_resolve_name(
+	AiConfig     *config,
+	const gchar  *app,
+	const gchar  *provider_name,
+	const gchar  *model,
+	gchar       **out_name,
+	gchar       **out_model,
+	GError      **error
+);
+
+GObject *
 ai_provider_factory_new_decider(
     const gchar  *name,
     AiConfig     *config,

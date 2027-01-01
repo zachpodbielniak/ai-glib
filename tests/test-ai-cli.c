@@ -170,7 +170,54 @@ test_cli_list_providers(void)
 	g_assert_nonnull(strstr(run.stdout_data, "cursor         CLI"));
 	/* And the HTTP one is still distinct. */
 	g_assert_nonnull(strstr(run.stdout_data, "grok           HTTP"));
+	g_assert_nonnull(strstr(run.stdout_data, "pi             CLI"));
+	g_assert_nonnull(strstr(run.stdout_data, "copilot        CLI   (GitHub Copilot, an ACP preset)"));
+	g_assert_nonnull(strstr(run.stdout_data, "fx             CLI"));
 
+	run_clear(&run);
+}
+
+/* Every name the list shows can be chosen, a preset's included, and takes
+ * its model and effort where its command line has a place for them. */
+static void
+test_cli_presets(void)
+{
+	static const struct
+	{
+		const gchar *args[10];
+		const gchar *has;
+		const gchar *says;      /* on stderr, or NULL */
+	} cases[] = {
+		{ { "-p", "pi", "-m", "a/b", "--effort", "max", "--dry-run", "hi", NULL },
+		  "--mode json --model a/b --thinking xhigh", NULL },
+		{ { "-p", "copilot", "--effort", "high", "-m", "x", "--dry-run", "hi", NULL },
+		  "--acp --stdio --effort high", "takes no model" },
+		{ { "-p", "fx", "-m", "x", "--dry-run", "hi", NULL }, "acp --model x", NULL },
+		{ { "-p", "Kiro", "--dry-run", "hi", NULL }, "acp", NULL },
+		{ { "-p", "muse-code", "--dry-run", "hi", NULL }, "", NULL }
+	};
+	const gchar *wrong[] = { "-p", "copilott", "--dry-run", "hi", NULL };
+	const gchar *launch[] = { "-p", "copilot", "--launch-cmd", "hi", NULL };
+	Run run = { NULL, NULL, 0 };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		run_ai((const gchar **)cases[i].args, NULL, &run);
+		g_test_message("%s%s", run.stdout_data, run.stderr_data);
+		g_assert_cmpint(run.exit_status, ==, 0);
+		g_assert_nonnull(strstr(run.stdout_data, cases[i].has));
+		if (cases[i].says != NULL)
+			g_assert_nonnull(strstr(run.stderr_data, cases[i].says));
+		run_clear(&run);
+	}
+	run_ai(wrong, NULL, &run);
+	g_assert_cmpint(run.exit_status, ==, 2);
+	g_assert_nonnull(strstr(run.stderr_data, "unknown provider 'copilott'"));
+	run_clear(&run);
+	/* A preset has no native program this knows how to start. */
+	run_ai(launch, NULL, &run);
+	g_assert_cmpint(run.exit_status, ==, 2);
 	run_clear(&run);
 }
 
@@ -1386,6 +1433,7 @@ main(
 		return 0;
 	}
 
+	g_test_add_func("/ai-glib/ai-cli/presets", test_cli_presets);
 	g_test_add_func("/ai-glib/ai-cli/list-providers",
 	                test_cli_list_providers);
 	g_test_add_func("/ai-glib/ai-cli/media/validation", test_cli_video_validation);

@@ -1143,7 +1143,7 @@ replay_enter_sandbox(void)
 	/* Any of these would send a replay to a real CLI or a real account. */
 	static const gchar *const drop[] = {
 		"CLAUDE_CODE_PATH", "OPENCODE_PATH", "GROK_PATH", "AGY_PATH",
-		"CURSOR_AGENT_PATH", "CURSOR_PATH", "CODEX_PATH", "AI_ACP_COMMAND",
+		"CURSOR_AGENT_PATH", "CURSOR_PATH", "CODEX_PATH", "PI_PATH", "PI_CODING_AGENT_DIR", "AI_ACP_COMMAND",
 		"OPENAI_BASE_URL", "OLLAMA_HOST", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
 		"GROK_HOME", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY",
 		"GEMINI_API_KEY", "XAI_API_KEY", "GROK_API_KEY", "OLLAMA_API_KEY",

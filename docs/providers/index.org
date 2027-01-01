@@ -32,7 +32,11 @@ These implement =AiMediaGenerator= rather than =AiProvider=: no chat, a queued j
 | [[file:antigravity.org][Antigravity]]            | =AiAntigravityClient= | =AGY_PATH= (optional)        | gemini-4-neon-high              |
 | [[file:cursor.org][Cursor]]                  | =AiCursorClient=      | =CURSOR_AGENT_PATH= / =CURSOR_PATH= | auto                          |
 | [[file:codex-cli.org][Codex CLI]]                | =AiCodexCliClient=    | =CODEX_PATH= (optional)       | gpt-6-astra                        |
+| [[file:pi.org][Pi]]                           | =AiPiClient=          | =PI_PATH= (optional)          | default (Pi's own)                 |
 | [[file:acp.org][ACP agent]]                   | =AiAcpClient=         | =AI_ACP_COMMAND= (or =command=) | default (the agent's own)        |
+| [[file:acp-presets.org][Copilot, Kiro, Muse Code, fx]] | =AiAcpClient=  | none                          | default (the agent's own)          |
+
+A preset has a name (=copilot=, =kiro=, =muse-code=, =fx=) and no =AiProviderType=: its type is =AI_PROVIDER_ACP=. Work with names and both kinds are the same: =ai_provider_factory_list_names()=, =ai_provider_factory_resolve_name()=, =ai_provider_factory_new_with_model()= and, for what to store, =ai_provider_factory_dup_name()=. Which of them are installed and signed in is [[file:../provider-health.org][provider health]]; what their models can take is [[file:../models.org][the model catalog]].
 
 The two Claude Code variants drive the same =claude= CLI but differ in billing path: =AiClaudeCodeClient= uses =claude --print= (Agent SDK credits), while =AiClaudeTmuxClient= runs the interactive TUI inside an ephemeral tmux session and consumes the user's normal subscription budget. See [[file:claude-code-tmux.org]] for details.
 

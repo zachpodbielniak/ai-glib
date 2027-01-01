@@ -1,0 +1,55 @@
+#+title: ACP presets
+#+description: Copilot, Kiro, Muse Code and fx by name, and agents from the public ACP registry
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What a preset is
+A command line with a name. =AiAcpClient= ([[file:acp.org][acp.org]]) already runs any program that speaks the Agent Client Protocol; an =AiAcpPreset= says what the program is called, which variables it needs, how a person signs in and where it is documented. A preset's id is a provider name:
+
+#+begin_src c
+g_autoptr(GObject) agent = ai_provider_factory_new_from_string("copilot", config, &error);
+g_autofree gchar *name = ai_provider_factory_dup_name(agent);   /* "copilot", to store with a session */
+#+end_src
+
+Since 0.32.0.
+
+* The built-in ones
+| Id (aliases) | Command | Model, effort | Sign in | Source |
+|--------------+---------+---------------+---------+--------|
+| =copilot= (=github-copilot=, =github-copilot-cli=) | =copilot --acp --stdio= | none, =--effort= | =copilot login= | [[https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server][GitHub]] |
+| =kiro= (=kiro-cli=) | =kiro-cli acp= | =--model=, =--effort= | =kiro-cli login= | [[https://kiro.dev/docs/cli/acp/][Kiro]] |
+| =muse-code= (=muse=) | =muse acp=, =MUSE_EXPERIMENTAL_ACP=on= | none | =muse=, then follow it | [[https://dev.meta.ai/docs/muse-code][Meta]], and its entry in the ACP registry |
+| =fx= | =fx acp= | =--model=, =--effort= | =fx login= | [[https://fx.sh/docs/using-fx/acp][Vercel Labs]] |
+
+None of these programs was on the machine this was written on. The rows are from the pages named, and only a stand-in has been run.
+
+- *Model and effort* are part of the command line, because ACP has no stable request for either. =ai_provider_factory_new_with_model()= puts them there; to change one, build another client.
+- *Copilot:* ACP is a public preview. Pick the model in Copilot itself.
+- *Kiro:* a model or an effort keeps the server on its V2 engine; V3 refuses both flags.
+- *Muse Code:* the ACP mode is experimental and not in Meta's own pages.
+- *fx:* a JSON viewer has the same name. =AiProviderHealth= tells them apart by =--version=.
+
+* Names and defaults
+A preset has no =AiProviderType=: it is =AI_PROVIDER_ACP= with a command. So =ai_provider_factory_resolve_defaults()=, which answers with a type, does not know presets; =ai_provider_factory_resolve_name()= answers with a name and does. A preset cannot be the configured default provider yet, because =config.yaml='s =default_provider= is a type.
+
+* The public registry
+=ai_acp_registry_parse()=, =ai_acp_registry_load_async()= (a file) and =ai_acp_registry_fetch_async()= (a URL, =AI_ACP_REGISTRY_URL= by default) read the [[https://github.com/agentclientprotocol/registry][ACP registry]] format into presets. Nothing in ai-glib fetches it by itself, and reading it registers nothing: a host shows the list and calls =ai_acp_presets_register()= with the one a person picked.
+
+| Distribution | Command | Installing it |
+|--------------+---------+---------------|
+| =npx= | =npx --no -- <package> <args>= | =npm install -g <package>= |
+| =uvx= | =uvx --offline <package> <args>= | =uv tool install <package>= |
+| =binary= (for this machine) | the program's name, looked for on =PATH= | the archive's address and SHA-256 |
+
+=npx= and =uvx= would otherwise download a package and run it at the first turn. With these flags an agent nobody installed is an error. =ai_acp_preset_get_install_hint()= says how to install it; ai-glib does not.
+
+The document is bounded (4 MiB, 2000 agents). An entry with no build for this machine, or that is malformed, is left out and costs the others nothing. A registered preset cannot take the name of a provider or of a built-in preset.
+
+* Adding one
+One row in =AI_ACP_PRESETS= (=src/providers/ai-acp-preset.c=), from a page that documents the command, and if its sign-in can be read without acting, one row in =HEALTH_SPECS= (=src/core/ai-provider-health.c=).
+
+* Tests
+=tests/test-acp-preset.c=.

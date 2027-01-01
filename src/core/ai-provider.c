@@ -362,6 +362,8 @@ ai_provider_get_supported_efforts(
             efforts_add_range(levels, AI_EFFORT_LOW, AI_EFFORT_MAX);
             break;
         case AI_PROVIDER_GROK_BUILD:
+        case AI_PROVIDER_PI:
+            /* Both take max as another word for xhigh. */
             efforts_add_range(levels, AI_EFFORT_LOW, AI_EFFORT_XHIGH);
             break;
         case AI_PROVIDER_ANTIGRAVITY:

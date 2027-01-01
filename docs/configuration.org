@@ -62,16 +62,43 @@ updates:
   source-dir: /home/me/src/ai-glib
   run-tests: false
 
-# Keys (ai-tui, ai-gui); see keys.org
+# What ai-tui and ai-gui look like, take and allow; see keys.org
 ui:
+  permission-mode: supervised   # accept-edits, auto, full-access, plan
+  theme: catppuccin-mocha
   keymap: doom             # none (default), doom, emacs, vim
   which-key-delay: 0       # ms before the keys that may follow are listed
   bindings:
     - "C-c t = next-theme"
     - "normal: g r = retry"
+
+# When to say something to somebody who is looking elsewhere
+notifications:
+  needs-you: true          # each of the five kinds is on unless it is off here
+  finished: true
+  failed: true
+  limit-reset: true
+  pull-request: true
+  show-content: false      # true puts what was said on a lock screen too
+  command: [notify-send, -a, ai-glib]   # a program and its arguments, never a shell line
+
+# Who writes titles, branch names and commit messages; nobody unless set here
+text-generation:
+  provider: ollama
+  model: qwen3:8b
+  timeout: 20              # seconds, 1 to 600
+
+# Worktrees that are made for a session
+worktrees:
+  location: ~/trees        # default: beside the repository
+  branch-prefix: ai/
+  cleanup: off             # or a list of merged, idle, settled
+  idle-days: 14
 #+end_src
 
-All keys are optional. Missing keys are skipped (fall through to env vars / defaults).
+All keys are optional. Missing keys are skipped (fall through to env vars / defaults). A section whose keys are all commented out is fine, and so is a file of comments only.
+
+A key that is not in the list below is left alone, in case a newer version knows it. One that is, with a value it does not take, refuses the whole file: a typo must not read as "no preference". The program says so once on stderr, with the key, the value and what it takes.
 
 *** Loading a Custom Config File
 #+begin_src C
@@ -131,6 +158,13 @@ CLI providers (=AiClaudeCodeClient=, =AiClaudeTmuxClient=, =AiOpenCodeClient=, =
 | Cursor             | =CURSOR_AGENT_PATH=  | Override path to =cursor-agent= (wins)   |
 | Cursor             | =CURSOR_PATH=        | Fallback override if =CURSOR_AGENT_PATH= is unset |
 | Cursor             | =CURSOR_API_KEY=     | Optional API key for the Cursor Agent CLI |
+| Codex CLI          | =CODEX_PATH=         | Override path to =codex= executable      |
+| Pi                 | =PI_PATH=            | Override path to =pi= executable         |
+| ACP agent          | =AI_ACP_COMMAND=     | The agent's command line                 |
+
+Recording and tracing ([[file:tracing.org][tracing.org]]) are environment variables too: =AI_GLIB_WIRE_LOG= (a directory for redacted recordings), =AI_GLIB_TRACE= (=1= or a file) and =AI_GLIB_OTLP_ENDPOINT=.
+
+Files beside =config.yaml=: =models.yaml= ([[file:models.org][models.org]]) and =mcp.json= ([[file:mcp.org][mcp.org]]).
 
 For the Claude Code (=claude-code=) and Claude Code tmux (=claude-tmux=)
 providers, a model name beginning with =ollama/= routes the turn through
@@ -152,14 +186,68 @@ The =ai= and =ai-tui= frontends pass ="default"= for omitted provider/model opti
 
 =ai_config_get_app_provider(config, app)= and =ai_config_get_app_model(config, app)= read an app scope. Existing =ai_config_get_default_provider()= and =ai_config_get_default_model()= remain library-only. =ai_config_save_defaults(config, app, provider, model, &error)= saves only the selected pair to the user config; =app == NULL= targets the top-level library pair. Pass NULL for =model= to save the native choice. =ai --setup= provides the interactive interface, including confirmation and cancellation; see [[file:cli.org][the wizard input protocol]].
 
-=ai_simple_new()= and =ai_simple_new_with_config()= continue to use the library pair, not either application's settings. Configuration documents must be single YAML mappings with unambiguous scalar keys; recursive aliases, embedded NULs, and nesting deeper than 128 levels are rejected. Setup refuses to overwrite invalid documents. Unrelated YAML data is preserved when saving, but comments and formatting are not preserved.
+=ai_simple_new()= and =ai_simple_new_with_config()= continue to use the library pair, not either application's settings. Configuration documents must be single YAML mappings with unambiguous scalar keys; recursive aliases, embedded NULs, and nesting deeper than 128 levels are rejected. Setup refuses to overwrite invalid documents.
+
+A default provider can be an [[file:providers/acp-presets.org][ACP preset]] as well: =default_provider: copilot=. A preset has no =AiProviderType=, so =ai_config_get_default_provider()= and =ai_config_get_app_provider()= answer =AI_PROVIDER_ACP= for it, and the name is what =ai_config_dup_default_provider_name()= and =ai_config_dup_app_provider_name()= give. Choose with =ai_provider_factory_resolve_name()=: =ai_provider_factory_resolve_defaults()= works with types and refuses a preset. A preset that a program registered cannot be saved as the default, because the next start would not know it.
+
+** Settings by name
+Every setting with a fixed name is one row of =CONFIG_SETTINGS= in =src/core/ai-config.c=, and the loader, the checks and the save functions read that row.
+
+| Name | Takes | Unset means | In =apps.NAME= |
+|------+-------+-------------+----------------|
+| =default_provider= | a provider or preset | =claude= | its own, not inherited |
+| =default_model= | text | the provider's own | its own, not inherited |
+| =open-dashboard-on-load= | =true=, =false= | =false= | its own, not inherited |
+| =ui.permission-mode= | =supervised=, =accept-edits=, =auto=, =full-access=, =plan= | nobody chose; the provider's own settings decide | replaces the shared one |
+| =ui.theme= | a theme's name; only its form is checked | the frontend's default | replaces the shared one |
+| =ui.keymap= | =none=, =doom=, =emacs=, =vim= | =none= | replaces the shared one |
+| =ui.which-key-delay= | 0 to 60000 | 0 | replaces the shared one |
+| =ui.bindings= | a list of =SEQUENCE = ACTION= | none | added after the shared ones |
+| =updates.check=, =updates.run-tests= | =true=, =false= | =false= | no |
+| =updates.interval= | seconds | 14400 | no |
+| =updates.upstream=, =updates.source-dir= | text | found out | no |
+| =notifications.needs-you=, =.finished=, =.failed=, =.limit-reset=, =.pull-request= | =true=, =false= | =true= | no |
+| =notifications.show-content= | =true=, =false= | =false= | no |
+| =notifications.command= | a list: a program, then each argument | none is run | no |
+| =text-generation.provider= | a provider or preset, or =none= | nobody is asked | no |
+| =text-generation.model= | text | the provider's own | no |
+| =text-generation.timeout= | 1 to 600 | the generator's own | no |
+| =worktrees.location= | a path that starts with =/= or =~/= | beside the repository | no |
+| =worktrees.branch-prefix= | the start of a branch's name | =ai/= | no |
+| =worktrees.cleanup= | a list of =merged=, =idle=, =settled=, or =off= | off: nothing is removed | no |
+| =worktrees.idle-days= | 0 to 36500 | 14 | no |
+
+| Function | What it does |
+|----------+--------------|
+| =ai_config_save_settings(config, app, {"ui.theme=nord", NULL}, &error)= | writes these to the user's file, all or none |
+| =ai_config_save_setting_list(config, app, "notifications.command", items, &error)= | the same for a list |
+| =ai_config_set_setting()=, =ai_config_set_setting_list()= | in memory only, checked the same: a command-line option, a running program's menu |
+| =ai_config_get_permission_mode(config, app)=, =ai_config_get_theme(config, app)= | NULL when nobody chose |
+| =ai_config_get_notify(config, "finished")=, =ai_config_get_notify_show_content()=, =ai_config_dup_notify_command()= | =notifications:= |
+| =ai_config_get_text_generation_provider()=, =ai_config_get_text_generation_model()= | NULL to ask nobody |
+| =ai_config_dup_worktree_location()=, =ai_config_get_worktree_branch_prefix()=, =ai_config_dup_worktree_cleanup()=, =ai_config_get_worktree_idle_days()= | =worktrees:=; the location with =~/= written out |
+
+The properties =permission-mode= and =theme= are the shared ones.
+
+** Saving
+Every save function (=ai_config_save_settings()=, =_save_setting_list()=, =_save_defaults()=, =_save_default_provider()=, =_save_update_check()=, =_save_keymap()=, =_save_bindings()=) changes the keys it is given in =$XDG_CONFIG_HOME/ai-glib/config.yaml= and no other byte:
+
+- Comments, blank lines, order, quotes, flow style, CRLF line ends and keys this version does not know stay as they were typed. A new value keeps the quotes of the old one where they can hold it. A new key goes below the last one of its section, and a new section to the end of the file. In a list with an item to a line, the lines of the items that stay are not touched.
+- A file that says all of it already is not written at all.
+- A =config.yaml= that is a symbolic link, as GNU Stow makes, stays one: the file it leads to is changed.
+- The file is replaced atomically, with mode 0600. Two programs that save at once both get their key in.
+- A file that cannot be edited safely is not touched, and the error says what is in the way: it does not parse (with the line), a key is there twice, a value is not one its key takes, it is not UTF-8 or not a regular file, or the section is an anchor that is repeated elsewhere (=apps: &a= with =copy: *a=), where a change here would be one there too. An application that is itself an alias (=ai-tui: *ai=) gets a copy of its own on that line.
+
+How it is kept safe: the result is parsed again and compared with what was there, and unless exactly the one key differs nothing is written (=src/core/ai-yaml-edit.c=).
+
+They block on the disk. In a program with a main loop call them on a worker thread with an =AiConfig= of its own, as =ai_setup_plan_save_async()= does.
 
 ** Default Provider and Model Environment Variables
 The library default provider and model can be set via environment variables, which override top-level config file values but are overridden by programmatic =set_*()= calls. These variables do not override either application's defaults:
 
 | Variable                   | Description           | Example                                                                   |
 |----------------------------+-----------------------+---------------------------------------------------------------------------|
-| =AI_GLIB_DEFAULT_PROVIDER= | Default provider name | =ollama=, =claude=, =openai=, =gemini=, =grok=, =claude-code=, =claude-tmux=, =opencode=, =grok-build=, =antigravity= / =agy=, =cursor= |
+| =AI_GLIB_DEFAULT_PROVIDER= | Default provider name | =ollama=, =claude=, =openai=, =gemini=, =grok=, =claude-code=, =claude-tmux=, =opencode=, =grok-build=, =antigravity= / =agy=, =cursor=, =codex-cli=, =pi=, =acp=, or a preset |
 | =AI_GLIB_DEFAULT_MODEL=    | Default model name    | =qwen2.5:7b=, =claude-sonnet-5-6=                                  |
 
 #+begin_src sh
@@ -233,7 +321,7 @@ A profile that is not one of the four, a delay that is not a number, or an entry
 | =ai_config_save_keymap(config, app, keymap, &error)= | writes only that key to the user's file |
 | =ai_config_save_bindings(config, app, lines, &error)= | writes that section's whole list |
 
-The properties =keymap=, =bindings= and =which-key-delay= are the shared section. Saving keeps the rest of the file, but comments and formatting go, as with =ai_config_save_defaults()=. The save functions block on the disk.
+The properties =keymap=, =bindings= and =which-key-delay= are the shared section. See [[*Saving][Saving]] for what a save leaves alone.
 
 ** Validation
 Validate configuration before making requests:
