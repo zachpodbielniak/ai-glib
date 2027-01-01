@@ -9,8 +9,10 @@
  * codex answers `model/list` on `codex app-server` (its schema is what
  * `codex app-server generate-json-schema` writes; checked against codex
  * 0.163.0, signed out).  grok prints `grok models` (checked against grok
- * 1.0.122).  Neither runs a model, and neither is started in a project, so
- * no project's configuration, hooks or MCP servers are read.
+ * 1.0.122).  pi prints a table with each model's sizes (checked against pi
+ * 0.73.1), of which its client's list_models keeps only the names.  None
+ * runs a model, and none is started in a project, so no project's
+ * configuration, hooks or MCP servers are read.
  */
 
 #include "config.h"
@@ -25,6 +27,7 @@
 #include "core/ai-probe-private.h"
 #include "providers/ai-codex-cli-client.h"
 #include "providers/ai-grok-build-client.h"
+#include "providers/ai-pi-client.h"
 
 /* The id of the model/list request; 1 is the handshake. */
 #define CODEX_LIST_ID (2)
@@ -35,13 +38,27 @@ static const gchar codex_questions[] =
 	"{\"method\":\"initialized\"}\n"
 	"{\"id\":2,\"method\":\"model/list\",\"params\":{\"limit\":200}}\n";
 
+typedef enum
+{
+	LIVE_CODEX,
+	LIVE_GROK,
+	LIVE_PI
+} LiveKind;
+
+/* What each is asked, after the program's name. */
+static const gchar * const live_args[][4] = {
+	{ "app-server", NULL },
+	{ "models", NULL },
+	{ "--list-models", "--offline", "--no-extensions", NULL }
+};
+
 typedef struct
 {
 	GSubprocessLauncher *launcher;
 	gchar               *explicit_path;
 	gchar               *name;
 	guint                timeout_ms;
-	gboolean             codex;
+	LiveKind             kind;
 } LiveJob;
 
 static void
@@ -86,6 +103,81 @@ ai_model_live_parse_grok(const gchar *text)
 			continue;
 		info = ai_model_info_new_internal("grok-build", line, AI_MODEL_ORIGIN_LIVE);
 		info->is_default = end != NULL && strstr(end, "(default)") != NULL;
+		g_ptr_array_add(models, info);
+	}
+
+	return models;
+}
+
+/* "144K", "1M", "1.05M", "8192": what pi prints for a number of tokens. */
+static gint64
+short_tokens(const gchar *text)
+{
+	gchar *end = NULL;
+	gdouble value = g_ascii_strtod(text, &end);
+
+	if (end == text || !(value > 0.0) || value > 1e6)
+		return 0;
+	if (g_str_equal(end, "K"))
+		return (gint64)(value * 1000.0 + 0.5);
+	if (g_str_equal(end, "M"))
+		return (gint64)(value * 1000000.0 + 0.5);
+
+	return *end == '\0' ? (gint64)value : 0;
+}
+
+/* The columns of a line, without the empty ones between two blanks. */
+static GPtrArray *
+split_columns(const gchar *line)
+{
+	GPtrArray *columns = g_ptr_array_new_with_free_func(g_free);
+	g_auto(GStrv) parts = g_strsplit_set(line, " \t\r", -1);
+	guint i;
+
+	for (i = 0; parts[i] != NULL; i++)
+		if (parts[i][0] != '\0')
+			g_ptr_array_add(columns, g_strdup(parts[i]));
+
+	return columns;
+}
+
+/*
+ * provider  model  context  max-out  thinking  images, under a heading with
+ * those words; what comes before the heading is not the table.
+ */
+GPtrArray *
+ai_model_live_parse_pi(const gchar *text)
+{
+	GPtrArray *models = new_models();
+	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+	gboolean in_table = FALSE;
+	guint i;
+
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		g_autoptr(GPtrArray) columns = split_columns(lines[i]);
+		g_autofree gchar *id = NULL;
+		AiModelInfo *info;
+
+		if (columns->len < 6)
+			continue;
+		if (!in_table)
+		{
+			in_table = g_str_equal(g_ptr_array_index(columns, 0), "provider") &&
+			           g_str_equal(g_ptr_array_index(columns, 1), "model") &&
+			           g_str_equal(g_ptr_array_index(columns, 2), "context") &&
+			           g_str_equal(g_ptr_array_index(columns, 3), "max-out") &&
+			           g_str_equal(g_ptr_array_index(columns, 5), "images");
+			continue;
+		}
+		id = g_strconcat(g_ptr_array_index(columns, 0), "/",
+		                 (const gchar *)g_ptr_array_index(columns, 1), NULL);
+		info = ai_model_info_new_internal("pi", id, AI_MODEL_ORIGIN_LIVE);
+		info->context_window = short_tokens(g_ptr_array_index(columns, 2));
+		info->max_output = short_tokens(g_ptr_array_index(columns, 3));
+		info->input = g_strsplit(
+			g_str_equal(g_ptr_array_index(columns, 5), "yes") ? "text image" : "text",
+			" ", -1);
 		g_ptr_array_add(models, info);
 	}
 
@@ -217,15 +309,15 @@ codex_answered(const GString *out, gpointer user_data)
 static void
 live_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
 {
-	static const gchar * const codex_args[] = { "app-server", NULL };
-	static const gchar * const grok_args[] = { "models", NULL };
 	LiveJob *job = data;
 	g_auto(AiProbeResult) result = { 0 };
 	g_autofree gchar *path = NULL;
-	const gchar *argv[3];
+	const gchar *argv[G_N_ELEMENTS(live_args[0]) + 1];
+	gboolean codex = job->kind == LIVE_CODEX;
 	GPtrArray *models;
 	GError *error = NULL;
 	gsize scanned = 0;
+	guint i;
 
 	(void)source;
 
@@ -237,10 +329,10 @@ live_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
 		return;
 	}
 	argv[0] = path;
-	argv[1] = job->codex ? codex_args[0] : grok_args[0];
-	argv[2] = NULL;
-	if (!ai_probe_run(job->launcher, argv, job->codex ? codex_questions : NULL,
-	                  job->codex ? codex_answered : NULL, &scanned,
+	for (i = 0; i < G_N_ELEMENTS(live_args[0]); i++)
+		argv[i + 1] = live_args[job->kind][i];
+	if (!ai_probe_run(job->launcher, argv, codex ? codex_questions : NULL,
+	                  codex ? codex_answered : NULL, &scanned,
 	                  job->timeout_ms, cancellable, &result, &error))
 	{
 		g_task_return_error(task, error);
@@ -255,8 +347,14 @@ live_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
 		return;
 	}
 
-	models = job->codex ? ai_model_live_parse_codex(result.out, &error)
-	                    : ai_model_live_parse_grok(result.out);
+	if (codex)
+		models = ai_model_live_parse_codex(result.out, &error);
+	else if (job->kind == LIVE_GROK)
+		models = ai_model_live_parse_grok(result.out);
+	else
+		/* On stderr, unless it is a terminal it prints to. */
+		models = ai_model_live_parse_pi(result.out[0] != '\0' ? result.out
+		                                                       : result.err);
 	if (models != NULL && models->len == 0)
 	{
 		g_ptr_array_unref(models);
@@ -273,7 +371,8 @@ live_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
 gboolean
 ai_model_live_supported(AiCliClient *client)
 {
-	return AI_IS_CODEX_CLI_CLIENT(client) || AI_IS_GROK_BUILD_CLIENT(client);
+	return AI_IS_CODEX_CLI_CLIENT(client) || AI_IS_GROK_BUILD_CLIENT(client) ||
+	       AI_IS_PI_CLIENT(client);
 }
 
 void
@@ -289,10 +388,11 @@ ai_model_live_list_async(
 	GError *error = NULL;
 
 	/* The client is read here; the worker gets copies. */
-	job->codex = AI_IS_CODEX_CLI_CLIENT(client);
+	job->kind = AI_IS_CODEX_CLI_CLIENT(client) ? LIVE_CODEX
+		: AI_IS_GROK_BUILD_CLIENT(client) ? LIVE_GROK : LIVE_PI;
 	job->timeout_ms = timeout_ms;
 	job->launcher = ai_cli_client_create_launcher(client,
-		(job->codex ? G_SUBPROCESS_FLAGS_STDIN_PIPE : 0) |
+		(job->kind == LIVE_CODEX ? G_SUBPROCESS_FLAGS_STDIN_PIPE : 0) |
 		G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
 	g_subprocess_launcher_set_cwd(job->launcher, "/");
 	g_task_set_task_data(task, job, live_job_free);

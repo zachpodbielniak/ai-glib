@@ -369,7 +369,7 @@ static void
 test_child_lists(void)
 {
 	g_autofree gchar *program = test_sandbox_program("pi",
-		"echo 'provider  model  context'\necho 'openai  gpt-6-luna  1M'");
+		"{ echo 'Warning: x'; echo 'provider  model  context'\necho 'openai  gpt-6-luna  1M'; } >&2");
 	g_autoptr(AiPiClient) client = ai_pi_client_new();
 	g_autoptr(GError) error = NULL;
 	TestWait wait = { NULL, NULL, 0 };

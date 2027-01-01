@@ -118,7 +118,7 @@ static const Case CASES[] = {
 	  AI_HEALTH_OK, AI_TRI_TRUE, "b@example.org", NULL },
 	{ "cursor", "cursor-agent", "2026.08.25-abc", "echo 'Not logged in'; exit 1",
 	  AI_HEALTH_ERROR, AI_TRI_FALSE, NULL, "cursor-agent login" },
-	{ "pi", "pi", "0.73.1", "echo 'provider  model'; echo 'openai  x'",
+	{ "pi", "pi", "0.73.1", "{ echo 'provider  model'; echo 'openai  x'; } >&2",
 	  AI_HEALTH_OK, AI_TRI_TRUE, NULL, NULL },
 	{ "pi", "pi", "0.73.1", "echo 'No models available. Use /login'",
 	  AI_HEALTH_ERROR, AI_TRI_FALSE, NULL, "pi" },

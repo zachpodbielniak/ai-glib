@@ -456,6 +456,10 @@ cache_to_json(GHashTable *lists)
 			add_words(builder, "efforts", info->efforts);
 			add_text(builder, "default-effort", info->default_effort);
 			add_text(builder, "replacement", info->replacement);
+			json_builder_set_member_name(builder, "context-window");
+			json_builder_add_int_value(builder, info->context_window);
+			json_builder_set_member_name(builder, "max-output");
+			json_builder_add_int_value(builder, info->max_output);
 			json_builder_set_member_name(builder, "default");
 			json_builder_add_boolean_value(builder, info->is_default);
 			json_builder_end_object(builder);
@@ -547,6 +551,8 @@ cache_from_json(const gchar *text, gsize length)
 				g_strdup(ai_json_get_string(entry, "default-effort", NULL));
 			info->replacement =
 				g_strdup(ai_json_get_string(entry, "replacement", NULL));
+			info->context_window = MAX(0, ai_json_get_int(entry, "context-window", 0));
+			info->max_output = MAX(0, ai_json_get_int(entry, "max-output", 0));
 			info->is_default = ai_json_get_boolean(entry, "default", FALSE);
 			g_ptr_array_add(live->models, info);
 		}
@@ -1470,7 +1476,6 @@ lists_live(AiProviderType type)
 		case AI_PROVIDER_GROK:
 		case AI_PROVIDER_OLLAMA:
 		case AI_PROVIDER_OPENCODE:
-		case AI_PROVIDER_PI:
 			return TRUE;
 		default:
 			return FALSE;
@@ -1604,8 +1609,8 @@ on_provider_listed(GObject *source, GAsyncResult *result, gpointer user_data)
  * the network or start the provider's program; it never runs a model.  It
  * is given thirty seconds.
  *
- * Codex is asked over `codex app-server` (`model/list`) and Grok Build with
- * `grok models`; every other provider through ai_provider_list_models_async().
+ * Codex is asked over `codex app-server` (`model/list`), Grok Build with
+ * `grok models` and Pi with `pi --list-models`; every other provider through ai_provider_list_models_async().
  * Some of those answer from a list of their own, which adds models and does
  * not say that one is gone: ai_model_info_get_listed() stays unknown for
  * what it lacks.

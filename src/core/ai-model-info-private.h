@@ -68,8 +68,8 @@ ai_model_info_merge_internal(
 
 /*
  * Model lists this library reads for itself, because the client's own
- * list_models is a fixed one: codex's app-server `model/list` and
- * `grok models`.
+ * list_models is a fixed one or says less than the program does: codex's
+ * app-server `model/list`, `grok models` and `pi --list-models`.
  */
 gboolean
 ai_model_live_supported(AiCliClient *client);
@@ -91,7 +91,10 @@ ai_model_live_list_finish(
 	GError       **error
 );
 
-/* The two parsers, for tests. */
+/* The parsers, for tests. */
+GPtrArray *
+ai_model_live_parse_pi(const gchar *text);
+
 GPtrArray *
 ai_model_live_parse_grok(const gchar *text);
 

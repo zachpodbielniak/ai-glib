@@ -1047,14 +1047,12 @@ on_models_read(GObject *source, GAsyncResult *result, gpointer user_data)
 	{
 		g_task_return_error(task,
 			ai_cli_client_new_exit_error(G_SUBPROCESS(source),
-			                             AI_ERROR_CLI_EXECUTION, err, NULL));
+			                             AI_ERROR_CLI_EXECUTION, err, out));
 		return;
 	}
 
-	/* pi 0.73.1 prints the table on stdout; take stderr when that is empty. */
-	g_task_return_pointer(task,
-		ai_pi_client_parse_model_table(out != NULL && out[0] != '\0' ? out : err),
-		free_string_list);
+	g_task_return_pointer(task, ai_pi_client_parse_model_table(out),
+	                      free_string_list);
 }
 
 static gchar **
@@ -1122,10 +1120,11 @@ on_models_prepared(GObject *source, GAsyncResult *result, gpointer user_data)
 
 	argv = ai_cli_client_prepare_launch_finish(AI_CLI_CLIENT(source), result,
 	                                           &input, &error);
+	/* Without a terminal pi prints the table on stderr (0.73.1). */
 	if (argv != NULL)
 		child = ai_cli_client_spawn(AI_CLI_CLIENT(source),
 			(const gchar * const *)argv,
-			G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+			G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE,
 			&error);
 	if (child == NULL)
 	{

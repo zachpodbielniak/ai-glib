@@ -498,6 +498,32 @@ test_grok_list(void)
 	g_assert_cmpint(ai_model_info_get_listed(gone), ==, AI_TRI_FALSE);
 }
 
+/* Pi states sizes, and a reseller's are its own. */
+static void
+test_pi_list(void)
+{
+	g_autofree gchar *program = test_sandbox_program("pi",
+		"{ echo 'Warning: provider model'\n"
+		"echo 'provider        model            context  max-out  thinking  images'\n"
+		"echo 'github-copilot  claude-opus-4.7  144K     64K      yes       yes   '\n"
+		"echo 'openai          gpt-6-luna       1.05M    128K     yes       no'\n"
+		"echo 'odd             x                lots     -3K      no        no'; } >&2");
+	g_autoptr(AiModelCatalog) catalog = quiet_catalog();
+	g_autoptr(AiPiClient) client = ai_pi_client_new();
+	g_autoptr(AiModelInfo) info = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(refresh(catalog, client, 0, &error));
+	g_assert_no_error(error);
+	info = ai_model_catalog_lookup(catalog, "pi", "github-copilot/claude-opus-4.7");
+	g_assert_cmpint(ai_model_info_get_context_window(info), ==, 144000);
+	g_assert_cmpint(ai_model_info_get_max_output(info), ==, 64000);
+	g_assert_cmpint(ai_model_info_takes_input(info, "image"), ==, AI_TRI_TRUE);
+	g_assert_cmpint(ai_model_catalog_get_context_window(catalog, "pi", "openai/gpt-6-luna"),
+	                ==, 1050000);
+	g_assert_cmpint(ai_model_catalog_get_context_window(catalog, "pi", "odd/x"), ==, 0);
+}
+
 /* A list written into a client cannot say that a model is gone. */
 static void
 test_static_list(void)
@@ -557,6 +583,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/model-catalog/live/codex", test_codex_list);
 	g_test_add_func("/model-catalog/live/codex-refuses", test_codex_refuses);
 	g_test_add_func("/model-catalog/live/grok", test_grok_list);
+	g_test_add_func("/model-catalog/live/pi", test_pi_list);
 	g_test_add_func("/model-catalog/live/static", test_static_list);
 	g_test_add_func("/model-catalog/live/cancel", test_cancel);
 	status = g_test_run();

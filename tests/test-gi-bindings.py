@@ -720,6 +720,51 @@ def main():
     job.set_output(None)
     assert job.get_output() is None
 
+    # The model catalog, its boxed entries and its tri-state answers.
+    catalog = AiGlib.ModelCatalog(installed_file=None, admin_file=None,
+                                  user_file=None, cache_file=None)
+    assert catalog.add_data("models:\n  - id: mine\n    providers: [ollama]\n"
+                            "    context-window: 4096\n", -1)
+    mine = catalog.lookup("ollama", "mine")
+    assert mine.get_context_window() == 4096
+    assert mine.get_listed() == AiGlib.TriState.UNSET
+    assert mine.takes_input("image") == AiGlib.TriState.UNSET
+    assert catalog.lookup("ollama", "nobody") is None
+    opus = [m for m in catalog.list("claude-code", False) if "opus" in (m.get_aliases() or [])]
+    assert len(opus) == 1 and "max" in opus[0].get_efforts()
+    assert catalog.get_context_window("claude-code", "opus") == opus[0].get_context_window()
+
+    # ACP presets are provider names; a registry document becomes presets.
+    agent = AiGlib.provider_factory_new_with_model("fx", "m", None, None)
+    assert AiGlib.provider_factory_dup_name(agent) == "fx"
+    assert agent.dup_argv() == ["fx", "acp", "--model", "m"]
+    found = AiGlib.acp_registry_parse(json.dumps({"agents": [
+        {"id": "boxed", "name": "Boxed", "distribution": {"uvx": {"package": "boxed"}}}]}), -1)
+    assert [p.get_id() for p in found] == ["boxed"]
+    assert AiGlib.acp_presets_register(found[0])
+    assert "boxed" in AiGlib.provider_factory_list_names()
+    assert AiGlib.acp_presets_unregister("boxed")
+
+    # A health check, awaited on the loop, and a setup plan fed with it.
+    missing = AiGlib.PiClient(executable_path=os.path.join(gi_home.name, "no-pi"))
+    loop = GLib.MainLoop()
+    answers = []
+    def checked(_source, result):
+        answers.append(AiGlib.ProviderHealth.check_finish(result))
+        loop.quit()
+    AiGlib.ProviderHealth.check_async(missing, 1000, None, checked)
+    loop.run()
+    health = answers[0]
+    assert health.get_state() == AiGlib.HealthState.ERROR
+    assert health.get_installed() == AiGlib.TriState.FALSE
+    assert health.get_fix_command()
+    plan = AiGlib.SetupPlan.new(catalog)
+    plan.set_health(answers)
+    choices = plan.list_choices(AiGlib.SetupStep.PROVIDER)
+    assert [c.get_value() for c in choices] == ["pi"]
+    assert plan.choose(AiGlib.SetupStep.PROVIDER, "pi")
+    assert "Provider: pi" in plan.dup_summary()
+
     print("PASS: all GI binding smoke checks succeeded")
     print(f"  PyGObject {gi.__version__}, AiGlib 1.0 loaded from"
           f" {AiGlib.__path__ if hasattr(AiGlib, '__path__') else '(typelib)'}")

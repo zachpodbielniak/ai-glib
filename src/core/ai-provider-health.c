@@ -751,13 +751,19 @@ parse_cursor_status(const AiProbeResult *result, AiProviderHealth *health)
 	}
 }
 
-/* Pi lists only the models it has a login or a key for. */
+/*
+ * Pi lists only the models it has a login or a key for -- on stderr, when
+ * stdout is no terminal.
+ */
 static void
 parse_pi_status(const AiProbeResult *result, AiProviderHealth *health)
 {
 	if (after_prefix(result, "No models available") != NULL)
 		health->signed_in = AI_TRI_FALSE;
-	else if (result->status == 0 && g_str_has_prefix(result->out, "provider "))
+	else if (result->status == 0 &&
+	         (g_str_has_prefix(result->out, "provider ") ||
+	          after_prefix(result, "\nprovider ") != NULL ||
+	          g_str_has_prefix(result->err, "provider ")))
 		health->signed_in = AI_TRI_TRUE;
 }
 
