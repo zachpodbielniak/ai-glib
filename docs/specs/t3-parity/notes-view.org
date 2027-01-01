@@ -61,6 +61,9 @@ Every =AiViewTextBlock= in both frontends now has tables, nested and numbered li
 - Themes from files (=AiUserTheme=, =AiThemeRegistry=): ai-glib's YAML, base16/base24, VS Code. Seven new built-in palettes and three installed ones.
 - =AiAttachment=, =AiAttachmentStore=, =AiDocumentContent=; =ai_secret_scan()=, =ai_secret_redact()=, =AiSecretVault=.
 
+* One edit outside this stream's files
+=tests/test-ai-tui.c=, =test_themes_and_resizing=: it walks the whole theme cycle by name, so the seven new palettes had to be added to its list. Nothing else in that file changed.
+
 * Limits
 - Inline markup does not cross a line. A bold run over two lines stays as written.
 - Code indented by four spaces without a fence is a paragraph. Reference links need their definition in the same block.
