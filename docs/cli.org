@@ -184,16 +184,17 @@ registry cannot be read, 2 for a usage error. A prompt that is literally
 CLI chat and media runs default to =process-timeout-ms=0= in =ai= and in the library: nothing terminates a turn at thirty minutes. Set a positive number of milliseconds with =--set process-timeout-ms=600000= to impose a ten-minute deadline. Cancellation remains available. HTTP timeouts, native CLI limits, tmux-specific timeouts and usage/history report deadlines are separate controls. Antigravity emits =--print-timeout 168h= while the deadline is disabled, because =agy= otherwise stops at five minutes.
 
 ** Defaults Setup
-Run =ai --setup= to display current defaults and update one scope. Run it again to update another. It writes =~/.config/ai-glib/config.yaml= (or =$XDG_CONFIG_HOME/ai-glib/config.yaml=) only after confirmation. Existing provider settings and other scopes remain intact. Wizard prompts are on stdout; save errors are on stderr.
+Run =ai --setup= to display current defaults and update one scope. Run it again to update another. It writes =~/.config/ai-glib/config.yaml= (or =$XDG_CONFIG_HOME/ai-glib/config.yaml=) only after confirmation. Only the keys of that scope change: comments, order and every other key stay as they are ([[file:configuration.org::*Saving][how]]). Wizard prompts are on stdout; save errors are on stderr.
 
 The line-oriented protocol accepts piped input:
 
-1. =Scope:= accepts =1= for ai, =2= for ai-tui, =3= for library, =4= for background update checks.
-2. For scopes 1–3, =Provider:= accepts a number from the displayed =AiProviderType= enum-order menu (currently =6= is claude-code, =7= opencode, =9= grok-build).
+1. =Scope:= accepts =1= for ai, =2= for ai-tui, =3= for library, =4= for background update checks, =5= for the permission mode, keys and theme of every application.
+2. For scopes 1–3, =Provider:= accepts a number from the displayed menu: the =AiProviderType= values in their order (currently =6= is claude-code, =7= opencode, =9= grok-build), then the ACP presets.
 3. =Model:= accepts =1= for native default, =2= for manual entry, or =3= onward for a displayed model.
 4. Only manual entry asks =Model ID:=; enter a nonempty UTF-8 ID. The literal =default= is reserved.
 5. =Save? [y/N]:= accepts =y= or =yes= (case-insensitive) to save; blank, =n= or =no= cancels.
 6. Scope =4= asks =Enable background update checks? [y/N]:=. =y= or =yes= writes =updates.check: true=. Blank, =n= or =no= writes =updates.check: false=. =q=, =cancel= or EOF writes nothing. Provider and model keys are not touched.
+7. Scope =5= asks =Choice:= three times, for =ui.permission-mode=, =ui.keymap= and =ui.theme=. =1= leaves that one as it is and the rest are the displayed choices. Then =Save? [y/N]:=, unless all three were left.
 
 At every prompt, =q=, =cancel= (case-insensitive), or EOF cancels without writing. Every answer must end with a newline; EOF also cancels an unterminated answer. Invalid menu numbers and invalid confirmation answers retry the same prompt. Cancellation exits successfully; save errors exit 1.
 
@@ -242,6 +243,8 @@ These are the base commands; model, effort, permission, session and other suppor
 | =cursor= | =cursor-agent= | =cursor-agent --print= |
 | =codex-cli=, =codex= | =codex= | =codex exec= |
 
+ACP presets and =acp= have no native mode here and are refused. Pi has no =--=, so a prompt that begins with =-= or =@= gets a space in front.
+
 Only in launch modes, =claude= (normally the HTTP provider) selects Claude Code, and =claude-tmux= opens Claude directly without tmux automation. Other HTTP providers are rejected; use their CLI provider name where available, such as =grok-build=. The =ollama/MODEL= Claude transport continues to use =ollama launch claude --model MODEL -- ...=.
 
 OpenCode interactive prompts use =--prompt= because its positional argument is a project directory. Antigravity interactive prompts use =--prompt-interactive=. Its =--print= consumes a value; without a supplied prompt the printed command uses =--print="$(cat)"=, reading stdin when the command is subsequently executed. Shell command substitution strips trailing newlines. Codex print mode uses =-= to read stdin. Explicit argv prompts remain subject to OS argument-length limits; use native stdin where supported for large inputs.
@@ -249,7 +252,7 @@ OpenCode interactive prompts use =--prompt= because its positional argument is a
 *** Defaults and Options
 Each app resolves its own =default= provider/model exactly as in normal mode, before launch-only provider mapping. =ai= uses =apps.ai=; =ai-tui= uses =apps.ai-tui=; neither inherits library defaults. =--set= is applied to the mapped CLI object after dedicated options, so =ai --launch -p claude --set agent=reviewer= configures Claude Code rather than the HTTP client. Without a saved model, the wrapper's built-in model is used.
 
-Executable overrides retain their normal precedence: =executable-path=, then =CLAUDE_CODE_PATH= / =OPENCODE_PATH= / =GROK_PATH= / =AGY_PATH= / =CURSOR_AGENT_PATH= (then =CURSOR_PATH=) / =CODEX_PATH=, then PATH. Ollama transport honors =OLLAMA_PATH=. =--set working-directory= changes the native process's directory. =--continue= and =--set session-id= use native resume flags; explicit session IDs win. =--skip-permissions= uses the native bypass option; bypass is never enabled merely because launch is requested.
+Executable overrides retain their normal precedence: =executable-path=, then =CLAUDE_CODE_PATH= / =OPENCODE_PATH= / =GROK_PATH= / =AGY_PATH= / =CURSOR_AGENT_PATH= (then =CURSOR_PATH=) / =CODEX_PATH= / =PI_PATH=, then PATH. Ollama transport honors =OLLAMA_PATH=. =--set working-directory= changes the native process's directory. =--continue= and =--set session-id= use native resume flags; explicit session IDs win. =--skip-permissions= uses the native bypass option; bypass is never enabled merely because launch is requested.
 
 Only options with native equivalents are forwarded. Examples include model, agent, native system prompts, effort, permissions, sandbox, directories, and session selection. Unsupported nondefault provider properties fail instead of silently disappearing. OpenCode interactive mode has no effort flag (its print mode accepts =--variant=); Cursor effort is encoded in its model ID. Native system-prompt overrides are supported for Claude, Grok Build, and Codex, not OpenCode, Antigravity, or Cursor. JSON schemas are refused because these modes request ordinary text output.
 
@@ -274,7 +277,12 @@ Providers:
   cursor         CLI
   codex-cli      CLI
   acp            CLI   (agent command: --set command="..." or AI_ACP_COMMAND)
+  pi             CLI
+  copilot        CLI   (GitHub Copilot, an ACP preset)
+  ...
 #+end_example
+
+Any of these goes after =-p=. An [[file:providers/acp-presets.org][ACP preset]] takes its model and effort on the agent's command line; =ai= says so when the agent has no place for one.
 
 A one-shot chat (HTTP provider):
 #+begin_example

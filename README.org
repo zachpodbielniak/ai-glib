@@ -5,7 +5,13 @@ A GLib/GObject-based C library for interacting with AI providers.
 - *Media jobs*: =AiMediaGenerator= submits, polls, prices, cancels and downloads queued image and video jobs; =AiHiggsfieldClient= implements it for Higgsfield's hosted API (see [[file:docs/providers/higgsfield.org][guide]]) =AiComfyuiClient= for a self-hosted ComfyUI running your own workflow (see [[file:docs/providers/comfyui.org][guide]]), =AiMeshyClient= for Meshy's 3D models, rigging and animation (see [[file:docs/providers/meshy.org][guide]]) and =AiPixellabClient= for PixelLab's pixel-art sprites, characters and tilesets (see [[file:docs/providers/pixellab.org][guide]])
 - *Typed decisions*: TypeSafe Jev, Ollama decision models and Laya through =AiDecider=, =ai decide= and =/decide= in ai-tui and ai-gui; no bundled weights (see [[file:docs/decisions.org][guide]])
 - *Benchmarks*: =ai benchmark= and =AiBenchmark= compare providers, models and decision models (Jev against local Ollama) on latency, accuracy, calibration and tokens, from a YAML suite or one command (see [[file:docs/benchmark.org][guide]])
-- *Multiple Providers*: Claude, OpenAI, Gemini, Grok, Ollama, Claude Code (CLI + tmux), OpenCode, Grok Build, Antigravity (=agy=), Cursor (=cursor-agent=), [[file:docs/providers/codex-cli.org][Codex CLI]] (=codex exec=), [[file:docs/providers/acp.org][any ACP agent]] (Agent Client Protocol over stdio)
+- *Multiple Providers*: Claude, OpenAI, Gemini, Grok, Ollama, Claude Code (CLI + tmux), OpenCode, Grok Build, Antigravity (=agy=), Cursor (=cursor-agent=), [[file:docs/providers/codex-cli.org][Codex CLI]] (=codex exec=), [[file:docs/providers/pi.org][Pi]] (=pi=), [[file:docs/providers/acp.org][any ACP agent]] (Agent Client Protocol over stdio), with [[file:docs/providers/acp-presets.org][presets]] for GitHub Copilot, Kiro, Muse Code and fx
+- *Provider health*: what is installed, signed in and reachable, and the command that fixes it, without a login or a model call (see [[file:docs/provider-health.org][docs/provider-health.org]])
+- *Model catalog*: context windows, output limits, efforts and status of each provider's models, from a dated table, your own file and the provider's list (see [[file:docs/models.org][docs/models.org]])
+- *MCP servers for every provider*: the servers of =ai-glib/mcp.json= and a project's =.mcp.json= become tools of the HTTP providers too, with approval per project, =tool_search=, and MCP Apps (see [[file:docs/mcp.org][docs/mcp.org]])
+- *Keys*: Emacs-style key sequences, =doom=, =emacs= and =vim= profiles, which-key and a fuzzy minibuffer, as a toolkit-free library (see [[file:docs/keys.org][docs/keys.org]])
+- *Record, replay and time*: =ai trace= records what a provider exchanges, redacted, plays it back through the real provider, and shows where a turn's time went (see [[file:docs/tracing.org][docs/tracing.org]])
+- *A configuration you can comment*: saving a setting changes that key and no other byte of =config.yaml= (see [[file:docs/configuration.org::*Saving][docs/configuration.org]])
 - *Ollama transport*: route the Claude Code providers through =ollama launch claude= with an =ollama/<model>= model id
 - *GObject-based*: Full GObject type system integration
 - *Async Support*: Non-blocking operations via GAsyncResult/GTask
@@ -134,6 +140,8 @@ int main(void)
 | =OLLAMA_PATH=       | Claude Code | Override path to the =ollama= launcher (=ollama/= models) |
 | =CODEX_PATH=        | Codex CLI   | Override path to the =codex= executable             |
 | =GROK_PATH=         | Grok Build  | Override path to the =grok= executable              |
+| =PI_PATH=           | Pi          | Override path to the =pi= executable                |
+| =AI_ACP_COMMAND=    | ACP agent   | The agent's command line                            |
 
 ** Documentation
 See the [[file:docs/]] directory for full documentation:
@@ -145,6 +153,10 @@ See the [[file:docs/]] directory for full documentation:
 - [[file:docs/commands.org][Authoring commands, skills and agents]]
 - [[file:docs/tools.org][The built-in tools]]
 - [[file:docs/projects.org][Projects]]
+- [[file:docs/keys.org][Keys and the minibuffer]]
+- [[file:docs/mcp.org][MCP]]
+- [[file:docs/models.org][Models]] and [[file:docs/provider-health.org][provider health]]
+- [[file:docs/testing.org][Testing]] and [[file:docs/tracing.org][tracing]]
 - [[file:docs/herdr.org][Native herdr integration]]
 - [[file:docs/api-reference/][API Reference]]
 - [[file:docs/examples/][Examples]]

@@ -64,6 +64,7 @@ struct _AiPiClient
 	/* What the run being read has said so far. */
 	gchar        *last_error;
 	AiStopReason  attempt_stop;
+	gboolean      started;             /* this run said that it began */
 	gboolean      message_streamed;
 	gint64        input_tokens;
 	gint64        output_tokens;
@@ -345,6 +346,7 @@ pi_run_reset(AiPiClient *self)
 {
 	g_clear_pointer(&self->last_error, g_free);
 	self->attempt_stop = AI_STOP_REASON_NONE;
+	self->started = FALSE;
 	self->message_streamed = FALSE;
 	self->input_tokens = 0;
 	self->output_tokens = 0;
@@ -632,7 +634,10 @@ ai_pi_client_parse_stream_events(
 	else if (g_str_equal(type, "agent_start"))
 	{
 		ai_response_set_stop_reason(response, AI_STOP_REASON_NONE);
-		g_ptr_array_add(events, ai_event_new(AI_EVENT_STREAM_START));
+		/* A retry starts Pi's agent again, and not the turn. */
+		if (!self->started)
+			g_ptr_array_add(events, ai_event_new(AI_EVENT_STREAM_START));
+		self->started = TRUE;
 	}
 	else if (g_str_equal(type, "message_start"))
 		self->message_streamed = FALSE;

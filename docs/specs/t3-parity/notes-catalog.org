@@ -33,35 +33,46 @@ A preset (=copilot=, =kiro=, =muse-code=, =fx=) has no =AiProviderType=. A front
 - Effort menu: =ai_model_info_get_efforts()=, which may have words =AiEffortLevel= does not (=none=, =ultra=).
 
 ** First run (gap 60)
-- =AiSetupPlan=: =_set_health()=, =_list_choices(step)=, =_choose()=, =_dup_problem()=, =_next()=, =_back()=, =_dup_summary()=, =_save_async(app)=, =_list_unsaved()=.
-- After a save, apply =_list_unsaved()= (=permission-mode=, =keymap=, =theme=) and make a new =AiConfig=: the asynchronous save does not change one you hold.
+- =AiSetupPlan=: =_set_health()=, =_list_choices(step)=, =_choose()=, =_dup_problem()=, =_next()=, =_back()=, =_dup_summary()=, =_save_async(app)=, =_list_settings()=.
+- The save writes everything: provider, model, permission mode, keymap, theme, all or none. With =app= they are that application's. Afterwards apply =_list_settings()= (=ui.keymap=emacs=, ...) to what is running and make a new =AiConfig=: the asynchronous save does not change one you hold. (=_list_unsaved()= is gone: nothing is unsaved.)
+
+** Settings (=docs/configuration.org=, Settings by name and Saving)
+- A settings page saves with =ai_config_save_settings(config, app, {"ui.theme=nord", NULL}, &error)= and =ai_config_save_setting_list()= on a worker, with an =ai_config_new_empty()= of its own; show =error->message= as it is. =ai_config_set_setting()= is for a menu or an option that should not be remembered.
+- =ai_config_get_permission_mode(config, app)=: NULL is =AI_PERMISSION_MODE_DEFAULT=, else =ai_permission_mode_from_string()= takes the word.
+- =ai_config_get_theme(config, app)=: NULL when nobody chose. The name can be one of the library's, a file of the person's (=AiUserTheme=) or a typo: say so and use the default. ai-gui: =--theme=, =AI_GUI_THEME=, the choice in =settings.json=, then this, then the default. =settings.json= always has a theme once it was saved, so a window that changes its theme should go on writing it there, and a first run that saves =apps.ai-gui.ui.theme= should set it there too. =gui/= is not changed here.
+- =ai_config_dup_app_provider_name()= for what a settings page shows as the current default. =gui/ai-gui-prefs.c= saves with =ai_config_save_defaults()= (a type); =ai_config_save_default_provider()= takes the name.
+- ai-tui (=bin/ai-tui.c=), ai-call and =gui/ai-gui-session.c= still call =ai_provider_factory_resolve_defaults()=. With a preset as the default, or =-p copilot=, that is an error that names the preset; =_resolve_name()= and =_new_with_model()= as in =bin/ai.c= are the change.
+- =ai_launch_provider_name()= in =bin/ai-launch.h= is =ai_launch_provider_type()= for names.
 
 ** Registry (gap 19)
 =ai_acp_registry_fetch_async(NULL, ...)= when the user opens a "more agents" list, and =ai_acp_presets_register()= with the picked one. Registrations last for the process; keep the picked id, name and argv in the host's settings and register it again at start with =ai_acp_preset_new()=.
 
 * Wanted from other streams
-- *keys* (=ai-config.*=): =default_provider= and =apps.*.default_provider= should take a preset id. Today they are an =AiProviderType=, so =AiSetupPlan= refuses a preset as the default (=can_be_saved()= in =ai-setup-plan.c= is the one place to relax), and =provider_name_map= lacks =pi=. Keys for the permission mode, the keymap and the theme would let =ai_setup_plan_save()= write them; then =_list_unsaved()= shrinks.
+- *automation* (=AiNotifier=): =notifications.command= is an argument vector (=ai_config_dup_notify_command()=), and =ai_notifier_set_command()= takes a line to split. A =_set_argv()= beside it would fit; until then join the words with =g_shell_quote()=. =ai_notify_kind_to_string()= gives the word =ai_config_get_notify()= takes, and =:include-content= is =show-content=.
+- *vcs* (=AiWorktrees=): =worktrees.location= is =:root=, =branch-prefix= and =idle-days= are the properties of that name, and the words of =worktrees.cleanup= are =AiWorktreePolicy='s flags.
+- *store* (=AiTextGenerator=): it reads =text-generation:= by itself and that keeps working, =none= included. =AiConfig= checks the section now, so a provider that does not exist, or a timeout outside 1 to 600, refuses the file rather than only the generator. An unset provider is written as =none=.
+- *agents*: =agents.machines= (its notes) is a list of sections, which =CONFIG_SETTINGS= has no kind for. It is not read and not checked; a save leaves it as it is.
 - *interact* (=ai-acp-client.c=): nothing is needed for the presets to run. If a per-session model request becomes stable in ACP, =ai_acp_preset_takes_model()= should go with it. fx, Kiro V3 and Copilot offer modes, which =AiPermissionMode= could map.
-- *Whoever owns =src/core/ai-provider.c=*: =ai_provider_get_supported_efforts()= has no case for =AI_PROVIDER_PI=; it takes low to xhigh.
-- *tui* (=bin/ai.c=), needed before release: =ai -p pi= answers "unknown provider 'pi'", because =make_provider()= has its own switch over the types, and =docs/providers/pi.org= shows that command. Replace the switch with =ai_provider_factory_new_with_model()= and the two calls of =_resolve_defaults()= with =_resolve_name()=; that also brings =-p copilot= and the other presets. =--list-providers= and =ai-launch.h= have tables of their own too. ai-tui and ai-gui already build =pi= through the factory.
-- *tui* (=tests/test-ai-tui.c=): one line changed here. A fifteenth provider pushed the heading of =/provider='s list off the test's 24-row screen, so the test waits for its last line. The tests of =mcp-host=, =enums= and the CLI class tables got a row for =pi=.
-- *view* (=ai-tool-style.c=): Pi's tools are called =read=, =bash=, =edit=, =write=, =grep=, =find= and =ls=.
-
-* Rows for docs/providers/index.org and docs/index.org
-#+begin_example
-| [[file:pi.org][Pi]] | =AiPiClient= | =PI_PATH= (optional) | default (Pi's own) |
-| [[file:acp-presets.org][Copilot, Kiro, Muse Code, fx]] | =AiAcpClient= | none | default (the agent's own) |
-#+end_example
-Also the environment table of AGENTS.md: =PI_PATH= (override =pi= path).
+- *keys* (=notes-keys.org=): its "comments are lost when a keymap is saved" is no longer so.
 
 * Changelog lines
 - =AiProviderHealth= and =AiProviderHealthMonitor=: whether each provider is installed, signed in and reachable, with a sentence and the command that fixes it. Passive: no login, no model call, no credential read.
 - =AiModelCatalog=: context window, output limit, modalities, efforts and status of each provider's models, from a dated table, your =models.yaml= and the provider's own list. Codex is asked over =codex app-server=.
 - New provider =pi= (=AiPiClient=), and =copilot=, =kiro=, =muse-code= and =fx= as ACP presets. =ai_acp_registry_fetch_async()= reads the public ACP registry and installs nothing.
-- =AiSetupPlan=: the steps and rules of a first-run wizard.
+- =AiSetupPlan=: the steps and rules of a first-run wizard; it saves the default provider and model, the permission mode, the keys and the theme.
+- Saving a setting changes that key in =config.yaml= and no other byte: comments, order, quotes, flow style, CRLF and unknown keys stay, a link to a dotfiles copy is followed, and a file that cannot be edited safely is refused with the reason.
+- New settings: =ui.permission-mode= and =ui.theme= (shared or per application), =notifications:=, =text-generation:= and =worktrees:=; =ai_config_save_settings()=, =ai_config_set_setting()= and getters. A refused file says which key and why.
+- =default_provider= can be an ACP preset. =ai -p pi=, =-p copilot= and the other presets work, =ai --list-providers= shows them, =ai --setup= offers them and, as scope 5, the permission mode, keys and theme. =ai --launch -p pi=.
+- An empty =config.yaml=, or one of comments only, is an empty configuration and no longer an error.
+- fix: saving a setting no longer replaces a =config.yaml= that is a symbolic link with a file.
+- Changed: a save is refused where the section is an anchor (=&a=) that is repeated elsewhere (=*a=). It used to write the whole file anew with the anchor taken apart.
 - =ai_provider_factory_list_names()=, =_dup_name()=, =_resolve_name()= and =_new_with_model()=.
 
 * Rules for AGENTS.md
+- *One row is the setting.* =CONFIG_SETTINGS= in =ai-config.c= is what the loader, the validator, the setters, the savers and the getters read; a new fixed key is a row, its line in =docs/configuration.org= and a getter. Never read a key beside it.
+- *A save edits bytes, it never emits a document* (=src/core/ai-yaml-edit.c=). The parser only says where a value is. =only_this_changed()= parses the result again and compares: keep it last, and an edit it cannot prove is a refusal, not a guess. New cases go in =tests/test-config-edit.c= as the exact text before and after; =every-shape= runs every setting over every shape of file.
+- *libyaml's marks count characters, not bytes, and not the byte order mark*; a block collection's end mark is where the next thing begins, past the comments. =byte_of()= and =read_node()= are where that is known.
+- *A default provider is a name.* =ai_config_get_*_provider()= answer =AI_PROVIDER_ACP= for a preset. Only a preset that is built in may be saved: the next start checks the name before a host could register it.
 - *Health probes are passive.* A row in =HEALTH_SPECS= names a status command only when it is known to read and not to act; otherwise it has none and the answer is unset. Probes run in =/=. No credential value reaches a message: =parse_codex_status()= cuts the key off, and =tests/test-provider-health.c= checks every message for one.
 - *Unknown is not no.* An unrecognised answer leaves =AI_TRI_UNSET=.
 - *=data/models.yaml= states only what its =source= page states.* A missing figure is left out. Its =updated= date decides between the compiled-in and the installed copy.
@@ -73,9 +84,14 @@ Also the environment table of AGENTS.md: =PI_PATH= (override =pi= path).
 * Checked against the real thing, and not
 - Real, on this machine, 2027-01-01: version and sign-in of claude 2.1.358, codex 0.163.0, grok 1.0.122, opencode 2.4.4, pi 0.73.1 and Ollama 0.40.21; the model lists of codex, grok and pi; =AiPiClient= with pi 0.73.1 against a loopback model server (turn, tool call, resume, fork, tools off). No model was called.
 - Stand-ins only: Copilot, Kiro, Muse Code, fx, Cursor and Antigravity, which are not installed here.
+- The fixture =tests/replay/fixtures/pi-tools-retry.jsonl= is constructed from Pi's documentation, not recorded. Pi meets every scenario of the provider contract as declared in its row, against the scripted peer.
+- =ai --launch= for Pi was written from pi 0.73.1's =--help= and its argument parser (it has no =--=), and tested with a stub.
 - The registry's file was read from its documented format, not saved and parsed whole.
 
 * Not done
+- =ai --launch= with an ACP preset or =acp= is refused: none of their interactive command lines has been read.
+- A section that is an anchor used elsewhere is refused rather than taken apart; so is a new key in a file whose last value is a block scalar that keeps its newlines and that has no final newline.
+- =AiConfig= does not watch its file; a program that wants another's change makes a new one.
 - Pi has a steerable =--mode rpc= and takes images there; only =--mode json= is wrapped.
 - =data/models.yaml= has no limits for the Gemini 3.x models and no output limit for Gemini 4 and Grok: the pages read do not state them, or state them two ways. Codex entries are the three its server sent this machine; the others arrive with a refresh.
 - Antigravity has no install command in its row: none was found in its public documentation.

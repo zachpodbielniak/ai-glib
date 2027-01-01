@@ -133,7 +133,8 @@ static const GOptionEntry option_entries[] = {
 	  "Maximum historical periods (1..1000; default 20)", "N" },
 	{ "provider", 'p', 0, G_OPTION_ARG_STRING, &opt_provider,
 	  "Provider: claude, openai, gemini, grok, ollama, claude-code, "
-	  "claude-tmux, opencode, grok-build, antigravity (agy), cursor, codex-cli, acp "
+	  "claude-tmux, opencode, grok-build, antigravity (agy), cursor, codex-cli, pi, acp, "
+	  "or an ACP preset (copilot, kiro, muse-code, fx) "
 	  "(omitted/default: saved ai defaults)", "NAME" },
 	{ "model", 'm', 0, G_OPTION_ARG_STRING, &opt_model,
 	  "Model id (omitted/default: matching ai saved model, else native). For claude-code/claude-tmux, "

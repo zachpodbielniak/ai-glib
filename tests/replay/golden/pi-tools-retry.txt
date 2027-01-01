@@ -11,7 +11,6 @@ tool-finished id=tc1 error=no "all: app"
 tool-finished id=tc2 error=no "rules.mk"
 usage in=30 out=12 cost=1000
 status "Pi is retrying: 529 overloaded_error"
-stream-start
 text-delta "One target"
 text-delta ", app."
 usage in=75 out=20 cost=3000

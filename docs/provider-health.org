@@ -68,8 +68,10 @@ ai_setup_plan_save_async(plan, "ai-tui", NULL, on_saved, view);
 
 - The provider list puts what is ready first; the first ready one is recommended. One that is not ready can still be chosen.
 - A model id that no catalog knows is accepted. A retired one is a problem that names its replacement.
-- =ai_setup_plan_save()= writes the default provider and model through =ai_config_save_defaults()=. =AiConfig= holds nothing else of the plan's, so =ai_setup_plan_list_unsaved()= hands the permission mode, the keys and the theme to the host.
-- =ai --setup= (=bin/ai-setup.h=) is unchanged.
+- =ai_setup_plan_save()= writes the default provider and model, the permission mode, the keys and the theme with =ai_config_save_settings()=: all of them or none, and nothing else in the file changes. With an application they are that application's (=apps.ai-tui.ui.keymap=), without one what all of them share.
+- =ai_setup_plan_list_settings()= is the same answers as =NAME=VALUE=, for a host to apply to what is running: the asynchronous save does not change an =AiConfig= the host holds.
+- A preset can be the default, unless a program registered it: the next start would not know that name.
+- =ai --setup= offers the same permission modes, keys and themes as its scope =5=.
 
 * Tests
 =tests/test-provider-health.c= (stub programs in a sandbox with its own =PATH= and =HOME=: well, signed out, absent, hanging, flooding, the wrong program) and =tests/test-setup-plan.c=.
