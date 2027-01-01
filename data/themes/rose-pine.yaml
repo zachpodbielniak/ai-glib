@@ -1,0 +1,17 @@
+# Rosé Pine, for ai-tui and ai-gui. See docs/themes.org for what each entry is.
+# Copy it to ~/.config/ai-glib/themes/ to change it: yours comes first.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: "rose-pine"
+label: "Rosé Pine"
+colors:
+  background: "#191724"
+  surface: "#26233a"
+  text: "#e0def4"
+  muted: "#908caa"
+  accent: "#c4a7e7"
+  cyan: "#9ccfd8"
+  green: "#56949f"
+  yellow: "#f6c177"
+  red: "#eb6f92"
+  number: "#ebbcba"
+  function: "#9ccfd8"

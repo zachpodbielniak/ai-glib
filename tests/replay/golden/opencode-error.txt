@@ -24,6 +24,6 @@ $ 1
 ## transcript
 > Say hello
 
-✖ the account's session usage limit is reached, and the message did not say
-when it resets ai-glib-session-limit: reset=0 (opencode: CLI error: APIError:
-Usage limit reached.)
+✖ the account's session usage limit is reached, and the message did not say when
+it resets ai-glib-session-limit: reset=0 (opencode: CLI error: APIError: Usage
+limit reached.)

@@ -88,13 +88,21 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/mcp/ai-mcp-tools.h \
 	$(SRCDIR)/mcp/ai-html-render.h \
 	$(SRCDIR)/core/ai-prompt-scorer.h \
+	$(SRCDIR)/core/ai-user-theme.h \
+	$(SRCDIR)/model/ai-document-content.h \
+	$(SRCDIR)/model/ai-attachment.h \
+	$(SRCDIR)/core/ai-secret-scan.h \
+	$(SRCDIR)/core/ai-secret-vault.h \
 	$(SRCDIR)/view/ai-style.h \
+	$(SRCDIR)/view/ai-markup-doc.h \
 	$(SRCDIR)/view/ai-tool-call.h \
 	$(SRCDIR)/view/ai-tool-style.h \
 	$(SRCDIR)/view/ai-view-block.h \
 	$(SRCDIR)/view/ai-view-blocks.h \
 	$(SRCDIR)/view/ai-view-tool-block.h \
 	$(SRCDIR)/view/ai-transcript.h \
+	$(SRCDIR)/view/ai-turn-index.h \
+	$(SRCDIR)/view/ai-quote.h \
 	$(SRCDIR)/view/ai-conversation.h \
 	$(SRCDIR)/view/ai-prompt-queue.h \
 	$(SRCDIR)/model/ai-usage.h \
@@ -244,16 +252,27 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-mcp-config.c \
 	$(SRCDIR)/core/ai-config-text.c \
 	$(SRCDIR)/core/ai-prompt-scorer.c \
+	$(SRCDIR)/core/ai-user-theme.c \
+	$(SRCDIR)/model/ai-document-content.c \
+	$(SRCDIR)/model/ai-attachment.c \
+	$(SRCDIR)/core/ai-secret-scan.c \
+	$(SRCDIR)/core/ai-secret-vault.c \
 	$(SRCDIR)/view/ai-style.c \
 	$(SRCDIR)/view/ai-tool-call.c \
 	$(SRCDIR)/view/ai-tool-style.c \
 	$(SRCDIR)/view/ai-view-block.c \
 	$(SRCDIR)/view/ai-view-blocks.c \
 	$(SRCDIR)/view/ai-markup.c \
+	$(SRCDIR)/view/ai-markup-code.c \
+	$(SRCDIR)/view/ai-markup-doc.c \
+	$(SRCDIR)/view/ai-markup-math.c \
+	$(SRCDIR)/view/ai-markup-mermaid.c \
 	$(SRCDIR)/view/ai-lsp.c \
 	$(SRCDIR)/view/ai-view-tool-block.c \
 	$(SRCDIR)/view/ai-tool-preview.c \
 	$(SRCDIR)/view/ai-transcript.c \
+	$(SRCDIR)/view/ai-turn-index.c \
+	$(SRCDIR)/view/ai-quote.c \
 	$(SRCDIR)/view/ai-conversation.c \
 	$(SRCDIR)/view/ai-prompt-queue.c \
 	$(SRCDIR)/model/ai-usage.c \
@@ -876,6 +895,8 @@ ifneq ($(wildcard $(OUTDIR)/bin/ai-gui),)
 endif
 	install -d $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)
 	install -m 644 $(DATADIR)/prices.yaml $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/
+	install -d $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes
+	install -m 644 $(wildcard $(DATADIR)/themes/*.yaml) $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes/
 	install -d $(DESTDIR)$(LIBDIR)
 	install -d $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	install -d $(DESTDIR)$(PKGCONFIGDIR)
@@ -915,6 +936,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/ai-gui
 	rm -f $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/prices.yaml
 	-rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME) 2>/dev/null || true
+	rm -rf $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/org.copyleft.AiGlib.Gui.desktop
 	rm -f $(DESTDIR)$(LIBDIR)/girepository-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).typelib
 	rm -f $(DESTDIR)$(PREFIX)/share/gir-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).gir

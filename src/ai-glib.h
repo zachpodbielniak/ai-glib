@@ -58,13 +58,21 @@
 #include "core/ai-prompt-scorer.h"
 
 /* View layer: a UI-agnostic model of a conversation */
+#include "core/ai-user-theme.h"
+#include "model/ai-document-content.h"
+#include "model/ai-attachment.h"
+#include "core/ai-secret-scan.h"
+#include "core/ai-secret-vault.h"
 #include "view/ai-style.h"
+#include "view/ai-markup-doc.h"
 #include "view/ai-tool-call.h"
 #include "view/ai-tool-style.h"
 #include "view/ai-view-block.h"
 #include "view/ai-view-blocks.h"
 #include "view/ai-view-tool-block.h"
 #include "view/ai-transcript.h"
+#include "view/ai-turn-index.h"
+#include "view/ai-quote.h"
 #include "view/ai-conversation.h"
 #include "view/ai-prompt-queue.h"
 
