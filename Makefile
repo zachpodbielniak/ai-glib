@@ -479,6 +479,19 @@ GUI_BINARY :=
 $(info Note: gtk4/libadwaita not found, skipping ai-gui. Fedora: layer gtk4-devel and libadwaita-devel into the image.)
 endif
 
+# The pages of ai-tui (tui/*.c): no ncurses in them, so tests link them
+# without a terminal.
+TUI_SOURCES = $(wildcard tui/*.c)
+TUI_HEADERS = $(wildcard tui/*.h)
+TUI_OBJECTS = $(patsubst tui/%.c,$(OBJDIR)/tui/%.o,$(TUI_SOURCES))
+-include $(TUI_OBJECTS:.o=.d)
+$(OBJDIR)/tui/%.o: tui/%.c $(BUILD_FLAGS_STAMP) | $(OUTDIR)/config.h $(OUTDIR)/ai-version.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Itui $(DEPFLAGS) -c $< -o $@
+$(OUTDIR)/bin/ai-tui: $(TUI_OBJECTS)
+$(OUTDIR)/bin/ai-tui: EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
+$(OUTDIR)/bin/ai-tui: CFLAGS += -Itui
+
 # Target-specific, so only the one binary that needs a terminal library
 # links against one.
 $(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS)

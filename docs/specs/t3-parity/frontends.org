@@ -1,0 +1,49 @@
+#+title: 0.32.0: the two clients
+#+description: How ai-tui and ai-gui show the new library, who owns which file, and what both must keep
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+The rules of [[file:contract.org][the contract]] hold here too. The library is done (streams keys, interact, vcs, agents, mcp, store, catalog, automation, view, replay: read their =notes-*.org= section "for the frontends" before writing anything). A client decides nothing the library can decide and formats nothing the library formats. What is missing in the library goes in your notes, or in the library with a test if it is small and the file has no other owner now.
+
+* Both clients
+- *One action table.* Every command, menu item, button and key runs an =AiActions= action. =ai_actions_dup_missing()= equals a list written out in a test, each with its reason. Slash commands go through the same handlers.
+- *The minibuffer is how a client asks*: pick a session, model, file, theme, branch, agent. Live preview where it helps (theme, session). Multi-select where it helps (close sessions, fan-out targets). Dialogs only for what must not be missed or needs several fields.
+- *Keys*: profiles none (default), doom, emacs, vim. In doom and emacs =C-c= is a prefix: =C-g= stops a turn when nothing else is there to cancel (=C-c C-k= too), and the status line says so while one runs. Nobody is ever left without a visible way to stop.
+- *Interactions* (approval, question, plan, form) form one queue for the whole program, oldest first, with who asks, the exact command or file, where it runs and the diff. Nothing is ever allowed by a default button, a stray Enter, a repeated key, a key typed before the prompt was drawn, or closing. A hidden session's request shows as "needs you" and is answered from anywhere (=next-waiting=).
+- *Access mode*: always visible, one key to change, loosening it says what that means; a mode the provider cannot do says why.
+- *Steer or queue*: Enter during a turn does the configured one, the other key the other; an INDETERMINATE steer is not queued again.
+- *Checkpoints* around every turn in a git worktree, on a worker, never delaying the prompt visibly; =diff-turn=, rewind with the library's plan shown first.
+- *Threads*: =AiThreadStore= is the only session store. ai-gui's old files are migrated by the library and left alone. Drafts, queue, stashes, pin, snooze, settle, archive, unread, undo.
+- *Quit* waits, with a bound and a visible reason, for =ai_mcp_tools_shutdown_async()= (a revoked server must stay revoked), the agent store's flush and the thread store's save.
+- *Untrusted text* (model output, forge text, file names, MCP names) never becomes markup, a terminal escape or a command.
+- *The loop never blocks*: every store, git, forge and search call is the async form or on a worker, with a cancellable per view.
+- Themes: built-in, files and =ui.theme=; a theme change recolours what is already drawn.
+
+* ai-tui
+Look: lattice's terminal client and today's ai-tui. A session list on the left when wide (toggle; grouped by project; state marks, unread, age), the conversation, and a page on the right or over it; a status line (session, branch, model, access mode, context meter, quota, keys profile) and the minibuffer over the bottom rows with which-key.
+
+| File | Owner |
+|------+-------|
+| =bin/ai-tui.c=, =bin/ai-tui-*.h=, =bin/ai-launch.h=, =tests/test-ai-tui*.c=, =test-tui-*.c=, =docs/tui.org=, =docs/dashboard.org= | tui |
+| =tui/*= and =tests/test-tui-page-*.c=, =docs/tui-pages.org= | tuipages |
+
+=tui/ai-tui-page.h= is fixed; change it only together (say so in both notes).
+
+* ai-gui
+Look: take lattice's calm, dense style: a rail and a grouped sidebar with small avatars or state dots, two-line rows with time and badge, soft rounded cards, quiet header with few icon buttons, a pill-shaped composer with controls inside, the minibuffer floating over the bottom edge. Function: t3code's. Working at 360 px wide and at 2560. Every palette, light and dark, contrast checked. Screenshots prove it.
+
+Layout: rail (projects) | sidebar (sessions) | conversation(s), splittable | right panel with tabs (=gui/ai-gui-panel.h=, fixed) | minibuffer over the bottom.
+
+| File | Owner |
+|------+-------|
+| =ai-gui-window.c=, =ai-gui.h=, =main.c=, =ai-gui-sidebar.*=, =ai-gui-style.c=, =ai-gui-prefs.*=, =ai-gui-dashboard.*=, =ai-gui-settings.*=, =ai-gui-session-store.*=, =ai-gui-session.*=, =ai-gui-commands.*=, =ai-gui-util.*=, =ai-gui-work.*=, =ai-gui-update.*=, =data/*.desktop=; new =ai-gui-keys.*=, =ai-gui-rail.*=, =ai-gui-setup.*= ; =docs/gui.org= | guishell |
+| =ai-gui-chat.*=, =ai-gui-block-row.*=, =ai-gui-composer.*=, =ai-gui-content.*=, =ai-gui-preview.*=, =ai-gui-approval.*=, =ai-gui-queue.*=; new =ai-gui-markdown.*=, =ai-gui-interaction.*=, =ai-gui-voice.*=, =ai-gui-annotate.*= ; =docs/gui-conversation.org= | guichat |
+| =ai-gui-panels.c=, new =ai-gui-panel-*.c=, =ai-gui-quota.*=, =ai-gui-agents.*=, =ai-gui-loops.*= ; =docs/gui-panels.org= | guipanels |
+
+Each has its own worktree; the merge is mine. A function another stream must call is declared in a header of yours early, committed first, and named in your notes. =ai-gui-style.c= has one owner: others put their CSS in a =const gchar *ai_gui_<file>_css(void)= that guishell's style loads.
+
+* Seeing it
+Never use the person's display, session bus or state. Run ai-tui in a private tmux server (=tmux -L name -f /dev/null=) and ai-gui under a headless compositor with its own =XDG_RUNTIME_DIR= (lattice's =gui-smoke= target shows how) and =dbus-run-session=. Use a stub CLI and =AiMockProvider=, never a real model. Save screenshots you judge, look at them, fix what is ugly, and keep the good ones in =docs/screenshots/=.
