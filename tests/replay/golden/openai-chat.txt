@@ -1,0 +1,22 @@
+# openai, constructed
+
+## events of turn 1
+
+## response of turn 1
+stop end_turn
+model "m"
+id "chatcmpl-1"
+usage in=9 out=5
+cost turn=-1 session=-1
+block AiTextContent
+text "Hello."
+
+## sent
+POST /v1/chat/completions {"model":"gpt-4o","max_tokens":1024,"messages":[{"role":"user","content":"Say hello"}]}
+
+## transcript
+> Say hello
+
+Hello.
+
+9 in / 5 out

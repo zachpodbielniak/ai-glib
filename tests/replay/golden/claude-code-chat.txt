@@ -1,0 +1,36 @@
+# claude-code, constructed
+
+## events of turn 1
+
+## response of turn 1
+stop end_turn
+model "claude-sonnet-5"
+id "sess-0001"
+usage in=12 out=34
+cost turn=-1 session=12300
+block AiTextContent
+text "Hello."
+
+## sent
+$ 1
+  --print
+  --output-format
+  stream-json
+  --verbose
+  --model
+  claude-sonnet-5
+  --system-prompt-file
+  <file>
+  --effort
+  medium
+> 1
+  Say hello
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> Say hello
+
+Hello.
+
+12 in / 34 out

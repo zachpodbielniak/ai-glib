@@ -27,6 +27,7 @@
 #include "model/ai-generated-image.h"
 #include "model/ai-image-response.h"
 #include "core/ai-client-private.h"
+#include "core/ai-wire-log-private.h"
 
 /*
  * Private structure for AiGeminiClient.
@@ -632,6 +633,7 @@ on_gemini_chat_response(
 
     response_bytes = soup_session_send_and_read_finish(
         ai_client_get_soup_session(AI_CLIENT(data->client)), result, &error);
+    ai_wire_http_response(data->msg, response_bytes);
 
     if (response_bytes == NULL)
     {
@@ -749,6 +751,7 @@ ai_gemini_client_chat_async(
 
         soup_message_set_request_body_from_bytes(msg, "application/json",
                                                  body_bytes);
+        ai_wire_http_request(G_OBJECT(self), msg, body_bytes);
     }
 
     data = g_slice_new0(GeminiChatAsyncData);
@@ -1298,6 +1301,7 @@ on_gemini_stream_ready(
         ai_client_get_soup_session(AI_CLIENT(data->client)),
         result,
         &error);
+    ai_wire_http_stream(data->msg, &data->input_stream);
 
     if (data->input_stream == NULL)
     {
@@ -1407,6 +1411,7 @@ ai_gemini_client_chat_stream_async(
 
         soup_message_set_request_body_from_bytes(msg, "application/json",
                                                  body_bytes);
+        ai_wire_http_request(G_OBJECT(self), msg, body_bytes);
     }
 
     data = g_slice_new0(GeminiStreamData);

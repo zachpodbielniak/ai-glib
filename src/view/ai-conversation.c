@@ -33,6 +33,7 @@
 #include "core/ai-error.h"
 #include "core/ai-plan-policy.h"
 #include "core/ai-event-source.h"
+#include "core/ai-trace-private.h"
 #include "core/ai-native-session.h"
 #include "core/ai-streamable.h"
 #include "model/ai-message.h"
@@ -710,6 +711,7 @@ conversation_finish_turn(
     g_clear_list(&self->request_messages, g_object_unref);
     g_clear_object(&self->cancellable);
 
+    ai_trace_note_turn_ended(G_OBJECT(self), error);
     if (self->busy)
     {
         self->busy = FALSE;
@@ -1164,6 +1166,8 @@ ai_conversation_send_images_async(
     }
 
     self->busy = TRUE;
+    ai_trace_note_turn_started(G_OBJECT(self), (GObject *)self->provider,
+                               (GObject *)self->executor);
     self->activity_started_us = g_get_monotonic_time();
     set_activity(self, "Waiting for the model");
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_BUSY]);
