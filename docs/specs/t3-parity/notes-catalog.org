@@ -44,6 +44,7 @@ A preset (=copilot=, =kiro=, =muse-code=, =fx=) has no =AiProviderType=. A front
 - *interact* (=ai-acp-client.c=): nothing is needed for the presets to run. If a per-session model request becomes stable in ACP, =ai_acp_preset_takes_model()= should go with it. fx, Kiro V3 and Copilot offer modes, which =AiPermissionMode= could map.
 - *Whoever owns =src/core/ai-provider.c=*: =ai_provider_get_supported_efforts()= has no case for =AI_PROVIDER_PI=; it takes low to xhigh.
 - *tui* (=bin/ai.c=): the static provider table of =--list-providers= and =ai-launch.h= lack =pi= and the presets; =-p copilot= needs =ai_provider_factory_resolve_name()=.
+- *tui* (=tests/test-ai-tui.c=): one line changed here. A fifteenth provider pushed the heading of =/provider='s list off the test's 24-row screen, so the test waits for its last line. The tests of =mcp-host=, =enums= and the CLI class tables got a row for =pi=.
 - *view* (=ai-tool-style.c=): Pi's tools are called =read=, =bash=, =edit=, =write=, =grep=, =find= and =ls=.
 
 * Rows for docs/providers/index.org and docs/index.org

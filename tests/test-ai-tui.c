@@ -1794,7 +1794,8 @@ test_switch_command_enter(gconstpointer data)
 	else if (g_str_equal(command, "/effort"))
 		notice = "Effort:";
 	else
-		notice = "Provider:";
+		/* Its last line: the list is longer than the 24-row screen. */
+		notice = "To switch, type /provider";
 	Stub *stub;
 	g_autofree gchar *stdin_path = NULL;
 	/* /pro now also completes /project; use an unambiguous prefix. */
