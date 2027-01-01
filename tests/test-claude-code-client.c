@@ -3080,7 +3080,7 @@ test_login_ended_is_not_a_session_limit(gconstpointer data)
 	runs = run_fake_turn(turn->mode, transcript, 1, &result);
 
 	g_assert_null(result.response);
-	g_assert_error(result.error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_error(result.error, AI_ERROR, AI_ERROR_INVALID_API_KEY);
 	g_assert_true(g_str_has_prefix(result.error->message,
 	                               "CLI error: " LOGIN_ENDED_TEXT));
 	g_assert_null(strstr(result.error->message, "session usage limit"));
@@ -3115,7 +3115,7 @@ test_login_ended_leaves_the_flag_clear(void)
 	response = klass->parse_json_output(AI_CLI_CLIENT(client), transcript,
 	                                    &error);
 	g_assert_null(response);
-	g_assert_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_API_KEY);
 	g_assert_cmpstr(error->message, ==, "CLI error: " LOGIN_ENDED_TEXT);
 	g_assert_false(ai_claude_code_client_get_session_limit(
 		AI_CLI_CLIENT(client), &reset));

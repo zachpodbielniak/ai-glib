@@ -10,6 +10,7 @@
 #include "config.h"
 
 #include "core/ai-event-source.h"
+#include "core/ai-trace-private.h"
 
 G_DEFINE_INTERFACE(AiEventSource, ai_event_source, G_TYPE_OBJECT)
 
@@ -74,6 +75,7 @@ ai_event_source_emit(
         ai_event_set_source(event, G_OBJECT_TYPE_NAME(self));
     }
 
+    ai_trace_note_event(G_OBJECT(self), event);
     g_signal_emit(self, signals[SIGNAL_EVENT], 0, event);
 }
 

@@ -15,6 +15,7 @@
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-interactive.h"
+#include "core/ai-wire-log-private.h"
 #include "core/ai-error.h"
 #include "core/ai-event-source.h"
 #include "core/ai-subprocess-util.h"
@@ -3530,6 +3531,7 @@ ai_cli_client_chat_sync_pipeline(
      * thread forever; before this bound, one such hang froze a
      * libreclaw session permanently.
      */
+    ai_wire_prompt(subprocess, stdin_data);
     if (!ai_subprocess_communicate_utf8_bounded(subprocess,
                                                 stdin_data,
                                                 priv->process_timeout_ms,
@@ -3540,6 +3542,8 @@ ai_cli_client_chat_sync_pipeline(
     {
         return NULL;
     }
+
+    ai_wire_exited(subprocess, stdout_data, stderr_data);
 
     /* Check exit status */
     if (!g_subprocess_get_successful(subprocess))
@@ -3557,7 +3561,8 @@ ai_cli_client_chat_sync_pipeline(
          * run failed, whatever it managed to print.  A session limit the
          * parser recognised is taken as well: it is the reason, already
          * classified, with its reset (claude-code reads it from its
-         * stream-json transcript, ai-glib #23).
+         * stream-json transcript, ai-glib #23).  So is a login that is
+         * gone, which claude-code reads from the same place.
          */
         if (stdout_data != NULL && stdout_data[0] != '\0' &&
             klass->parse_json_output != NULL)
@@ -3571,6 +3576,7 @@ ai_cli_client_chat_sync_pipeline(
             if (parsed == NULL && parse_error != NULL &&
                 parse_error->domain == AI_ERROR &&
                 (parse_error->code == AI_ERROR_CLI_EXECUTION ||
+                 parse_error->code == AI_ERROR_INVALID_API_KEY ||
                  parse_error->code == AI_ERROR_SESSION_LIMIT))
             {
                 /* The CLI's own words, then what the exit adds. */
@@ -6014,8 +6020,10 @@ ai_cli_client_spawn(
 
     {
         GSubprocess *proc;
+        gint64 began = ai_wire_clock();
 
         proc = klass->spawn(self, argv, flags, error);
+        ai_wire_spawned(G_OBJECT(self), proc, argv, began);
         if (proc != NULL)
             cli_client_track(self, proc);
         return proc;
@@ -6098,6 +6106,7 @@ typedef struct
     guint             text_blocks_added;
 
     gboolean          stream_started;
+    gboolean          start_published;
     gboolean          finished;
 
     /*
@@ -6421,6 +6430,7 @@ stream_run_finish_once(
 
     run->finished = TRUE;
     stream_run_disarm_warm(run);
+    ai_wire_stream_over(G_OBJECT(run->client), error);
 
     /*
      * Nothing is waited for once the task is answered.  Destroyed here
@@ -6604,6 +6614,17 @@ stream_run_dispatch_event(
 ){
     AiEventKind kind = ai_event_get_kind(event);
     const gchar *text;
+    gboolean publish;
+
+    /* Every stream says that it began, once, before it says anything else. */
+    if (!run->start_published && kind != AI_EVENT_STREAM_START)
+    {
+        g_autoptr(AiEvent) start = ai_event_new(AI_EVENT_STREAM_START);
+
+        ai_event_source_emit(AI_EVENT_SOURCE(run->client), start);
+    }
+    publish = !run->start_published || kind != AI_EVENT_STREAM_START;
+    run->start_published = TRUE;
 
     if (!run->stream_started &&
         (kind == AI_EVENT_TEXT_DELTA || kind == AI_EVENT_STREAM_START))
@@ -6612,7 +6633,8 @@ stream_run_dispatch_event(
         g_signal_emit(run->client, signals[SIGNAL_STREAM_START], 0);
     }
 
-    ai_event_source_emit(AI_EVENT_SOURCE(run->client), event);
+    if (publish)
+        ai_event_source_emit(AI_EVENT_SOURCE(run->client), event);
 
     switch (kind)
     {
@@ -7268,6 +7290,7 @@ on_stream_stderr(GObject *source, GAsyncResult *result, gpointer data)
     if (error != NULL) { stream_run_finish_once(run, NULL, g_steal_pointer(&error)); return; }
     if (size > 0)
     {
+        ai_wire_stderr(run->subprocess, text, size);
         ai_subprocess_tail_append(run->stderr_text, text, size,
                                   AI_SUBPROCESS_STDERR_TAIL_MAX);
         stream_run_read_stderr(run);
@@ -7335,6 +7358,7 @@ on_stream_wait(GObject *source, GAsyncResult *result, gpointer data)
     StreamRun *run = data;
     g_autoptr(GError) error = NULL;
     gboolean success = g_subprocess_wait_finish(G_SUBPROCESS(source), result, &error);
+    if (success) ai_wire_exited(G_SUBPROCESS(source), NULL, NULL);
     run->wait_pending = FALSE;
     if (run->finished) { stream_run_maybe_free(run); return; }
     if (!success) { stream_run_finish_once(run, NULL, g_steal_pointer(&error)); return; }
@@ -7504,6 +7528,7 @@ stream_run_start(StreamRun *run)
     /* A kept process comes with its reader, and any line read ahead. */
     if (run->data_stream == NULL)
     {
+        stdout_stream = ai_wire_stdout(run->subprocess, stdout_stream);
         run->data_stream = g_data_input_stream_new(stdout_stream);
         g_data_input_stream_set_newline_type(run->data_stream,
                                              G_DATA_STREAM_NEWLINE_TYPE_ANY);
@@ -7558,6 +7583,7 @@ stream_run_start(StreamRun *run)
     }
     else if (stdin_stream != NULL)
     {
+        ai_wire_prompt(run->subprocess, run->stdin_data);
         stream_run_write_stdin(run);
     }
 }
@@ -7773,7 +7799,10 @@ on_stream_prepared(
         kept = cli_client_take_kept(self, prep->process_key);
 
     if (kept != NULL)
+    {
         subprocess = g_object_ref(ai_cli_kept_get_subprocess(kept));
+        ai_wire_reused(G_OBJECT(self));
+    }
     else
         subprocess = ai_cli_client_spawn(self, (const gchar * const *)argv,
                                          flags, &error);

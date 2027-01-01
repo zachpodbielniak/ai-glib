@@ -1,0 +1,5 @@
+{"wire":1,"provider":"grok-build","source":"constructed","note":"from docs/providers/grok-build.org and the stream samples in tests/test-cli-events.c, --output-format json","model":"grok-4.7","settings":{"model":"grok-4.7"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":false}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"text\":\"Hello.\",\"stopReason\":\"EndTurn\",\"sessionId\":\"sess-g1\"}"}
+{"n":1,"t":3000,"kind":"exit","status":0}

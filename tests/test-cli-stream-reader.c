@@ -536,17 +536,19 @@ test_event_order_preserved(void)
 	run = stream_once(client, NULL);
 	g_assert_no_error(run->error);
 
-	/* Four parsed events plus the synthesised stream end. */
-	g_assert_cmpuint(run->events->len, ==, 5);
+	/* Four parsed events between the synthesised start and end. */
+	g_assert_cmpuint(run->events->len, ==, 6);
 	g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(run->events, 0)), ==,
-	                AI_EVENT_TEXT_DELTA);
+	                AI_EVENT_STREAM_START);
 	g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(run->events, 1)), ==,
-	                AI_EVENT_TOOL_STARTED);
-	g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(run->events, 2)), ==,
-	                AI_EVENT_STATUS);
-	g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(run->events, 3)), ==,
 	                AI_EVENT_TEXT_DELTA);
+	g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(run->events, 2)), ==,
+	                AI_EVENT_TOOL_STARTED);
+	g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(run->events, 3)), ==,
+	                AI_EVENT_STATUS);
 	g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(run->events, 4)), ==,
+	                AI_EVENT_TEXT_DELTA);
+	g_assert_cmpint(ai_event_get_kind(g_ptr_array_index(run->events, 5)), ==,
 	                AI_EVENT_STREAM_END);
 
 	run_free(run);

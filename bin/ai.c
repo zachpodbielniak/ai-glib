@@ -38,6 +38,7 @@
 #include "ai-loop-cli.h"
 #include "ai-project-cli.h"
 #include "ai-benchmark-cli.h"
+#include "ai-trace-cli.h"
 
 /*
  * Private seam. Only the tmux provider needs one: it drives claude through
@@ -1436,6 +1437,9 @@ main(int argc, char *argv[])
 	if (argc > 1 && g_str_equal(argv[1], "benchmark"))
 		return benchmark_cli_main(argc - 1, argv + 1);
 
+	if (argc > 1 && g_str_equal(argv[1], "trace"))
+		return trace_cli_main(argc - 1, argv + 1);
+
 	ctx = g_option_context_new("[PROMPT] - chat with an AI provider");
 	g_option_context_add_main_entries(ctx, option_entries, NULL);
 	g_option_context_add_main_entries(ctx, mcp_option_entries, NULL);
@@ -1444,6 +1448,7 @@ main(int argc, char *argv[])
 		"Use ai decide --help for probability-based classification.\n"
 		"Use ai project --help to list and inspect projects.\n"
 		"Use ai benchmark --help to compare providers, models and decision models.\n"
+		"Use ai trace --help to record, replay and time what a provider does.\n"
 		"Send PROMPT (from the argument or stdin) to an AI provider and "
 		"print the reply to stdout.\n"
 		"With --image-gen, generate an image from PROMPT instead and write "

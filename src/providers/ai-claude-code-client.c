@@ -1907,6 +1907,7 @@ cc_note_session_limit(
 typedef struct
 {
     guint       results;
+    gboolean    login_ended;  /* see cc_note_login() */
     gboolean    after_result;
     GHashTable *open_tasks;
     GHashTable *task_tools;
@@ -1921,6 +1922,34 @@ typedef struct
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
     gint64      rejected_reset;     /* see cc_note_rate_limit_event(); 0 none */
 } CcRunState;
+
+/*
+ * Claude Code writes a login that is gone where the answer would have
+ * been, with "error":"authentication_failed" on the line.  That member
+ * decides, not the sentence beside it, which is for a person and may be
+ * reworded.  A later message without it means the turn got through after
+ * all; a sub-agent's line says nothing about the turn.
+ *
+ * Returns: whether the login is gone, as far as the turn has said
+ */
+static gboolean
+cc_note_login(CcRunState *state, JsonObject *line_obj)
+{
+    if (ai_json_get_string(line_obj, "parent_tool_use_id", NULL) == NULL)
+        state->login_ended = g_strcmp0(
+            ai_json_get_string(line_obj, "error", NULL),
+            "authentication_failed") == 0;
+    return state->login_ended;
+}
+
+/* The failure is the sign-in's: the code says so, the words stay claude's. */
+static void
+cc_error_is_login(GError **error)
+{
+    if (error != NULL &&
+        g_error_matches(*error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
+        (*error)->code = AI_ERROR_INVALID_API_KEY;
+}
 
 static void
 cc_run_state_free(gpointer data)
@@ -2448,6 +2477,7 @@ struct _CcTranscript
     GPtrArray *earlier_usage;
     gboolean   session_limited;
     gint64     session_limit_reset;
+    gboolean   login_ended;        /* as the last message left it */
     gboolean   stop_hook_capped;
     gint       compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
     gchar     *model;
@@ -2540,6 +2570,7 @@ cc_transcript_take_line(
                 state->rejected_reset > 0 ? state->rejected_reset : reset;
         }
 
+        transcript->login_ended = cc_note_login(state, obj);
         cc_turn_note_assistant(state, obj, msg_obj);
     }
     else if (g_strcmp0(type, "rate_limit_event") == 0)
@@ -2814,6 +2845,8 @@ cc_response_from_transcript(
     if (ai_json_get_boolean(obj, "is_error", FALSE))
     {
         ai_cli_client_set_line_error(obj, NULL, error);
+        if (transcript->login_ended)
+            cc_error_is_login(error);
         return NULL;
     }
 
@@ -3322,6 +3355,7 @@ ai_claude_code_client_parse_stream_events(
         if (response != NULL)
         {
             /* A sub-agent's words join nothing: they are not the turn's. */
+            cc_note_login(cc_run_state(response), obj);
             joins = cc_run_state(response)->stretch->len > 0 &&
                 ai_json_get_string(obj, "parent_tool_use_id", NULL) == NULL;
             cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);
@@ -3489,6 +3523,8 @@ ai_claude_code_client_parse_stream_events(
         if (ai_json_get_boolean(obj, "is_error", FALSE))
         {
             ai_cli_client_set_line_error(obj, NULL, error);
+            if (response != NULL && cc_run_state(response)->login_ended)
+                cc_error_is_login(error);
             return FALSE;
         }
 
@@ -4772,7 +4808,8 @@ chat_turn_settle(
             parsed = cc_response_from_transcript(data->client, transcript,
                                                  &error);
             if (parsed == NULL &&
-                g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
+                (g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION) ||
+                 g_error_matches(error, AI_ERROR, AI_ERROR_INVALID_API_KEY)))
             {
                 /* The CLI's own words, then what the exit and stderr add. */
                 ai_cli_client_append_exit_detail(error, data->subprocess,

@@ -1,0 +1,34 @@
+# grok-build, constructed
+
+## events of turn 1
+
+## response of turn 1
+stop end_turn
+model "grok-4.7"
+id "sess-g1"
+cost turn=-1 session=-1
+block AiTextContent
+text "Hello."
+
+## sent
+$ 1
+  --prompt-file
+  /dev/stdin
+  --output-format
+  json
+  --model
+  grok-4.7
+  --verbatim
+  --background-wait-timeout
+  1800
+  --reasoning-effort
+  medium
+> 1
+  Say hello
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> Say hello
+
+Hello.

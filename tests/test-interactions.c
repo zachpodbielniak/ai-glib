@@ -724,6 +724,45 @@ test_codex_questions(void)
 	fixture_teardown(&fx);
 }
 
+/* The recording of a turn, as it is on disk. */
+static gchar *
+recorded(Fixture *fx, AiWireLog *log)
+{
+	g_autofree gchar *path = NULL;
+	gchar *text = NULL;
+
+	g_assert_true(ai_wire_log_flush(log, 5000));
+	path = ai_wire_log_dup_path(log, G_OBJECT(fx->client));
+	g_assert_nonnull(path);
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_unlink(path);
+	return text;
+}
+
+/* What somebody typed into a hidden field is in no wire log. */
+static void
+test_codex_secret_unrecorded(void)
+{
+	Fixture fx;
+	g_autoptr(AiWireLog) log = NULL;
+	g_autofree gchar *text = NULL;
+
+	fixture_setup(&fx, ENGINE_CODEX,
+		CODEX_OPEN
+		"send {'id':9,'method':'item/tool/requestUserInput','params':{'threadId':'thr-1','turnId':'turn-1','itemId':'q','isBlocking':true,'questions':[{'id':'db','header':'DB','question':'Which?','options':[{'label':'Postgres','description':'big'},{'label':'SQLite','description':'small'}]},{'id':'pw','header':'PW','question':'Password?','isSecret':true}]}}\n"
+		"read\n" CODEX_CLOSE);
+	log = ai_wire_log_new(fx.dir);
+	ai_wire_log_attach(log, G_OBJECT(fx.client));
+	fx.answer = answer_codex_questions;
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	assert_heard(&fx, "hunter2");
+	text = recorded(&fx, log);
+	g_assert_null(strstr(text, "hunter2"));
+	g_assert_nonnull(strstr(text, "an answer that is a secret"));
+	fixture_teardown(&fx);
+}
+
 static void
 answer_form(AiInteraction *interaction, guint index, gpointer fixture)
 {
@@ -1052,6 +1091,8 @@ static void
 test_codex_kept(void)
 {
 	Fixture fx;
+	g_autoptr(AiWireLog) wire = NULL;
+	g_autofree gchar *record = NULL;
 	g_autofree gchar *log = NULL;
 
 	fixture_setup(&fx, ENGINE_CODEX,
@@ -1066,10 +1107,16 @@ test_codex_kept(void)
 		"send {'method':'turn/completed','params':{'threadId':'thr-1','turn':{'id':'turn-2','status':'completed'}}}\n"
 		"eof\n");
 	g_object_set(fx.client, "keep-process", TRUE, NULL);
+	wire = ai_wire_log_new(fx.dir);
+	ai_wire_log_attach(wire, G_OBJECT(fx.client));
 	fixture_run(&fx, FALSE);
 	assert_reply(&fx, "Done");
 	fixture_run(&fx, FALSE);
 	assert_reply(&fx, "Again");
+	/* One recording holds both turns, each way. */
+	record = recorded(&fx, wire);
+	g_assert_nonnull(strstr(record, "thread/loaded/list"));
+	g_assert_nonnull(strstr(record, "Again"));
 	log = fixture_read(&fx, "requests.log");
 	/* One handshake, two turns. */
 	g_assert_nonnull(strstr(log, "thread/loaded/list"));
@@ -1815,6 +1862,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/interactions/codex/legacy", test_codex_legacy);
 	g_test_add_func("/interactions/codex/permissions", test_codex_permissions);
 	g_test_add_func("/interactions/codex/questions", test_codex_questions);
+	g_test_add_func("/interactions/codex/secret-unrecorded", test_codex_secret_unrecorded);
 	g_test_add_func("/interactions/codex/elicitation", test_codex_elicitation);
 	g_test_add_func("/interactions/codex/malformed", test_codex_malformed);
 	g_test_add_func("/interactions/codex/resolved-elsewhere", test_codex_resolved_elsewhere);

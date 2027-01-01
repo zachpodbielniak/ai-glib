@@ -1,0 +1,49 @@
+# opencode, constructed
+
+## events of turn 1
+stream-start
+text-delta "Looking."
+tool-started id=call_1 name=bash input={"command":"ls"}
+tool-finished id=call_1 error=no "a.txt\n"
+usage in=10 out=4 cost=1000
+text-delta "One file: a.txt."
+usage in=30 out=10 cost=3000
+stream-end
+
+## response of turn 1
+stop end_turn
+model "opencode/test-model"
+id ""
+usage in=30 out=10
+cost turn=3000 session=-1
+block AiTextContent
+text "Looking.One file: a.txt."
+
+## sent
+$ 1
+  run
+  --format
+  json
+  --model
+  opencode/test-model
+  --variant
+  medium
+  --dir
+  /work
+> 1
+  List the files
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> List the files
+
+Looking.
+
+Ran ls ›
+
+10 in / 4 out  $0.0010
+
+One file: a.txt.
+
+30 in / 10 out  $0.0030

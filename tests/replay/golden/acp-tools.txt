@@ -1,0 +1,47 @@
+# acp, constructed
+
+## events of turn 1
+stream-start
+thinking-delta "List them."
+text-delta "Look"
+text-delta "ing."
+tool-started id=call-1 name=acp_execute input={"title":"List files","kind":"execute","rawInput":{"command":"ls"}}
+tool-finished id=call-1 error=no "a.txt"
+status "ACP agent asked permission for Remove a.txt: reject_once"
+text-delta "One file, left alone."
+usage in=5 out=7 cost=-1
+stream-end
+
+## response of turn 1
+stop end_turn
+model "default"
+id ""
+usage in=5 out=7
+cost turn=-1 session=250000
+block AiTextContent
+block AiTextContent
+text "Looking.\nOne file, left alone."
+
+## sent
+$ 1
+> 1
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"ai-glib","title":"ai-glib","version":"<version>"}}}
+  {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}
+  {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-1","prompt":[{"type":"text","text":"List the files"}]}}
+  {"jsonrpc":"2.0","id":"p1","result":{"outcome":{"outcome":"selected","optionId":"no"}}}
+  (closed)
+
+## transcript
+> List the files
+
+✳ thinking ›
+
+Looking.
+
+Ran List files ›
+
+○ ACP agent asked permission for Remove a.txt: reject_once
+
+One file, left alone.
+
+5 in / 7 out

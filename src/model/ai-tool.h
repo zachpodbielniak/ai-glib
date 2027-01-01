@@ -63,6 +63,15 @@ ai_tool_add_array_parameter(
     gboolean     required
 );
 
+void
+ai_tool_set_input_schema(
+    AiTool   *self,
+    JsonNode *schema
+);
+
+gboolean
+ai_tool_has_input_schema(AiTool *self);
+
 JsonNode *
 ai_tool_get_parameters_json(AiTool *self);
 

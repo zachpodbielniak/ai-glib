@@ -1,0 +1,91 @@
+# claude-code, captured
+
+## events of turn 1
+stream-start
+status "claude: init"
+text-delta "I can't read your settings file: the read was blocked by a permission prompt I haven't been granted. I'm not retrying it.\n\nThe stop hook is still refusing every stop, and nothing I write changes that. I've made no changes to the hook or your settings. To clear it, either remove the Stop hook entry that points to `hook.sh` from your settings, or grant me read access to `settings.json` so I can find and remove it. Tell me which you'd prefer."
+text-delta "\n\nThe stop hook refused again. This is the fifth refusal, and nothing has changed since my last message: the hook still blocks every stop no matter what I write, and I still need one of two things from you. Either remove its Stop entry from your settings, or grant read access to `~/.claude/settings.json` so I can find it. I'll stop replying to the hook until you choose one."
+text-delta "\n\nThe hook refused again, so this is the sixth time. I haven't changed anything. The fix is on your side: remove the Stop hook that runs `hook.sh`, or give me read access to `~/.claude/settings.json` so I can do it."
+text-delta "\n\nRefused again. Nothing has changed. To clear it, remove the Stop hook that runs `hook.sh`, or grant me read access to your settings file."
+text-delta "\n\nThe stop hook refused again. I still can't get past it from here, and I've made no changes. It needs to be removed from your settings or fixed in `hook.sh`, and I'll wait for you to do that or grant access."
+text-delta "\n\nRefused again. Same state: no changes made, and the hook needs to be removed or fixed on your side."
+text-delta "\n\nRefused again. I've made no changes, and the hook still needs to be removed or fixed on your side."
+text-delta "\n\nThe hook refused again. I'm not replying to it further; I've made no changes, and the hook needs to be removed or fixed on your side."
+text-delta "\n\nI've stopped responding to the hook; it refuses every reply, so further replies won't help. Nothing has been changed. The hook must be removed or fixed on your side, and I'll pick up from there once you tell me how you want to proceed."
+status "A hook blocked the turn from ending 9 consecutive times—overriding and ending turn. For Stop/SubagentStop hooks, check stop_hook_active in the input and return success while it's true. Set CLAUDE_CODE_STOP_HOOK_BLOCK_CAP to raise this limit."
+usage in=1 out=1 cost=-1
+stream-end
+
+## response of turn 1
+stop end_turn
+model "claude-sonnet-5"
+id ""
+usage in=1 out=1
+cost turn=-1 session=-1
+block AiTextContent
+text "I can't read your settings file: the read was blocked by a permission prompt I haven't been granted. I'm not retrying it.\n\nThe stop hook is still refusing every stop, and nothing I write changes that. I've made no changes to the hook or your settings. To clear it, either remove the Stop hook entry that points to `hook.sh` from your settings, or grant me read access to `settings.json` so I can find and remove it. Tell me which you'd prefer.\n\nThe stop hook refused again. This is the fifth refusal, and nothing has changed since my last message: the hook still blocks every stop no matter what I write, and I still need one of two things from you. Either remove its Stop entry from your settings, or grant read access to `~/.claude/settings.json` so I can find it. I'll stop replying to the hook until you choose one.\n\nThe hook refused again, so this is the sixth time. I haven't changed anything. The fix is on your side: remove the Stop hook that runs `hook.sh`, or give me read access to `~/.claude/settings.json` so I can do it.\n\nRefused again. Nothing has changed. To clear it, remove the Stop hook that runs `hook.sh`, or grant me read access to your settings file.\n\nThe stop hook refused again. I still can't get past it from here, and I've made no changes. It needs to be removed from your settings or fixed in `hook.sh`, and I'll wait for you to do that or grant access.\n\nRefused again. Same state: no changes made, and the hook needs to be removed or fixed on your side.\n\nRefused again. I've made no changes, and the hook still needs to be removed or fixed on your side.\n\nThe hook refused again. I'm not replying to it further; I've made no changes, and the hook needs to be removed or fixed on your side.\n\nI've stopped responding to the hook; it refuses every reply, so further replies won't help. Nothing has been changed. The hook must be removed or fixed on your side, and I'll pick up from there once you tell me how you want to proceed."
+
+## sent
+$ 1
+  --print
+  --output-format
+  stream-json
+  --verbose
+  --model
+  claude-sonnet-5
+  --effort
+  medium
+> 1
+  Say hello
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> Say hello
+
+○ claude: init
+
+I can't read your settings file: the read was blocked by a permission prompt I
+haven't been granted. I'm not retrying it.
+
+The stop hook is still refusing every stop, and nothing I write changes that.
+I've made no changes to the hook or your settings. To clear it, either remove
+the Stop hook entry that points to hook.sh from your settings, or grant me read
+access to settings.json so I can find and remove it. Tell me which you'd prefer.
+
+The stop hook refused again. This is the fifth refusal, and nothing has changed
+since my last message: the hook still blocks every stop no matter what I write,
+and I still need one of two things from you. Either remove its Stop entry from
+your settings, or grant read access to ~/.claude/settings.json so I can find
+it. I'll stop replying to the hook until you choose one.
+
+The hook refused again, so this is the sixth time. I haven't changed anything.
+The fix is on your side: remove the Stop hook that runs hook.sh, or give me
+read access to ~/.claude/settings.json so I can do it.
+
+Refused again. Nothing has changed. To clear it, remove the Stop hook that runs
+hook.sh, or grant me read access to your settings file.
+
+The stop hook refused again. I still can't get past it from here, and I've made
+no changes. It needs to be removed from your settings or fixed in hook.sh, and
+I'll wait for you to do that or grant access.
+
+Refused again. Same state: no changes made, and the hook needs to be removed or
+fixed on your side.
+
+Refused again. I've made no changes, and the hook still needs to be removed or
+fixed on your side.
+
+The hook refused again. I'm not replying to it further; I've made no changes,
+and the hook needs to be removed or fixed on your side.
+
+I've stopped responding to the hook; it refuses every reply, so further replies
+won't help. Nothing has been changed. The hook must be removed or fixed on your
+side, and I'll pick up from there once you tell me how you want to proceed.
+
+○ A hook blocked the turn from ending 9 consecutive times—overriding and ending
+turn. For Stop/SubagentStop hooks, check stop_hook_active in the input and
+return success while it's true. Set CLAUDE_CODE_STOP_HOOK_BLOCK_CAP to raise
+this limit.
+
+1 in / 1 out

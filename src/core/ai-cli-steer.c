@@ -19,8 +19,10 @@
 #include <string.h>
 
 #include "core/ai-cli-steer-private.h"
+#include "core/ai-wire-log-private.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-steerable-private.h"
+#include "core/ai-trace-private.h"
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -35,6 +37,7 @@ typedef struct
     GTask  *task;        /* the steer's task; NULL for the parser's lines */
     gchar  *ack_key;     /* what the engine will echo, or NULL */
     guint   ack_timeout_ms;
+    gboolean secret;     /* somebody's password: never recorded */
 } SteerWrite;
 
 /* A steer that is in the pipe and waiting for the engine to say so. */
@@ -55,6 +58,7 @@ typedef struct
     gpointer        data;
     GDestroyNotify  destroy;
     gboolean        offered;
+    guint64         span;        /* its trace span, or 0 */
 } SteerAsk;
 
 struct _AiCliSteerChannel
@@ -112,6 +116,8 @@ static GMutex   registry_create_lock;
 
 static void channel_pump(AiCliSteerChannel *channel);
 static void channel_maybe_close(AiCliSteerChannel *channel);
+static void channel_write_line(AiCliSteerChannel *channel, const gchar *line,
+                               gboolean secret);
 static void channel_withdraw_asks(AiCliSteerChannel *channel, gboolean say_so);
 
 /* ------------------------------------------------------------------ */
@@ -161,6 +167,11 @@ steer_ask_free(gpointer data)
 {
     SteerAsk *ask = data;
 
+    ai_trace_note_approval_answered(ask->span,
+        ai_interaction_get_state(ask->interaction) != AI_INTERACTION_ANSWERED
+            ? "withdrawn"
+            : ai_interaction_get_choice(ask->interaction) >=
+              AI_INTERACTION_CHOICE_DENY ? "denied" : "allowed");
     if (ask->destroy != NULL)
         ask->destroy(ask->data);
     g_object_unref(ask->interaction);
@@ -316,6 +327,8 @@ channel_close_input(AiCliSteerChannel *channel)
 {
     if (channel->input == NULL)
         return;
+
+    ai_wire_stdin_eof(channel->input);
 
     /* EOF is what tells the CLI the conversation is over. */
     g_output_stream_close(channel->input, NULL, NULL);
@@ -548,6 +561,9 @@ channel_pump(AiCliSteerChannel *channel)
         return;
 
     channel->writing = TRUE;
+    if (write->offset == 0)
+        ai_wire_stdin(channel->input, write->secret
+                      ? "[an answer that is a secret]\n" : write->data);
 
     /*
      * Pipes may accept only PIPE_BUF bytes without blocking, and a larger
@@ -666,16 +682,29 @@ ai_cli_steer_channel_resolve(
     channel_maybe_close(channel);
 }
 
+static void
+channel_write_line(
+    AiCliSteerChannel *channel,
+    const gchar       *line,
+    gboolean           secret
+){
+    SteerWrite *write;
+
+    if (channel == NULL || channel->ended || line == NULL)
+        return;
+
+    write = steer_write_new(line, NULL, NULL, 0);
+    write->secret = secret;
+    g_queue_push_tail(&channel->writes, write);
+    channel_pump(channel);
+}
+
 void
 ai_cli_steer_channel_write(
     AiCliSteerChannel *channel,
     const gchar       *line
 ){
-    if (channel == NULL || channel->ended || line == NULL)
-        return;
-
-    g_queue_push_tail(&channel->writes, steer_write_new(line, NULL, NULL, 0));
-    channel_pump(channel);
+    channel_write_line(channel, line, FALSE);
 }
 
 gpointer
@@ -768,7 +797,9 @@ channel_reply(AiCliSteerChannel *channel, SteerAsk *ask)
     g_autofree gchar *line = NULL;
 
     line = ask->reply(channel, ask->interaction, ask->data);
-    ai_cli_steer_channel_write(channel, line);
+    channel_write_line(channel, line,
+                       ai_interaction_get_kind(ask->interaction) ==
+                       AI_INTERACTION_SECRET);
 
     /* A secret may be in it; the pipe has its own copy, freed once sent. */
     if (line != NULL)
@@ -948,6 +979,11 @@ ai_cli_steer_channel_offer(AiCliSteerChannel *channel)
             if (!ask->offered)
             {
                 ask->offered = TRUE;
+                ask->span = ai_trace_note_approval_asked(
+                    G_OBJECT(channel->client),
+                    ai_interaction_get_tool(ask->interaction) != NULL
+                        ? ai_interaction_get_tool(ask->interaction)
+                        : "question");
                 interaction = g_object_ref(ask->interaction);
                 break;
             }

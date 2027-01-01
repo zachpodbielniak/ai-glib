@@ -1,0 +1,5 @@
+{"wire":1,"provider":"grok-build","source":"constructed","note":"from docs/providers/grok-build.org and the stream samples in tests/test-cli-events.c; grok prints this on stdout and exits 0","model":"grok-4.7","settings":{"model":"grok-4.7"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"error\",\"message\":\"unknown reasoning effort\"}"}
+{"n":1,"t":3000,"kind":"exit","status":0}

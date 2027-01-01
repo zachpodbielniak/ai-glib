@@ -79,6 +79,14 @@ ai-tui's existing approval of local tools still works and is asked first; anythi
 ** Keeping processes
 =keep-process= on =claude-code=, =codex-cli= (app-server) and =acp= saves the start of every turn. Off by default; a frontend with one conversation per client can turn it on.
 
+* After the merge of the replay stream
+- Every hook of =notes-replay.org= is in place. A turn in a kept process goes on in the same recording, and opens a request span of its own (=ai_wire_reused()=). A request put to a person is an =approval= span with what became of it.
+- =make replay-update= changed 13 golden files, each read: =stream-start= first for claude-code, grok-build, opencode, antigravity and cursor (11 lines); =openai= and =grok= lose the empty first =text-delta=; =gemini= says =tool_use= and puts the text before the call it preceded. The new events changed none: no fixture has a plan or live output.
+- *Behaviour change:* a Claude Code login that is gone is =AI_ERROR_INVALID_API_KEY=, streamed, chat and sync. It was =AI_ERROR_CLI_EXECUTION=. Only =error= = =authentication_failed= on the turn's last assistant line decides, the message is what it was, and it is still never =AI_ERROR_SESSION_LIMIT=. Hosts that match the code (libreclaw, clawtilla) should be looked at. A claude that dies without a result line still fails by its exit status.
+- *Behaviour change:* the five CLI providers above publish =AI_EVENT_STREAM_START=, once, before anything else. A client's own later one is not repeated.
+- The contract has an =approval= scenario (asked, allowed, denied, closed) for claude-code, codex app-server and acp; the others must say why they cannot ask.
+- No =wire-log= property: it is more than a few lines on two classes.
+
 * Changelog lines
 - Agents can ask in the middle of a turn: permissions, questions, plans and forms from claude-code, codex (app-server) and ACP agents arrive as an =AiInteraction= on one signal, on the client or on =AiConversation=. With nobody listening nothing changes.
 - =access-mode=: one vocabulary (supervised, accept-edits, auto, full-access, plan) for every provider and for local tools. A mode a provider does not enforce becomes supervised, with a reason.
@@ -86,6 +94,8 @@ ai-tui's existing approval of local tools still works and is asked first; anythi
 - Live command output from codex, ACP agents and local =bash=; plans as data and as a transcript block.
 - =keep-process= for codex's app-server and for ACP agents.
 - ACP: sign-in, session modes, config options and model selection, elicitation, and the v2 protocol as an opt-in preview. An agent's plan is now =AI_EVENT_PLAN_PROPOSED= rather than a status line.
+- Changed: a lost Claude Code login is =AI_ERROR_INVALID_API_KEY=; every CLI provider publishes =AI_EVENT_STREAM_START=.
+- Fixed: gemini's streamed tool calls end with =tool_use= and keep the order of text and call; openai and grok no longer publish an empty first delta.
 - Fixed: =AiConversation= never showed the results of local tools.
 - Fixed: "allow always" for a tool was kept when its definition changed under the same name.
 - Changed: with =AiConversation=, local =bash= no longer holds the main loop while it runs.

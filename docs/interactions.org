@@ -110,6 +110,9 @@ The file is =$XDG_STATE_HOME/ai-glib/approvals.json=, mode 0600, replaced by ren
 
 The executor's own =AI_TOOL_APPROVAL_ALLOW_ALWAYS= lasts one run and is for one tool by its definition: a registration that changes the tool, or =ai_tool_executor_unregister()=, forgets it; an identical one does not. A tool replaced while somebody was being asked about it is refused.
 
+* Secrets
+What is typed for a =SECRET= goes to the engine and nowhere else: it cannot be read back from the interaction, it is wiped from memory once sent, and a [[file:testing.org][wire log]] has "an answer that is a secret" in its place. Text typed into any other field is recorded like the rest of the exchange.
+
 * Plans
 =AI_EVENT_PLAN_PROPOSED= carries an =AiPlan=: a text, steps with a status, or both. =ai_plan_get_proposal()= tells a plan put to the person from a checklist the agent keeps. One with the id of an earlier one replaces it. In a transcript it is an =AiViewPlanBlock= (kind =AI_VIEW_BLOCK_PLAN=), updated in place, which says "accepted" or "sent back" once it was answered.
 
