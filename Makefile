@@ -158,6 +158,8 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/bench/ai-benchmark-case.h \
 	$(SRCDIR)/bench/ai-benchmark.h
 
+PUBLIC_HEADERS += $(filter-out %-private.h,$(wildcard $(SRCDIR)/vcs/*.h))
+
 # Library source files
 LIB_SOURCES = \
 	$(SRCDIR)/core/ai-decider.c \
@@ -301,6 +303,7 @@ LIB_SOURCES = \
 
 PUBLIC_HEADERS += $(filter-out %-private.h,$(wildcard $(SRCDIR)/voice/*.h))
 LIB_SOURCES += $(wildcard $(SRCDIR)/voice/*.c)
+LIB_SOURCES += $(wildcard $(SRCDIR)/vcs/*.c)
 
 VAD_SOURCES = $(wildcard deps/webrtc-vad/src/*.c deps/webrtc-vad/src/vad/*.c deps/webrtc-vad/src/signal_processing/*.c)
 VAD_OBJECTS = $(patsubst deps/webrtc-vad/%.c,$(OBJDIR)/webrtc-vad/%.o,$(VAD_SOURCES))

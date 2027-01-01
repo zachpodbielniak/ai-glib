@@ -141,6 +141,12 @@
 #include "harness/ai-loop.h"
 #include "harness/ai-loop-runner.h"
 
+/* Version control - checkpoints, diffs, worktrees, forges */
+#include "vcs/ai-checkpoint-store.h"
+#include "vcs/ai-diff.h"
+#include "vcs/ai-diff-source.h"
+#include "vcs/ai-diff-render.h"
+
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"
 #include "bench/ai-benchmark-sample.h"
