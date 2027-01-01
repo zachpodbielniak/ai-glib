@@ -253,7 +253,11 @@ test_cancel(Fixture *fixture, gconstpointer data)
 	(void)data;
 	put(fixture, "hang", "");
 	agent = start(fixture, NULL, NULL, "x");
-	spin_until((peek = ai_brigade_read_output(fixture->brigade, "a")) != NULL);
+	while (peek == NULL)
+	{
+		g_main_context_iteration(NULL, TRUE);
+		peek = ai_brigade_read_output(fixture->brigade, "a");
+	}
 	g_assert_cmpstr(peek, ==, "so far");
 
 	began = g_get_monotonic_time();

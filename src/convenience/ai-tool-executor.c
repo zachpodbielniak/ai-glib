@@ -731,6 +731,10 @@ run_context_collect_agent_notice (RunContext *ctx)
             g_string_append_printf (notice, ": %s", what);
         }
 
+        /* Nobody goes on with it by itself, so say how it is done. */
+        if (ai_agent_get_state (agent) == AI_AGENT_STATE_INTERRUPTED)
+            g_string_append (notice, " (agent_send can have it go on)");
+
         g_string_append_c (notice, '\n');
     }
 

@@ -28,6 +28,8 @@ there too, and applies to everything here.
 | =agent_result= | agent   | with a brigade                     |
 | =agent_wait=   | agent   | with a brigade                     |
 | =agent_cancel= | agent   | with a brigade                     |
+| =agent_send=   | agent   | with a brigade                     |
+| =submit_output= | agent  | in an agent with an output schema  |
 
 =ai_tool_executor_new_empty()= starts with none of them, which is what an
 application that wants the model confined to its own tools uses.
@@ -361,6 +363,10 @@ one.
 | =agent=        | string | no       |
 | =provider=     | string | no       |
 | =model=        | string | no       |
+| =project=      | string | no       |
+| =output_schema= | string | no      |
+| =isolate=      | boolean | no; offered only where there is a sandbox |
+| =machine=      | string | no; offered only where there is a machine |
 
 Starts an agent working in the background and returns its id
 immediately. Appears when the executor has an =AiBrigade= and
@@ -378,6 +384,14 @@ inherits the conversation's provider. An unknown provider is an error,
 and naming a model without a provider is refused --- both would
 otherwise run the agent on something other than what was asked for.
 
+An inherited provider is copied, not shared: agents stream, and one object would put the conversation's words in the agent's transcript and the agent's in the conversation's.
+
+=project= is an absolute directory, =~/...=, or the name of a project =ai project= knows. The agent works there and finds that project's own agents and skills; its tools and approvals are still this session's.
+
+=output_schema= is a JSON Schema as JSON text; =agent_result= then returns JSON that fits it. See [[file:agents.org::*Typed results][Typed results]] for the subset.
+
+=isolate= runs it in a copy of the files, =machine= on another machine. A model picks a machine from the names the person configured and can never give an address. See [[file:agents.org::*Sandboxes][Sandboxes]] and [[file:agents.org::*Other machines][Other machines]].
+
 =description= is what the status listing shows; without one the prompt
 stands in, because a row reading =agent-1 running 0:42= and nothing else
 tells nobody anything.
@@ -386,6 +400,21 @@ tells nobody anything.
 The child's executor is built without the group. One level of fan-out is
 delegation; agents spawning agents with nobody watching is a fork bomb
 that bills.
+
+** agent_send
+| Parameter   | Type   | Required |
+|-------------+--------+----------|
+| =agent_id=  | string | yes      |
+| =message=   | string | yes      |
+
+Tells an agent something more. One that is working gets the words mid-run where its engine takes them, and otherwise when its run ends. One that has finished starts again with everything it knew, including one whose answer =agent_result= has already collected. Prefer it to starting a second agent that has to be told everything from the start.
+
+The answer says which of these happened. Nothing is delivered twice, and nothing accepted is lost; cancelling the agent drops what was waiting for it. An agent at one of its ceilings is refused, since ceilings are on everything it does and not on one run.
+
+Given and taken away together with the other =agent_*= tools, so a spawned agent has none of them.
+
+** submit_output
+Not a tool the model of a conversation sees. An agent that was given an output schema gets it, with the schema's own members as its parameters, and hands its result in with it. What does not fit comes back as the tool's error, naming each member and what was wrong. Nobody is asked to approve it.
 
 ** agent_status
 | Parameter   | Type   | Required |
@@ -405,10 +434,11 @@ An unknown id lists the ones that exist.
 |-------------+--------+----------|
 | =agent_id=  | string | yes      |
 
-Collects a finished agent's answer *and reaps it*: the record is
-dropped, so later listings do not grow without bound.
+Collects a finished agent's answer *and takes it off the list*, so later listings do not grow without bound. The last 32 collected agents are still there for =agent_send=; an older one is forgotten.
 
-Refuses an agent that is still running rather than waiting for it. A
+For an agent with an output schema the answer is the JSON it handed in.
+
+Refuses an agent that is still running, queued, or has a message to answer, rather than waiting for it. A
 call that blocked here would have stopped being a caller and become the
 run; =agent_wait= is the tool that waits on purpose.
 
@@ -448,7 +478,7 @@ on. Same hazard as an approval handler that asks a human.
 |-------------+--------+----------|
 | =agent_id=  | string | yes      |
 
-Stops one agent, or every running one with ="all"=. Whatever it had
+Stops one agent, queued or running, or every one with ="all"=. Whatever it had
 already done stands, and is still available through =agent_result=.
 
 Cancelling something that has already finished is *not* an error: the

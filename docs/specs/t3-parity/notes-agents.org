@@ -1,0 +1,110 @@
+#+title: Notes from stream "agents"
+#+description: What the front-ends call, what the other streams should know, and what is not done
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+Gaps 8, 9, 10, 11, 12 and 45. The behaviour is in [[file:../../agents.org][docs/agents.org]]; this is what somebody wiring it up needs.
+
+* For the front-ends
+** At startup and on the way out
+#+begin_src C
+brigade = ai_conversation_enable_background_agents (conversation, 4);
+store = ai_file_agent_store_new_for_session (session_id);          /* NULL for an id that is no file name */
+ai_brigade_set_store (brigade, AI_AGENT_STORE (store));
+ai_brigade_restore_async (brigade, NULL, on_restored, app);        /* before any agent is started */
+...
+ai_brigade_shutdown_async (brigade, 3000, on_done, app);           /* keep the loop turning until on_done */
+#+end_src
+- =restore_finish= returns how many, or -1. =G_IO_ERROR_BUSY= means another window or terminal has this session: say so, and go on without saving.
+- Use the session's own id, the one loops use, so the agents belong to what =/resume= opens.
+- Today's exit path cancels agents and drains =ai_local_worker_get_pending_count()=. With a store, =ai_brigade_shutdown_async()= replaces both: cancelling would record that somebody decided against them.
+- Offer interrupted agents to the person: list those in =AI_AGENT_STATE_INTERRUPTED=, and =ai_brigade_resume (brigade, id, NULL, &error)= for the ones they choose. Never resume without being asked.
+
+** The panel
+| Show                       | From                                                                       |
+|----------------------------+----------------------------------------------------------------------------|
+| what it runs on            | =ai_agent_dup_target()=                                                    |
+| state, time, usage         | as before; =ai_agent_get_cost_micros()= is -1 for unknown                  |
+| waiting for an approval    | =ai_agent_get_pending_approval()=, with =AiBrigade::agent-changed=          |
+| what it changed            | =ai_agent_get_diffstat()=                                                  |
+| agents already collected   | =ai_brigade_list_collected()=; show them dimmed, they can be sent to and read |
+| groups                     | =ai_brigade_list_groups()=, =ai_agent_get_group()=                          |
+Redraw on =agent-state-changed= and =agent-changed=.
+
+** Opening one
+=ai_agent_get_transcript()= goes into the same transcript view as the conversation's. The input line under it calls =ai_brigade_send()=, and the =AiAgentSendResult= is what to tell the person: being told now, will be told, working again.
+
+** Commands that want adding
+| Command                          | Call                                                                          |
+|----------------------------------+-------------------------------------------------------------------------------|
+| =/tell ID TEXT=                  | =ai_brigade_send()=                                                           |
+| =/resume-agent ID=               | =ai_brigade_resume()=                                                         |
+| =/fanout [--isolate] T,T,... -- PROMPT= | =ai_tool_executor_fan_out()=; on =group-settled= print =ai_agent_group_dup_summary()= |
+| =/keep GROUP AGENT=, =/keep GROUP none= | =ai_brigade_keep_async()=                                              |
+| =/agent [-p TARGET] [--project DIR] [--machine NAME] PROMPT= | =ai_tool_executor_create_agent()=, then =ai_brigade_start()= |
+For a machine: =ai_agent_new (id, NULL)=, =ai_agent_set_machine()=, =ai_agent_set_provider_name()=, =ai_agent_set_model()=, then =ai_brigade_start()=.
+
+** Machines in the configuration
+Not read by the library, because =AiConfig= belongs to nobody in this round. Proposed key, and it must come from the person's own file, never from a project's:
+#+begin_src yaml
+agents:
+  machines:
+    buildbox:
+      host: zach@buildbox
+      directory: /srv/work
+      program: /home/zach/.local/bin/ai
+#+end_src
+For each: =ai_ssh_worker_new()=, =_set_directory()=, =_set_program()=, =ai_brigade_add_machine()=.
+
+* For the other streams
+** vcs: =AiWorktreeIsolation=
+=AiAgentIsolationInterface= gained two optional vfuncs, out of =_reserved=: =keep= and =get_diffstat=. All of =prepare=, =get_diffstat=, =keep= and =teardown= are called from a worker thread, never two at once for one agent, and may read only the agent's id, description, provider name and model.
+- Order: =prepare=, the run, =get_diffstat=, =teardown=. For a fan-out: =prepare=, the run, =get_diffstat=, and later either =get_diffstat=, =keep=, =teardown=, or =teardown= alone.
+- =keep= must have taken the work out before it returns, as =teardown= follows at once. When it cannot, it returns FALSE with an error and the worktree is left alone.
+- =teardown= of an unknown agent must work from the agent's id: after a restart the process that made the worktree is gone. So name worktrees after the id.
+- A follow-up without a held sandbox calls =prepare= again. Giving back the same path, with the branch the last run left, is what makes the follow-up see its own work and lets a CLI resume its session.
+- Hook it up with =ai_brigade_set_isolation()=; that is also what offers =isolate= to a model.
+** context: =AiConversation=
+- =ai_conversation.c= and =src/agent/ai-transcript-folder.c= fold events the same way, twice. The folder is private and complete; the conversation could move onto it. =tests/test-agent-followup.c= (=transcript=) compares the two.
+- Found while comparing: with =local-tools= the conversation listens to the *provider* and not to its executor, so a tool's result never reaches its transcript and a failed call is drawn like a running one. Agents do not have this. Not fixed here, since the file is not ours.
+** interact
+- =AiLocalWorker= connects to =approval-requested= on the agent's executor and answers =DEFAULT=; the question counts as answered at the next =TOOL_STARTED=. An asynchronous approval must keep that order, or call it answered some other way.
+- =AI_EVENT_TOOL_OUTPUT_DELTA= and =AI_EVENT_PLAN_PROPOSED= are ignored by =ai-transcript-folder.c=; add a case there.
+- In =ai-tool-executor.c= the changes are =build_agent_executor()=, everything between "Background agents" and the dispatch table, and the tool definitions. Nothing in approval or =bash=.
+- A sandbox's environment reaches a wrapped CLI only. =tool_bash= has no environment to give it to.
+** view
+One row each in =ai-tool-style.c=: =agent_send= ("Messaged", agent, =agent_id=) and =submit_output= ("Handed in", result). Until then they render under the generic verb.
+** mcp
+=AiTool= can only describe flat parameters, so =submit_output= flattens its schema and carries the whole of it in the description. If =AiTool= gets a way to take a schema as it is, =build_submit_tool()= in =ai-local-worker.c= should use it.
+
+* Changelog
+- Agents can be told more with =agent_send= and =ai_brigade_send()=: mid-run where the engine takes it, and after they finished, in the same session and with everything they knew.
+- Agents survive a restart (=AiFileAgentStore=). What was running comes back interrupted and is resumed only when somebody says so.
+- An agent can be asked for JSON that fits a schema (=output_schema=), and its answer is checked.
+- One prompt to several models at once, each in a sandbox of its own, with a comparison and "keep this one".
+- Agents can work in another project, or on another machine over ssh.
+- Every agent has a transcript of its own, and says when it waits for an approval.
+- =AiAgentIsolation= is now actually used: made before a run, measured and taken away after it, whichever way it ended.
+- =agent_result= keeps a collected agent reachable instead of dropping it, and no longer takes a queued one. The MCP host gains =agent_send= and =agent_list=.
+- Fixed: =agent_wait= collected an agent that was still queued, which dropped it before it ran.
+- Fixed: an agent that inherited the conversation's provider shared the object, so a streaming conversation's words turned up in the agent's output.
+
+* For AGENTS.md, "Background agents"
+- *REFUSED starts the next run; anything else is never repeated.* =ai_brigade_send()= answers =STEERED= before the outcome is known, and =on_steered()= is the one place that turns a refusal into mail. =ai_brigade_is_settled()= is false until then; =agent_wait= and =ai_brigade_reap()= ask it, not =is_live=.
+- *A restored agent is dormant.* It has no executor and cannot run until =ai_agent_set_executor()= or the brigade's revive function gives it one. Its tools are its saved list *intersected* with what the parent offers. Nothing resumes an interrupted agent but =ai_brigade_resume()= and =ai_brigade_send()=.
+- *Store I/O is the writer thread's* (=ai-agent-store-writer.c=). The loop takes a snapshot, which is references and short strings; the history is serialised on the thread. =/ai-glib/agent-store/loop-keeps-beating=.
+- *Every sandbox that is made is taken away once*, by =sandbox_maybe_end()=, and only when the run has unwound (=Track.working=). An interrupted or held one is the exception and is in a record. =/ai-glib/agent-sandbox/exit/*=.
+- *Keep first, discard after.* =ai_brigade_keep_async()= touches no loser until the winner's work is out.
+- *A machine is a name, never an address.* =AiSshWorker= has no host setter, and the model-facing =machine= parameter is an enum of registered names.
+- *=AiJsonSchema= refuses what it does not enforce.* A new keyword needs a case in =check_schema()= and in =check_value()=.
+- An agent's provider is its own: =copy_provider()= for an inherited one. Two listeners on one streaming provider read each other.
+
+* Not done, and why
+- No model-facing fan-out tool. It multiplies a bill by the number of targets, so it is a person's command.
+- A wrapped CLI without a schema flag of its own in ai-glib (codex, grok-build, opencode, cursor, acp) is asked in words and checked. codex has =--output-schema FILE=, which =AiCodexCliClient= does not expose; that file was not ours.
+- Usage and cost of an agent on another machine: =ai= does not print them for a prompt.
+- Nothing was run against a real CLI, model or ssh host. The tests use =AiMockProvider=, a scripted =claude= and a scripted =ssh=.
+- A provider with a second account (=config-dir=) or an executable set by hand comes back from a restart on the defaults. The record names a provider, and credentials and their places are deliberately not in it.

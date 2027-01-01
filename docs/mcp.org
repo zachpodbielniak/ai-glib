@@ -32,7 +32,7 @@ Fedora packages: =gcc=, =make=, =pkgconf-pkg-config=, =glib2-devel=, =json-glib-
 | =--mcp-server= | Headless MCP server over stdin/stdout; no prompt or ncurses |
 | =--mcp-socket PATH= | Unix socket listener; combined with =--mcp-server= selects headless socket mode instead of stdio |
 | =--mcp-tools NAMES= | Enable comma-separated tool names; repeat to combine selections |
-| =--mcp-all-tools= | Enable all twenty host tools, including filesystem access, web search and fetch, turn control and agent spawning |
+| =--mcp-all-tools= | Enable all twenty-two host tools, including filesystem access, web search and fetch, turn control and agent spawning |
 | =--mcp-list-tools= | List the complete tool catalog and exit before loading a provider |
 | =--mcp-no-inject= | Allow external MCP clients without configuring the selected CLI provider |
 | =--mcp-connect PATH= | Bridge stdio to an existing absolute Unix socket path; no provider is loaded |
@@ -108,7 +108,9 @@ All tools take an object. Unknown fields, wrong JSON types, missing required fie
 | =glob= | Required =pattern=; optional =path= | Find matching filenames recursively |
 | =grep= | Required =pattern=; optional =path=, =glob= | Search file contents with a regular expression |
 | =ls= | Optional =path= | List directory entries |
-| =agent_spawn= | Required =prompt=; optional =description=, =agent=, =provider=, =model= | Starts a real background agent through the conversation's brigade; returns its ID |
+| =agent_spawn= | Required =prompt=; optional =description=, =agent=, =provider=, =model=, =project=, =output_schema= | Starts a real background agent through the conversation's brigade; returns its ID |
+| =agent_send= | Required =agent_id=, =message= | Tells an agent more, running or finished, collected or not |
+| =agent_list= | None | Every agent as JSON: state, target, usage, cost when known, a tool call waiting for approval, and whether its answer was collected. Allowed in plan mode |
 | =agent_status= | Optional =agent_id= | Reads a named agent or all agents, including progress/state |
 | =agent_result= | Required =agent_id= | Collects a finished agent's result |
 | =agent_cancel= | Required =agent_id= | Cancels a named background agent; =all= cancels active and queued agents |

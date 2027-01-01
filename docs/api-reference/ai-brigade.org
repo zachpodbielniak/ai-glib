@@ -58,14 +58,23 @@ conversation, between turns --- is not listening at the moment it
 happens. =AiToolExecutor= drains this before every turn; see
 [[file:../agents.org::*How it is told][how it is told]].
 
-=ai_brigade_reap()= collects the *answer* and forgets the agent. It
-refuses one that is still live rather than waiting, because a call that
+=ai_brigade_reap()= collects the *answer* and takes the agent off the list. The last 32 stay reachable for =ai_brigade_send()= (=ai_brigade_list_collected()=); =ai_brigade_remove()= forgets one for good, with its record and its sandbox. It
+refuses one that is not =ai_brigade_is_settled()= rather than waiting, because a call that
 blocks there has stopped being a caller and become the run. Check
-=ai_agent_get_state()= first, or wait for =::agent-finished=. A failed
+that first, or wait for =::agent-finished=. A failed
 run still reaps, with its error message as the output.
 
 Removing an agent takes its pending notification with it: announcing the
 finish of something nobody can look up would be worse than silence.
+
+** Sending, restoring, sandboxes, groups
+| Function                                                   | See                                                                   |
+|------------------------------------------------------------+-----------------------------------------------------------------------|
+| =ai_brigade_send()=, =ai_brigade_resume()=                 | [[file:../agents.org::*Talking to an agent again][Talking to an agent again]] |
+| =ai_brigade_restore_async()=, =ai_brigade_shutdown_async()=, =ai_brigade_flush_store()=, =ai_brigade_dup_store_error()= | [[file:../agents.org::*Across a restart][Across a restart]] |
+| =ai_brigade_set_isolation()=                               | [[file:../agents.org::*Sandboxes][Sandboxes]]                         |
+| =ai_brigade_fan_out()=, =ai_brigade_keep_async()=, =ai_brigade_list_groups()= | [[file:../agents.org::*One prompt, several models][One prompt, several models]] |
+| =ai_brigade_add_machine()=                                 | [[file:../agents.org::*Other machines][Other machines]]               |
 
 ** Ids
 #+begin_src C
@@ -80,7 +89,10 @@ correct and useless. Never collides with an id already registered.
 | Signal                 | Arguments               | When                                |
 |------------------------+-------------------------+-------------------------------------|
 | =agent-state-changed=  | =(id, AiAgentState)=    | any transition                      |
-| =agent-finished=       | =(id, AiAgentState)=    | a terminal transition, once         |
+| =agent-finished=       | =(id, AiAgentState)=    | a terminal transition, once a run   |
+| =agent-changed=        | =(id)=                  | an approval came or went, a message landed, its work was measured |
+| =group-settled=        | =(group id)=            | the last agent of a group stopped   |
+| =facilities-changed=   | ---                     | the sandbox or the machines changed |
 | =budget-exceeded=      | =(reason)=              | a shared ceiling was reached        |
 | =idle=                 | ---                     | the last live agent finished        |
 
