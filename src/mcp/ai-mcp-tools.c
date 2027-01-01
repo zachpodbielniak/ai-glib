@@ -1435,7 +1435,35 @@ on_link_stopped(
 	start_job_unref(job);
 }
 
-/* Everything off. @job counts the servers that are still going. */
+static void
+on_saved(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	StartJob *job = (StartJob *)data;
+
+	(void)source;
+	(void)result;
+
+	if (--job->waiting == 0)
+		start_job_answer(job, NULL);
+	start_job_unref(job);
+}
+
+/* Behind every decision that was posted before it, so they are on disk. */
+static gboolean
+saved_on_io(gpointer data)
+{
+	g_autoptr(GTask) task = (GTask *)data;
+
+	g_task_return_boolean(task, TRUE);
+	return G_SOURCE_REMOVE;
+}
+
+/* Everything off. @job counts the servers that are still going, and the
+ * decisions that are still being written: a program that exits once it is
+ * told must not lose an approval that was just taken back. */
 static void
 tools_close(
 	AiMcpTools *self,
@@ -1461,6 +1489,17 @@ tools_close(
 		ai_mcp_link_stop_async(definition->link, job != NULL ? on_link_stopped : NULL, job);
 		g_clear_pointer(&definition->link, ai_mcp_link_unref);
 	}
+	if (job != NULL)
+	{
+		GTask *saved;
+
+		job->refs++;
+		job->waiting++;
+		saved = g_task_new(NULL, NULL, on_saved, job);
+		g_task_set_source_tag(saved, tools_close);
+		if (!ai_mcp_io_post(self->io, saved_on_io, saved))
+			saved_on_io(saved);
+	}
 	/* The thread ends once the last process has. */
 	ai_mcp_io_quit(self->io);
 }
@@ -1470,16 +1509,18 @@ tools_close(
  * @self: an #AiMcpTools
  * @cancellable: (nullable): a #GCancellable
  * @callback: (scope async) (closure user_data): called when every server
- *   has gone
+ *   has gone and every decision is saved
  * @user_data: for @callback
  *
  * Takes the tools off the executor and stops the servers: their stdin is
  * closed, and a moment later whatever is left of each process tree is
- * sent SIGTERM and then SIGKILL. @self cannot be started again.
+ * sent SIGTERM and then SIGKILL. @self cannot be started again. What was
+ * approved or refused has been saved when @callback is called.
  *
  * Dropping the last reference does the same without telling when it is
  * done. A program that is about to exit waits for this, or a server that
- * ignores both a closed stdin and SIGTERM is left behind.
+ * ignores both a closed stdin and SIGTERM is left behind, and a decision
+ * made just before may not have been saved.
  */
 void
 ai_mcp_tools_shutdown_async(

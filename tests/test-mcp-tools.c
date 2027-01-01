@@ -966,6 +966,31 @@ test_project_needs_approval(Fixture *f, gconstpointer data)
 	g_assert_cmpstr(ai_mcp_server_get_fingerprint(changed), !=, ai_mcp_server_get_fingerprint(pending));
 }
 
+/* Finishing a shutdown means the decisions are on disk: an approval that is
+ * taken back just before the program ends must not hold the next time. */
+static void
+test_project_decision_survives_shutdown(Fixture *f, gconstpointer data)
+{
+	guint i;
+	(void)data;
+
+	write_project(f, "");
+	start(f);
+	for (i = 0; i < 12; i++)
+	{
+		g_autoptr(AiMcpServer) server = server_named(f, "fake");
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(ai_mcp_tools_approve(f->tools, server, &error));
+		g_assert_no_error(error);
+		g_assert_true(ai_mcp_tools_deny(f->tools, server, &error));
+		g_assert_no_error(error);
+		reopen(f);
+		start(f);
+		g_assert_cmpint(state_of(f, "fake"), ==, AI_MCP_SERVER_DENIED);
+	}
+}
+
 static void
 test_project_denied(Fixture *f, gconstpointer data)
 {
@@ -1335,6 +1360,7 @@ main(int argc, char *argv[])
 	ADD("search", test_search);
 	ADD("project/needs-approval", test_project_needs_approval);
 	ADD("project/denied", test_project_denied);
+	ADD("project/decision-survives-shutdown", test_project_decision_survives_shutdown);
 	ADD("project/per-project", test_approval_is_per_project);
 	ADD("project/shadows-user", test_project_shadows_user);
 	ADD("enabled", test_enabled_and_overrides);
