@@ -488,7 +488,8 @@ test_filesystem_providers(void)
 		g_autoptr(GError) error = NULL;
 		g_autoptr(GObject) provider = ai_provider_factory_new(type, config, &error);
 		const gchar *kind = NULL;
-		gboolean unsupported = type == AI_PROVIDER_CURSOR || type == AI_PROVIDER_ANTIGRAVITY;
+		gboolean unsupported = type == AI_PROVIDER_CURSOR || type == AI_PROVIDER_ANTIGRAVITY ||
+			type == AI_PROVIDER_PI;
 
 		g_test_message("Filesystem provider: %s", ai_provider_type_to_string(type));
 		g_assert_no_error(error);

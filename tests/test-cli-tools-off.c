@@ -155,6 +155,7 @@ test_can_disable_tools(void)
 		{ AI_TYPE_CURSOR_CLIENT,      FALSE },
 		{ AI_TYPE_ANTIGRAVITY_CLIENT, TRUE },
 		{ AI_TYPE_ACP_CLIENT,         FALSE },
+		{ AI_TYPE_PI_CLIENT,          TRUE },
 	};
 	guint i;
 
