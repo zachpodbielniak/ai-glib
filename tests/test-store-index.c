@@ -102,7 +102,7 @@ day(gint year, gint month, gint date)
 {
 	g_autoptr(GDateTime) when = g_date_time_new_local(year, month, date, 12, 0, 0);
 
-	return g_date_time_to_unix_usec(when);
+	return (g_date_time_to_unix(when) * G_USEC_PER_SEC);
 }
 
 /* The time of a thread comes from what is in it. */

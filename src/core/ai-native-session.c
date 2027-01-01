@@ -452,7 +452,8 @@ record_time(JsonObject *record)
 	g_autoptr(GDateTime)  time = stamp != NULL
 		? g_date_time_new_from_iso8601(stamp, NULL) : NULL;
 
-	return time != NULL ? g_date_time_to_unix_usec(time) : 0;
+	return time != NULL ? g_date_time_to_unix(time) * G_USEC_PER_SEC
+		+ g_date_time_get_microsecond(time) : 0;
 }
 
 static void

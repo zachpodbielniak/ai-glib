@@ -182,4 +182,7 @@
 #include "store/ai-thread.h"
 #include "store/ai-thread-store.h"
 #include "store/ai-thread-index.h"
+#include "store/ai-price-book.h"
+#include "store/ai-usage-ledger.h"
+#include "store/ai-quota-pool.h"
 #undef AI_GLIB_INSIDE

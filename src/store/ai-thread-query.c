@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "store/ai-thread-query-private.h"
+#include "store/ai-store-private.h"
 #include "store/ai-thread.h"
 #include "core/ai-cli-client.h"
 
@@ -199,7 +200,7 @@ parse_when(const gchar *text, GDateTime *now)
 
 		when = g_date_time_add_days(midnight,
 			g_ascii_tolower(text[0]) == 'y' ? -1 : 0);
-		return g_date_time_to_unix_usec(when);
+		return ai_store_time_to_us(when);
 	}
 
 	amount = g_ascii_strtoull(text, &end, 10);
@@ -214,7 +215,7 @@ parse_when(const gchar *text, GDateTime *now)
 			default: break;
 		}
 
-		return when != NULL ? g_date_time_to_unix_usec(when) : 0;
+		return when != NULL ? ai_store_time_to_us(when) : 0;
 	}
 
 	if (strlen(text) == 4 || strlen(text) == 7 || strlen(text) == 10)
@@ -249,7 +250,7 @@ parse_when(const gchar *text, GDateTime *now)
 		g_strfreev(parts);
 	}
 
-	return when != NULL ? g_date_time_to_unix_usec(when) : 0;
+	return when != NULL ? ai_store_time_to_us(when) : 0;
 }
 
 /* TRUE when @word was a filter.  One whose value is not (yet) valid is

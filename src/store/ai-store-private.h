@@ -97,6 +97,23 @@ ai_store_message_to_json(AiMessage *message, GHashTable *files);
 AiMessage *
 ai_store_message_from_json(JsonNode *node, GHashTable *files);
 
+/* ---- Time ---- */
+
+/* GLib has both of these from 2.80; the library asks for 2.70. */
+static inline gint64
+ai_store_time_to_us(GDateTime *when)
+{
+	return g_date_time_to_unix(when) * G_USEC_PER_SEC
+		+ g_date_time_get_microsecond(when);
+}
+
+static inline GDateTime *
+ai_store_time_from_us(gint64 us, gboolean local)
+{
+	return local ? g_date_time_new_from_unix_local(us / G_USEC_PER_SEC)
+		: g_date_time_new_from_unix_utc(us / G_USEC_PER_SEC);
+}
+
 /* ---- Words ---- */
 
 gchar *

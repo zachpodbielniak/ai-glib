@@ -809,6 +809,8 @@ ifneq ($(wildcard $(OUTDIR)/bin/ai-gui),)
 	install -m 644 $(DATADIR)/org.copyleft.AiGlib.Gui.desktop \
 		$(DESTDIR)$(PREFIX)/share/applications/
 endif
+	install -d $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)
+	install -m 644 $(DATADIR)/prices.yaml $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/
 	install -d $(DESTDIR)$(LIBDIR)
 	install -d $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	install -d $(DESTDIR)$(PKGCONFIGDIR)
@@ -846,6 +848,7 @@ uninstall:
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
 	rm -f $(DESTDIR)$(PREFIX)/bin/ai-gui
+	rm -rf $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/org.copyleft.AiGlib.Gui.desktop
 	rm -f $(DESTDIR)$(LIBDIR)/girepository-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).typelib
 	rm -f $(DESTDIR)$(PREFIX)/share/gir-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).gir
