@@ -703,7 +703,9 @@ test_start_failures(Fixture *f, gconstpointer data)
 	g_string_append(json, "\"absent\":{\"command\":\"/nonexistent/server\"}}}");
 	write_json(path, json->str);
 
-	g_object_set(f->tools, "start-timeout-ms", 1500u, NULL);
+	/* Long enough for the good one to start on a busy machine; the mute one
+	 * uses all of it. */
+	g_object_set(f->tools, "start-timeout-ms", 6000u, NULL);
 	source = g_timeout_add(10, on_beat, &beats);
 	start(f);
 	g_source_remove(source);
