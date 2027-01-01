@@ -365,8 +365,12 @@ parse_script(Math *math, GString *out, gboolean above)
 		g_string_append(out, small);
 		return;
 	}
+	/* `e^(iπ)`, not `e^iπ`, which is something else. */
 	g_string_append_c(out, above ? '^' : '_');
-	append_grouped(out, argument);
+	if (g_utf8_strlen(argument, -1) == 1 || argument[0] == '(')
+		append_grouped(out, argument);
+	else
+		g_string_append_printf(out, "(%s)", argument);
 }
 
 static void

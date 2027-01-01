@@ -465,6 +465,7 @@ test_math(void)
 		{ "e^{i\\theta}", "eⁱᶿ" },
 		{ "x^{q}", "x^q" },
 		{ "x^{qq+1}", "x^(qq+1)" },
+		{ "e^{i\\pi} + 1", "e^(iπ) + 1" },
 		{ "\\hat{x} \\in \\mathbb{R}", "x\xcc\x82 ∈ ℝ" },
 		{ "\\sin x + \\log_2 n", "sin x + log₂ n" },
 		{ "90^\\circ", "90°" },
