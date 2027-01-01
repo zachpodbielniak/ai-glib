@@ -140,6 +140,14 @@
 #include "harness/ai-completion.h"
 #include "harness/ai-loop.h"
 #include "harness/ai-loop-runner.h"
+#include "automation/ai-schedule.h"
+#include "automation/ai-scheduler.h"
+#include "automation/ai-thread-record.h"
+#include "automation/ai-thread.h"
+#include "automation/ai-thread-runner.h"
+#include "automation/ai-watch.h"
+#include "automation/ai-webhooks.h"
+#include "automation/ai-notifier.h"
 
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"

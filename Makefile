@@ -151,6 +151,14 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/harness/ai-completion.h \
 	$(SRCDIR)/harness/ai-loop.h \
 	$(SRCDIR)/harness/ai-loop-runner.h \
+	$(SRCDIR)/automation/ai-schedule.h \
+	$(SRCDIR)/automation/ai-scheduler.h \
+	$(SRCDIR)/automation/ai-thread-record.h \
+	$(SRCDIR)/automation/ai-thread.h \
+	$(SRCDIR)/automation/ai-thread-runner.h \
+	$(SRCDIR)/automation/ai-watch.h \
+	$(SRCDIR)/automation/ai-webhooks.h \
+	$(SRCDIR)/automation/ai-notifier.h \
 	$(SRCDIR)/bench/ai-benchmark-enums.h \
 	$(SRCDIR)/bench/ai-benchmark-sample.h \
 	$(SRCDIR)/bench/ai-benchmark-summary.h \
@@ -290,6 +298,17 @@ LIB_SOURCES = \
 	$(SRCDIR)/harness/ai-completion.c \
 	$(SRCDIR)/harness/ai-loop.c \
 	$(SRCDIR)/harness/ai-loop-runner.c \
+	$(SRCDIR)/automation/ai-automation.c \
+	$(SRCDIR)/automation/ai-schedule.c \
+	$(SRCDIR)/automation/ai-scheduler.c \
+	$(SRCDIR)/automation/ai-schedule-units.c \
+	$(SRCDIR)/automation/ai-thread-record.c \
+	$(SRCDIR)/automation/ai-thread.c \
+	$(SRCDIR)/automation/ai-thread-runner.c \
+	$(SRCDIR)/automation/ai-watch.c \
+	$(SRCDIR)/automation/ai-watch-forge.c \
+	$(SRCDIR)/automation/ai-webhooks.c \
+	$(SRCDIR)/automation/ai-notifier.c \
 	$(SRCDIR)/bench/ai-benchmark-enums.c \
 	$(SRCDIR)/bench/ai-benchmark-sample.c \
 	$(SRCDIR)/bench/ai-benchmark-summary.c \
