@@ -12,6 +12,7 @@
 #include "core/ai-config.h"
 #include "core/ai-error.h"
 #include "core/ai-update-status.h"
+#include "keys/ai-keymap.h"
 
 #include <yaml-glib.h>
 #include <glib/gstdio.h>
@@ -246,6 +247,72 @@ config_yaml_validate_updates(yaml_document_t *document)
 	return TRUE;
 }
 
+/* ui.which-key-delay is at most a minute. */
+#define CONFIG_WHICH_KEY_DELAY_MAX (60000)
+
+/*
+ * ui: {keymap, bindings, which-key-delay}, at the top for every
+ * application or under apps.NAME for one.
+ *
+ * Checked here with the rest of the file: a misspelled profile or a
+ * binding that is not one rejects it on load, as every other key does. An
+ * unknown action's name is not an error: the file is shared, and the
+ * other frontend may have that action.
+ */
+static gboolean
+config_yaml_validate_ui(yaml_document_t *document, gint scope)
+{
+	static const gchar *const profiles[] = { "none", "doom", "emacs", "vim", NULL };
+	gint ui_id = config_yaml_member(document, scope, "ui");
+	gint value_id;
+	yaml_node_t *node;
+	yaml_node_item_t *item;
+	guint64 delay;
+
+	if (ui_id == 0)
+		return TRUE;
+	if (yaml_document_get_node(document, ui_id)->type != YAML_MAPPING_NODE)
+		return FALSE;
+	value_id = config_yaml_member(document, ui_id, "keymap");
+	if (value_id != 0)
+	{
+		node = yaml_document_get_node(document, value_id);
+		if (node->type != YAML_SCALAR_NODE ||
+		    !g_strv_contains(profiles, (const gchar *)node->data.scalar.value))
+			return FALSE;
+	}
+	value_id = config_yaml_member(document, ui_id, "which-key-delay");
+	if (value_id != 0)
+	{
+		node = yaml_document_get_node(document, value_id);
+		if (node->type != YAML_SCALAR_NODE ||
+		    !g_ascii_string_to_unsigned((const gchar *)node->data.scalar.value, 10, 0,
+		                                CONFIG_WHICH_KEY_DELAY_MAX, &delay, NULL))
+			return FALSE;
+	}
+	value_id = config_yaml_member(document, ui_id, "bindings");
+	if (value_id == 0)
+		return TRUE;
+	node = yaml_document_get_node(document, value_id);
+	if (node->type != YAML_SEQUENCE_NODE)
+		return FALSE;
+	for (item = node->data.sequence.items.start; item < node->data.sequence.items.top; item++)
+	{
+		g_autoptr(GError) error = NULL;
+		yaml_node_t *line = yaml_document_get_node(document, *item);
+
+		if (line->type != YAML_SCALAR_NODE)
+			return FALSE;
+		if (!ai_keymap_binding_is_valid((const gchar *)line->data.scalar.value, &error))
+		{
+			/* the file is refused as a whole; say which line did it */
+			g_message("ui.bindings: %s", error->message);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 /* Validate all scopes before either loading or rewriting any of their values. */
 static gboolean
 config_yaml_validate(yaml_document_t *document)
@@ -302,6 +369,8 @@ config_yaml_validate(yaml_document_t *document)
 			continue;
 		if (yaml_document_get_node(document, app_id)->type != YAML_MAPPING_NODE)
 			return FALSE;
+		if (!config_yaml_validate_ui(document, app_id))
+			return FALSE;
 		value_id = config_yaml_member(document, app_id, "default_provider");
 		if (value_id != 0)
 		{
@@ -357,6 +426,14 @@ config_yaml_validate(yaml_document_t *document)
 #define AI_GLIB_DEFAULT_PROVIDER_ENV "AI_GLIB_DEFAULT_PROVIDER"
 #define AI_GLIB_DEFAULT_MODEL_ENV    "AI_GLIB_DEFAULT_MODEL"
 
+/* One scope's ui: section. What it does not say is NULL, or -1. */
+typedef struct
+{
+	gchar  *keymap;
+	gchar **bindings;
+	gint    which_key_delay;
+} ConfigUi;
+
 /*
  * Private data structure for AiConfig.
  * Stores API keys, base URLs, and other configuration options.
@@ -403,6 +480,10 @@ struct _AiConfig
 	gchar *app_models[G_N_ELEMENTS(AI_CONFIG_APPS)];
 	gboolean app_dashboards[G_N_ELEMENTS(AI_CONFIG_APPS)];
 
+	/* ui: -- the shared section, and each application's over it. */
+	ConfigUi ui;
+	ConfigUi app_ui[G_N_ELEMENTS(AI_CONFIG_APPS)];
+
 	/* updates: -- read by the self-updater in ai, ai-tui and ai-gui. */
 	gboolean update_check;
 	guint    update_interval;
@@ -440,6 +521,9 @@ enum
     PROP_UPDATE_UPSTREAM,
     PROP_UPDATE_SOURCE_DIR,
     PROP_UPDATE_RUN_TESTS,
+    PROP_KEYMAP,
+    PROP_BINDINGS,
+    PROP_WHICH_KEY_DELAY,
     PROP_VOICE_STT_URL,
     PROP_VOICE_TTS_URL,
     PROP_VOICE_LIVEKIT_URL,
@@ -483,6 +567,14 @@ config_env(
  * Releases all memory owned by the AiConfig instance.
  */
 static void
+config_ui_clear(ConfigUi *ui)
+{
+	g_clear_pointer(&ui->keymap, g_free);
+	g_clear_pointer(&ui->bindings, g_strfreev);
+	ui->which_key_delay = -1;
+}
+
+static void
 ai_config_finalize(GObject *object)
 {
     AiConfig *self = AI_CONFIG(object);
@@ -508,6 +600,9 @@ ai_config_finalize(GObject *object)
 
 		for (i = 0; i < G_N_ELEMENTS(self->app_models); i++)
 			g_clear_pointer(&self->app_models[i], g_free);
+		config_ui_clear(&self->ui);
+		for (i = 0; i < G_N_ELEMENTS(self->app_ui); i++)
+			config_ui_clear(&self->app_ui[i]);
 	}
 
     G_OBJECT_CLASS(ai_config_parent_class)->finalize(object);
@@ -563,6 +658,15 @@ ai_config_get_property(
         case PROP_UPDATE_RUN_TESTS:
             g_value_set_boolean(value, self->update_run_tests);
             break;
+        case PROP_KEYMAP:
+            g_value_set_string(value, ai_config_get_keymap(self, NULL));
+            break;
+        case PROP_BINDINGS:
+            g_value_take_boxed(value, ai_config_dup_bindings(self, NULL));
+            break;
+        case PROP_WHICH_KEY_DELAY:
+            g_value_set_uint(value, ai_config_get_which_key_delay(self, NULL));
+            break;
         case PROP_MAX_RETRIES:
             g_value_set_uint(value, self->max_retries);
             break;
@@ -613,6 +717,18 @@ ai_config_set_property(
             break;
         case PROP_UPDATE_RUN_TESTS:
             self->update_run_tests = g_value_get_boolean(value);
+            break;
+        case PROP_KEYMAP:
+            g_free(self->ui.keymap);
+            self->ui.keymap = g_strdup(ai_keymap_profile_to_string(
+                ai_keymap_profile_from_string(g_value_get_string(value))));
+            break;
+        case PROP_BINDINGS:
+            g_strfreev(self->ui.bindings);
+            self->ui.bindings = g_value_dup_boxed(value);
+            break;
+        case PROP_WHICH_KEY_DELAY:
+            self->ui.which_key_delay = (gint)g_value_get_uint(value);
             break;
         case PROP_MAX_RETRIES:
             self->max_retries = g_value_get_uint(value);
@@ -719,6 +835,43 @@ ai_config_class_init(AiConfigClass *klass)
     properties[PROP_UPDATE_RUN_TESTS] = g_param_spec_boolean(
         "update-run-tests", "Run tests on update", "Run make test before installing",
         FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiConfig:keymap:
+     *
+     * The style of keys in every application (`ui.keymap`): `none`, `doom`,
+     * `emacs` or `vim`. Anything else set here is `none`. An application's
+     * own is ai_config_get_keymap().
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_KEYMAP] = g_param_spec_string(
+        "keymap", "Keymap", "The style of keys: none, doom, emacs or vim",
+        "none", G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiConfig:bindings:
+     *
+     * The user's own keys in every application (`ui.bindings`), as
+     * ai_keymap_bind_from_string() takes them: "C-c t = next-theme".
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_BINDINGS] = g_param_spec_boxed(
+        "bindings", "Bindings", "The user's own keys, SEQUENCE = ACTION",
+        G_TYPE_STRV, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiConfig:which-key-delay:
+     *
+     * Milliseconds a half-typed key sequence waits before the keys that
+     * may follow are listed (`ui.which-key-delay`).
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_WHICH_KEY_DELAY] = g_param_spec_uint(
+        "which-key-delay", "Which-key delay", "Milliseconds before the keys that may follow are listed",
+        0, CONFIG_WHICH_KEY_DELAY_MAX, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
     {
         guint i;
         for (i = 0; i < 4; i++)
@@ -740,6 +893,9 @@ ai_config_init(AiConfig *self)
 
 		for (i = 0; i < G_N_ELEMENTS(self->app_providers); i++)
 			self->app_providers[i] = AI_PROVIDER_CLAUDE;
+		self->ui.which_key_delay = -1;
+		for (i = 0; i < G_N_ELEMENTS(self->app_ui); i++)
+			self->app_ui[i].which_key_delay = -1;
 	}
 }
 
@@ -1318,6 +1474,39 @@ static const struct {
     { NULL,          0 }
 };
 
+/* Reads a scope's ui: section, which the validator has passed, over @ui. */
+static void
+config_yaml_load_ui(yaml_document_t *document, gint scope, ConfigUi *ui)
+{
+	gint ui_id = config_yaml_member(document, scope, "ui");
+	gint value_id;
+
+	value_id = config_yaml_member(document, ui_id, "keymap");
+	if (value_id != 0)
+	{
+		g_free(ui->keymap);
+		ui->keymap = g_strdup((const gchar *)yaml_document_get_node(document, value_id)->data.scalar.value);
+	}
+	value_id = config_yaml_member(document, ui_id, "which-key-delay");
+	if (value_id != 0)
+		ui->which_key_delay = (gint)g_ascii_strtoull(
+			(const gchar *)yaml_document_get_node(document, value_id)->data.scalar.value, NULL, 10);
+	value_id = config_yaml_member(document, ui_id, "bindings");
+	if (value_id != 0)
+	{
+		yaml_node_t *list = yaml_document_get_node(document, value_id);
+		GPtrArray *lines = g_ptr_array_new();
+		yaml_node_item_t *item;
+
+		for (item = list->data.sequence.items.start; item < list->data.sequence.items.top; item++)
+			g_ptr_array_add(lines, g_strdup(
+				(const gchar *)yaml_document_get_node(document, *item)->data.scalar.value));
+		g_ptr_array_add(lines, NULL);
+		g_strfreev(ui->bindings);
+		ui->bindings = (gchar **)g_ptr_array_free(lines, FALSE);
+	}
+}
+
 /**
  * ai_config_load_from_file:
  * @self: an #AiConfig
@@ -1411,6 +1600,8 @@ ai_config_load_from_file(
 
     root_map = yaml_node_get_mapping(root);
 
+	config_yaml_load_ui(document, 1, &self->ui);
+
 	/* App overlays are independent of both library fields and environment values. */
 	for (i = 0; i < G_N_ELEMENTS(self->app_providers); i++)
 	{
@@ -1438,6 +1629,7 @@ ai_config_load_from_file(
 				self->app_dashboards[i] = g_str_equal(
 					(const gchar *)yaml_document_get_node(document, dashboard_id)->data.scalar.value, "true");
 		}
+		config_yaml_load_ui(document, app_id, &self->app_ui[i]);
 		value_id = config_yaml_member(document, app_id, "default_model");
 		if (value_id != 0)
 		{
@@ -2089,5 +2281,259 @@ ai_config_save_update_check(
 	if (!config_yaml_store_user(&document, error))
 		return FALSE;
 	self->update_check = enabled;
+	return TRUE;
+}
+
+/* @app's own ui: section, or NULL for none: @app is NULL or unknown. */
+static ConfigUi *
+config_app_ui(AiConfig *self, const gchar *app)
+{
+	gint index = config_app_index(app);
+
+	return index >= 0 ? &self->app_ui[index] : NULL;
+}
+
+/**
+ * ai_config_get_keymap:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   the setting every application shares
+ *
+ * The style of keys: `apps.@app.ui.keymap`, else `ui.keymap`. Unlike the
+ * provider and the model, keys are one person's habit wherever they type,
+ * so an application has the shared one unless it says otherwise.
+ *
+ * Returns: (transfer none): `none`, `doom`, `emacs` or `vim`; `none` when
+ *   nothing says
+ *
+ * Since: 0.32.0
+ */
+const gchar *
+ai_config_get_keymap(AiConfig *self, const gchar *app)
+{
+	const ConfigUi *own;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), "none");
+	own = config_app_ui(self, app);
+	if (own != NULL && own->keymap != NULL)
+		return own->keymap;
+	return self->ui.keymap != NULL ? self->ui.keymap : "none";
+}
+
+/**
+ * ai_config_dup_bindings:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   the ones every application shares
+ *
+ * The user's own keys: `ui.bindings`, and after them `apps.@app.ui.bindings`,
+ * so that an application's win (ai_keymap_set_user_bindings()).
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the entries
+ *
+ * Since: 0.32.0
+ */
+gchar **
+ai_config_dup_bindings(AiConfig *self, const gchar *app)
+{
+	const ConfigUi *own;
+	GPtrArray *lines;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	own = config_app_ui(self, app);
+	lines = g_ptr_array_new();
+	for (i = 0; self->ui.bindings != NULL && self->ui.bindings[i] != NULL; i++)
+		g_ptr_array_add(lines, g_strdup(self->ui.bindings[i]));
+	for (i = 0; own != NULL && own->bindings != NULL && own->bindings[i] != NULL; i++)
+		g_ptr_array_add(lines, g_strdup(own->bindings[i]));
+	g_ptr_array_add(lines, NULL);
+	return (gchar **)g_ptr_array_free(lines, FALSE);
+}
+
+/**
+ * ai_config_get_which_key_delay:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   the setting every application shares
+ *
+ * `apps.@app.ui.which-key-delay`, else `ui.which-key-delay`.
+ *
+ * Returns: milliseconds (#AiMinibuffer:which-key-delay); 0 when nothing
+ *   says
+ *
+ * Since: 0.32.0
+ */
+guint
+ai_config_get_which_key_delay(AiConfig *self, const gchar *app)
+{
+	const ConfigUi *own;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), 0);
+	own = config_app_ui(self, app);
+	if (own != NULL && own->which_key_delay >= 0)
+		return (guint)own->which_key_delay;
+	return (guint)MAX(self->ui.which_key_delay, 0);
+}
+
+/*
+ * Reads the user's file for an edit of a ui: section, a missing one as
+ * empty, and returns the document with *@ui_id at the section of @app
+ * (NULL: the shared one), which is made when it is not there.
+ */
+static yaml_document_t *
+config_yaml_edit_ui(const gchar *app, gint *ui_id, GError **error)
+{
+	g_autoptr(yaml_document_t) document = NULL;
+	g_autoptr(GError) read_error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *contents = NULL;
+	gsize length;
+	gint scope = 1;
+
+	if (app != NULL && config_app_index(app) < 0)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "Unknown app '%s'", app);
+		return NULL;
+	}
+	path = g_build_filename(g_get_user_config_dir(), "ai-glib", AI_CONFIG_FILENAME, NULL);
+	if (!g_file_get_contents(path, &contents, &length, &read_error))
+	{
+		if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+		{
+			g_propagate_error(error, (GError *)g_steal_pointer(&read_error));
+			return NULL;
+		}
+		contents = g_strdup("{}\n");
+		length = 3;
+	}
+	document = config_yaml_parse(contents, length, error);
+	if (document == NULL)
+		return NULL;
+	if (app != NULL)
+	{
+		scope = config_yaml_copy_mapping(document, 1, "apps");
+		scope = config_yaml_copy_mapping(document, scope, app);
+	}
+	*ui_id = config_yaml_copy_mapping(document, scope, "ui");
+	return (yaml_document_t *)g_steal_pointer(&document);
+}
+
+/**
+ * ai_config_save_keymap:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   every application
+ * @keymap: `none`, `doom`, `emacs` or `vim`
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Writes only `ui.keymap` (or `apps.@app.ui.keymap`) in the user's
+ * `config.yaml`. Everything else in the file is kept, but comments and
+ * formatting are not, as for ai_config_save_defaults(). A malformed file
+ * is left untouched. It blocks on the disk: call it off the main loop, or
+ * where that does not matter.
+ *
+ * Returns: %TRUE on success; @self then has the new value
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_save_keymap(
+	AiConfig     *self,
+	const gchar  *app,
+	const gchar  *keymap,
+	GError      **error
+){
+	g_autoptr(yaml_document_t) document = NULL;
+	ConfigUi *ui;
+	gint ui_id = 0;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(keymap != NULL, FALSE);
+	if (!g_str_equal(keymap, ai_keymap_profile_to_string(ai_keymap_profile_from_string(keymap))))
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+		            "Unknown keymap '%s': none, doom, emacs or vim", keymap);
+		return FALSE;
+	}
+	document = config_yaml_edit_ui(app, &ui_id, error);
+	if (document == NULL)
+		return FALSE;
+	config_yaml_set_plain(document, ui_id, "keymap", keymap);
+	if (!config_yaml_store_user(&document, error))
+		return FALSE;
+	ui = app != NULL ? config_app_ui(self, app) : &self->ui;
+	g_free(ui->keymap);
+	ui->keymap = g_strdup(keymap);
+	return TRUE;
+}
+
+/**
+ * ai_config_save_bindings:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   every application
+ * @bindings: (nullable) (array zero-terminated=1): the entries of that
+ *   section, all of them: "C-c t = next-theme"
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Writes only `ui.bindings` (or `apps.@app.ui.bindings`), as
+ * ai_config_save_keymap() does. An entry that is not a binding is refused
+ * and nothing is written.
+ *
+ * Returns: %TRUE on success; @self then has the new entries
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_save_bindings(
+	AiConfig             *self,
+	const gchar          *app,
+	const gchar * const  *bindings,
+	GError              **error
+){
+	g_autoptr(yaml_document_t) document = NULL;
+	g_auto(GStrv) lines = NULL;
+	yaml_node_t *node;
+	yaml_node_pair_t *pair;
+	ConfigUi *ui;
+	gint ui_id = 0;
+	gint list_id;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	lines = bindings != NULL ? g_strdupv((gchar **)bindings) : g_new0(gchar *, 1);
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		if (!ai_keymap_binding_is_valid(lines[i], error))
+			return FALSE;
+	}
+	document = config_yaml_edit_ui(app, &ui_id, error);
+	if (document == NULL)
+		return FALSE;
+	list_id = yaml_document_add_sequence(document, (const yaml_char_t *)YAML_SEQ_TAG, YAML_BLOCK_SEQUENCE_STYLE);
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		/* quoted: ":" and "#" are keys here and syntax to YAML */
+		gint item_id = yaml_document_add_scalar(document, (const yaml_char_t *)YAML_STR_TAG,
+			(const yaml_char_t *)lines[i], -1, YAML_DOUBLE_QUOTED_SCALAR_STYLE);
+
+		yaml_document_append_sequence_item(document, list_id, item_id);
+	}
+	/* put the key there, then point it at the list */
+	config_yaml_set_plain(document, ui_id, "bindings", "");
+	node = yaml_document_get_node(document, ui_id);
+	for (pair = node->data.mapping.pairs.start; pair < node->data.mapping.pairs.top; pair++)
+	{
+		yaml_node_t *key = yaml_document_get_node(document, pair->key);
+
+		if (g_str_equal((const gchar *)key->data.scalar.value, "bindings"))
+			pair->value = list_id;
+	}
+	if (!config_yaml_store_user(&document, error))
+		return FALSE;
+	ui = app != NULL ? config_app_ui(self, app) : &self->ui;
+	g_strfreev(ui->bindings);
+	ui->bindings = (gchar **)g_steal_pointer(&lines);
 	return TRUE;
 }

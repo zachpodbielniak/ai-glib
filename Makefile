@@ -151,6 +151,11 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/harness/ai-completion.h \
 	$(SRCDIR)/harness/ai-loop.h \
 	$(SRCDIR)/harness/ai-loop-runner.h \
+	$(SRCDIR)/keys/ai-action-table.h \
+	$(SRCDIR)/keys/ai-key.h \
+	$(SRCDIR)/keys/ai-keymap.h \
+	$(SRCDIR)/keys/ai-minibuffer.h \
+	$(SRCDIR)/keys/ai-actions.h \
 	$(SRCDIR)/bench/ai-benchmark-enums.h \
 	$(SRCDIR)/bench/ai-benchmark-sample.h \
 	$(SRCDIR)/bench/ai-benchmark-summary.h \
@@ -290,6 +295,11 @@ LIB_SOURCES = \
 	$(SRCDIR)/harness/ai-completion.c \
 	$(SRCDIR)/harness/ai-loop.c \
 	$(SRCDIR)/harness/ai-loop-runner.c \
+	$(SRCDIR)/keys/ai-action-table.c \
+	$(SRCDIR)/keys/ai-key.c \
+	$(SRCDIR)/keys/ai-keymap.c \
+	$(SRCDIR)/keys/ai-minibuffer.c \
+	$(SRCDIR)/keys/ai-actions.c \
 	$(SRCDIR)/bench/ai-benchmark-enums.c \
 	$(SRCDIR)/bench/ai-benchmark-sample.c \
 	$(SRCDIR)/bench/ai-benchmark-summary.c \

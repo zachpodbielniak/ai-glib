@@ -140,6 +140,11 @@
 #include "harness/ai-completion.h"
 #include "harness/ai-loop.h"
 #include "harness/ai-loop-runner.h"
+#include "keys/ai-action-table.h"
+#include "keys/ai-key.h"
+#include "keys/ai-keymap.h"
+#include "keys/ai-minibuffer.h"
+#include "keys/ai-actions.h"
 
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"
