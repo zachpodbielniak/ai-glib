@@ -742,6 +742,64 @@ test_local_live_cancel(void)
 	fixture_teardown(&fx);
 }
 
+/*
+ * An agent at work in another project: what it asks says whose it is and
+ * where it would happen, and "accept edits" is not for that directory.
+ */
+static void
+test_local_agent_elsewhere(void)
+{
+	Fixture fx;
+	g_autoptr(AiBrigade) brigade = ai_brigade_new();
+	g_autoptr(AiLocalWorker) worker = ai_local_worker_new();
+	g_autofree gchar *other = g_dir_make_tmp("ai-elsewhere-XXXXXX", NULL);
+	g_autofree gchar *real = g_canonicalize_filename(other, NULL);
+	g_autofree gchar *path = g_build_filename(real, "made.txt", NULL);
+	g_autofree gchar *spawn = g_strdup_printf(
+		"{\"prompt\":\"go\",\"project\":\"%s\"}", other);
+	g_autoptr(AiMockProvider) model = ai_mock_provider_new();
+	AiInteraction *asked;
+	gint64 until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+	fixture_setup_local(&fx, "bash", MAKE_IT);
+	ai_mock_provider_push_tool_use(model, "agent_spawn", spawn);
+	ai_mock_provider_push_tool_use(model, "write",
+		"{\"path\":\"made.txt\",\"content\":\"x\"}");
+	ai_mock_provider_set_fallback(model, "Done");
+	ai_mock_provider_set_delay_ms(model, 20);
+	g_assert_true(ai_conversation_set_provider(fx.conversation, G_OBJECT(model), NULL));
+	ai_brigade_set_worker(brigade, AI_AGENT_WORKER(worker));
+	ai_tool_executor_set_brigade(ai_conversation_get_executor(fx.conversation), brigade);
+	ai_conversation_set_access_mode(fx.conversation, AI_PERMISSION_MODE_ACCEPT_EDITS, NULL);
+
+	fx.answer = say_yes;
+	g_signal_connect(fx.conversation, "interaction", G_CALLBACK(on_interaction), &fx);
+	ai_conversation_send_async(fx.conversation, "go", NULL, on_sent, &fx);
+	while ((!fx.done || !g_file_test(path, G_FILE_TEST_EXISTS)) &&
+	       g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, TRUE);
+
+	g_assert_no_error(fx.error);
+	g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+	g_assert_false(made(&fx));
+	g_assert_cmpuint(fx.asked->len, ==, 2);
+	asked = g_ptr_array_index(fx.asked, 0);
+	g_assert_cmpstr(ai_interaction_get_tool(asked), ==, "agent_spawn");
+	g_assert_null(ai_interaction_get_agent(asked));
+	asked = g_ptr_array_index(fx.asked, 1);
+	g_assert_cmpstr(ai_interaction_get_tool(asked), ==, "write");
+	g_assert_cmpstr(ai_interaction_get_agent(asked), ==, "agent-1");
+	g_assert_cmpstr(ai_interaction_get_cwd(asked), ==, real);
+	g_assert_cmpstr(ai_interaction_get_target(asked), ==, path);
+
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while (ai_brigade_count_live(brigade) > 0 && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	g_unlink(path);
+	g_rmdir(other);
+	fixture_teardown(&fx);
+}
+
 /* ================================================================
  * Plans, modes, live output on screen
  * ================================================================ */
@@ -887,6 +945,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/interactions-view/not-repeatable", test_not_repeatable);
 	g_test_add_func("/interactions-view/unwatched", test_unwatched);
 	g_test_add_func("/interactions-view/store-untrusted", test_store_untrusted);
+	g_test_add_func("/interactions-view/local-agent-elsewhere", test_local_agent_elsewhere);
 	g_test_add_func("/interactions-view/local/modes", test_local_modes);
 	g_test_add_func("/interactions-view/local/tool-definition", test_tool_definition);
 	g_test_add_func("/interactions-view/local/live", test_local_live);

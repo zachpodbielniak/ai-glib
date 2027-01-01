@@ -1,0 +1,106 @@
+#+title: Headless threads
+#+description: Conversations that run without a window: ai thread, and AiThreadRecord, AiThreadRunner in the library
+#+authors: ai-glib contributors
+#+categories: ai-glib docs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What one is
+A thread is a conversation with a record on disk instead of a window. =ai thread start= writes the record, puts the prompt in the thread's inbox and starts a process that works through it. The process belongs to nobody's terminal, so closing yours changes nothing. When the inbox is empty it ends; the next =send= starts another, which goes on where the last one stopped.
+
+While it runs a thread has a row on both dashboards, and the same row every time.
+
+#+begin_example
+$ ai thread start ~/src/app "why does the login test flake?"
+3f2a9c1e-...
+$ ai thread wait 3f2a
+The fixture shares one port between workers ...
+$ ai thread send 3f2a "fix it" --wait
+#+end_example
+
+* Needs you
+A thread is *supervised* unless you say otherwise, and nobody is watching it. So when it needs an approval, or the model asks something, it stops there: =ai thread list= says =needs you=, the dashboards show =INPUT=, =--wait= exits 2. Nothing answers in your place, however long it takes, and the time does not count against its bound.
+
+#+begin_example
+$ ai thread list
+3f2a9c1e  needs you: It wants to use bash: make install  2m ago  fix it
+$ ai thread answer 3f2a allow
+#+end_example
+
+| Answer | To an approval | To a question |
+|--------+----------------+---------------|
+| =allow= | This call, this once | (the text "allow") |
+| =always= | That tool from now on, in this thread | (the text) |
+| =deny= | Not this; it goes on without | (the text) |
+| anything else | No, and the text is what to do instead | The answer |
+
+A plain =send= to a thread that asked a question is the answer too. To one waiting for an approval it is the next message, after you have answered.
+
+** What each provider can ask
+- *HTTP providers* run their tools in the thread's own process, so every call passes one check. The model also gets an =ask_user= tool.
+- *CLI providers* run their own tools and, in print mode, are refused what they may not do instead of asking. A refused call is recognised in what the CLI reports (Claude Code's wording; others are added in =note_cli_result()=) and the thread parks when the turn ends. =allow= then runs one more turn with exactly that command or file allowed, through the CLI's own allow-list. When its syntax cannot name the call alone, the thread says so and keeps waiting. =AskUserQuestion= parks it the same way.
+- A CLI that refuses without saying it in words we know ends its turn as done, with its own account of what it could not do.
+
+* Permission modes
+| Mode | HTTP providers | Claude Code, Grok Build | Codex | Other CLIs |
+|------+----------------+-------------------------+-------+------------|
+| =supervised= | reads run, the rest asks | =manual= / =default= | read-only sandbox | approval on |
+| =accept-edits= | file edits run too | =acceptEdits= | workspace-write | as supervised |
+| =auto= | as accept-edits | =auto= | workspace-write | as supervised |
+| =full-access= | everything runs | permissions skipped | sandbox off | permissions skipped |
+| =plan= | reads only, and a plan | =plan= | read-only | its plan mode, or an error |
+
+The mode is set on the provider for every turn. A saved default that skips permissions does not reach a supervised thread, and a CLI that cannot express a mode gets the next stricter one.
+
+* Bounds
+Every message has a step bound (=--max-turns=, 50) and a working-time bound (=--max-time=, 1h), and a cost bound when you set =--max-cost=. Reaching one ends the turn as *failed* with the bound in words. Steps are counted as the model speaking again after a tool result. Cost is what the provider reports: with one that reports none the cost bound cannot be kept, and the other two are what holds. Claude Code is also given =--max-budget-usd=, because it states its cost only at the end.
+
+* Commands
+| Command | Does |
+|---------+------|
+| =start [DIR] PROMPT= | A new thread. =--worktree= gives it a git worktree under =$XDG_DATA_HOME/ai-glib/worktrees= on a branch =ai/ID= |
+| =send ID TEXT= | Queues behind the turn in progress. =--steer= puts the words into it where the provider can, and queues them where it cannot. =--fresh= begins with no memory |
+| =wait ID= | Until it is done or needs you; prints the reply. =--timeout 10m= |
+| =show ID= | Everything, and the last reply. =--json= has the whole conversation |
+| =list= | What is not settled, newest first. =--all= has the rest |
+| =configure ID= | Provider, model, mode, title, bounds. A running thread takes it from its next message. Another provider starts from the recorded conversation |
+| =settle ID=, =reopen ID= | You are finished with it, or not after all. A new message reopens it |
+| =stop ID= | Stops the turn and forgets the messages waiting. A process that does not react within 15 seconds is ended |
+| =rm ID= | Deletes an idle one. A clean worktree goes too, one with changes is kept and named, and the branch always stays |
+
+** Exit status
+0 done, 1 failed or stopped, 2 waiting for you, 3 =--timeout= ran out, 64 wrong arguments (=EX_USAGE=, because 2 is taken).
+
+** For another agent
+=--json= on every command that prints: ={"schema_version":1,"thread":{...},"reply":"..."}= or ={"schema_version":1,"threads":[...]}=. =thread.state= is =queued=, =working=, =waiting=, =done=, =failed= or =stopped=; for =waiting=, =waiting_kind=, =waiting_text=, =waiting_tool= and =waiting_input= say what is asked.
+
+* Where things are
+#+begin_example
+$XDG_STATE_HOME/ai-glib/threads/ID/
+  record.json    what is known: state, settings, the last 200 messages
+  inbox/         what has been sent and not taken yet
+  claim.lock     held by the process running it
+  log            that process's standard error
+#+end_example
+
+- The process holding the claim is the only one that writes the record. Everybody else uses the inbox.
+- A message's file is removed only after the record says it is being worked on. A process that dies in a turn leaves the thread *failed*; the turn is never run twice.
+- A record that says =working= whose claim is free belongs to a process that is gone. =ai_thread_peek()= knows; the file alone does not.
+
+* In the library
+#+begin_src c
+g_autoptr(AiThreadRecord) record = ai_thread_record_new(directory, now);
+
+g_object_set(record, "provider", "claude-code", "title", "nightly", NULL);
+ai_thread_start(record, NULL, prompt, NULL, now, &error);          /* writes and spawns */
+ai_thread_post(NULL, id, AI_THREAD_POST_ANSWER, "allow", now, &error);
+ai_thread_launch(NULL, id, NULL, &error);                          /* harmless if it runs */
+#+end_src
+
+Everything in =ai-thread.h= and the store half of =ai-thread-record.h= reads or writes files, and =ai_thread_wait()= waits: on a worker, in a program with a main loop. =AiThreadRunner= is the other side; it blocks on a main context of its own and is what =ai thread run-detached= runs.
+
+* Limits
+- HTTP providers keep no session, so a later process is given the recorded conversation as text in the system prompt, up to 64 KiB. Tool calls are not in it.
+- A tool an HTTP provider runs holds that process's loop until it returns, so =stop= waits for it, and after 15 seconds ends the process.
+- =claude-tmux= shows its own prompts inside tmux, where nothing here can see them. Use =claude-code= for headless work.

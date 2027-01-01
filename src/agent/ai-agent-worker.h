@@ -17,6 +17,7 @@
 #include <gio/gio.h>
 
 #include "agent/ai-agent-enums.h"
+#include "core/ai-steerable.h"
 
 G_BEGIN_DECLS
 
@@ -34,6 +35,8 @@ typedef struct _AiAgent AiAgent;
  * @poll_state: reports state for workers that cannot push it
  * @read_output: returns whatever the run has produced so far
  * @cancel: stops a run
+ * @steer_async: (nullable): puts words into a run that is going on
+ * @steer_finish: (nullable): completes @steer_async
  * @_reserved: reserved for future expansion
  *
  * How an agent executes: in this process, as a subprocess, as a detached
@@ -50,6 +53,15 @@ typedef struct _AiAgent AiAgent;
  * enum: it lets a file-sentinel job registry become a worker
  * implementation instead of a special case threaded through the
  * orchestrator.
+ *
+ * An agent is run more than once: a follow-up is another @start_async for
+ * the same agent, after the previous run ended.  A worker calls
+ * ai_agent_begin_run() first thing in @start_async, which is what puts the
+ * prompt in the agent's history and transcript.
+ *
+ * @steer_async answers with the rules of #AiSteerable: refused means the
+ * words provably never arrived, and the brigade then gives them to the
+ * next run.  A worker that leaves it %NULL has every message wait for that.
  */
 struct _AiAgentWorkerInterface
 {
@@ -75,9 +87,18 @@ struct _AiAgentWorkerInterface
     gboolean (*cancel)       (AiAgentWorker       *self,
                               AiAgent             *agent,
                               GError             **error);
+    void     (*steer_async)  (AiAgentWorker       *self,
+                              AiAgent             *agent,
+                              const gchar         *text,
+                              GCancellable        *cancellable,
+                              GAsyncReadyCallback  callback,
+                              gpointer             user_data);
+    AiSteerResult (*steer_finish) (AiAgentWorker  *self,
+                              GAsyncResult        *result,
+                              GError             **error);
 
     /*< private >*/
-    gpointer _reserved[8];
+    gpointer _reserved[6];
 };
 
 void     ai_agent_worker_start_async  (AiAgentWorker *self, AiAgent *agent,
@@ -95,5 +116,15 @@ gboolean ai_agent_worker_cancel       (AiAgentWorker *self, AiAgent *agent,
                                        GError **error);
 
 gboolean ai_agent_worker_can_poll (AiAgentWorker *self);
+
+gboolean ai_agent_worker_can_steer (AiAgentWorker *self);
+void     ai_agent_worker_steer_async (AiAgentWorker *self, AiAgent *agent,
+                                      const gchar *text,
+                                      GCancellable *cancellable,
+                                      GAsyncReadyCallback callback,
+                                      gpointer user_data);
+AiSteerResult ai_agent_worker_steer_finish (AiAgentWorker *self,
+                                            GAsyncResult *result,
+                                            GError **error);
 
 G_END_DECLS

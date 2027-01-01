@@ -12,7 +12,8 @@
 # a failure.
 #
 # One suite at a time per user: a lock makes a second one wait, so several
-# worktrees cannot overload the machine (or each other's timeouts).
+# worktrees cannot overload the machine (or each other's timeouts).  A run of
+# a few binaries does not wait for somebody's whole suite.
 
 set -u -o pipefail
 
@@ -99,7 +100,10 @@ export -f run_one
 export logs limit
 
 exec 9> "${XDG_RUNTIME_DIR:-/tmp}/ai-glib-tests-${UID}.lock"
-flock 9
+if [[ $# -gt 12 ]]
+then
+	flock 9
+fi
 
 # Longest first, by the last run's times; unknown ones go first.
 declare -A took=()

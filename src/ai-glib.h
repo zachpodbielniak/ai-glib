@@ -136,6 +136,10 @@
 #include "agent/ai-agent.h"
 #include "agent/ai-brigade.h"
 #include "agent/ai-local-worker.h"
+#include "agent/ai-json-schema.h"
+#include "agent/ai-file-agent-store.h"
+#include "agent/ai-agent-group.h"
+#include "agent/ai-ssh-worker.h"
 #include "agent/ai-mock-provider.h"
 
 /* MCP servers as tools, their apps, and pages an agent made */
@@ -159,6 +163,14 @@
 #include "keys/ai-keymap.h"
 #include "keys/ai-minibuffer.h"
 #include "keys/ai-actions.h"
+#include "automation/ai-schedule.h"
+#include "automation/ai-scheduler.h"
+#include "automation/ai-thread-record.h"
+#include "automation/ai-thread.h"
+#include "automation/ai-thread-runner.h"
+#include "automation/ai-watch.h"
+#include "automation/ai-webhooks.h"
+#include "automation/ai-notifier.h"
 
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"

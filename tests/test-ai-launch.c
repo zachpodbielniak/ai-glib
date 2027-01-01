@@ -312,7 +312,9 @@ test_provider_modes(Fixture *f, gconstpointer data)
 	argv = record_argv(f);
 	g_assert_cmpstr(argv[0], ==, exe);
 	pid = record_read(f, "pid", NULL);
-	g_assert_cmpstr(pid, ==, run->pid);
+	/* GLib has no pid for a child that was gone before it was asked. */
+	if (run->pid != NULL)
+		g_assert_cmpstr(pid, ==, run->pid);
 	cwd = record_read(f, "cwd", NULL);
 	g_assert_cmpstr(cwd, ==, f->dir);
 	received = record_read(f, "stdin", &length);

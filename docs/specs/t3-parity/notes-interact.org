@@ -87,6 +87,13 @@ ai-tui's existing approval of local tools still works and is asked first; anythi
 - The contract has an =approval= scenario (asked, allowed, denied, closed) for claude-code, codex app-server and acp; the others must say why they cannot ask.
 - No =wire-log= property: it is more than a few lines on two classes.
 
+* After the merge of the agents stream
+- An agent's request says whose it is, and its directory and files are those of the executor the call would run in (=ai_tool_executor_dup_asking_internal()=), not the conversation's: an agent may be in another project or a sandbox. Accept-edits covers the conversation's own directory only, so an agent's edits elsewhere are asked about, including in an =isolate= sandbox outside it.
+- "Allow always" for a tool an agent has from its parent is forgotten with the parent's registration, like the parent's own.
+- The agents' transcripts show plans and live output too (=ai-transcript-folder.c=).
+- An agent that is itself a CLI (=claude-code=, =codex-cli=, =acp=) has nobody connected to its client, so it refuses what it would ask, as before. Forwarding its =interaction= to the conversation belongs in =AiLocalWorker= and is not done.
+- =ai-thread-runner.c= can park on =interaction= now and drop its reading of refusals (see =notes-automation.org=). Not done here.
+
 * Changelog lines
 - Agents can ask in the middle of a turn: permissions, questions, plans and forms from claude-code, codex (app-server) and ACP agents arrive as an =AiInteraction= on one signal, on the client or on =AiConversation=. With nobody listening nothing changes.
 - =access-mode=: one vocabulary (supervised, accept-edits, auto, full-access, plan) for every provider and for local tools. A mode a provider does not enforce becomes supervised, with a reason.

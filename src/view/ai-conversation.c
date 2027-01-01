@@ -21,6 +21,7 @@
 #include "view/ai-conversation.h"
 
 #include "agent/ai-local-worker.h"
+#include "convenience/ai-tool-executor-private.h"
 #include "harness/ai-mention.h"
 #include "harness/ai-work-session.h"
 #include "model/ai-text-content.h"
@@ -572,11 +573,30 @@ fold_event(
 
         case AI_EVENT_TOOL_STARTED:
         {
-            AiViewToolBlock  *block = ensure_tool_block(self);
-            g_autofree gchar *doing =
-                describe_tool_call(ai_event_get_tool_use(event));
+            AiToolUse        *tool_use = ai_event_get_tool_use(event);
+            g_autofree gchar *doing = describe_tool_call(tool_use);
+            AiViewToolBlock  *owner = NULL;
+            AiToolCall       *call = find_call_for_result(
+                self, ai_event_get_tool_use_id(event), &owner);
 
-            ai_view_tool_block_add_call(block, ai_event_get_tool_use(event));
+            /*
+             * A local call is announced twice: by the provider as the
+             * model writes it and by the executor as it runs, with the end
+             * of the stream, which closes the group, between them.  One
+             * that has its result is another call, from an engine that
+             * counts from one again every round.
+             */
+            if (call != NULL && ai_tool_call_get_state(call) <= AI_TOOL_CALL_RUNNING)
+            {
+                ai_tool_call_set_tool_use(call, tool_use);
+                ai_view_tool_block_call_changed(owner);
+            }
+            else
+            {
+                if (call != NULL && AI_VIEW_BLOCK(owner) == self->open_tools)
+                    self->open_tools = NULL;
+                ai_view_tool_block_add_call(ensure_tool_block(self), tool_use);
+            }
             set_activity(self, doing);
             break;
         }
@@ -1557,11 +1577,11 @@ local_tool_is_harmless(const gchar *name)
 	       (name != NULL && g_strv_contains(names, name));
 }
 
-/* Where a local tool works: the executor's directory, or this process's. */
+/* Where a local tool works: its executor's directory, or this process's. */
 static gchar *
-local_tool_directory(AiConversation *self)
+local_tool_directory(AiToolExecutor *executor)
 {
-	const gchar *directory = ai_tool_executor_get_working_directory(self->executor);
+	const gchar *directory = ai_tool_executor_get_working_directory(executor);
 
 	return directory != NULL ? g_canonicalize_filename(directory, NULL)
 	                         : g_get_current_dir();
@@ -1569,11 +1589,11 @@ local_tool_directory(AiConversation *self)
 
 /* Which tool @name is today: what "always" for the whole of it is given to. */
 static gchar *
-local_tool_digest(AiConversation *self, const gchar *name)
+local_tool_digest(AiToolExecutor *executor, const gchar *name)
 {
 	GList *l;
 
-	for (l = ai_tool_executor_get_tools(self->executor); l != NULL; l = l->next)
+	for (l = ai_tool_executor_get_tools(executor); l != NULL; l = l->next)
 		if (g_strcmp0(ai_tool_get_name(l->data), name) == 0)
 			return ai_tool_dup_digest_internal(l->data);
 	return NULL;
@@ -1594,12 +1614,12 @@ local_tool_diff(GString *out, const gchar *text, gchar mark)
 }
 
 static AiInteraction *
-local_tool_interaction(AiConversation *self, AiToolUse *tool_use, const gchar *agent)
+local_tool_interaction(AiToolExecutor *executor, AiToolUse *tool_use, const gchar *agent)
 {
 	AiInteraction *interaction = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
 	const gchar *name = ai_tool_use_get_name(tool_use);
 	JsonNode *input = ai_tool_use_get_input(tool_use);
-	g_autofree gchar *directory = local_tool_directory(self);
+	g_autofree gchar *directory = local_tool_directory(executor);
 	g_autofree gchar *title = NULL;
 	g_autoptr(GString) diff = g_string_new(NULL);
 
@@ -1649,7 +1669,7 @@ local_tool_interaction(AiConversation *self, AiToolUse *tool_use, const gchar *a
 		if (g_strcmp0(name, "write") != 0 && g_strcmp0(name, "edit") != 0 &&
 		    g_strcmp0(name, "multi_edit") != 0)
 		{
-			g_autofree gchar *digest = local_tool_digest(self, name);
+			g_autofree gchar *digest = local_tool_digest(executor, name);
 
 			ai_interaction_set_text_internal(interaction,
 				AI_INTERACTION_TEXT_DEFINITION, digest);
@@ -1698,7 +1718,9 @@ conversation_ask_local(AiConversation *self, AiToolUse *tool_use)
 {
 	g_autoptr(AiConversation) alive = g_object_ref(self);
 	const gchar *agent = ai_tool_executor_get_approval_agent(self->executor, NULL);
-	g_autoptr(AiInteraction) interaction = local_tool_interaction(self, tool_use, agent);
+	g_autoptr(AiToolExecutor) from = ai_tool_executor_dup_asking_internal(
+		self->executor, ai_tool_use_get_name(tool_use));
+	g_autoptr(AiInteraction) interaction = local_tool_interaction(from, tool_use, agent);
 	g_autoptr(GMainContext) context = g_main_context_ref_thread_default();
 	GSource *cancel = NULL;
 	AiInteractionChoice choice;
@@ -1754,12 +1776,24 @@ conversation_mode_approval(AiConversation *self, AiToolUse *tool_use)
 	     g_strcmp0(name, "multi_edit") == 0) &&
 	    ai_tool_use_get_input_string(tool_use, "path") != NULL)
 	{
-		g_autofree gchar *directory = local_tool_directory(self);
+		g_autoptr(AiToolExecutor) from =
+			ai_tool_executor_dup_asking_internal(self->executor, name);
+		g_autofree gchar *directory = local_tool_directory(self->executor);
+		g_autofree gchar *works_in = local_tool_directory(from);
+		g_autofree gchar *path = g_build_filename(
+			g_path_is_absolute(ai_tool_use_get_input_string(tool_use, "path"))
+				? "" : works_in,
+			ai_tool_use_get_input_string(tool_use, "path"), NULL);
 
-		/* The executor itself works on this thread, so one look at the
-		 * links on the way is no worse. */
-		if (ai_approval_path_is_beneath_internal(
-				ai_tool_use_get_input_string(tool_use, "path"), directory))
+		/*
+		 * The mode is for this conversation's directory.  An agent may
+		 * be in another project, where the same relative path is a
+		 * different file: that one is asked about.
+		 *
+		 * The executor itself works on this thread, so one look at the
+		 * links on the way is no worse.
+		 */
+		if (ai_approval_path_is_beneath_internal(path, directory))
 			return AI_TOOL_APPROVAL_ALLOW;
 	}
 	if (!ai_interactive_has_handler(AI_INTERACTIVE(self)))

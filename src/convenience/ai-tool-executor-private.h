@@ -42,4 +42,16 @@ void ai_tool_executor_set_turn_func(AiToolExecutor         *self,
                                     AiToolExecutorTurnFunc  func,
                                     gpointer                user_data);
 
+/*
+ * Inside a handler of ::approval-requested: the executor the call about
+ * @name would run in, whose tools and working directory are the ones
+ * asked about.  An agent's own, which may be in another project, or the
+ * parent's for a tool the agent has from there.  Transfer full.
+ */
+AiToolExecutor *
+ai_tool_executor_dup_asking_internal (
+    AiToolExecutor *self,
+    const gchar    *name
+);
+
 G_END_DECLS

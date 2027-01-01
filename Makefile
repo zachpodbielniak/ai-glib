@@ -155,6 +155,10 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/agent/ai-agent.h \
 	$(SRCDIR)/agent/ai-brigade.h \
 	$(SRCDIR)/agent/ai-local-worker.h \
+	$(SRCDIR)/agent/ai-json-schema.h \
+	$(SRCDIR)/agent/ai-file-agent-store.h \
+	$(SRCDIR)/agent/ai-agent-group.h \
+	$(SRCDIR)/agent/ai-ssh-worker.h \
 	$(SRCDIR)/agent/ai-mock-provider.h \
 	$(SRCDIR)/harness/ai-resource.h \
 	$(SRCDIR)/harness/ai-resource-registry.h \
@@ -168,6 +172,14 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/keys/ai-keymap.h \
 	$(SRCDIR)/keys/ai-minibuffer.h \
 	$(SRCDIR)/keys/ai-actions.h \
+	$(SRCDIR)/automation/ai-schedule.h \
+	$(SRCDIR)/automation/ai-scheduler.h \
+	$(SRCDIR)/automation/ai-thread-record.h \
+	$(SRCDIR)/automation/ai-thread.h \
+	$(SRCDIR)/automation/ai-thread-runner.h \
+	$(SRCDIR)/automation/ai-watch.h \
+	$(SRCDIR)/automation/ai-webhooks.h \
+	$(SRCDIR)/automation/ai-notifier.h \
 	$(SRCDIR)/bench/ai-benchmark-enums.h \
 	$(SRCDIR)/bench/ai-benchmark-sample.h \
 	$(SRCDIR)/bench/ai-benchmark-summary.h \
@@ -318,6 +330,13 @@ LIB_SOURCES = \
 	$(SRCDIR)/agent/ai-agent.c \
 	$(SRCDIR)/agent/ai-brigade.c \
 	$(SRCDIR)/agent/ai-local-worker.c \
+	$(SRCDIR)/agent/ai-json-schema.c \
+	$(SRCDIR)/agent/ai-file-agent-store.c \
+	$(SRCDIR)/agent/ai-agent-record.c \
+	$(SRCDIR)/agent/ai-agent-store-writer.c \
+	$(SRCDIR)/agent/ai-transcript-folder.c \
+	$(SRCDIR)/agent/ai-agent-group.c \
+	$(SRCDIR)/agent/ai-ssh-worker.c \
 	$(SRCDIR)/agent/ai-mock-provider.c \
 	$(SRCDIR)/harness/ai-resource.c \
 	$(SRCDIR)/harness/ai-resource-registry.c \
@@ -331,6 +350,17 @@ LIB_SOURCES = \
 	$(SRCDIR)/keys/ai-keymap.c \
 	$(SRCDIR)/keys/ai-minibuffer.c \
 	$(SRCDIR)/keys/ai-actions.c \
+	$(SRCDIR)/automation/ai-automation.c \
+	$(SRCDIR)/automation/ai-schedule.c \
+	$(SRCDIR)/automation/ai-scheduler.c \
+	$(SRCDIR)/automation/ai-schedule-units.c \
+	$(SRCDIR)/automation/ai-thread-record.c \
+	$(SRCDIR)/automation/ai-thread.c \
+	$(SRCDIR)/automation/ai-thread-runner.c \
+	$(SRCDIR)/automation/ai-watch.c \
+	$(SRCDIR)/automation/ai-watch-forge.c \
+	$(SRCDIR)/automation/ai-webhooks.c \
+	$(SRCDIR)/automation/ai-notifier.c \
 	$(SRCDIR)/bench/ai-benchmark-enums.c \
 	$(SRCDIR)/bench/ai-benchmark-sample.c \
 	$(SRCDIR)/bench/ai-benchmark-summary.c \
@@ -635,6 +665,7 @@ $(OUTDIR)/tests/test-linked-work-tui: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-cli-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-tui-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-loop-cli: $(BIN_BINARIES)
+$(OUTDIR)/tests/test-thread-cli: $(BIN_BINARIES)
 
 #
 # Every SoupMessage is built by ai_http_message_new*() and every

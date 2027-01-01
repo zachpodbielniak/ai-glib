@@ -77,8 +77,8 @@ typedef enum
  * AiToolFeatures:
  * @AI_TOOL_FEATURE_NONE: neither
  * @AI_TOOL_FEATURE_SUBAGENTS: the `task` and `skill` tools
- * @AI_TOOL_FEATURE_BACKGROUND: the `agent_spawn`, `agent_status`,
- *   `agent_result`, `agent_wait` and `agent_cancel` tools
+ * @AI_TOOL_FEATURE_BACKGROUND: the `agent_spawn`, `agent_send`,
+ *   `agent_status`, `agent_result`, `agent_wait` and `agent_cancel` tools
  * @AI_TOOL_FEATURE_ALL: both
  * @AI_TOOL_FEATURE_HTML: the `render_html` tool (off by default, not in
  *   %AI_TOOL_FEATURE_ALL; see ai_html_render_register())
@@ -115,6 +115,8 @@ G_DECLARE_FINAL_TYPE(AiToolExecutor, ai_tool_executor, AI, TOOL_EXECUTOR, GObjec
  * back to this header through ai-agent.h. */
 typedef struct _AiTool AiTool;
 typedef struct _AiBrigade AiBrigade;
+typedef struct _AiAgent AiAgent;
+typedef struct _AiAgentGroup AiAgentGroup;
 
 /**
  * AiToolCallback:
@@ -220,6 +222,32 @@ ai_tool_executor_set_brigade (
 
 AiBrigade *
 ai_tool_executor_get_brigade (AiToolExecutor *self);
+
+/**
+ * AI_TOOL_EXECUTOR_FAN_OUT_MAX:
+ *
+ * The most models one prompt is sent to at once.  Every one of them is
+ * paid for and all but one thrown away.
+ */
+#define AI_TOOL_EXECUTOR_FAN_OUT_MAX (8)
+
+AiAgent *
+ai_tool_executor_create_agent (
+    AiToolExecutor  *self,
+    const gchar     *target,
+    const gchar     *definition,
+    const gchar     *project,
+    GError         **error
+);
+
+AiAgentGroup *
+ai_tool_executor_fan_out (
+    AiToolExecutor       *self,
+    const gchar          *prompt,
+    const gchar * const  *targets,
+    gboolean              isolate,
+    GError              **error
+);
 
 /**
  * AI_TOOL_EXECUTOR_AGENT_WAIT_MAX_SECONDS:

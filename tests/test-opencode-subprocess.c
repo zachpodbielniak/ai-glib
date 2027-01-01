@@ -287,6 +287,26 @@ cancelled(Fixture *f, gconstpointer data)
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
 }
 
+/* Cancels once the second CLI is asleep, not after a guess at how long the
+ * first one and the second one's start take: on a busy machine the cancel
+ * came before the second had recorded its arguments. */
+typedef struct
+{
+	GCancellable *cancel;
+	gchar        *ready;
+} CancelAt;
+
+static gboolean
+cancel_when_ready(gpointer data)
+{
+	CancelAt *at = (CancelAt *)data;
+
+	if (!g_file_test(at->ready, G_FILE_TEST_EXISTS))
+		return G_SOURCE_CONTINUE;
+	g_cancellable_cancel(at->cancel);
+	return G_SOURCE_REMOVE;
+}
+
 static void
 retry(Fixture *f, gconstpointer data)
 {
@@ -296,7 +316,9 @@ retry(Fixture *f, gconstpointer data)
 	g_autofree gchar *text = NULL;
 	gint mode = GPOINTER_TO_INT(data);
 	g_autoptr(GCancellable) cancel = g_cancellable_new();
-	g_autoptr(GSource) source = g_timeout_source_new(100);
+	g_autoptr(GSource) source = g_timeout_source_new(10);
+	g_autofree gchar *ready = g_build_filename(f->dir, "stdin.2", NULL);
+	CancelAt at = { cancel, ready };
 	stage(f, "stdout.1", TOOL);
 	stage(f, "stdout.2", ANSWER);
 	g_object_set(f->client, "effort-level", "minimal", "skip-permissions", TRUE, NULL);
@@ -304,10 +326,12 @@ retry(Fixture *f, gconstpointer data)
 	{
 		stage(f, "sleep.2", "");
 		if (mode == 1)
-			g_object_set(f->client, "process-timeout-ms", 100, NULL);
+			g_object_set(f->client, "process-timeout-ms", 3000, NULL);
 		else
 		{
-			g_source_set_callback(source, cancel_now, cancel, NULL);
+			/* The cancel has to win, however long the start takes. */
+			g_object_set(f->client, "process-timeout-ms", 25000, NULL);
+			g_source_set_callback(source, cancel_when_ready, &at, NULL);
 			g_source_attach(source, f->context);
 		}
 	}

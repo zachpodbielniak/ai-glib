@@ -31,10 +31,7 @@ And four interfaces:
 | =AiAgentStore=       | where records survive a restart                   |
 | =AiAgentIsolation=   | where it is allowed to make a mess                |
 
-=AiLocalWorker= is the one implementation the library ships: it runs an
-agent in this process, asynchronously, against the agent's own provider.
-That is enough for a terminal frontend or an editor, and it is what
-=ai-tui= uses.
+The library ships three implementations. =AiLocalWorker= runs an agent in this process, asynchronously, against the agent's own provider; it is what =ai-tui= uses. =AiSshWorker= runs one on another machine. =AiFileAgentStore= keeps records in a directory.
 
 * Background agents
 
@@ -56,7 +53,7 @@ ai_conversation_enable_background_agents (conversation, /* max */ 4);
 #+end_src
 
 That builds an =AiBrigade= with an =AiLocalWorker=, installs it, and with
-it five tools appear on the executor. Assembling the brigade yourself ---
+it six tools appear on the executor. Assembling the brigade yourself ---
 to give it a store, a price table, or a worker that spawns detached
 processes --- and calling =ai_conversation_set_brigade()= does the same
 job.
@@ -76,7 +73,7 @@ ai_tool_executor_set_features (executor,
 | Bit                          | Tools                                              | Also needs         |
 |------------------------------+----------------------------------------------------+--------------------|
 | =AI_TOOL_FEATURE_SUBAGENTS=    | =task=, =skill=                                        | a resource registry |
-| =AI_TOOL_FEATURE_BACKGROUND=   | =agent_spawn=, =agent_status=, =agent_result=, =agent_wait=, =agent_cancel= | a brigade          |
+| =AI_TOOL_FEATURE_BACKGROUND=   | =agent_spawn=, =agent_send=, =agent_status=, =agent_result=, =agent_wait=, =agent_cancel= | a brigade          |
 
 A bit decides whether a group *may* appear; the thing it runs on decides
 whether it does. So an application that sets up neither is unaffected by
@@ -144,7 +141,8 @@ place, like the todo list --- tracks what is running.
 |----------------+----------------------------------------------------------|
 | =agent_spawn=    | starts one and returns its id straight away              |
 | =agent_status=   | state, elapsed, turns, tokens, and a peek at the output  |
-| =agent_result=   | collects a finished agent's answer and forgets it        |
+| =agent_send=     | tells one more, running or finished                       |
+| =agent_result=   | collects a finished agent's answer and takes it off the list |
 | =agent_wait=     | blocks until one finishes, with a timeout                |
 | =agent_cancel=   | stops one, or =all=                                        |
 
@@ -153,8 +151,7 @@ written so far --- rather than the whole thing, because the point of
 asking is to decide whether to keep waiting, and one agent's half-written
 answer in full would crowd out every other row.
 
-=agent_result= reaps: collecting the answer is what ends an agent's life,
-so later listings do not grow forever. It refuses an agent that is still
+=agent_result= takes the agent off the list, so later listings do not grow forever. The last 32 collected agents can still be sent a message and read (=ai_brigade_list_collected()=). It refuses an agent that is still
 running rather than waiting, because a call that blocks there has stopped
 being a caller and become the run.
 
@@ -185,6 +182,30 @@ survives all the way to the status listing.
   transcript is an instruction about the display; killing an hour of
   work because somebody wanted a clean screen would be a surprise.
   =ai_brigade_cancel_all()= is how you stop them.
+
+** Talking to an agent again
+=ai_brigade_send()= and the =agent_send= tool tell an agent something more, whatever it is doing:
+
+| The agent is              | What happens                                                       | Answer    |
+|---------------------------+--------------------------------------------------------------------+-----------|
+| running                   | given to its engine mid-run when that takes words, else at the top of its next round | =STEERED= |
+| running, cannot be steered | kept until the run ends, then starts another                      | =QUEUED=  |
+| queued                    | added to what it is going to be asked                              | =QUEUED=  |
+| finished, or collected    | starts again on the same history                                   | =STARTED= |
+| interrupted               | the same, and it is told it was interrupted                        | =STARTED= |
+
+- *Once and only once.* =STEERED= is a promise, not a delivery. When the run ends before it takes the words, the worker says =AI_STEER_REFUSED=, which means provably undelivered, and the brigade starts the next run with them. Anything else may have been read and is never repeated.
+- *The same session.* A wrapped CLI is resumed by its own session id and sent only what is new. When the agent now works in another directory, where the CLI would find no such session, it starts one and is given the history instead.
+- *Budgets add up.* Tokens, turns, cost and working time count over all runs, against one set of ceilings. Time spent waiting to be asked is not working time. An agent at a ceiling is refused before anything is sent.
+- *Cancelling drops what was waiting.* A message sent afterwards starts the agent again, even while the cancelled run is still coming apart.
+- An agent finishes once per run. =ai_brigade_is_settled()= is the question to ask before collecting: it is false while a run is queued, a message waits, or the fate of a steer is not known.
+
+** Reading an agent
+=ai_agent_get_transcript()= is an =AiTranscript= like a conversation's, built from the same events and growing while the agent works, so a front-end opens an agent with the view it already has. =ai_agent_get_history()= is the messages. The agent is also an =AiEventSource=.
+
+Agents stream, so the transcript fills in as they write and an engine that takes words mid-turn has a turn to take them in. One started from a conversation that does not stream does not either, since that is how an endpoint that cannot stream is used; a wrapped CLI always does.
+
+=ai_agent_get_pending_approval()= is the tool call of this agent's that somebody is being asked about, and =AiBrigade::agent-changed= says when it appears and goes. The agent is =AI_AGENT_STATE_WAITING_INPUT= meanwhile. A call that is decided without asking anybody changes neither. The answer is given where the question was asked, in the conversation's =approval-requested= handler.
 
 ** From the terminal
 
@@ -232,6 +253,113 @@ limit acts on would be the worst place for it. A model with no price is
 reported as *unpriced*, never as free — the two are indistinguishable
 once summed, and treating unknown as free silently understates spend.
 
+The brigade's price table prices the agent's own figure too, so its cost ceiling works for a provider that reports none. =ai_agent_get_cost_micros()= is -1 when any turn had no price at all.
+
+* Typed results
+#+begin_src C
+ai_agent_set_output_schema (agent, "{\"type\":\"object\",\"required\":[\"verdict\"],"
+                            "\"properties\":{\"verdict\":{\"enum\":[\"pass\",\"fail\"]}}}", &error);
+...
+json = ai_agent_get_output (agent);    /* NULL unless it fits */
+#+end_src
+
+- A provider whose tools run here gets a =submit_output= tool. Its arguments are the schema's members; a schema that is not for an object has its value under =output=.
+- =claude-code= and =antigravity= are given the schema with their own =--json-schema=. Every other CLI is told in words.
+- Whoever promised what, the value is checked here. A submission that does not fit is answered with what is wrong; a reply that is not one is asked for again. After three tries the agent is =FAILED=, because prose handed back as data is worse than no data.
+- =ai_brigade_reap()=, and so =agent_result=, returns the JSON.
+
+** The schema subset
+=AiJsonSchema= is small and bounded, and refuses a keyword it does not enforce when the schema is read. An answer that was accepted has been checked against everything that was written.
+
+| Keyword                                    | Notes                                         |
+|--------------------------------------------+-----------------------------------------------|
+| =type=                                     | a name or a list; 3.0 is an integer           |
+| =properties=, =required=                   |                                               |
+| =additionalProperties=                     | a boolean or a schema                         |
+| =items=                                    | one schema, not a list of them                |
+| =enum=, =const=                            | 1 and 1.0 are equal                           |
+| =minimum=, =maximum=, =exclusiveMinimum=, =exclusiveMaximum= |                             |
+| =minLength=, =maxLength=                   | in characters, not bytes                      |
+| =minItems=, =maxItems=, =minProperties=, =maxProperties= |                                 |
+| =title=, =description=, =default=, =examples=, =format=, =$schema=, =$id=, =$comment=, =deprecated= | accepted, constrain nothing |
+
+Not there: =$ref=, =anyOf= and its family, =pattern=. Limits: a schema of 64 KiB, 16 levels and 2000 schemas; a value of 1 MiB and 32 levels; ten problems reported. Depth is measured before the recursive JSON parser sees the text.
+
+* Across a restart
+#+begin_src C
+store = ai_file_agent_store_new_for_session (session_id);
+ai_brigade_set_store (brigade, AI_AGENT_STORE (store));
+ai_brigade_restore_async (brigade, NULL, on_restored, self);    /* before starting any agent */
+...
+ai_brigade_shutdown_async (brigade, 0, on_safe_to_exit, self);  /* on the way out */
+#+end_src
+
+Every state change and every turn is written, one JSON file per agent in =$XDG_STATE_HOME/ai-glib/agents/<session>/=, 0600 in a 0700 directory, atomically, on a worker thread. An agent saved ten times while the disk took one is written twice.
+
+- *Nothing runs again by itself.* A run that was live or queued comes back =AI_AGENT_STATE_INTERRUPTED=. Nobody saw how far it got, so going on is for somebody to decide: =ai_brigade_resume()=, or a message. It is then told that it was interrupted and to check before repeating anything.
+- *What comes back.* The history, including the finished part of the run that was going on, the transcript, the answer, what was spent and every ceiling, the CLI's session id, and words that were waiting.
+- *What does not.* The provider is made again from its name and the model, from the environment and the configuration, so a key or an account given to the old client by hand is not remembered. Pictures in the history are replaced by a note.
+- *Its tools.* Those it had when it was saved *and* that this session offers now; a record can only take away. Approval is this session's. An agent whose brigade no executor has does not run until it is given one with =ai_agent_set_executor()=.
+- *One owner.* The directory is claimed with =flock()=. A second process is refused with =G_IO_ERROR_BUSY=, rather than declaring the first one's running agents interrupted.
+- *A bad record costs itself.* It is skipped, and left where it is.
+- A finish nobody had been told about is still news afterwards, and still only once.
+- =ai_brigade_shutdown_async()= marks running agents interrupted, not cancelled, and waits for their processes, their sandboxes and the disk. =ai_brigade_dup_store_error()= says why agents are not being saved, if they are not.
+
+Another store implements =AiAgentStore=. Its methods are called from a worker thread, one at a time.
+
+* Sandboxes
+=AiAgentIsolation= gives an agent somewhere of its own to work. =ai_brigade_set_isolation()= sets the one agents may ask for, with =ai_agent_set_isolated()= or the =isolate= parameter; =ai_agent_set_isolation()= gives one agent its own kind.
+
+Around each run the brigade calls =prepare=, points the executor and the CLI at the directory it returns, and afterwards =get_diffstat= and =teardown=. All of it is off the loop, and never two at once for one agent.
+
+- *Taken away whichever way the run ended*: finished, failed, cancelled before or after it began, a =prepare= that failed halfway, the agent removed, the brigade dropped. Not before the run has unwound, so nothing is pulled from under a process that is still dying.
+- *Except for an interrupted agent.* Half-done work is what resuming goes back to. Its record names the directory, the resumed run happens in it, and it is taken away after that or when the agent is removed.
+- *An agent that must be isolated and cannot be fails.* It is never run in the open.
+- A follow-up has a sandbox of its own, unless the last one is held for a choice; see below.
+- The environment =prepare= returns reaches a wrapped CLI. The built-in =bash= does not read it.
+
+* One prompt, several models
+#+begin_src C
+static const gchar * const targets[] = { "claude-code/opus", "codex-cli", "ollama/qwen3", NULL };
+
+group = ai_tool_executor_fan_out (executor, prompt, targets, /* isolate */ TRUE, &error);
+...
+text = ai_agent_group_dup_summary (group);      /* once ::group-settled */
+ai_brigade_keep_async (brigade, ai_agent_group_get_id (group), "agent-2", NULL, cb, self);
+#+end_src
+
+A target is =provider= or =provider/model=, and the model may have slashes in it. Every target is checked before any is asked, and there are at most eight. =ai_brigade_fan_out()= takes agents instead, for anything a target cannot say.
+
+They are ordinary agents under the ordinary limits. The summary has a row for each: what it ran on, how it ended, time, tokens in and out, cost, and what it changed. What is not known is =-=, never 0.
+
+#+begin_example
+  agent    target            state  time   tokens    cost     changed
+  agent-1  claude-code/opus  done   41.2s  9120/830  $0.1042  3 files +41-7
+* agent-2  ollama/qwen3      done   88.0s  8800/912  -        2 files +21-6
+#+end_example
+
+Sandboxes stay until somebody chooses. Keeping one takes its work out of its sandbox first (=AiAgentIsolation.keep=), and only then are the others stopped and forgotten, so a conflict loses nothing. The one that was kept goes on, if it is asked to, in the real files. Passing =NULL= keeps none.
+
+* Another project
+=project= in =agent_spawn=, or the last argument of =ai_tool_executor_create_agent()=, has an agent work in another project: a directory, or a name from =ai_project_list()=. It gets that directory, that project's own agents, skills and commands, and =ai_agent_get_project()= says whose it is. Its tools and its approvals are still those of the session that started it.
+
+* Other machines
+#+begin_src C
+worker = ai_ssh_worker_new ("zach@buildbox", &error);      /* from the person's configuration */
+ai_ssh_worker_set_directory (worker, "/srv/work");
+ai_brigade_add_machine (brigade, "buildbox", AI_AGENT_WORKER (worker), &error);
+#+end_src
+
+An agent with that machine runs as =ssh HOST ai --provider=... --model=...=, with the prompt on stdin and the answer on stdout. The machine needs =ai= and its own login with the provider.
+
+- *The host is the person's.* It is given when the worker is made and cannot be changed. A model chooses among the names that were added and cannot give an address, because a host it could name is one it could send the prompt to.
+- *The prompt is never in a command line*, and a provider or a model is one quoted word, for a POSIX login shell.
+- Batch mode, so a password prompt or a changed host key is an error and not a question. No agent, X11 or port forwarding, and no connection left open.
+- Nothing is approved here, and the remote =ai= is never told to skip its own permissions.
+- It cannot be steered: messages wait for the next run, which is sent the conversation as text.
+- Cancelling ends ssh. What was started there goes when it next writes to the closed connection, which a command that says nothing may not do for a while.
+- Tokens and cost are unknown.
+
 * Why =AiAgentWorker= is an interface
 
 So that a job registry which double-forks detached processes and tracks
@@ -244,6 +372,8 @@ callback to hook. It implements =poll_state= and the brigade sweeps it.
 An in-process worker leaves =poll_state= NULL and simply emits
 =AiAgent::state-changed=. =ai_brigade_sweep()= is harmless when nothing
 needs polling.
+
+A worker calls =ai_agent_begin_run()= first thing in =start_async=, and =ai_agent_publish_event()= for whatever it hears: that is the history and the transcript. =steer_async= is optional and follows the rules of [[file:steering.org][steering]]. =ai_agent_set_worker()= gives one agent a worker other than the brigade's.
 
 =AI_AGENT_STATE_INTERRUPTED= exists for the same reason. An agent that
 was running when the process stopped did not fail and did not finish;
