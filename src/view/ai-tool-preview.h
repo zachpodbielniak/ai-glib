@@ -8,4 +8,8 @@
 #include "view/ai-tool-call.h"
 #include "view/ai-style.h"
 
+/* The last lines of what a running call has printed. */
+void
+_ai_tool_preview_append_live(AiToolCall *call, AiRenderedText *out, gboolean expanded);
+
 void _ai_tool_preview_append(AiToolCall *call, AiRenderedText *out, gboolean expanded);

@@ -19,6 +19,9 @@
 #include "view/ai-transcript.h"
 #include "convenience/ai-tool-executor.h"
 #include "harness/ai-command.h"
+#include "core/ai-approval-store.h"
+#include "core/ai-interactive.h"
+#include "core/ai-permission-mode.h"
 #include "agent/ai-brigade.h"
 
 G_BEGIN_DECLS
@@ -290,6 +293,36 @@ ai_conversation_fork(
     GObject         *provider,
     GError         **error
 );
+
+AiPermissionMode
+ai_conversation_get_access_mode(AiConversation *self);
+
+AiPermissionMode
+ai_conversation_set_access_mode(
+	AiConversation    *self,
+	AiPermissionMode   mode,
+	gchar            **reason
+);
+
+gboolean
+ai_conversation_supports_access_mode(
+	AiConversation    *self,
+	AiPermissionMode   mode,
+	gchar            **reason
+);
+
+AiApprovalStore *
+ai_conversation_get_approval_store(AiConversation *self);
+
+void
+ai_conversation_set_approval_store(
+	AiConversation  *self,
+	AiApprovalStore *store,
+	const gchar     *project
+);
+
+GList *
+ai_conversation_list_interactions(AiConversation *self);
 
 gboolean
 ai_conversation_get_plan_mode(AiConversation *self);

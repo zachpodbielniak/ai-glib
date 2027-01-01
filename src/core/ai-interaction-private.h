@@ -37,6 +37,7 @@ typedef enum
 	AI_INTERACTION_TEXT_CWD,
 	AI_INTERACTION_TEXT_DIFF,
 	AI_INTERACTION_TEXT_URL,
+	AI_INTERACTION_TEXT_DEFINITION,  /* digest of the tool's definition */
 	AI_INTERACTION_N_TEXTS
 } AiInteractionText;
 
@@ -58,6 +59,9 @@ ai_interaction_add_option_internal(
 	const gchar         *label,
 	const gchar         *engine_id
 );
+
+const gchar *
+ai_interaction_definition_internal(AiInteraction *self);
 
 const gchar *
 ai_interaction_option_id_internal(
@@ -128,10 +132,49 @@ ai_interaction_set_resolver_internal(
 );
 
 /*
+ * Runs @func on @context: at once when this thread is the one turning it,
+ * and as an idle there otherwise.  Not g_main_context_invoke(), which
+ * runs @func on the *calling* thread whenever the default context happens
+ * to be free, however wrong a thread that is for it.
+ */
+static inline void
+ai_interaction_invoke_internal(
+	GMainContext   *context,
+	GSourceFunc     func,
+	gpointer        data,
+	GDestroyNotify  destroy
+){
+	GSource *idle;
+
+	if (g_main_context_is_owner(context))
+	{
+		func(data);
+		if (destroy != NULL)
+			destroy(data);
+		return;
+	}
+	idle = g_idle_source_new();
+	g_source_set_priority(idle, G_PRIORITY_DEFAULT);
+	g_source_set_callback(idle, func, data, destroy);
+	g_source_attach(idle, context);
+	g_source_unref(idle);
+}
+
+/*
  * Nobody can answer it any more.  Returns FALSE when it was answered
  * already.  The resolver is dropped, not called.
  */
 gboolean
 ai_interaction_withdraw_internal(AiInteraction *self);
+
+/*
+ * Whether @path, followed through every link there is today, is inside
+ * @directory.  FALSE when that cannot be said.  Blocking.
+ */
+gboolean
+ai_approval_path_is_beneath_internal(
+	const gchar *path,
+	const gchar *directory
+);
 
 G_END_DECLS

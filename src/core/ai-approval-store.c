@@ -8,7 +8,7 @@
  *
  * A rule is the thing the person saw and nothing around it: one command
  * line, character for character, in the directory it was to run in; one
- * tool on one file; one MCP tool by name.  There are no patterns and no
+ * tool on one file; one tool by its definition.  There are no patterns and no
  * prefixes.  "git status" does not cover "git status && rm -rf ~", and it
  * does not cover "git stash" either.
  *
@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 
 #include "core/ai-approval-store.h"
@@ -52,6 +53,7 @@ struct _AiApprovalRule
 	AiApprovalRuleKind  kind;
 	gchar              *value;
 	gchar              *cwd;       /* a command's directory */
+	gchar              *definition; /* a whole tool's: its digest */
 	gchar              *real;      /* where a path led when it was allowed */
 	gint64              created;
 };
@@ -107,6 +109,7 @@ ai_approval_rule_finalize(GObject *object)
 	g_free(self->value);
 	g_free(self->cwd);
 	g_free(self->real);
+	g_free(self->definition);
 
 	G_OBJECT_CLASS(ai_approval_rule_parent_class)->finalize(object);
 }
@@ -219,8 +222,13 @@ ai_approval_rule_new_for_interaction(
 		kind = AI_APPROVAL_RULE_PATH;
 		value = target;
 	}
-	else if (g_str_has_prefix(tool, "mcp__"))
+	else if (ai_interaction_definition_internal(interaction) != NULL)
 	{
+		/*
+		 * Only where the definition is known.  An MCP server can change
+		 * what a name does, and a tool a CLI runs by itself is a name to
+		 * us and no more, so "always" is not offered for it.
+		 */
 		kind = AI_APPROVAL_RULE_TOOL;
 		value = tool;
 	}
@@ -240,6 +248,8 @@ ai_approval_rule_new_for_interaction(
 	self->kind = kind;
 	self->value = g_strdup(value);
 	self->cwd = kind == AI_APPROVAL_RULE_COMMAND ? g_strdup(cwd) : NULL;
+	self->definition = kind == AI_APPROVAL_RULE_TOOL
+		? g_strdup(ai_interaction_definition_internal(interaction)) : NULL;
 	self->created = g_get_real_time() / G_USEC_PER_SEC;
 	return self;
 }
@@ -443,6 +453,20 @@ approval_real_path(const gchar *path)
 	}
 }
 
+gboolean
+ai_approval_path_is_beneath_internal(
+	const gchar *path,
+	const gchar *directory
+){
+	g_autofree gchar *folded = g_canonicalize_filename(path, directory);
+	g_autofree gchar *real = approval_real_path(folded);
+	g_autofree gchar *root = approval_real_path(directory);
+	gsize length = root != NULL ? strlen(root) : 0;
+
+	return real != NULL && root != NULL && length > 1 &&
+	       strncmp(real, root, length) == 0 && real[length] == '/';
+}
+
 /* Whether @held was given for what @asked is, which has just been derived. */
 static gboolean
 approval_rule_covers(AiApprovalRule *held, AiApprovalRule *asked)
@@ -453,6 +477,8 @@ approval_rule_covers(AiApprovalRule *held, AiApprovalRule *asked)
 	       g_strcmp0(held->tool, asked->tool) == 0 &&
 	       g_strcmp0(held->value, asked->value) == 0 &&
 	       g_strcmp0(held->cwd, asked->cwd) == 0 &&
+	       (held->kind != AI_APPROVAL_RULE_TOOL || held->definition != NULL) &&
+	       g_strcmp0(held->definition, asked->definition) == 0 &&
 	       (held->kind != AI_APPROVAL_RULE_PATH ||
 	        (held->real != NULL && asked->real != NULL &&
 	         g_str_equal(held->real, asked->real)));
@@ -513,6 +539,7 @@ approval_rule_from_json(JsonObject *object)
 	self->value = g_strdup(value);
 	self->cwd = g_strdup(ai_json_get_string(object, "cwd", NULL));
 	self->real = g_strdup(ai_json_get_string(object, "real", NULL));
+	self->definition = g_strdup(ai_json_get_string(object, "definition", NULL));
 	self->created = ai_json_get_int(object, "created", 0);
 	return self;
 }
@@ -628,6 +655,7 @@ approval_write(const gchar *path, GPtrArray *rules, GError **error)
 		approval_add_member(builder, "value", rule->value);
 		approval_add_member(builder, "cwd", rule->cwd);
 		approval_add_member(builder, "real", rule->real);
+		approval_add_member(builder, "definition", rule->definition);
 		json_builder_set_member_name(builder, "created");
 		json_builder_add_int_value(builder, rule->created);
 		json_builder_end_object(builder);
@@ -1127,7 +1155,12 @@ approval_remove(
 		/* Everything goes, so what it says does not matter: this is the
 		 * way out of a file that no longer reads. */
 		if (id == NULL && project == NULL)
+		{
 			read = g_ptr_array_new_with_free_func(g_object_unref);
+			/* A replacement takes the old file's mode, which may be
+			 * what was wrong with it. */
+			g_unlink(self->path);
+		}
 		else
 			read = approval_read(self->path, error);
 		if (read == NULL)

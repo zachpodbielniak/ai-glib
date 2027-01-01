@@ -23,7 +23,8 @@ G_BEGIN_DECLS
  * AiApprovalRuleKind:
  * @AI_APPROVAL_RULE_COMMAND: one command line, exactly, in one directory
  * @AI_APPROVAL_RULE_PATH: one tool on one file
- * @AI_APPROVAL_RULE_TOOL: one MCP tool, whatever it is given
+ * @AI_APPROVAL_RULE_TOOL: one tool, whatever it is given, for as long as
+ *   its name, description and input schema stay what they were
  *
  * What an #AiApprovalRule covers.
  *

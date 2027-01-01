@@ -28,6 +28,8 @@ G_BEGIN_DECLS
  * @AI_VIEW_BLOCK_STATUS: a note, a token count, or a failure
  * @AI_VIEW_BLOCK_TODO: the current todo list
  * @AI_VIEW_BLOCK_AGENT: background agents and what they are doing
+ * @AI_VIEW_BLOCK_PLAN: a plan the agent wrote, or the steps it is working
+ *   through.  Since: 0.32.0
  *
  * What a block is, for a frontend that would rather switch than downcast.
  */
@@ -39,7 +41,8 @@ typedef enum
     AI_VIEW_BLOCK_TOOL,
     AI_VIEW_BLOCK_STATUS,
     AI_VIEW_BLOCK_TODO,
-    AI_VIEW_BLOCK_AGENT
+    AI_VIEW_BLOCK_AGENT,
+    AI_VIEW_BLOCK_PLAN
 } AiViewBlockKind;
 
 #define AI_TYPE_VIEW_BLOCK (ai_view_block_get_type())

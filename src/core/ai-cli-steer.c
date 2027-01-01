@@ -891,9 +891,8 @@ on_ask_resolved(AiInteraction *interaction, gpointer user_data)
 
     answer->channel = channel_ref(channel);
     answer->interaction = g_object_ref(interaction);
-    g_main_context_invoke_full(channel->context, G_PRIORITY_DEFAULT,
-                               steer_answer_dispatch, answer,
-                               steer_answer_free);
+    ai_interaction_invoke_internal(channel->context, steer_answer_dispatch,
+                                   answer, steer_answer_free);
 }
 
 void

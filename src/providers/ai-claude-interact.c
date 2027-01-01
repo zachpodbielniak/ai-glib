@@ -376,10 +376,19 @@ static AiInteraction *
 cc_ask_tool(AiCliClient *client, const gchar *tool, JsonObject *request, JsonObject *input)
 {
 	AiInteraction *interaction = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
-	const gchar *command = ai_json_get_string(input, "command", NULL);
-	const gchar *path = ai_json_get_string(input, "file_path",
-		ai_json_get_string(input, "notebook_path", NULL));
-	const gchar *url = ai_json_get_string(input, "url", NULL);
+	static const gchar * const shells[] = { "Bash", "PowerShell", NULL };
+	static const gchar * const files[] = {
+		"Read", "Write", "Edit", "MultiEdit", "NotebookEdit", NULL
+	};
+	/* Only of a tool known to mean it: an MCP server's "command" is one
+	 * argument among others, and they are all shown. */
+	const gchar *command = g_strv_contains(shells, tool)
+		? ai_json_get_string(input, "command", NULL) : NULL;
+	const gchar *path = g_strv_contains(files, tool)
+		? ai_json_get_string(input, "file_path",
+			ai_json_get_string(input, "notebook_path", NULL)) : NULL;
+	const gchar *url = g_str_equal(tool, "WebFetch")
+		? ai_json_get_string(input, "url", NULL) : NULL;
 	const gchar *title = ai_json_get_string(request, "title", NULL);
 	g_autofree gchar *fallback = NULL;
 	g_autofree gchar *here = NULL;

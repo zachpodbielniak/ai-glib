@@ -424,6 +424,7 @@ ai_interaction_add_option_internal(
 	const gchar         *engine_id
 ){
 	InteractionOption *option;
+	guint at;
 
 	g_return_if_fail(AI_IS_INTERACTION(self));
 
@@ -434,7 +435,18 @@ ai_interaction_add_option_internal(
 	option->choice = choice;
 	option->label = g_utf8_make_valid(label != NULL ? label : "", -1);
 	option->engine_id = g_strdup(engine_id);
-	g_ptr_array_add(self->options, option);
+
+	/* In the order of the enum, whoever adds what: yes before no. */
+	for (at = 0; at < self->options->len; at++)
+		if (((InteractionOption *)g_ptr_array_index(self->options, at))->choice > choice)
+			break;
+	g_ptr_array_insert(self->options, (gint)at, option);
+}
+
+const gchar *
+ai_interaction_definition_internal(AiInteraction *self)
+{
+	return self->texts[AI_INTERACTION_TEXT_DEFINITION];
 }
 
 static InteractionOption *

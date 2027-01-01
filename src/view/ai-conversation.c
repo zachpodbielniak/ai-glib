@@ -32,6 +32,12 @@
 #include "core/ai-client.h"
 #include "core/ai-error.h"
 #include "core/ai-plan-policy.h"
+#include "core/ai-interaction-private.h"
+#include "core/ai-json-util.h"
+#include "core/ai-steerable.h"
+#include "view/ai-interaction-desk.h"
+#include "view/ai-view-plan-block.h"
+#include "model/ai-tool-digest-private.h"
 #include "core/ai-event-source.h"
 #include "core/ai-native-session.h"
 #include "core/ai-streamable.h"
@@ -73,6 +79,14 @@ struct _AiConversation
 	const gchar    *plan_property;
 	gchar          *plan_previous;
 	gboolean        plan_previous_skip;
+	AiPermissionMode plan_previous_mode;
+
+	/* What the host chose; plan_mode lies over it. */
+	AiPermissionMode access_mode;
+	AiPermissionMode plan_accepted;   /* the mode a plan was accepted into */
+	AiInteractionDesk *desk;
+	gulong          interaction_id;
+	GHashTable     *plan_blocks;      /* plan id -> AiViewBlock */
     gboolean        busy;
 	guint           turn_history_length;
 
@@ -123,12 +137,16 @@ struct _AiConversation
 
     gulong          event_id;
     gulong          todos_id;
+    gulong          executor_event_id;
     gulong          agent_state_id;
     gulong          agent_finished_id;
 };
 
+static void conversation_interactive_init(AiInteractiveInterface *iface);
+
 G_DEFINE_TYPE_WITH_CODE(AiConversation, ai_conversation, G_TYPE_OBJECT,
-    G_IMPLEMENT_INTERFACE(AI_TYPE_EVENT_SOURCE, NULL))
+    G_IMPLEMENT_INTERFACE(AI_TYPE_EVENT_SOURCE, NULL)
+    G_IMPLEMENT_INTERFACE(AI_TYPE_INTERACTIVE, conversation_interactive_init))
 
 enum
 {
@@ -150,6 +168,7 @@ enum
     PROP_CARRIED_CONTEXT,
     PROP_WORK_SESSION,
 	PROP_PLAN_MODE,
+	PROP_ACCESS_MODE,
     N_PROPS
 };
 
@@ -166,6 +185,14 @@ enum
 static guint signals[N_SIGNALS];
 
 static void conversation_finish_turn(AiConversation *self, GError *error);
+static void set_activity(AiConversation *self, const gchar *activity);
+static void close_open_blocks(AiConversation *self);
+static gboolean on_provider_interaction(AiInteractive *provider,
+                                        AiInteraction *interaction,
+                                        gpointer       user_data);
+static void conversation_show_plan(AiConversation *self, AiPlan *plan);
+static void conversation_leave_plan(AiConversation *self);
+static void conversation_watch_interactions(AiConversation *self);
 static void push_working_directory_to_provider(AiConversation *self,
                                                const gchar    *path,
                                                gboolean        moved);
@@ -212,6 +239,12 @@ conversation_plan_overlay(AiConversation *self, gboolean enable)
 		{
 			g_object_set(self->provider, self->plan_property, self->plan_previous,
 				"skip-permissions", self->plan_previous_skip, NULL);
+			/* Said again: writing its parts made the mode "default". */
+			if (self->plan_previous_mode != AI_PERMISSION_MODE_DEFAULT &&
+			    AI_IS_CLI_CLIENT(self->provider))
+				ai_cli_client_set_access_mode(AI_CLI_CLIENT(self->provider),
+					self->plan_previous_mode, NULL);
+			self->plan_previous_mode = AI_PERMISSION_MODE_DEFAULT;
 			self->plan_property = NULL;
 			g_clear_pointer(&self->plan_previous, g_free);
 		}
@@ -222,8 +255,16 @@ conversation_plan_overlay(AiConversation *self, gboolean enable)
 	{
 		g_object_get(self->provider, self->plan_property, &self->plan_previous,
 			"skip-permissions", &self->plan_previous_skip, NULL);
+		if (AI_IS_CLI_CLIENT(self->provider))
+			self->plan_previous_mode =
+				ai_cli_client_get_access_mode(AI_CLI_CLIENT(self->provider));
 		g_object_set(self->provider, "skip-permissions", FALSE,
 			self->plan_property, value, NULL);
+		/* The same settings, and the name for them: codex says it to the
+		 * model as well. */
+		if (AI_IS_CLI_CLIENT(self->provider))
+			ai_cli_client_set_access_mode(AI_CLI_CLIENT(self->provider),
+				AI_PERMISSION_MODE_PLAN, NULL);
 	}
 }
 
@@ -283,6 +324,7 @@ ai_conversation_set_plan_mode(
 	}
 	self->plan_mode = enabled;
 	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_PLAN_MODE]);
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ACCESS_MODE]);
 	return TRUE;
 }
 
@@ -617,6 +659,25 @@ fold_event(
             self->open_tools = NULL;
             break;
 
+        case AI_EVENT_TOOL_OUTPUT_DELTA:
+        {
+            AiViewToolBlock *owner = NULL;
+            AiToolCall *call =
+                find_call_for_result(self, ai_event_get_tool_use_id(event), &owner);
+
+            /* A call nobody announced is shown when it finishes. */
+            if (call != NULL)
+            {
+                ai_tool_call_append_output(call, ai_event_get_text(event));
+                ai_view_tool_block_call_changed(owner);
+            }
+            break;
+        }
+
+        case AI_EVENT_PLAN_PROPOSED:
+            conversation_show_plan(self, ai_event_get_plan(event));
+            break;
+
         case AI_EVENT_TOOL_INPUT_DELTA:
         default:
             /*
@@ -637,6 +698,26 @@ on_event(
     (void)source;
 
     fold_event(AI_CONVERSATION(user_data), event);
+}
+
+/*
+ * What the executor did with a local tool: its start, what it printed and
+ * its result.  The model's side of the turn reaches this from the provider
+ * already, and the executor repeats it, so only its own events count.
+ */
+static void
+on_executor_event(
+    AiEventSource *source,
+    AiEvent       *event,
+    gpointer       user_data
+){
+    AiEventKind kind = ai_event_get_kind(event);
+
+    if (g_strcmp0(ai_event_get_source(event), G_OBJECT_TYPE_NAME(source)) != 0)
+        return;
+    if (kind == AI_EVENT_TOOL_STARTED || kind == AI_EVENT_TOOL_OUTPUT_DELTA ||
+        kind == AI_EVENT_TOOL_FINISHED)
+        fold_event(AI_CONVERSATION(user_data), event);
 }
 
 /* ================================================================
@@ -717,6 +798,7 @@ conversation_finish_turn(
     }
 
     set_activity(self, NULL);
+    conversation_leave_plan(self);
 
     if (task == NULL)
     {
@@ -955,6 +1037,8 @@ conversation_dispatch(AiConversation *self)
 {
     g_autofree gchar *system_prompt = effective_system_prompt(self);
     GList *messages = self->request_messages != NULL ? self->request_messages : self->messages;
+
+    conversation_watch_interactions(self);
 
     if (self->local_tools)
     {
@@ -1295,6 +1379,7 @@ ai_conversation_clear(AiConversation *self)
     self->open_text = NULL;
     self->open_thinking = NULL;
     self->open_tools = NULL;
+    g_hash_table_remove_all(self->plan_blocks);
 
     /* The todo list belongs to this conversation too; leaving it behind
      * a /clear would be the one thing on screen that did not go. */
@@ -1313,6 +1398,589 @@ ai_conversation_clear(AiConversation *self)
 /* ================================================================
  * Boilerplate
  * ================================================================ */
+
+/* ================================================================
+ * Asking a person
+ * ================================================================ */
+
+/*
+ * A provider is listened to only while somebody listens here: what it is
+ * told at the start of a turn depends on whether there is anybody to ask,
+ * and a conversation nobody watches must leave it as it was.
+ */
+static void
+conversation_watch_interactions(AiConversation *self)
+{
+	gboolean wanted = AI_IS_INTERACTIVE(self->provider) &&
+		ai_interactive_has_handler(AI_INTERACTIVE(self));
+
+	if (wanted && self->interaction_id == 0)
+	{
+		self->interaction_id = g_signal_connect(self->provider, "interaction",
+			G_CALLBACK(on_provider_interaction), self);
+	}
+	else if (!wanted && self->interaction_id != 0)
+	{
+		g_signal_handler_disconnect(self->provider, self->interaction_id);
+		self->interaction_id = 0;
+	}
+}
+
+/* Plan mode changes nothing, whatever was allowed in another. */
+static gboolean
+on_provider_interaction(
+	AiInteractive *provider,
+	AiInteraction *interaction,
+	gpointer       user_data
+){
+	AiConversation *self = user_data;
+
+	(void)provider;
+	ai_interaction_desk_take(self->desk, interaction,
+		ai_conversation_get_access_mode(self) != AI_PERMISSION_MODE_PLAN);
+	return TRUE;
+}
+
+/* The plan block that shows what @interaction asks about, if there is one. */
+static AiViewPlanBlock *
+conversation_plan_block(AiConversation *self, AiPlan *plan)
+{
+	const gchar *id = plan != NULL ? ai_plan_get_id(plan) : NULL;
+	AiViewBlock *block = id != NULL
+		? g_hash_table_lookup(self->plan_blocks, id) : NULL;
+
+	return block != NULL ? AI_VIEW_PLAN_BLOCK(block) : NULL;
+}
+
+/* Shows @plan: in the block that already shows it, or in a new one. */
+static void
+conversation_show_plan(AiConversation *self, AiPlan *plan)
+{
+	AiViewPlanBlock *shown = conversation_plan_block(self, plan);
+	g_autoptr(AiViewBlock) block = NULL;
+
+	if (shown != NULL)
+	{
+		ai_view_plan_block_set_plan(shown, plan);
+		return;
+	}
+	block = ai_view_plan_block_new(plan);
+	close_open_blocks(self);
+	self->open_tools = NULL;
+	ai_transcript_append(self->transcript, block);
+	if (ai_plan_get_id(plan) != NULL)
+		g_hash_table_insert(self->plan_blocks, g_strdup(ai_plan_get_id(plan)),
+		                    g_object_ref(block));
+}
+
+/* Somebody is being asked, or has answered. */
+static void
+on_desk_watch(AiInteraction *interaction, gboolean opened, gpointer user_data)
+{
+	AiConversation *self = user_data;
+	AiPlan *plan = ai_interaction_get_plan(interaction);
+	AiInteractionChoice choice;
+	AiViewPlanBlock *block;
+
+	if (opened)
+	{
+		if (self->busy)
+			set_activity(self, "Waiting for your answer");
+		/* One whose engine announced it already is on screen. */
+		if (plan != NULL && conversation_plan_block(self, plan) == NULL)
+			conversation_show_plan(self, plan);
+		return;
+	}
+
+	if (self->busy)
+		set_activity(self, "Waiting for the model");
+	if (plan == NULL || ai_interaction_get_state(interaction) != AI_INTERACTION_ANSWERED)
+		return;
+
+	choice = ai_interaction_get_choice(interaction);
+	block = conversation_plan_block(self, plan);
+	if (choice == AI_INTERACTION_CHOICE_DENY ||
+	    choice == AI_INTERACTION_CHOICE_DENY_FEEDBACK)
+	{
+		if (block != NULL)
+			ai_view_plan_block_set_state(block, AI_VIEW_PLAN_DECLINED);
+		return;
+	}
+	if (block != NULL)
+		ai_view_plan_block_set_state(block, AI_VIEW_PLAN_ACCEPTED);
+	/*
+	 * The engine has left plan mode for the rest of this turn.  The next
+	 * one is started from our settings, which have to follow.
+	 */
+	self->plan_accepted = choice == AI_INTERACTION_CHOICE_ALLOW_SESSION
+		? AI_PERMISSION_MODE_ACCEPT_EDITS : AI_PERMISSION_MODE_SUPERVISED;
+}
+
+static void
+on_desk_say(const gchar *text, gpointer user_data)
+{
+	AiConversation *self = user_data;
+	g_autoptr(AiViewBlock) block = ai_view_status_block_new(AI_VIEW_STATUS_INFO, text);
+
+	ai_transcript_append(self->transcript, block);
+}
+
+/* A turn in which a plan was accepted is over: work in the mode it chose. */
+static void
+conversation_leave_plan(AiConversation *self)
+{
+	AiPermissionMode mode = self->plan_accepted;
+
+	self->plan_accepted = AI_PERMISSION_MODE_DEFAULT;
+	if (mode != AI_PERMISSION_MODE_DEFAULT &&
+	    ai_conversation_get_access_mode(self) == AI_PERMISSION_MODE_PLAN)
+		ai_conversation_set_access_mode(self, mode, NULL);
+}
+
+/* ----------------------------------------------------------------
+ * Local tools, through the same queue
+ * ---------------------------------------------------------------- */
+
+/* Changes nothing and reaches nothing: looking, and bookkeeping. */
+static gboolean
+local_tool_is_harmless(const gchar *name)
+{
+	static const gchar * const names[] = {
+		"todo_write", "skill", "agent_status", "agent_result", "agent_wait", NULL
+	};
+
+	return ai_plan_tool_is_read_only(name) ||
+	       (name != NULL && g_strv_contains(names, name));
+}
+
+/* Where a local tool works: the executor's directory, or this process's. */
+static gchar *
+local_tool_directory(AiConversation *self)
+{
+	const gchar *directory = ai_tool_executor_get_working_directory(self->executor);
+
+	return directory != NULL ? g_canonicalize_filename(directory, NULL)
+	                         : g_get_current_dir();
+}
+
+/* Which tool @name is today: what "always" for the whole of it is given to. */
+static gchar *
+local_tool_digest(AiConversation *self, const gchar *name)
+{
+	GList *l;
+
+	for (l = ai_tool_executor_get_tools(self->executor); l != NULL; l = l->next)
+		if (g_strcmp0(ai_tool_get_name(l->data), name) == 0)
+			return ai_tool_dup_digest_internal(l->data);
+	return NULL;
+}
+
+/* What an edit would do, line by line. */
+static void
+local_tool_diff(GString *out, const gchar *text, gchar mark)
+{
+	g_auto(GStrv) lines = NULL;
+	guint i;
+
+	if (text == NULL || *text == '\0')
+		return;
+	lines = g_strsplit(text, "\n", -1);
+	for (i = 0; lines[i] != NULL; i++)
+		g_string_append_printf(out, "%c%s\n", mark, lines[i]);
+}
+
+static AiInteraction *
+local_tool_interaction(AiConversation *self, AiToolUse *tool_use, const gchar *agent)
+{
+	AiInteraction *interaction = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
+	const gchar *name = ai_tool_use_get_name(tool_use);
+	JsonNode *input = ai_tool_use_get_input(tool_use);
+	g_autofree gchar *directory = local_tool_directory(self);
+	g_autofree gchar *title = NULL;
+	g_autoptr(GString) diff = g_string_new(NULL);
+
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_SOURCE, "local");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL, name);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_AGENT, agent);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_CWD, directory);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL_USE_ID,
+		ai_tool_use_get_id(tool_use));
+
+	if (g_strcmp0(name, "bash") == 0)
+	{
+		title = g_strdup("Run this command?");
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_COMMAND,
+			ai_tool_use_get_input_string(tool_use, "command"));
+	}
+	else if ((g_strcmp0(name, "write") == 0 || g_strcmp0(name, "edit") == 0 ||
+	          g_strcmp0(name, "multi_edit") == 0) &&
+	         ai_tool_use_get_input_string(tool_use, "path") != NULL)
+	{
+		g_autofree gchar *path = g_canonicalize_filename(
+			ai_tool_use_get_input_string(tool_use, "path"), directory);
+		JsonArray *edits = input != NULL && JSON_NODE_HOLDS_OBJECT(input)
+			? ai_json_get_array(json_node_get_object(input), "edits") : NULL;
+		guint i;
+
+		title = g_strdup("Make this change?");
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TARGET, path);
+		for (i = 0; edits != NULL && i < json_array_get_length(edits); i++)
+		{
+			JsonObject *edit = ai_json_array_get_object(edits, i);
+
+			local_tool_diff(diff, ai_json_get_string(edit, "old_string", NULL), '-');
+			local_tool_diff(diff, ai_json_get_string(edit, "new_string", NULL), '+');
+		}
+		local_tool_diff(diff, ai_tool_use_get_input_string(tool_use, "old_string"), '-');
+		local_tool_diff(diff, ai_tool_use_get_input_string(tool_use, "new_string"), '+');
+		local_tool_diff(diff, ai_tool_use_get_input_string(tool_use, "content"), '+');
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DIFF, diff->str);
+	}
+	else
+	{
+		g_autofree gchar *json = input != NULL ? json_to_string(input, TRUE) : NULL;
+
+		/* A built-in that did not say what it would do has no business
+		 * being allowed whole; any other tool may be, as it is now. */
+		if (g_strcmp0(name, "write") != 0 && g_strcmp0(name, "edit") != 0 &&
+		    g_strcmp0(name, "multi_edit") != 0)
+		{
+			g_autofree gchar *digest = local_tool_digest(self, name);
+
+			ai_interaction_set_text_internal(interaction,
+				AI_INTERACTION_TEXT_DEFINITION, digest);
+		}
+		title = g_strdup_printf("Let the model use %s?", name);
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DETAIL, json);
+	}
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE, title);
+
+	ai_interaction_add_option_internal(interaction,
+		AI_INTERACTION_CHOICE_ALLOW_ONCE, "Allow once", NULL);
+	ai_interaction_add_option_internal(interaction,
+		AI_INTERACTION_CHOICE_DENY, "Deny", NULL);
+	/* The words go to the conversation's own model; an agent has another. */
+	if (agent == NULL)
+		ai_interaction_add_option_internal(interaction,
+			AI_INTERACTION_CHOICE_DENY_FEEDBACK, "Deny and say why", NULL);
+	return interaction;
+}
+
+static gboolean
+on_local_ask_cancelled(GCancellable *cancellable, gpointer user_data)
+{
+	(void)cancellable;
+	ai_interaction_withdraw_internal(AI_INTERACTION(user_data));
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_local_ask_resolved(AiInteraction *interaction, gpointer user_data)
+{
+	(void)interaction;
+	g_main_context_wakeup(user_data);
+}
+
+/*
+ * conversation_ask_local:
+ *
+ * A local tool has not run and the run waits for the answer, so this
+ * turns the thread-default loop until there is one, as every handler of
+ * approval-requested that asks a person does.  The turn being cancelled
+ * answers it: no.
+ */
+static AiToolApproval
+conversation_ask_local(AiConversation *self, AiToolUse *tool_use)
+{
+	g_autoptr(AiConversation) alive = g_object_ref(self);
+	const gchar *agent = ai_tool_executor_get_approval_agent(self->executor, NULL);
+	g_autoptr(AiInteraction) interaction = local_tool_interaction(self, tool_use, agent);
+	g_autoptr(GMainContext) context = g_main_context_ref_thread_default();
+	GSource *cancel = NULL;
+	AiInteractionChoice choice;
+
+	g_signal_connect(interaction, "resolved", G_CALLBACK(on_local_ask_resolved), context);
+	if (self->cancellable != NULL)
+	{
+		cancel = g_cancellable_source_new(self->cancellable);
+		g_source_set_callback(cancel, G_SOURCE_FUNC(on_local_ask_cancelled),
+		                      interaction, NULL);
+		g_source_attach(cancel, context);
+	}
+	ai_interaction_desk_take(self->desk, interaction, TRUE);
+	while (ai_interaction_get_state(interaction) == AI_INTERACTION_PENDING)
+		g_main_context_iteration(context, TRUE);
+
+	if (cancel != NULL)
+	{
+		g_source_destroy(cancel);
+		g_source_unref(cancel);
+	}
+	g_signal_handlers_disconnect_by_func(interaction, on_local_ask_resolved, context);
+
+	choice = ai_interaction_get_choice(interaction);
+	if (ai_interaction_get_state(interaction) == AI_INTERACTION_ANSWERED &&
+	    (choice == AI_INTERACTION_CHOICE_ALLOW_ONCE ||
+	     choice == AI_INTERACTION_CHOICE_ALLOW_SESSION ||
+	     choice == AI_INTERACTION_CHOICE_ALLOW_ALWAYS))
+		/* Never ALLOW_ALWAYS: that is the whole tool, whatever it is given. */
+		return AI_TOOL_APPROVAL_ALLOW;
+
+	if (ai_interaction_get_feedback(interaction) != NULL && agent == NULL)
+		ai_steerable_steer_async(AI_STEERABLE(self->executor), NULL,
+			ai_interaction_get_feedback(interaction), NULL, NULL, NULL);
+	/* Closed without an answer stops the turn, as it does elsewhere. */
+	return ai_interaction_get_state(interaction) == AI_INTERACTION_CANCELLED
+	       ? AI_TOOL_APPROVAL_DENY_ALL : AI_TOOL_APPROVAL_DENY;
+}
+
+/* What the access mode says about a local tool call nobody else decided. */
+static gint
+conversation_mode_approval(AiConversation *self, AiToolUse *tool_use)
+{
+	const gchar *name = ai_tool_use_get_name(tool_use);
+
+	if (self->access_mode == AI_PERMISSION_MODE_DEFAULT)
+		return AI_TOOL_APPROVAL_DEFAULT;
+	if (self->access_mode == AI_PERMISSION_MODE_FULL_ACCESS ||
+	    local_tool_is_harmless(name))
+		return AI_TOOL_APPROVAL_ALLOW;
+	if (self->access_mode == AI_PERMISSION_MODE_ACCEPT_EDITS &&
+	    (g_strcmp0(name, "write") == 0 || g_strcmp0(name, "edit") == 0 ||
+	     g_strcmp0(name, "multi_edit") == 0) &&
+	    ai_tool_use_get_input_string(tool_use, "path") != NULL)
+	{
+		g_autofree gchar *directory = local_tool_directory(self);
+
+		/* The executor itself works on this thread, so one look at the
+		 * links on the way is no worse. */
+		if (ai_approval_path_is_beneath_internal(
+				ai_tool_use_get_input_string(tool_use, "path"), directory))
+			return AI_TOOL_APPROVAL_ALLOW;
+	}
+	if (!ai_interactive_has_handler(AI_INTERACTIVE(self)))
+		return AI_TOOL_APPROVAL_DENY;
+	return conversation_ask_local(self, tool_use);
+}
+
+/* ----------------------------------------------------------------
+ * The mode, and the store
+ * ---------------------------------------------------------------- */
+
+static gboolean
+conversation_can_ask(AiInteractive *interactive, AiInteractionKind kind)
+{
+	AiConversation *self = AI_CONVERSATION(interactive);
+
+	if (AI_IS_INTERACTIVE(self->provider))
+		return ai_interactive_can_ask(AI_INTERACTIVE(self->provider), kind);
+	return kind == AI_INTERACTION_PERMISSION && self->local_tools &&
+	       self->access_mode != AI_PERMISSION_MODE_DEFAULT &&
+	       self->access_mode != AI_PERMISSION_MODE_FULL_ACCESS;
+}
+
+static const gchar *
+conversation_ask_refusal(AiInteractive *interactive)
+{
+	AiConversation *self = AI_CONVERSATION(interactive);
+
+	if (AI_IS_INTERACTIVE(self->provider))
+		return ai_interactive_get_refusal(AI_INTERACTIVE(self->provider));
+	return self->local_tools
+		? "No access mode is set, so the local tools run unasked."
+		: "The model has no tools here, so there is nothing to ask about.";
+}
+
+static void
+conversation_interactive_init(AiInteractiveInterface *iface)
+{
+	iface->can_ask = conversation_can_ask;
+	iface->refusal = conversation_ask_refusal;
+}
+
+/**
+ * ai_conversation_get_access_mode:
+ * @self: an #AiConversation
+ *
+ * Returns: how much the agent may do unasked; %AI_PERMISSION_MODE_DEFAULT
+ *   when nobody chose
+ *
+ * Since: 0.32.0
+ */
+AiPermissionMode
+ai_conversation_get_access_mode(AiConversation *self)
+{
+	g_return_val_if_fail(AI_IS_CONVERSATION(self), AI_PERMISSION_MODE_DEFAULT);
+
+	return self->plan_mode ? AI_PERMISSION_MODE_PLAN : self->access_mode;
+}
+
+/**
+ * ai_conversation_supports_access_mode:
+ * @self: an #AiConversation
+ * @mode: an #AiPermissionMode
+ * @reason: (out) (optional) (nullable) (transfer full): why not
+ *
+ * Whether the provider, or for an HTTP provider this conversation's own
+ * tool loop, enforces @mode.
+ *
+ * Returns: whether ai_conversation_set_access_mode() would take it as it is
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_conversation_supports_access_mode(
+	AiConversation    *self,
+	AiPermissionMode   mode,
+	gchar            **reason
+){
+	g_return_val_if_fail(AI_IS_CONVERSATION(self), FALSE);
+
+	if (reason != NULL)
+		*reason = NULL;
+	if (AI_IS_CLI_CLIENT(self->provider))
+		return ai_cli_client_supports_access_mode(AI_CLI_CLIENT(self->provider),
+		                                          mode, reason);
+	if (mode != AI_PERMISSION_MODE_AUTO)
+		return TRUE;
+	if (reason != NULL)
+		*reason = g_strdup_printf("%s is not available here: this model's tools run "
+			"in ai-glib, which has no reviewer to decide for you.",
+			ai_permission_mode_get_label(mode));
+	return FALSE;
+}
+
+/**
+ * ai_conversation_set_access_mode:
+ * @self: an #AiConversation
+ * @mode: the mode wanted
+ * @reason: (out) (optional) (nullable) (transfer full): why it is not the
+ *   one in force, as a sentence for a person
+ *
+ * Sets how much the agent may do unasked, whichever provider it is and
+ * through a later ai_conversation_set_provider().  The conversation's own
+ * tools follow it too: what is not allowed is put to a handler of
+ * #AiInteractive::interaction, and refused when there is none.
+ *
+ * Not while a turn runs.  A mode the provider does not enforce becomes
+ * %AI_PERMISSION_MODE_SUPERVISED, or changes nothing when it does not
+ * enforce that either; never something that allows more.
+ *
+ * Returns: the mode now in force
+ *
+ * Since: 0.32.0
+ */
+AiPermissionMode
+ai_conversation_set_access_mode(
+	AiConversation    *self,
+	AiPermissionMode   mode,
+	gchar            **reason
+){
+	g_autoptr(GError) error = NULL;
+
+	g_return_val_if_fail(AI_IS_CONVERSATION(self), AI_PERMISSION_MODE_DEFAULT);
+
+	if (reason != NULL)
+		*reason = NULL;
+	if (self->busy)
+	{
+		if (reason != NULL)
+			*reason = g_strdup("Wait for the current turn to finish before changing mode");
+		return ai_conversation_get_access_mode(self);
+	}
+	if (!ai_conversation_supports_access_mode(self, mode, reason))
+	{
+		mode = AI_PERMISSION_MODE_SUPERVISED;
+		if (!ai_conversation_supports_access_mode(self, mode, NULL))
+			return ai_conversation_get_access_mode(self);
+	}
+
+	g_object_freeze_notify(G_OBJECT(self));
+	if (!ai_conversation_set_plan_mode(self, mode == AI_PERMISSION_MODE_PLAN, &error))
+	{
+		if (reason != NULL)
+		{
+			g_free(*reason);
+			*reason = g_strdup(error->message);
+		}
+		g_object_thaw_notify(G_OBJECT(self));
+		return ai_conversation_get_access_mode(self);
+	}
+	/* Plan mode is an overlay: what it covers comes back when it goes. */
+	if (mode != AI_PERMISSION_MODE_PLAN)
+	{
+		if (AI_IS_CLI_CLIENT(self->provider))
+			mode = ai_cli_client_set_access_mode(AI_CLI_CLIENT(self->provider),
+			                                     mode, NULL);
+		self->access_mode = mode;
+	}
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ACCESS_MODE]);
+	g_object_thaw_notify(G_OBJECT(self));
+	return ai_conversation_get_access_mode(self);
+}
+
+/**
+ * ai_conversation_get_approval_store:
+ * @self: an #AiConversation
+ *
+ * Returns: (transfer none) (nullable): where "always" answers are kept
+ *
+ * Since: 0.32.0
+ */
+AiApprovalStore *
+ai_conversation_get_approval_store(AiConversation *self)
+{
+	g_return_val_if_fail(AI_IS_CONVERSATION(self), NULL);
+
+	return ai_interaction_desk_get_store(self->desk);
+}
+
+/**
+ * ai_conversation_set_approval_store:
+ * @self: an #AiConversation
+ * @store: (nullable): where "always" answers are kept; %NULL offers none
+ * @project: (nullable): the project they are for, as
+ *   ai_work_session_get_project() names it; %NULL for the directory each
+ *   request is in
+ *
+ * With a store, a permission that can be remembered offers
+ * %AI_INTERACTION_CHOICE_ALLOW_ALWAYS, and one that was is answered
+ * without asking.  Not in plan mode, which changes nothing whatever was
+ * allowed before.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_conversation_set_approval_store(
+	AiConversation  *self,
+	AiApprovalStore *store,
+	const gchar     *project
+){
+	g_return_if_fail(AI_IS_CONVERSATION(self));
+	g_return_if_fail(store == NULL || AI_IS_APPROVAL_STORE(store));
+
+	ai_interaction_desk_set_store(self->desk, store, project);
+}
+
+/**
+ * ai_conversation_list_interactions:
+ * @self: an #AiConversation
+ *
+ * What is waiting for the person now, oldest first: for a frontend that
+ * was not there when #AiInteractive::interaction was emitted, or draws
+ * from scratch.
+ *
+ * Returns: (transfer full) (element-type AiInteraction): the interactions
+ *
+ * Since: 0.32.0
+ */
+GList *
+ai_conversation_list_interactions(AiConversation *self)
+{
+	g_return_val_if_fail(AI_IS_CONVERSATION(self), NULL);
+
+	return ai_interaction_desk_list(self->desk);
+}
 
 static gint
 on_executor_approval(
@@ -1339,6 +2007,8 @@ on_executor_approval(
      */
     g_signal_emit(self, signals[SIGNAL_APPROVAL_REQUESTED], 0, tool_use,
                   &answer);
+    if (answer == AI_TOOL_APPROVAL_DEFAULT)
+        answer = conversation_mode_approval(self, tool_use);
 
     return answer;
 }
@@ -1552,6 +2222,11 @@ ai_conversation_finalize(GObject *object)
         g_signal_handler_disconnect(self->provider, self->event_id);
     }
 
+    if (self->executor_event_id != 0 && self->executor != NULL)
+    {
+        g_signal_handler_disconnect(self->executor, self->executor_event_id);
+    }
+
     if (self->todos_id != 0 && self->executor != NULL)
     {
         g_signal_handler_disconnect(self->executor, self->todos_id);
@@ -1564,6 +2239,11 @@ ai_conversation_finalize(GObject *object)
         if (self->agent_finished_id != 0)
             g_signal_handler_disconnect(self->brigade, self->agent_finished_id);
     }
+
+    if (self->interaction_id != 0)
+        g_signal_handler_disconnect(self->provider, self->interaction_id);
+    g_clear_pointer(&self->desk, ai_interaction_desk_free);
+    g_clear_pointer(&self->plan_blocks, g_hash_table_unref);
 
     g_clear_object(&self->brigade);
 	conversation_plan_overlay(self, FALSE);
@@ -1604,6 +2284,9 @@ ai_conversation_get_property(
         case PROP_PLAN_MODE:
             g_value_set_boolean(value, self->plan_mode);
             break;
+		case PROP_ACCESS_MODE:
+			g_value_set_enum(value, ai_conversation_get_access_mode(self));
+			break;
         case PROP_SYSTEM_PROMPT:
             g_value_set_string(value, self->system_prompt);
             break;
@@ -1705,6 +2388,15 @@ ai_conversation_set_property(
             ai_conversation_set_native_context_limit(
                 self, g_value_get_uint(value));
             break;
+		case PROP_ACCESS_MODE:
+		{
+			g_autofree gchar *reason = NULL;
+
+			ai_conversation_set_access_mode(self, g_value_get_enum(value), &reason);
+			if (reason != NULL)
+				g_message("conversation: %s", reason);
+			break;
+		}
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
@@ -1779,6 +2471,20 @@ ai_conversation_class_init(AiConversationClass *klass)
 	 */
 	properties[PROP_PLAN_MODE] = g_param_spec_boolean("plan-mode", "Plan Mode",
 		"Research and plan without implementing", FALSE,
+		G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiConversation:access-mode:
+	 *
+	 * How much the agent may do unasked; see
+	 * ai_conversation_set_access_mode(), which also says why a mode was
+	 * not taken.  %AI_PERMISSION_MODE_PLAN is #AiConversation:plan-mode.
+	 *
+	 * Since: 0.32.0
+	 */
+	properties[PROP_ACCESS_MODE] = g_param_spec_enum("access-mode", "Access Mode",
+		"How much the agent may do unasked", AI_TYPE_PERMISSION_MODE,
+		AI_PERMISSION_MODE_DEFAULT,
 		G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
     properties[PROP_SYSTEM_PROMPT] =
@@ -2014,7 +2720,16 @@ ai_conversation_init(AiConversation *self)
     self->local_tools = FALSE;
     self->import_native_context = TRUE;
     self->native_context_limit = 64 * 1024;
+    self->desk = ai_interaction_desk_new(AI_INTERACTIVE(self), on_desk_watch,
+                                         on_desk_say, self);
+    self->plan_blocks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                              g_object_unref);
+    /* What a command prints is shown while it runs. */
+    g_object_set(self->executor, "live-output", TRUE, NULL);
 
+    self->executor_event_id = g_signal_connect(self->executor, "event",
+                                               G_CALLBACK(on_executor_event),
+                                               self);
     g_signal_connect(self->executor, "approval-requested",
                      G_CALLBACK(on_executor_approval), self);
     self->todos_id = g_signal_connect(self->executor, "todos-changed",
@@ -2232,6 +2947,24 @@ harvest_native_context(AiConversation *self)
                              properties[PROP_CARRIED_CONTEXT]);
 }
 
+/* The mode somebody chose, in the new provider's terms. */
+static void
+conversation_carry_mode(AiConversation *self)
+{
+	AiPermissionMode mode = self->access_mode;
+
+	if (mode == AI_PERMISSION_MODE_DEFAULT)
+		return;
+	if (AI_IS_CLI_CLIENT(self->provider))
+		mode = ai_cli_client_set_access_mode(AI_CLI_CLIENT(self->provider), mode, NULL);
+	else if (mode == AI_PERMISSION_MODE_AUTO)
+		mode = AI_PERMISSION_MODE_SUPERVISED;
+	if (mode == self->access_mode)
+		return;
+	self->access_mode = mode;
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ACCESS_MODE]);
+}
+
 /**
  * ai_conversation_set_provider:
  * @self: an #AiConversation
@@ -2290,6 +3023,22 @@ ai_conversation_set_provider(
 		}
 	}
 
+	/* A mode somebody chose goes along, or the switch does not happen:
+	 * the new provider's own settings may allow more. */
+	if (self->access_mode != AI_PERMISSION_MODE_DEFAULT && AI_IS_CLI_CLIENT(provider) &&
+	    !ai_cli_client_supports_access_mode(AI_CLI_CLIENT(provider), self->access_mode, NULL))
+	{
+		g_autofree gchar *reason = NULL;
+
+		if (!ai_cli_client_supports_access_mode(AI_CLI_CLIENT(provider),
+				AI_PERMISSION_MODE_SUPERVISED, &reason))
+		{
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+				"This provider cannot keep the conversation's permission mode. %s", reason);
+			return FALSE;
+		}
+	}
+
     if (self->tool_endpoint != NULL)
     {
         if (!AI_IS_TOOL_ENDPOINT_CONSUMER(provider))
@@ -2343,8 +3092,15 @@ ai_conversation_set_provider(
         self->event_id = 0;
     }
 
+    if (self->interaction_id != 0)
+    {
+        g_signal_handler_disconnect(self->provider, self->interaction_id);
+        self->interaction_id = 0;
+    }
+
 	conversation_plan_overlay(self, FALSE);
     g_set_object(&self->provider, provider);
+	conversation_carry_mode(self);
 	if (self->plan_mode) conversation_plan_overlay(self, TRUE);
 
     if (AI_IS_EVENT_SOURCE(provider))
@@ -3340,6 +4096,20 @@ ai_conversation_fork(AiConversation *self, GObject *provider, GError **error)
 	ai_conversation_set_max_tokens(branch, self->max_tokens);
 	ai_conversation_set_stream(branch, self->stream);
 	ai_conversation_set_local_tools(branch, FALSE);
+	ai_interaction_desk_copy_store(branch->desk, self->desk);
+	if (self->access_mode != AI_PERMISSION_MODE_DEFAULT) {
+		g_autofree gchar *reason = NULL;
+		gboolean held;
+
+		ai_conversation_set_access_mode(branch, self->access_mode, &reason);
+		held = branch->access_mode != AI_PERMISSION_MODE_DEFAULT;
+		if (!held) {
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+				"The branch cannot keep the conversation's permission mode. %s",
+				reason != NULL ? reason : "");
+			return NULL;
+		}
+	}
 	if (self->plan_mode && !ai_conversation_set_plan_mode(branch, TRUE, error))
 		return NULL;
 	branch->carried_context = g_strdup(self->carried_context);
