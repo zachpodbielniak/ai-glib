@@ -1356,6 +1356,364 @@ test_claude_dies_and_cancel(void)
 }
 
 /* ================================================================
+ * ACP
+ * ================================================================ */
+
+#define ACP_UPDATE(update) \
+	"send {'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s-1','update':" update "}}\n"
+
+#define ACP_OPEN_WITH(session) \
+	"read\n" \
+	"send {'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'agentCapabilities':{'loadSession':true},'authMethods':[{'id':'web','name':'In a browser'},{'id':'tty','name':'Terminal','type':'terminal'}]}}\n" \
+	"read\n" \
+	"send {'jsonrpc':'2.0','id':2,'result':{'sessionId':'s-1'" session "}}\n"
+
+#define ACP_OPEN ACP_OPEN_WITH("") "read\n"
+
+#define ACP_CLOSE \
+	ACP_UPDATE("{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'Done'}}") \
+	"send {'jsonrpc':'2.0','id':3,'result':{'stopReason':'end_turn'}}\n" \
+	"eof\n"
+
+#define ACP_PERMISSION(id) \
+	"send {'jsonrpc':'2.0','id':" id ",'method':'session/request_permission','params':{'sessionId':'s-1','toolCall':{'toolCallId':'t1','title':'make test','kind':'execute','rawInput':{'command':'make test'}},'options':[{'optionId':'never','name':'Never','kind':'reject_always'},{'optionId':'yes-a','name':'Always make test','kind':'allow_always'},{'optionId':'yes-1','name':'Yes','kind':'allow_once'},{'optionId':'no-1','name':'No','kind':'reject_once'}]}}\n"
+
+static void
+say_always(AiInteraction *interaction, guint index, gpointer fixture)
+{
+	(void)index; (void)fixture;
+	g_assert_true(ai_interaction_allow(interaction, AI_INTERACTION_CHOICE_ALLOW_ALWAYS, NULL));
+}
+
+static void
+test_acp_permission(void)
+{
+	static const struct
+	{
+		Answer       answer;
+		const gchar *heard;
+	} cases[] = {
+		{ say_yes, "{'outcome':'selected','optionId':'yes-1'}" },
+		{ say_always, "{'outcome':'selected','optionId':'yes-a'}" },
+		{ say_no, "{'outcome':'selected','optionId':'no-1'}" },
+		{ close_it, "{'outcome':{'outcome':'cancelled'}}" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		Fixture fx;
+		AiInteraction *asked;
+
+		fixture_setup(&fx, ENGINE_ACP, ACP_OPEN ACP_PERMISSION("50") "read\n" ACP_CLOSE);
+		fx.answer = cases[i].answer;
+		fx.delay_ms = 120;
+		fixture_run(&fx, TRUE);
+		assert_reply(&fx, "Done");
+		asked = fixture_asked(&fx, 0);
+		g_assert_cmpstr(ai_interaction_get_command(asked), ==, "make test");
+		g_assert_cmpstr(ai_interaction_get_source(asked), ==, "acp");
+		g_assert_false(ai_interaction_has_option(asked, AI_INTERACTION_CHOICE_ALLOW_SESSION));
+		g_assert_cmpuint(fx.beats, >=, 5);
+		assert_heard(&fx, cases[i].heard);
+		assert_heard(&fx, "'elicitation':{'form':{},'url':{}}");
+		/* A terminal is still never offered, whoever listens. */
+		assert_heard(&fx, "'terminal':false");
+		fixture_teardown(&fx);
+	}
+}
+
+static void
+test_acp_cancel_waiting(void)
+{
+	Fixture fx;
+
+	fixture_setup(&fx, ENGINE_ACP,
+		ACP_OPEN ACP_PERMISSION("50") "read\nread\n"
+		"send {'jsonrpc':'2.0','id':3,'result':{'stopReason':'cancelled'}}\neof\n");
+	fx.answer = stop_the_turn;
+	fixture_run(&fx, TRUE);
+	g_assert_error(fx.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	assert_heard(&fx, "session/cancel");
+	assert_heard(&fx, "{'outcome':{'outcome':'cancelled'}}");
+	g_assert_cmpint(ai_interaction_get_state(fixture_asked(&fx, 0)), ==, AI_INTERACTION_WITHDRAWN);
+	fixture_teardown(&fx);
+
+	/* Cancelled by the agent: still answered. */
+	fixture_setup(&fx, ENGINE_ACP,
+		ACP_OPEN ACP_PERMISSION("50")
+		"send {'jsonrpc':'2.0','method':'$/cancel_request','params':{'requestId':50}}\nread\n" ACP_CLOSE);
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	assert_heard(&fx, "'id':50,'result':{'outcome':{'outcome':'cancelled'}}");
+	fixture_teardown(&fx);
+
+	fixture_setup(&fx, ENGINE_ACP, ACP_OPEN ACP_PERMISSION("50") "exit 2\n");
+	fixture_run(&fx, TRUE);
+	g_assert_nonnull(fx.error);
+	g_assert_false(ai_interaction_allow(fixture_asked(&fx, 0),
+		AI_INTERACTION_CHOICE_ALLOW_ONCE, NULL));
+	fixture_teardown(&fx);
+}
+
+static void
+test_acp_elicitation(void)
+{
+	Fixture fx;
+
+	fixture_setup(&fx, ENGINE_ACP, ACP_OPEN
+		"send {'jsonrpc':'2.0','id':51,'method':'elicitation/create','params':{'sessionId':'s-1','mode':'form','message':'Where?','requestedSchema':{'type':'object','properties':{'region':{'type':'string','enum':['eu']},'count':{'type':'integer'}},'required':['region']}}}\n"
+		"read\n" ACP_CLOSE);
+	fx.answer = answer_form;
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	assert_heard(&fx, "{'action':'accept','content':{'region':'eu','count':2}}");
+	fixture_teardown(&fx);
+
+	/* Nobody there: not advertised, and not served. */
+	fixture_setup(&fx, ENGINE_ACP, ACP_OPEN
+		"send {'jsonrpc':'2.0','id':51,'method':'elicitation/create','params':{'mode':'url','url':'https://x'}}\n"
+		"read\n" ACP_CLOSE);
+	fixture_run(&fx, FALSE);
+	assert_heard(&fx, "-32601");
+	assert_not_heard(&fx, "'elicitation'");
+	fixture_teardown(&fx);
+}
+
+static void
+test_acp_plan_and_live(void)
+{
+	Fixture fx;
+
+	fixture_setup(&fx, ENGINE_ACP, ACP_OPEN
+		ACP_UPDATE("{'sessionUpdate':'plan','entries':[{'content':'look','status':'completed'},{'content':'do','status':'in_progress'}]}")
+		ACP_UPDATE("{'sessionUpdate':'tool_call','toolCallId':'t1','title':'make','kind':'execute','status':'in_progress'}")
+		ACP_UPDATE("{'sessionUpdate':'tool_call_update','toolCallId':'t1','content':[{'type':'content','content':{'type':'text','text':'one'}}]}")
+		ACP_UPDATE("{'sessionUpdate':'tool_call_update','toolCallId':'t1','content':[{'type':'content','content':{'type':'text','text':'one two'}}]}")
+		ACP_UPDATE("{'sessionUpdate':'tool_call_update','toolCallId':'t1','status':'completed'}")
+		ACP_CLOSE);
+	fixture_run(&fx, FALSE);
+	assert_reply(&fx, "Done");
+	g_assert_cmpstr(fx.output->str, ==, "one two");
+	g_assert_cmpstr(fx.events->str, ==, "psooft");
+	g_assert_cmpuint(ai_plan_get_n_steps(fx.plan), ==, 2);
+	fixture_teardown(&fx);
+
+	/* A plan to be approved is a switch_mode call. */
+	fixture_setup(&fx, ENGINE_ACP, ACP_OPEN
+		"send {'jsonrpc':'2.0','id':52,'method':'session/request_permission','params':{'sessionId':'s-1','toolCall':{'toolCallId':'sw','title':'Ready','kind':'switch_mode','content':[{'type':'content','content':{'type':'text','text':'# Plan'}}]},'options':[{'optionId':'code','name':'Yes','kind':'allow_once'}]}}\n"
+		"read\n" ACP_CLOSE);
+	fx.answer = say_no;
+	fixture_run(&fx, TRUE);
+	g_assert_cmpint(ai_interaction_get_kind(fixture_asked(&fx, 0)), ==, AI_INTERACTION_PLAN);
+	g_assert_cmpstr(ai_plan_get_text(ai_interaction_get_plan(fixture_asked(&fx, 0))), ==, "# Plan");
+	assert_heard(&fx, "'cancelled'");
+	fixture_teardown(&fx);
+}
+
+#define ACP_SETTINGS \
+	",'modes':{'currentModeId':'ask','availableModes':[{'id':'ask','name':'Ask'},{'id':'plan','name':'Plan'}]}" \
+	",'configOptions':[{'id':'model','category':'model','type':'select','currentValue':'a','options':[{'value':'a'},{'group':'g','options':[{'value':'b'}]}]},{'id':'fast','type':'boolean','currentValue':false}]"
+
+static void
+test_acp_settings(void)
+{
+	Fixture fx;
+	g_autofree gchar *offered = NULL;
+
+	fixture_setup(&fx, ENGINE_ACP,
+		ACP_OPEN_WITH(ACP_SETTINGS)
+		"read\nsend {'jsonrpc':'2.0','id':10,'result':{}}\n"
+		"read\nsend {'jsonrpc':'2.0','id':11,'result':{}}\n"
+		"read\nsend {'jsonrpc':'2.0','id':12,'result':{}}\n"
+		"read\n" ACP_CLOSE);
+	ai_cli_client_set_model(fx.client, "b");
+	g_object_set(fx.client, "session-mode", "plan", "config-options", "fast=true", NULL);
+	fixture_run(&fx, FALSE);
+	assert_reply(&fx, "Done");
+	assert_heard(&fx, "'method':'session/set_mode','params':{'sessionId':'s-1','modeId':'plan'}");
+	assert_heard(&fx, "'configId':'model','value':'b'");
+	assert_heard(&fx, "'configId':'fast','type':'boolean','value':true");
+	offered = ai_acp_client_dup_session_settings(AI_ACP_CLIENT(fx.client));
+	g_assert_nonnull(strstr(offered, "availableModes"));
+	g_assert_nonnull(strstr(offered, "In a browser"));
+	fixture_teardown(&fx);
+
+	/* A mode it does not have: no prompt leaves. */
+	fixture_setup(&fx, ENGINE_ACP, ACP_OPEN_WITH(ACP_SETTINGS) "eof\n");
+	g_object_set(fx.client, "session-mode", "careful", NULL);
+	fixture_run(&fx, FALSE);
+	g_assert_error(fx.error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	assert_not_heard(&fx, "session/prompt");
+	fixture_teardown(&fx);
+}
+
+static void
+pick_first(AiInteraction *interaction, guint index, gpointer fixture)
+{
+	const gchar *label = NULL;
+	const gchar *values[2] = { NULL, NULL };
+
+	(void)index; (void)fixture;
+	/* The terminal one is not ours to run. */
+	g_assert_cmpuint(ai_interaction_get_n_question_choices(interaction, 0), ==, 1);
+	g_assert_true(ai_interaction_get_question_choice(interaction, 0, 0, &label, NULL));
+	values[0] = label;
+	g_assert_true(ai_interaction_set_answer(interaction, 0, values, NULL));
+	g_assert_true(ai_interaction_submit(interaction, NULL));
+}
+
+#define ACP_SIGNED_OUT \
+	"read\n" \
+	"send {'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'authMethods':[{'id':'tty','name':'Terminal','type':'terminal'},{'id':'web','name':'In a browser'}]}}\n" \
+	"read\n" \
+	"send {'jsonrpc':'2.0','id':2,'error':{'code':-32000,'message':'Authentication required'}}\n"
+
+#define ACP_SIGNED_IN \
+	"read\nsend {'jsonrpc':'2.0','id':5,'result':{}}\n" \
+	"read\nsend {'jsonrpc':'2.0','id':2,'result':{'sessionId':'s-1'}}\nread\n" ACP_CLOSE
+
+static void
+test_acp_sign_in(void)
+{
+	Fixture fx;
+
+	fixture_setup(&fx, ENGINE_ACP, ACP_SIGNED_OUT ACP_SIGNED_IN);
+	fx.answer = pick_first;
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	assert_heard(&fx, "'method':'authenticate','params':{'methodId':'web'}");
+	fixture_teardown(&fx);
+
+	fixture_setup(&fx, ENGINE_ACP, ACP_SIGNED_OUT ACP_SIGNED_IN);
+	g_object_set(fx.client, "auth-method", "web", NULL);
+	fixture_run(&fx, FALSE);
+	assert_reply(&fx, "Done");
+	fixture_teardown(&fx);
+
+	/* Declined, or nobody there: signed out, and nothing was tried. */
+	fixture_setup(&fx, ENGINE_ACP, ACP_SIGNED_OUT "eof\n");
+	fx.answer = say_no;
+	fixture_run(&fx, TRUE);
+	g_assert_error(fx.error, AI_ERROR, AI_ERROR_INVALID_API_KEY);
+	assert_not_heard(&fx, "authenticate");
+	fixture_teardown(&fx);
+
+	fixture_setup(&fx, ENGINE_ACP, ACP_SIGNED_OUT "eof\n");
+	fixture_run(&fx, FALSE);
+	g_assert_error(fx.error, AI_ERROR, AI_ERROR_INVALID_API_KEY);
+	assert_not_heard(&fx, "authenticate");
+	fixture_teardown(&fx);
+}
+
+static void
+test_acp_kept(void)
+{
+	Fixture fx;
+	g_autofree gchar *log = NULL;
+
+	fixture_setup(&fx, ENGINE_ACP,
+		ACP_OPEN
+		ACP_UPDATE("{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'Done'}}")
+		"send {'jsonrpc':'2.0','id':3,'result':{'stopReason':'end_turn'}}\n"
+		ACP_UPDATE("{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'STALE'}}")
+		"read\n"
+		"send {'jsonrpc':'2.0','id':0,'error':{'code':-32601,'message':'no such method'}}\n"
+		"read\n"
+		ACP_UPDATE("{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'Again'}}")
+		"send {'jsonrpc':'2.0','id':3,'result':{'stopReason':'end_turn'}}\n"
+		"eof\n");
+	g_object_set(fx.client, "keep-process", TRUE, NULL);
+	fixture_run(&fx, FALSE);
+	assert_reply(&fx, "Done");
+	fixture_run(&fx, FALSE);
+	assert_reply(&fx, "Again");
+	log = fixture_read(&fx, "requests.log");
+	g_assert_nonnull(strstr(log, "_ai-glib/ping"));
+	g_assert_null(strstr(log, "session/load"));
+	fixture_teardown(&fx);
+
+	/* Gone in between: the session is loaded in a new one. */
+	fixture_setup(&fx, ENGINE_ACP,
+		ACP_OPEN
+		ACP_UPDATE("{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'Done'}}")
+		"send {'jsonrpc':'2.0','id':3,'result':{'stopReason':'end_turn'}}\n"
+		"read\nexit 1\n");
+	g_object_set(fx.client, "keep-process", TRUE, NULL);
+	fixture_run(&fx, FALSE);
+	assert_reply(&fx, "Done");
+	fixture_script(&fx, ACP_OPEN ACP_CLOSE);
+	fixture_run(&fx, FALSE);
+	assert_reply(&fx, "Done");
+	assert_heard(&fx, "session/load");
+	fixture_teardown(&fx);
+}
+
+/* The v2 preview: the turn ends with an idle, not with the prompt's answer. */
+#define ACP2_OPEN \
+	"read\n" \
+	"send {'jsonrpc':'2.0','id':1,'result':{'protocolVersion':2,'info':{'name':'x'},'capabilities':{'session':{'prompt':{'image':{}},'mcp':{'stdio':{}}}}}}\n" \
+	"read\n" \
+	"send {'jsonrpc':'2.0','id':2,'result':{'sessionId':'s-1'}}\n" \
+	"read\n" \
+	ACP_UPDATE("{'sessionUpdate':'state_update','state':'idle'}") \
+	"send {'jsonrpc':'2.0','id':3,'result':{'messageId':'u1'}}\n" \
+	ACP_UPDATE("{'sessionUpdate':'state_update','state':'running'}")
+
+static void
+test_acp_v2(void)
+{
+	Fixture fx;
+
+	fixture_setup(&fx, ENGINE_ACP,
+		ACP2_OPEN
+		ACP_UPDATE("{'sessionUpdate':'subagent_update','sessionId':'child','title':'Helper'}")
+		ACP_UPDATE("{'sessionUpdate':'tool_call_update','toolCallId':'t1','title':'make','kind':'execute','status':'in_progress','content':[{'type':'terminal','terminalId':'tt'}]}")
+		/* "é" split between two chunks. */
+		ACP_UPDATE("{'sessionUpdate':'terminal_output_chunk','terminalId':'tt','data':'aMM='}")
+		ACP_UPDATE("{'sessionUpdate':'terminal_output_chunk','terminalId':'tt','data':'qQ=='}")
+		"send {'jsonrpc':'2.0','id':60,'method':'session/request_permission','params':{'sessionId':'child','title':'Run it?','description':'why','subject':{'type':'command','command':'make test','cwd':'/p'},'options':[{'optionId':'a','name':'Yes','kind':'allow_once'},{'optionId':'d','name':'No','kind':'reject_once'}]}}\n"
+		"read\n"
+		ACP_UPDATE("{'sessionUpdate':'tool_call_update','toolCallId':'t1','status':'completed'}")
+		ACP_UPDATE("{'sessionUpdate':'plan_update','plan':{'type':'markdown','planId':'p','content':'# P'}}")
+		ACP_UPDATE("{'sessionUpdate':'agent_message_chunk','messageId':'m1','content':{'type':'text','text':'Do'}}")
+		ACP_UPDATE("{'sessionUpdate':'agent_message','messageId':'m1','content':[{'type':'text','text':'Done'}]}")
+		ACP_UPDATE("{'sessionUpdate':'state_update','state':'idle','stopReason':'end_turn'}")
+		"eof\n");
+	g_object_set(fx.client, "protocol-version", 2, NULL);
+	fx.answer = say_yes;
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	g_assert_cmpstr(fx.output->str, ==, "h\303\251");
+	g_assert_cmpstr(ai_plan_get_text(fx.plan), ==, "# P");
+	g_assert_cmpstr(ai_interaction_get_agent(fixture_asked(&fx, 0)), ==, "Helper");
+	g_assert_cmpstr(ai_interaction_get_command(fixture_asked(&fx, 0)), ==, "make test");
+	g_assert_cmpstr(ai_interaction_get_cwd(fixture_asked(&fx, 0)), ==, "/p");
+	assert_heard(&fx, "'optionId':'a'");
+	assert_heard(&fx, "'protocolVersion':2");
+	assert_not_heard(&fx, "clientCapabilities");
+	fixture_teardown(&fx);
+
+	/* A failure after the prompt went in comes with the idle. */
+	fixture_setup(&fx, ENGINE_ACP,
+		ACP2_OPEN
+		ACP_UPDATE("{'sessionUpdate':'state_update','state':'idle','stopReason':'error','error':{'code':-32603,'message':'it broke'}}")
+		"eof\n");
+	g_object_set(fx.client, "protocol-version", 2, NULL);
+	fixture_run(&fx, FALSE);
+	g_assert_error(fx.error, AI_ERROR, AI_ERROR_CLI_EXECUTION);
+	g_assert_nonnull(strstr(fx.error->message, "it broke"));
+	fixture_teardown(&fx);
+
+	/* An agent that only has v1 answers so, and v1 it is. */
+	fixture_setup(&fx, ENGINE_ACP, ACP_OPEN ACP_CLOSE);
+	g_object_set(fx.client, "protocol-version", 2, NULL);
+	fixture_run(&fx, FALSE);
+	assert_reply(&fx, "Done");
+	fixture_teardown(&fx);
+}
+
+/* ================================================================
  * Permission modes
  * ================================================================ */
 
@@ -1478,6 +1836,14 @@ main(int argc, char *argv[])
 	g_test_add_func("/interactions/claude/plan", test_claude_plan);
 	g_test_add_func("/interactions/claude/odd-requests", test_claude_odd_requests);
 	g_test_add_func("/interactions/claude/dies-and-cancel", test_claude_dies_and_cancel);
+	g_test_add_func("/interactions/acp/permission", test_acp_permission);
+	g_test_add_func("/interactions/acp/cancel-waiting", test_acp_cancel_waiting);
+	g_test_add_func("/interactions/acp/elicitation", test_acp_elicitation);
+	g_test_add_func("/interactions/acp/plan-and-live", test_acp_plan_and_live);
+	g_test_add_func("/interactions/acp/settings", test_acp_settings);
+	g_test_add_func("/interactions/acp/sign-in", test_acp_sign_in);
+	g_test_add_func("/interactions/acp/kept", test_acp_kept);
+	g_test_add_func("/interactions/acp/v2", test_acp_v2);
 	g_test_add_func("/interactions/modes/map", test_modes_map);
 	g_test_add_func("/interactions/modes/names", test_modes_names);
 

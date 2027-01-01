@@ -246,6 +246,10 @@ ai_cli_client_set_warm_start(
     const gchar    *detail
 );
 
+/* For a parser: whether the run it is parsing for began in a kept process. */
+gboolean
+ai_cli_client_warm_internal(AiCliClient *self);
+
 /* For such a parser: the process answered; what follows is this turn's. */
 void
 ai_cli_stream_prompt_taken(void);

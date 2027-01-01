@@ -805,11 +805,9 @@ ai_cli_steer_channel_cancel_asks(AiCliSteerChannel *channel)
         channel_withdraw_asks(channel, TRUE);
 }
 
-void
-ai_cli_steer_channel_retract(
-    AiCliSteerChannel *channel,
-    const gchar       *key
-){
+static void
+channel_take_back(AiCliSteerChannel *channel, const gchar *key, gboolean say_so)
+{
     guint i;
 
     if (channel == NULL || channel->ended || key == NULL)
@@ -823,10 +821,29 @@ ai_cli_steer_channel_retract(
             continue;
         ask = g_ptr_array_steal_index(channel->asks, i);
         ai_interaction_withdraw_internal(ask->interaction);
-        steer_ask_free(ask);
+        if (say_so)
+            channel_reply(channel, ask);
+        else
+            steer_ask_free(ask);
         break;
     }
     channel_note_waiting(channel);
+}
+
+void
+ai_cli_steer_channel_retract(
+    AiCliSteerChannel *channel,
+    const gchar       *key
+){
+    channel_take_back(channel, key, FALSE);
+}
+
+void
+ai_cli_steer_channel_cancel_ask(
+    AiCliSteerChannel *channel,
+    const gchar       *key
+){
+    channel_take_back(channel, key, TRUE);
 }
 
 typedef struct

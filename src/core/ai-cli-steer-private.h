@@ -220,6 +220,13 @@ ai_cli_steer_channel_retract(
     const gchar       *key
 );
 
+/* The engine cancelled it, and still waits for the protocol's "cancelled". */
+void
+ai_cli_steer_channel_cancel_ask(
+    AiCliSteerChannel *channel,
+    const gchar       *key
+);
+
 /* Every open request gets the protocol's "cancelled". */
 void
 ai_cli_steer_channel_cancel_asks(AiCliSteerChannel *channel);

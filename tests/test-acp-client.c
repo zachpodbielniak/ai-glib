@@ -298,6 +298,9 @@ on_event(AiEventSource *source, AiEvent *event, gpointer user_data)
         fx->tool_output = g_strdup(ai_tool_result_get_content(result));
         fx->tool_failed = ai_tool_result_get_is_error(result);
     }
+    else if (kind == AI_EVENT_PLAN_PROPOSED)
+        g_ptr_array_add(fx->statuses,
+                        ai_plan_to_markdown(ai_event_get_plan(event)));
     else if (kind == AI_EVENT_STATUS)
         g_ptr_array_add(fx->statuses, g_strdup(ai_event_get_text(event)));
 }
@@ -494,7 +497,7 @@ test_turn(void)
     g_assert_cmpstr(fx.tool_output, ==, "a.txt");
     g_assert_false(fx.tool_failed);
     g_assert_true(fixture_said(&fx, "[x] look"));
-    g_assert_true(fixture_said(&fx, "[>] answer"));
+    g_assert_true(fixture_said(&fx, "[-] answer"));
 
     /* The command, unquoted back into its words, in the working directory. */
     argv = fixture_read(&fx, "argv.log");

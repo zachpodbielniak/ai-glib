@@ -7031,6 +7031,14 @@ ai_cli_stream_note_prompt(const gchar *uuid)
         run->prompt_taken = TRUE;
 }
 
+gboolean
+ai_cli_client_warm_internal(AiCliClient *self)
+{
+    StreamRun *run = g_private_get(&current_stream_run);
+
+    return run != NULL && run->client == self && run->reused;
+}
+
 void
 ai_cli_stream_prompt_taken(void)
 {
