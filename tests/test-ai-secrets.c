@@ -112,6 +112,7 @@ test_passed(void)
 		"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
 		"secret_name: my-app-secret-prod-2", "token: see https://example.org/docs/tokens-2024-guide",
 		"private_key_path = /home/me/.ssh/id_ed25519_key2", "x = a ? token : secret1234567890123", "", "=", ":", "://", "-----BEGIN ",
+		"secret: aws.parent.s3SecretKey2Value", "redis://default:AUTH_STRING@10.0.0.1:6379",
 		"Key: value", "secret: |\n  more", NULL
 	};
 	guint i;

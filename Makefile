@@ -82,6 +82,8 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/core/ai-mcp-config.h \
 	$(SRCDIR)/core/ai-prompt-scorer.h \
 	$(SRCDIR)/core/ai-user-theme.h \
+	$(SRCDIR)/model/ai-document-content.h \
+	$(SRCDIR)/model/ai-attachment.h \
 	$(SRCDIR)/core/ai-secret-scan.h \
 	$(SRCDIR)/core/ai-secret-vault.h \
 	$(SRCDIR)/view/ai-style.h \
@@ -216,6 +218,8 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-config-text.c \
 	$(SRCDIR)/core/ai-prompt-scorer.c \
 	$(SRCDIR)/core/ai-user-theme.c \
+	$(SRCDIR)/model/ai-document-content.c \
+	$(SRCDIR)/model/ai-attachment.c \
 	$(SRCDIR)/core/ai-secret-scan.c \
 	$(SRCDIR)/core/ai-secret-vault.c \
 	$(SRCDIR)/view/ai-style.c \

@@ -176,6 +176,29 @@ is_uuid(const gchar *p, guint len)
 	return TRUE;
 }
 
+/* `settings.aws.secretKey2`: a place in a program where a secret is. */
+static gboolean
+is_member_access(const gchar *p, guint len)
+{
+	gboolean dot = FALSE;
+	guint i;
+
+	for (i = 0; i < len; i++)
+	{
+		gboolean first = i == 0 || p[i - 1] == '.';
+
+		if (p[i] == '.')
+		{
+			if (first)
+				return FALSE;
+			dot = TRUE;
+		}
+		else if (!(g_ascii_isalpha(p[i]) || p[i] == '_' || (!first && g_ascii_isdigit(p[i]))))
+			return FALSE;
+	}
+	return dot && p[len - 1] != '.';
+}
+
 /* `eyJ....eyJ....signature`: a JSON Web Token, both of whose first parts
  * begin with a brace and a quote. */
 static guint
@@ -380,6 +403,8 @@ assigned_value(const gchar *text, guint size, guint at, guint *out_start, const 
 	*name = key == KEY_SECRET ? "secret" : "key";
 	if (len < 16 || !letter || !digit || (is_uuid(text + value, len) && key != KEY_SECRET))
 		return 0;
+	if (quote == 0 && is_member_access(text + value, len))
+		return 0;
 	/* A name with a number in it: my-token-provider-2. */
 	if (!upper && (memchr(text + value, '-', len) != NULL || memchr(text + value, '.', len) != NULL ||
 	               memchr(text + value, '_', len) != NULL || memchr(text + value, '/', len) != NULL) &&
@@ -417,6 +442,11 @@ url_password(const gchar *text, guint size, guint at, guint *out_start)
 	if (i >= stop || colon == 0 || i - colon < 4 || is_placeholder(text + colon + 1, i - colon - 1))
 		return 0;
 	*out_start = colon + 1;
+	/* `USER:PASSWORD@host`, in capitals, is something to fill in. */
+	for (stop = colon + 1; stop < i && (g_ascii_isupper(text[stop]) || text[stop] == '_'); stop++)
+		;
+	if (stop == i)
+		return 0;
 	/* `user:pass@host` is how the form is explained. */
 	if (i - colon - 1 <= 8 && (g_ascii_strncasecmp(text + colon + 1, "pass", 4) == 0 ||
 	                           g_ascii_strncasecmp(text + colon + 1, "pwd", 3) == 0))
