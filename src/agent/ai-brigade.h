@@ -20,6 +20,8 @@
 #include "agent/ai-agent-host.h"
 #include "agent/ai-agent-worker.h"
 #include "agent/ai-agent-store.h"
+#include "agent/ai-agent-isolation.h"
+#include "agent/ai-agent-group.h"
 #include "agent/ai-price-table.h"
 
 G_BEGIN_DECLS
@@ -72,6 +74,53 @@ gchar    *ai_brigade_reap           (AiBrigade *self, const gchar *id,
 gchar    *ai_brigade_generate_id    (AiBrigade *self, const gchar *prefix);
 
 GList *ai_brigade_list (AiBrigade *self);
+GList *ai_brigade_list_collected (AiBrigade *self);
+
+/* Talking to an agent. */
+AiAgentSendResult ai_brigade_send   (AiBrigade *self, const gchar *id,
+                                     const gchar *text, GError **error);
+gboolean  ai_brigade_resume         (AiBrigade *self, const gchar *id,
+                                     const gchar *text, GError **error);
+gboolean  ai_brigade_is_settled     (AiBrigade *self, const gchar *id);
+gchar    *ai_brigade_read_output    (AiBrigade *self, const gchar *id);
+
+/* Across a restart. */
+void      ai_brigade_restore_async  (AiBrigade *self,
+                                     GCancellable *cancellable,
+                                     GAsyncReadyCallback callback,
+                                     gpointer user_data);
+gint      ai_brigade_restore_finish (AiBrigade *self, GAsyncResult *result,
+                                     GError **error);
+void      ai_brigade_shutdown_async (AiBrigade *self, guint timeout_ms,
+                                     GAsyncReadyCallback callback,
+                                     gpointer user_data);
+gboolean  ai_brigade_shutdown_finish (AiBrigade *self, GAsyncResult *result,
+                                      GError **error);
+void      ai_brigade_flush_store    (AiBrigade *self);
+gchar    *ai_brigade_dup_store_error (AiBrigade *self);
+
+/* Where agents run. */
+void              ai_brigade_set_isolation (AiBrigade *self,
+                                            AiAgentIsolation *isolation);
+AiAgentIsolation *ai_brigade_get_isolation (AiBrigade *self);
+gboolean  ai_brigade_add_machine    (AiBrigade *self, const gchar *name,
+                                     AiAgentWorker *worker, GError **error);
+gchar   **ai_brigade_list_machines  (AiBrigade *self);
+AiAgentWorker *ai_brigade_get_machine (AiBrigade *self, const gchar *name);
+
+/* One prompt, several agents. */
+AiAgentGroup *ai_brigade_fan_out    (AiBrigade *self, GList *agents,
+                                     const gchar *prompt, gboolean isolate,
+                                     GError **error);
+GList        *ai_brigade_list_groups (AiBrigade *self);
+AiAgentGroup *ai_brigade_get_group  (AiBrigade *self, const gchar *id);
+void      ai_brigade_keep_async     (AiBrigade *self, const gchar *group_id,
+                                     const gchar *agent_id,
+                                     GCancellable *cancellable,
+                                     GAsyncReadyCallback callback,
+                                     gpointer user_data);
+gboolean  ai_brigade_keep_finish    (AiBrigade *self, GAsyncResult *result,
+                                     GError **error);
 
 guint ai_brigade_count_live (AiBrigade *self);
 

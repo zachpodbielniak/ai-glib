@@ -1,0 +1,82 @@
+#+title: Tracing
+#+description: Where a turn's time went: spans for turns, requests, tools, approvals, processes and stalls
+#+authors: ai-glib contributors
+#+categories: ai-glib diagnostics
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* Use
+#+begin_src sh
+AI_GLIB_TRACE=1 ai-tui          # or =FILE
+ai trace show                   # the five newest, as a waterfall
+ai trace show -n 0 -w 80 FILE   # all of them, wider
+#+end_src
+
+#+begin_example
+2027-01-01 17:36:36  7baf00ad
+  request            |########################################|    517.6 ms  provider=grok-build model=grok-4.7 input_tokens=1200 output_tokens=34
+    spawn            |#                                       |      3.8 ms  program=grok
+    first token      |#################                       |    207.9 ms
+    process          |########################################|    513.7 ms  program=grok status=0
+    tool             |                ########################|    309.4 ms  tool=Bash
+#+end_example
+
+It is off by default, and off it costs one atomic load at each place that would report. =AI_GLIB_TRACE=1= writes =$XDG_STATE_HOME/ai-glib/trace/trace.jsonl=.
+
+* The spans
+| Name | From | To | Attributes |
+|------+------+----+------------|
+| =turn= | =AiConversation= starts a turn | it is answered | =provider=, =model= |
+| =request= | a CLI is started or an HTTP request sent | its answer is complete | =provider=, =model=, =input_tokens=, =output_tokens=, =status= |
+| =first token= | the same | the first text, thinking or tool call | |
+| =spawn= | before the fork | the process exists | =program= |
+| =process= | the process exists | it exited | =program=, =status= |
+| =tool= | the call is known; when the executor runs it, from then | its result | =tool= |
+| =approval= | somebody is asked | they answered | =tool=, =answer= (=decided=, or =default= when nobody did) |
+| =stall= | a main loop should have run | it did | |
+
+- A span that did not work has an =error=: =ai-glib-error-quark:4=, =http:429=, =exit:1=, =signal:9=, =tool-error=, =abandoned= (its object went away), =unfinished= (a tool call nobody reported on).
+- A provider used without a conversation has no =turn=; its =request= is the root. Background agents are roots of their own.
+- An =approval= is counted by whoever holds the question: an agent's call that is passed up to its parent is two spans.
+- A turn that is not streamed has a =first token= only when its provider publishes events; otherwise that span ends with the request and says =none=.
+- During a turn the library watches the loop the turn runs on. Between turns nothing is watched, so a frontend that wants its own stalls seen calls =ai_trace_watch_loop()= once. The threshold is =stall-threshold-ms= (250); the watch wakes the loop four times in that.
+
+* What is never in a span
+Prompts, answers, tool arguments, tool output, command lines, paths and error messages. A tool is its name and an error is its domain and code. =ai_trace_set_text()= is public, and the same rule is the caller's to keep: spans leave the machine when an export is configured.
+
+* The file
+One JSON object a line, appended with mode 0600:
+
+#+begin_example
+{"trace":"7baf00ad...","span":"4f1c...","parent":"91ab...","name":"tool","start":1798842996123456,"dur":309400,"pid":4711,"attrs":{"tool":"Bash"}}
+#+end_example
+
+=start= is the wall clock and =dur= the monotonic one, both in microseconds. The file is a ring of two: at half of =max-bytes= (8 MiB) it becomes =FILE.1= and a new one begins. Several processes may share it. A line that is not a span is skipped when it is read.
+
+Writing happens on a thread of its own. What is queued when a process exits is written then, for at most two seconds.
+
+* OTLP
+#+begin_src sh
+AI_GLIB_TRACE=1 AI_GLIB_OTLP_ENDPOINT=http://127.0.0.1:4318 ai-tui
+#+end_src
+
+Every span is then also sent to =/v1/traces= under that URL as OTLP/HTTP JSON, in batches, from another thread again. There is no default endpoint and no authentication: a collector that needs a token wants a local one in front of it. A redirect is followed only within the same origin. A collector that is away costs the spans' export and one message; the file still has them. This has been tested against a loopback server that checks the document, not against a real collector.
+
+* In C
+#+begin_src C
+g_autoptr(AiTrace) trace = ai_trace_new(path);
+guint64 span;
+
+ai_trace_set_default(trace);               /* the library reports to it */
+watch = ai_trace_watch_loop(trace, NULL);  /* a frontend's own loop */
+
+span = ai_trace_begin(trace, "index", 0);
+ai_trace_set_number(trace, span, "files", n);
+ai_trace_end(trace, span, NULL);
+
+ai_trace_unwatch_loop(trace, watch);
+ai_trace_flush(trace, 1000);               /* before exiting, never in a loop */
+#+end_src
+
+=ai_trace_dup_waterfall()= is the text =ai trace show= prints, for a frontend's own =/trace=.

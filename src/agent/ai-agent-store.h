@@ -33,6 +33,7 @@ typedef struct _AiAgent AiAgent;
  * @remove: deletes a record
  * @watch: begins reporting externally-made changes
  * @unwatch: stops
+ * @claim: (nullable): makes this process the only writer of the store
  * @_reserved: reserved for future expansion
  *
  * Where agent records live between runs, so a restart does not lose
@@ -46,6 +47,9 @@ typedef struct _AiAgent AiAgent;
  * Records are plain #GVariant dictionaries so the interface does not
  * dictate a schema; a store that already writes JSON job files can adapt
  * rather than migrate.
+ *
+ * #AiBrigade calls @claim, @save, @load, @list and @remove from a worker
+ * thread, one at a time.
  */
 struct _AiAgentStoreInterface
 {
@@ -61,9 +65,10 @@ struct _AiAgentStoreInterface
 
     gboolean  (*watch)   (AiAgentStore *self, GError **error);
     void      (*unwatch) (AiAgentStore *self);
+    gboolean  (*claim)   (AiAgentStore *self, GError **error);
 
     /*< private >*/
-    gpointer _reserved[8];
+    gpointer _reserved[7];
 };
 
 gboolean  ai_agent_store_save   (AiAgentStore *self, const gchar *id,
@@ -75,5 +80,6 @@ gboolean  ai_agent_store_remove (AiAgentStore *self, const gchar *id,
                                  GError **error);
 gboolean  ai_agent_store_watch  (AiAgentStore *self, GError **error);
 void      ai_agent_store_unwatch(AiAgentStore *self);
+gboolean  ai_agent_store_claim  (AiAgentStore *self, GError **error);
 
 G_END_DECLS

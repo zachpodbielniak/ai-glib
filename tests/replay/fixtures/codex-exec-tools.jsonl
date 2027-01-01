@@ -1,0 +1,12 @@
+{"wire":1,"provider":"codex-cli","source":"constructed","note":"from the codex exec --json samples in tests/test-codex-cli-client.c","model":"gpt-6-astra","settings":{"model":"gpt-6-astra"}}
+{"t":0,"kind":"turn","text":"Where am I?","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"type\":\"turn.started\"}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"type\":\"item.completed\",\"item\":{\"id\":\"r\",\"type\":\"reasoning\",\"text\":\"Ask the shell.\"}}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"type\":\"item.started\",\"item\":{\"id\":\"c\",\"type\":\"command_execution\",\"command\":\"pwd\",\"status\":\"in_progress\"}}"}
+{"n":1,"t":6000,"kind":"stdout","text":"{\"type\":\"item.completed\",\"item\":{\"id\":\"c\",\"type\":\"command_execution\",\"command\":\"pwd\",\"aggregated_output\":\"/work\\n\",\"exit_code\":0,\"status\":\"completed\"}}"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"type\":\"item.updated\",\"item\":{\"id\":\"m\",\"type\":\"agent_message\",\"text\":\"In\"}}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"type\":\"item.completed\",\"item\":{\"id\":\"m\",\"type\":\"agent_message\",\"text\":\"In /work.\"}}"}
+{"n":1,"t":9000,"kind":"stdout","text":"{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":20,\"cached_input_tokens\":10,\"output_tokens\":3}}"}
+{"n":1,"t":10000,"kind":"exit","status":0}

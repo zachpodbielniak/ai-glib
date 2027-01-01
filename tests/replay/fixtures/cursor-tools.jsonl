@@ -1,0 +1,12 @@
+{"wire":1,"provider":"cursor","source":"constructed","note":"from docs/providers/cursor.org and tests/test-cursor-client.c","model":"auto","settings":{"model":"auto"}}
+{"t":0,"kind":"turn","text":"Read a","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cur-1\",\"model\":\"auto\"}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"type\":\"assistant\",\"timestamp_ms\":1,\"session_id\":\"cur-1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Read\"}]}}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"type\":\"assistant\",\"timestamp_ms\":2,\"session_id\":\"cur-1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ing.\"}]}}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"type\":\"assistant\",\"timestamp_ms\":3,\"session_id\":\"cur-1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Reading.\"}]},\"model_call_id\":\"m1\"}"}
+{"n":1,"t":6000,"kind":"stdout","text":"{\"type\":\"tool_call\",\"subtype\":\"started\",\"call_id\":\"c1\",\"session_id\":\"cur-1\",\"tool_call\":{\"readToolCall\":{\"args\":{\"path\":\"a\"}}}}"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"type\":\"tool_call\",\"subtype\":\"completed\",\"call_id\":\"c1\",\"session_id\":\"cur-1\",\"tool_call\":{\"readToolCall\":{\"args\":{\"path\":\"a\"},\"result\":{\"success\":{\"content\":\"hello\"}}}}}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"type\":\"assistant\",\"timestamp_ms\":4,\"session_id\":\"cur-1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"It says hello.\"}]}}"}
+{"n":1,"t":9000,"kind":"stdout","text":"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Reading.It says hello.\",\"session_id\":\"cur-1\"}"}
+{"n":1,"t":10000,"kind":"exit","status":0}

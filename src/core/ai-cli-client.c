@@ -14,6 +14,7 @@
 #include "core/ai-cli-kept-private.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
+#include "core/ai-wire-log-private.h"
 #include "core/ai-error.h"
 #include "core/ai-event-source.h"
 #include "core/ai-subprocess-util.h"
@@ -3474,6 +3475,7 @@ ai_cli_client_chat_sync_pipeline(
      * thread forever; before this bound, one such hang froze a
      * libreclaw session permanently.
      */
+    ai_wire_prompt(subprocess, stdin_data);
     if (!ai_subprocess_communicate_utf8_bounded(subprocess,
                                                 stdin_data,
                                                 priv->process_timeout_ms,
@@ -3484,6 +3486,8 @@ ai_cli_client_chat_sync_pipeline(
     {
         return NULL;
     }
+
+    ai_wire_exited(subprocess, stdout_data, stderr_data);
 
     /* Check exit status */
     if (!g_subprocess_get_successful(subprocess))
@@ -5666,8 +5670,10 @@ ai_cli_client_spawn(
 
     {
         GSubprocess *proc;
+        gint64 began = ai_wire_clock();
 
         proc = klass->spawn(self, argv, flags, error);
+        ai_wire_spawned(G_OBJECT(self), proc, argv, began);
         if (proc != NULL)
             cli_client_track(self, proc);
         return proc;
@@ -6039,6 +6045,7 @@ stream_run_finish_once(
     }
 
     run->finished = TRUE;
+    ai_wire_stream_over(G_OBJECT(run->client), error);
 
     /*
      * Nothing is waited for once the task is answered.  Destroyed here
@@ -6780,6 +6787,7 @@ on_stream_stderr(GObject *source, GAsyncResult *result, gpointer data)
     if (error != NULL) { stream_run_finish_once(run, NULL, g_steal_pointer(&error)); return; }
     if (size > 0)
     {
+        ai_wire_stderr(run->subprocess, text, size);
         ai_subprocess_tail_append(run->stderr_text, text, size,
                                   AI_SUBPROCESS_STDERR_TAIL_MAX);
         stream_run_read_stderr(run);
@@ -6847,6 +6855,7 @@ on_stream_wait(GObject *source, GAsyncResult *result, gpointer data)
     StreamRun *run = data;
     g_autoptr(GError) error = NULL;
     gboolean success = g_subprocess_wait_finish(G_SUBPROCESS(source), result, &error);
+    if (success) ai_wire_exited(G_SUBPROCESS(source), NULL, NULL);
     run->wait_pending = FALSE;
     if (run->finished) { stream_run_maybe_free(run); return; }
     if (!success) { stream_run_finish_once(run, NULL, g_steal_pointer(&error)); return; }
@@ -7016,6 +7025,7 @@ stream_run_start(StreamRun *run)
     /* A kept process comes with its reader, and any line read ahead. */
     if (run->data_stream == NULL)
     {
+        stdout_stream = ai_wire_stdout(run->subprocess, stdout_stream);
         run->data_stream = g_data_input_stream_new(stdout_stream);
         g_data_input_stream_set_newline_type(run->data_stream,
                                              G_DATA_STREAM_NEWLINE_TYPE_ANY);
@@ -7068,6 +7078,7 @@ stream_run_start(StreamRun *run)
     }
     else if (stdin_stream != NULL)
     {
+        ai_wire_prompt(run->subprocess, run->stdin_data);
         stream_run_write_stdin(run);
     }
 }

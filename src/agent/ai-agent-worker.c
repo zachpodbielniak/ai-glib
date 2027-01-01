@@ -154,3 +154,61 @@ ai_agent_worker_cancel (AiAgentWorker *self, AiAgent *agent, GError **error)
 
     return iface->cancel(self, agent, error);
 }
+
+/**
+ * ai_agent_worker_can_steer:
+ * @self: an #AiAgentWorker
+ *
+ * Returns: %TRUE when words can be put into a run that is going on
+ */
+gboolean
+ai_agent_worker_can_steer (AiAgentWorker *self)
+{
+    AiAgentWorkerInterface *iface;
+
+    g_return_val_if_fail(AI_IS_AGENT_WORKER(self), FALSE);
+
+    iface = AI_AGENT_WORKER_GET_IFACE(self);
+    return iface->steer_async != NULL && iface->steer_finish != NULL;
+}
+
+/**
+ * ai_agent_worker_steer_async:
+ * @self: an #AiAgentWorker for which ai_agent_worker_can_steer() is %TRUE
+ * @agent: the #AiAgent whose run takes the words
+ * @text: the words
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called with the outcome
+ * @user_data: data for @callback
+ *
+ * Puts words into a run that is going on.
+ */
+void
+ai_agent_worker_steer_async (AiAgentWorker *self, AiAgent *agent,
+                             const gchar *text, GCancellable *cancellable,
+                             GAsyncReadyCallback callback, gpointer user_data)
+{
+    g_return_if_fail(ai_agent_worker_can_steer(self));
+
+    AI_AGENT_WORKER_GET_IFACE(self)->steer_async(self, agent, text,
+                                                 cancellable, callback,
+                                                 user_data);
+}
+
+/**
+ * ai_agent_worker_steer_finish:
+ * @self: an #AiAgentWorker
+ * @result: the #GAsyncResult
+ * @error: (out) (optional): return location for a #GError, set exactly when
+ *   the words were refused
+ *
+ * Returns: what became of the words
+ */
+AiSteerResult
+ai_agent_worker_steer_finish (AiAgentWorker *self, GAsyncResult *result,
+                              GError **error)
+{
+    g_return_val_if_fail(ai_agent_worker_can_steer(self), AI_STEER_REFUSED);
+
+    return AI_AGENT_WORKER_GET_IFACE(self)->steer_finish(self, result, error);
+}
