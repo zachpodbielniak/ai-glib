@@ -94,6 +94,8 @@ static const WireRule wire_rules[] = {
 	  G_REGEX_CASELESS, "\\1\\2" REDACTED },
 	{ "\\b(\\w*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?))=[^\\s\"'\\\\&]+",
 	  0, "\\1=" REDACTED },
+	{ "\\b([\\w-]*(?:api[_-]?key|token|secret|password|passwd))=[^\\s\"'\\\\&]{6,}",
+	  G_REGEX_CASELESS, "\\1=" REDACTED },
 	{ "(--[\\w-]*(?:api-key|token|secret|password)[= ])[^\\s\"'\\\\]+",
 	  G_REGEX_CASELESS, "\\1" REDACTED },
 	{ "\\b(Bearer|Basic)\\s+[\\w.~+/=-]{8,}", G_REGEX_CASELESS, "\\1 " REDACTED },
@@ -2720,6 +2722,10 @@ ai_wire_recording_save(
 
 		g_string_append_printf(out, "%s\n", line);
 	}
+
+	/* GLib gives the new file the mode of the one it replaces. */
+	if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
+		g_chmod(path, 0600);
 
 	return g_file_set_contents_full(path, out->str, (gssize)out->len,
 	                                G_FILE_SET_CONTENTS_CONSISTENT, 0600, error);
