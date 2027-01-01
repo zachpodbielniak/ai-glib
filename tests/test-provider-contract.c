@@ -102,10 +102,6 @@
 	PI_END("", ",'stopReason':'error','errorMessage':'" text "'") \
 	"send {'type':'agent_end','messages':[]}\n"
 
-static const gchar no_start[] =
-	"publishes no AI_EVENT_STREAM_START, which docs/events.org says precedes any "
-	"content; only the older ::stream-start signal fires";
-
 static const ContractProvider providers[] = {
 	{
 		"claude-code", "claude-code", NULL,
@@ -127,14 +123,10 @@ static const ContractProvider providers[] = {
 		CC_SYNTHETIC("You have hit your session limit", ",'error':'rate_limit'"),
 		FALSE,
 		{
-			[CONTRACT_START_FIRST] = { CONTRACT_DEFECT, no_start },
 			[CONTRACT_RATE_LIMIT] = { CONTRACT_NOT,
 				"Claude Code reports a throttled request and a spent allowance with "
 				"the same \"rate_limit\", and the library takes both for the session "
-				"limit (CC_LIMIT_LINE_ERRORS)" },
-			[CONTRACT_AUTH] = { CONTRACT_DEFECT,
-				"a line whose \"error\" is authentication_failed ends as "
-				"AI_ERROR_CLI_EXECUTION, so a caller cannot tell that the login is gone" }
+				"limit (CC_LIMIT_LINE_ERRORS)" }
 		}
 	},
 	{
@@ -157,7 +149,7 @@ static const ContractProvider providers[] = {
 		"eof\nsend {'type':'error','message':'You have hit the rate limit for your plan.'}\n",
 		"eof\nsend {'type':'error','message':'You hit your weekly limit.'}\n",
 		FALSE,
-		{ [CONTRACT_START_FIRST] = { CONTRACT_DEFECT, no_start } }
+		{ { CONTRACT_MEETS, NULL } }
 	},
 	{
 		"opencode", "opencode", NULL,
@@ -182,7 +174,6 @@ static const ContractProvider providers[] = {
 		OPENCODE_FAILED("APIError", "Usage limit reached. It will reset in 2 hours 5 minutes."),
 		FALSE,
 		{
-			[CONTRACT_START_FIRST] = { CONTRACT_DEFECT, no_start },
 			[CONTRACT_THINKING] = { CONTRACT_NOT,
 				"opencode run --format json does not print reasoning unless asked "
 				"with --thinking, and the library does not report it (docs/events.org)" }
@@ -208,7 +199,7 @@ static const ContractProvider providers[] = {
 		AGY_FAILED("RESOURCE_EXHAUSTED (code 429): Too Many Requests"),
 		AGY_FAILED("Resets in 2h.: RESOURCE_EXHAUSTED (code 429): Individual quota reached."),
 		FALSE,
-		{ [CONTRACT_START_FIRST] = { CONTRACT_DEFECT, no_start } }
+		{ { CONTRACT_MEETS, NULL } }
 	},
 	{
 		"cursor", "cursor", NULL,
@@ -233,7 +224,6 @@ static const ContractProvider providers[] = {
 		"eof\nstderr Error: You have hit your usage limit\nexit 1\n",
 		FALSE,
 		{
-			[CONTRACT_START_FIRST] = { CONTRACT_DEFECT, no_start },
 			[CONTRACT_THINKING] = { CONTRACT_NOT,
 				"cursor-agent --print has no reasoning in its documented stream" },
 			[CONTRACT_USAGE] = { CONTRACT_NOT,
@@ -337,8 +327,38 @@ static const ContractProvider providers[] = {
 	}
 };
 
+static const ContractAsk asks[] = {
+	{
+		"claude-code",
+		/* Its usual open waits for stdin to close, which now stays open. */
+		"read\nsend {'type':'system','subtype':'init','session_id':'s'}\n",
+		"send {'type':'control_request','request_id':'r','request':{'subtype':'can_use_tool',"
+		"'tool_name':'Bash','input':{'command':'ls'},'tool_use_id':'t1'}}\n",
+		"'behavior':'allow'", "'behavior':'deny'", "'interrupt':true"
+	},
+	{
+		"codex-app-server",
+		NULL,
+		"send {'id':50,'method':'item/commandExecution/requestApproval','params':{"
+		"'threadId':'thr-1','turnId':'turn-1','itemId':'t1','command':'ls','cwd':'/tmp'}}\n",
+		"'decision':'accept'", "'decision':'decline'", "'decision':'cancel'"
+	},
+	{
+		"acp",
+		NULL,
+		"send {'jsonrpc':'2.0','id':50,'method':'session/request_permission','params':{"
+		"'sessionId':'sess-1','toolCall':{'toolCallId':'t1','title':'List','kind':'execute',"
+		"'rawInput':{'command':'ls'}},'options':["
+		"{'optionId':'yes','name':'Yes','kind':'allow_once'},"
+		"{'optionId':'no','name':'No','kind':'reject_once'}]}}\n",
+		"'optionId':'yes'", "'optionId':'no'", "{'outcome':'cancelled'}"
+	}
+};
+
 int
 main(int argc, char *argv[])
 {
+	contract_asks = asks;
+	contract_n_asks = G_N_ELEMENTS(asks);
 	return contract_main(&argc, &argv, providers, G_N_ELEMENTS(providers));
 }

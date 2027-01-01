@@ -96,4 +96,7 @@ ai_acp_client_set_shutdown_timeout_ms(
     guint        timeout_ms
 );
 
+gchar *
+ai_acp_client_dup_session_settings(AiAcpClient *self);
+
 G_END_DECLS

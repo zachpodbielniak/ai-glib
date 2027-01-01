@@ -1,6 +1,7 @@
 # claude-code, constructed
 
 ## events of turn 1
+stream-start
 status "claude: init"
 text-delta "Hello there, friend, nice day."
 text-delta "\n\nGreetings, good morning, have a lovely day."

@@ -12,6 +12,7 @@
 #include "model/ai-text-content.h"
 #include "view/ai-tool-call.h"
 #include "view/ai-view-blocks.h"
+#include "view/ai-view-plan-block.h"
 #include "view/ai-view-tool-block.h"
 
 AiTranscriptFolder *
@@ -211,6 +212,30 @@ start_call(AiTranscriptFolder *self, AiToolUse *tool_use)
 	ai_view_tool_block_add_call(ensure_tools(self), tool_use);
 }
 
+/* A plan with the id of one shown since the last turn takes its place. */
+static void
+show_plan(AiTranscriptFolder *self, AiPlan *plan)
+{
+	g_autoptr(AiViewBlock) block = NULL;
+	guint i;
+
+	for (i = ai_transcript_get_n_blocks(self->transcript); i > 0; i--)
+	{
+		AiViewBlock *old = ai_transcript_get_block(self->transcript, i - 1);
+
+		if (AI_IS_VIEW_TURN_BLOCK(old)) break;
+		if (AI_IS_VIEW_PLAN_BLOCK(old) &&
+		    g_strcmp0(ai_plan_get_id(ai_view_plan_block_get_plan(
+				AI_VIEW_PLAN_BLOCK(old))), ai_plan_get_id(plan)) == 0)
+		{
+			ai_view_plan_block_set_plan(AI_VIEW_PLAN_BLOCK(old), plan);
+			return;
+		}
+	}
+	block = AI_VIEW_BLOCK(ai_view_plan_block_new(plan));
+	append_closed(self, block);
+}
+
 void
 ai_transcript_folder_add_event(AiTranscriptFolder *self, AiEvent *event)
 {
@@ -234,6 +259,24 @@ ai_transcript_folder_add_event(AiTranscriptFolder *self, AiEvent *event)
 			finish_call(self, ai_event_get_tool_use_id(event),
 			            ai_event_get_tool_use(event),
 			            ai_event_get_tool_result(event));
+			break;
+
+		case AI_EVENT_TOOL_OUTPUT_DELTA:
+		{
+			AiViewToolBlock *owner = NULL;
+			AiToolCall      *call =
+				find_call(self, ai_event_get_tool_use_id(event), &owner);
+
+			if (call != NULL)
+			{
+				ai_tool_call_append_output(call, ai_event_get_text(event));
+				ai_view_tool_block_call_changed(owner);
+			}
+			break;
+		}
+
+		case AI_EVENT_PLAN_PROPOSED:
+			show_plan(self, ai_event_get_plan(event));
 			break;
 
 		case AI_EVENT_USAGE:

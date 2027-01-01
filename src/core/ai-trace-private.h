@@ -66,6 +66,10 @@ ai_trace_note_approval_answered(
 );
 
 /* From the wire hooks. */
+/* @client begins a request in a process it kept from the last one. */
+void
+ai_trace_note_reused(GObject *client);
+
 void
 ai_trace_note_spawned(
 	GObject     *client,

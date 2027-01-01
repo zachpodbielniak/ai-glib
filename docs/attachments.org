@@ -18,7 +18,7 @@ An =AiAttachment= is a file or a paste: a name, a size, a media type and a kind.
 | | Picture | PDF | Text | Anything else |
 |---+---------+-----+------+---------------|
 | Claude | image | document | document | file |
-| OpenAI, Gemini | image | file | in the message | file |
+| OpenAI, Gemini | image | document | document | file |
 | other HTTP providers | image | file | in the message | file |
 | programs that take pictures | image | file | file | file |
 | other programs | file | file | file | file |
@@ -27,7 +27,9 @@ A picture over 5 MiB, a PDF over 20 MiB and text over 256 KiB are files for ever
 
 "File" is a path in the message: =Attached file "report.docx" (application/..., 1.2 MB): /path=. It is not an =@= mention, because those are replaced by the contents on the way. A model without tools can do nothing with a path; a frontend can say so.
 
-OpenAI and Gemini take PDFs as well, and =ai_document_content_to_openai_part()= and =_to_gemini_part()= write the parts. They are in the "file" column until the request builders of those two call them, since a block a builder does not know is left out without a word.
+An OpenAI-compatible server is one of the "other" ones: it may speak the protocol without taking its =file= part.
+
+A document stays in the history when the conversation moves to another provider. One with no place for it is sent the text, and for a PDF a note with its name, type and size that says it cannot be shown there. Nothing is left out without a word.
 
 * The copies
 #+begin_src c

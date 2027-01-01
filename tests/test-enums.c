@@ -153,6 +153,8 @@ test_content_type_from_string(void)
 	g_assert_cmpint(ai_content_type_from_string("text"), ==, AI_CONTENT_TYPE_TEXT);
 	g_assert_cmpint(ai_content_type_from_string("tool_use"), ==, AI_CONTENT_TYPE_TOOL_USE);
 	g_assert_cmpint(ai_content_type_from_string("tool_result"), ==, AI_CONTENT_TYPE_TOOL_RESULT);
+	g_assert_cmpstr(ai_content_type_to_string(AI_CONTENT_TYPE_DOCUMENT), ==, "document");
+	g_assert_cmpint(ai_content_type_from_string("document"), ==, AI_CONTENT_TYPE_DOCUMENT);
 	g_assert_cmpint(ai_content_type_from_string("image"), ==, AI_CONTENT_TYPE_IMAGE);
 	g_assert_cmpint(ai_content_type_from_string("image_url"), ==, AI_CONTENT_TYPE_IMAGE);
 	g_assert_cmpint(ai_content_type_from_string(NULL), ==, AI_CONTENT_TYPE_TEXT);

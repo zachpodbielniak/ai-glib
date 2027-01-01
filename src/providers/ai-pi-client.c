@@ -799,6 +799,12 @@ install_boolean(guint id, const gchar *name, const gchar *nick, const gchar *blu
 		G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 }
 
+/* Pi has no approvals: what it may use, it uses. */
+static const AiCliModeRow pi_modes[] = {
+	{ AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+	{ AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_pi_client_class_init(AiPiClientClass *klass)
 {
@@ -810,6 +816,9 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	object_class->set_property = ai_pi_client_set_property;
 
 	ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "pi", pi_limit_patterns);
+	ai_cli_client_class_set_modes(cli_class, pi_modes, NULL,
+		"pi runs every tool it has without asking; its tools setting is what "
+		"limits it.");
 	cli_class->get_executable_path = ai_pi_client_get_executable_path;
 	cli_class->build_argv = ai_pi_client_build_argv;
 	cli_class->build_stdin = ai_pi_client_build_stdin;

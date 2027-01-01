@@ -1,0 +1,141 @@
+#+title: Notes: stream interact
+#+description: What the frontends need to show and answer interactions, and what belongs in the changelog and AGENTS.md
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+Gaps 1, 13, 14, 17, 18, 44, 46. The whole behaviour is in [[file:../../interactions.org][docs/interactions.org]]; this is the part a UI is built from.
+
+* For the frontends
+** Connect once, before the first turn
+#+begin_src c
+g_signal_connect(conversation, "interaction", G_CALLBACK(on_interaction), app);
+
+store = ai_approval_store_new(NULL);          /* the shared file */
+ai_conversation_set_approval_store(conversation, store, project);
+#+end_src
+
+Whether anybody is connected is read when a turn *starts*. Connecting later takes effect with the next turn. Pass the project as =ai_work_session_get_project()= names it, so worktrees share approvals; =NULL= scopes each rule to the request's own directory.
+
+** The handler
+- Take a reference, add it to your queue, return =TRUE= at once. *Do not run a nested loop*: the turn waits by itself and the main loop runs. (A handler that does is tolerated.)
+- Return =FALSE= only when you cannot show it. It is then refused.
+- More can arrive while one is open. Queue them; never let a key meant for one answer the next.
+- =ai_conversation_list_interactions()= gives what is open now, oldest first, for a redraw or a window that was opened late.
+- Connect =resolved= and take the card down there. It also fires when the turn ends, is cancelled, or the engine took the question back (=state= is then =AI_INTERACTION_WITHDRAWN=). It fires on the thread that answered; in a UI that is yours.
+- =AiConversation:activity= says "Waiting for your answer" meanwhile. An attention badge belongs on a non-empty list.
+
+** What to draw
+| Getter | Use |
+|--------+-----|
+| =ai_interaction_get_title()= | the heading, never =NULL= |
+| =ai_interaction_get_agent()= | "asked by X" when not =NULL= |
+| =ai_interaction_get_source()= | the provider, or =local= |
+| =ai_interaction_get_command()= | monospace, whole, wrapped not cut |
+| =ai_interaction_get_target()= | one path, address or host a line |
+| =ai_interaction_get_cwd()= | dimmed |
+| =ai_interaction_get_diff()= | with the diff styles; may be long, scroll it |
+| =ai_interaction_get_detail()= | *always show it*: this is where a request says it wants more than the command |
+| =ai_interaction_get_url()= | the whole address as text, and open it only on an explicit action |
+| =ai_interaction_get_tool_use_id()= | to mark the tool block it is about |
+
+Every string comes from an agent. Strip control characters before a terminal draws it, as the tool previews do.
+
+Buttons: loop =ai_interaction_get_option(i, &choice, &label)= and write =label= on them. Suggested keys: =y= allow once, =s= session, =a= always, =n= deny, =r= deny with a reason (only when =DENY_FEEDBACK= is on offer), =Esc= leaves it open. Do not make =Enter= or =Esc= an answer, and ignore keys typed in the first moment after a card appears. Closing (=ai_interaction_cancel()=) stops the turn with most engines: label it "Stop".
+
+- *Questions* (=QUESTION=, =SECRET=): =get_question(i, &header, &text, &multiple, &free_text, &secret)=, =get_question_choice(i, j, &label, &description)=. Values given to =set_answer()= are labels, or the person's own words where =free_text=. =submit()= names the question still missing.
+- *Forms* (=ELICITATION=): =dup_schema()= is a flat JSON Schema: =string= (=enum=, or =oneOf= / =anyOf= of ={const, title}=), =number=, =integer=, =boolean=, =array= of an enum; =required=, =default=, =title=, =description=. Prefill the defaults. =submit_form()= says which field is wrong.
+- *Plans*: the plan block is in the transcript already; the card needs only the buttons. Afterwards the block says accepted or sent back.
+
+** Access mode
+#+begin_src c
+g_autofree gchar *reason = NULL;
+AiPermissionMode now = ai_conversation_set_access_mode(conversation, wanted, &reason);
+
+if (reason != NULL)
+	app_toast(app, reason);      /* a sentence for the person */
+app_show_mode(app, now);         /* never assume it is what you asked for */
+#+end_src
+
+- Menu: the six values, =ai_permission_mode_get_label()= and =_get_description()=; grey one out when =ai_conversation_supports_access_mode()= says no and show its reason as the tooltip.
+- =ai_permission_mode_from_string()= for configuration and commands (=supervised=, =accept-edits=, =auto=, =full-access=, =plan=).
+- It is refused while a turn runs. Watch =notify::access-mode=: accepting a plan changes it, and so can switching provider.
+- It includes plan mode: =plan-mode= and =access-mode= = plan are the same thing. =/plan= can stay.
+- =ai_interactive_get_refusal(AI_INTERACTIVE(conversation))= is the line to show when the provider cannot ask at all.
+- codex asks only with =transport=app-server=. A frontend that wants approvals from codex has to set that.
+
+ai-tui's existing approval of local tools still works and is asked first; anything it leaves at =DEFAULT= goes by the access mode. Once the card exists, drop that handler and set a mode.
+
+** New blocks and events
+- =AiViewPlanBlock= (=AI_VIEW_BLOCK_PLAN=): =get_plan()=, =get_state()=. Needs a row in ai-gui's =BLOCK_STYLES= and a name in =block_kind_name()= (ai-gui-session.c), and to be restored as text. =ai_plan_to_markdown()= is the copy and save text.
+- Live output: =AiViewToolBlock= draws the last lines of a running call by itself, with =show-previews= or when expanded. =ai_tool_call_get_live_output()= for a pane of your own; it changes with =::block-changed=.
+- =AiConversation::event= does not repeat the executor's =TOOL_STARTED= and =TOOL_FINISHED=: listen to =ai_conversation_get_executor()= for those, as the voice worker does. Live output is on both.
+- A conversation now shows the results of its own local tools. Before, the executor's events never reached the transcript, so a local call stayed "waiting for output".
+
+** Managing approvals
+=ai_approval_store_list(store, project, &error)= (a =GList= of =AiApprovalRule=), =ai_approval_rule_dup_description()= for the line, =get_provider()=, =get_created_at()=, =ai_approval_store_revoke(id)=, =_clear(project)=. These block: call them from a worker in a UI. A =NULL= list with an error set is a file that was not used; offer =_clear(NULL)=.
+
+** Keeping processes
+=keep-process= on =claude-code=, =codex-cli= (app-server) and =acp= saves the start of every turn. Off by default; a frontend with one conversation per client can turn it on.
+
+* After the merge of the replay stream
+- Every hook of =notes-replay.org= is in place. A turn in a kept process goes on in the same recording, and opens a request span of its own (=ai_wire_reused()=). A request put to a person is an =approval= span with what became of it.
+- =make replay-update= changed 13 golden files, each read: =stream-start= first for claude-code, grok-build, opencode, antigravity and cursor (11 lines); =openai= and =grok= lose the empty first =text-delta=; =gemini= says =tool_use= and puts the text before the call it preceded. The new events changed none: no fixture has a plan or live output.
+- *Behaviour change:* a Claude Code login that is gone is =AI_ERROR_INVALID_API_KEY=, streamed, chat and sync. It was =AI_ERROR_CLI_EXECUTION=. Only =error= = =authentication_failed= on the turn's last assistant line decides, the message is what it was, and it is still never =AI_ERROR_SESSION_LIMIT=. Hosts that match the code (libreclaw, clawtilla) should be looked at. A claude that dies without a result line still fails by its exit status.
+- *Behaviour change:* the five CLI providers above publish =AI_EVENT_STREAM_START=, once, before anything else. A client's own later one is not repeated.
+- The contract has an =approval= scenario (asked, allowed, denied, closed) for claude-code, codex app-server and acp; the others must say why they cannot ask.
+- No =wire-log= property: it is more than a few lines on two classes.
+
+* After the merge of the agents stream
+- An agent's request says whose it is, and its directory and files are those of the executor the call would run in (=ai_tool_executor_dup_asking_internal()=), not the conversation's: an agent may be in another project or a sandbox. Accept-edits covers the conversation's own directory only, so an agent's edits elsewhere are asked about, including in an =isolate= sandbox outside it.
+- "Allow always" for a tool an agent has from its parent is forgotten with the parent's registration, like the parent's own.
+- The agents' transcripts show plans and live output too (=ai-transcript-folder.c=).
+- An agent that is itself a CLI (=claude-code=, =codex-cli=, =acp=) has nobody connected to its client, so it refuses what it would ask, as before. Forwarding its =interaction= to the conversation belongs in =AiLocalWorker= and is not done.
+- =ai-thread-runner.c= can park on =interaction= now and drop its reading of refusals (see =notes-automation.org=). Not done here.
+
+* Documents
+- OpenAI (=file=) and Gemini (=inlineData=) take =AiDocumentContent= and are in =takes_documents()=; an OpenAI-compatible server is not. Every other provider, CLIs included, sends =ai_document_content_dup_fallback_internal()=: the text, or for a PDF a note with its name, type and size. That holds for documents already in the history.
+- =AI_CONTENT_TYPE_DOCUMENT= is in the enumeration.
+- Still to do by whoever has the composer: =ai_conversation_send_images_async()= and =AiPromptQueue= refuse a block that is not an image (=notes-view.org=, "context").
+- For AGENTS.md: *a builder that meets a block it has no place for says so.* =/ai-glib/http-chat/all/documents= runs every HTTP provider; add a new one to its table.
+
+* After the merge of the catalog stream
+- =pi= has one access mode, full-access: it has no approvals. Anything else is refused with that reason and changes nothing. Plan mode for it could be its =tools= allowlist; not done.
+- Seen failing under load only, each passing alone: =/mcp-tools/shutdown-is-orderly= and =/store/thread/heartbeat= (a leftover reference at the end). Not this stream's.
+
+* Changelog lines
+- Agents can ask in the middle of a turn: permissions, questions, plans and forms from claude-code, codex (app-server) and ACP agents arrive as an =AiInteraction= on one signal, on the client or on =AiConversation=. With nobody listening nothing changes.
+- =access-mode=: one vocabulary (supervised, accept-edits, auto, full-access, plan) for every provider and for local tools. A mode a provider does not enforce becomes supervised, with a reason.
+- "For this session" and "always" approvals, exact and revocable, in =$XDG_STATE_HOME/ai-glib/approvals.json=.
+- Live command output from codex, ACP agents and local =bash=; plans as data and as a transcript block.
+- =keep-process= for codex's app-server and for ACP agents.
+- ACP: sign-in, session modes, config options and model selection, elicitation, and the v2 protocol as an opt-in preview. An agent's plan is now =AI_EVENT_PLAN_PROPOSED= rather than a status line.
+- PDFs and text files go to OpenAI and Gemini as documents, and a provider that cannot take one is told what it was instead of nothing.
+- Changed: a lost Claude Code login is =AI_ERROR_INVALID_API_KEY=; every CLI provider publishes =AI_EVENT_STREAM_START=.
+- Fixed: gemini's streamed tool calls end with =tool_use= and keep the order of text and call; openai and grok no longer publish an empty first delta.
+- Fixed: =AiConversation= never showed the results of local tools.
+- Fixed: "allow always" for a tool was kept when its definition changed under the same name.
+- Changed: with =AiConversation=, local =bash= no longer holds the main loop while it runs.
+
+* For AGENTS.md
+- *Asking fails closed.* Only =ANSWERED= with an allowing choice is a yes; every reply builder maps everything else to the protocol's refusal, and =WITHDRAWN= to its "cancelled". A request a parser cannot turn into an =AiInteraction= is answered headless, never dropped. Tests: =tests/test-interactions.c=.
+- *No handler, no difference.* What is asked of an engine is decided by =ai_cli_client_asks_internal()= when argv and stdin are built. =/interactions/codex/headless= compares every byte.
+- *Ask through the channel.* =ai_cli_steer_channel_ask()= emits after the line's events and after the next read is started, writes the answer on the run's context whatever thread gave it, stops the run's deadlines meanwhile, and cancels what is open when the turn ends. Do not emit =interaction= from a parser.
+- *=ai_interaction_invoke_internal()=, not =g_main_context_invoke()=*, which runs the function on the calling thread whenever the default context is free.
+- *A protocol kept between turns proves it is alive first* (=ai_cli_client_set_warm_start()=): the warm line asks for nothing but an answer, the prompt follows it, and until =ai_cli_stream_prompt_taken()= the process may be replaced. Settings that travel in the protocol go into @detail, or a turn runs in a process that does not have them.
+- *A rule is what was shown.* No patterns, no prefixes. Anything that grants more than it displays calls =ai_interaction_set_unrepeatable_internal()=. A whole-tool rule needs the tool's definition digest; where the definition is unknown there is no such rule.
+- *A mode is a row* in a class's =AiCliModeRow= table, and only for what the CLI enforces itself.
+
+* Decisions worth knowing
+- The property is =access-mode=, not =permission-mode=: three clients already have a string property of that name.
+- An MCP tool that a CLI runs by itself is asked about every time. Its definition is not visible here, so "always" could outlive a change of meaning.
+- opencode enforces neither supervised nor accept-edits: its permissions are its own configuration, which allows most things by default. ai-glib says so rather than pretend.
+- =ai_tool_get_parameters_json()= is what the digest covers. If the mcp stream keeps a server's raw schema beside the =AiTool=, that getter has to return it, or a change in the part it leaves out is not noticed.
+
+* Not done
+- Nothing has run against a real claude, codex or ACP agent: that needs a model call. Worth doing by hand once: =claude= with a handler connected and a =Bash= call; whether =AskUserQuestion= is offered without the SDK's =initialize= request is the one thing the published sources do not say.
+- claude-code, grok-build and opencode do not report a command's output before it is done, so there is no live view for them.
+- An ACP =terminal= sign-in method is not offered: it is a program for a person to run in a terminal. =ai_acp_client_dup_session_settings()= has what a frontend needs to do it.
+- =effort-level= is not mapped to an ACP agent's =thought_level= option, because it always has a value; use =config-options=.

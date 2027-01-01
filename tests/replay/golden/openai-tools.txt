@@ -2,7 +2,6 @@
 
 ## events of turn 1
 stream-start
-text-delta ""
 text-delta "Let me "
 text-delta "look."
 usage in=9 out=5 cost=-1

@@ -346,6 +346,40 @@ input_string(JsonObject *input, const gchar *first, const gchar *second)
 	return ai_json_get_string(input, first, second != NULL ? ai_json_get_string(input, second, NULL) : NULL);
 }
 
+/*
+ * The end, where a result shows its beginning: what a person watches a
+ * build for is the line it is on.
+ */
+void
+_ai_tool_preview_append_live(AiToolCall *call, AiRenderedText *out, gboolean expanded)
+{
+	const gchar *live = ai_tool_call_get_live_output(call);
+	g_auto(GStrv) lines = NULL;
+	gboolean clipped = FALSE;
+	CodeState code = { 0 };
+	guint limit = expanded ? 24 : 6;
+	const gchar *p;
+	guint seen = 0;
+	guint n;
+	guint i;
+
+	if (live == NULL)
+		return;
+	/* Back over the lines to show; preview_lines() counts from the front. */
+	for (p = live + strlen(live); p > live && seen <= limit; p--)
+		if (p[-1] == '\n' && ++seen > limit)
+			break;
+	lines = preview_lines(p, &clipped);
+	n = g_strv_length(lines);
+	while (n > 0 && *lines[n - 1] == '\0')
+		n--;
+	for (i = n > limit ? n - limit : 0; i < n; i++)
+	{
+		ai_rendered_text_append(out, "\n      | ", AI_STYLE_DIM);
+		append_code(out, lines[i], NULL, &code);
+	}
+}
+
 void
 _ai_tool_preview_append(AiToolCall *call, AiRenderedText *out, gboolean expanded)
 {
@@ -373,6 +407,12 @@ _ai_tool_preview_append(AiToolCall *call, AiRenderedText *out, gboolean expanded
 			append_code(out, commands[i], language_for("command.sh"), &code);
 		}
 		if (g_strv_length(commands) > 6) preview.truncated = TRUE;
+		if (ai_tool_call_get_live_output(call) != NULL)
+		{
+			_ai_tool_preview_append_live(call, out, expanded);
+			if (preview.truncated) ai_rendered_text_append(out, "\n      ...", AI_STYLE_DIM);
+			return;
+		}
 		output = preview_lines(result, &preview.truncated);
 		for (i = 0; output[i] != NULL && i < (expanded ? 64 : 6); i++)
 		{

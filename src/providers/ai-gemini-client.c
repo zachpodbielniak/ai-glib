@@ -21,6 +21,7 @@
 #include "core/ai-event-source.h"
 #include "core/ai-image-generator.h"
 #include "model/ai-text-content.h"
+#include "model/ai-document-fallback-private.h"
 #include "model/ai-tool-use.h"
 #include "model/ai-tool-result.h"
 #include "model/ai-image-request.h"
@@ -181,6 +182,24 @@ ai_gemini_client_build_request(
 				json_builder_add_string_value(builder, base64);
 				json_builder_end_object(builder);
 				json_builder_end_object(builder);
+			}
+			else if (AI_IS_DOCUMENT_CONTENT(block))
+			{
+				JsonNode *part =
+					ai_document_content_to_gemini_part(AI_DOCUMENT_CONTENT(block));
+
+				if (part != NULL)
+					json_builder_add_value(builder, part);
+				else
+				{
+					g_autofree gchar *instead =
+						ai_document_content_dup_fallback_internal(AI_DOCUMENT_CONTENT(block));
+
+					json_builder_begin_object(builder);
+					json_builder_set_member_name(builder, "text");
+					json_builder_add_string_value(builder, instead);
+					json_builder_end_object(builder);
+				}
 			}
             else if (AI_IS_TOOL_USE(block) && role == AI_ROLE_ASSISTANT)
             {
@@ -1099,7 +1118,10 @@ gemini_process_stream_chunk(
             if (finish_reason[0] != '\0')
                 data->finish_seen = TRUE;
 
-            if (g_strcmp0(finish_reason, "STOP") == 0)
+            /* Gemini says STOP for a turn that ends in a function call too,
+             * often in a later chunk than the call. */
+            if (g_strcmp0(finish_reason, "STOP") == 0 &&
+                ai_response_get_stop_reason(data->response) != AI_STOP_REASON_TOOL_USE)
             {
                 ai_response_set_stop_reason(data->response, AI_STOP_REASON_END_TURN);
             }
@@ -1120,7 +1142,9 @@ gemini_process_stream_chunk(
                     const gchar *text = ai_json_get_string(part, "text", NULL);
                     JsonObject *fc = ai_json_get_object(part, "functionCall");
 
-                    if (text != NULL)
+                    if (text != NULL && text[0] == '\0' && fc == NULL)
+                        continue;
+                    if (text != NULL && fc == NULL)
                     {
                         g_string_append(data->current_text, text);
                         g_signal_emit_by_name(data->client, "delta", text);
@@ -1149,6 +1173,17 @@ gemini_process_stream_chunk(
                         {
                             synthetic_id = g_uuid_string_random();
                             id = synthetic_id;
+                        }
+
+                        /* What was said before the call comes before it. */
+                        if (data->current_text->len > 0)
+                        {
+                            g_autoptr(AiTextContent) said =
+                                ai_text_content_new(data->current_text->str);
+
+                            ai_response_add_content_block(data->response,
+                                (AiContentBlock *)g_steal_pointer(&said));
+                            g_string_truncate(data->current_text, 0);
                         }
 
                         tool_use = ai_tool_use_new(id, name, args);

@@ -17,6 +17,7 @@
 #   sleep SECS   pause
 #   hang         start a child that outlives any test, and wait for it
 #   exit CODE    stop at once
+#   take         read one line from stdin and append it to `heard`
 #
 # Every process started writes its pid to `pids`, so a test can tell
 # whether anything was left behind.
@@ -26,6 +27,7 @@ set -euo pipefail
 contract_peer_main () {
     local dir="${PEER_DIR:?PEER_DIR must name the directory of the script}"
     local action=""
+    local line=""
 
     echo "$$" >> "${dir}/pids"
     exec 3< "${dir}/script"
@@ -35,6 +37,10 @@ contract_peer_main () {
         case "${action}" in
             read)
                 IFS= read -r _ || exit 3
+                ;;
+            take)
+                IFS= read -r line || exit 3
+                printf '%s\n' "${line}" >> "${dir}/heard"
                 ;;
             eof)
                 cat > /dev/null

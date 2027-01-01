@@ -1,6 +1,7 @@
 # claude-code, captured
 
 ## events of turn 1
+stream-start
 status "claude: init"
 text-delta "I can't read your settings file: the read was blocked by a permission prompt I haven't been granted. I'm not retrying it.\n\nThe stop hook is still refusing every stop, and nothing I write changes that. I've made no changes to the hook or your settings. To clear it, either remove the Stop hook entry that points to `hook.sh` from your settings, or grant me read access to `settings.json` so I can find and remove it. Tell me which you'd prefer."
 text-delta "\n\nThe stop hook refused again. This is the fifth refusal, and nothing has changed since my last message: the hook still blocks every stop no matter what I write, and I still need one of two things from you. Either remove its Stop entry from your settings, or grant read access to `~/.claude/settings.json` so I can find it. I'll stop replying to the hook until you choose one."

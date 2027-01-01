@@ -8,13 +8,13 @@ usage in=9 out=5 cost=-1
 stream-end
 
 ## response of turn 1
-stop end_turn
+stop tool_use
 model ""
 id ""
 usage in=9 out=5
 cost turn=-1 session=-1
-block AiToolUse
 block AiTextContent
+block AiToolUse
 tool <uuid> get_weather {"city":"Oslo"}
 text "Let me look."
 

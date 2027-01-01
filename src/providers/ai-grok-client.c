@@ -886,7 +886,8 @@ grok_process_stream_chunk(
                     const gchar *content =
                         ai_json_get_string(delta, "content", NULL);
 
-                    if (content != NULL)
+                    /* The first chunk's "" says only that it began. */
+                    if (content != NULL && content[0] != '\0')
                     {
                         g_string_append(data->current_text, content);
                         g_signal_emit_by_name(data->client, "delta", content);

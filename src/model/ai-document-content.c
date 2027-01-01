@@ -49,9 +49,7 @@ static AiContentType
 ai_document_content_get_content_type(AiContentBlock *block)
 {
 	(void)block;
-	/* One past AI_CONTENT_TYPE_IMAGE; named there once the enumeration
-	 * has it. Nothing in the library reads a document by this. */
-	return (AiContentType)(AI_CONTENT_TYPE_IMAGE + 1);
+	return AI_CONTENT_TYPE_DOCUMENT;
 }
 
 static gchar *
@@ -126,8 +124,8 @@ ai_document_content_init(AiDocumentContent *self)
  *
  * A document inside a message, for the models that read them. Which
  * providers do, and what becomes of a file for one that does not, is
- * decided by ai_attachment_choose(); a provider that does not know this
- * block leaves it out.
+ * decided by ai_attachment_choose(); a provider that has no place
+ * for it sends its text, or says that there was a file.
  *
  * Returns: (transfer full): a new #AiDocumentContent
  */

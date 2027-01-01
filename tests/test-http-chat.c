@@ -1655,6 +1655,116 @@ test_conversation_images(gconstpointer data)
 	tserver_free(server);
 }
 
+/*
+ * A conversation that began with a provider that reads documents, sent to
+ * each of the others: what has a place for a PDF gets it, and the rest are
+ * told there was one.  The words of a text file reach everybody.
+ */
+static void
+test_documents_in_the_history(void)
+{
+	static const gchar pdf[] = "%PDF-1.4 x";
+	struct {
+		const gchar *label;
+		GObject     *client;
+		const gchar *reply;
+		const gchar *part;      /* how a PDF is sent; NULL: not at all */
+	} cases[6];
+	TServer *ts = tserver_new();
+	g_autoptr(AiConfig) config = ai_config_new();
+	g_autoptr(GBytes) pdf_bytes = g_bytes_new_static(pdf, sizeof pdf - 1);
+	g_autoptr(GBytes) words = g_bytes_new_static("plain words", 11);
+	g_autofree gchar *encoded = g_base64_encode((const guchar *)pdf, sizeof pdf - 1);
+	g_autoptr(AiMessage) first = ai_message_new_user("Read it.");
+	g_autoptr(AiMessage) alone = ai_message_new(AI_ROLE_USER);
+	g_autoptr(AiMessage) reply = ai_message_new_assistant("I did.");
+	g_autoptr(AiMessage) last = ai_message_new_user("And now?");
+	g_autoptr(GList) messages = NULL;
+	guint i;
+
+	ai_config_set_base_url(config, AI_PROVIDER_OPENAI_COMPATIBLE, ts->base_url);
+	ai_config_set_api_key(config, AI_PROVIDER_OPENAI_COMPATIBLE, "test-key");
+	ai_config_set_max_retries(config, 0);
+
+	cases[0].label = "claude"; cases[0].client = G_OBJECT(make_claude(ts));
+	cases[0].reply = claude_ok_body; cases[0].part = "\"type\":\"document\"";
+	cases[1].label = "openai"; cases[1].client = G_OBJECT(make_openai(ts));
+	cases[1].reply = openai_ok_body; cases[1].part = "\"file_data\":\"data:application/pdf;base64,";
+	cases[2].label = "gemini"; cases[2].client = G_OBJECT(make_gemini(ts));
+	cases[2].reply = gemini_ok_body; cases[2].part = "\"mimeType\":\"application/pdf\"";
+	cases[3].label = "grok"; cases[3].client = G_OBJECT(make_grok(ts));
+	cases[3].reply = grok_ok_body; cases[3].part = NULL;
+	cases[4].label = "ollama"; cases[4].client = G_OBJECT(make_ollama(ts));
+	cases[4].reply = ollama_ok_body; cases[4].part = NULL;
+	cases[5].label = "compatible";
+	cases[5].client = G_OBJECT(ai_openai_compatible_client_new_with_config(config));
+	cases[5].reply = openai_ok_body; cases[5].part = NULL;
+
+	{
+		g_autoptr(AiDocumentContent) a =
+			ai_document_content_new(pdf_bytes, "application/pdf", "plan.pdf");
+		g_autoptr(AiDocumentContent) b =
+			ai_document_content_new(words, "text/plain", "notes.txt");
+
+		ai_message_add_content_block(first, (AiContentBlock *)g_steal_pointer(&a));
+		ai_message_add_content_block(first, (AiContentBlock *)g_steal_pointer(&b));
+	}
+	{
+		/* A message that is a document and nothing else. */
+		g_autoptr(AiDocumentContent) a =
+			ai_document_content_new(pdf_bytes, "application/pdf", "alone.pdf");
+
+		ai_message_add_content_block(alone, (AiContentBlock *)g_steal_pointer(&a));
+	}
+	messages = g_list_append(messages, first);
+	messages = g_list_append(messages, alone);
+	messages = g_list_append(messages, reply);
+	messages = g_list_append(messages, last);
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		guint stream;
+
+		for (stream = 0; stream < 2; stream++)
+		{
+			Turn *turn = turn_new();
+			g_autofree gchar *body = NULL;
+			g_autoptr(JsonParser) parser = json_parser_new();
+
+			g_test_message("%s, %s", cases[i].label, stream ? "streamed" : "chat");
+			tserver_set_response(ts, SOUP_STATUS_OK, cases[i].reply);
+			if (stream)
+				ai_streamable_chat_stream_async(AI_STREAMABLE(cases[i].client), messages,
+					NULL, 64, NULL, NULL, on_stream_done, turn);
+			else
+				ai_provider_chat_async(AI_PROVIDER(cases[i].client), messages,
+					NULL, 64, NULL, NULL, on_chat_done, turn);
+			g_main_loop_run(turn->loop);
+
+			body = tserver_dup_last_body(ts);
+			g_assert_true(json_parser_load_from_data(parser, body, -1, NULL));
+			g_assert_nonnull(strstr(body, "plain words"));
+			g_assert_nonnull(strstr(body, "Read it."));
+			if (cases[i].part != NULL)
+			{
+				g_assert_nonnull(strstr(body, cases[i].part));
+				g_assert_nonnull(strstr(body, encoded));
+				g_assert_null(strstr(body, "cannot be shown"));
+			}
+			else
+			{
+				g_assert_null(strstr(body, encoded));
+				g_assert_nonnull(strstr(body, "plan.pdf"));
+				g_assert_nonnull(strstr(body, "alone.pdf"));
+				g_assert_nonnull(strstr(body, "cannot be shown"));
+			}
+			turn_free(turn);
+		}
+		g_object_unref(cases[i].client);
+	}
+	tserver_free(ts);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1666,6 +1776,7 @@ main(int argc, char *argv[])
 		g_test_add_data_func(path, GUINT_TO_POINTER(image_variant), test_conversation_images);
 	}
 
+	g_test_add_func("/ai-glib/http-chat/all/documents", test_documents_in_the_history);
 	g_test_add_func("/ai-glib/http-chat/openai/round-trip",
 	                test_openai_chat_round_trip);
 	g_test_add_func("/ai-glib/http-chat/openai/sends-prompt",

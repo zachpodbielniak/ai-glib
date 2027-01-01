@@ -1,6 +1,7 @@
 # cursor, constructed
 
 ## events of turn 1
+stream-start
 text-delta "Read"
 text-delta "ing."
 tool-started id=c1 name=read input={"path":"a"}

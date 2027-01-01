@@ -1,6 +1,7 @@
 # claude-code, captured
 
 ## events of turn 1
+stream-start
 status "claude: init"
 text-delta "Yellow."
 text-delta "\n\nok"

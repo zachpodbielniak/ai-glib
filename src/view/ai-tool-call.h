@@ -114,6 +114,15 @@ ai_tool_call_dup_full_target(
 const gchar *
 ai_tool_call_get_result(AiToolCall *self);
 
+void
+ai_tool_call_append_output(
+    AiToolCall  *self,
+    const gchar *text
+);
+
+const gchar *
+ai_tool_call_get_live_output(AiToolCall *self);
+
 gboolean
 ai_tool_call_get_is_error(AiToolCall *self);
 

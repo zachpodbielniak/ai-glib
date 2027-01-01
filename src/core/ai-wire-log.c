@@ -1566,6 +1566,14 @@ ai_wire_spawned(
 	wire_push(exchange->recorder, exchange, AI_WIRE_SPAWN, -1, NULL, fields, FALSE);
 }
 
+/* The recording goes on: one exchange holds every turn of a process. */
+void
+ai_wire_reused(GObject *client)
+{
+	if (G_UNLIKELY((ai_wire_state() & AI_WIRE_TRACING) != 0))
+		ai_trace_note_reused(client);
+}
+
 void
 ai_wire_prompt(GSubprocess *process, const gchar *text)
 {

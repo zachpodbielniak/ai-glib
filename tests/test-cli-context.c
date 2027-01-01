@@ -87,6 +87,28 @@ test_image_projection_is_explicit(void)
 	g_assert_nonnull(strstr(projected, "not representable"));
 }
 
+/* A CLI gets the words of a text file, and is told of a PDF. */
+static void
+test_document_projection(void)
+{
+	g_autoptr(GBytes) bytes = g_bytes_new_static("%PDF", 4);
+	g_autoptr(GBytes) words = g_bytes_new_static("plain words", 11);
+	g_autoptr(AiDocumentContent) pdf =
+		ai_document_content_new(bytes, "application/pdf", "a \"b\".pdf");
+	g_autoptr(AiDocumentContent) text =
+		ai_document_content_new(words, "text/plain", "notes.txt");
+	g_autoptr(AiMessage) message = ai_message_new(AI_ROLE_USER);
+	g_autofree gchar *projected = NULL;
+
+	ai_message_add_content_block(message, (AiContentBlock *)g_steal_pointer(&pdf));
+	ai_message_add_content_block(message, (AiContentBlock *)g_steal_pointer(&text));
+	projected = ai_cli_client_project_message(message);
+
+	g_assert_nonnull(strstr(projected, "name=\"a &quot;b&quot;.pdf\""));
+	g_assert_nonnull(strstr(projected, "bytes=\"4\""));
+	g_assert_nonnull(strstr(projected, "plain words"));
+}
+
 /* What a class says of itself against what it builds for a picture. */
 static void
 test_takes_images(void)
@@ -454,6 +476,7 @@ main(int argc, char **argv)
 
 	g_test_add_func("/ai-glib/cli-context/text-stable",
 	                test_text_only_projection_is_stable);
+	g_test_add_func("/ai-glib/cli-context/documents", test_document_projection);
 	g_test_add_func("/ai-glib/cli-context/takes-images", test_takes_images);
 	g_test_add_func("/ai-glib/cli-context/image-explicit",
 	                test_image_projection_is_explicit);

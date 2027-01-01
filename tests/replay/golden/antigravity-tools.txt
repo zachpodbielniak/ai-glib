@@ -1,6 +1,7 @@
 # antigravity, constructed
 
 ## events of turn 1
+stream-start
 thinking-delta "One command."
 text-delta "Run"
 text-delta "ning it."

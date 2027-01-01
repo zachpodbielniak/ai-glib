@@ -1289,6 +1289,14 @@ static const AiCliLimitPattern cursor_limit_patterns[] = {
     { 0, NULL }
 };
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow cursor_modes[] = {
+	{ AI_PERMISSION_MODE_SUPERVISED, FALSE, NULL, NULL },
+	{ AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+	{ AI_PERMISSION_MODE_PLAN, FALSE, "mode", "plan" },
+	{ AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_cursor_client_class_init(AiCursorClientClass *klass)
 {
@@ -1299,6 +1307,8 @@ ai_cursor_client_class_init(AiCursorClientClass *klass)
 	object_class->get_property = ai_cursor_client_get_property;
 	object_class->set_property = ai_cursor_client_set_property;
 
+	ai_cli_client_class_set_modes(cli_class, cursor_modes, NULL,
+		"cursor-agent either proposes its changes or makes all of them; it has nothing in between.");
 	cli_class->get_executable_path = ai_cursor_client_get_executable_path;
 	ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "cursor", cursor_limit_patterns);
 	cli_class->spawn               = ai_cursor_client_spawn;

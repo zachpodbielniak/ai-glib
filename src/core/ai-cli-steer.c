@@ -22,6 +22,7 @@
 #include "core/ai-wire-log-private.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-steerable-private.h"
+#include "core/ai-trace-private.h"
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -36,6 +37,7 @@ typedef struct
     GTask  *task;        /* the steer's task; NULL for the parser's lines */
     gchar  *ack_key;     /* what the engine will echo, or NULL */
     guint   ack_timeout_ms;
+    gboolean secret;     /* somebody's password: never recorded */
 } SteerWrite;
 
 /* A steer that is in the pipe and waiting for the engine to say so. */
@@ -46,6 +48,18 @@ typedef struct
     gchar             *key;
     GSource           *timeout;   /* owned; NULL when none is armed */
 } SteerWait;
+
+/* A request of the engine's that a person is to answer. */
+typedef struct
+{
+    AiInteraction  *interaction;
+    gchar          *key;
+    AiCliAskReply   reply;
+    gpointer        data;
+    GDestroyNotify  destroy;
+    gboolean        offered;
+    guint64         span;        /* its trace span, or 0 */
+} SteerAsk;
 
 struct _AiCliSteerChannel
 {
@@ -78,6 +92,12 @@ struct _AiCliSteerChannel
      */
     AiCliSteerDrained     drained;
     gpointer              drained_data;
+
+    /* What the engine waits for a person to answer, oldest first. */
+    GPtrArray            *asks;           /* SteerAsk */
+    gboolean              waiting;        /* one of them was offered */
+    AiCliAskWaiting       waiting_changed;
+    gpointer              waiting_data;
 };
 
 /* The client's live channels, newest last.  Kept as object data so the
@@ -96,6 +116,9 @@ static GMutex   registry_create_lock;
 
 static void channel_pump(AiCliSteerChannel *channel);
 static void channel_maybe_close(AiCliSteerChannel *channel);
+static void channel_write_line(AiCliSteerChannel *channel, const gchar *line,
+                               gboolean secret);
+static void channel_withdraw_asks(AiCliSteerChannel *channel, gboolean say_so);
 
 /* ------------------------------------------------------------------ */
 /* Registry                                                            */
@@ -137,6 +160,23 @@ channel_ref(AiCliSteerChannel *channel)
 {
     g_atomic_int_inc(&channel->ref_count);
     return channel;
+}
+
+static void
+steer_ask_free(gpointer data)
+{
+    SteerAsk *ask = data;
+
+    ai_trace_note_approval_answered(ask->span,
+        ai_interaction_get_state(ask->interaction) != AI_INTERACTION_ANSWERED
+            ? "withdrawn"
+            : ai_interaction_get_choice(ask->interaction) >=
+              AI_INTERACTION_CHOICE_DENY ? "denied" : "allowed");
+    if (ask->destroy != NULL)
+        ask->destroy(ask->data);
+    g_object_unref(ask->interaction);
+    g_free(ask->key);
+    g_free(ask);
 }
 
 /* ------------------------------------------------------------------ */
@@ -181,6 +221,8 @@ ai_cli_steer_set_protocol_input(AiCliClient *client, gboolean protocol)
 static void
 steer_write_free(SteerWrite *write)
 {
+    /* It may hold a secret somebody typed. */
+    explicit_bzero(write->data, write->length);
     g_free(write->data);
     g_free(write->ack_key);
     g_clear_object(&write->task);
@@ -245,6 +287,7 @@ ai_cli_steer_channel_new(
                                               NULL, steer_wait_free);
     channel->input_failed = input_failed;
     channel->input_failed_data = user_data;
+    channel->asks = g_ptr_array_new_with_free_func(steer_ask_free);
 
     registry = steer_registry_get(client, TRUE);
     g_mutex_lock(&registry->lock);
@@ -268,6 +311,7 @@ ai_cli_steer_channel_unref(AiCliSteerChannel *channel)
 
     g_queue_clear_full(&channel->writes, (GDestroyNotify)steer_write_free);
     g_clear_pointer(&channel->awaiting, g_hash_table_unref);
+    g_ptr_array_unref(channel->asks);
     if (channel->data_free != NULL && channel->data != NULL)
         channel->data_free(channel->data);
     g_clear_object(&channel->input);
@@ -291,7 +335,11 @@ channel_close_input(AiCliSteerChannel *channel)
     g_clear_object(&channel->input);
 }
 
-/* Refuse every steer still queued behind the one in flight. */
+/*
+ * Refuse every steer still queued behind the one in flight.  A line of the
+ * parser's own goes with them only once nothing more will be written: at
+ * the end of a turn the engine is still owed its answers.
+ */
 static void
 channel_refuse_queued(AiCliSteerChannel *channel, const gchar *why)
 {
@@ -306,6 +354,12 @@ channel_refuse_queued(AiCliSteerChannel *channel, const gchar *why)
         GList *next = link->next;
         SteerWrite *write = link->data;
 
+        if (write->task == NULL && !channel->ended && channel->input != NULL &&
+            channel->settled)
+        {
+            link = next;
+            continue;
+        }
         if (write->task != NULL)
             ai_steer_task_return(write->task, AI_STEER_REFUSED,
                 g_error_new(AI_STEER_ERROR, AI_STEER_ERROR_NO_ACTIVE_TURN,
@@ -328,6 +382,8 @@ ai_cli_steer_channel_end(AiCliSteerChannel *channel)
     if (channel->ended)
         return;
     channel->ended = TRUE;
+    channel->waiting_changed = NULL;
+    channel_withdraw_asks(channel, FALSE);
 
     /* Off the registry first, so no new steer finds a dead run. */
     registry = steer_registry_get(channel->client, FALSE);
@@ -506,7 +562,8 @@ channel_pump(AiCliSteerChannel *channel)
 
     channel->writing = TRUE;
     if (write->offset == 0)
-        ai_wire_stdin(channel->input, write->data);
+        ai_wire_stdin(channel->input, write->secret
+                      ? "[an answer that is a secret]\n" : write->data);
 
     /*
      * Pipes may accept only PIPE_BUF bytes without blocking, and a larger
@@ -589,6 +646,8 @@ ai_cli_steer_channel_settle(AiCliSteerChannel *channel)
     if (channel == NULL || channel->ended)
         return;
 
+    /* Whatever still waits for a person is cancelled, and said so. */
+    channel_withdraw_asks(channel, TRUE);
     channel->settled = TRUE;
     channel_refuse_queued(channel, "the turn ended");
     channel_maybe_close(channel);
@@ -623,16 +682,29 @@ ai_cli_steer_channel_resolve(
     channel_maybe_close(channel);
 }
 
+static void
+channel_write_line(
+    AiCliSteerChannel *channel,
+    const gchar       *line,
+    gboolean           secret
+){
+    SteerWrite *write;
+
+    if (channel == NULL || channel->ended || line == NULL)
+        return;
+
+    write = steer_write_new(line, NULL, NULL, 0);
+    write->secret = secret;
+    g_queue_push_tail(&channel->writes, write);
+    channel_pump(channel);
+}
+
 void
 ai_cli_steer_channel_write(
     AiCliSteerChannel *channel,
     const gchar       *line
 ){
-    if (channel == NULL || channel->ended || line == NULL)
-        return;
-
-    g_queue_push_tail(&channel->writes, steer_write_new(line, NULL, NULL, 0));
-    channel_pump(channel);
+    channel_write_line(channel, line, FALSE);
 }
 
 gpointer
@@ -659,6 +731,273 @@ const gchar *
 ai_cli_steer_channel_get_turn_id(AiCliSteerChannel *channel)
 {
     return channel != NULL ? channel->turn_id : NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Asking a person                                                     */
+/* ------------------------------------------------------------------ */
+
+gboolean
+ai_cli_steer_channel_can_ask(AiCliSteerChannel *channel)
+{
+    return channel != NULL && !channel->ended && !channel->settled &&
+           channel->input != NULL &&
+           ai_interactive_has_handler(AI_INTERACTIVE(channel->client));
+}
+
+void
+ai_cli_steer_channel_watch_asks(
+    AiCliSteerChannel *channel,
+    AiCliAskWaiting    waiting,
+    gpointer           user_data
+){
+    g_return_if_fail(channel != NULL);
+
+    channel->waiting_changed = waiting;
+    channel->waiting_data = user_data;
+}
+
+/* Tells the run when it starts and stops waiting for somebody. */
+static void
+channel_note_waiting(AiCliSteerChannel *channel)
+{
+    gboolean waiting = FALSE;
+    guint i;
+
+    for (i = 0; i < channel->asks->len && !waiting; i++)
+        waiting = ((SteerAsk *)g_ptr_array_index(channel->asks, i))->offered;
+
+    if (waiting == channel->waiting)
+        return;
+    channel->waiting = waiting;
+    if (channel->waiting_changed != NULL)
+        channel->waiting_changed(waiting, channel->waiting_data);
+}
+
+/* Takes @ask off the list, for the caller to free. */
+static SteerAsk *
+channel_steal_ask(AiCliSteerChannel *channel, AiInteraction *interaction)
+{
+    guint i;
+
+    for (i = 0; i < channel->asks->len; i++)
+    {
+        SteerAsk *ask = g_ptr_array_index(channel->asks, i);
+
+        if (ask->interaction == interaction)
+            return g_ptr_array_steal_index(channel->asks, i);
+    }
+    return NULL;
+}
+
+/* Writes the engine's answer and forgets @ask. */
+static void
+channel_reply(AiCliSteerChannel *channel, SteerAsk *ask)
+{
+    g_autofree gchar *line = NULL;
+
+    line = ask->reply(channel, ask->interaction, ask->data);
+    channel_write_line(channel, line,
+                       ai_interaction_get_kind(ask->interaction) ==
+                       AI_INTERACTION_SECRET);
+
+    /* A secret may be in it; the pipe has its own copy, freed once sent. */
+    if (line != NULL)
+        explicit_bzero(line, strlen(line));
+    steer_ask_free(ask);
+}
+
+/*
+ * Nobody can answer any more.  With @say_so the engine is told, by the
+ * protocol's own "cancelled"; without, its pipe is already gone.  One that
+ * was answered from another thread a moment ago, and whose reply has not
+ * got here yet, is written as it was answered.
+ */
+static void
+channel_withdraw_asks(AiCliSteerChannel *channel, gboolean say_so)
+{
+    while (channel->asks->len > 0)
+    {
+        SteerAsk *ask = g_ptr_array_steal_index(channel->asks, 0);
+
+        ai_interaction_withdraw_internal(ask->interaction);
+        if (say_so)
+            channel_reply(channel, ask);
+        else
+            steer_ask_free(ask);
+    }
+    channel_note_waiting(channel);
+}
+
+void
+ai_cli_steer_channel_cancel_asks(AiCliSteerChannel *channel)
+{
+    if (channel != NULL && !channel->ended)
+        channel_withdraw_asks(channel, TRUE);
+}
+
+static void
+channel_take_back(AiCliSteerChannel *channel, const gchar *key, gboolean say_so)
+{
+    guint i;
+
+    if (channel == NULL || channel->ended || key == NULL)
+        return;
+
+    for (i = 0; i < channel->asks->len; i++)
+    {
+        SteerAsk *ask = g_ptr_array_index(channel->asks, i);
+
+        if (g_strcmp0(ask->key, key) != 0)
+            continue;
+        ask = g_ptr_array_steal_index(channel->asks, i);
+        ai_interaction_withdraw_internal(ask->interaction);
+        if (say_so)
+            channel_reply(channel, ask);
+        else
+            steer_ask_free(ask);
+        break;
+    }
+    channel_note_waiting(channel);
+}
+
+void
+ai_cli_steer_channel_retract(
+    AiCliSteerChannel *channel,
+    const gchar       *key
+){
+    channel_take_back(channel, key, FALSE);
+}
+
+void
+ai_cli_steer_channel_cancel_ask(
+    AiCliSteerChannel *channel,
+    const gchar       *key
+){
+    channel_take_back(channel, key, TRUE);
+}
+
+typedef struct
+{
+    AiCliSteerChannel *channel;       /* ref'd */
+    AiInteraction     *interaction;   /* ref'd */
+} SteerAnswer;
+
+static void
+steer_answer_free(gpointer data)
+{
+    SteerAnswer *answer = data;
+
+    ai_cli_steer_channel_unref(answer->channel);
+    g_object_unref(answer->interaction);
+    g_free(answer);
+}
+
+/* On the channel's context: somebody answered. */
+static gboolean
+steer_answer_dispatch(gpointer user_data)
+{
+    SteerAnswer *answer = user_data;
+    AiCliSteerChannel *channel = answer->channel;
+    SteerAsk *ask;
+
+    /* The run ended first: there is nobody left to tell. */
+    if (channel->ended)
+        return G_SOURCE_REMOVE;
+    ask = channel_steal_ask(channel, answer->interaction);
+    if (ask == NULL)
+        return G_SOURCE_REMOVE;
+
+    channel_reply(channel, ask);
+    channel_note_waiting(channel);
+    return G_SOURCE_REMOVE;
+}
+
+/* The interaction's resolver: on whatever thread the person's answer came. */
+static void
+on_ask_resolved(AiInteraction *interaction, gpointer user_data)
+{
+    AiCliSteerChannel *channel = user_data;
+    SteerAnswer *answer = g_new0(SteerAnswer, 1);
+
+    answer->channel = channel_ref(channel);
+    answer->interaction = g_object_ref(interaction);
+    ai_interaction_invoke_internal(channel->context, steer_answer_dispatch,
+                                   answer, steer_answer_free);
+}
+
+void
+ai_cli_steer_channel_ask(
+    AiCliSteerChannel *channel,
+    AiInteraction     *interaction,
+    const gchar       *key,
+    AiCliAskReply      reply,
+    gpointer           user_data,
+    GDestroyNotify     destroy
+){
+    SteerAsk *ask;
+
+    g_return_if_fail(channel != NULL);
+    g_return_if_fail(AI_IS_INTERACTION(interaction));
+    g_return_if_fail(reply != NULL);
+
+    ask = g_new0(SteerAsk, 1);
+    ask->interaction = interaction;
+    ask->key = g_strdup(key);
+    ask->reply = reply;
+    ask->data = user_data;
+    ask->destroy = destroy;
+    ai_interaction_set_resolver_internal(
+        interaction, on_ask_resolved, channel_ref(channel),
+        (GDestroyNotify)ai_cli_steer_channel_unref);
+    g_ptr_array_add(channel->asks, ask);
+}
+
+void
+ai_cli_steer_channel_offer(AiCliSteerChannel *channel)
+{
+    gboolean found = TRUE;
+
+    if (channel == NULL)
+        return;
+
+    /*
+     * A handler may answer on the spot, or run a loop of its own in which
+     * other requests come and go, so the list is looked at afresh each
+     * time rather than walked.
+     */
+    channel_ref(channel);
+    while (found && !channel->ended)
+    {
+        g_autoptr(AiInteraction) interaction = NULL;
+        guint i;
+
+        for (i = 0; i < channel->asks->len; i++)
+        {
+            SteerAsk *ask = g_ptr_array_index(channel->asks, i);
+
+            if (!ask->offered)
+            {
+                ask->offered = TRUE;
+                ask->span = ai_trace_note_approval_asked(
+                    G_OBJECT(channel->client),
+                    ai_interaction_get_tool(ask->interaction) != NULL
+                        ? ai_interaction_get_tool(ask->interaction)
+                        : "question");
+                interaction = g_object_ref(ask->interaction);
+                break;
+            }
+        }
+        found = interaction != NULL;
+        if (!found)
+            break;
+
+        channel_note_waiting(channel);
+        if (!ai_interactive_offer(AI_INTERACTIVE(channel->client),
+                                  interaction))
+            ai_interaction_dismiss(interaction);
+    }
+    ai_cli_steer_channel_unref(channel);
 }
 
 /* ------------------------------------------------------------------ */

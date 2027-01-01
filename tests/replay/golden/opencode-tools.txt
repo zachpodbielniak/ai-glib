@@ -1,6 +1,7 @@
 # opencode, constructed
 
 ## events of turn 1
+stream-start
 text-delta "Looking."
 tool-started id=call_1 name=bash input={"command":"ls"}
 tool-finished id=call_1 error=no "a.txt\n"

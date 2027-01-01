@@ -18,7 +18,9 @@
 #include "providers/ai-claude-code-client.h"
 #include "providers/ai-claude-code-client-internal.h"
 #include "providers/ai-claude-launch.h"
+#include "providers/ai-claude-interact.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-interactive.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
@@ -141,6 +143,7 @@ struct _AiClaudeCodeClient
 static void ai_claude_code_client_provider_init(AiProviderInterface *iface);
 static void ai_claude_code_client_streamable_init(AiStreamableInterface *iface);
 static void ai_claude_code_client_steerable_init(AiSteerableInterface *iface);
+static void ai_claude_code_client_interactive_init(AiInteractiveInterface *iface);
 
 G_DEFINE_TYPE_WITH_CODE(AiClaudeCodeClient, ai_claude_code_client, AI_TYPE_CLI_CLIENT,
                         G_IMPLEMENT_INTERFACE(AI_TYPE_PROVIDER,
@@ -148,7 +151,9 @@ G_DEFINE_TYPE_WITH_CODE(AiClaudeCodeClient, ai_claude_code_client, AI_TYPE_CLI_C
                         G_IMPLEMENT_INTERFACE(AI_TYPE_STREAMABLE,
                                               ai_claude_code_client_streamable_init)
                         G_IMPLEMENT_INTERFACE(AI_TYPE_STEERABLE,
-                                              ai_claude_code_client_steerable_init))
+                                              ai_claude_code_client_steerable_init)
+                        G_IMPLEMENT_INTERFACE(AI_TYPE_INTERACTIVE,
+                                              ai_claude_code_client_interactive_init))
 
 /*
  * Property IDs.
@@ -1032,6 +1037,7 @@ ai_claude_code_client_build_argv(
     const gchar *session_id;
     gboolean persist;
     gboolean open_input;
+    gboolean asks;
     g_autofree gchar *program = NULL;
     g_autoptr(GError) spill_error = NULL;
 
@@ -1078,7 +1084,10 @@ ai_claude_code_client_build_argv(
      * flags are --print-only and need stream-json output, which a
      * streamed turn always has.
      */
-    open_input = streaming && (self->steerable || self->keep_process);
+    asks = streaming && ai_cli_client_asks_internal(client, self->skip_permissions);
+    if (streaming)
+        ai_cli_steer_set_protocol_input(client, asks);
+    open_input = streaming && (self->steerable || self->keep_process || asks);
     self->stdin_json = open_input ||
         ai_cli_messages_have_images(ai_cli_client_messages_for_images(client, messages));
     if (self->stdin_json)
@@ -1088,6 +1097,17 @@ ai_claude_code_client_build_argv(
     }
     if (open_input)
         g_ptr_array_add(args, g_strdup("--replay-user-messages"));
+
+    /*
+     * Somebody listens for AiInteractive::interaction: claude asks over
+     * the open stdin instead of refusing what it would have asked about.
+     * "stdio" is the value the Agent SDK passes; see ai-claude-interact.c.
+     */
+    if (asks)
+    {
+        g_ptr_array_add(args, g_strdup("--permission-prompt-tool"));
+        g_ptr_array_add(args, g_strdup("stdio"));
+    }
 
     /*
      * Not with a spending limit: claude counts --max-budget-usd over the
@@ -1887,6 +1907,7 @@ cc_note_session_limit(
 typedef struct
 {
     guint       results;
+    gboolean    login_ended;  /* see cc_note_login() */
     gboolean    after_result;
     GHashTable *open_tasks;
     GHashTable *task_tools;
@@ -1901,6 +1922,34 @@ typedef struct
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
     gint64      rejected_reset;     /* see cc_note_rate_limit_event(); 0 none */
 } CcRunState;
+
+/*
+ * Claude Code writes a login that is gone where the answer would have
+ * been, with "error":"authentication_failed" on the line.  That member
+ * decides, not the sentence beside it, which is for a person and may be
+ * reworded.  A later message without it means the turn got through after
+ * all; a sub-agent's line says nothing about the turn.
+ *
+ * Returns: whether the login is gone, as far as the turn has said
+ */
+static gboolean
+cc_note_login(CcRunState *state, JsonObject *line_obj)
+{
+    if (ai_json_get_string(line_obj, "parent_tool_use_id", NULL) == NULL)
+        state->login_ended = g_strcmp0(
+            ai_json_get_string(line_obj, "error", NULL),
+            "authentication_failed") == 0;
+    return state->login_ended;
+}
+
+/* The failure is the sign-in's: the code says so, the words stay claude's. */
+static void
+cc_error_is_login(GError **error)
+{
+    if (error != NULL &&
+        g_error_matches(*error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
+        (*error)->code = AI_ERROR_INVALID_API_KEY;
+}
 
 static void
 cc_run_state_free(gpointer data)
@@ -2428,6 +2477,7 @@ struct _CcTranscript
     GPtrArray *earlier_usage;
     gboolean   session_limited;
     gint64     session_limit_reset;
+    gboolean   login_ended;        /* as the last message left it */
     gboolean   stop_hook_capped;
     gint       compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
     gchar     *model;
@@ -2520,6 +2570,7 @@ cc_transcript_take_line(
                 state->rejected_reset > 0 ? state->rejected_reset : reset;
         }
 
+        transcript->login_ended = cc_note_login(state, obj);
         cc_turn_note_assistant(state, obj, msg_obj);
     }
     else if (g_strcmp0(type, "rate_limit_event") == 0)
@@ -2794,6 +2845,8 @@ cc_response_from_transcript(
     if (ai_json_get_boolean(obj, "is_error", FALSE))
     {
         ai_cli_client_set_line_error(obj, NULL, error);
+        if (transcript->login_ended)
+            cc_error_is_login(error);
         return NULL;
     }
 
@@ -3230,6 +3283,9 @@ ai_claude_code_client_parse_stream_events(
     }
     type = ai_json_get_string(obj, "type", NULL);
 
+    if (ai_claude_interact_line(client, obj, out_events))
+        return TRUE;
+
     /*
      * A process kept from the last turn, which has not taken this turn's
      * prompt yet.  Its echo and what claude says about the session count;
@@ -3299,6 +3355,7 @@ ai_claude_code_client_parse_stream_events(
         if (response != NULL)
         {
             /* A sub-agent's words join nothing: they are not the turn's. */
+            cc_note_login(cc_run_state(response), obj);
             joins = cc_run_state(response)->stretch->len > 0 &&
                 ai_json_get_string(obj, "parent_tool_use_id", NULL) == NULL;
             cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);
@@ -3466,6 +3523,8 @@ ai_claude_code_client_parse_stream_events(
         if (ai_json_get_boolean(obj, "is_error", FALSE))
         {
             ai_cli_client_set_line_error(obj, NULL, error);
+            if (response != NULL && cc_run_state(response)->login_ended)
+                cc_error_is_login(error);
             return FALSE;
         }
 
@@ -3712,6 +3771,16 @@ ai_claude_code_client_endpoint_applied(
  */
 static const gchar * const claude_code_config_dir_env[] = { "CLAUDE_CONFIG_DIR", NULL };
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow claude_code_modes[] = {
+    { AI_PERMISSION_MODE_SUPERVISED, FALSE, "permission-mode", "manual" },
+    { AI_PERMISSION_MODE_ACCEPT_EDITS, FALSE, "permission-mode", "acceptEdits" },
+    { AI_PERMISSION_MODE_AUTO, FALSE, "permission-mode", "auto" },
+    { AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+    { AI_PERMISSION_MODE_PLAN, FALSE, "permission-mode", "plan" },
+    { AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
 {
@@ -3723,6 +3792,8 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     object_class->set_property = ai_claude_code_client_set_property;
 
     /* Override virtual methods */
+    ai_cli_client_class_set_modes(cli_class, claude_code_modes, NULL,
+        NULL);
     cli_class->get_executable_path = ai_claude_code_client_get_executable_path;
     cli_class->endpoint_applied = ai_claude_code_client_endpoint_applied;
     cli_class->endpoint_kinds = claude_code_endpoint_kinds;
@@ -4737,7 +4808,8 @@ chat_turn_settle(
             parsed = cc_response_from_transcript(data->client, transcript,
                                                  &error);
             if (parsed == NULL &&
-                g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
+                (g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION) ||
+                 g_error_matches(error, AI_ERROR, AI_ERROR_INVALID_API_KEY)))
             {
                 /* The CLI's own words, then what the exit and stderr add. */
                 ai_cli_client_append_exit_detail(error, data->subprocess,
@@ -5263,6 +5335,30 @@ ai_claude_code_client_steer_finish(
     GError       **error
 ){
     return ai_cli_steer_finish(AI_CLI_CLIENT(steerable), result, error);
+}
+
+/* A streamed turn asks, unless it was told to do everything unasked. */
+static gboolean
+ai_claude_code_client_can_ask(
+    AiInteractive     *interactive,
+    AiInteractionKind  kind
+){
+    return !AI_CLAUDE_CODE_CLIENT(interactive)->skip_permissions &&
+           kind != AI_INTERACTION_SECRET;
+}
+
+static const gchar *
+ai_claude_code_client_ask_refusal(AiInteractive *interactive)
+{
+    (void)interactive;
+    return "Everything is allowed, so claude asks nothing.";
+}
+
+static void
+ai_claude_code_client_interactive_init(AiInteractiveInterface *iface)
+{
+    iface->can_ask = ai_claude_code_client_can_ask;
+    iface->refusal = ai_claude_code_client_ask_refusal;
 }
 
 static void

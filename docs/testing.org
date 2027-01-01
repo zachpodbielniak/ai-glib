@@ -144,9 +144,10 @@ git diff tests/replay/golden
 | =deadline= | =AI_ERROR_TIMEOUT=, and nothing is left running |
 | =dispose= | with the caller's reference gone and the turn cancelled: one callback, no later event, the client is freed |
 | =heartbeat= | the caller's loop keeps running while the peer says nothing |
+| =approval= | a request reaches a handler of =AiInteractive::interaction=, and allowed, denied and closed each reach the peer in its own words. How a provider asks is a row of =ContractAsk=; one without a row has to say itself that it cannot, and why |
 
 ** Adding a provider
-Add a row: how its peer says each thing, written with ='= for ="=. A CLI's words are actions of =tests/replay/contract-peer.bash= (=read=, =eof=, =send=, =raw=, =stderr=, =sleep=, =hang=, =exit=); an HTTP provider's are body text, with a status in front when it is not 200.
+Add a row: how its peer says each thing, written with ='= for ="=. A CLI's words are actions of =tests/replay/contract-peer.bash= (=read=, =take=, =eof=, =send=, =raw=, =stderr=, =sleep=, =hang=, =exit=); an HTTP provider's are body text, with a status in front when it is not 200.
 
 A scenario it does not meet is declared with a reason, and there are two kinds:
 

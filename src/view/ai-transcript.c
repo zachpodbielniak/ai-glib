@@ -580,6 +580,7 @@ export_block_title(AiViewBlock *block)
         case AI_VIEW_BLOCK_STATUS:   return "Status";
         case AI_VIEW_BLOCK_TODO:     return "Todo";
         case AI_VIEW_BLOCK_AGENT:    return "Background agents";
+        case AI_VIEW_BLOCK_PLAN:     return "Plan";
         default:                     return "Block";
     }
 }

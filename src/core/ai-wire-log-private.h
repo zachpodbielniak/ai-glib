@@ -78,6 +78,10 @@ ai_wire_spawned(
 	gint64               began
 );
 
+/* @client begins another turn in a process it has kept. */
+void
+ai_wire_reused(GObject *client);
+
 /* The whole of stdin, which is then closed. */
 void
 ai_wire_prompt(

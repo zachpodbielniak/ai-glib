@@ -69,6 +69,11 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/core/ai-provider.h \
 	$(SRCDIR)/core/ai-streamable.h \
 	$(SRCDIR)/core/ai-steerable.h \
+	$(SRCDIR)/core/ai-plan.h \
+	$(SRCDIR)/core/ai-permission-mode.h \
+	$(SRCDIR)/core/ai-interaction.h \
+	$(SRCDIR)/core/ai-interactive.h \
+	$(SRCDIR)/core/ai-approval-store.h \
 	$(SRCDIR)/core/ai-event.h \
 	$(SRCDIR)/core/ai-event-source.h \
 	$(SRCDIR)/core/ai-image-capabilities.h \
@@ -100,6 +105,7 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/view/ai-view-block.h \
 	$(SRCDIR)/view/ai-view-blocks.h \
 	$(SRCDIR)/view/ai-view-tool-block.h \
+	$(SRCDIR)/view/ai-view-plan-block.h \
 	$(SRCDIR)/view/ai-transcript.h \
 	$(SRCDIR)/view/ai-turn-index.h \
 	$(SRCDIR)/view/ai-quote.h \
@@ -241,6 +247,11 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-provider.c \
 	$(SRCDIR)/core/ai-streamable.c \
 	$(SRCDIR)/core/ai-steerable.c \
+	$(SRCDIR)/core/ai-plan.c \
+	$(SRCDIR)/core/ai-permission-mode.c \
+	$(SRCDIR)/core/ai-interaction.c \
+	$(SRCDIR)/core/ai-interactive.c \
+	$(SRCDIR)/core/ai-approval-store.c \
 	$(SRCDIR)/core/ai-event.c \
 	$(SRCDIR)/core/ai-event-source.c \
 	$(SRCDIR)/core/ai-image-capabilities.c \
@@ -278,6 +289,8 @@ LIB_SOURCES = \
 	$(SRCDIR)/view/ai-markup-mermaid.c \
 	$(SRCDIR)/view/ai-lsp.c \
 	$(SRCDIR)/view/ai-view-tool-block.c \
+	$(SRCDIR)/view/ai-view-plan-block.c \
+	$(SRCDIR)/view/ai-interaction-desk.c \
 	$(SRCDIR)/view/ai-tool-preview.c \
 	$(SRCDIR)/view/ai-transcript.c \
 	$(SRCDIR)/view/ai-turn-index.c \
@@ -316,6 +329,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/providers/ai-gemini-client.c \
 	$(SRCDIR)/providers/ai-ollama-client.c \
 	$(SRCDIR)/providers/ai-claude-code-client.c \
+	$(SRCDIR)/providers/ai-claude-interact.c \
 	$(SRCDIR)/providers/ai-claude-tmux-client.c \
 	$(SRCDIR)/providers/ai-opencode-client.c \
 	$(SRCDIR)/providers/ai-grok-build-client.c \

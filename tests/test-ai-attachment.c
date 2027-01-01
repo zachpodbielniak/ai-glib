@@ -170,6 +170,7 @@ test_choose(void)
 	g_assert_cmpint(ai_attachment_choose(text, grok_build), ==, AI_ATTACHMENT_AS_FILE);
 	g_assert_cmpint(ai_attachment_choose(long_text, claude), ==, AI_ATTACHMENT_AS_FILE);
 	g_assert_cmpint(ai_attachment_choose(other, claude), ==, AI_ATTACHMENT_AS_FILE);
+	g_assert_cmpint(ai_attachment_choose(pdf, openai), ==, AI_ATTACHMENT_AS_DOCUMENT);
 	/* Never a document to somebody who would lose it. */
 	g_assert_cmpint(ai_attachment_choose(text, openai), !=, AI_ATTACHMENT_AS_FILE);
 }

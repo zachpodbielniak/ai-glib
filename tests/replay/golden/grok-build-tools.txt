@@ -1,6 +1,7 @@
 # grok-build, constructed
 
 ## events of turn 1
+stream-start
 thinking-delta "Run make."
 text-delta "Build"
 text-delta "ing."

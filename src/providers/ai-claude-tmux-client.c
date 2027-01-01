@@ -2025,6 +2025,16 @@ ai_claude_tmux_client_endpoint_applied(
  */
 static const gchar * const claude_tmux_config_dir_env[] = { "CLAUDE_CONFIG_DIR", NULL };
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow claude_tmux_modes[] = {
+    { AI_PERMISSION_MODE_SUPERVISED, FALSE, "permission-mode", "manual" },
+    { AI_PERMISSION_MODE_ACCEPT_EDITS, FALSE, "permission-mode", "acceptEdits" },
+    { AI_PERMISSION_MODE_AUTO, FALSE, "permission-mode", "auto" },
+    { AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+    { AI_PERMISSION_MODE_PLAN, FALSE, "permission-mode", "plan" },
+    { AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_claude_tmux_client_class_init(AiClaudeTmuxClientClass *klass)
 {
@@ -2036,6 +2046,8 @@ ai_claude_tmux_client_class_init(AiClaudeTmuxClientClass *klass)
     object_class->set_property = ai_claude_tmux_client_set_property;
 
     cli_class->chat_sync           = ai_claude_tmux_client_chat_sync_vfunc;
+    ai_cli_client_class_set_modes(cli_class, claude_tmux_modes, NULL,
+        NULL);
     cli_class->get_executable_path = ai_claude_tmux_client_get_executable_path;
     cli_class->endpoint_applied = ai_claude_tmux_client_endpoint_applied;
     cli_class->endpoint_kinds = claude_tmux_endpoint_kinds;

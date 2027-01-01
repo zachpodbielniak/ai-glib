@@ -1,6 +1,7 @@
 # claude-code, constructed
 
 ## events of turn 1
+stream-start
 status "claude: init"
 text-delta "Noted."
 usage in=12 out=34 cost=-1
@@ -16,6 +17,7 @@ block AiTextContent
 text "Noted."
 
 ## events of turn 2
+stream-start
 status "claude: init"
 text-delta "It is 7."
 usage in=12 out=34 cost=-1

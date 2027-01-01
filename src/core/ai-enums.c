@@ -119,6 +119,7 @@ ai_content_type_get_type(void)
             { AI_CONTENT_TYPE_TOOL_USE, "AI_CONTENT_TYPE_TOOL_USE", "tool_use" },
             { AI_CONTENT_TYPE_TOOL_RESULT, "AI_CONTENT_TYPE_TOOL_RESULT", "tool_result" },
             { AI_CONTENT_TYPE_IMAGE, "AI_CONTENT_TYPE_IMAGE", "image" },
+            { AI_CONTENT_TYPE_DOCUMENT, "AI_CONTENT_TYPE_DOCUMENT", "document" },
             { 0, NULL, NULL }
         };
 
@@ -436,6 +437,8 @@ ai_content_type_to_string(AiContentType content_type)
             return "tool_result";
         case AI_CONTENT_TYPE_IMAGE:
             return "image";
+        case AI_CONTENT_TYPE_DOCUMENT:
+            return "document";
         default:
             return "text";
     }
@@ -472,6 +475,10 @@ ai_content_type_from_string(const gchar *str)
     else if (g_strcmp0(str, "image") == 0 || g_strcmp0(str, "image_url") == 0)
     {
         return AI_CONTENT_TYPE_IMAGE;
+    }
+    else if (g_strcmp0(str, "document") == 0)
+    {
+        return AI_CONTENT_TYPE_DOCUMENT;
     }
 
     return AI_CONTENT_TYPE_TEXT;

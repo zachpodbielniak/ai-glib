@@ -38,6 +38,7 @@
 #include "core/ai-steerable.h"
 #include "core/ai-steerable-private.h"
 #include "core/ai-subprocess-util.h"
+#include "core/ai-utf8-chunks-private.h"
 #include "model/ai-tool-result.h"
 #include "convenience/ai-search-provider.h"
 #include "core/ai-error.h"
@@ -48,6 +49,7 @@
 #include "model/ai-message.h"
 #include "model/ai-response.h"
 #include "model/ai-tool.h"
+#include "model/ai-tool-digest-private.h"
 #include "model/ai-tool-use.h"
 #include "core/ai-http-redirect-private.h"
 
@@ -108,7 +110,8 @@ struct _AiToolExecutor
     AiToolApproval    approval_policy;   /* what DEFAULT resolves to */
     gboolean          stream;            /* prefer chat_stream_async */
 
-    /* Tool names the user answered ALLOW_ALWAYS for, for this run only. */
+    /* Tool names the user answered ALLOW_ALWAYS for, for this run only,
+     * each with the digest of the definition it was given for. */
     GHashTable       *always_allowed;
 
     /* Set when a handler answered DENY_ALL; unwinds the current turn. */
@@ -147,6 +150,7 @@ struct _AiToolExecutor
 
     /* Valid while ::approval-requested is emitted for an agent's call. */
     const gchar      *asking_agent;   /* borrowed */
+    AiToolExecutor   *asking_from;    /* borrowed: whose model called */
     gboolean          asking_background;
 
     /* Where background agents live. NULL means the agent_* tools are not
@@ -165,6 +169,9 @@ struct _AiToolExecutor
     /* Provider calls whose reply has not arrived, abandoned ones
      * included; see ai_tool_executor_get_pending_replies().  Atomic. */
     gint              pending_replies;
+
+    /* `bash` reports what it prints while it runs; see tool_bash_live(). */
+    gboolean          live_output;
 
     AiToolExecutorTurnFunc turn_func;
     gpointer          turn_data;
@@ -197,6 +204,7 @@ enum
     PROP_BRIGADE,
     PROP_FEATURES,
     PROP_MAX_TOOL_RESULT_BYTES,
+    PROP_LIVE_OUTPUT,
     N_PROPS
 };
 
@@ -241,6 +249,46 @@ ai_tool_approval_accumulator(
     return answer == AI_TOOL_APPROVAL_DEFAULT;
 }
 
+/* The digest of the tool now called @name, or NULL when there is none. */
+static gchar *
+executor_dup_tool_digest (AiToolExecutor *self, const gchar *name)
+{
+    GList *iter;
+
+    for (iter = self->tools; iter != NULL; iter = iter->next)
+        if (g_strcmp0 (ai_tool_get_name (iter->data), name) == 0)
+            return ai_tool_dup_digest_internal (iter->data);
+    return NULL;
+}
+
+/*
+ * ALLOW_ALWAYS was said of a tool as it was then.  The one that has the
+ * name now is allowed only while it is the same: @now is its digest, NULL
+ * when it is gone.  An answer for anything else is forgotten.
+ */
+static gboolean
+executor_recall_approval (AiToolExecutor *self, const gchar *name, const gchar *now)
+{
+    const gchar *held;
+
+    if (name == NULL || self->always_allowed == NULL)
+        return FALSE;
+    held = g_hash_table_lookup (self->always_allowed, name);
+    if (held != NULL && g_strcmp0 (held, now) == 0)
+        return TRUE;
+    g_hash_table_remove (self->always_allowed, name);
+    return FALSE;
+}
+
+/* A tool was registered under @name: drop an answer it did not get. */
+static void
+executor_recheck_approval (AiToolExecutor *self, const gchar *name)
+{
+    g_autofree gchar *now = executor_dup_tool_digest (self, name);
+
+    executor_recall_approval (self, name, now);
+}
+
 /*
  * What @self says about a call made by @agent, or by its own model when
  * @agent is NULL.
@@ -256,18 +304,22 @@ static AiToolApproval
 executor_resolve_approval(
     AiToolExecutor *self,
     AiToolUse      *tool_use,
+    AiToolExecutor *from,
     const gchar    *agent,
     gboolean        background
 ){
     const gchar *name = ai_tool_use_get_name(tool_use);
     const gchar *outer_agent;
     gboolean outer_background;
+    AiToolExecutor *outer_from;
     g_autoptr(AiToolExecutor) approver = NULL;
+    g_autofree gchar *digest = NULL;
     gint answer = AI_TOOL_APPROVAL_DEFAULT;
     guint64 span;
 
-    if (name != NULL && self->always_allowed != NULL &&
-        g_hash_table_contains(self->always_allowed, name))
+    digest = self->always_allowed != NULL
+        ? executor_dup_tool_digest(self, name) : NULL;
+    if (executor_recall_approval(self, name, digest))
     {
         return AI_TOOL_APPROVAL_ALLOW;
     }
@@ -276,6 +328,8 @@ executor_resolve_approval(
      * and another agent's question can arrive inside it. */
     outer_agent = self->asking_agent;
     outer_background = self->asking_background;
+    outer_from = self->asking_from;
+    self->asking_from = from;
     self->asking_agent = agent;
     self->asking_background = background;
 
@@ -287,6 +341,7 @@ executor_resolve_approval(
 
     self->asking_agent = outer_agent;
     self->asking_background = outer_background;
+    self->asking_from = outer_from;
 
     if (answer == AI_TOOL_APPROVAL_DEFAULT)
     {
@@ -306,7 +361,7 @@ executor_resolve_approval(
     }
 
     return executor_resolve_approval(
-        approver, tool_use, agent != NULL ? agent : self->agent_label,
+        approver, tool_use, from, agent != NULL ? agent : self->agent_label,
         background || self->agent_background);
 }
 
@@ -325,21 +380,32 @@ ai_tool_executor_ask_approval(
     AiToolUse      *tool_use
 ){
     const gchar *name = ai_tool_use_get_name(tool_use);
+    g_autofree gchar *digest = NULL;
+    g_autofree gchar *now = NULL;
     gint answer;
 
-    answer = executor_resolve_approval(self, tool_use, NULL, FALSE);
+    /* Taken before anybody is asked: it is what they are asked about. */
+    digest = executor_dup_tool_digest(self, name);
+    answer = executor_resolve_approval(self, tool_use, self, NULL, FALSE);
+
+    /* A handler runs a loop while somebody reads.  A tool replaced in it
+     * is not the one they said yes to. */
+    now = executor_dup_tool_digest(self, name);
+    if (g_strcmp0(digest, now) != 0 && answer != AI_TOOL_APPROVAL_DENY_ALL)
+        return AI_TOOL_APPROVAL_DENY;
 
     /* Remembered by the executor whose model asked: consent for one
      * agent's work is not consent for its parent's. */
-    if (answer == AI_TOOL_APPROVAL_ALLOW_ALWAYS && name != NULL)
+    if (answer == AI_TOOL_APPROVAL_ALLOW_ALWAYS && digest != NULL)
     {
         if (self->always_allowed == NULL)
         {
             self->always_allowed =
-                g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+                g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
         }
 
-        g_hash_table_add(self->always_allowed, g_strdup(name));
+        g_hash_table_replace(self->always_allowed, g_strdup(name),
+                             g_steal_pointer(&digest));
     }
 
     return (AiToolApproval)answer;
@@ -1283,6 +1349,172 @@ cap_tool_result (gchar *text, guint max)
     return capped;
 }
 
+/*
+ * One live command.  A worker reads its pipe; the calling thread turns
+ * its own loop and reports what came.  @lock covers @fresh, @scheduled
+ * and nothing else: the rest belongs to one side at a time.
+ */
+typedef struct
+{
+    gint           ref_count;     /* atomic */
+    GMainContext  *context;
+    AiToolExecutor *executor;     /* borrowed; the caller waits for done */
+    gchar         *tool_use_id;
+    GSubprocess   *proc;
+    GCancellable  *cancellable;
+
+    GMutex         lock;
+    GString       *fresh;         /* not reported yet; its end, bounded */
+    gboolean       scheduled;
+
+    AiUtf8Chunks   chunks;        /* worker */
+    GByteArray    *all;           /* worker, then the caller */
+    GError        *error;
+    gboolean       done;          /* caller's side */
+} LiveCommand;
+
+static void
+live_command_unref (gpointer data)
+{
+    LiveCommand *live = data;
+
+    if (!g_atomic_int_dec_and_test (&live->ref_count))
+        return;
+    g_main_context_unref (live->context);
+    g_free (live->tool_use_id);
+    g_object_unref (live->proc);
+    g_clear_object (&live->cancellable);
+    g_mutex_clear (&live->lock);
+    g_string_free (live->fresh, TRUE);
+    g_byte_array_unref (live->all);
+    g_clear_error (&live->error);
+    g_free (live);
+}
+
+/* On the run's loop: what was printed since the last time. */
+static gboolean
+live_command_report (gpointer user_data)
+{
+    LiveCommand *live = user_data;
+    g_autofree gchar *text = NULL;
+
+    g_mutex_lock (&live->lock);
+    text = g_strdup (live->fresh->str);
+    g_string_truncate (live->fresh, 0);
+    live->scheduled = FALSE;
+    g_mutex_unlock (&live->lock);
+
+    if (text[0] != '\0' && !live->done)
+    {
+        g_autoptr(AiEvent) event =
+            ai_event_new_tool_output_delta (live->tool_use_id, text, NULL);
+
+        ai_event_source_emit (AI_EVENT_SOURCE (live->executor), event);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean
+live_command_finished (gpointer user_data)
+{
+    LiveCommand *live = user_data;
+
+    live_command_report (live);
+    live->done = TRUE;
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer
+live_command_read (gpointer user_data)
+{
+    LiveCommand *live = user_data;
+    GInputStream *pipe = g_subprocess_get_stdout_pipe (live->proc);
+    g_autoptr(GSource) done = NULL;
+    gchar buffer[4096];
+    gssize got;
+
+    while ((got = g_input_stream_read (pipe, buffer, sizeof buffer,
+                                       live->cancellable, &live->error)) > 0)
+    {
+        g_autofree gchar *text =
+            ai_utf8_chunks_push (&live->chunks, buffer, (gsize) got);
+        gboolean wake;
+
+        g_byte_array_append (live->all, (const guint8 *) buffer, (guint) got);
+
+        /* One report is under way at most, so a command that floods its
+         * output is shown as fast as the loop draws and no faster. */
+        g_mutex_lock (&live->lock);
+        ai_utf8_append_tail (live->fresh, text, AI_EVENT_TOOL_OUTPUT_MAX);
+        wake = !live->scheduled;
+        live->scheduled = TRUE;
+        g_mutex_unlock (&live->lock);
+        if (wake)
+        {
+            g_autoptr(GSource) source = g_timeout_source_new (50);
+
+            g_atomic_int_inc (&live->ref_count);
+            g_source_set_callback (source, live_command_report, live,
+                                   live_command_unref);
+            g_source_attach (source, live->context);
+        }
+    }
+
+    /* Cancelled, or the pipe broke: nothing of it is left running. */
+    if (got < 0)
+        ai_subprocess_kill_tree (live->proc, 0);
+    g_subprocess_wait (live->proc, NULL, NULL);
+
+    /* Attached, never invoked: it must run on the run's own thread. */
+    done = g_idle_source_new ();
+    g_source_set_priority (done, G_PRIORITY_DEFAULT);
+    g_source_set_callback (done, live_command_finished, live,
+                           live_command_unref);
+    g_source_attach (done, live->context);
+    return NULL;
+}
+
+/*
+ * ai_subprocess_communicate_bounded() for a command somebody is watching:
+ * the same output and the same errors, reported as it comes, with this
+ * thread's loop turning while it runs.
+ */
+static gboolean
+tool_bash_live (
+    AiToolExecutor  *self,
+    AiToolUse       *tool_use,
+    GSubprocess     *proc,
+    GCancellable    *cancellable,
+    GBytes         **out,
+    GError         **error
+){
+    g_autoptr(AiToolExecutor) alive = g_object_ref (self);
+    LiveCommand *live = g_new0 (LiveCommand, 1);
+    gboolean ok;
+
+    live->ref_count = 2;   /* this call, and the worker */
+    live->context = g_main_context_ref_thread_default ();
+    live->executor = self;
+    live->tool_use_id = g_strdup (ai_tool_use_get_id (tool_use));
+    live->proc = g_object_ref (proc);
+    live->cancellable = cancellable != NULL ? g_object_ref (cancellable) : NULL;
+    live->fresh = g_string_new (NULL);
+    live->all = g_byte_array_new ();
+    g_mutex_init (&live->lock);
+
+    g_thread_unref (g_thread_new ("ai-bash", live_command_read, live));
+    while (!live->done)
+        g_main_context_iteration (live->context, TRUE);
+
+    ok = live->error == NULL;
+    if (ok)
+        *out = g_bytes_new (live->all->data, live->all->len);
+    else
+        g_propagate_error (error, g_steal_pointer (&live->error));
+    live_command_unref (live);
+    return ok;
+}
+
 static gchar *
 tool_bash (
     AiToolExecutor  *self,
@@ -1326,11 +1558,15 @@ tool_bash (
     if (proc == NULL)
         return NULL;
 
-    if (!ai_subprocess_communicate_bounded (proc, NULL, 0, cancellable,
-                                           &out, NULL, &comm_error))
+    if (self != NULL && self->live_output
+        && g_main_context_is_owner (g_main_context_get_thread_default ())
+        ? !tool_bash_live (self, tool_use, proc, cancellable, &out, &comm_error)
+        : !ai_subprocess_communicate_bounded (proc, NULL, 0, cancellable,
+                                              &out, NULL, &comm_error))
     {
         /* Preserve the tool's existing cancellation error domain. */
-        if (g_error_matches (comm_error, AI_ERROR, AI_ERROR_CANCELLED))
+        if (g_error_matches (comm_error, AI_ERROR, AI_ERROR_CANCELLED) ||
+            g_error_matches (comm_error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
             g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_CANCELLED,
                                  "bash: command cancelled");
         else
@@ -3683,6 +3919,26 @@ run_parent_tool (
     return ai_tool_executor_execute (parent, tool_use, cancellable, error);
 }
 
+AiToolExecutor *
+ai_tool_executor_dup_asking_internal (AiToolExecutor *self, const gchar *name)
+{
+    AiToolExecutor *at = g_object_ref (self->asking_from != NULL
+                                       ? self->asking_from : self);
+
+    for (;;)
+    {
+        CallbackEntry  *entry = g_hash_table_lookup (at->callbacks, name);
+        AiToolExecutor *parent = NULL;
+
+        if (entry != NULL && entry->fn == run_parent_tool)
+            parent = g_weak_ref_get (entry->user_data);
+        if (parent == NULL)
+            return at;
+        g_object_unref (at);
+        at = parent;
+    }
+}
+
 /* Take @name off the list and out of the callbacks. */
 static void
 executor_remove_tool (AiToolExecutor *self, const gchar *name)
@@ -3690,6 +3946,8 @@ executor_remove_tool (AiToolExecutor *self, const gchar *name)
     GList *iter;
 
     g_hash_table_remove (self->callbacks, name);
+    /* "Allow always" was for the tool that was here. */
+    executor_recall_approval (self, name, NULL);
 
     for (iter = self->tools; iter != NULL; iter = iter->next)
     {
@@ -5419,6 +5677,27 @@ ai_tool_executor_class_init (AiToolExecutorClass *klass)
                            0, G_MAXUINT, 64 * 1024,
                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+    /**
+     * AiToolExecutor:live-output:
+     *
+     * Whether `bash` reports what it prints while it runs, as
+     * %AI_EVENT_TOOL_OUTPUT_DELTA, and lets the main loop go on meanwhile.
+     *
+     * Off, a command holds the loop its run is on until it is done, as it
+     * always has. On, the loop keeps turning while it waits, so the host's
+     * own callbacks run in the middle of a tool call: turn it on where
+     * that is expected. #AiConversation does. Only a run driven by the
+     * loop it is called on can do it; anything else runs the command the
+     * old way.
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_LIVE_OUTPUT] =
+        g_param_spec_boolean ("live-output", "Live output",
+                              "Report what bash prints while it runs",
+                              FALSE,
+                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
     g_object_class_install_properties (object_class, N_PROPS, properties);
 
     /**
@@ -5511,6 +5790,9 @@ ai_tool_executor_get_property (
         case PROP_MAX_TOOL_RESULT_BYTES:
             g_value_set_uint (value, self->max_tool_result_bytes);
             break;
+        case PROP_LIVE_OUTPUT:
+            g_value_set_boolean (value, self->live_output);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
             break;
@@ -5551,6 +5833,9 @@ ai_tool_executor_set_property (
             break;
         case PROP_MAX_TOOL_RESULT_BYTES:
             self->max_tool_result_bytes = g_value_get_uint (value);
+            break;
+        case PROP_LIVE_OUTPUT:
+            self->live_output = g_value_get_boolean (value);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -6789,6 +7074,8 @@ ai_tool_executor_register_callback (
         self->tools = g_list_append (self->tools, g_object_ref (tool));
     }
 
+    /* Forgets "allow always" when the name now means something else. */
+    executor_recheck_approval (self, name);
     executor_tell_agents (self, name, tool);
 }
 

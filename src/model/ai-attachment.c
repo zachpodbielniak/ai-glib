@@ -35,6 +35,9 @@
 #include "model/ai-image-content.h"
 #include "model/ai-text-content.h"
 #include "providers/ai-claude-client.h"
+#include "providers/ai-gemini-client.h"
+#include "providers/ai-openai-client.h"
+#include "providers/ai-openai-compatible-client.h"
 
 /* A file past this is not read, only pointed at. */
 #define MAX_READ (G_GINT64_CONSTANT(50) * 1024 * 1024)
@@ -549,13 +552,15 @@ ai_attachment_dup_description(AiAttachment *self)
 
 /*
  * The providers whose request builder writes an AiDocumentContent. One that
- * is not here would leave a document out of the message and say nothing, so
+ * is not here sends a PDF as a note that there was one, so
  * a class is added with its serialiser and not before.
  */
 static gboolean
 takes_documents(AiProvider *provider)
 {
-	return AI_IS_CLAUDE_CLIENT(provider);
+	/* An OpenAI-compatible server may not take the file part. */
+	return AI_IS_CLAUDE_CLIENT(provider) || AI_IS_GEMINI_CLIENT(provider) ||
+	       (AI_IS_OPENAI_CLIENT(provider) && !AI_IS_OPENAI_COMPATIBLE_CLIENT(provider));
 }
 
 /**

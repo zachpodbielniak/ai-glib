@@ -119,6 +119,7 @@ GType ai_stop_reason_get_type(void);
  * @AI_CONTENT_TYPE_TOOL_USE: Tool use request
  * @AI_CONTENT_TYPE_TOOL_RESULT: Tool result
  * @AI_CONTENT_TYPE_IMAGE: Image content
+ * @AI_CONTENT_TYPE_DOCUMENT: a PDF or a text file (since 0.32.0)
  *
  * Enumeration of content block types.
  */
@@ -127,7 +128,8 @@ typedef enum
     AI_CONTENT_TYPE_TEXT = 0,
     AI_CONTENT_TYPE_TOOL_USE,
     AI_CONTENT_TYPE_TOOL_RESULT,
-    AI_CONTENT_TYPE_IMAGE
+    AI_CONTENT_TYPE_IMAGE,
+    AI_CONTENT_TYPE_DOCUMENT
 } AiContentType;
 
 GType ai_content_type_get_type(void);

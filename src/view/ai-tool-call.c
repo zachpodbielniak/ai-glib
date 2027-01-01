@@ -11,8 +11,12 @@
 
 #include <string.h>
 
+#include "core/ai-utf8-chunks-private.h"
 #include "view/ai-tool-call.h"
 #include "view/ai-tool-style.h"
+
+/* How much of a running call's output is kept to show. */
+#define LIVE_OUTPUT_MAX (16384)
 
 struct _AiToolCall
 {
@@ -33,6 +37,9 @@ struct _AiToolCall
 
     gint64           started_us;
     gint64           finished_us;
+
+    /* The end of what it has printed so far; NULL once it has a result. */
+    GString         *live;
 };
 
 G_DEFINE_TYPE(AiToolCall, ai_tool_call, G_TYPE_OBJECT)
@@ -49,6 +56,8 @@ ai_tool_call_finalize(GObject *object)
     g_clear_pointer(&self->result, g_free);
     g_clear_pointer(&self->target, g_free);
     g_clear_object(&self->tool_use);
+    if (self->live != NULL)
+        g_string_free(self->live, TRUE);
 
     G_OBJECT_CLASS(ai_tool_call_parent_class)->finalize(object);
 }
@@ -510,6 +519,54 @@ ai_tool_call_get_result(AiToolCall *self)
 }
 
 /**
+ * ai_tool_call_append_output:
+ * @self: an #AiToolCall
+ * @text: a piece of what it is printing
+ *
+ * Adds to what a running call has printed.  Only the last 16 KiB are kept,
+ * and ai_tool_call_finish() drops them for the result.  A call that has
+ * finished already takes no more.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_tool_call_append_output(
+    AiToolCall  *self,
+    const gchar *text
+){
+    g_autofree gchar *valid = NULL;
+
+    g_return_if_fail(AI_IS_TOOL_CALL(self));
+
+    if (text == NULL || text[0] == '\0' ||
+        (self->state != AI_TOOL_CALL_PENDING &&
+         self->state != AI_TOOL_CALL_RUNNING))
+        return;
+    self->state = AI_TOOL_CALL_RUNNING;
+    if (self->live == NULL)
+        self->live = g_string_new(NULL);
+    valid = g_utf8_make_valid(text, -1);
+    ai_utf8_append_tail(self->live, valid, LIVE_OUTPUT_MAX);
+}
+
+/**
+ * ai_tool_call_get_live_output:
+ * @self: an #AiToolCall
+ *
+ * Returns: (transfer none) (nullable): the end of what it has printed so
+ *   far; %NULL when it has printed nothing, or is done
+ *
+ * Since: 0.32.0
+ */
+const gchar *
+ai_tool_call_get_live_output(AiToolCall *self)
+{
+    g_return_val_if_fail(AI_IS_TOOL_CALL(self), NULL);
+
+    return self->live != NULL ? self->live->str : NULL;
+}
+
+/**
  * ai_tool_call_get_is_error:
  * @self: an #AiToolCall
  *
@@ -539,6 +596,11 @@ ai_tool_call_finish(
     g_return_if_fail(AI_IS_TOOL_CALL(self));
 
     self->finished_us = g_get_monotonic_time();
+
+    /* The result is the whole of it; the live view was only its end. */
+    if (self->live != NULL)
+        g_string_free(self->live, TRUE);
+    self->live = NULL;
 
     if (result != NULL)
     {

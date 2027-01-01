@@ -1716,6 +1716,18 @@ ai_trace_note_spawned(
 }
 
 void
+ai_trace_note_reused(GObject *client)
+{
+	g_autoptr(AiTrace) trace = trace_current();
+
+	if (trace == NULL)
+		return;
+	if (trace_state_of(client) != NULL)
+		g_object_set_qdata(client, trace_state_quark(), NULL);
+	trace_request_open(trace, client, g_get_monotonic_time());
+}
+
+void
 ai_trace_note_stream_over(GObject *client, const GError *error)
 {
 	TraceState *state = trace_state_of(client);

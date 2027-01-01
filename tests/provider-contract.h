@@ -63,6 +63,7 @@ typedef enum
 	CONTRACT_DEADLINE,
 	CONTRACT_DISPOSE,
 	CONTRACT_HEARTBEAT,
+	CONTRACT_APPROVAL,
 	CONTRACT_N_SCENARIOS
 } ContractScenario;
 
@@ -70,7 +71,7 @@ static const gchar *const contract_names[CONTRACT_N_SCENARIOS] = {
 	"answer", "start-first", "same-text", "tool", "parallel-tools", "thinking",
 	"usage", "error-exit-0", "auth", "rate-limit", "session-limit",
 	"cancel-before", "cancel-during", "death", "cut-line", "no-newline",
-	"two-turns", "unknown-event", "deadline", "dispose", "heartbeat"
+	"two-turns", "unknown-event", "deadline", "dispose", "heartbeat", "approval"
 };
 
 typedef enum { CONTRACT_MEETS, CONTRACT_NOT, CONTRACT_DEFECT } ContractVerdict;
@@ -109,6 +110,24 @@ typedef struct
 	gboolean     http;
 	ContractRow  rows[CONTRACT_N_SCENARIOS];
 } ContractProvider;
+
+/*
+ * How a provider asks a person in the middle of a turn.  One with no row
+ * here has to say by itself that it cannot, and why.
+ */
+typedef struct
+{
+	const gchar *label;
+	const gchar *open;       /* NULL: as the provider's */
+	const gchar *ask;        /* asks to run "ls" in a shell */
+	const gchar *allowed;    /* in the answer to it, when allowed */
+	const gchar *denied;
+	const gchar *cancelled;  /* closed without an answer */
+} ContractAsk;
+
+/* Set by a main() whose providers can ask, before contract_main(). */
+static const ContractAsk *contract_asks = NULL;
+static guint contract_n_asks = 0;
 
 typedef struct
 {
@@ -706,6 +725,112 @@ contract_fails_with(Contract *fx, const gchar *peer, gint code)
 	g_assert_cmpuint(fx->answers, ==, 1);
 }
 
+/* What a person does about a request: each in turn. */
+typedef struct
+{
+	guint asked;
+	guint how;     /* 0 allow, 1 deny, 2 close */
+} ContractPerson;
+
+typedef struct
+{
+	AiInteraction *interaction;
+	guint          how;
+} ContractAnswer;
+
+static gboolean
+on_contract_answer(gpointer data)
+{
+	ContractAnswer *answer = data;
+
+	if (answer->how == 0)
+		g_assert_true(ai_interaction_allow(answer->interaction,
+			AI_INTERACTION_CHOICE_ALLOW_ONCE, NULL));
+	else if (answer->how == 1)
+		g_assert_true(ai_interaction_deny(answer->interaction, NULL, NULL));
+	else
+		g_assert_true(ai_interaction_cancel(answer->interaction, NULL));
+	g_object_unref(answer->interaction);
+	g_free(answer);
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+on_contract_ask(AiInteractive *client, AiInteraction *interaction, gpointer data)
+{
+	ContractPerson *person = data;
+	ContractAnswer *answer = g_new0(ContractAnswer, 1);
+
+	(void)client;
+	person->asked++;
+	g_assert_cmpint(ai_interaction_get_kind(interaction), ==, AI_INTERACTION_PERMISSION);
+	g_assert_cmpstr(ai_interaction_get_command(interaction), ==, "ls");
+	g_assert_cmpstr(ai_interaction_get_title(interaction), !=, "");
+	answer->interaction = g_object_ref(interaction);
+	answer->how = person->how;
+	g_timeout_add(20, on_contract_answer, answer);
+	return TRUE;
+}
+
+/* Asked, allowed, denied, closed: the engine hears each in its own words. */
+static void
+contract_approval(Contract *fx)
+{
+	const ContractProvider *p = fx->provider;
+	const ContractAsk *ask = NULL;
+	const gchar *heard[3];
+	g_autofree gchar *path = NULL;
+	ContractPerson person = { 0, 0 };
+	guint i;
+
+	for (i = 0; i < contract_n_asks; i++)
+		if (g_str_equal(contract_asks[i].label, p->label))
+			ask = &contract_asks[i];
+	if (ask == NULL)
+	{
+		if (!p->http)
+		{
+			g_assert_false(ai_interactive_can_ask(AI_INTERACTIVE(fx->client),
+				AI_INTERACTION_PERMISSION));
+			g_assert_nonnull(ai_interactive_get_refusal(AI_INTERACTIVE(fx->client)));
+		}
+		g_test_skip(p->http ? "its tools run in AiConversation, which asks for them"
+		            : ai_interactive_get_refusal(AI_INTERACTIVE(fx->client)));
+		return;
+	}
+
+	heard[0] = ask->allowed;
+	heard[1] = ask->denied;
+	heard[2] = ask->cancelled;
+	path = g_build_filename(fx->dir, "heard", NULL);
+	g_assert_true(ai_interactive_can_ask(AI_INTERACTIVE(fx->client),
+		AI_INTERACTION_PERMISSION));
+	g_signal_connect(fx->client, "interaction", G_CALLBACK(on_contract_ask), &person);
+	for (person.how = 0; person.how < G_N_ELEMENTS(heard); person.how++)
+	{
+		g_autofree gchar *said = NULL;
+		g_autofree gchar *wanted = g_strdup(heard[person.how]);
+
+		g_strdelimit(wanted, "'", '"');
+		contract_peer(fx, ask->open != NULL ? ask->open : p->open, ask->ask,
+		              "take\n", p->text, p->close);
+		contract_turn(fx, TRUE);
+		contract_assert_hello(fx);
+		g_assert_cmpuint(person.asked, ==, person.how + 1);
+		g_assert_true(g_file_get_contents(path, &said, NULL, NULL));
+		g_assert_nonnull(strstr(said, wanted));
+		/* A no is never written as a yes. */
+		if (person.how > 0)
+		{
+			g_autofree gchar *yes = g_strdup(heard[0]);
+
+			g_strdelimit(yes, "'", '"');
+			g_assert_null(strstr(said, yes));
+		}
+		g_unlink(path);
+	}
+}
+
 static void
 contract_run(Contract *fx, ContractScenario scenario)
 {
@@ -961,6 +1086,10 @@ contract_run(Contract *fx, ContractScenario scenario)
 		g_assert_cmpuint(fx->beats, >=, 8);
 		break;
 	}
+
+	case CONTRACT_APPROVAL:
+		contract_approval(fx);
+		break;
 
 	case CONTRACT_N_SCENARIOS:
 	default:

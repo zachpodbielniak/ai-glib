@@ -330,6 +330,8 @@ tool_render(AiViewBlock *block)
         ai_rendered_text_append(out, "\n", AI_STYLE_DEFAULT);
         render_call_line(call, out);
 		if (self->show_previews) _ai_tool_preview_append(call, out, ai_view_block_get_expanded(block));
+		/* Opened by hand, a running call shows what it is printing. */
+		else _ai_tool_preview_append_live(call, out, TRUE);
     }
 
     return out;
