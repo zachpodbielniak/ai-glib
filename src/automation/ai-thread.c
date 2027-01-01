@@ -569,6 +569,33 @@ ai_thread_peek(const gchar *store, const gchar *id, gint64 now_us, GError **erro
 	return g_steal_pointer(&record);
 }
 
+/*
+ * Whether something in @items will move the thread on by itself. Waiting
+ * for an approval, a message does not: it is next, after the answer.
+ */
+static gboolean
+items_move_it(GList *items, AiThreadRecord *record)
+{
+	g_autofree gchar *kind = NULL;
+	GList            *l;
+
+	if (ai_thread_record_get_state(record) != AI_THREAD_STATE_WAITING)
+		return items != NULL;
+
+	g_object_get(record, "waiting-kind", &kind, NULL);
+
+	for (l = items; l != NULL; l = l->next)
+	{
+		AiThreadItem *item = l->data;
+
+		if (item->kind == AI_THREAD_POST_ANSWER || item->kind == AI_THREAD_POST_STOP ||
+		    (item->kind == AI_THREAD_POST_SEND && g_strcmp0(kind, "question") == 0))
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
 /**
  * ai_thread_wait:
  * @store: (nullable): the store, or %NULL for the default
@@ -593,25 +620,28 @@ ai_thread_wait(const gchar *store, const gchar *id, gint64 timeout_ms, GCancella
 		g_autoptr(AiThreadRecord) record = NULL;
 		gint64                    now = g_get_monotonic_time();
 		AiThreadState             state;
-		gboolean                  empty;
+		GList                    *items;
+		gboolean                  moves;
 
 		if (g_cancellable_set_error_if_cancelled(cancellable, error))
 			return NULL;
 
 		/* Before the record, for the reason ai_thread_peek() gives: an
 		 * unread message or answer means this is not its last word. */
-		empty = inbox_is_empty(store, id);
+		items = check_id(id, NULL) ? ai_thread_read_inbox(store, id, NULL) : NULL;
 		record = ai_thread_peek(store, id, g_get_real_time(), error);
+		moves = record != NULL && items_move_it(items, record);
+		g_list_free_full(items, (GDestroyNotify)ai_thread_item_free);
 
 		if (record == NULL)
 			return NULL;
 
 		state = ai_thread_record_get_state(record);
 
-		if (empty && state != AI_THREAD_STATE_WORKING && state != AI_THREAD_STATE_QUEUED)
+		if (!moves && state != AI_THREAD_STATE_WORKING && state != AI_THREAD_STATE_QUEUED)
 			return g_steal_pointer(&record);
 
-		if (empty || ai_thread_is_running(store, id))
+		if (!moves || ai_thread_is_running(store, id))
 			unread_since = 0;
 		else if (unread_since == 0)
 			unread_since = now;

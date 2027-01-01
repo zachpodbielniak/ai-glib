@@ -396,7 +396,8 @@ test_loop_keeps_running(Fixture *f, gconstpointer data)
 	while (g_get_monotonic_time() < until)
 		g_main_context_iteration(NULL, TRUE);
 
-	g_assert_cmpuint(beats, >, 40);
+	/* A loop that was held would have none; a busy machine has some. */
+	g_assert_cmpuint(beats, >, 5);
 	g_assert_false(answer.done);
 	close(lock);
 

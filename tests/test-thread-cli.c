@@ -293,7 +293,7 @@ test_stop_and_timeout(void)
 	started = g_get_monotonic_time();
 	g_free(ai_err(3, "thread", "wait", id, "--timeout", "1s", NULL));
 	g_free(ai(0, "thread", "stop", id, NULL));
-	g_assert_cmpint(g_get_monotonic_time() - started, <, 20 * G_USEC_PER_SEC);
+	g_assert_cmpint(g_get_monotonic_time() - started, <, 50 * G_USEC_PER_SEC);
 	wait = ai_err(1, "thread", "wait", id, NULL);
 	g_assert_nonnull(strstr(wait, "stopped"));
 

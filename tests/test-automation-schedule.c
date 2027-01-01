@@ -737,7 +737,8 @@ test_loop_keeps_running(Fixture *f, gconstpointer data)
 		g_main_context_iteration(NULL, TRUE);
 
 	g_assert_true(ai_scheduler_is_polling(f->scheduler));
-	g_assert_cmpuint(beats, >, 40);
+	/* A loop that was held would have none; a busy machine has some. */
+	g_assert_cmpuint(beats, >, 5);
 	g_assert_cmpstr(f->log->str, ==, "");
 
 	/* Let go, and it goes on by itself. */

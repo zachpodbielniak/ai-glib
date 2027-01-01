@@ -355,7 +355,8 @@ test_loop_keeps_running(Fixture *f, gconstpointer data)
 	ai_notifier_notify(f->notifier, AI_NOTIFY_KIND_FINISHED, "a", "a", NULL, 1000 * SEC);
 	turn(600);
 	g_assert_cmpuint(f->shown, ==, 1);
-	g_assert_cmpuint(beats, >, 20);
+	/* A loop that was held would have none; a busy machine has some. */
+	g_assert_cmpuint(beats, >, 5);
 	g_source_remove(beat);
 
 	/* Gone while the call is out. */

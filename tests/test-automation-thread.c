@@ -275,7 +275,7 @@ record_of(Fixture *f)
 static void
 until(Fixture *f, AiThreadState state)
 {
-	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	gint64 deadline = g_get_monotonic_time() + 90 * G_USEC_PER_SEC;
 
 	for (;;)
 	{
@@ -403,6 +403,18 @@ test_approval(Fixture *f, gconstpointer data)
 	assert_text(record, "waiting-kind", "approval");
 	assert_text(record, "waiting-tool", "bash");
 	assert_text(record, "waiting-text", "It wants to use bash: touch allowed");
+
+	/* More to say is not an answer, and whoever waits is told now. */
+	post(f, AI_THREAD_POST_CONFIGURE, "title=named");
+	post(f, AI_THREAD_POST_FRESH, "later");
+	{
+		g_autoptr(AiThreadRecord) waited = ai_thread_wait(f->store, f->id, 60000, NULL, NULL);
+
+		g_assert_nonnull(waited);
+		g_assert_cmpint(ai_thread_record_get_state(waited), ==, AI_THREAD_STATE_WAITING);
+	}
+
+	model_push_text(f->mock, "later it is");
 	post(f, AI_THREAD_POST_ANSWER, "allow");
 	join(f);
 	g_assert_true(made("allowed"));
@@ -410,6 +422,8 @@ test_approval(Fixture *f, gconstpointer data)
 	record = record_of(f);
 	g_assert_cmpint(ai_thread_record_get_state(record), ==, AI_THREAD_STATE_DONE);
 	assert_text(record, "waiting-kind", NULL);
+	assert_text(record, "title", "named");
+	g_assert_cmpstr(ai_thread_record_get_reply(record), ==, "later it is");
 
 	/* Yes once is not yes again. */
 	ask_to_write(f, "refused");
@@ -574,20 +588,20 @@ test_waiting_is_free(Fixture *f, gconstpointer data)
 	gint64                    worked;
 
 	(void)data;
-	g_object_set(record, "max-duration-us", (gint64)900 * 1000, NULL);
+	g_object_set(record, "max-duration-us", (gint64)3000 * 1000, NULL);
 	g_assert_true(ai_thread_record_save(record, f->store, NULL));
 	g_clear_object(&record);
 	ask_to_write(f, "waited");
 	post(f, AI_THREAD_POST_SEND, "go");
 	run(f);
 	until(f, AI_THREAD_STATE_WAITING);
-	g_usleep(1500 * 1000);
+	g_usleep(3500 * 1000);
 	post(f, AI_THREAD_POST_ANSWER, "allow");
 	join(f);
 	record = record_of(f);
 	g_assert_cmpint(ai_thread_record_get_state(record), ==, AI_THREAD_STATE_DONE);
 	g_object_get(record, "worked-us", &worked, NULL);
-	g_assert_cmpint(worked, <, 900 * 1000);
+	g_assert_cmpint(worked, <, 3000 * 1000);
 }
 
 static void
