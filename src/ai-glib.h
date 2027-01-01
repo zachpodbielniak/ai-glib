@@ -179,4 +179,6 @@
 #include "voice/ai-livekit-transport.h"
 #include "voice/ai-local-audio-transport.h"
 #include "voice/ai-voiceprint-identifier.h"
+#include "store/ai-thread.h"
+#include "store/ai-thread-store.h"
 #undef AI_GLIB_INSIDE

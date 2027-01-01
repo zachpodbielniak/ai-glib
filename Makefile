@@ -300,6 +300,8 @@ LIB_SOURCES = \
 	$(SRCDIR)/bench/ai-benchmark-suite.c \
 	$(SRCDIR)/bench/ai-benchmark-output.c
 
+PUBLIC_HEADERS += $(filter-out %-private.h,$(wildcard $(SRCDIR)/store/*.h))
+LIB_SOURCES += $(wildcard $(SRCDIR)/store/*.c)
 PUBLIC_HEADERS += $(filter-out %-private.h,$(wildcard $(SRCDIR)/voice/*.h))
 LIB_SOURCES += $(wildcard $(SRCDIR)/voice/*.c)
 

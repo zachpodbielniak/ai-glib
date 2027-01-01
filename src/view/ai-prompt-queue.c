@@ -3,8 +3,11 @@
 #include <string.h>
 #include "view/ai-prompt-queue.h"
 #include "core/ai-error.h"
+#include "core/ai-json-util.h"
+#include "store/ai-store-private.h"
 
 typedef struct {
+	gchar *id;	/* set once the entry has been serialised */
 	gchar *text;
 	GList *images;
 	gboolean separate;
@@ -25,6 +28,7 @@ static void
 prompt_free(gpointer data)
 {
 	Prompt *prompt = data;
+	g_free(prompt->id);
 	g_free(prompt->text);
 	g_list_free_full(prompt->images, g_object_unref);
 	g_free(prompt);
@@ -289,6 +293,9 @@ ai_prompt_queue_replace(AiPromptQueue *self, guint index, const gchar *text,
 	}
 	if (!ai_prompt_queue_push(check, text, prompt->images, separate, error)) return FALSE;
 	copy = g_strdup(text);
+	/* Different words are a different entry: a saved queue merges by entry,
+	 * and the old one must not come back beside the edit. */
+	g_clear_pointer(&prompt->id, g_free);
 	g_free(prompt->text);
 	prompt->text = g_steal_pointer(&copy);
 	prompt->separate = separate || prompt->images != NULL;
@@ -340,4 +347,112 @@ ai_prompt_queue_set_paused(AiPromptQueue *self, gboolean paused)
 	if (self->paused == !!paused) return;
 	self->paused = !!paused;
 	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_PAUSED]);
+}
+
+/**
+ * ai_prompt_queue_to_json:
+ * @self: a queue
+ * @out_files: (out) (optional) (transfer full) (element-type utf8 GLib.Bytes):
+ *   the attachments' bytes, keyed by the name the JSON refers to them by
+ *
+ * What is pending, for a caller that outlives this process.
+ *
+ * Attachments are named, not embedded: the bytes come back in @out_files for
+ * the caller to write beside its record, on a thread of its own. Nothing is
+ * read or written here. An attachment over 20 MiB is marked omitted. Every
+ * entry has an id that stays the same from one call to the next, so two
+ * processes saving one queue can tell a sent entry from an unseen one.
+ *
+ * Returns: (transfer full): an object for ai_prompt_queue_load_json()
+ */
+JsonNode *
+ai_prompt_queue_to_json(AiPromptQueue *self, GHashTable **out_files)
+{
+	g_autoptr(GHashTable) files = NULL;
+	JsonObject *object;
+	JsonArray *entries;
+	JsonNode *node;
+	GList *l;
+
+	g_return_val_if_fail(AI_IS_PROMPT_QUEUE(self), NULL);
+
+	files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+		(GDestroyNotify)g_bytes_unref);
+	entries = json_array_new();
+
+	for (l = self->pending.head; l != NULL; l = l->next) {
+		Prompt *prompt = l->data;
+		JsonObject *entry = json_object_new();
+
+		if (prompt->id == NULL)
+			prompt->id = g_uuid_string_random();
+		json_object_set_string_member(entry, "id", prompt->id);
+		json_object_set_string_member(entry, "text", prompt->text);
+		json_object_set_boolean_member(entry, "separate", prompt->separate);
+		if (prompt->images != NULL)
+			json_object_set_array_member(entry, "images",
+				ai_store_images_to_json(prompt->images, files));
+		json_array_add_object_element(entries, entry);
+	}
+
+	object = json_object_new();
+	json_object_set_int_member(object, "version", 1);
+	json_object_set_array_member(object, "entries", entries);
+	node = json_node_new(JSON_NODE_OBJECT);
+	json_node_take_object(node, object);
+	if (out_files != NULL)
+		*out_files = g_steal_pointer(&files);
+	return node;
+}
+
+/**
+ * ai_prompt_queue_load_json:
+ * @self: a queue
+ * @node: what ai_prompt_queue_to_json() returned
+ * @files: (nullable) (element-type utf8 GLib.Bytes): the attachments' bytes
+ *   by name
+ *
+ * Adds saved entries to the end of the queue, and pauses it.
+ *
+ * Paused, because the turn these were waiting for ended with the process
+ * that held them: nobody has decided that they should be sent now. Show
+ * them and call ai_prompt_queue_set_paused() when somebody says so.
+ *
+ * An entry that is not valid is skipped. An attachment with no bytes is
+ * dropped, and the entry with it when it had no words.
+ *
+ * Returns: how many entries were added
+ */
+guint
+ai_prompt_queue_load_json(AiPromptQueue *self, JsonNode *node, GHashTable *files)
+{
+	JsonArray *entries;
+	guint added = 0;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_PROMPT_QUEUE(self), 0);
+
+	entries = ai_json_get_array(node != NULL && JSON_NODE_HOLDS_OBJECT(node)
+		? json_node_get_object(node) : NULL, "entries");
+
+	for (i = 0; entries != NULL && i < json_array_get_length(entries); i++) {
+		JsonObject *entry = ai_json_array_get_object(entries, i);
+		g_autoptr(GError) error = NULL;
+		GList *images = ai_store_images_from_json(
+			ai_json_get_array(entry, "images"), files);
+
+		if (ai_prompt_queue_push(self, ai_json_get_string(entry, "text", NULL),
+		    images, ai_json_get_boolean(entry, "separate", FALSE), &error)) {
+			Prompt *prompt = g_queue_peek_tail(&self->pending);
+
+			prompt->id = g_strdup(ai_json_get_string(entry, "id", NULL));
+			added++;
+		} else
+			g_debug("prompt queue: skipping a saved entry: %s", error->message);
+		g_list_free_full(images, g_object_unref);
+	}
+
+	if (added > 0)
+		ai_prompt_queue_set_paused(self, TRUE);
+	return added;
 }
