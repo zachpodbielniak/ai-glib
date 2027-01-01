@@ -32,7 +32,7 @@
 #include <libsoup/soup.h>
 
 #include "automation/ai-automation-private.h"
-#include "automation/ai-webhooks.h"
+#include "automation/ai-webhooks-private.h"
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
 
@@ -860,6 +860,12 @@ on_request(SoupServer *server, SoupServerMessage *message, const char *path, GHa
 	g_task_run_in_thread(task, delivery_thread);
 }
 
+void
+ai_webhooks_set_local(AiWebhooks *self, gboolean local)
+{
+	self->local = local;
+}
+
 /**
  * ai_webhooks_start:
  * @self: a server
@@ -892,8 +898,8 @@ ai_webhooks_start(AiWebhooks *self, GError **error)
 		}
 	}
 
-	self->local = address == NULL ||
-		g_inet_address_get_is_loopback(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address)));
+	ai_webhooks_set_local(self, address == NULL ||
+		g_inet_address_get_is_loopback(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))));
 	self->server = soup_server_new("server-header", "ai-glib", NULL);
 	soup_server_add_early_handler(self->server, NULL, on_headers, self, NULL);
 	soup_server_add_handler(self->server, NULL, on_request, self, NULL);

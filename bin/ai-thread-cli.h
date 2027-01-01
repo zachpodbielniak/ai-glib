@@ -600,6 +600,17 @@ thread_cli_dispatch(gint argc, gchar **argv)
 	g_autofree gchar         *text = NULL;
 	const gchar              *id;
 	gboolean                  sends;
+	static const gchar *const VERBS[] = {
+		"start", "send", "wait", "show", "list", "configure", "answer", "settle", "reopen", "stop", "rm",
+		"run-detached", NULL
+	};
+
+	/* Before the id is looked up, or a typo blames the id. */
+	if (!g_strv_contains(VERBS, verb))
+	{
+		g_printerr("ai: `ai thread %s` is not a command. See `ai thread --help`.\n", verb);
+		return AUTOMATION_EXIT_USAGE;
+	}
 
 	if (g_str_equal(verb, "start"))
 		return thread_cli_start(argc - 2, argv + 2);
@@ -612,7 +623,7 @@ thread_cli_dispatch(gint argc, gchar **argv)
 	if (argc != (sends ? 4 : 3))
 	{
 		g_printerr("ai: `ai thread %s` %s. See `ai thread --help`.\n", verb,
-		           sends ? "needs an id and a text (quote it)" : "needs one id, or is not a command");
+		           sends ? "needs an id and a text (quote it)" : "needs one id");
 		return AUTOMATION_EXIT_USAGE;
 	}
 
@@ -691,7 +702,7 @@ thread_cli_dispatch(gint argc, gchar **argv)
 	if (g_str_equal(verb, "stop"))
 		return thread_cli_stop(id);
 
-	if (g_str_equal(verb, "rm"))
+	/* rm */
 	{
 		g_autofree gchar *notice = NULL;
 
@@ -699,11 +710,9 @@ thread_cli_dispatch(gint argc, gchar **argv)
 			return automation_cli_fail(error);
 
 		g_print("Thread %.8s deleted.%s%s\n", id, notice != NULL ? " " : "", notice != NULL ? notice : "");
-		return AUTOMATION_EXIT_DONE;
 	}
 
-	g_printerr("ai: `ai thread %s` is not a command. See `ai thread --help`.\n", verb);
-	return AUTOMATION_EXIT_USAGE;
+	return AUTOMATION_EXIT_DONE;
 }
 
 static gint

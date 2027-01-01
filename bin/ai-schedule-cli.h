@@ -892,6 +892,16 @@ schedule_cli_dispatch(gint argc, gchar **argv)
 	g_autoptr(GError)      error = NULL;
 	gint64                 now = g_get_real_time();
 	const gchar           *id = NULL;
+	static const gchar *const VERBS[] = {
+		"add", "list", "show", "edit", "pause", "resume", "now", "next", "history", "hook", "rm", "run", "units", NULL
+	};
+
+	/* Before the id is looked up, or a typo blames the id. */
+	if (!g_strv_contains(VERBS, verb))
+	{
+		g_printerr("ai: `ai schedule %s` is not a command. See `ai schedule --help`.\n", verb);
+		return AUTOMATION_EXIT_USAGE;
+	}
 
 	if (g_str_equal(verb, "add"))
 		return schedule_cli_add(scheduler, argc - 2, argv + 2);
@@ -907,8 +917,9 @@ schedule_cli_dispatch(gint argc, gchar **argv)
 
 	if (argc != (g_str_equal(verb, "hook") ? 4 : 3))
 	{
-		g_printerr("ai: `ai schedule %s` needs %s, or is not a command. See `ai schedule --help`.\n", verb,
-		           g_str_equal(verb, "hook") ? "an id and enable, show, disable or deliveries" : "one id");
+		g_printerr("ai: `ai schedule %s` needs %s. See `ai schedule --help`.\n", verb,
+		           g_str_equal(verb, "hook") ? "an id and enable, show, disable or deliveries"
+		           : g_str_equal(verb, "list") || g_str_equal(verb, "units") ? "no argument" : "one id");
 		return AUTOMATION_EXIT_USAGE;
 	}
 
@@ -962,17 +973,12 @@ schedule_cli_dispatch(gint argc, gchar **argv)
 		g_print("Schedule %s will run as soon as it is free.\n", id);
 		schedule_cli_say_runner(scheduler);
 	}
-	else if (g_str_equal(verb, "rm"))
+	else
 	{
 		if (!ai_scheduler_remove(scheduler, id, &error))
 			return automation_cli_fail(error);
 
 		g_print("Schedule %s deleted.\n", id);
-	}
-	else
-	{
-		g_printerr("ai: `ai schedule %s` is not a command. See `ai schedule --help`.\n", verb);
-		return AUTOMATION_EXIT_USAGE;
 	}
 
 	return AUTOMATION_EXIT_DONE;

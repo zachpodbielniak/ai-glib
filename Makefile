@@ -612,6 +612,7 @@ $(OUTDIR)/tests/test-linked-work-tui: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-cli-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-tui-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-loop-cli: $(BIN_BINARIES)
+$(OUTDIR)/tests/test-thread-cli: $(BIN_BINARIES)
 
 #
 # Every SoupMessage is built by ai_http_message_new*() and every
