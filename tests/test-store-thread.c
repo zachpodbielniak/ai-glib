@@ -11,6 +11,7 @@
 
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <glib/gstdio.h>
 
@@ -458,6 +459,40 @@ test_truncated(Box *box, gconstpointer data)
 		again = load(box, "cut");
 		g_assert_cmpuint(ai_thread_get_damaged(again), ==, 0);
 	}
+}
+
+/* The conversation was written and then the record could not be: trying
+ * again does not say everything twice. */
+static void
+test_half_saved(Box *box, gconstpointer data)
+{
+	g_autoptr(AiThread) thread = ai_thread_new("half");
+	g_autoptr(AiThread) back = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *directory = ai_thread_store_get_directory(box->store);
+
+	if (geteuid() == 0)
+	{
+		g_test_skip("root writes anywhere");
+		return;
+	}
+
+	ai_thread_append_text_block(thread, AI_VIEW_BLOCK_TURN, "one", 1);
+	save(box, thread);
+	ai_thread_append_text_block(thread, AI_VIEW_BLOCK_TEXT, "two", 2);
+	ai_thread_set_field(thread, "branch", "b");
+
+	/* No new file can be made here, and adding to one still works. */
+	g_assert_cmpint(g_chmod(directory, 0500), ==, 0);
+	g_assert_false(ai_thread_store_save(box->store, thread, NULL, &error));
+	g_assert_nonnull(error);
+	g_assert_cmpint(g_chmod(directory, 0700), ==, 0);
+	g_assert_true(ai_thread_get_dirty(thread));
+	save(box, thread);
+
+	back = load(box, "half");
+	g_assert_cmpuint(ai_thread_get_n_blocks(back), ==, 2);
+	g_assert_cmpstr(ai_thread_get_field(back, "branch"), ==, "b");
 }
 
 static void
@@ -982,6 +1017,7 @@ main(int argc, char **argv)
 	CASE("merge", test_merge);
 	CASE("split", test_split);
 	CASE("truncated", test_truncated);
+	CASE("half-saved", test_half_saved);
 	CASE("lifecycle", test_lifecycle);
 	CASE("titles", test_titles);
 	CASE("fork", test_fork);

@@ -375,6 +375,7 @@ write_locked(const gchar *directory, AiThreadJob *job, GError **error)
 		g_free(job->generation);
 		job->generation = g_steal_pointer(&token);
 		job->size = (goffset)text->len;
+		job->lines_done = TRUE;
 	}
 	else if (job->lines->len > 0)
 	{
@@ -399,6 +400,7 @@ write_locked(const gchar *directory, AiThreadJob *job, GError **error)
 		/* Somebody else's lines are in there too: remember that what is
 		 * held here is not what is there. */
 		job->size = known ? now : -1;
+		job->lines_done = TRUE;
 	}
 
 	merged = theirs != NULL

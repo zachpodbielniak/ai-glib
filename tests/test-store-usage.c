@@ -299,7 +299,7 @@ test_conventions(void)
 static void
 on_import(GObject *source, GAsyncResult *result, gpointer user_data)
 {
-	*(gint *)user_data = ai_usage_ledger_import_finish(AI_USAGE_LEDGER(source),
+	*(gint *)user_data = ai_usage_ledger_import_client_finish(AI_USAGE_LEDGER(source),
 	                                                   result, NULL);
 }
 

@@ -202,7 +202,7 @@ ai_usage_ledger_import_client_async(
 );
 
 gint
-ai_usage_ledger_import_finish(
+ai_usage_ledger_import_client_finish(
 	AiUsageLedger  *self,
 	GAsyncResult   *result,
 	GError        **error

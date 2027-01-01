@@ -2018,12 +2018,24 @@ ai_thread_finish_save(AiThread *self, AiThreadJob *job)
 	job->applied = TRUE;
 	g_clear_pointer(&self->job, ai_thread_job_unref);
 
-	if (job->merged == NULL)
+	/* A disk can fill up between the two files: what was said is then on it,
+	 * and must not be added a second time. */
+	if (job->merged != NULL || (job->lines_done && job->new_id == NULL))
 	{
-		/* Nothing was written, so everything still has to be. */
-		self->rewrite = self->rewrite || job->rewrite;
-		return;
+		g_free(self->generation);
+		self->generation = g_strdup(job->generation);
+		self->size = job->size;
+
+		if (!self->rewrite)
+			self->n_saved = MIN(job->n_entries, self->entries->len);
 	}
+	else
+	{
+		self->rewrite = self->rewrite || job->rewrite;
+	}
+
+	if (job->merged == NULL)
+		return;
 
 	/* What was changed while the worker ran is ours against what it wrote. */
 	next = ai_store_json_merge(job->data, self->data, job->merged);
@@ -2031,12 +2043,6 @@ ai_thread_finish_save(AiThread *self, AiThreadJob *job)
 	self->data = next;
 	g_clear_pointer(&self->base, json_node_unref);
 	self->base = g_steal_pointer(&job->merged);
-	g_free(self->generation);
-	self->generation = g_strdup(job->generation);
-	self->size = job->size;
-
-	if (!self->rewrite)
-		self->n_saved = MIN(job->n_entries, self->entries->len);
 
 	if (job->new_id != NULL)
 	{

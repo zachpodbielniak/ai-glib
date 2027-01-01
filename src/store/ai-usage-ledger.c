@@ -1816,7 +1816,7 @@ import_worker(GTask *task, gpointer source, gpointer data,
  * @user_data: data for @callback
  *
  * As ai_usage_ledger_import(), without blocking. End it with
- * ai_usage_ledger_import_finish().
+ * ai_usage_ledger_import_client_finish().
  */
 void
 ai_usage_ledger_import_client_async(
@@ -1850,7 +1850,7 @@ ai_usage_ledger_import_client_async(
 }
 
 /**
- * ai_usage_ledger_import_finish:
+ * ai_usage_ledger_import_client_finish:
  * @self: a ledger
  * @result: the result given to the callback
  * @error: return location for a #GError
@@ -1858,7 +1858,7 @@ ai_usage_ledger_import_client_async(
  * Returns: how many requests were new, or -1 on error
  */
 gint
-ai_usage_ledger_import_finish(
+ai_usage_ledger_import_client_finish(
 	AiUsageLedger  *self,
 	GAsyncResult   *result,
 	GError        **error

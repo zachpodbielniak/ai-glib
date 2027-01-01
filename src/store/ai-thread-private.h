@@ -48,6 +48,7 @@ typedef struct
 	JsonNode      *merged;
 	gchar         *new_id;       /* when the record had to be split off */
 	gboolean       skipped;      /* @only_if_new, and it was not */
+	gboolean       lines_done;   /* even if the record then failed */
 	GError        *error;
 } AiThreadJob;
 
