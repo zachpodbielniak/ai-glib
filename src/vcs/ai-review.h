@@ -33,6 +33,7 @@ gboolean         ai_review_comment_get_is_outdated(AiReviewComment *self);
 G_DECLARE_FINAL_TYPE(AiReview, ai_review, AI, REVIEW, GObject)
 
 AiReview        *ai_review_new(const gchar *id);
+AiReview        *ai_review_copy(AiReview *self);
 
 const gchar     *ai_review_get_id(AiReview *self);
 const gchar     *ai_review_get_summary(AiReview *self);

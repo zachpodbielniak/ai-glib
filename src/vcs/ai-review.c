@@ -328,6 +328,42 @@ ai_review_new(const gchar *id)
 }
 
 /**
+ * ai_review_copy:
+ * @self: a review
+ *
+ * For a worker, which must not read a review somebody is still writing.
+ *
+ * Returns: (transfer full): the same comments in objects of their own
+ */
+AiReview *
+ai_review_copy(AiReview *self)
+{
+	AiReview *copy;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_REVIEW(self), NULL);
+	copy = g_object_new(AI_TYPE_REVIEW, "id", self->id, "directory", self->directory, "summary", self->summary, NULL);
+	for (i = 0; i < self->comments->len; i++)
+	{
+		const AiReviewComment *from = g_ptr_array_index(self->comments, i);
+		AiReviewComment *to = g_object_new(AI_TYPE_REVIEW_COMMENT, NULL);
+
+		to->id = g_strdup(from->id);
+		to->path = g_strdup(from->path);
+		to->side = from->side;
+		to->start = from->start;
+		to->end = from->end;
+		to->body = g_strdup(from->body);
+		to->quoted = g_strdup(from->quoted);
+		to->before = g_strdup(from->before);
+		to->after = g_strdup(from->after);
+		to->outdated = from->outdated;
+		g_ptr_array_add(copy->comments, to);
+	}
+	return copy;
+}
+
+/**
  * ai_review_get_id:
  * @self: a review
  *
