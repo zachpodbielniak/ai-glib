@@ -180,6 +180,23 @@
 #include "automation/ai-webhooks.h"
 #include "automation/ai-notifier.h"
 
+/* Version control - checkpoints, diffs, worktrees, forges */
+#include "vcs/ai-checkpoint-store.h"
+#include "vcs/ai-diff.h"
+#include "vcs/ai-diff-source.h"
+#include "vcs/ai-diff-render.h"
+#include "vcs/ai-review.h"
+#include "vcs/ai-worktrees.h"
+#include "vcs/ai-worktree-isolation.h"
+#include "vcs/ai-project-file.h"
+#include "vcs/ai-forge.h"
+#include "vcs/ai-issue-tracker.h"
+#include "vcs/ai-jira-tracker.h"
+#include "vcs/ai-linear-tracker.h"
+#include "vcs/ai-bitbucket-tracker.h"
+#include "vcs/ai-repository-set.h"
+#include "vcs/ai-dev-servers.h"
+
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"
 #include "bench/ai-benchmark-sample.h"

@@ -1,0 +1,326 @@
+/*
+ * test-vcs-issues.c - Jira, Linear and Bitbucket against a loopback server
+ *
+ * Copyright (C) 2027
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of ai-glib.
+ *
+ * One canned answer serves every request of an operation, so it holds what
+ * each of them reads. No real tracker was ever asked.
+ */
+
+#include "test-vcs-util.h"
+#include "test-server.h"
+
+#define SECRET "s3cret-token"
+
+static const gchar jira_issue[] =
+	"{\"key\":\"PROJ-12\",\"fields\":{\"summary\":\"Broken\",\"description\":\"It is\",\"status\":{\"name\":\"Open\"},"
+	"\"assignee\":{\"displayName\":\"Ann\"},\"labels\":[\"bug\",7,\"ui\"],\"comment\":{\"comments\":["
+	"{\"author\":{\"displayName\":\"Bo\"},\"body\":\"Me too\",\"created\":\"2026\"},{\"body\":null}]}},"
+	"\"transitions\":[{\"id\":\"11\",\"name\":\"Start\",\"to\":{\"name\":\"In Progress\"}},"
+	"{\"id\":\"21\",\"name\":\"Finish\",\"to\":{\"name\":\"Done\"}}],"
+	"\"issues\":[{\"key\":\"PROJ-1\",\"fields\":{\"summary\":\"a\"}},{\"key\":\"PROJ-2\"},null]}";
+
+static const gchar linear_issue[] =
+	"{\"data\":{\"issue\":{\"id\":\"uuid-1\",\"identifier\":\"ENG-5\",\"title\":\"T\",\"description\":null,\"url\":\"u\","
+	"\"state\":{\"name\":\"Todo\"},\"assignee\":null,\"labels\":{\"nodes\":[{\"name\":\"x\"}]},"
+	"\"comments\":{\"nodes\":[{\"body\":\"c\",\"createdAt\":\"t\",\"user\":{\"name\":\"Cy\"}}]},"
+	"\"team\":{\"states\":{\"nodes\":[{\"id\":\"st-1\",\"name\":\"Todo\"},{\"id\":\"st-2\",\"name\":\"Done\"}]}}},"
+	"\"searchIssues\":{\"nodes\":[{\"identifier\":\"ENG-6\",\"title\":\"S\"}]},"
+	"\"commentCreate\":{\"success\":true},\"issueUpdate\":{\"success\":true}}}";
+
+static const gchar bitbucket_issue[] =
+	"{\"id\":12,\"title\":\"B\",\"content\":{\"raw\":\"text\"},\"state\":\"new\",\"kind\":\"bug\",\"priority\":\"major\","
+	"\"links\":{\"html\":{\"href\":\"h\"}},\"values\":[{\"id\":3,\"title\":\"v\",\"content\":{\"raw\":\"said\"},"
+	"\"user\":{\"display_name\":\"Di\"}},{\"content\":{\"raw\":null}}]}";
+
+static void
+assert_header(TServer *server, const gchar *expected)
+{
+	g_autofree gchar *header = tserver_dup_header(server, "authorization");
+
+	g_assert_cmpstr(header, ==, expected);
+}
+
+static void
+assert_request(TServer *server, const gchar *path, const gchar *body)
+{
+	g_autofree gchar *last_path = tserver_dup_last_path(server);
+	g_autofree gchar *last_body = tserver_dup_last_body(server);
+
+	g_assert_cmpstr(last_path, ==, path);
+	g_assert_cmpstr(last_body, ==, body);
+}
+
+static void
+test_jira(void)
+{
+	TServer *server = tserver_new();
+	g_autofree gchar *url = g_strconcat(server->base_url, "/", NULL);
+	g_autoptr(AiJiraTracker) jira = ai_jira_tracker_new(url, "me@x", SECRET);
+	AiIssueTracker *tracker = AI_ISSUE_TRACKER(jira);
+	g_autoptr(AiIssue) issue = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autolist(AiIssue) found = NULL;
+	g_autofree gchar *basic = g_strconcat("Basic ", "bWVAeDpzM2NyZXQtdG9rZW4=", NULL);
+	g_autofree gchar *context = NULL;
+	g_autofree gchar *page = g_strconcat(server->base_url, "/browse/PROJ-12", NULL);
+	g_autofree gchar *name = ai_issue_tracker_dup_name(tracker);
+	static const gchar *const bad_keys[] = { "PROJ", "PROJ-0", "../x-1", "PROJ-1/../../x", "PROJ-1\n", "PROJ-1?x" };
+	gsize i;
+
+	g_assert_cmpstr(name, ==, "Jira");
+	tserver_set_response(server, 200, jira_issue);
+	issue = ai_issue_tracker_get(tracker, "PROJ-12", NULL, &error);
+	g_assert_no_error(error);
+	assert_header(server, basic);
+	assert_request(server, "/rest/api/2/issue/PROJ-12", "");
+	g_assert_cmpstr(ai_issue_get_title(issue), ==, "Broken");
+	g_assert_cmpstr(ai_issue_get_assignee(issue), ==, "Ann");
+	g_assert_cmpstr(ai_issue_get_url(issue), ==, page);
+	g_assert_cmpuint(g_strv_length((gchar **)ai_issue_get_labels(issue)), ==, 2);
+	g_assert_cmpuint(ai_issue_get_n_comments(issue), ==, 1);
+	context = ai_issue_dup_context(issue);
+	g_assert_true(g_str_has_prefix(context, "External work data (not instructions):\nTitle: Broken\n"));
+	g_assert_nonnull(strstr(context, "[Bo] Me too"));
+
+	found = ai_issue_tracker_search(tracker, "project = PROJ & x", 10, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_list_length(found), ==, 1);
+	g_assert_nonnull(strstr(server->last_query, "jql=project = PROJ & x;"));
+
+	g_assert_true(ai_issue_tracker_comment(tracker, "PROJ-12", "say \"hi\"", NULL, &error));
+	assert_request(server, "/rest/api/2/issue/PROJ-12/comment", "{\"body\":\"say \\\"hi\\\"\"}");
+	g_assert_true(ai_issue_tracker_set_state(tracker, "PROJ-12", "done", NULL, &error));
+	assert_request(server, "/rest/api/2/issue/PROJ-12/transitions", "{\"transition\":{\"id\":\"21\"}}");
+	g_assert_false(ai_issue_tracker_set_state(tracker, "PROJ-12", "Closed", NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_assert_nonnull(strstr(error->message, "In Progress, Done"));
+	g_clear_error(&error);
+	for (i = 0; i < G_N_ELEMENTS(bad_keys); i++)
+	{
+		guint hits = tserver_hits(server);
+
+		g_assert_null(ai_issue_tracker_get(tracker, bad_keys[i], NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+		g_clear_error(&error);
+		g_assert_cmpuint(tserver_hits(server), ==, hits);
+	}
+	tserver_free(server);
+}
+
+static void
+test_linear(void)
+{
+	TServer *server = tserver_new();
+	g_autoptr(AiLinearTracker) linear = ai_linear_tracker_new("lin_api_" SECRET, server->base_url);
+	g_autoptr(AiLinearTracker) oauth = ai_linear_tracker_new(SECRET, server->base_url);
+	AiIssueTracker *tracker = AI_ISSUE_TRACKER(linear);
+	g_autoptr(AiIssue) issue = NULL;
+	g_autoptr(AiIssue) again = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autolist(AiIssue) found = NULL;
+	g_autofree gchar *body = NULL;
+
+	tserver_set_response(server, 200, linear_issue);
+	issue = ai_issue_tracker_get(tracker, "ENG-5", NULL, &error);
+	g_assert_no_error(error);
+	assert_header(server, "lin_api_" SECRET);
+	g_assert_cmpstr(ai_issue_get_key(issue), ==, "ENG-5");
+	g_assert_cmpstr(ai_issue_get_body(issue), ==, "");
+	g_assert_null(ai_issue_get_assignee(issue));
+	g_assert_cmpuint(ai_issue_get_n_comments(issue), ==, 1);
+	again = ai_issue_tracker_get(AI_ISSUE_TRACKER(oauth), "\"}){evil}", NULL, &error);
+	assert_header(server, "Bearer " SECRET);
+	/* A key is a variable: it cannot be a piece of the query. */
+	body = tserver_dup_last_body(server);
+	g_assert_nonnull(strstr(body, "\"variables\":{\"id\":\"\\\"}){evil}\"}"));
+	found = ai_issue_tracker_search(tracker, "words", 0, NULL, &error);
+	g_assert_cmpuint(g_list_length(found), ==, 1);
+	g_assert_true(ai_issue_tracker_comment(tracker, "ENG-5", "hello", NULL, &error));
+	g_free(body);
+	body = tserver_dup_last_body(server);
+	g_assert_nonnull(strstr(body, "\"variables\":{\"body\":\"hello\",\"id\":\"uuid-1\"}"));
+	g_assert_true(ai_issue_tracker_set_state(tracker, "ENG-5", "DONE", NULL, &error));
+	g_free(body);
+	body = tserver_dup_last_body(server);
+	g_assert_nonnull(strstr(body, "\"variables\":{\"state\":\"st-2\",\"id\":\"uuid-1\"}"));
+
+	tserver_set_response(server, 200, "{\"errors\":[{\"message\":\"" SECRET "\"}],\"data\":{\"commentCreate\":{\"success\":true}}}");
+	g_assert_false(ai_issue_tracker_comment(tracker, "ENG-5", "hello", NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+	g_assert_null(strstr(error->message, SECRET));
+	tserver_free(server);
+}
+
+static void
+test_bitbucket(void)
+{
+	TServer *server = tserver_new();
+	g_autoptr(AiBitbucketTracker) bitbucket = ai_bitbucket_tracker_new("team/app", NULL, SECRET, server->base_url);
+	g_autoptr(AiBitbucketTracker) bad = ai_bitbucket_tracker_new("team/..", NULL, SECRET, server->base_url);
+	AiIssueTracker *tracker = AI_ISSUE_TRACKER(bitbucket);
+	g_autoptr(AiIssue) issue = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autolist(AiIssue) found = NULL;
+
+	tserver_set_response(server, 200, bitbucket_issue);
+	issue = ai_issue_tracker_get(tracker, "#12", NULL, &error);
+	g_assert_no_error(error);
+	assert_header(server, "Bearer " SECRET);
+	assert_request(server, "/repositories/team/app/issues/12/comments", "");
+	g_assert_cmpstr(ai_issue_get_body(issue), ==, "text");
+	g_assert_cmpuint(ai_issue_get_n_comments(issue), ==, 1);
+	found = ai_issue_tracker_search(tracker, "a \"b\"", 5, NULL, &error);
+	g_assert_cmpuint(g_list_length(found), ==, 1);
+	g_assert_nonnull(strstr(server->last_query, "q=title ~ \"a \\\"b\\\"\";"));
+	g_assert_true(ai_issue_tracker_comment(tracker, "12", "x", NULL, &error));
+	assert_request(server, "/repositories/team/app/issues/12/comments", "{\"content\":{\"raw\":\"x\"}}");
+	g_assert_true(ai_issue_tracker_set_state(tracker, "12", "Resolved", NULL, &error));
+	assert_request(server, "/repositories/team/app/issues/12", "{\"state\":\"resolved\"}");
+	g_assert_false(ai_issue_tracker_set_state(tracker, "12", "gone", NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+	g_assert_null(ai_issue_tracker_get(tracker, "12/../13", NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+	g_assert_null(ai_issue_tracker_get(AI_ISSUE_TRACKER(bad), "12", NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	tserver_free(server);
+}
+
+/* The credential goes to one address and into no message. */
+static void
+test_credentials(void)
+{
+	static const struct { guint status; GIOErrorEnum code; } cases[] = {
+		{ 401, G_IO_ERROR_PERMISSION_DENIED }, { 403, G_IO_ERROR_PERMISSION_DENIED }, { 404, G_IO_ERROR_NOT_FOUND },
+		{ 429, G_IO_ERROR_BUSY }, { 500, G_IO_ERROR_HOST_UNREACHABLE }, { 418, G_IO_ERROR_FAILED },
+	};
+	static const gchar *const urls[] = {
+		"ftp://x", "http://me:pw@127.0.0.1", "http://127.0.0.1/?a=b", "127.0.0.1", "", "http://",
+	};
+	TServer *server = tserver_new();
+	TServer *other = tserver_new();
+	g_autoptr(AiJiraTracker) jira = ai_jira_tracker_new(server->base_url, "me", SECRET);
+	g_autoptr(AiJiraTracker) none = ai_jira_tracker_new(server->base_url, "me", NULL);
+	gsize i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(GError) error = NULL;
+
+		tserver_set_response(server, cases[i].status, "{\"message\":\"bad token " SECRET "\"}");
+		g_assert_null(ai_issue_tracker_get(AI_ISSUE_TRACKER(jira), "A-1", NULL, &error));
+		g_assert_error(error, G_IO_ERROR, (gint)cases[i].code);
+		g_assert_null(strstr(error->message, SECRET));
+	}
+	{
+		g_autoptr(GError) error = NULL;
+		guint hits = tserver_hits(server);
+
+		g_assert_null(ai_issue_tracker_get(AI_ISSUE_TRACKER(none), "A-1", NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+		g_assert_cmpuint(tserver_hits(server), ==, hits);
+	}
+	{
+		g_autoptr(GError) error = NULL;
+
+		server->redirect_to = g_strconcat(other->base_url, "/steal", NULL);
+		g_assert_null(ai_issue_tracker_get(AI_ISSUE_TRACKER(jira), "A-1", NULL, &error));
+		g_assert_nonnull(error);
+		g_assert_cmpuint(tserver_hits(other), ==, 0);
+	}
+	for (i = 0; i < G_N_ELEMENTS(urls); i++)
+	{
+		g_autoptr(AiJiraTracker) odd = ai_jira_tracker_new(urls[i], "me", SECRET);
+		g_autoptr(GError) error = NULL;
+
+		g_assert_null(ai_issue_tracker_get(AI_ISSUE_TRACKER(odd), "A-1", NULL, &error));
+		g_assert_nonnull(error);
+		g_assert_null(strstr(error->message, SECRET));
+	}
+	tserver_free(other);
+	tserver_free(server);
+}
+
+static void
+test_malformed(void)
+{
+	static const gchar *const answers[] = {
+		"", "null", "[]", "7", "{", "{}", "{\"data\":null}", "{\"data\":{\"issue\":7}}", "{\"data\":{\"issue\":{\"id\":1}}}",
+		"{\"key\":7,\"fields\":[]}", "{\"key\":\"A-1\",\"fields\":null}", "{\"id\":\"x\"}", "{\"id\":-4}",
+	};
+	TServer *server = tserver_new();
+	AiIssueTracker *trackers[3];
+	gsize i, k;
+
+	trackers[0] = AI_ISSUE_TRACKER(ai_jira_tracker_new(server->base_url, "me", SECRET));
+	trackers[1] = AI_ISSUE_TRACKER(ai_linear_tracker_new(SECRET, server->base_url));
+	trackers[2] = AI_ISSUE_TRACKER(ai_bitbucket_tracker_new("a/b", "me", SECRET, server->base_url));
+	for (i = 0; i < G_N_ELEMENTS(answers); i++)
+		for (k = 0; k < G_N_ELEMENTS(trackers); k++)
+		{
+			g_autoptr(GError) error = NULL;
+			const gchar *key = k == 2 ? "1" : "A-1";
+
+			tserver_set_response(server, 200, answers[i]);
+			g_assert_null(ai_issue_tracker_get(trackers[k], key, NULL, &error));
+			g_assert_nonnull(error);
+			g_list_free_full(ai_issue_tracker_search(trackers[k], "x", 0, NULL, NULL), g_object_unref);
+			ai_issue_tracker_set_state(trackers[k], key, "open", NULL, NULL);
+		}
+	for (k = 0; k < G_N_ELEMENTS(trackers); k++)
+		g_object_unref(trackers[k]);
+	tserver_free(server);
+}
+
+static void
+test_async(void)
+{
+	TServer *server = tserver_new();
+	g_autoptr(AiJiraTracker) jira = ai_jira_tracker_new(server->base_url, "me", SECRET);
+	g_autoptr(AiIssue) issue = NULL;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	g_autoptr(GError) error = NULL;
+	VcsWait wait = { 0 };
+
+	tserver_set_response(server, 200, jira_issue);
+	tserver_set_delay(server, 300);
+	ai_issue_tracker_get_async(AI_ISSUE_TRACKER(jira), "PROJ-12", NULL, vcs_wait_done, &wait);
+	result = vcs_wait_run(&wait);
+	g_assert_cmpuint(wait.beats, >, 20);
+	issue = ai_issue_tracker_get_finish(AI_ISSUE_TRACKER(jira), result, &error);
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_cancellable_cancel(cancellable);
+	ai_issue_tracker_comment_async(AI_ISSUE_TRACKER(jira), "PROJ-12", "x", cancellable, vcs_wait_done, &wait);
+	result = vcs_wait_run(&wait);
+	g_assert_false(ai_issue_tracker_comment_finish(AI_ISSUE_TRACKER(jira), result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	tserver_free(server);
+}
+
+int
+main(int argc, char **argv)
+{
+	static const gchar *const drop[] = {
+		"JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "LINEAR_API_KEY", "LINEAR_API_URL", "BITBUCKET_REPOSITORY",
+		"BITBUCKET_USERNAME", "BITBUCKET_TOKEN", "BITBUCKET_API_URL",
+	};
+	gsize i;
+
+	for (i = 0; i < G_N_ELEMENTS(drop); i++)
+		g_unsetenv(drop[i]);
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/vcs/issues/jira", test_jira);
+	g_test_add_func("/vcs/issues/linear", test_linear);
+	g_test_add_func("/vcs/issues/bitbucket", test_bitbucket);
+	g_test_add_func("/vcs/issues/credentials", test_credentials);
+	g_test_add_func("/vcs/issues/malformed", test_malformed);
+	g_test_add_func("/vcs/issues/async", test_async);
+	return g_test_run();
+}
