@@ -41,8 +41,9 @@ static void
 test_theme_names(void)
 {
 	static const gchar *const EXPECTED[] = {
-		"catppuccin-mocha", "catppuccin-latte", "nord", "terminal",
-		"monochrome"
+		"catppuccin-mocha", "catppuccin-latte", "nord", "gruvbox-dark",
+		"dracula", "tokyo-night", "solarized-dark", "solarized-light",
+		"christmas-dark", "christmas-light", "terminal", "monochrome"
 	};
 	guint i;
 

@@ -81,6 +81,7 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/core/ai-tool-endpoint-consumer.h \
 	$(SRCDIR)/core/ai-mcp-config.h \
 	$(SRCDIR)/core/ai-prompt-scorer.h \
+	$(SRCDIR)/core/ai-user-theme.h \
 	$(SRCDIR)/view/ai-style.h \
 	$(SRCDIR)/view/ai-markup-doc.h \
 	$(SRCDIR)/view/ai-tool-call.h \
@@ -212,6 +213,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-mcp-config.c \
 	$(SRCDIR)/core/ai-config-text.c \
 	$(SRCDIR)/core/ai-prompt-scorer.c \
+	$(SRCDIR)/core/ai-user-theme.c \
 	$(SRCDIR)/view/ai-style.c \
 	$(SRCDIR)/view/ai-tool-call.c \
 	$(SRCDIR)/view/ai-tool-style.c \
@@ -815,6 +817,8 @@ ifneq ($(wildcard $(OUTDIR)/bin/ai-gui),)
 	install -m 644 $(DATADIR)/org.copyleft.AiGlib.Gui.desktop \
 		$(DESTDIR)$(PREFIX)/share/applications/
 endif
+	install -d $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes
+	install -m 644 $(wildcard $(DATADIR)/themes/*.yaml) $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes/
 	install -d $(DESTDIR)$(LIBDIR)
 	install -d $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	install -d $(DESTDIR)$(PKGCONFIGDIR)
@@ -852,6 +856,7 @@ uninstall:
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
 	rm -f $(DESTDIR)$(PREFIX)/bin/ai-gui
+	rm -rf $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/org.copyleft.AiGlib.Gui.desktop
 	rm -f $(DESTDIR)$(LIBDIR)/girepository-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).typelib
 	rm -f $(DESTDIR)$(PREFIX)/share/gir-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).gir

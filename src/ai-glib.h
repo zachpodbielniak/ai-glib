@@ -56,6 +56,7 @@
 #include "core/ai-prompt-scorer.h"
 
 /* View layer: a UI-agnostic model of a conversation */
+#include "core/ai-user-theme.h"
 #include "view/ai-style.h"
 #include "view/ai-markup-doc.h"
 #include "view/ai-tool-call.h"
