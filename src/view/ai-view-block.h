@@ -94,6 +94,28 @@ ai_view_block_set_complete(
     gboolean     complete
 );
 
+gint64
+ai_view_block_get_created_at(AiViewBlock *self);
+
+gint64
+ai_view_block_get_finished_at(AiViewBlock *self);
+
+void
+ai_view_block_set_times(
+    AiViewBlock *self,
+    gint64       created_at,
+    gint64       finished_at
+);
+
+gchar *
+ai_view_format_duration(gint64 duration_us);
+
+gchar *
+ai_view_format_time(
+    gint64 time_us,
+    gint64 now_us
+);
+
 AiRenderedText *
 ai_view_block_render(
     AiViewBlock *self,

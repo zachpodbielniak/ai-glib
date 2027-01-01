@@ -16,6 +16,8 @@ typedef struct
     guint64         id;
     gboolean        expanded;
     gboolean        complete;
+    gint64          created_at;    /* wall clock, microseconds; 0 unknown */
+    gint64          finished_at;
 
     /*
      * Rendering is cached against the width it was made for and the
@@ -30,6 +32,16 @@ typedef struct
 } AiViewBlockPrivate;
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE(AiViewBlock, ai_view_block, G_TYPE_OBJECT)
+
+enum
+{
+    PROP_0,
+    PROP_CREATED_AT,
+    PROP_FINISHED_AT,
+    N_PROPERTIES
+};
+
+static GParamSpec *properties[N_PROPERTIES];
 
 enum
 {
@@ -54,9 +66,83 @@ ai_view_block_finalize(GObject *object)
 }
 
 static void
+ai_view_block_get_property(
+    GObject    *object,
+    guint       property_id,
+    GValue     *value,
+    GParamSpec *pspec
+){
+    AiViewBlockPrivate *priv = ai_view_block_get_instance_private(AI_VIEW_BLOCK(object));
+
+    switch (property_id)
+    {
+        case PROP_CREATED_AT:
+            g_value_set_int64(value, priv->created_at);
+            break;
+        case PROP_FINISHED_AT:
+            g_value_set_int64(value, priv->finished_at);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(object, property_id, pspec);
+            break;
+    }
+}
+
+static void
+ai_view_block_set_property(
+    GObject      *object,
+    guint         property_id,
+    const GValue *value,
+    GParamSpec   *pspec
+){
+    AiViewBlock *self = AI_VIEW_BLOCK(object);
+    AiViewBlockPrivate *priv = ai_view_block_get_instance_private(self);
+
+    switch (property_id)
+    {
+        case PROP_CREATED_AT:
+            ai_view_block_set_times(self, g_value_get_int64(value), priv->finished_at);
+            break;
+        case PROP_FINISHED_AT:
+            ai_view_block_set_times(self, priv->created_at, g_value_get_int64(value));
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(object, property_id, pspec);
+            break;
+    }
+}
+
+static void
 ai_view_block_class_init(AiViewBlockClass *klass)
 {
     G_OBJECT_CLASS(klass)->finalize = ai_view_block_finalize;
+    G_OBJECT_CLASS(klass)->get_property = ai_view_block_get_property;
+    G_OBJECT_CLASS(klass)->set_property = ai_view_block_set_property;
+
+    /**
+     * AiViewBlock:created-at:
+     *
+     * When the block appeared, in microseconds since the Unix epoch, or 0
+     * when that is not known. Set to the present when the block is made; a
+     * frontend that restores a saved block puts the saved time back.
+     */
+    properties[PROP_CREATED_AT] =
+        g_param_spec_int64("created-at", "Created at", "When the block appeared, in microseconds since the epoch",
+                           0, G_MAXINT64, 0,
+                           G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiViewBlock:finished-at:
+     *
+     * When the block was marked complete, in microseconds since the Unix
+     * epoch, or 0 while it is not.
+     */
+    properties[PROP_FINISHED_AT] =
+        g_param_spec_int64("finished-at", "Finished at", "When the block was finished, in microseconds since the epoch",
+                           0, G_MAXINT64, 0,
+                           G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+    g_object_class_install_properties(G_OBJECT_CLASS(klass), N_PROPERTIES, properties);
 
     klass->render = NULL;
     klass->get_kind = NULL;
@@ -92,6 +178,7 @@ ai_view_block_init(AiViewBlock *self)
     priv->id = next_block_id++;
     priv->expanded = FALSE;
     priv->complete = FALSE;
+    priv->created_at = g_get_real_time();
     priv->revision = 1;
 }
 
@@ -241,7 +328,184 @@ ai_view_block_set_complete(
     }
 
     priv->complete = complete;
+    /* The clock may have been set back in between. */
+    priv->finished_at = complete ? MAX(g_get_real_time(), priv->created_at) : 0;
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_FINISHED_AT]);
     ai_view_block_changed(self);
+}
+
+/**
+ * ai_view_block_get_created_at:
+ * @self: an #AiViewBlock
+ *
+ * Returns: when the block appeared, in microseconds since the Unix epoch, or
+ *   0 when that is not known
+ */
+gint64
+ai_view_block_get_created_at(AiViewBlock *self)
+{
+    AiViewBlockPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_VIEW_BLOCK(self), 0);
+
+    priv = ai_view_block_get_instance_private(self);
+
+    return priv->created_at;
+}
+
+/**
+ * ai_view_block_get_finished_at:
+ * @self: an #AiViewBlock
+ *
+ * Returns: when the block was finished, in microseconds since the Unix
+ *   epoch, or 0 when it is not or that is not known
+ */
+gint64
+ai_view_block_get_finished_at(AiViewBlock *self)
+{
+    AiViewBlockPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_VIEW_BLOCK(self), 0);
+
+    priv = ai_view_block_get_instance_private(self);
+
+    return priv->finished_at;
+}
+
+/**
+ * ai_view_block_set_times:
+ * @self: an #AiViewBlock
+ * @created_at: when it appeared, in microseconds since the Unix epoch, or 0
+ * @finished_at: when it was finished, or 0
+ *
+ * Gives a restored block the times it was saved with. 0 says a time is not
+ * known, which is the truth about a session saved before there were any: a
+ * block left with the time it was restored at would claim to be new.
+ *
+ * Does not change whether the block is complete. Mark it complete first;
+ * doing so sets the time.
+ */
+void
+ai_view_block_set_times(
+    AiViewBlock *self,
+    gint64       created_at,
+    gint64       finished_at
+){
+    AiViewBlockPrivate *priv;
+
+    g_return_if_fail(AI_IS_VIEW_BLOCK(self));
+
+    priv = ai_view_block_get_instance_private(self);
+    created_at = MAX(created_at, 0);
+    finished_at = MAX(finished_at, 0);
+
+    if (priv->created_at == created_at && priv->finished_at == finished_at)
+    {
+        return;
+    }
+
+    priv->created_at = created_at;
+    priv->finished_at = finished_at;
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_CREATED_AT]);
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_FINISHED_AT]);
+    ai_view_block_changed(self);
+}
+
+/**
+ * ai_view_format_duration:
+ * @duration_us: how long, in microseconds
+ *
+ * How long something took, the way every frontend writes it: "0.4s", "12s",
+ * "4m 05s", "1h 02m". Negative, which means unknown, is "".
+ *
+ * Returns: (transfer full): the text
+ */
+gchar *
+ai_view_format_duration(gint64 duration_us)
+{
+    gint64 seconds;
+
+    if (duration_us < 0)
+    {
+        return g_strdup("");
+    }
+
+    if (duration_us < 10 * G_USEC_PER_SEC)
+    {
+        /* Cut, not rounded: 9.99 s is not yet "10.0s". */
+        gint64 tenths = duration_us / (G_USEC_PER_SEC / 10);
+
+        return g_strdup_printf("%d.%ds", (gint)(tenths / 10), (gint)(tenths % 10));
+    }
+
+    seconds = duration_us / G_USEC_PER_SEC;
+
+    if (seconds < 60)
+    {
+        return g_strdup_printf("%ds", (gint)seconds);
+    }
+
+    if (seconds < 3600)
+    {
+        return g_strdup_printf("%dm %02ds", (gint)(seconds / 60), (gint)(seconds % 60));
+    }
+
+    return g_strdup_printf("%" G_GINT64_FORMAT "h %02dm", seconds / 3600, (gint)(seconds / 60 % 60));
+}
+
+/**
+ * ai_view_format_time:
+ * @time_us: a time in microseconds since the Unix epoch
+ * @now_us: the present, or 0 to ask the clock
+ *
+ * A moment, as short as it can be said in the local time zone: "14:05"
+ * today, "yesterday 14:05", "Mar 3 14:05" this year, "2026-03-03 14:05"
+ * otherwise. "" for 0, a time that is not known.
+ *
+ * Returns: (transfer full): the text
+ */
+gchar *
+ai_view_format_time(
+    gint64 time_us,
+    gint64 now_us
+){
+    g_autoptr(GDateTime) then = NULL;
+    g_autoptr(GDateTime) now = NULL;
+    g_autoptr(GDateTime) before = NULL;
+
+    if (time_us <= 0)
+    {
+        return g_strdup("");
+    }
+
+    then = g_date_time_new_from_unix_local(time_us / G_USEC_PER_SEC);
+    now = g_date_time_new_from_unix_local((now_us > 0 ? now_us : g_get_real_time()) / G_USEC_PER_SEC);
+
+    if (then == NULL || now == NULL)
+    {
+        return g_strdup("");
+    }
+
+    if (g_date_time_get_year(then) == g_date_time_get_year(now) &&
+        g_date_time_get_day_of_year(then) == g_date_time_get_day_of_year(now))
+    {
+        return g_date_time_format(then, "%H:%M");
+    }
+
+    before = g_date_time_add_days(now, -1);
+
+    if (before != NULL && g_date_time_get_year(then) == g_date_time_get_year(before) &&
+        g_date_time_get_day_of_year(then) == g_date_time_get_day_of_year(before))
+    {
+        return g_date_time_format(then, "yesterday %H:%M");
+    }
+
+    if (g_date_time_get_year(then) == g_date_time_get_year(now))
+    {
+        return g_date_time_format(then, "%b %-d %H:%M");
+    }
+
+    return g_date_time_format(then, "%Y-%m-%d %H:%M");
 }
 
 /**

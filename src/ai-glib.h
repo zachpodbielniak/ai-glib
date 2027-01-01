@@ -64,6 +64,8 @@
 #include "view/ai-view-blocks.h"
 #include "view/ai-view-tool-block.h"
 #include "view/ai-transcript.h"
+#include "view/ai-turn-index.h"
+#include "view/ai-quote.h"
 #include "view/ai-conversation.h"
 #include "view/ai-prompt-queue.h"
 

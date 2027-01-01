@@ -89,6 +89,8 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/view/ai-view-blocks.h \
 	$(SRCDIR)/view/ai-view-tool-block.h \
 	$(SRCDIR)/view/ai-transcript.h \
+	$(SRCDIR)/view/ai-turn-index.h \
+	$(SRCDIR)/view/ai-quote.h \
 	$(SRCDIR)/view/ai-conversation.h \
 	$(SRCDIR)/view/ai-prompt-queue.h \
 	$(SRCDIR)/model/ai-usage.h \
@@ -224,6 +226,8 @@ LIB_SOURCES = \
 	$(SRCDIR)/view/ai-view-tool-block.c \
 	$(SRCDIR)/view/ai-tool-preview.c \
 	$(SRCDIR)/view/ai-transcript.c \
+	$(SRCDIR)/view/ai-turn-index.c \
+	$(SRCDIR)/view/ai-quote.c \
 	$(SRCDIR)/view/ai-conversation.c \
 	$(SRCDIR)/view/ai-prompt-queue.c \
 	$(SRCDIR)/model/ai-usage.c \
