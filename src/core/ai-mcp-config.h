@@ -53,6 +53,48 @@ ai_mcp_config_load_servers(
 );
 
 /**
+ * ai_mcp_config_load_project_servers:
+ * @path: a user-level MCP configuration file
+ * @project_dir: the absolute directory of a project
+ * @error: return location for a #GError
+ *
+ * Reads the servers a person configured for one project only, from the
+ * `projects` map of their own file:
+ * `{"projects": {"/path": {"mcpServers": {...}}}}`.
+ *
+ * Returns: (transfer full) (nullable): the server map, empty when the
+ *   file or the entry does not exist, or %NULL with @error set
+ */
+JsonObject *
+ai_mcp_config_load_project_servers(
+	const gchar  *path,
+	const gchar  *project_dir,
+	GError      **error
+);
+
+/**
+ * ai_mcp_config_expand_server:
+ * @server: one server's definition in Claude's schema
+ * @environ_: (nullable) (array zero-terminated=1): the environment, as
+ *   `NAME=value`; %NULL for this process's own
+ * @error: return location for a #GError
+ *
+ * Replaces `${NAME}` and `${NAME:-default}` in `command`, `args`, `env`,
+ * `url` and `headers`. @server itself is not changed. A variable that is
+ * not set and has no default is an error naming it: a server started with
+ * an empty token fails later and says less.
+ *
+ * Returns: (transfer full) (nullable): the expanded definition, or %NULL
+ *   with @error set
+ */
+JsonObject *
+ai_mcp_config_expand_server(
+	JsonObject           *server,
+	const gchar * const  *environ_,
+	GError              **error
+);
+
+/**
  * ai_mcp_config_translate:
  * @servers: a server map in Claude's schema
  * @kind: the endpoint kind to produce: %AI_ENDPOINT_KIND_MCP_CONFIG,

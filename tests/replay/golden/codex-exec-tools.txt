@@ -1,0 +1,48 @@
+# codex-cli, constructed
+
+## events of turn 1
+stream-start
+thinking-delta "Ask the shell."
+tool-started id=c name=command_execution input={"id":"c","type":"command_execution","command":"pwd","status":"in_progress"}
+tool-finished id=c error=no "/work\n"
+text-delta "In /work."
+usage in=20 out=3 cost=260
+stream-end
+
+## response of turn 1
+stop end_turn
+model "gpt-6-astra"
+id ""
+usage in=20 out=3
+cost turn=260 session=-1
+block AiTextContent
+text "In /work."
+
+## sent
+$ 1
+  --ask-for-approval
+  never
+  exec
+  --json
+  --skip-git-repo-check
+  --sandbox
+  read-only
+  --model
+  gpt-6-astra
+  -c
+  model_reasoning_effort="medium"
+  -
+> 1
+  Where am I?
+  (closed)
+
+## transcript
+> Where am I?
+
+✳ thinking ›
+
+Ran pwd ›
+
+In /work.
+
+20 in / 3 out  $0.0003

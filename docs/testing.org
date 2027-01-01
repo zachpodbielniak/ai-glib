@@ -1,0 +1,163 @@
+#+title: Recording, replay and the provider contract
+#+description: How an exchange with a provider is recorded, redacted and played back, and what every provider class is held to
+#+authors: ai-glib contributors
+#+categories: ai-glib testing
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What is here
+Three things that answer "did this provider keep working" without asking a model anything:
+
+- a *recording* of what a provider exchanged with its CLI or its server, redacted before it is written;
+- a *replay* of such a recording through the real provider class, compared with a golden file;
+- the *contract*: one table of scenarios that every provider class is run against.
+
+The general rules for tests (GTest, the loopback server, sanitizers) are in [[file:contributing.org][Contributing]].
+
+* Recording
+Recording is off unless asked for, and when it is off each hook in the send paths is one atomic load.
+
+#+begin_src sh
+# Every provider of any program that uses ai-glib, a file per client.
+AI_GLIB_WIRE_LOG=~/wire ai-tui
+
+# One question, recorded. This is a real request: it can cost money.
+ai trace record -p claude-code -o hello.jsonl "Say hello"
+ai trace show hello.jsonl
+#+end_src
+
+In C it is an =AiWireLog=: =ai_wire_log_new(directory)= or =ai_wire_log_new_for_file(path)=, then =ai_wire_log_attach()= for one client or =ai_wire_log_set_default()= for all of them. =ai_wire_log_note_turn()= writes down the prompt as the caller gave it; =ai trace record= does that, and a recording made through the environment does not have it.
+
+- The directory is created with mode 0700 and each file with mode 0600, always as a new file: an existing one, or a link in its place, is never written to.
+- A file stops at =max-bytes= (16 MiB) with a last record that says so. A directory stops at =max-files= (500); nothing is deleted to make room.
+- Splitting, redacting and writing happen on a thread of their own. The main loop only copies the bytes into a queue, and a queue that fills (32 MiB) loses records and says so in the file.
+- =claude-tmux= is not recorded: it drives its CLI through a terminal and reads a transcript from disk.
+
+** The format
+JSON Lines. The first line is the header, every other line one record.
+
+#+begin_example
+{"wire":1,"provider":"codex-cli","source":"captured","ai_glib":"0.32.0","cli_version":"codex-cli 0.169.0","model":"gpt-6-astra","created":"2027-01-01T12:00:00Z","settings":{"transport":"app-server"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":true}
+{"n":1,"t":4031,"kind":"spawn","argv":["codex","app-server"]}
+{"n":1,"t":4180,"kind":"stdin","text":"{\"id\":1,\"method\":\"initialize\", ...}"}
+{"n":1,"t":20411,"kind":"stdout","text":"{\"id\":1,\"result\":{ ... }}"}
+{"n":1,"t":90518,"kind":"exit","status":0}
+#+end_example
+
+| Member | Meaning |
+|--------+---------|
+| =n= | which process or HTTP request, from 1; a record without it belongs to none |
+| =t= | microseconds since the recording began |
+| =kind= | =turn=, =spawn=, =stdin=, =stdin-eof=, =stdout=, =stderr=, =exit=, =request=, =response=, =body=, =end=, =dropped= |
+| =text= | the line, without its newline |
+| =partial= | the stream stopped inside this line, so there was no newline |
+| =cut= | the line was longer than 256 KiB; this was its length |
+| =lossy= | bytes that were not UTF-8 were replaced |
+
+=settings= are the client's properties that were not at their default, which is what a replay sets again. Paths of this machine are left out. =source= is =captured= for what really came over a wire and =constructed= for what somebody wrote from a protocol's documentation.
+
+** Redaction
+Everything passes through it before the only =write()=:
+
+- the API key the client is configured with, the value of every environment variable and client property named like a credential, in the process's environment and in the client's own, as it is, as JSON writes it and as a URL writes it;
+- members, flags, headers and =NAME=value= pairs named like a credential, whatever the value looks like, also in a JSON document inside a JSON string;
+- tokens that are recognisable on their own: =sk-=, =ghp_=, =glpat-=, =AKIA=, JWTs, PEM private keys and others, =Bearer= and =Basic= credentials, passwords in URLs;
+- the working directory (=/work=), the home directory (=/home/user=), the user's, real and host names, and e-mail addresses;
+- HTTP headers other than the content type and the protocol version, and the host a request went to.
+
+*What it cannot know* is meaning. A password in the middle of a sentence, a customer's name, or a secret that a model spells out over several streamed lines is not recognised. Read a recording before giving it to anybody, and remove the rest by name:
+
+#+begin_src sh
+ai trace sanitize hello.jsonl --secret "project nightjar" -o public.jsonl
+#+end_src
+
+=tests/test-wire-log.c= plants secrets in argv, the environment, headers, the prompt, the answer, stderr and nested JSON, and looks for them in the bytes of the file.
+
+* Replay
+#+begin_src sh
+ai trace replay public.jsonl
+#+end_src
+
+The provider is the real class, created by the factory with the recording's settings. A CLI provider starts a child process and talks to it over pipes; that child is the same program again, which reads what the recording says was written to it, compares, and writes what the recording says came back. An HTTP provider talks to a loopback server that does the same. Nothing reaches the network, no CLI needs to be installed, and the child's =HOME= is a temporary directory.
+
+It is played twice: once directly, for the events and the =AiResponse=, and once through an =AiConversation=, for the transcript. The output is what the golden files hold.
+
+#+begin_example
+# claude-code, constructed
+
+## events of turn 1
+status "claude: init"
+text-delta "Checking both."
+tool-started id=toolu_1 name=Bash input={"command":"ls"}
+...
+## response of turn 1
+stop end_turn
+...
+## sent
+$ 1
+  --print
+...
+## transcript
+#+end_example
+
+A line that was sent and is not the line recorded appears under =## differs from the recording= and makes the exit status 1. When two lines are compared, a recorded string ="*"= stands for anything, one UUID is as good as another, and =version= and =cwd= are not looked at. A recording without a =turn= record is played with the prompt "hello" and its requests are not compared.
+
+** The fixtures
+=tests/replay/fixtures/NAME.jsonl= with =tests/replay/golden/NAME.txt=. =tests/test-replay.c= runs each twice:
+
+- =/replay/golden/NAME= compares with the golden file;
+- =/replay/round-trip/NAME= records the replay, replays that recording and expects the same again. This is what shows that the recorder and the player agree, and it holds every line the provider sends to the line it sent before.
+
+Only two fixtures are =captured=: the Claude Code stop-hook runs whose origin the repository documents. The rest are =constructed= from the published protocols and from samples the tests already had, and each says so in its =note=. Nobody has checked them against the program they stand for. Replacing one with a real recording is an improvement:
+
+#+begin_src sh
+ai trace record -p opencode -o tests/replay/fixtures/opencode-hello.jsonl "Say hello"
+ai trace show tests/replay/fixtures/opencode-hello.jsonl   # read all of it
+make replay-update
+git diff tests/replay/golden
+#+end_src
+
+=make replay-update= writes every golden file from what the providers do now. It is not part of any test target. A golden file that changed is either the point of your change or a regression; the diff is what you review.
+
+* The provider contract
+=tests/provider-contract.h= holds the scenarios. =tests/test-provider-contract.c= is the table of CLI providers and =tests/test-provider-contract-http.c= that of the HTTP ones; they are two programs so that they run side by side.
+
+| Scenario | What has to hold |
+|----------+------------------|
+| =answer= | the deltas and the response say the same; one =STREAM_END=, last; one callback |
+| =start-first= | one =STREAM_START=, before anything else |
+| =same-text= | not streamed, the same text and stop reason |
+| =tool= | one id from start to finish, a name, the arguments; the result after the start |
+| =parallel-tools= | the same for two calls that overlap and finish in the other order |
+| =thinking= | it is reported, and it is not in the answer |
+| =usage= | one =USAGE= a turn, and the response has the same counts |
+| =error-exit-0= | a failure the CLI prints and exits 0 on, or a server sends inside a 200, is an error with its words |
+| =auth=, =rate-limit=, =session-limit= | =AI_ERROR_INVALID_API_KEY=, =AI_ERROR_RATE_LIMITED=, =AI_ERROR_SESSION_LIMIT= |
+| =cancel-before=, =cancel-during= | the cancellation is the answer; no process, grandchild or connection is left |
+| =death= | a peer that dies part-way is an error, never a short answer |
+| =cut-line= | the same when it dies inside the line that ends the turn |
+| =no-newline= | a last line without a newline is still read |
+| =two-turns= | the second turn has nothing of the first |
+| =unknown-event= | events and garbage it does not know are stepped over |
+| =deadline= | =AI_ERROR_TIMEOUT=, and nothing is left running |
+| =dispose= | with the caller's reference gone and the turn cancelled: one callback, no later event, the client is freed |
+| =heartbeat= | the caller's loop keeps running while the peer says nothing |
+
+** Adding a provider
+Add a row: how its peer says each thing, written with ='= for ="=. A CLI's words are actions of =tests/replay/contract-peer.bash= (=read=, =eof=, =send=, =raw=, =stderr=, =sleep=, =hang=, =exit=); an HTTP provider's are body text, with a status in front when it is not 200.
+
+A scenario it does not meet is declared with a reason, and there are two kinds:
+
+- =CONTRACT_NOT=: its protocol has no such thing, or the documentation says the library does not report it. Not run.
+- =CONTRACT_DEFECT=: it should, and does not. It is run in a child process, where it has to fail, and reported as skipped with the reason. When it passes, the test fails until the row is removed, so a fix cannot go unnoticed.
+
+* Files
+| File | What |
+|------+------|
+| =src/core/ai-wire-log.[ch]= | =AiWireLog=, =AiWireRecording=, redaction |
+| =src/core/ai-wire-log-private.h= | the hooks the send paths call |
+| =bin/ai-trace-replay.h= | the replay, shared by =ai trace= and the tests |
+| =bin/ai-trace-cli.h= | =ai trace= |
+| =tests/replay/= | fixtures, golden files, the contract's peer |

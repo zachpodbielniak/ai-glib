@@ -1,0 +1,6 @@
+{"wire":1,"provider":"openai","source":"constructed","note":"from the provider's published API and the samples in tests/test-http-chat.c","model":"gpt-4o","settings":{"model":"gpt-4o"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":false}
+{"n":1,"t":1000,"kind":"request","method":"POST","path":"/v1/chat/completions","headers":{"content-type":"application/json"},"text":"*"}
+{"n":1,"t":2000,"kind":"response","status":200,"content_type":"application/json"}
+{"n":1,"t":3000,"kind":"body","text":"{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":5,\"total_tokens\":14}}"}
+{"n":1,"t":4000,"kind":"end"}

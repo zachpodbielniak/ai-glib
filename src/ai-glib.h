@@ -34,6 +34,8 @@
 #include "core/ai-image-capabilities.h"
 #include "core/ai-embedder.h"
 #include "core/ai-decider.h"
+#include "core/ai-wire-log.h"
+#include "core/ai-trace.h"
 #include "model/ai-decision.h"
 #include "providers/ai-laya-client.h"
 #include "providers/ai-higgsfield-client.h"
@@ -128,7 +130,17 @@
 #include "agent/ai-agent.h"
 #include "agent/ai-brigade.h"
 #include "agent/ai-local-worker.h"
+#include "agent/ai-json-schema.h"
+#include "agent/ai-file-agent-store.h"
+#include "agent/ai-agent-group.h"
+#include "agent/ai-ssh-worker.h"
 #include "agent/ai-mock-provider.h"
+
+/* MCP servers as tools, their apps, and pages an agent made */
+#include "mcp/ai-mcp-types.h"
+#include "mcp/ai-mcp-app.h"
+#include "mcp/ai-mcp-tools.h"
+#include "mcp/ai-html-render.h"
 
 /* Harness layer - commands, skills and agents on disk */
 #include "harness/ai-work-session.h"
@@ -140,6 +152,19 @@
 #include "harness/ai-completion.h"
 #include "harness/ai-loop.h"
 #include "harness/ai-loop-runner.h"
+#include "keys/ai-action-table.h"
+#include "keys/ai-key.h"
+#include "keys/ai-keymap.h"
+#include "keys/ai-minibuffer.h"
+#include "keys/ai-actions.h"
+#include "automation/ai-schedule.h"
+#include "automation/ai-scheduler.h"
+#include "automation/ai-thread-record.h"
+#include "automation/ai-thread.h"
+#include "automation/ai-thread-runner.h"
+#include "automation/ai-watch.h"
+#include "automation/ai-webhooks.h"
+#include "automation/ai-notifier.h"
 
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"

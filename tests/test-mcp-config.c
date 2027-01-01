@@ -207,6 +207,70 @@ test_endpoint_for_grok_applies(void)
 	g_assert_cmpint(g_rmdir(home), ==, 0);
 }
 
+/* ${NAME} and ${NAME:-default}, once, in the five places that take them. */
+static void
+test_expand(void)
+{
+	static const gchar * const env[] = { "A=one", "EMPTY=", "NEST=${A}", NULL };
+	static const struct { const gchar *in; const gchar *out; } rows[] = {
+		{ "${A}", "one" }, { "x${A}y${A}", "xoneyone" }, { "${NEST}", "${A}" }, { "${EMPTY}", "" },
+		{ "${EMPTY:-d}", "d" }, { "${NONE:-d e}", "d e" }, { "${NONE:-}", "" }, { "$A", "$A" },
+		{ "${A", "${A" }, { "${}", "${}" }, { "${a b}", "${a b}" }, { "${NONE}", NULL }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++)
+	{
+		g_autoptr(JsonObject) server = json_object_new();
+		g_autoptr(JsonObject) expanded = NULL;
+		g_autoptr(GError) error = NULL;
+		JsonArray *args = json_array_new();
+
+		json_array_add_string_element(args, rows[i].in);
+		json_object_set_string_member(server, "command", "c");
+		json_object_set_string_member(server, "note", rows[i].in);
+		json_object_set_array_member(server, "args", args);
+		expanded = ai_mcp_config_expand_server(server, env, &error);
+		if (rows[i].out == NULL)
+		{
+			g_assert_null(expanded);
+			g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
+			continue;
+		}
+		g_assert_no_error(error);
+		g_assert_cmpstr(json_array_get_string_element(json_object_get_array_member(expanded, "args"), 0), ==, rows[i].out);
+		g_assert_cmpstr(json_object_get_string_member(expanded, "note"), ==, rows[i].in);
+		g_assert_cmpstr(json_array_get_string_element(args, 0), ==, rows[i].in);
+	}
+}
+
+static void
+test_load_project_entry(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("ai-mcp-pr-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "mcp.json", NULL);
+	g_autoptr(JsonObject) here = NULL;
+	g_autoptr(JsonObject) elsewhere = NULL;
+	g_autoptr(JsonObject) absent = NULL;
+	g_autoptr(GError) error = NULL;
+
+	absent = ai_mcp_config_load_project_servers(path, "/p", &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(json_object_get_size(absent), ==, 0);
+
+	g_assert_true(g_file_set_contents(path,
+		"{\"mcpServers\":{\"all\":{}},\"projects\":{\"/p\":{\"mcpServers\":{\"mine\":{}}},\"/q\":7}}", -1, NULL));
+	here = ai_mcp_config_load_project_servers(path, "/p", &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(json_object_get_size(here), ==, 1);
+	g_assert_true(json_object_has_member(here, "mine"));
+	elsewhere = ai_mcp_config_load_project_servers(path, "/q", &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(json_object_get_size(elsewhere), ==, 0);
+	g_unlink(path);
+	g_rmdir(dir);
+}
+
 /* Nothing that survives means no endpoint at all, not an empty grant. */
 static void
 test_endpoint_nothing_survives(void)
@@ -236,6 +300,8 @@ main(gint argc, gchar **argv)
 	g_test_add_func("/mcp-config/load-merges", test_load_merges);
 	g_test_add_func("/mcp-config/endpoint-codex", test_endpoint_for_codex_applies);
 	g_test_add_func("/mcp-config/endpoint-grok", test_endpoint_for_grok_applies);
+	g_test_add_func("/mcp-config/expand", test_expand);
+	g_test_add_func("/mcp-config/project-entry", test_load_project_entry);
 	g_test_add_func("/mcp-config/endpoint-empty", test_endpoint_nothing_survives);
 
 	return g_test_run();

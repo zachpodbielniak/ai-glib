@@ -1,0 +1,122 @@
+#+title: Notes: replay (gap 42)
+#+description: What the replay stream built, what the merge needs, defects it found
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* Built
+- =AiWireLog= and =AiWireRecording= (=src/core/ai-wire-log.[ch]=), =AiTrace= (=src/core/ai-trace.[ch]=), and a private log thread both use (=src/core/ai-log-sink.c=).
+- =ai trace record|show|sanitize|replay= (=bin/ai-trace-cli.h=); the replay itself is =bin/ai-trace-replay.h=, shared with =tests/test-replay.c=.
+- 27 fixtures with golden files in =tests/replay/=; =make replay-update=.
+- The provider contract: 21 scenarios for 8 CLI rows and 5 HTTP rows.
+- Docs: =docs/testing.org=, =docs/tracing.org=.
+
+* Changes in files other streams own
+All are one-line calls. If a merge conflicts, take the other side and put the call back. Every hook takes only objects that are at hand, never fails and returns at once when off.
+
+| File | Call | Where |
+|------+------+-------|
+| =src/core/ai-cli-client.c= | =began = ai_wire_clock()=, =ai_wire_spawned()= | around =klass->spawn= in =ai_cli_client_spawn()= |
+| | =ai_wire_prompt()=, =ai_wire_exited()= | either side of the communicate in =ai_cli_client_chat_sync_pipeline()= |
+| | =stdout_stream = ai_wire_stdout()= | before =g_data_input_stream_new()= in =stream_run_start()= |
+| | =ai_wire_prompt()= | before =stream_run_write_stdin()= in =stream_run_start()= |
+| | =ai_wire_stderr()= | =on_stream_stderr()= |
+| | =ai_wire_exited()= | =on_stream_wait()= |
+| | =ai_wire_stream_over()= | =stream_run_finish_once()=, after =finished = TRUE= |
+| =src/core/ai-cli-steer.c= | =ai_wire_stdin()= | =channel_pump()=, when a write starts |
+| | =ai_wire_stdin_eof()= | =channel_close_input()= |
+| =src/core/ai-subprocess-util.c= | =ai_wire_prompt()=, =ai_wire_exited()= | =ai_subprocess_communicate_tail_async()= and =_finish()= |
+| =src/core/ai-client.c= | =ai_wire_http_request()=, =ai_wire_http_response()= | =ai_client_chat_sync()= |
+| =src/core/ai-event-source.c= | =ai_trace_note_event()= | =ai_event_source_emit()= |
+| =src/providers/ai-{claude,openai,gemini,grok,ollama}-client.c= | =ai_wire_http_request()= twice, =ai_wire_http_response()=, =ai_wire_http_stream()= | after =soup_message_set_request_body_from_bytes()= in chat and stream, after =soup_session_send_and_read_finish()= in =on_chat_response()=, after =soup_session_send_finish()= |
+| =src/view/ai-conversation.c= | =ai_trace_note_turn_started()=, =_ended()= | where =busy= becomes TRUE; =conversation_finish_turn()= |
+| =src/convenience/ai-tool-executor.c= | =ai_trace_note_approval_asked()=, =_answered()= | around the =approval-requested= emission |
+| =bin/ai.c= | include, dispatch, one help line | |
+
+A new send path (=AiInteraction= answers written to a CLI's stdin, a new provider) needs its own call only if it does not go through =ai_cli_steer_channel_write()= or =ai_cli_client_spawn()=. =ai_wire_stdin()= wants the process's stdin pipe.
+
+* Merge notes
+- *=AI_EVENT_TOOL_OUTPUT_DELTA= and =AI_EVENT_PLAN_PROPOSED=* (interact) print in the golden files as their kind, id and text without a change here. Providers that begin to publish them change goldens: =make replay-update=, and read the diff.
+- *Contract rows marked =CONTRACT_DEFECT=* fail when the defect is fixed. Remove the row.
+- *=AiSecretScan=* (view) and the patterns in =wire_rules= are two lists of token shapes. This one keeps JSON parseable and also replaces names; the shapes could move there. Not done, because the type is not on this branch.
+- =tests/test-provider-contract-http.c=, =tests/test-trace-cli.c=, =tests/replay/contract-peer.bash=, =bin/ai-trace-replay.h=, =src/core/ai-log-sink*=, =src/core/ai-*-private.h= are files this stream created beside the ones it was given.
+
+* Defects found
+Nothing in a provider was changed. Each of the first two has a =CONTRACT_DEFECT= row.
+
+** No =STREAM_START= event from five CLI providers
+=claude-code=, =grok-build=, =opencode=, =antigravity= and =cursor= never publish =AI_EVENT_STREAM_START=; =docs/events.org= says it precedes any content. Only the older =::stream-start= signal fires, and only at the first text. =codex-cli= and =acp= publish it. In =stream_run_dispatch_event()=, with a =gboolean start_published= in =StreamRun=:
+
+#+begin_src c
+    /* Every stream says that it began before it says anything else. */
+    if (!run->start_published)
+    {
+        run->start_published = TRUE;
+        if (kind != AI_EVENT_STREAM_START)
+        {
+            g_autoptr(AiEvent) start = ai_event_new(AI_EVENT_STREAM_START);
+
+            ai_event_source_emit(AI_EVENT_SOURCE(run->client), start);
+        }
+    }
+#+end_src
+
+Tried in a copy of this tree: the five rows pass, and so do the other CLI suites tried except =/ai-glib/cli-stream/event-order= in =tests/test-cli-stream-reader.c=, which counts five events and then gets six. Goldens change by one line each. Frontends that act on the event should be looked at.
+
+** A Claude Code login that is gone is =AI_ERROR_CLI_EXECUTION=
+The CLI says ="error":"authentication_failed"= on the line; every other CLI provider answers =AI_ERROR_INVALID_API_KEY=. In =ai_claude_code_client_class_init()=, with the table beside =CC_LIMIT_LINE_ERRORS=:
+
+#+begin_src c
+/* Only the login: a limit is recognised from the synthetic message. */
+static const AiCliLimitPattern cc_login_patterns[] = {
+    { AI_ERROR_INVALID_API_KEY, "failed to authenticate" },
+    { AI_ERROR_INVALID_API_KEY, "please run /login" },
+    { AI_ERROR_INVALID_API_KEY, "invalid api key" },
+    { 0, NULL }
+};
+
+    ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "claude", cc_login_patterns);
+#+end_src
+
+Tried in the same copy: the row passes. =/ai-glib/claude-code-client/login-ended/*= in =tests/test-claude-code-client.c= asserts =AI_ERROR_CLI_EXECUTION= by name, so today's code is what somebody wrote down; changing it is a decision, not only a fix.
+
+The first phrase is in =tests/test-session-limit.c= from a real run; the other two are from memory of the CLI and need checking against its bundle before they go in.
+
+** Smaller, seen in the golden files
+- =gemini=, streamed: a function call comes *before* the text in the response's content blocks though the text came first, and the stop reason is =end_turn= where the others say =tool_use=. =tests/replay/golden/gemini-tools.txt=.
+- =openai= and =grok=, streamed: the first chunk's empty =content= is published as a =text-delta= of nothing.
+- =opencode=, =antigravity= and =cursor= run two stretches of text either side of a tool call together ("Running it.It said hi."). =docs/events.org= says this is opted into per backend; the recordings needed to decide it can be made now.
+- =claude-code= takes a throttled request and a spent allowance for the same thing, since the CLI calls both =rate_limit=. Declared =CONTRACT_NOT=.
+
+** Seen once
+=/provider-contract/codex-app-server/cancel-during= reported one process still running 12 seconds after the cancel, on a machine with a load average over 80. More than 400 further runs, 300 of them beside 24 busy loops and a parallel build, did not repeat it. The test prints the process's =/proc/PID/stat= when it happens again. Not explained.
+
+* Load-bearing, for AGENTS.md
+- *Redaction sits between the queue and the only =write()=* (=wire_recorder_write()=). A new record kind goes through =wire_record_set_text()= or =wire_redact_node()=; =tests/test-wire-log.c= looks at the bytes.
+- *The hooks are keyed on the object it happens to*: the =GSubprocess= or its stdin pipe, or the =SoupMessage=. Only the first hook of an exchange names the client. The reference from a process to its client is weak: a kept process belongs to its client.
+- *A process that exited has not been read yet.* =ai_trace_note_exited()= ends a request only when the output was collected; a streamed one ends at =STREAM_END= or =ai_wire_stream_over()=.
+- *No content in a span*, error messages included. =tests/test-trace.c= checks the file for the prompt, the reply and a tool's argument.
+- *Goldens are regenerated only by =make replay-update=*, and a fixture says =captured= only when something proves it.
+- *A provider declares what it does not meet in the contract's table, with a reason.* A new provider is a row there.
+- Environment: =AI_GLIB_WIRE_LOG= (directory), =AI_GLIB_TRACE= (=1= or a file), =AI_GLIB_OTLP_ENDPOINT=.
+
+* For CHANGELOG.org
+- =ai trace=: record what a provider exchanges, show it, clean it and play it back through the real provider. Recordings are redacted before they are written.
+- =AI_GLIB_TRACE=: spans for turns, requests, first token, tool calls, approvals, processes and main-loop stalls, shown by =ai trace show= and optionally exported as OTLP/HTTP JSON.
+- New API: =AiWireLog=, =AiWireRecording=, =AiTrace=.
+- Tests: replayed exchanges for every provider, and one contract suite for all of them.
+
+* For the frontends
+- =ai_trace_dup_waterfall(path, traces, width, &error)= is the whole of a =/trace= command; =ai_trace_default_path()= where to look.
+- While tracing is on, call =ai_trace_watch_loop(ai_trace_get_default(), NULL)= once at start: between turns only the frontend's own watch sees its stalls.
+- =docs/configuration.org=, =docs/cli.org=, =docs/index.org= and the man-style option lists do not mention any of this yet; they belong to others.
+
+* Not done
+- No fixture was recorded from a real CLI or server: that is a model call. Two Claude Code fixtures are marked =captured= because the repository says where their stdout came from; 25 are =constructed=.
+- =AiWireLog= is attached with a call or an environment variable. There is no =wire-log= property on =AiClient= or =AiCliClient=, so =ai --set= cannot turn it on; those classes belong to interact.
+- =claude-tmux= is neither recorded nor in the contract. =openai-compatible= is recorded by the code it shares with =openai= and has no row of its own.
+- Image, video, embedding, media and search requests are not recorded; they have their own send paths. Nor are files a CLI reads (a spilled system prompt).
+- OTLP was tested against the loopback server, not a collector.
+- A secret spread over several streamed deltas is not recognised.

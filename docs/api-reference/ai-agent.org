@@ -41,12 +41,28 @@ agent on =claude-code=; nothing in the agent layer consults the parent.
 | =ai_agent_get_result()=         | the final text, once there is one         |
 | =ai_agent_get_error()=          | why it failed, if it did                  |
 
-=::finished= fires exactly once, on the way into a terminal state,
-because every path into one goes through =ai_agent_set_state()=.
+=::finished= fires once per run, on the way into a terminal state,
+because every path into one goes through =ai_agent_set_state()=. An agent
+that is sent a message after it finished runs, and finishes, again.
 
 The elapsed clock stops when the run does. A finished agent should keep
 reporting what it took, not go on counting for as long as the record is
 kept --- the opposite of what the figure means.
+
+** More than one run
+| Function                         | Notes                                                        |
+|----------------------------------+--------------------------------------------------------------|
+| =ai_agent_get_history()=         | every message, oldest first                                  |
+| =ai_agent_get_transcript()=      | an =AiTranscript=, growing while it works                    |
+| =ai_agent_get_run_count()=       | how often it was given something to do                       |
+| =ai_agent_get_pending_approval()= | the call somebody is being asked about                      |
+| =ai_agent_set_output_schema()=, =ai_agent_get_output()= | typed results                         |
+| =ai_agent_get_cost_micros()=     | -1 when any turn had no price                                |
+| =ai_agent_get_diffstat()=        | what it changed in its sandbox                               |
+| =ai_agent_dup_target()=          | "claude-code/opus on buildbox", for a listing                |
+| =ai_agent_begin_run()=, =ai_agent_publish_event()= | for an =AiAgentWorker=                     |
+
+Sending it something is =ai_brigade_send()=; see [[file:../agents.org::*Talking to an agent again][Talking to an agent again]].
 
 ** Cancelling
 #+begin_src C

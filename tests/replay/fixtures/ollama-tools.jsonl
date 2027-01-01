@@ -1,0 +1,9 @@
+{"wire":1,"provider":"ollama","source":"constructed","note":"from the provider's published API and the samples in tests/test-http-chat.c","model":"llama3.2","settings":{"model":"llama3.2"}}
+{"t":0,"kind":"turn","text":"What is the weather in Oslo?","stream":true}
+{"n":1,"t":1000,"kind":"request","method":"POST","path":"/api/chat","headers":{"content-type":"application/json"},"text":"*"}
+{"n":1,"t":2000,"kind":"response","status":200,"content_type":"application/x-ndjson"}
+{"n":1,"t":3000,"kind":"body","text":"{\"model\":\"llama3.2\",\"done\":false,\"message\":{\"role\":\"assistant\",\"content\":\"Let me \"}}"}
+{"n":1,"t":4000,"kind":"body","text":"{\"model\":\"llama3.2\",\"done\":false,\"message\":{\"role\":\"assistant\",\"content\":\"look.\"}}"}
+{"n":1,"t":5000,"kind":"body","text":"{\"model\":\"llama3.2\",\"done\":false,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Oslo\"}}}]}}"}
+{"n":1,"t":6000,"kind":"body","text":"{\"model\":\"llama3.2\",\"done\":true,\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done_reason\":\"stop\",\"prompt_eval_count\":9,\"eval_count\":5}"}
+{"n":1,"t":7000,"kind":"end"}

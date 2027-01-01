@@ -1,0 +1,123 @@
+#+title: Notes: automation
+#+description: What stream automation built, what the frontends call, and what integration has to do
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* Gaps
+| Gap | State |
+|-----+-------|
+| 32 schedules | =AiSchedule=, =AiScheduler=, =ai schedule=, systemd units |
+| 6 PR watch, webhooks, notifications | =AiWatch=, =AiWebhooks=, =AiNotifier= |
+| 33 headless threads | =AiThreadRecord=, =ai_thread_*=, =AiThreadRunner=, =ai thread= |
+
+User docs: =docs/automation.org=, =docs/threads.org=, two sections in =docs/cli.org=. Link both from =docs/index.org= (not mine).
+
+* Switching the thread record to AiThreadStore
+Everything that reads or writes a record's file is at the end of =src/automation/ai-thread-record.c=, under "The store": =ai_thread_record_default_store=, =_load=, =_find=, =_list=, =_save=, =_delete=. Nothing else names =record.json=; =ai-thread.c= tests that it exists in =ai_thread_post()= and keeps =inbox/=, =claim.lock= and =log= in the same directory.
+
+1. Implement those six on =AiThreadStore=, mapping =AiThreadRecord='s properties (the =TEXTS= and =INTS= tables) to columns and its messages to the store's.
+2. Keep the directory for inbox, claim and log: they are files because two processes meet there. Change the one =record.json= test in =ai_thread_post()= to =ai_thread_record_load()= or an existence query.
+3. Keep the rule that only the holder of the claim saves. =ai_thread_peek()= depends on the order *save, drop the message, release the claim*; a store with transactions keeps it for free.
+4. =tests/test-automation-thread.c= and =tests/test-thread-cli.c= use the public calls only, except =malformed-record=, which writes =record.json= itself.
+
+If =AiThreadStore= should also own what ai-tui and ai-gui save, =AiThreadRecord:work-session-id= is the key shared with =AiWorkSession=.
+
+* Switching to other streams' types
+| Here now | Becomes | Where |
+|----------+---------+-------|
+| mode strings =supervised= ... =plan= | =AiPermissionMode= | =apply_permission()= and =on_approval()= in =ai-thread-runner.c=; the =MODES= lists in =ai-schedule.c= and =ai-thread-record.c= |
+| =on_approval=, =on_ask_user=, =note_cli_result=, =note_cli_question= | =AiInteractive::interaction= | =ai-thread-runner.c=. =park()= takes kind, text, tool and input and returns the answer: a handler that calls it and answers the interaction is all that is needed. Then a CLI waits inside its turn and =once_rule= / =rule_for()= go |
+| the "needs you" answer | =AiApprovalStore= | =ai_thread_record_allow_tool()= is per thread; an "always, everywhere" belongs there |
+| =ai_thread_create_worktree()= | =AiWorktrees= | =ai-thread.c=, one function, and the =git worktree remove= in =ai_thread_remove()= |
+| =ai-watch-forge.c= | =AiForge= | =ai_watch_forge_read()= returns an =AiWatchSnapshot=; fill it from =AiForge= and delete the file's connectors. Keep the ETags if =AiForge= has none |
+| history as text in the system prompt | a way to seed =AiConversation= with messages | =prepare_conversation()=. =AiConversation= has none today; =ai_conversation_take_messages(self, GList)= would do (stream context) |
+| cost from events | =AiUsageLedger= | =finish_turn()= has steps, working time and cost of the turn |
+
+* For the frontends
+All of =AiScheduler= except start, stop, wake, is_polling and the signals, and all of =ai_thread_*= and =ai_thread_record_{load,find,list,save,delete}=, touch files: call them in a =GTask= thread. Words for a person come from the library: =ai_schedule_dup_status/line/details()=, =ai_thread_record_dup_status/line/details()=, =ai_schedule_when_help()=.
+
+** Schedules view and /schedule
+#+begin_src c
+/* worker */ GList *schedules = ai_scheduler_list(scheduler, NULL);     /* AiSchedule, next to run first */
+/* loop   */ ai_schedule_dup_line(schedule, now);                       /* "3f2a...  active, next in 4m  daily 09:00  report" */
+/* worker */ ai_scheduler_pause(s, id, &e); ai_scheduler_resume(s, id, now, &e); ai_scheduler_remove(s, id, &e);
+/* worker */ ai_scheduler_trigger(s, id, "manual", NULL, now, &e);      /* run now */
+/* worker */ ai_scheduler_save(s, schedule, &e);                        /* G_IO_ERROR_WRONG_ETAG: reload and redo */
+#+end_src
+- Edit an =AiSchedule= with its properties plus =ai_schedule_set_when()=, =_set_time_zone()=, =_set_permission()=, =_set_bounds()=. =ai_schedule_compute_next()= called on its own answer previews slots and is pure.
+- History: =ai_schedule_get_n_runs()= / =ai_schedule_get_run()=. =thread_id= opens the thread.
+- *Do not run schedules in a window by default.* =ai schedule run= or systemd does. If a frontend offers it, take =ai_scheduler_claim()= first and say "another process runs them" on =G_IO_ERROR_BUSY=. =ai_scheduler_is_claimed()= drives the "nothing is running schedules" hint.
+
+** Threads
+- List: =ai_thread_record_list()= then =ai_thread_peek()= per row, which corrects for a process that died. =settled= hides.
+- A running one is already on both dashboards through =AiWorkSession=: =INPUT= means needs you, and =activity= says what it asks. =AiThreadRecord:work-session-id= is that row's id. Its =<id>.lock= is held while it runs, so the existing resume refuses it.
+- Answer: =ai_thread_post(NULL, id, AI_THREAD_POST_ANSWER, "allow"|"always"|"deny"|text, ...)= then =ai_thread_launch()=. Send, steer, fresh and stop are the same two calls.
+- To take a thread over in a window: stop it, then resume =AiThreadRecord:session-id= with its provider and directory.
+
+** Pull request watch in an open session
+#+begin_src c
+AiWatch *watch = ai_watch_new(url, &error);
+g_signal_connect(watch, "changed", ...);   /* GList *c = ai_watch_take_changes(watch); */
+g_signal_connect(watch, "finished", ...);  /* (reason) say it once */
+ai_watch_start(watch);
+/* in ::changed: a notice from ai_watch_change_get_summary(), and when the
+ * person asked for it a queued turn from ai_watch_dup_prompt(watch, c). */
+#+end_src
+=ai_watch_change_get_text()= is somebody else's text, unframed. Only =ai_watch_dup_prompt()= goes to a model, and send it with =ai_conversation_send_full_async()=, not through the input pipeline.
+
+** Notifications
+#+begin_src c
+AiNotifier *n = ai_notifier_new();
+g_object_set(n, "app-name", "ai-gui", "focused-key", session_id_or_null, NULL);
+ai_notifier_notify(n, AI_NOTIFY_KIND_NEEDS_YOU, session_id, title, text, g_get_real_time());
+ai_notifier_withdraw(n, session_id);       /* answered here */
+g_signal_connect(n, "activated", ...);     /* (key) present the window on that session */
+#+end_src
+- ai-tui: =desktop= FALSE over SSH, =terminal= from config, =tmux= TRUE when =$TMUX= is set, and write =::terminal='s argument to the terminal as it is. Set =focused-key= from focus reporting (=CSI ? 1004 h=).
+- Set =focused-key= to NULL when the window loses focus, or nothing is ever shown about the open session.
+
+* Config keys (stream keys owns ai-config.*)
+None of these is read yet; the command-line options and properties are what works.
+
+| Key | Type, default | Sets |
+|-----+---------------+------|
+| =notifications.desktop= | bool, true | =AiNotifier:desktop= |
+| =notifications.terminal= | =none= =bell= =osc9= =osc777=, =none= | =AiNotifier:terminal= |
+| =notifications.content= | bool, false | =AiNotifier:include-content= |
+| =notifications.command= | command line, unset | =ai_notifier_set_command()= |
+| =notifications.kinds= | list of =needs-you= =finished= =failed= =limit-reset= =pull-request=, all | =ai_notifier_set_kind_enabled()= |
+| =schedules.webhooks= | =[ADDRESS:]PORT=, unset (off) | the default of =ai schedule run --webhooks= |
+| =schedules.notify= | bool, false | the default of =--notify= |
+| =watch.interval=, =watch.ignore-authors= | span 1m, list | =AiWatch:interval-ms=, =:ignore-authors= |
+
+There is deliberately no key for a default permission mode of schedules or threads.
+
+* For AGENTS.md
+Directory: =src/automation/= (schedules, threads, watch, webhooks, notifier). Private: =ai-automation-private.h= (files, tokens, quoting), =ai-cron-private.h= in =src/harness/= (cron fields and spans, shared with =ai-loop.c=).
+
+- *A slot is taken by writing it down.* =ai_schedule_take_due()= advances the slot and records the run; the file is saved, then the process is started, all under the schedule's lock. A crash loses a run and never repeats one.
+- *Every change to a schedule goes through its lock* (=ai_scheduler_edit()=) or =ai_scheduler_save()='s revision check. =/loop= and =/goal= stay =AiLoopRunner='s; do not merge the two.
+- *Only the claim holder writes a thread's record.* Everybody else uses =ai_thread_post()=. The runner saves, then drops the message, then releases the claim; =ai_thread_peek()= and =ai_thread_wait()= read in the opposite order.
+- *Nothing answers for the person.* An unattended approval or question parks. Do not add a default answer or a timeout that gives one.
+- *Never looser than written.* =apply_permission()= sets the provider's mode on every turn, names =manual= / =default= when supervised, and falls to the stricter mode when a CLI lacks one. A word it does not know reads as supervised.
+- *Outside text goes through =ai_automation_wrap_external()=* before a prompt: forge and webhook text, names included.
+- *The loop never touches a file* in =AiScheduler=, =AiWebhooks=, =AiWatch= and =AiThreadRunner=; each has a =loop-keeps-running= test that stalls the file, the connector or the desktop.
+- *Nothing runs =systemctl=.* =tests/test-thread-cli.c= puts a stub on =PATH= and fails if it was called.
+- =AiMockProvider= answers on the global default context, so it cannot drive anything with a context of its own. =tests/test-automation-thread.c= has a small one that can. (Its =g_idle_add()= / =g_timeout_add()= should attach to the thread default: =src/agent/=, not mine.)
+
+* Changelog lines
+- =ai schedule=: prompts at a time (once, every, daily, weekly, cron, with time zones and clock changes handled), when a pull request changes, or from a signed webhook, with no session open. Each run is a thread with a permission mode and bounds; one that needs you waits. =ai schedule units= writes systemd user units and starts nothing.
+- =ai thread=: start, send, steer, wait, answer, stop and list conversations without a window, for scripts and other agents, with =--json= and exit codes.
+- =AiScheduler=, =AiSchedule=, =AiThreadRecord=, =AiThreadRunner=, =AiWatch=, =AiWebhooks= and =AiNotifier= in the library.
+- The cron parser moved out of =ai-loop.c= into a private header; loops behave as before.
+
+* Not done, and why
+- *Nothing here has run against a real CLI, forge, desktop or systemd manager.* Providers and forges were stubs, the desktop was a private bus, and =systemd-analyze verify= read one generated timer. To check by hand: =ai thread start -p claude-code= with something it must ask for (the refusal wording in =note_cli_result()= is from Claude Code 2.1), =gh api -i= with =If-None-Match=, and =ai schedule units=.
+- *CLI refusals are read from words.* Only Claude Code's are known. Other CLIs end as done with their own explanation, until the interact stream's bridge replaces this.
+- *Inline review comments* are not read one by one on GitHub; the review they belong to is, with its text when it has one.
+- *A change held by the debounce when the runner is killed* is read again and announced after the restart, because state is saved only when nothing is held. One whose run was already queued is not.
+- *Two machines sharing a state directory* over a network file system are not supported: =flock= decides who runs.
+- A limit-reset notification kind exists and nothing sends it: that is =AiLimitRecovery='s moment.

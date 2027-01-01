@@ -47,6 +47,8 @@ include src/store/sqlite.mk
 PUBLIC_HEADERS = \
 	$(SRCDIR)/ai-glib.h \
 	$(SRCDIR)/core/ai-decider.h \
+	$(SRCDIR)/core/ai-wire-log.h \
+	$(SRCDIR)/core/ai-trace.h \
 	$(SRCDIR)/model/ai-decision.h \
 	$(SRCDIR)/providers/ai-laya-client.h \
 	$(SRCDIR)/providers/ai-higgsfield-client.h \
@@ -81,6 +83,10 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/core/ai-tool-endpoint.h \
 	$(SRCDIR)/core/ai-tool-endpoint-consumer.h \
 	$(SRCDIR)/core/ai-mcp-config.h \
+	$(SRCDIR)/mcp/ai-mcp-types.h \
+	$(SRCDIR)/mcp/ai-mcp-app.h \
+	$(SRCDIR)/mcp/ai-mcp-tools.h \
+	$(SRCDIR)/mcp/ai-html-render.h \
 	$(SRCDIR)/core/ai-prompt-scorer.h \
 	$(SRCDIR)/view/ai-style.h \
 	$(SRCDIR)/view/ai-tool-call.h \
@@ -144,6 +150,10 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/agent/ai-agent.h \
 	$(SRCDIR)/agent/ai-brigade.h \
 	$(SRCDIR)/agent/ai-local-worker.h \
+	$(SRCDIR)/agent/ai-json-schema.h \
+	$(SRCDIR)/agent/ai-file-agent-store.h \
+	$(SRCDIR)/agent/ai-agent-group.h \
+	$(SRCDIR)/agent/ai-ssh-worker.h \
 	$(SRCDIR)/agent/ai-mock-provider.h \
 	$(SRCDIR)/harness/ai-resource.h \
 	$(SRCDIR)/harness/ai-resource-registry.h \
@@ -152,6 +162,19 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/harness/ai-completion.h \
 	$(SRCDIR)/harness/ai-loop.h \
 	$(SRCDIR)/harness/ai-loop-runner.h \
+	$(SRCDIR)/keys/ai-action-table.h \
+	$(SRCDIR)/keys/ai-key.h \
+	$(SRCDIR)/keys/ai-keymap.h \
+	$(SRCDIR)/keys/ai-minibuffer.h \
+	$(SRCDIR)/keys/ai-actions.h \
+	$(SRCDIR)/automation/ai-schedule.h \
+	$(SRCDIR)/automation/ai-scheduler.h \
+	$(SRCDIR)/automation/ai-thread-record.h \
+	$(SRCDIR)/automation/ai-thread.h \
+	$(SRCDIR)/automation/ai-thread-runner.h \
+	$(SRCDIR)/automation/ai-watch.h \
+	$(SRCDIR)/automation/ai-webhooks.h \
+	$(SRCDIR)/automation/ai-notifier.h \
 	$(SRCDIR)/bench/ai-benchmark-enums.h \
 	$(SRCDIR)/bench/ai-benchmark-sample.h \
 	$(SRCDIR)/bench/ai-benchmark-summary.h \
@@ -161,6 +184,9 @@ PUBLIC_HEADERS = \
 
 # Library source files
 LIB_SOURCES = \
+	$(SRCDIR)/core/ai-log-sink.c \
+	$(SRCDIR)/core/ai-wire-log.c \
+	$(SRCDIR)/core/ai-trace.c \
 	$(SRCDIR)/core/ai-decider.c \
 	$(SRCDIR)/model/ai-decision.c \
 	$(SRCDIR)/providers/ai-laya-client.c \
@@ -177,6 +203,14 @@ LIB_SOURCES = \
 	$(SRCDIR)/harness/ai-project.c \
 	$(SRCDIR)/harness/ai-work-context.c \
 	$(SRCDIR)/mcp/ai-mcp-host.c \
+	$(SRCDIR)/mcp/ai-mcp-types.c \
+	$(SRCDIR)/mcp/ai-mcp-link.c \
+	$(SRCDIR)/mcp/ai-mcp-http.c \
+	$(SRCDIR)/mcp/ai-mcp-result.c \
+	$(SRCDIR)/mcp/ai-mcp-servers.c \
+	$(SRCDIR)/mcp/ai-mcp-app.c \
+	$(SRCDIR)/mcp/ai-mcp-tools.c \
+	$(SRCDIR)/mcp/ai-html-render.c \
 	$(SRCDIR)/core/ai-build-info.c \
 	$(SRCDIR)/core/ai-updater.c \
 	$(SRCDIR)/core/ai-error.c \
@@ -283,6 +317,13 @@ LIB_SOURCES = \
 	$(SRCDIR)/agent/ai-agent.c \
 	$(SRCDIR)/agent/ai-brigade.c \
 	$(SRCDIR)/agent/ai-local-worker.c \
+	$(SRCDIR)/agent/ai-json-schema.c \
+	$(SRCDIR)/agent/ai-file-agent-store.c \
+	$(SRCDIR)/agent/ai-agent-record.c \
+	$(SRCDIR)/agent/ai-agent-store-writer.c \
+	$(SRCDIR)/agent/ai-transcript-folder.c \
+	$(SRCDIR)/agent/ai-agent-group.c \
+	$(SRCDIR)/agent/ai-ssh-worker.c \
 	$(SRCDIR)/agent/ai-mock-provider.c \
 	$(SRCDIR)/harness/ai-resource.c \
 	$(SRCDIR)/harness/ai-resource-registry.c \
@@ -291,6 +332,22 @@ LIB_SOURCES = \
 	$(SRCDIR)/harness/ai-completion.c \
 	$(SRCDIR)/harness/ai-loop.c \
 	$(SRCDIR)/harness/ai-loop-runner.c \
+	$(SRCDIR)/keys/ai-action-table.c \
+	$(SRCDIR)/keys/ai-key.c \
+	$(SRCDIR)/keys/ai-keymap.c \
+	$(SRCDIR)/keys/ai-minibuffer.c \
+	$(SRCDIR)/keys/ai-actions.c \
+	$(SRCDIR)/automation/ai-automation.c \
+	$(SRCDIR)/automation/ai-schedule.c \
+	$(SRCDIR)/automation/ai-scheduler.c \
+	$(SRCDIR)/automation/ai-schedule-units.c \
+	$(SRCDIR)/automation/ai-thread-record.c \
+	$(SRCDIR)/automation/ai-thread.c \
+	$(SRCDIR)/automation/ai-thread-runner.c \
+	$(SRCDIR)/automation/ai-watch.c \
+	$(SRCDIR)/automation/ai-watch-forge.c \
+	$(SRCDIR)/automation/ai-webhooks.c \
+	$(SRCDIR)/automation/ai-notifier.c \
 	$(SRCDIR)/bench/ai-benchmark-enums.c \
 	$(SRCDIR)/bench/ai-benchmark-sample.c \
 	$(SRCDIR)/bench/ai-benchmark-summary.c \
@@ -592,10 +649,12 @@ $(OUTDIR)/tests/test-ai-tui-herdr: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-mcp-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-decision-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-benchmark-cli: $(BIN_BINARIES)
+$(OUTDIR)/tests/test-trace-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-linked-work-tui: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-cli-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-tui-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-loop-cli: $(BIN_BINARIES)
+$(OUTDIR)/tests/test-thread-cli: $(BIN_BINARIES)
 
 #
 # Every SoupMessage is built by ai_http_message_new*() and every
@@ -631,6 +690,12 @@ test: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
 	@$(MAKE) --no-print-directory test-gir-clean
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
+
+# Write tests/replay/golden/ again from what the providers do now.  Never
+# part of a test run: read the diff before committing it.
+.PHONY: replay-update
+replay-update: $(OUTDIR)/tests/test-replay
+	AI_REPLAY_UPDATE=1 $(OUTDIR)/tests/test-replay -p /replay/golden
 
 # The newest heading in CHANGELOG.org must name the version in config.mk.
 # Catches a bump without its entry, and an entry without its bump.
