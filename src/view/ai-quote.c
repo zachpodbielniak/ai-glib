@@ -71,6 +71,53 @@ clamp_range(const gchar *text, guint *start, guint *len)
 	*len = end - *start;
 }
 
+/*
+ * Find @wanted in @source when the only difference is where lines break,
+ * which is all a window does to a block that is not markup.
+ */
+static gboolean
+find_loosely(const gchar *source, const gchar *wanted, guint *out_start, guint *out_len)
+{
+	const gchar *begin;
+
+	while (g_ascii_isspace(*wanted))
+		wanted++;
+	if (*wanted == '\0')
+		return FALSE;
+	for (begin = strchr(source, *wanted); begin != NULL; begin = strchr(begin + 1, *wanted))
+	{
+		const gchar *s = begin;
+		const gchar *w = wanted;
+
+		while (*w != '\0')
+		{
+			if (g_ascii_isspace(*w))
+			{
+				while (g_ascii_isspace(*w))
+					w++;
+				if (*w == '\0')
+					break;
+				if (!g_ascii_isspace(*s))
+					break;
+				while (g_ascii_isspace(*s))
+					s++;
+				continue;
+			}
+			if (*s != *w)
+				break;
+			s++;
+			w++;
+		}
+		if (*w == '\0')
+		{
+			*out_start = (guint)(begin - source);
+			*out_len = (guint)(s - begin);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 /* @text is taken. NULL when there are no words in it. */
 static AiQuote *
 quote_new(AiViewBlock *block, gchar *text)
@@ -140,7 +187,18 @@ ai_quote_new(
 		return ai_quote_new_from_source(block, source_start, source_len);
 	text = ai_rendered_text_get_text(rendered);
 	clamp_range(text, &start, &len);
-	return quote_new(block, g_strndup(text + start, len));
+	{
+		g_autofree gchar *selected = g_strndup(text + start, len);
+		const gchar *source = block_source(block);
+		const gchar *words = selected;
+
+		/* The mark in front of a question is the display's. */
+		if (start == 0 && ai_view_block_get_kind(block) == AI_VIEW_BLOCK_TURN && g_str_has_prefix(words, "> "))
+			words += 2;
+		if (source != NULL && find_loosely(source, words, &source_start, &source_len))
+			return ai_quote_new_from_source(block, source_start, source_len);
+		return quote_new(block, g_strdup(words));
+	}
 }
 
 /**

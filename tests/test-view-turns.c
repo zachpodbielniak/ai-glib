@@ -307,6 +307,16 @@ test_quote(void)
 	/* Half a code block brings the other half. */
 	g_assert_cmpstr(ai_quote_get_text(both), ==, "```c\nint `x`;\nreturn;\n```\n\n- last");
 
+	/* A question has a mark in front on the screen, and is broken there. */
+	{
+		g_autoptr(AiViewBlock) question = ai_view_turn_block_new("Why does it break here,  and\n\tnot there?");
+		g_autoptr(AiQuote) all = quote_words(question, 14, ">", "there?");
+		g_autoptr(AiQuote) some = quote_words(question, 14, "break", "here,");
+
+		g_assert_cmpstr(ai_quote_get_text(all), ==, "Why does it break here,  and\n\tnot there?");
+		g_assert_cmpstr(ai_quote_get_text(some), ==, "break here,");
+		g_assert_true(ai_quote_get_source_range(some, NULL, NULL));
+	}
 	turn = ai_quote_new_from_source(asked, 0, 99);
 	g_free(text);
 	text = ai_quote_format(turn, AI_EXPORT_FORMAT_ORG);
