@@ -9,6 +9,7 @@
 
 #include "ai-subprocess-util.h"
 #include "ai-error.h"
+#include "core/ai-wire-log-private.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -948,6 +949,7 @@ ai_subprocess_communicate_tail_async(
 	 * at once cannot answer the task while the others are still to go.
 	 * The wait is one; each pipe is one more.
 	 */
+	ai_wire_prompt(subprocess, stdin_data);
 	comm->outstanding = 1;
 	if (stdin_pipe != NULL)
 		comm->outstanding++;
@@ -1045,6 +1047,8 @@ ai_subprocess_communicate_tail_finish(
 		out  = g_memory_output_stream_steal_data(mem);
 		out  = g_realloc(out, size + 1);
 		out[size] = '\0';
+		ai_wire_exited(subprocess, out,
+		               comm->stderr_tail != NULL ? comm->stderr_tail->str : NULL);
 
 		if (!g_utf8_validate(out, (gssize)size, NULL))
 		{

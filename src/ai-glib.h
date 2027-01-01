@@ -34,6 +34,8 @@
 #include "core/ai-image-capabilities.h"
 #include "core/ai-embedder.h"
 #include "core/ai-decider.h"
+#include "core/ai-wire-log.h"
+#include "core/ai-trace.h"
 #include "model/ai-decision.h"
 #include "providers/ai-laya-client.h"
 #include "providers/ai-higgsfield-client.h"

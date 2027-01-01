@@ -46,6 +46,8 @@ include config.mk
 PUBLIC_HEADERS = \
 	$(SRCDIR)/ai-glib.h \
 	$(SRCDIR)/core/ai-decider.h \
+	$(SRCDIR)/core/ai-wire-log.h \
+	$(SRCDIR)/core/ai-trace.h \
 	$(SRCDIR)/model/ai-decision.h \
 	$(SRCDIR)/providers/ai-laya-client.h \
 	$(SRCDIR)/providers/ai-higgsfield-client.h \
@@ -160,6 +162,9 @@ PUBLIC_HEADERS = \
 
 # Library source files
 LIB_SOURCES = \
+	$(SRCDIR)/core/ai-log-sink.c \
+	$(SRCDIR)/core/ai-wire-log.c \
+	$(SRCDIR)/core/ai-trace.c \
 	$(SRCDIR)/core/ai-decider.c \
 	$(SRCDIR)/model/ai-decision.c \
 	$(SRCDIR)/providers/ai-laya-client.c \

@@ -28,6 +28,7 @@
 #include <glib/gstdio.h>
 #include "core/ai-event.h"
 #include "core/ai-event-source.h"
+#include "core/ai-trace-private.h"
 #include "core/ai-streamable.h"
 #include "core/ai-steerable.h"
 #include "core/ai-steerable-private.h"
@@ -252,6 +253,7 @@ executor_resolve_approval(
     gboolean outer_background;
     g_autoptr(AiToolExecutor) approver = NULL;
     gint answer = AI_TOOL_APPROVAL_DEFAULT;
+    guint64 span;
 
     if (name != NULL && self->always_allowed != NULL &&
         g_hash_table_contains(self->always_allowed, name))
@@ -266,8 +268,11 @@ executor_resolve_approval(
     self->asking_agent = agent;
     self->asking_background = background;
 
+    span = ai_trace_note_approval_asked(G_OBJECT(self), name);
     g_signal_emit(self, signals[SIGNAL_APPROVAL_REQUESTED], 0, tool_use,
                   &answer);
+    ai_trace_note_approval_answered(span, answer == AI_TOOL_APPROVAL_DEFAULT
+                                    ? "default" : "decided");
 
     self->asking_agent = outer_agent;
     self->asking_background = outer_background;
