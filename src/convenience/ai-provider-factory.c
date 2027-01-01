@@ -47,6 +47,19 @@ name_is_type(const gchar *name, AiProviderType *out_type)
 	       g_ascii_strcasecmp(name, "anthropic") == 0;
 }
 
+/* The one spelling of a provider's or preset's name, or NULL. */
+static gchar *
+canonical_name(const gchar *name)
+{
+	g_autoptr(AiAcpPreset) preset = NULL;
+	AiProviderType type;
+
+	if (name_is_type(name, &type))
+		return g_strdup(ai_provider_type_to_string(type));
+	preset = ai_acp_presets_lookup(name);
+	return preset != NULL ? g_strdup(ai_acp_preset_get_id(preset)) : NULL;
+}
+
 /**
  * ai_provider_factory_resolve_defaults:
  * @config: an #AiConfig
@@ -68,6 +81,8 @@ name_is_type(const gchar *name, AiProviderType *out_type)
  * Invalid provider names, including an effective `AI_GLIB_DEFAULT_PROVIDER`,
  * return a configuration error rather than silently selecting Claude.
  * Programmatic config overrides retain their priority over environment values.
+ * An #AiAcpPreset has no type: choosing one, or having one configured, is an
+ * error here, and ai_provider_factory_resolve_name() is what to call.
  * Outputs are initialized to -1 and %NULL on failure.
  *
  * Returns: %TRUE if selection succeeded, %FALSE on invalid configuration
@@ -82,54 +97,27 @@ ai_provider_factory_resolve_defaults(
 	gchar         **out_model,
 	GError        **error
 ){
-	AiProviderType configured;
-	AiProviderType selected;
-	const gchar *resolved_model = model;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *resolved_model = NULL;
+	AiProviderType type;
 
 	g_return_val_if_fail(AI_IS_CONFIG(config), FALSE);
 	g_return_val_if_fail(out_provider != NULL, FALSE);
 	g_return_val_if_fail(out_model != NULL, FALSE);
 	*out_provider = (AiProviderType)-1;
 	*out_model = NULL;
-	if (app != NULL && !g_str_equal(app, "ai") && !g_str_equal(app, "ai-tui") &&
-	    !g_str_equal(app, "ai-gui") && !g_str_equal(app, "ai-call"))
+	if (!ai_provider_factory_resolve_name(config, app, provider_name, model,
+	                                      &name, &resolved_model, error))
+		return FALSE;
+	if (!name_is_type(name, &type))
 	{
-		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "Unknown app '%s'", app);
+		/* As %AI_PROVIDER_ACP it would be an agent with no command. */
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+		            "provider '%s' is a preset, and this program cannot start one yet", name);
 		return FALSE;
 	}
-	configured = app != NULL ? ai_config_get_app_provider(config, app) :
-	                          ai_config_get_default_provider(config);
-	if (g_str_equal(ai_provider_type_to_string(configured), "unknown"))
-	{
-		g_set_error_literal(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
-		                    "Invalid configured default provider (check AI_GLIB_DEFAULT_PROVIDER)");
-		return FALSE;
-	}
-	if (provider_name == NULL || provider_name[0] == '\0')
-		provider_name = g_getenv("AI_PROVIDER");
-	selected = configured;
-	if (provider_name != NULL && provider_name[0] != '\0' &&
-	    !g_str_equal(provider_name, "default"))
-	{
-		if (!name_is_type(provider_name, &selected))
-		{
-			g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
-			            "unknown provider '%s'", provider_name);
-			return FALSE;
-		}
-	}
-	if (model == NULL || g_str_equal(model, "default"))
-	{
-		resolved_model = NULL;
-		if (selected == configured)
-			resolved_model = app != NULL ? ai_config_get_app_model(config, app) :
-			                              ai_config_get_default_model(config);
-		if (resolved_model != NULL &&
-		    (resolved_model[0] == '\0' || g_str_equal(resolved_model, "default")))
-			resolved_model = NULL;
-	}
-	*out_provider = selected;
-	*out_model = g_strdup(resolved_model);
+	*out_provider = type;
+	*out_model = (gchar *)g_steal_pointer(&resolved_model);
 	return TRUE;
 }
 
@@ -425,34 +413,54 @@ ai_provider_factory_resolve_name(
 	gchar       **out_model,
 	GError      **error
 ){
-	g_autoptr(AiAcpPreset) preset = NULL;
-	const gchar *wanted = provider_name;
-	AiProviderType type;
+	g_autofree gchar *configured = NULL;
+	g_autofree gchar *selected = NULL;
+	const gchar *resolved_model = model;
 
 	g_return_val_if_fail(AI_IS_CONFIG(config), FALSE);
 	g_return_val_if_fail(out_name != NULL, FALSE);
 	g_return_val_if_fail(out_model != NULL, FALSE);
 	*out_name = NULL;
 	*out_model = NULL;
-
-	if (wanted == NULL || wanted[0] == '\0')
-		wanted = g_getenv("AI_PROVIDER");
-	if (wanted != NULL && wanted[0] != '\0' && !name_is_type(wanted, &type))
-		preset = ai_acp_presets_lookup(wanted);
-	if (preset != NULL)
+	if (app != NULL && !g_str_equal(app, "ai") && !g_str_equal(app, "ai-tui") &&
+	    !g_str_equal(app, "ai-gui") && !g_str_equal(app, "ai-call"))
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "Unknown app '%s'", app);
+		return FALSE;
+	}
+	configured = app != NULL ? ai_config_dup_app_provider_name(config, app) :
+	                          ai_config_dup_default_provider_name(config);
+	if (configured == NULL)
+	{
+		g_set_error_literal(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+		                    "Invalid configured default provider (check AI_GLIB_DEFAULT_PROVIDER)");
+		return FALSE;
+	}
+	if (provider_name == NULL || provider_name[0] == '\0')
+		provider_name = g_getenv("AI_PROVIDER");
+	if (provider_name == NULL || provider_name[0] == '\0' || g_str_equal(provider_name, "default"))
+		selected = g_strdup(configured);
+	else
+		selected = canonical_name(provider_name);
+	if (selected == NULL)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+		            "unknown provider '%s'", provider_name);
+		return FALSE;
+	}
+	if (model == NULL || g_str_equal(model, "default"))
 	{
 		/* A configured model belongs to the configured provider. */
-		*out_name = g_strdup(ai_acp_preset_get_id(preset));
-		if (model != NULL && model[0] != '\0' && !g_str_equal(model, "default"))
-			*out_model = g_strdup(model);
-		return TRUE;
+		resolved_model = NULL;
+		if (g_str_equal(selected, configured))
+			resolved_model = app != NULL ? ai_config_get_app_model(config, app) :
+			                              ai_config_get_default_model(config);
+		if (resolved_model != NULL &&
+		    (resolved_model[0] == '\0' || g_str_equal(resolved_model, "default")))
+			resolved_model = NULL;
 	}
-
-	if (!ai_provider_factory_resolve_defaults(config, app, provider_name, model,
-	                                          &type, out_model, error))
-		return FALSE;
-	*out_name = g_strdup(ai_provider_type_to_string(type));
-
+	*out_name = (gchar *)g_steal_pointer(&selected);
+	*out_model = g_strdup(resolved_model);
 	return TRUE;
 }
 

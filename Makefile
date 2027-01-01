@@ -214,6 +214,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-http-redirect.c \
 	$(SRCDIR)/core/ai-enums.c \
 	$(SRCDIR)/core/ai-config.c \
+	$(SRCDIR)/core/ai-yaml-edit.c \
 	$(SRCDIR)/core/ai-provider.c \
 	$(SRCDIR)/core/ai-streamable.c \
 	$(SRCDIR)/core/ai-steerable.c \

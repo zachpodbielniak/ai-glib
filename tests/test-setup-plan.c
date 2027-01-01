@@ -113,6 +113,8 @@ test_validation(void)
 	g_autofree gchar *retired = NULL;
 	g_autofree gchar *unknown = NULL;
 	g_autofree gchar *preset = NULL;
+	g_autoptr(AiAcpPreset) mine = NULL;
+	static const gchar * const argv[] = { "my-agent", NULL };
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(wrong); i++)
@@ -137,10 +139,16 @@ test_validation(void)
 	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_PROVIDER, "openai", &error));
 	g_assert_cmpstr(ai_setup_plan_get_choice(plan, AI_SETUP_STEP_MODEL), ==, "default");
 
-	/* The configuration has no way to name a preset yet: say so. */
+	/* A preset can be the default, unless only this program knows it. */
 	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_PROVIDER, "copilot", &error));
 	preset = ai_setup_plan_dup_problem(plan, AI_SETUP_STEP_PROVIDER);
-	g_assert_nonnull(strstr(preset, "--provider copilot"));
+	g_assert_null(preset);
+	mine = ai_acp_preset_new("my-agent", "Mine", argv, &error);
+	g_assert_true(ai_acp_presets_register(mine, &error));
+	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_PROVIDER, "my-agent", &error));
+	preset = ai_setup_plan_dup_problem(plan, AI_SETUP_STEP_PROVIDER);
+	g_assert_nonnull(strstr(preset, "--provider my-agent"));
+	g_assert_true(ai_acp_presets_unregister("my-agent"));
 	g_assert_no_error(error);
 }
 
@@ -185,7 +193,14 @@ test_save(void)
 	g_autoptr(AiConfig) fresh = NULL;
 	g_autoptr(GError) error = NULL;
 	TestWait wait = { NULL, NULL, 0 };
-	GList *unsaved;
+	g_autofree gchar *directory = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
+	g_autofree gchar *path = g_build_filename(directory, "config.yaml", NULL);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *gui = NULL;
+	GList *settings;
+
+	g_assert_cmpint(g_mkdir_with_parents(directory, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(path, "# mine\ntimeout: 7   # s\n", -1, NULL));
 
 	g_assert_false(ai_setup_plan_save(plan, config, "ai-tui", &error));
 	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
@@ -193,11 +208,21 @@ test_save(void)
 
 	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_PROVIDER, "codex-cli", NULL));
 	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_MODEL, "gpt-6-luna", NULL));
+	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_KEYMAP, "emacs", NULL));
+	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_PERMISSIONS, "plan", NULL));
 	g_assert_true(ai_setup_plan_save(plan, config, "ai-tui", &error));
 	g_assert_no_error(error);
 	g_assert_cmpint(ai_config_get_app_provider(config, "ai-tui"), ==, AI_PROVIDER_CODEX_CLI);
 
-	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_PROVIDER, "pi", NULL));
+	/* The whole of it, beside what was there. */
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_cmpstr(text, ==,
+		"# mine\ntimeout: 7   # s\napps:\n  ai-tui:\n    default_provider: codex-cli\n"
+		"    default_model: gpt-6-luna\n    ui:\n      permission-mode: plan\n"
+		"      keymap: emacs\n      theme: catppuccin-mocha\n");
+	g_assert_cmpstr(ai_config_get_keymap(config, "ai-tui"), ==, "emacs");
+
+	g_assert_true(ai_setup_plan_choose(plan, AI_SETUP_STEP_PROVIDER, "kiro", NULL));
 	ai_setup_plan_save_async(plan, "ai-gui", NULL, test_wait_done, &wait);
 	g_assert_true(ai_setup_plan_save_finish(plan, test_wait_for(&wait), &error));
 	g_assert_no_error(error);
@@ -206,14 +231,27 @@ test_save(void)
 	fresh = ai_config_new();
 	g_assert_cmpint(ai_config_get_app_provider(fresh, "ai-tui"), ==, AI_PROVIDER_CODEX_CLI);
 	g_assert_cmpstr(ai_config_get_app_model(fresh, "ai-tui"), ==, "gpt-6-luna");
-	g_assert_cmpint(ai_config_get_app_provider(fresh, "ai-gui"), ==, AI_PROVIDER_PI);
+	gui = ai_config_dup_app_provider_name(fresh, "ai-gui");
+	g_assert_cmpstr(gui, ==, "kiro");
 	g_assert_null(ai_config_get_app_model(fresh, "ai-gui"));
+	g_assert_cmpstr(ai_config_get_permission_mode(fresh, "ai-gui"), ==, "plan");
+	g_assert_cmpstr(ai_config_get_theme(fresh, "ai-tui"), ==, "catppuccin-mocha");
+	g_assert_null(ai_config_get_theme(fresh, "ai"));
 
-	/* What the configuration does not hold is handed over, not lost. */
-	unsaved = ai_setup_plan_list_unsaved(plan);
-	g_assert_cmpuint(g_list_length(unsaved), ==, 3);
-	g_assert_cmpstr(unsaved->data, ==, "permission-mode=supervised");
-	g_list_free_full(unsaved, g_free);
+	settings = ai_setup_plan_list_settings(plan);
+	g_assert_cmpuint(g_list_length(settings), ==, 5);
+	g_assert_cmpstr(settings->data, ==, "default_provider=kiro");
+	g_assert_cmpstr(settings->next->data, ==, "default_model=");
+	g_list_free_full(settings, g_free);
+
+	/* A file that cannot take it stays as it is, and the error says why. */
+	g_assert_true(g_file_set_contents(path, "apps: &a {ai-gui: {}}\nb: *a\n", -1, NULL));
+	ai_setup_plan_save_async(plan, "ai-gui", NULL, test_wait_done, &wait);
+	g_assert_false(ai_setup_plan_save_finish(plan, test_wait_for(&wait), &error));
+	g_assert_nonnull(strstr(error->message, "*a"));
+	test_wait_clear(&wait);
+	g_unlink(path);
+	g_rmdir(directory);
 }
 
 int

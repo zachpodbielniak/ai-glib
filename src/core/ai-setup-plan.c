@@ -20,6 +20,7 @@
 #include "core/ai-error.h"
 #include "core/ai-setup-plan.h"
 #include "core/ai-theme.h"
+#include "providers/ai-acp-preset.h"
 
 struct _AiSetupChoice
 {
@@ -743,12 +744,18 @@ ai_setup_plan_get_choice(AiSetupPlan *self, AiSetupStep step)
 	return self->choices[step];
 }
 
-/* The default provider is stored as an AiProviderType; a preset has none. */
+/* A preset somebody registered is known to this process only, and the next
+ * start could not read a configuration that names it. */
 static gboolean
 can_be_saved(const gchar *provider)
 {
-	return ai_provider_type_from_string(provider) != AI_PROVIDER_CLAUDE ||
-	       g_str_equal(provider, "claude");
+	g_autoptr(AiAcpPreset) preset = NULL;
+
+	if (ai_provider_type_from_string(provider) != AI_PROVIDER_CLAUDE ||
+	    g_str_equal(provider, "claude"))
+		return TRUE;
+	preset = ai_acp_presets_lookup(provider);
+	return preset != NULL && ai_acp_preset_get_source(preset) == AI_ACP_PRESET_SOURCE_BUILTIN;
 }
 
 /**
@@ -782,8 +789,8 @@ ai_setup_plan_dup_problem(AiSetupPlan *self, AiSetupStep step)
 		if (provider == NULL)
 			return g_strdup("Choose a provider.");
 		if (!can_be_saved(provider))
-			return g_strdup_printf("%s cannot be the default yet. Use it with "
-			                       "--provider %s.", provider, provider);
+			return g_strdup_printf("%s was added to this program only and cannot be the "
+			                       "default. Use it with --provider %s.", provider, provider);
 		health = find_answer(self, provider);
 		if (health != NULL && ai_provider_health_get_state(health) >= AI_HEALTH_WARNING)
 			return g_strdup(ai_provider_health_get_message(health));
@@ -917,46 +924,71 @@ ai_setup_plan_dup_summary(AiSetupPlan *self)
 }
 
 /**
- * ai_setup_plan_list_unsaved:
+ * ai_setup_plan_list_settings:
  * @self: an #AiSetupPlan
  *
- * The answers ai_setup_plan_save() does not write, as `name=value`, for the
- * host to apply: #AiConfig stores a default provider and model, and the
- * permission mode, the keys and the theme belong to the program that uses
- * them.
+ * Every answer as ai_config_save_settings() takes it: what
+ * ai_setup_plan_save() writes, and what a host applies to what is running.
  *
- * Returns: (transfer full) (element-type utf8): `permission-mode=...`,
- *   `keymap=...` and `theme=...`
+ * Returns: (transfer full) (element-type utf8): `default_provider=...` and
+ *   `default_model=...` when a provider was chosen, then
+ *   `ui.permission-mode=...`, `ui.keymap=...` and `ui.theme=...`
  *
  * Since: 0.32.0
  */
 GList *
-ai_setup_plan_list_unsaved(AiSetupPlan *self)
+ai_setup_plan_list_settings(AiSetupPlan *self)
 {
+	const gchar *provider;
+	const gchar *model;
 	GList *settings = NULL;
 
 	g_return_val_if_fail(AI_IS_SETUP_PLAN(self), NULL);
 
+	provider = self->choices[AI_SETUP_STEP_PROVIDER];
+	model = self->choices[AI_SETUP_STEP_MODEL];
 	settings = g_list_prepend(settings,
-		g_strconcat("theme=", self->choices[AI_SETUP_STEP_THEME], NULL));
+		g_strconcat("ui.theme=", self->choices[AI_SETUP_STEP_THEME], NULL));
 	settings = g_list_prepend(settings,
-		g_strconcat("keymap=", self->choices[AI_SETUP_STEP_KEYMAP], NULL));
-	settings = g_list_prepend(settings, g_strconcat("permission-mode=",
+		g_strconcat("ui.keymap=", self->choices[AI_SETUP_STEP_KEYMAP], NULL));
+	settings = g_list_prepend(settings, g_strconcat("ui.permission-mode=",
 		self->choices[AI_SETUP_STEP_PERMISSIONS], NULL));
+	if (provider != NULL)
+	{
+		settings = g_list_prepend(settings, g_strconcat("default_model=",
+			model != NULL && !g_str_equal(model, "default") ? model : "", NULL));
+		settings = g_list_prepend(settings, g_strconcat("default_provider=", provider, NULL));
+	}
 
 	return settings;
+}
+
+static gchar **
+dup_settings(AiSetupPlan *self)
+{
+	GList *list = ai_setup_plan_list_settings(self);
+	GPtrArray *settings = g_ptr_array_new();
+	GList *item;
+
+	for (item = list; item != NULL; item = item->next)
+		g_ptr_array_add(settings, item->data);
+	g_list_free(list);
+	g_ptr_array_add(settings, NULL);
+
+	return (gchar **)g_ptr_array_free(settings, FALSE);
 }
 
 /**
  * ai_setup_plan_save:
  * @self: an #AiSetupPlan
  * @config: the configuration to save with, which is updated too
- * @app: (nullable): the program whose defaults these are, as for
- *   ai_config_save_defaults(); %NULL for the library's
+ * @app: (nullable): the program whose settings these are, as for
+ *   ai_config_save_settings(); %NULL for the library's default provider and
+ *   what every application shares
  * @error: return location for a #GError
  *
- * Writes the default provider and model with ai_config_save_defaults().  It
- * writes a file and blocks: a program with a main loop uses
+ * Writes every answer with ai_config_save_settings(): all of them or none.
+ * It writes a file and blocks: a program with a main loop uses
  * ai_setup_plan_save_async().
  *
  * Returns: %TRUE when they were saved
@@ -970,25 +1002,22 @@ ai_setup_plan_save(
 	const gchar  *app,
 	GError      **error
 ){
-	const gchar *model;
+	g_auto(GStrv) settings = NULL;
 
 	g_return_val_if_fail(AI_IS_SETUP_PLAN(self), FALSE);
 	g_return_val_if_fail(AI_IS_CONFIG(config), FALSE);
 
 	if (!check_provider(self, error))
 		return FALSE;
-	model = self->choices[AI_SETUP_STEP_MODEL];
+	settings = dup_settings(self);
 
-	return ai_config_save_defaults(config, app,
-		ai_provider_type_from_string(self->choices[AI_SETUP_STEP_PROVIDER]),
-		model != NULL && !g_str_equal(model, "default") ? model : NULL, error);
+	return ai_config_save_settings(config, app, (const gchar * const *)settings, error);
 }
 
 typedef struct
 {
-	gchar          *app;
-	gchar          *model;
-	AiProviderType  provider;
+	gchar  *app;
+	gchar **settings;
 } SaveJob;
 
 static void
@@ -997,7 +1026,7 @@ save_job_free(gpointer data)
 	SaveJob *job = data;
 
 	g_free(job->app);
-	g_free(job->model);
+	g_strfreev(job->settings);
 	g_free(job);
 }
 
@@ -1012,7 +1041,7 @@ save_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
 	(void)source;
 	(void)cancellable;
 
-	if (ai_config_save_defaults(config, job->app, job->provider, job->model, &error))
+	if (ai_config_save_settings(config, job->app, (const gchar * const *)job->settings, &error))
 		g_task_return_boolean(task, TRUE);
 	else
 		g_task_return_error(task, error);
@@ -1040,7 +1069,6 @@ ai_setup_plan_save_async(
 	gpointer             user_data
 ){
 	g_autoptr(GTask) task = NULL;
-	const gchar *model;
 	GError *error = NULL;
 	SaveJob *job;
 
@@ -1053,13 +1081,9 @@ ai_setup_plan_save_async(
 		g_task_return_error(task, error);
 		return;
 	}
-	model = self->choices[AI_SETUP_STEP_MODEL];
 	job = g_new0(SaveJob, 1);
 	job->app = g_strdup(app);
-	job->provider =
-		ai_provider_type_from_string(self->choices[AI_SETUP_STEP_PROVIDER]);
-	if (model != NULL && !g_str_equal(model, "default"))
-		job->model = g_strdup(model);
+	job->settings = dup_settings(self);
 	g_task_set_task_data(task, job, save_job_free);
 	g_task_run_in_thread(task, save_thread);
 }

@@ -485,7 +485,7 @@ static void
 test_config_save_rejected(void)
 {
 	const gchar *invalid[] = {
-		"broken: [\n", "- sequence\n", "scalar\n", "", "{}\n---\n{}\n",
+		"broken: [\n", "- sequence\n", "scalar\n", "{}\n---\n{}\n",
 		"apps: []\n", "apps: {ai: null}\n", "apps: {ai-tui: []}\n",
 		"apps: {ai-gui: []}\n",
 		"apps: {ai: {default_provider: typo}}\n",
@@ -615,7 +615,11 @@ test_config_resolve_defaults(void)
 	g_unlink(path);
 }
 
-/* App saves preserve library settings, siblings, unknown fields and aliased maps. */
+/*
+ * App saves preserve library settings, siblings and unknown fields.  An app
+ * that is an alias gets a copy of its own; one that others are aliases of
+ * cannot change alone, and is refused.
+ */
 static void
 test_config_app_defaults(void)
 {
@@ -625,6 +629,8 @@ test_config_app_defaults(void)
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *directory = g_build_filename(sandbox, "ai-glib", NULL);
 	g_autofree gchar *path = g_build_filename(directory, "config.yaml", NULL);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
 	g_autofree gchar *model = NULL;
 	YamlMapping *root;
 	YamlMapping *apps;
@@ -644,7 +650,20 @@ test_config_app_defaults(void)
 	g_assert_true(ai_config_load_from_file(config, path, &error));
 	g_assert_cmpint(ai_config_get_app_provider(config, "ai"), ==, AI_PROVIDER_OPENAI);
 	g_assert_cmpstr(ai_config_get_app_model(config, "ai-tui"), ==, "app-model");
+	g_assert_true(g_file_get_contents(path, &before, NULL, NULL));
+	g_assert_false(ai_config_save_defaults(config, "ai", AI_PROVIDER_GEMINI, "new-model", &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
+	g_assert_nonnull(strstr(error->message, "*apps"));
+	g_clear_error(&error);
+	g_assert_true(g_file_get_contents(path, &after, NULL, NULL));
+	g_assert_cmpstr(before, ==, after);
+	g_assert_true(g_file_set_contents(path,
+		"default_provider: ollama\ndefault_model: library\ntimeout: 77\n"
+		"spare: &ai\n  default_provider: openai\n"
+		"  default_model: app-model\n  extra: retained\n"
+		"apps:\n  ai: *ai\n  ai-tui: *ai\n  other: {custom: kept}\n", -1, NULL));
 	g_assert_true(ai_config_save_defaults(config, "ai", AI_PROVIDER_GEMINI, "new-model", &error));
+	g_assert_no_error(error);
 	g_assert_cmpint(ai_config_get_default_provider(config), ==, AI_PROVIDER_OLLAMA);
 	g_assert_cmpstr(ai_config_get_default_model(config), ==, "library");
 	g_assert_cmpstr(ai_config_get_app_model(config, "ai-tui"), ==, "app-model");
@@ -656,8 +675,7 @@ test_config_app_defaults(void)
 	apps = yaml_mapping_get_mapping_member(root, "apps");
 	g_assert_cmpstr(yaml_mapping_get_string_member(yaml_mapping_get_mapping_member(apps, "ai"), "extra"), ==, "retained");
 	g_assert_cmpstr(yaml_mapping_get_string_member(yaml_mapping_get_mapping_member(apps, "other"), "custom"), ==, "kept");
-	apps = yaml_mapping_get_mapping_member(root, "copy");
-	g_assert_cmpstr(yaml_mapping_get_string_member(yaml_mapping_get_mapping_member(apps, "ai"), "default_model"), ==, "app-model");
+	g_assert_cmpstr(yaml_mapping_get_string_member(yaml_mapping_get_mapping_member(root, "spare"), "default_model"), ==, "app-model");
 	g_assert_true(ai_config_load_from_file(loaded, path, &error));
 	g_assert_cmpstr(ai_config_get_app_model(loaded, "ai"), ==, "new-model");
 	g_assert_cmpstr(ai_config_get_app_model(loaded, "ai-tui"), ==, "app-model");

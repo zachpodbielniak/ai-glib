@@ -12,12 +12,18 @@
 #include "core/ai-config.h"
 #include "core/ai-error.h"
 #include "core/ai-update-status.h"
+#include "core/ai-yaml-edit-private.h"
 #include "keys/ai-keymap.h"
+#include "providers/ai-acp-preset.h"
 
 #include <yaml-glib.h>
 #include <glib/gstdio.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <yaml.h>
 
 /* libyaml retains quoted empty/null strings that yaml-glib currently loses. */
@@ -30,7 +36,18 @@ config_yaml_free(yaml_document_t *document)
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(yaml_document_t, config_yaml_free)
 
-static gboolean config_yaml_validate(yaml_document_t *document);
+static gboolean config_yaml_validate(yaml_document_t *document, gchar **why);
+
+/* A file with nothing in it, or nothing but comments, says nothing: it is an
+ * empty configuration and not a broken one. */
+static gboolean
+config_yaml_is_empty(yaml_document_t *document)
+{
+	yaml_node_t *root = yaml_document_get_root_node(document);
+
+	return root == NULL || (root->type == YAML_SCALAR_NODE && root->data.scalar.length == 0 &&
+	                        root->data.scalar.style == YAML_PLAIN_SCALAR_STYLE);
+}
 
 /* Require a single mapping and consume the entire stream before any write. */
 static yaml_document_t *
@@ -39,6 +56,7 @@ config_yaml_parse(const gchar *data, gsize length, GError **error)
 	yaml_parser_t parser;
 	yaml_document_t extra;
 	g_autoptr(yaml_document_t) document = g_new0(yaml_document_t, 1);
+	g_autofree gchar *why = NULL;
 	yaml_node_t *root;
 	gboolean valid = FALSE;
 
@@ -51,43 +69,68 @@ config_yaml_parse(const gchar *data, gsize length, GError **error)
 	if (!yaml_parser_load(&parser, document))
 		goto done;
 	root = yaml_document_get_root_node(document);
-	if (root == NULL || root->type != YAML_MAPPING_NODE)
+	/* the stream ended: loading once more would be past its end */
+	if (root == NULL)
+	{
+		valid = TRUE;
+		goto done;
+	}
+	if (root->type != YAML_MAPPING_NODE && !config_yaml_is_empty(document))
 		goto done;
 	if (!yaml_parser_load(&parser, &extra))
 		goto done;
-	valid = yaml_document_get_root_node(&extra) == NULL && config_yaml_validate(document);
+	if (yaml_document_get_root_node(&extra) != NULL)
+		why = g_strdup("it holds more than one document");
+	else
+		valid = config_yaml_is_empty(document) || config_yaml_validate(document, &why);
 	yaml_document_delete(&extra);
 done:
-	if (!valid)
+	if (!valid && parser.problem != NULL)
 		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
-		            "Config must contain one valid YAML mapping: %s",
-		            parser.problem != NULL ? parser.problem : "invalid document structure");
+		            "The configuration cannot be used: line %" G_GSIZE_FORMAT ": %s",
+		            parser.problem_mark.line + 1, parser.problem);
+	else if (!valid)
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+		            "The configuration cannot be used: %s",
+		            why != NULL ? why : "it is a list or a single value");
 	yaml_parser_delete(&parser);
 	return valid ? (yaml_document_t *)g_steal_pointer(&document) : NULL;
 }
 
-/* The emitter writes to memory, leaving atomic replacement to GIO. */
-static int
-config_yaml_output(void *data, unsigned char *buffer, size_t size)
+/*
+ * The name to store for a provider: that of an #AiProviderType, or the id of
+ * an #AiAcpPreset.  NULL for a name that is neither; the enum parser's
+ * fallback to Claude must not hide invalid configuration.
+ */
+static gchar *
+config_canonical_provider(const gchar *name)
 {
-	g_string_append_len((GString *)data, (const gchar *)buffer, size);
-	return 1;
-}
-
-/* The enum parser's Claude fallback must not hide invalid configuration. */
-static AiProviderType
-config_parse_provider(const gchar *name)
-{
+	g_autoptr(AiAcpPreset) preset = NULL;
 	AiProviderType provider;
 
 	if (name == NULL || name[0] == '\0')
-		return (AiProviderType)-1;
+		return NULL;
 	provider = ai_provider_type_from_string(name);
-	if (provider == AI_PROVIDER_CLAUDE &&
-	    g_ascii_strcasecmp(name, "claude") != 0 &&
-	    g_ascii_strcasecmp(name, "anthropic") != 0)
+	if (provider != AI_PROVIDER_CLAUDE ||
+	    g_ascii_strcasecmp(name, "claude") == 0 ||
+	    g_ascii_strcasecmp(name, "anthropic") == 0)
+		return g_strdup(ai_provider_type_to_string(provider));
+	preset = ai_acp_presets_lookup(name);
+	return preset != NULL ? g_strdup(ai_acp_preset_get_id(preset)) : NULL;
+}
+
+/* The type of a provider: for a preset that is ACP, which is what it runs. */
+static AiProviderType
+config_parse_provider(const gchar *name)
+{
+	g_autofree gchar *canonical = config_canonical_provider(name);
+	AiProviderType provider;
+
+	if (canonical == NULL)
 		return (AiProviderType)-1;
-	return provider;
+	provider = ai_provider_type_from_string(canonical);
+	return provider != AI_PROVIDER_CLAUDE || g_str_equal(canonical, "claude")
+		? provider : AI_PROVIDER_ACP;
 }
 
 /* Return node ids, which remain valid when libyaml reallocates its node array. */
@@ -190,141 +233,333 @@ config_app_index(const gchar *app)
 	return -1;
 }
 
-/* A scalar that is exactly `true` or `false`. */
-static gboolean
-config_yaml_is_boolean(yaml_document_t *document, gint id)
-{
-	yaml_node_t *node = yaml_document_get_node(document, id);
-
-	return node->type == YAML_SCALAR_NODE &&
-	       (g_str_equal((const gchar *)node->data.scalar.value, "true") ||
-	        g_str_equal((const gchar *)node->data.scalar.value, "false"));
-}
-
-/*
- * updates: {check, interval, upstream, source-dir, run-tests}.
- *
- * Checked here, with the rest of the file, so a typo rejects the whole
- * config on load rather than being read as "no preference" -- the same
- * rule as every other key. An interval is plain seconds.
- */
-static gboolean
-config_yaml_validate_updates(yaml_document_t *document)
-{
-	gint updates_id = config_yaml_member(document, 1, "updates");
-	gint value_id;
-	yaml_node_t *node;
-	const gchar *text;
-
-	if (updates_id == 0)
-		return TRUE;
-	if (yaml_document_get_node(document, updates_id)->type != YAML_MAPPING_NODE)
-		return FALSE;
-	value_id = config_yaml_member(document, updates_id, "check");
-	if (value_id != 0 && !config_yaml_is_boolean(document, value_id))
-		return FALSE;
-	value_id = config_yaml_member(document, updates_id, "run-tests");
-	if (value_id != 0 && !config_yaml_is_boolean(document, value_id))
-		return FALSE;
-	value_id = config_yaml_member(document, updates_id, "interval");
-	if (value_id != 0)
-	{
-		guint64 seconds;
-
-		node = yaml_document_get_node(document, value_id);
-		if (node->type != YAML_SCALAR_NODE)
-			return FALSE;
-		text = (const gchar *)node->data.scalar.value;
-		if (!g_ascii_string_to_unsigned(text, 10, 0, G_MAXUINT, &seconds, NULL))
-			return FALSE;
-	}
-	value_id = config_yaml_member(document, updates_id, "upstream");
-	if (value_id != 0 && yaml_document_get_node(document, value_id)->type != YAML_SCALAR_NODE)
-		return FALSE;
-	value_id = config_yaml_member(document, updates_id, "source-dir");
-	if (value_id != 0 && yaml_document_get_node(document, value_id)->type != YAML_SCALAR_NODE)
-		return FALSE;
-	return TRUE;
-}
-
 /* ui.which-key-delay is at most a minute. */
 #define CONFIG_WHICH_KEY_DELAY_MAX (60000)
 
-/*
- * ui: {keymap, bindings, which-key-delay}, at the top for every
- * application or under apps.NAME for one.
- *
- * Checked here with the rest of the file: a misspelled profile or a
- * binding that is not one rejects it on load, as every other key does. An
- * unknown action's name is not an error: the file is shared, and the
- * other frontend may have that action.
- */
-static gboolean
-config_yaml_validate_ui(yaml_document_t *document, gint scope)
+typedef enum
 {
-	static const gchar *const profiles[] = { "none", "doom", "emacs", "vim", NULL };
-	gint ui_id = config_yaml_member(document, scope, "ui");
-	gint value_id;
-	yaml_node_t *node;
-	yaml_node_item_t *item;
-	guint64 delay;
+	CONFIG_PROVIDER,      /* a provider's or a preset's name */
+	CONFIG_TEXT,          /* any text; nothing and null mean unset */
+	CONFIG_BOOLEAN,
+	CONFIG_NUMBER,        /* @min to @max */
+	CONFIG_WORD,          /* one of @words */
+	CONFIG_NAME,          /* a theme's name: a word or a file's */
+	CONFIG_DIRECTORY,     /* absolute, or from the home directory */
+	CONFIG_REF,           /* the start of a branch's name */
+	CONFIG_WORDS,         /* a list of @words, or `off` */
+	CONFIG_ARGV,          /* a list: a program and its arguments */
+	CONFIG_BINDINGS       /* a list of SEQUENCE = ACTION */
+} ConfigKind;
 
-	if (ui_id == 0)
-		return TRUE;
-	if (yaml_document_get_node(document, ui_id)->type != YAML_MAPPING_NODE)
+/* Kinds from here on hold a list. */
+#define CONFIG_FIRST_LIST (CONFIG_WORDS)
+
+/* One key: where it is, what it takes, and what it is when nobody says. */
+typedef struct
+{
+	const gchar *name;          /* the keys down to it, with dots */
+	ConfigKind   kind;
+	gboolean     per_app;       /* apps.NAME may have its own */
+	const gchar *words;         /* CONFIG_WORD and CONFIG_WORDS: "a|b|c" */
+	guint        min;
+	guint        max;
+	const gchar *fallback;      /* NULL: unset */
+} ConfigSetting;
+
+/*
+ * The registration.  The validator, the loader, the setters, the savers and
+ * the getters all read a row; a new key is one.  providers:, voice:, timeout
+ * and max_retries are older and are read by hand.
+ *
+ * A key that is not here is left alone, in case a newer version or another
+ * program knows it.
+ */
+static const ConfigSetting CONFIG_SETTINGS[] = {
+	{ "default_provider", CONFIG_PROVIDER, TRUE, NULL, 0, 0, NULL },
+	{ "default_model", CONFIG_TEXT, TRUE, NULL, 0, 0, NULL },
+	{ "open-dashboard-on-load", CONFIG_BOOLEAN, TRUE, NULL, 0, 0, "false" },
+
+	{ "ui.keymap", CONFIG_WORD, TRUE, "none|doom|emacs|vim", 0, 0, "none" },
+	{ "ui.which-key-delay", CONFIG_NUMBER, TRUE, NULL, 0, CONFIG_WHICH_KEY_DELAY_MAX, "0" },
+	{ "ui.bindings", CONFIG_BINDINGS, TRUE, NULL, 0, 0, NULL },
+	/* AiPermissionMode's words; unset is its default mode. */
+	{ "ui.permission-mode", CONFIG_WORD, TRUE, "supervised|accept-edits|auto|full-access|plan", 0, 0, NULL },
+	/* Only the form: a theme can be a file of the person's own. */
+	{ "ui.theme", CONFIG_NAME, TRUE, NULL, 0, 0, NULL },
+
+	{ "updates.check", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "false" },
+	{ "updates.run-tests", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "false" },
+	{ "updates.interval", CONFIG_NUMBER, FALSE, NULL, 0, G_MAXUINT, NULL },
+	{ "updates.upstream", CONFIG_TEXT, FALSE, NULL, 0, 0, NULL },
+	{ "updates.source-dir", CONFIG_TEXT, FALSE, NULL, 0, 0, NULL },
+
+	/* The kinds are AiNotifyKind's. */
+	{ "notifications.needs-you", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "true" },
+	{ "notifications.finished", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "true" },
+	{ "notifications.failed", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "true" },
+	{ "notifications.limit-reset", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "true" },
+	{ "notifications.pull-request", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "true" },
+	{ "notifications.show-content", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "false" },
+	{ "notifications.command", CONFIG_ARGV, FALSE, NULL, 0, 0, NULL },
+
+	/* Unset asks nobody: these requests cost money with most providers. */
+	{ "text-generation.provider", CONFIG_PROVIDER, FALSE, NULL, 0, 0, NULL },
+	{ "text-generation.model", CONFIG_TEXT, FALSE, NULL, 0, 0, NULL },
+	{ "text-generation.timeout", CONFIG_NUMBER, FALSE, NULL, 1, 600, NULL },
+
+	{ "worktrees.location", CONFIG_DIRECTORY, FALSE, NULL, 0, 0, NULL },
+	{ "worktrees.branch-prefix", CONFIG_REF, FALSE, NULL, 0, 0, "ai/" },
+	/* AiWorktreePolicy's flags; none removes nothing. */
+	{ "worktrees.cleanup", CONFIG_WORDS, FALSE, "merged|idle|settled", 0, 0, NULL },
+	{ "worktrees.idle-days", CONFIG_NUMBER, FALSE, NULL, 0, 36500, "14" }
+};
+
+static const ConfigSetting *
+config_setting_find(const gchar *name)
+{
+	guint i;
+
+	for (i = 0; name != NULL && i < G_N_ELEMENTS(CONFIG_SETTINGS); i++)
+		if (g_str_equal(CONFIG_SETTINGS[i].name, name))
+			return &CONFIG_SETTINGS[i];
+	return NULL;
+}
+
+static gboolean
+config_say(gchar **why, const gchar *format, ...) G_GNUC_PRINTF(2, 3);
+
+/* Says what is wrong, once, and is FALSE. */
+static gboolean
+config_say(gchar **why, const gchar *format, ...)
+{
+	va_list args;
+
+	va_start(args, format);
+	if (*why == NULL)
+		*why = g_strdup_vprintf(format, args);
+	va_end(args);
+	return FALSE;
+}
+
+static gboolean
+config_is_one_of(const gchar *words, const gchar *word)
+{
+	g_auto(GStrv) each = g_strsplit(words, "|", -1);
+
+	return g_strv_contains((const gchar *const *)each, word);
+}
+
+/* What git takes at the start of a branch's name. */
+static gboolean
+config_is_ref(const gchar *text)
+{
+	const gchar *p;
+
+	if (text[0] == '-' || text[0] == '/' || text[0] == '.' ||
+	    strstr(text, "..") != NULL || strstr(text, "//") != NULL || strstr(text, "/.") != NULL)
 		return FALSE;
-	value_id = config_yaml_member(document, ui_id, "keymap");
-	if (value_id != 0)
-	{
-		node = yaml_document_get_node(document, value_id);
-		if (node->type != YAML_SCALAR_NODE ||
-		    !g_strv_contains(profiles, (const gchar *)node->data.scalar.value))
+	for (p = text; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && strchr("._/-", *p) == NULL)
 			return FALSE;
-	}
-	value_id = config_yaml_member(document, ui_id, "which-key-delay");
-	if (value_id != 0)
+	return TRUE;
+}
+
+/* Whether @setting takes @value, which is "" for a YAML null. */
+static gboolean
+config_check_value(const ConfigSetting *setting, const gchar *value, gchar **why)
+{
+	const gchar *name = setting->name;
+	guint64 number;
+	const gchar *p;
+
+	if (!g_utf8_validate(value, -1, NULL))
+		return config_say(why, "%s must be valid UTF-8", name);
+	switch (setting->kind)
 	{
-		node = yaml_document_get_node(document, value_id);
-		if (node->type != YAML_SCALAR_NODE ||
-		    !g_ascii_string_to_unsigned((const gchar *)node->data.scalar.value, 10, 0,
-		                                CONFIG_WHICH_KEY_DELAY_MAX, &delay, NULL))
-			return FALSE;
+		case CONFIG_PROVIDER:
+		{
+			g_autofree gchar *canonical = config_canonical_provider(value);
+
+			/* Only the default has to be somebody. */
+			if (canonical == NULL &&
+			    (g_str_equal(name, "default_provider") || (value[0] != '\0' && !g_str_equal(value, "none"))))
+				return config_say(why, "%s: '%s' is not a provider", name, value);
+			return TRUE;
+		}
+		case CONFIG_BOOLEAN:
+			return g_str_equal(value, "true") || g_str_equal(value, "false") ||
+			       config_say(why, "%s is true or false, not '%s'", name, value);
+		case CONFIG_NUMBER:
+			return g_ascii_string_to_unsigned(value, 10, setting->min, setting->max, &number, NULL) ||
+			       config_say(why, "%s is a number from %u to %u, not '%s'", name, setting->min, setting->max, value);
+		case CONFIG_WORD:
+			if (!config_is_one_of(setting->words, value))
+			{
+				g_auto(GStrv) each = g_strsplit(setting->words, "|", -1);
+				g_autofree gchar *listed = g_strjoinv(", ", each);
+
+				return config_say(why, "%s is one of %s, not '%s'", name, listed, value);
+			}
+			return TRUE;
+		case CONFIG_NAME:
+			if (value[0] == '.' || strlen(value) > 128)
+				return config_say(why, "%s is not a theme's name", name);
+			for (p = value; *p != '\0'; p = g_utf8_next_char(p))
+				if (*p == '/' || g_unichar_iscntrl(g_utf8_get_char(p)))
+					return config_say(why, "%s is not a theme's name", name);
+			return TRUE;
+		case CONFIG_DIRECTORY:
+			return value[0] == '\0' || g_path_is_absolute(value) || g_str_has_prefix(value, "~/") ||
+			       config_say(why, "%s starts with / or ~/", name);
+		case CONFIG_REF:
+			return config_is_ref(value) ||
+			       config_say(why, "%s: '%s' cannot begin a branch's name", name, value);
+		case CONFIG_WORDS:
+			return g_str_equal(value, "off") || value[0] == '\0' ||
+			       config_say(why, "%s is a list, or off", name);
+		case CONFIG_ARGV:
+			return value[0] == '\0' ||
+			       config_say(why, "%s is a list: the program, then each argument", name);
+		case CONFIG_BINDINGS:
+			return config_say(why, "%s is a list of SEQUENCE = ACTION", name);
+		case CONFIG_TEXT:
+		default:
+			return TRUE;
 	}
-	value_id = config_yaml_member(document, ui_id, "bindings");
-	if (value_id == 0)
-		return TRUE;
-	node = yaml_document_get_node(document, value_id);
-	if (node->type != YAML_SEQUENCE_NODE)
-		return FALSE;
-	for (item = node->data.sequence.items.start; item < node->data.sequence.items.top; item++)
+}
+
+static gboolean
+config_check_list(const ConfigSetting *setting, const gchar *const *items, gchar **why)
+{
+	guint i;
+
+	if (setting->kind < CONFIG_FIRST_LIST)
+		return config_say(why, "%s is one value, not a list", setting->name);
+	for (i = 0; items[i] != NULL; i++)
 	{
 		g_autoptr(GError) error = NULL;
-		yaml_node_t *line = yaml_document_get_node(document, *item);
 
-		if (line->type != YAML_SCALAR_NODE)
-			return FALSE;
-		if (!ai_keymap_binding_is_valid((const gchar *)line->data.scalar.value, &error))
+		if (!g_utf8_validate(items[i], -1, NULL))
+			return config_say(why, "%s must be valid UTF-8", setting->name);
+		if (setting->kind == CONFIG_BINDINGS && !ai_keymap_binding_is_valid(items[i], &error))
+			return config_say(why, "%s: %s", setting->name, error->message);
+		if (setting->kind == CONFIG_WORDS && !config_is_one_of(setting->words, items[i]))
 		{
-			/* the file is refused as a whole; say which line did it */
-			g_message("ui.bindings: %s", error->message);
-			return FALSE;
+			g_auto(GStrv) each = g_strsplit(setting->words, "|", -1);
+			g_autofree gchar *listed = g_strjoinv(", ", each);
+
+			return config_say(why, "%s has %s, not '%s'", setting->name, listed, items[i]);
 		}
+		if (setting->kind == CONFIG_ARGV && i == 0 && items[0][0] == '\0')
+			return config_say(why, "%s names no program", setting->name);
+	}
+	return TRUE;
+}
+
+/* The mapping of scope @index: the root, or apps.NAME, or 0. */
+static gint
+config_yaml_scope(yaml_document_t *document, guint index)
+{
+	if (index == 0)
+		return 1;
+	return config_yaml_member(document, config_yaml_member(document, 1, "apps"), AI_CONFIG_APPS[index - 1]);
+}
+
+/* The node of @setting in a scope, or 0. */
+static gint
+config_yaml_setting(yaml_document_t *document, gint scope, const ConfigSetting *setting)
+{
+	g_auto(GStrv) keys = g_strsplit(setting->name, ".", -1);
+	guint i;
+
+	for (i = 0; keys[i] != NULL && scope != 0; i++)
+		scope = config_yaml_member(document, scope, keys[i]);
+	return scope;
+}
+
+/* The items of a sequence of scalars, or NULL for anything else. */
+static gchar **
+config_yaml_dup_items(yaml_document_t *document, gint id)
+{
+	yaml_node_t *node = yaml_document_get_node(document, id);
+	g_autoptr(GPtrArray) items = NULL;
+	yaml_node_item_t *item;
+
+	if (node->type != YAML_SEQUENCE_NODE)
+		return NULL;
+	items = g_ptr_array_new_with_free_func(g_free);
+	for (item = node->data.sequence.items.start; item < node->data.sequence.items.top; item++)
+	{
+		yaml_node_t *child = yaml_document_get_node(document, *item);
+
+		if (child->type != YAML_SCALAR_NODE)
+			return NULL;
+		g_ptr_array_add(items, g_strdup((const gchar *)child->data.scalar.value));
+	}
+	g_ptr_array_add(items, NULL);
+	return (gchar **)g_ptr_array_steal(items, NULL);
+}
+
+/*
+ * One scope's settings.  Checked here with the rest of the file, so that a
+ * typo rejects the whole config on load rather than being read as "no
+ * preference".  Which action a binding names is not checked: the file is
+ * shared, and the other frontend may have that action.
+ */
+static gboolean
+config_yaml_validate_scope(yaml_document_t *document, gint scope, const gchar *where, gchar **why)
+{
+	static const gchar *const sections[] = {
+		"ui", "updates", "notifications", "text-generation", "worktrees"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(sections); i++)
+	{
+		gint id = config_yaml_member(document, scope, sections[i]);
+		yaml_node_t *node = id != 0 ? yaml_document_get_node(document, id) : NULL;
+
+		/* With every key under it commented out, it is null. */
+		if (node != NULL && node->type != YAML_MAPPING_NODE &&
+		    !(node->type == YAML_SCALAR_NODE && config_yaml_model(node)[0] == '\0' &&
+		      node->data.scalar.style == YAML_PLAIN_SCALAR_STYLE))
+			return config_say(why, "%s%s is not a section", where, sections[i]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(CONFIG_SETTINGS); i++)
+	{
+		const ConfigSetting *setting = &CONFIG_SETTINGS[i];
+		gint id = config_yaml_setting(document, scope, setting);
+		g_autofree gchar *problem = NULL;
+		g_auto(GStrv) items = NULL;
+		yaml_node_t *node;
+		gboolean good;
+
+		if (id == 0)
+			continue;
+		node = yaml_document_get_node(document, id);
+		if (node->type == YAML_SCALAR_NODE)
+			good = config_check_value(setting, config_yaml_model(node), &problem);
+		else if ((items = config_yaml_dup_items(document, id)) != NULL)
+			good = config_check_list(setting, (const gchar *const *)items, &problem);
+		else
+			good = config_say(&problem, "%s is not a single value or a list of them", setting->name);
+		if (!good)
+			return config_say(why, "%s%s", where, problem);
 	}
 	return TRUE;
 }
 
 /* Validate all scopes before either loading or rewriting any of their values. */
 static gboolean
-config_yaml_validate(yaml_document_t *document)
+config_yaml_validate(yaml_document_t *document, gchar **why)
 {
-	const gchar *apps[] = {NULL, "ai", "ai-tui", "ai-gui", "ai-call"};
 	yaml_node_t *node;
-	gint apps_id;
+	gint id;
 	guint i;
 	g_autofree guint8 *state = g_new0(guint8, document->nodes.top - document->nodes.start + 1);
 
 	if (!config_yaml_acyclic(document, 1, state, 0))
-		return FALSE;
+		return config_say(why, "it contains itself, or is nested too deep");
 	for (node = document->nodes.start; node < document->nodes.top; node++)
 	{
 		yaml_node_pair_t *pair;
@@ -333,62 +568,48 @@ config_yaml_validate(yaml_document_t *document)
 		/* Escaped NULs are legal YAML but cannot round-trip through C strings. */
 		if (node->type == YAML_SCALAR_NODE &&
 		    memchr(node->data.scalar.value, '\0', node->data.scalar.length) != NULL)
-			return FALSE;
+			return config_say(why, "line %" G_GSIZE_FORMAT " holds a NUL", node->start_mark.line + 1);
 		if (node->type != YAML_MAPPING_NODE)
 			continue;
 		keys = g_hash_table_new(g_str_hash, g_str_equal);
 		for (pair = node->data.mapping.pairs.start; pair < node->data.mapping.pairs.top; pair++)
 		{
 			yaml_node_t *key = yaml_document_get_node(document, pair->key);
-			if (key->type != YAML_SCALAR_NODE ||
-			    !g_hash_table_add(keys, key->data.scalar.value))
-				return FALSE;
+
+			if (key->type != YAML_SCALAR_NODE)
+				return config_say(why, "line %" G_GSIZE_FORMAT " has a key that is not a word",
+				                  key->start_mark.line + 1);
+			if (!g_hash_table_add(keys, key->data.scalar.value))
+				return config_say(why, "'%s' is there twice, again on line %" G_GSIZE_FORMAT,
+				                  (const gchar *)key->data.scalar.value, key->start_mark.line + 1);
 		}
 	}
-    {
-        gint voice_id = config_yaml_member(document, 1, "voice");
-        if (voice_id != 0) {
-            yaml_node_pair_t *pair;
-            yaml_node_t *voice = yaml_document_get_node(document, voice_id);
-            if (voice->type != YAML_MAPPING_NODE) return FALSE;
-            for (pair = voice->data.mapping.pairs.start; pair < voice->data.mapping.pairs.top; pair++)
-                if (yaml_document_get_node(document, pair->value)->type != YAML_SCALAR_NODE) return FALSE;
-        }
-    }
-	apps_id = config_yaml_member(document, 1, "apps");
-	if (apps_id != 0 && yaml_document_get_node(document, apps_id)->type != YAML_MAPPING_NODE)
-		return FALSE;
-	if (!config_yaml_validate_updates(document))
-		return FALSE;
-	for (i = 0; i < G_N_ELEMENTS(apps); i++)
+	id = config_yaml_member(document, 1, "voice");
+	if (id != 0)
 	{
-		gint app_id = apps[i] == NULL ? 1 : config_yaml_member(document, apps_id, apps[i]);
-		gint value_id;
+		yaml_node_t *voice = yaml_document_get_node(document, id);
+		yaml_node_pair_t *pair;
 
-		if (app_id == 0)
+		if (voice->type != YAML_MAPPING_NODE)
+			return config_say(why, "voice is not a section");
+		for (pair = voice->data.mapping.pairs.start; pair < voice->data.mapping.pairs.top; pair++)
+			if (yaml_document_get_node(document, pair->value)->type != YAML_SCALAR_NODE)
+				return config_say(why, "voice has a value that is not text");
+	}
+	id = config_yaml_member(document, 1, "apps");
+	if (id != 0 && yaml_document_get_node(document, id)->type != YAML_MAPPING_NODE)
+		return config_say(why, "apps is not a section");
+	for (i = 0; i <= G_N_ELEMENTS(AI_CONFIG_APPS); i++)
+	{
+		g_autofree gchar *where = i == 0 ? g_strdup("")
+			: g_strdup_printf("apps.%s.", AI_CONFIG_APPS[i - 1]);
+
+		id = config_yaml_scope(document, i);
+		if (id == 0)
 			continue;
-		if (yaml_document_get_node(document, app_id)->type != YAML_MAPPING_NODE)
-			return FALSE;
-		if (!config_yaml_validate_ui(document, app_id))
-			return FALSE;
-		value_id = config_yaml_member(document, app_id, "default_provider");
-		if (value_id != 0)
-		{
-			node = yaml_document_get_node(document, value_id);
-			if (node->type != YAML_SCALAR_NODE ||
-			    config_parse_provider((const gchar *)node->data.scalar.value) == (AiProviderType)-1)
-				return FALSE;
-		}
-		value_id = config_yaml_member(document, app_id, "open-dashboard-on-load");
-		if (value_id != 0)
-		{
-			node = yaml_document_get_node(document, value_id);
-			if (node->type != YAML_SCALAR_NODE ||
-			    (g_strcmp0((const gchar *)node->data.scalar.value, "true") != 0 &&
-			     g_strcmp0((const gchar *)node->data.scalar.value, "false") != 0)) return FALSE;
-		}
-		value_id = config_yaml_member(document, app_id, "default_model");
-		if (value_id != 0 && yaml_document_get_node(document, value_id)->type != YAML_SCALAR_NODE)
+		if (yaml_document_get_node(document, id)->type != YAML_MAPPING_NODE)
+			return config_say(why, "apps.%s is not a section", AI_CONFIG_APPS[i - 1]);
+		if (!config_yaml_validate_scope(document, id, where, why))
 			return FALSE;
 	}
 	return TRUE;
@@ -426,13 +647,8 @@ config_yaml_validate(yaml_document_t *document)
 #define AI_GLIB_DEFAULT_PROVIDER_ENV "AI_GLIB_DEFAULT_PROVIDER"
 #define AI_GLIB_DEFAULT_MODEL_ENV    "AI_GLIB_DEFAULT_MODEL"
 
-/* One scope's ui: section. What it does not say is NULL, or -1. */
-typedef struct
-{
-	gchar  *keymap;
-	gchar **bindings;
-	gint    which_key_delay;
-} ConfigUi;
+/* The library's scope, and then one for each application. */
+#define CONFIG_N_SCOPES (1 + G_N_ELEMENTS(AI_CONFIG_APPS))
 
 /*
  * Private data structure for AiConfig.
@@ -471,25 +687,20 @@ struct _AiConfig
     guint max_retries;
 
     /* Default provider and model from config file */
-    AiProviderType default_provider;
-    gboolean       default_provider_set;       /* TRUE if set from file */
+    gchar         *default_provider;           /* a name; NULL: nothing was said */
     gboolean       default_provider_programmatic; /* TRUE if set via set_default_provider() */
     gchar         *default_model;
     gboolean       default_model_programmatic;  /* TRUE if set via set_default_model() */
-	AiProviderType app_providers[G_N_ELEMENTS(AI_CONFIG_APPS)];
+	gchar *app_providers[G_N_ELEMENTS(AI_CONFIG_APPS)];
 	gchar *app_models[G_N_ELEMENTS(AI_CONFIG_APPS)];
-	gboolean app_dashboards[G_N_ELEMENTS(AI_CONFIG_APPS)];
 
-	/* ui: -- the shared section, and each application's over it. */
-	ConfigUi ui;
-	ConfigUi app_ui[G_N_ELEMENTS(AI_CONFIG_APPS)];
-
-	/* updates: -- read by the self-updater in ai, ai-tui and ai-gui. */
-	gboolean update_check;
-	guint    update_interval;
-	gchar   *update_upstream;
-	gchar   *update_source_dir;
-	gboolean update_run_tests;
+	/*
+	 * Every other key of CONFIG_SETTINGS that was said, by its name: the
+	 * text, or for a list its items.  What is not here has the default of
+	 * its row, so a getter has nowhere to disagree with the table.
+	 */
+	GHashTable *values[CONFIG_N_SCOPES];
+	GHashTable *lists[CONFIG_N_SCOPES];
 
 	gchar *voice_values[4];
 	gboolean voice_explicit[4];
@@ -524,6 +735,8 @@ enum
     PROP_KEYMAP,
     PROP_BINDINGS,
     PROP_WHICH_KEY_DELAY,
+    PROP_PERMISSION_MODE,
+    PROP_THEME,
     PROP_VOICE_STT_URL,
     PROP_VOICE_TTS_URL,
     PROP_VOICE_LIVEKIT_URL,
@@ -561,19 +774,142 @@ config_env(
     return g_getenv(name);
 }
 
+/* A scalar as it is stored: NULL is unset. */
+static void
+config_put(AiConfig *self, guint scope, const gchar *name, const gchar *value)
+{
+	const ConfigSetting *setting = config_setting_find(name);
+
+	/* the key is the table's: @name may not live as long */
+	g_hash_table_insert(self->values[scope], (gpointer)setting->name, g_strdup(value));
+}
+
+static void
+config_put_list(AiConfig *self, guint scope, const gchar *name, gchar **items)
+{
+	const ConfigSetting *setting = config_setting_find(name);
+
+	g_hash_table_insert(self->lists[scope], (gpointer)setting->name,
+	                    items != NULL ? g_strdupv(items) : g_new0(gchar *, 1));
+}
+
+/*
+ * What is in force: the application's own where there is one, else the
+ * shared one, else the row's default.  @app NULL, or one that is not known,
+ * is the shared one.
+ */
+static const gchar *
+config_get_text(AiConfig *self, const gchar *app, const gchar *name)
+{
+	const ConfigSetting *setting = config_setting_find(name);
+	gint index = config_app_index(app);
+	const gchar *value = NULL;
+
+	if (index >= 0 && setting->per_app)
+		value = g_hash_table_lookup(self->values[1 + index], name);
+	if (value == NULL)
+		value = g_hash_table_lookup(self->values[0], name);
+	return value != NULL ? value : setting->fallback;
+}
+
+static gboolean
+config_get_boolean(AiConfig *self, const gchar *name)
+{
+	return g_strcmp0(config_get_text(self, NULL, name), "true") == 0;
+}
+
+static guint
+config_get_number(AiConfig *self, const gchar *app, const gchar *name)
+{
+	const gchar *text = config_get_text(self, app, name);
+
+	/* The one default that is another header's to say. */
+	if (text == NULL && g_str_equal(name, "updates.interval"))
+		return AI_UPDATE_DEFAULT_INTERVAL_S;
+	return text != NULL ? (guint)g_ascii_strtoull(text, NULL, 10) : 0;
+}
+
+static gchar **
+config_dup_list(AiConfig *self, const gchar *name)
+{
+	gchar **items = g_hash_table_lookup(self->lists[0], name);
+
+	return items != NULL ? g_strdupv(items) : g_new0(gchar *, 1);
+}
+
+/* A value that config_check_value() has passed, into its scope. */
+static void
+config_apply_value(AiConfig *self, guint scope, const ConfigSetting *setting, const gchar *value)
+{
+	if (g_str_equal(setting->name, "default_provider"))
+	{
+		gchar **target = scope == 0 ? &self->default_provider : &self->app_providers[scope - 1];
+
+		g_free(*target);
+		*target = config_canonical_provider(value);
+	}
+	else if (g_str_equal(setting->name, "default_model"))
+	{
+		gchar **target = scope == 0 ? &self->default_model : &self->app_models[scope - 1];
+
+		g_free(*target);
+		*target = value[0] != '\0' ? g_strdup(value) : NULL;
+	}
+	else if (setting->kind >= CONFIG_FIRST_LIST)
+		config_put_list(self, scope, setting->name, NULL);   /* "off" */
+	else if (setting->kind == CONFIG_PROVIDER)
+	{
+		g_autofree gchar *canonical = config_canonical_provider(value);
+
+		config_put(self, scope, setting->name, canonical);   /* "none" is nobody */
+	}
+	else if (value[0] == '\0' && setting->kind != CONFIG_REF)
+		config_put(self, scope, setting->name, NULL);
+	else
+		config_put(self, scope, setting->name, value);
+}
+
+static void
+config_apply_node(AiConfig *self, guint scope, const ConfigSetting *setting, yaml_document_t *document, gint id)
+{
+	yaml_node_t *node = yaml_document_get_node(document, id);
+	g_auto(GStrv) items = NULL;
+
+	if (node->type == YAML_SCALAR_NODE)
+	{
+		const gchar *value = config_yaml_model(node);
+
+		/* A branch may have no prefix; a null says nothing about it. */
+		if (setting->kind == CONFIG_REF && value[0] == '\0' && node->data.scalar.style == YAML_PLAIN_SCALAR_STYLE)
+			config_put(self, scope, setting->name, NULL);
+		else
+			config_apply_value(self, scope, setting, value);
+		return;
+	}
+	items = config_yaml_dup_items(document, id);
+	config_put_list(self, scope, setting->name, items);
+}
+
+/* The library's default provider by name: what a program set, the
+ * environment, a file, and Claude, in that order. */
+static const gchar *
+config_default_provider(AiConfig *self)
+{
+	const gchar *env_val;
+
+	if (self->default_provider_programmatic)
+		return self->default_provider;
+	env_val = config_env(self, AI_GLIB_DEFAULT_PROVIDER_ENV);
+	if (env_val != NULL && env_val[0] != '\0')
+		return env_val;
+	return self->default_provider != NULL ? self->default_provider : "claude";
+}
+
 /*
  * ai_config_finalize:
  *
  * Releases all memory owned by the AiConfig instance.
  */
-static void
-config_ui_clear(ConfigUi *ui)
-{
-	g_clear_pointer(&ui->keymap, g_free);
-	g_clear_pointer(&ui->bindings, g_strfreev);
-	ui->which_key_delay = -1;
-}
-
 static void
 ai_config_finalize(GObject *object)
 {
@@ -591,18 +927,22 @@ ai_config_finalize(GObject *object)
     g_clear_pointer(&self->gemini_base_url, g_free);
     g_clear_pointer(&self->grok_base_url, g_free);
     g_clear_pointer(&self->ollama_base_url, g_free);
+    g_clear_pointer(&self->default_provider, g_free);
     g_clear_pointer(&self->default_model, g_free);
-	g_clear_pointer(&self->update_upstream, g_free);
-	g_clear_pointer(&self->update_source_dir, g_free);
 	{ guint v; for (v = 0; v < G_N_ELEMENTS(self->voice_values); v++) g_free(self->voice_values[v]); }
 	{
 		gsize i;
 
 		for (i = 0; i < G_N_ELEMENTS(self->app_models); i++)
-			g_clear_pointer(&self->app_models[i], g_free);
-		config_ui_clear(&self->ui);
-		for (i = 0; i < G_N_ELEMENTS(self->app_ui); i++)
-			config_ui_clear(&self->app_ui[i]);
+		{
+			g_free(self->app_providers[i]);
+			g_free(self->app_models[i]);
+		}
+		for (i = 0; i < CONFIG_N_SCOPES; i++)
+		{
+			g_hash_table_unref(self->values[i]);
+			g_hash_table_unref(self->lists[i]);
+		}
 	}
 
     G_OBJECT_CLASS(ai_config_parent_class)->finalize(object);
@@ -637,26 +977,25 @@ ai_config_get_property(
              * ai-tui's. Keeping it as an alias for that slot means a host
              * reading it back still sees what it set.
              */
-            g_value_set_boolean(value,
-                self->app_dashboards[config_app_index("ai-tui")]);
+            g_value_set_boolean(value, ai_config_get_app_dashboard(self, "ai-tui"));
             break;
         case PROP_TIMEOUT:
             g_value_set_uint(value, self->timeout_seconds);
             break;
         case PROP_UPDATE_CHECK:
-            g_value_set_boolean(value, self->update_check);
+            g_value_set_boolean(value, config_get_boolean(self, "updates.check"));
             break;
         case PROP_UPDATE_INTERVAL:
-            g_value_set_uint(value, self->update_interval);
+            g_value_set_uint(value, config_get_number(self, NULL, "updates.interval"));
             break;
         case PROP_UPDATE_UPSTREAM:
-            g_value_set_string(value, self->update_upstream);
+            g_value_set_string(value, config_get_text(self, NULL, "updates.upstream"));
             break;
         case PROP_UPDATE_SOURCE_DIR:
-            g_value_set_string(value, self->update_source_dir);
+            g_value_set_string(value, config_get_text(self, NULL, "updates.source-dir"));
             break;
         case PROP_UPDATE_RUN_TESTS:
-            g_value_set_boolean(value, self->update_run_tests);
+            g_value_set_boolean(value, config_get_boolean(self, "updates.run-tests"));
             break;
         case PROP_KEYMAP:
             g_value_set_string(value, ai_config_get_keymap(self, NULL));
@@ -666,6 +1005,12 @@ ai_config_get_property(
             break;
         case PROP_WHICH_KEY_DELAY:
             g_value_set_uint(value, ai_config_get_which_key_delay(self, NULL));
+            break;
+        case PROP_PERMISSION_MODE:
+            g_value_set_string(value, ai_config_get_permission_mode(self, NULL));
+            break;
+        case PROP_THEME:
+            g_value_set_string(value, ai_config_get_theme(self, NULL));
             break;
         case PROP_MAX_RETRIES:
             g_value_set_uint(value, self->max_retries);
@@ -695,41 +1040,59 @@ ai_config_set_property(
     switch (prop_id)
     {
         case PROP_OPEN_DASHBOARD_ON_LOAD:
-            self->app_dashboards[config_app_index("ai-tui")] =
-                g_value_get_boolean(value);
+            config_put(self, 1 + (guint)config_app_index("ai-tui"), "open-dashboard-on-load",
+                       g_value_get_boolean(value) ? "true" : "false");
             break;
         case PROP_TIMEOUT:
             self->timeout_seconds = g_value_get_uint(value);
             break;
         case PROP_UPDATE_CHECK:
-            self->update_check = g_value_get_boolean(value);
+            config_put(self, 0, "updates.check", g_value_get_boolean(value) ? "true" : "false");
             break;
         case PROP_UPDATE_INTERVAL:
-            self->update_interval = g_value_get_uint(value);
+        {
+            g_autofree gchar *number = g_strdup_printf("%u", g_value_get_uint(value));
+
+            config_put(self, 0, "updates.interval", number);
             break;
+        }
         case PROP_UPDATE_UPSTREAM:
-            g_free(self->update_upstream);
-            self->update_upstream = g_value_dup_string(value);
+            config_put(self, 0, "updates.upstream", g_value_get_string(value));
             break;
         case PROP_UPDATE_SOURCE_DIR:
-            g_free(self->update_source_dir);
-            self->update_source_dir = g_value_dup_string(value);
+            config_put(self, 0, "updates.source-dir", g_value_get_string(value));
             break;
         case PROP_UPDATE_RUN_TESTS:
-            self->update_run_tests = g_value_get_boolean(value);
+            config_put(self, 0, "updates.run-tests", g_value_get_boolean(value) ? "true" : "false");
             break;
         case PROP_KEYMAP:
-            g_free(self->ui.keymap);
-            self->ui.keymap = g_strdup(ai_keymap_profile_to_string(
+            config_put(self, 0, "ui.keymap", ai_keymap_profile_to_string(
                 ai_keymap_profile_from_string(g_value_get_string(value))));
             break;
         case PROP_BINDINGS:
-            g_strfreev(self->ui.bindings);
-            self->ui.bindings = g_value_dup_boxed(value);
+            config_put_list(self, 0, "ui.bindings", g_value_get_boxed(value));
             break;
         case PROP_WHICH_KEY_DELAY:
-            self->ui.which_key_delay = (gint)g_value_get_uint(value);
+        {
+            g_autofree gchar *number = g_strdup_printf("%u", g_value_get_uint(value));
+
+            config_put(self, 0, "ui.which-key-delay", number);
             break;
+        }
+        case PROP_PERMISSION_MODE:
+        case PROP_THEME:
+        {
+            const gchar *name = prop_id == PROP_THEME ? "ui.theme" : "ui.permission-mode";
+            const gchar *text = g_value_get_string(value);
+            g_autoptr(GError) error = NULL;
+
+            /* A property has no error to return: a bad value changes nothing. */
+            if (text == NULL || text[0] == '\0')
+                config_put(self, 0, name, NULL);
+            else if (!ai_config_set_setting(self, NULL, name, text, &error))
+                g_message("%s", error->message);
+            break;
+        }
         case PROP_MAX_RETRIES:
             self->max_retries = g_value_get_uint(value);
             break;
@@ -872,6 +1235,32 @@ ai_config_class_init(AiConfigClass *klass)
     properties[PROP_WHICH_KEY_DELAY] = g_param_spec_uint(
         "which-key-delay", "Which-key delay", "Milliseconds before the keys that may follow are listed",
         0, CONFIG_WHICH_KEY_DELAY_MAX, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiConfig:permission-mode:
+     *
+     * How much an agent may do without asking, in every application
+     * (`ui.permission-mode`): `supervised`, `accept-edits`, `auto`,
+     * `full-access` or `plan`; %NULL when nobody chose. Anything else set
+     * here changes nothing. An application's own is
+     * ai_config_get_permission_mode().
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_PERMISSION_MODE] = g_param_spec_string(
+        "permission-mode", "Permission mode", "How much an agent may do without asking",
+        NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiConfig:theme:
+     *
+     * The colours of every application (`ui.theme`), or %NULL when nobody
+     * chose. An application's own is ai_config_get_theme().
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_THEME] = g_param_spec_string(
+        "theme", "Theme", "The colours", NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
     {
         guint i;
         for (i = 0; i < 4; i++)
@@ -886,16 +1275,14 @@ ai_config_init(AiConfig *self)
 {
     self->timeout_seconds = AI_CONFIG_DEFAULT_TIMEOUT;
     self->max_retries = AI_CONFIG_DEFAULT_MAX_RETRIES;
-	self->update_check = FALSE;
-	self->update_interval = AI_UPDATE_DEFAULT_INTERVAL_S;
 	{
-		gsize i;
+		guint i;
 
-		for (i = 0; i < G_N_ELEMENTS(self->app_providers); i++)
-			self->app_providers[i] = AI_PROVIDER_CLAUDE;
-		self->ui.which_key_delay = -1;
-		for (i = 0; i < G_N_ELEMENTS(self->app_ui); i++)
-			self->app_ui[i].which_key_delay = -1;
+		for (i = 0; i < CONFIG_N_SCOPES; i++)
+		{
+			self->values[i] = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
+			self->lists[i] = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, (GDestroyNotify)g_strfreev);
+		}
 	}
 }
 
@@ -1471,41 +1858,9 @@ static const struct {
     { "cursor",      AI_PROVIDER_CURSOR },
     { "acp",         AI_PROVIDER_ACP },
     { "acp_agent",   AI_PROVIDER_ACP },
+    { "pi",          AI_PROVIDER_PI },
     { NULL,          0 }
 };
-
-/* Reads a scope's ui: section, which the validator has passed, over @ui. */
-static void
-config_yaml_load_ui(yaml_document_t *document, gint scope, ConfigUi *ui)
-{
-	gint ui_id = config_yaml_member(document, scope, "ui");
-	gint value_id;
-
-	value_id = config_yaml_member(document, ui_id, "keymap");
-	if (value_id != 0)
-	{
-		g_free(ui->keymap);
-		ui->keymap = g_strdup((const gchar *)yaml_document_get_node(document, value_id)->data.scalar.value);
-	}
-	value_id = config_yaml_member(document, ui_id, "which-key-delay");
-	if (value_id != 0)
-		ui->which_key_delay = (gint)g_ascii_strtoull(
-			(const gchar *)yaml_document_get_node(document, value_id)->data.scalar.value, NULL, 10);
-	value_id = config_yaml_member(document, ui_id, "bindings");
-	if (value_id != 0)
-	{
-		yaml_node_t *list = yaml_document_get_node(document, value_id);
-		GPtrArray *lines = g_ptr_array_new();
-		yaml_node_item_t *item;
-
-		for (item = list->data.sequence.items.start; item < list->data.sequence.items.top; item++)
-			g_ptr_array_add(lines, g_strdup(
-				(const gchar *)yaml_document_get_node(document, *item)->data.scalar.value));
-		g_ptr_array_add(lines, NULL);
-		g_strfreev(ui->bindings);
-		ui->bindings = (gchar **)g_ptr_array_free(lines, FALSE);
-	}
-}
 
 /**
  * ai_config_load_from_file:
@@ -1519,7 +1874,8 @@ config_yaml_load_ui(yaml_document_t *document, gint scope, ConfigUi *ui)
  * (env vars are checked at access time in the getter functions).
  * Empty or YAML null models clear the scoped file default; quoted `null`
  * remains a literal model name. Scalars containing embedded NULs, cyclic
- * aliases and nesting deeper than 128 edges are rejected.
+ * aliases and nesting deeper than 128 edges are rejected. An empty file, or
+ * one of comments only, is an empty configuration.
  *
  * Returns: %TRUE on success, %FALSE on parse error
  */
@@ -1533,14 +1889,8 @@ ai_config_load_from_file(
     g_autoptr(yaml_document_t) document = NULL;
     g_autofree gchar *contents = NULL;
     gsize length;
-    yaml_node_pair_t *pair;
-    const gchar *provider_value = NULL;
-    const gchar *model_value = NULL;
-    gboolean has_provider = FALSE;
-    gboolean has_model = FALSE;
     YamlNode              *root;
     YamlMapping           *root_map;
-    const gchar           *str_val;
     guint                  i;
 
     g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
@@ -1563,26 +1913,8 @@ ai_config_load_from_file(
     document = config_yaml_parse(contents, length, error);
     if (document == NULL)
         return FALSE;
-    /* Read defaults losslessly, including an explicitly quoted empty model. */
-    for (pair = yaml_document_get_root_node(document)->data.mapping.pairs.start;
-         pair < yaml_document_get_root_node(document)->data.mapping.pairs.top; pair++)
-    {
-        yaml_node_t *key = yaml_document_get_node(document, pair->key);
-        yaml_node_t *value = yaml_document_get_node(document, pair->value);
-
-        if (key->type != YAML_SCALAR_NODE)
-            continue;
-        if (g_str_equal((const gchar *)key->data.scalar.value, "default_provider"))
-        {
-            has_provider = TRUE;
-            provider_value = value->type == YAML_SCALAR_NODE ? (const gchar *)value->data.scalar.value : NULL;
-        }
-        if (g_str_equal((const gchar *)key->data.scalar.value, "default_model"))
-        {
-            has_model = TRUE;
-            model_value = config_yaml_model(value);
-        }
-    }
+    if (config_yaml_is_empty(document))
+        return TRUE;
     if (!yaml_parser_load_from_data(parser, contents, length, error))
     {
         return FALSE;
@@ -1600,77 +1932,19 @@ ai_config_load_from_file(
 
     root_map = yaml_node_get_mapping(root);
 
-	config_yaml_load_ui(document, 1, &self->ui);
-
-	/* App overlays are independent of both library fields and environment values. */
-	for (i = 0; i < G_N_ELEMENTS(self->app_providers); i++)
+	/* Every value has passed the table's checks; an application's scope is
+	 * independent of the library's fields and of the environment. */
+	for (i = 0; i < CONFIG_N_SCOPES; i++)
 	{
-		gint apps_id = config_yaml_member(document, 1, "apps");
-		gint app_id = config_yaml_member(document, apps_id, AI_CONFIG_APPS[i]);
-		gint value_id = config_yaml_member(document, app_id, "default_provider");
-		yaml_node_t *value;
+		gint scope_id = config_yaml_scope(document, i);
+		guint j;
 
-		if (value_id != 0)
+		for (j = 0; scope_id != 0 && j < G_N_ELEMENTS(CONFIG_SETTINGS); j++)
 		{
-			value = yaml_document_get_node(document, value_id);
-			self->app_providers[i] = config_parse_provider((const gchar *)value->data.scalar.value);
-		}
-		{
-			/*
-			 * Read for every app rather than only ai-tui's index.
-			 *
-			 * Hardcoding the index meant apps.ai-gui.open-dashboard-on-load
-			 * validated -- the validator checks the key under any app -- and
-			 * was then silently discarded, which reads exactly like the
-			 * preference not working rather than like a bug.
-			 */
-			gint dashboard_id = config_yaml_member(document, app_id, "open-dashboard-on-load");
-			if (dashboard_id != 0)
-				self->app_dashboards[i] = g_str_equal(
-					(const gchar *)yaml_document_get_node(document, dashboard_id)->data.scalar.value, "true");
-		}
-		config_yaml_load_ui(document, app_id, &self->app_ui[i]);
-		value_id = config_yaml_member(document, app_id, "default_model");
-		if (value_id != 0)
-		{
-			value = yaml_document_get_node(document, value_id);
-			str_val = config_yaml_model(value);
-			g_clear_pointer(&self->app_models[i], g_free);
-			if (str_val[0] != '\0')
-				self->app_models[i] = g_strdup(str_val);
-		}
-	}
+			gint value_id = config_yaml_setting(document, scope_id, &CONFIG_SETTINGS[j]);
 
-	/* updates: already validated, so each value is the right shape. */
-	{
-		gint updates_id = config_yaml_member(document, 1, "updates");
-		gint value_id;
-
-		value_id = config_yaml_member(document, updates_id, "check");
-		if (value_id != 0)
-			self->update_check = g_str_equal(
-				(const gchar *)yaml_document_get_node(document, value_id)->data.scalar.value, "true");
-		value_id = config_yaml_member(document, updates_id, "run-tests");
-		if (value_id != 0)
-			self->update_run_tests = g_str_equal(
-				(const gchar *)yaml_document_get_node(document, value_id)->data.scalar.value, "true");
-		value_id = config_yaml_member(document, updates_id, "interval");
-		if (value_id != 0)
-			self->update_interval = (guint)g_ascii_strtoull(
-				(const gchar *)yaml_document_get_node(document, value_id)->data.scalar.value, NULL, 10);
-		value_id = config_yaml_member(document, updates_id, "upstream");
-		if (value_id != 0)
-		{
-			str_val = config_yaml_model(yaml_document_get_node(document, value_id));
-			g_free(self->update_upstream);
-			self->update_upstream = str_val[0] != '\0' ? g_strdup(str_val) : NULL;
-		}
-		value_id = config_yaml_member(document, updates_id, "source-dir");
-		if (value_id != 0)
-		{
-			str_val = config_yaml_model(yaml_document_get_node(document, value_id));
-			g_free(self->update_source_dir);
-			self->update_source_dir = str_val[0] != '\0' ? g_strdup(str_val) : NULL;
+			if (value_id != 0)
+				config_apply_node(self, i, &CONFIG_SETTINGS[j], document, value_id);
 		}
 	}
 
@@ -1687,24 +1961,6 @@ ai_config_load_from_file(
                 g_free(self->voice_values[i]);
                 self->voice_values[i] = g_strdup((const gchar *)node->data.scalar.value);
             }
-        }
-    }
-
-    /* default_provider */
-    if (has_provider)
-    {
-        self->default_provider = config_parse_provider(provider_value);
-        self->default_provider_set = TRUE;
-    }
-
-    /* default_model */
-    if (has_model)
-    {
-        str_val = model_value;
-        if (str_val != NULL)
-        {
-            g_clear_pointer(&self->default_model, g_free);
-            self->default_model = str_val[0] != '\0' ? g_strdup(str_val) : NULL;
         }
     }
 
@@ -1805,37 +2061,39 @@ ai_config_load_files(AiConfig *self)
  * 3. Config file — `default_provider` key from YAML
  * 4. Built-in default — %AI_PROVIDER_CLAUDE
  *
+ * An #AiAcpPreset has no type of its own: when one is the default this is
+ * %AI_PROVIDER_ACP, the client that runs it, and
+ * ai_config_dup_default_provider_name() says which.
+ *
  * Returns: the default #AiProviderType, or -1 if the effective environment
  *   override is not a recognized provider name
  */
 AiProviderType
 ai_config_get_default_provider(AiConfig *self)
 {
-    const gchar *env_val;
-
     g_return_val_if_fail(AI_IS_CONFIG(self), AI_PROVIDER_CLAUDE);
 
-    /* 1. Programmatic override takes highest priority */
-    if (self->default_provider_programmatic)
-    {
-        return self->default_provider;
-    }
+    return config_parse_provider(config_default_provider(self));
+}
 
-    /* 2. Environment variable overrides config file */
-    env_val = config_env(self, AI_GLIB_DEFAULT_PROVIDER_ENV);
-    if (env_val != NULL && env_val[0] != '\0')
-    {
-        return config_parse_provider(env_val);
-    }
+/**
+ * ai_config_dup_default_provider_name:
+ * @self: an #AiConfig
+ *
+ * ai_config_get_default_provider() as a name, which can be that of an
+ * #AiAcpPreset (`copilot`): what ai_provider_factory_new_from_string() takes.
+ *
+ * Returns: (transfer full) (nullable): the canonical name, or %NULL if the
+ *   effective environment override is not a provider
+ *
+ * Since: 0.32.0
+ */
+gchar *
+ai_config_dup_default_provider_name(AiConfig *self)
+{
+    g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
 
-    /* 3. Config file value */
-    if (self->default_provider_set)
-    {
-        return self->default_provider;
-    }
-
-    /* 4. Built-in default */
-    return AI_PROVIDER_CLAUDE;
+    return config_canonical_provider(config_default_provider(self));
 }
 
 /**
@@ -1854,9 +2112,36 @@ ai_config_set_default_provider(
 ){
     g_return_if_fail(AI_IS_CONFIG(self));
 
-    self->default_provider = provider;
-    self->default_provider_set = TRUE;
+    g_free(self->default_provider);
+    self->default_provider = g_strdup(ai_provider_type_to_string(provider));
     self->default_provider_programmatic = TRUE;
+}
+
+/**
+ * ai_config_set_default_provider_name:
+ * @self: an #AiConfig
+ * @name: a provider's name, or an #AiAcpPreset's
+ *
+ * ai_config_set_default_provider() by name.
+ *
+ * Returns: %FALSE, and nothing changed, when @name is not a provider
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_set_default_provider_name(AiConfig *self, const gchar *name)
+{
+    gchar *canonical;
+
+    g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+
+    canonical = config_canonical_provider(name);
+    if (canonical == NULL)
+        return FALSE;
+    g_free(self->default_provider);
+    self->default_provider = canonical;
+    self->default_provider_programmatic = TRUE;
+    return TRUE;
 }
 
 /**
@@ -1923,7 +2208,9 @@ ai_config_set_default_model(
  *
  * Reads only apps.@app.default_provider, never library or environment defaults.
  *
- * Returns: the app provider, or %AI_PROVIDER_CLAUDE when absent
+ * Returns: the app provider, or %AI_PROVIDER_CLAUDE when absent;
+ *   %AI_PROVIDER_ACP for an #AiAcpPreset, which
+ *   ai_config_dup_app_provider_name() names
  */
 AiProviderType
 ai_config_get_app_provider(AiConfig *self, const gchar *app)
@@ -1933,7 +2220,31 @@ ai_config_get_app_provider(AiConfig *self, const gchar *app)
 	g_return_val_if_fail(AI_IS_CONFIG(self), AI_PROVIDER_CLAUDE);
 	index = config_app_index(app);
 	g_return_val_if_fail(index >= 0, AI_PROVIDER_CLAUDE);
-	return self->app_providers[index];
+	return self->app_providers[index] != NULL
+		? config_parse_provider(self->app_providers[index]) : AI_PROVIDER_CLAUDE;
+}
+
+/**
+ * ai_config_dup_app_provider_name:
+ * @self: an #AiConfig
+ * @app: application name: `ai`, `ai-tui`, `ai-gui` or `ai-call`
+ *
+ * ai_config_get_app_provider() as a name, which can be that of an
+ * #AiAcpPreset.
+ *
+ * Returns: (transfer full): the canonical name; `claude` when absent
+ *
+ * Since: 0.32.0
+ */
+gchar *
+ai_config_dup_app_provider_name(AiConfig *self, const gchar *app)
+{
+	gint index;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	index = config_app_index(app);
+	g_return_val_if_fail(index >= 0, NULL);
+	return g_strdup(self->app_providers[index] != NULL ? self->app_providers[index] : "claude");
 }
 
 /**
@@ -1973,129 +2284,399 @@ ai_config_get_app_dashboard(AiConfig *self, const gchar *app)
 	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
 	index = config_app_index(app);
 	g_return_val_if_fail(index >= 0, FALSE);
-	return self->app_dashboards[index];
+	return g_strcmp0(g_hash_table_lookup(self->values[1 + index], "open-dashboard-on-load"), "true") == 0;
 }
 
-/* Copy each mapping on the edited path so YAML aliases outside it stay unchanged. */
-static gint
-config_yaml_copy_mapping(yaml_document_t *document, gint parent, const gchar *name)
+/* ── Saving ──────────────────────────────────────────────────────── */
+
+/* A configuration is a page or two; a file past this is something else. */
+#define CONFIG_MAX_BYTES (4 * 1024 * 1024)
+
+/* One key to write: a value, or a list when that is NULL. */
+typedef struct
 {
-	gint old_id = config_yaml_member(document, parent, name);
-	gint new_id = yaml_document_add_mapping(document, (const yaml_char_t *)YAML_MAP_TAG,
-	                                        YAML_BLOCK_MAPPING_STYLE);
-	yaml_node_t *node;
-	yaml_node_pair_t *pair;
+	const ConfigSetting *setting;
+	const gchar         *value;
+	const gchar *const  *items;
+} ConfigChange;
 
-	if (old_id != 0)
-	{
-		node = yaml_document_get_node(document, old_id);
-		for (pair = node->data.mapping.pairs.start; pair < node->data.mapping.pairs.top; pair++)
-			yaml_document_append_mapping_pair(document, new_id, pair->key, pair->value);
-	}
-	node = yaml_document_get_node(document, parent);
-	for (pair = node->data.mapping.pairs.start; pair < node->data.mapping.pairs.top; pair++)
-	{
-		yaml_node_t *key = yaml_document_get_node(document, pair->key);
-		if (g_str_equal((const gchar *)key->data.scalar.value, name))
-		{
-			pair->value = new_id;
-			return new_id;
-		}
-	}
-	old_id = yaml_document_add_scalar(document, (const yaml_char_t *)YAML_STR_TAG,
-	                                  (const yaml_char_t *)name, -1, YAML_PLAIN_SCALAR_STYLE);
-	yaml_document_append_mapping_pair(document, parent, old_id, new_id);
-	return new_id;
-}
+static gboolean
+config_io_error(GError **error, const gchar *what, const gchar *path)
+{
+	gint saved_errno = errno;
 
-/* Replace or append one plain scalar. The old node stays in the document. */
-static void
-config_yaml_set_plain(
-	yaml_document_t *document,
-	gint             mapping_id,
-	const gchar     *key,
-	const gchar     *value
-){
-	gint value_id = yaml_document_add_scalar(document, (const yaml_char_t *)YAML_STR_TAG,
-		(const yaml_char_t *)value, -1, YAML_PLAIN_SCALAR_STYLE);
-	yaml_node_t *root = yaml_document_get_node(document, mapping_id);
-	yaml_node_pair_t *pair;
-	gboolean found = FALSE;
-
-	for (pair = root->data.mapping.pairs.start; pair < root->data.mapping.pairs.top; pair++)
-	{
-		yaml_node_t *existing = yaml_document_get_node(document, pair->key);
-
-		if (existing->type == YAML_SCALAR_NODE &&
-		    g_str_equal((const gchar *)existing->data.scalar.value, key))
-		{
-			pair->value = value_id;
-			found = TRUE;
-		}
-	}
-	if (!found)
-	{
-		gint key_id = yaml_document_add_scalar(document, (const yaml_char_t *)YAML_STR_TAG,
-			(const yaml_char_t *)key, -1, YAML_PLAIN_SCALAR_STYLE);
-
-		yaml_document_append_mapping_pair(document, mapping_id, key_id, value_id);
-	}
+	g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(saved_errno),
+	            "Cannot %s %s: %s", what, path, g_strerror(saved_errno));
+	return FALSE;
 }
 
 /*
- * Replace the user config with @document. dump consumes the document
- * contents; once dump has been attempted the struct is freed and
- * *@document is NULL, so the caller's g_autoptr does not delete it again.
+ * The file that is really written.  A config.yaml that is a link, as one
+ * kept with GNU Stow is, stays a link: what it leads to is changed.
  */
-static gboolean
-config_yaml_store_user(yaml_document_t **document, GError **error)
+static gchar *
+config_follow_links(const gchar *path, GError **error)
 {
-	g_autoptr(GString) output = g_string_new(NULL);
-	g_autoptr(GFile) file = NULL;
-	g_autofree gchar *directory = NULL;
-	g_autofree gchar *path = NULL;
-	yaml_emitter_t emitter;
-	gboolean emitted;
+	gchar *current = g_strdup(path);
+	guint i;
 
-	g_return_val_if_fail(document != NULL && *document != NULL, FALSE);
+	for (i = 0; i < 40; i++)
+	{
+		g_autofree gchar *target = g_file_read_link(current, NULL);
+		g_autofree gchar *directory = NULL;
 
-	if (!yaml_emitter_initialize(&emitter))
-	{
-		g_set_error_literal(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
-		                    "Cannot initialize YAML emitter");
-		return FALSE;
+		/* Not a link, or nothing there yet: reading it says which. */
+		if (target == NULL)
+			return current;
+		directory = g_path_get_dirname(current);
+		g_free(current);
+		current = g_path_is_absolute(target) ? g_strdup(target)
+			: g_build_filename(directory, target, NULL);
 	}
-	yaml_emitter_set_output(&emitter, config_yaml_output, output);
-	/* dump consumes the document contents even on failure, not its allocation. */
-	emitted = yaml_emitter_open(&emitter);
-	if (emitted)
+	g_free(current);
+	errno = ELOOP;
+	config_io_error(error, "follow", path);
+	return NULL;
+}
+
+/* The file's text; "" with *@missing when there is no file. */
+static gchar *
+config_read_user(const gchar *path, gboolean *missing, GError **error)
+{
+	g_autoptr(GString) text = g_string_new(NULL);
+	gchar buffer[4096];
+	struct stat st;
+	gssize got = 0;
+	gint fd;
+
+	*missing = FALSE;
+	/* a fifo of that name must not hold us up */
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0 && errno == ENOENT)
 	{
-		emitted = yaml_emitter_dump(&emitter, *document);
-		g_free(*document);
-		*document = NULL;
+		*missing = TRUE;
+		return g_strdup("");
 	}
-	if (emitted)
-		emitted = yaml_emitter_close(&emitter);
-	if (!emitted)
-		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
-		            "Cannot emit config YAML: %s",
-		            emitter.problem != NULL ? emitter.problem : "emitter failure");
-	yaml_emitter_delete(&emitter);
-	if (!emitted)
-		return FALSE;
-	directory = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
-	path = g_build_filename(directory, AI_CONFIG_FILENAME, NULL);
+	if (fd < 0)
+	{
+		config_io_error(error, "read", path);
+		return NULL;
+	}
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+	{
+		close(fd);
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "%s is not a regular file", path);
+		return NULL;
+	}
+	while (text->len <= CONFIG_MAX_BYTES && (got = read(fd, buffer, sizeof buffer)) != 0)
+	{
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got < 0)
+			break;
+		g_string_append_len(text, buffer, got);
+	}
+	if (got < 0)
+		config_io_error(error, "read", path);
+	close(fd);
+	if (got < 0)
+		return NULL;
+	if (text->len > CONFIG_MAX_BYTES)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "%s is too large for a configuration", path);
+		return NULL;
+	}
+	/* This also finds a NUL, and UTF-16, which libyaml would read. */
+	if (!g_utf8_validate_len(text->str, text->len, NULL))
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "%s is not UTF-8 text", path);
+		return NULL;
+	}
+	return g_string_free((GString *)g_steal_pointer(&text), FALSE);
+}
+
+/* @text in place of the file, all of it or nothing, and private whatever the
+ * old one was: g_file_set_contents_full() keeps an old mode. */
+static gboolean
+config_replace(const gchar *path, const gchar *text, GError **error)
+{
+	g_autofree gchar *temporary = g_strconcat(path, ".XXXXXX", NULL);
+	gsize length = strlen(text);
+	gsize done = 0;
+	gint fd = g_mkstemp_full(temporary, O_WRONLY | O_CLOEXEC, 0600);
+
+	if (fd < 0)
+		return config_io_error(error, "write beside", path);
+	while (done < length)
+	{
+		gssize wrote = write(fd, text + done, length - done);
+
+		if (wrote < 0 && errno == EINTR)
+			continue;
+		if (wrote < 0)
+			goto failed;
+		done += (gsize)wrote;
+	}
+	if (fsync(fd) != 0)
+		goto failed;
+	if (close(fd) != 0)
+	{
+		fd = -1;
+		goto failed;
+	}
+	fd = -1;
+	if (g_rename(temporary, path) == 0)
+		return TRUE;
+failed:
+	config_io_error(error, "write", path);
+	if (fd >= 0)
+		close(fd);
+	g_unlink(temporary);
+	return FALSE;
+}
+
+/* @text with @changes in the scope of @app; the same text when it says all of
+ * that already. */
+static gchar *
+config_edit_text(const gchar *text, const gchar *app, const ConfigChange *changes, guint n, GError **error)
+{
+	static const gchar *const none[] = { NULL };
+	g_autoptr(yaml_document_t) document = config_yaml_parse(text, strlen(text), error);
+	g_autofree gchar *edited = NULL;
+	guint i;
+
+	if (document == NULL)
+		return NULL;
+	g_clear_pointer(&document, config_yaml_free);
+	edited = g_strdup(text);
+	for (i = 0; i < n; i++)
+	{
+		const ConfigSetting *setting = changes[i].setting;
+		g_autofree gchar *full = app != NULL ? g_strdup_printf("apps.%s.%s", app, setting->name)
+			: g_strdup(setting->name);
+		g_auto(GStrv) path = g_strsplit(full, ".", -1);
+		AiYamlValue value = { NULL, FALSE, NULL };
+		gchar *next;
+
+		value.scalar = changes[i].value;
+		value.list = changes[i].items;
+		/* A list that is off has no items, and nobody is a word. */
+		if (value.scalar != NULL && setting->kind >= CONFIG_FIRST_LIST)
+		{
+			value.scalar = NULL;
+			value.list = none;
+		}
+		else if (setting->kind == CONFIG_PROVIDER && value.scalar[0] == '\0')
+			value.scalar = "none";
+		value.literal = setting->kind == CONFIG_BOOLEAN || setting->kind == CONFIG_NUMBER ||
+		                setting->kind == CONFIG_WORD || setting->kind == CONFIG_WORDS;
+		next = ai_yaml_edit_set(edited, (const gchar *const *)path, &value, error);
+		if (next == NULL)
+			return NULL;
+		g_free(edited);
+		edited = next;
+	}
+	/* What is written is what the next start reads. */
+	document = config_yaml_parse(edited, strlen(edited), error);
+	return document != NULL ? (gchar *)g_steal_pointer(&edited) : NULL;
+}
+
+/* The edit of the user's file, under a lock on its directory so that two
+ * programs saving at once both get their key in. */
+static gboolean
+config_write_user(const gchar *app, const ConfigChange *changes, guint n, GError **error)
+{
+	g_autofree gchar *directory = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
+	g_autofree gchar *path = g_build_filename(directory, AI_CONFIG_FILENAME, NULL);
+	g_autofree gchar *target = NULL;
+	g_autofree gchar *home = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gboolean missing = FALSE;
+	gboolean good = FALSE;
+	gint lock;
+
 	if (g_mkdir_with_parents(directory, 0700) != 0)
+		return config_io_error(error, "create config directory", directory);
+	target = config_follow_links(path, error);
+	if (target == NULL)
+		return FALSE;
+	home = g_path_get_dirname(target);
+	/* Without a lock, on a file system that has none, this is as it was. */
+	lock = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (lock >= 0)
+		while (flock(lock, LOCK_EX) != 0 && errno == EINTR)
+			;
+	before = config_read_user(target, &missing, error);
+	if (before != NULL)
+		after = config_edit_text(before, app, changes, n, error);
+	if (after != NULL)
+		good = (!missing && g_str_equal(before, after)) || config_replace(target, after, error);
+	if (lock >= 0)
+		close(lock);
+	return good;
+}
+
+/* Checks @changes, writes them together, and then has @self agree. */
+static gboolean
+config_save(AiConfig *self, const gchar *app, const ConfigChange *changes, guint n, GError **error)
+{
+	guint scope = (guint)(1 + config_app_index(app));
+	guint i;
+
+	if (app != NULL && scope == 0)
 	{
-		g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
-		            "Cannot create config directory %s: %s", directory, g_strerror(errno));
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "Unknown app '%s'", app);
 		return FALSE;
 	}
-	/* Replace the inode, not its contents: old permissive modes must not survive. */
-	file = g_file_new_for_path(path);
-	return g_file_replace_contents(file, output->str, output->len, NULL, FALSE,
-	                               G_FILE_CREATE_PRIVATE | G_FILE_CREATE_REPLACE_DESTINATION,
-	                               NULL, NULL, error);
+	for (i = 0; i < n; i++)
+	{
+		const ConfigSetting *setting = changes[i].setting;
+		g_autofree gchar *why = NULL;
+		g_autoptr(AiAcpPreset) preset = NULL;
+
+		if (app != NULL && !setting->per_app)
+			config_say(&why, "%s is one setting for every application", setting->name);
+		else if (changes[i].value != NULL)
+			config_check_value(setting, changes[i].value, &why);
+		else
+			config_check_list(setting, changes[i].items, &why);
+		if (why == NULL && setting->kind == CONFIG_PROVIDER)
+			preset = ai_acp_presets_lookup(changes[i].value);
+		/* One that was registered is known to this process only: the next
+		 * start would refuse the whole file over its name. */
+		if (preset != NULL && config_parse_provider(changes[i].value) == AI_PROVIDER_ACP &&
+		    ai_acp_preset_get_source(preset) != AI_ACP_PRESET_SOURCE_BUILTIN)
+			config_say(&why, "%s: '%s' is not one of the agents ai-glib ships with", setting->name,
+			           changes[i].value);
+		if (why != NULL)
+		{
+			g_set_error_literal(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, why);
+			return FALSE;
+		}
+	}
+	if (!config_write_user(app, changes, n, error))
+		return FALSE;
+	for (i = 0; i < n; i++)
+	{
+		if (changes[i].value == NULL)
+			config_put_list(self, scope, changes[i].setting->name, (gchar **)changes[i].items);
+		else
+			config_apply_value(self, scope, changes[i].setting, changes[i].value);
+		/* What was just chosen wins over an older AI_GLIB_DEFAULT_*. */
+		if (scope == 0 && g_str_equal(changes[i].setting->name, "default_provider"))
+			self->default_provider_programmatic = TRUE;
+		if (scope == 0 && g_str_equal(changes[i].setting->name, "default_model"))
+			self->default_model_programmatic = TRUE;
+	}
+	return TRUE;
+}
+
+/**
+ * ai_config_save_settings:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   the library's defaults and what every application shares
+ * @settings: (array zero-terminated=1): each `NAME=VALUE`, with the keys down
+ *   to it in the name: `ui.permission-mode=plan`
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Writes these keys, all or none, to `$XDG_CONFIG_HOME/ai-glib/config.yaml`.
+ * docs/configuration.org has every name. With @app they go under
+ * `apps.@app`; an empty value is how a text is unset.
+ *
+ * Nothing else in the file changes: comments, blank lines, order, quotes and
+ * keys this version does not know stay as they were typed, and a file that
+ * says all of it already is not written at all. A link is followed, so a
+ * file kept elsewhere stays there. The file is replaced atomically with mode
+ * 0600; a missing directory is created with mode 0700.
+ *
+ * A file that is malformed, or is written so that a key cannot be changed
+ * alone (an anchor that is repeated elsewhere), is left as it is and @error
+ * says what is in the way. It blocks on the disk: call it off the main loop,
+ * or where that does not matter.
+ *
+ * Returns: %TRUE when they were written; @self then has the new values, and
+ *   otherwise it is unchanged
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_save_settings(
+	AiConfig             *self,
+	const gchar          *app,
+	const gchar * const  *settings,
+	GError              **error
+){
+	g_autoptr(GArray) changes = NULL;
+	g_autoptr(GPtrArray) names = NULL;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(settings != NULL, FALSE);
+
+	changes = g_array_new(FALSE, TRUE, sizeof(ConfigChange));
+	names = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; settings[i] != NULL; i++)
+	{
+		const gchar *equals = strchr(settings[i], '=');
+		ConfigChange change = { NULL, NULL, NULL };
+		gchar *name = equals != NULL ? g_strndup(settings[i], (gsize)(equals - settings[i]))
+			: g_strdup(settings[i]);
+
+		g_ptr_array_add(names, name);
+		change.setting = config_setting_find(name);
+		if (change.setting == NULL || equals == NULL)
+		{
+			g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+			            change.setting == NULL ? "'%s' is not a setting" : "%s: no value", name);
+			return FALSE;
+		}
+		change.value = equals + 1;
+		g_array_append_val(changes, change);
+	}
+	return config_save(self, app, (const ConfigChange *)(gpointer)changes->data, changes->len, error);
+}
+
+/**
+ * ai_config_save_setting_list:
+ * @self: an #AiConfig
+ * @app: (nullable): as for ai_config_save_settings()
+ * @name: a setting that is a list: `ui.bindings`, `notifications.command` or
+ *   `worktrees.cleanup`
+ * @items: (nullable) (array zero-terminated=1): all of its items; %NULL for
+ *   none
+ * @error: (out) (optional): return location for a #GError
+ *
+ * ai_config_save_settings() for a list. Where the file has one item to a
+ * line, the lines of those that stay are not touched.
+ *
+ * Returns: %TRUE when it was written
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_save_setting_list(
+	AiConfig             *self,
+	const gchar          *app,
+	const gchar          *name,
+	const gchar * const  *items,
+	GError              **error
+){
+	static const gchar *const none[] = { NULL };
+	ConfigChange change = { NULL, NULL, NULL };
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(name != NULL, FALSE);
+
+	change.setting = config_setting_find(name);
+	change.items = items != NULL ? items : none;
+	if (change.setting == NULL)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "'%s' is not a setting", name);
+		return FALSE;
+	}
+	return config_save(self, app, &change, 1, error);
 }
 
 /**
@@ -2107,18 +2688,14 @@ config_yaml_store_user(yaml_document_t **document, GError **error)
  * @error: (out) (optional): return location for a #GError
  *
  * Updates only default_provider and default_model in
- * `$XDG_CONFIG_HOME/ai-glib/config.yaml` (using GLib's user config directory).
- * With @app, only the apps.@app mapping is updated; %NULL updates the existing
- * top-level library keys. These scopes never inherit from one another.
- * Unrelated YAML data is retained, though formatting may change. Existing
- * malformed, multi-document or non-mapping YAML is rejected without writing.
- * A missing parent directory is created with mode 0700; existing directory
- * permissions are unchanged. The file is atomically replaced with mode 0600.
- * A %NULL model is stored as an empty string to mask lower-priority file models.
- * Invalid UTF-8 model names are rejected with a configuration error.
- * On success, the scoped defaults are updated on @self. Library saves set
- * programmatic overrides; app saves leave library values untouched.
- * On failure, @self is unchanged.
+ * `$XDG_CONFIG_HOME/ai-glib/config.yaml` (using GLib's user config directory),
+ * as ai_config_save_settings() does. With @app, only the apps.@app mapping is
+ * updated; %NULL updates the top-level library keys. These scopes never
+ * inherit from one another. A %NULL model is stored as an empty string to
+ * mask lower-priority file models. Library saves set programmatic overrides;
+ * app saves leave library values untouched. On failure, @self is unchanged.
+ *
+ * ai_config_save_default_provider() takes a name, which an #AiAcpPreset needs.
  *
  * Returns: %TRUE on success, %FALSE on validation or I/O failure
  */
@@ -2130,103 +2707,55 @@ ai_config_save_defaults(
 	const gchar    *model,
 	GError        **error
 ){
-	g_autoptr(yaml_document_t) document = NULL;
-	g_autoptr(GError) read_error = NULL;
-	g_autofree gchar *directory = NULL;
-	g_autofree gchar *path = NULL;
-	g_autofree gchar *contents = NULL;
-	g_autofree gchar *saved_model = g_strdup(model != NULL ? model : "");
-	yaml_node_pair_t *pair;
-	yaml_node_t *root;
-	const gchar *keys[] = {"default_provider", "default_model"};
-	const gchar *values[2];
-	guint i;
-	const gchar *name;
-	gsize length;
-	gint mapping_id = 1;
+	const gchar *name = ai_provider_type_to_string(provider);
 
 	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
-	if (model != NULL && !g_utf8_validate(model, -1, NULL))
-	{
-		g_set_error_literal(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
-		                    "Model must be valid UTF-8");
-		return FALSE;
-	}
-	if (app != NULL && config_app_index(app) < 0)
-	{
-		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "Unknown app '%s'", app);
-		return FALSE;
-	}
-	name = ai_provider_type_to_string(provider);
+
 	if (g_str_equal(name, "unknown"))
 	{
 		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
 		            "Unknown provider type %d", (gint)provider);
 		return FALSE;
 	}
-	directory = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
-	path = g_build_filename(directory, AI_CONFIG_FILENAME, NULL);
-	if (!g_file_get_contents(path, &contents, &length, &read_error))
-	{
-		if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
-		{
-			g_propagate_error(error, (GError *)g_steal_pointer(&read_error));
-			return FALSE;
-		}
-		contents = g_strdup("{}\n");
-		length = 3;
-	}
-	document = config_yaml_parse(contents, length, error);
-	if (document == NULL)
-		return FALSE;
-	if (app != NULL)
-	{
-		mapping_id = config_yaml_copy_mapping(document, 1, "apps");
-		mapping_id = config_yaml_copy_mapping(document, mapping_id, app);
-	}
-	values[0] = name;
-	values[1] = saved_model;
-	for (i = 0; i < G_N_ELEMENTS(keys); i++)
-	{
-		gint value_id;
-		gboolean found = FALSE;
+	return ai_config_save_default_provider(self, app, name, model, error);
+}
 
-		/* New nodes avoid mutating unrelated aliases of an old default value. */
-		value_id = yaml_document_add_scalar(document, (const yaml_char_t *)YAML_STR_TAG,
-			(const yaml_char_t *)values[i], -1, YAML_DOUBLE_QUOTED_SCALAR_STYLE);
-		root = yaml_document_get_node(document, mapping_id);
-		for (pair = root->data.mapping.pairs.start; pair < root->data.mapping.pairs.top; pair++)
-		{
-			yaml_node_t *key = yaml_document_get_node(document, pair->key);
-			if (key->type == YAML_SCALAR_NODE &&
-			    g_str_equal((const gchar *)key->data.scalar.value, keys[i]))
-			{
-				pair->value = value_id;
-				found = TRUE;
-			}
-		}
-		if (!found)
-		{
-			gint key_id = yaml_document_add_scalar(document, (const yaml_char_t *)YAML_STR_TAG,
-				(const yaml_char_t *)keys[i], -1, YAML_PLAIN_SCALAR_STYLE);
-			yaml_document_append_mapping_pair(document, mapping_id, key_id, value_id);
-		}
-	}
-	if (!config_yaml_store_user(&document, error))
-		return FALSE;
-	if (app == NULL)
-	{
-		ai_config_set_default_provider(self, provider);
-		ai_config_set_default_model(self, saved_model[0] != '\0' ? saved_model : NULL);
-	}
-	else
-	{
-		i = (guint)config_app_index(app);
-		self->app_providers[i] = provider;
-		g_free(self->app_models[i]);
-		self->app_models[i] = saved_model[0] != '\0' ? g_strdup(saved_model) : NULL;
-	}
-	return TRUE;
+/**
+ * ai_config_save_default_provider:
+ * @self: an #AiConfig
+ * @app: (nullable): as for ai_config_save_defaults()
+ * @provider: a provider's name, or that of an #AiAcpPreset ai-glib ships with
+ * @model: (nullable): model name, or %NULL for the provider's native default
+ * @error: (out) (optional): return location for a #GError
+ *
+ * ai_config_save_defaults() by name. A preset that a program registered is
+ * refused: the next start would not know it.
+ *
+ * Returns: %TRUE on success, %FALSE on validation or I/O failure
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_save_default_provider(
+	AiConfig     *self,
+	const gchar  *app,
+	const gchar  *provider,
+	const gchar  *model,
+	GError      **error
+){
+	g_autofree gchar *canonical = NULL;
+	ConfigChange changes[2];
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(provider != NULL, FALSE);
+
+	canonical = config_canonical_provider(provider);
+	memset(changes, 0, sizeof changes);
+	changes[0].setting = config_setting_find("default_provider");
+	changes[0].value = canonical != NULL ? canonical : provider;
+	changes[1].setting = config_setting_find("default_model");
+	changes[1].value = model != NULL ? model : "";
+	return config_save(self, app, changes, G_N_ELEMENTS(changes), error);
 }
 
 /**
@@ -2235,13 +2764,8 @@ ai_config_save_defaults(
  * @enabled: whether ai-tui and ai-gui should check for updates in the background
  * @error: (out) (optional): return location for a #GError
  *
- * Writes only `updates.check` in `$XDG_CONFIG_HOME/ai-glib/config.yaml`.
- * Background checks stay off until this is true. Other keys, including the
- * rest of `updates:`, are kept. A missing file is created. A malformed file
- * is rejected and left untouched. The file is replaced atomically with mode
- * 0600, and the parent directory is created with mode 0700 when missing.
- * On success, #AiConfig:update-check on @self matches @enabled. On failure,
- * @self is unchanged.
+ * Writes only `updates.check`, as ai_config_save_settings() does.
+ * Background checks stay off until this is true.
  *
  * Returns: %TRUE on success, %FALSE on validation or I/O failure
  */
@@ -2251,46 +2775,170 @@ ai_config_save_update_check(
 	gboolean   enabled,
 	GError   **error
 ){
-	g_autoptr(yaml_document_t) document = NULL;
-	g_autoptr(GError) read_error = NULL;
-	g_autofree gchar *directory = NULL;
-	g_autofree gchar *path = NULL;
-	g_autofree gchar *contents = NULL;
-	gsize length;
-	gint mapping_id;
+	const gchar *settings[2] = { NULL, NULL };
+
+	settings[0] = enabled ? "updates.check=true" : "updates.check=false";
+	return ai_config_save_settings(self, NULL, settings, error);
+}
+
+/**
+ * ai_config_save_keymap:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   every application
+ * @keymap: `none`, `doom`, `emacs` or `vim`
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Writes only `ui.keymap` (or `apps.@app.ui.keymap`), as
+ * ai_config_save_settings() does.
+ *
+ * Returns: %TRUE on success; @self then has the new value
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_save_keymap(
+	AiConfig     *self,
+	const gchar  *app,
+	const gchar  *keymap,
+	GError      **error
+){
+	ConfigChange change = { NULL, NULL, NULL };
 
 	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(keymap != NULL, FALSE);
 
-	directory = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
-	path = g_build_filename(directory, AI_CONFIG_FILENAME, NULL);
-	if (!g_file_get_contents(path, &contents, &length, &read_error))
+	change.setting = config_setting_find("ui.keymap");
+	change.value = keymap;
+	return config_save(self, app, &change, 1, error);
+}
+
+/**
+ * ai_config_save_bindings:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   every application
+ * @bindings: (nullable) (array zero-terminated=1): the entries of that
+ *   section, all of them: "C-c t = next-theme"
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Writes only `ui.bindings` (or `apps.@app.ui.bindings`), as
+ * ai_config_save_setting_list() does. An entry that is not a binding is
+ * refused and nothing is written.
+ *
+ * Returns: %TRUE on success; @self then has the new entries
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_save_bindings(
+	AiConfig             *self,
+	const gchar          *app,
+	const gchar * const  *bindings,
+	GError              **error
+){
+	return ai_config_save_setting_list(self, app, "ui.bindings", bindings, error);
+}
+
+/* ── Settings ────────────────────────────────────────────────────── */
+
+/**
+ * ai_config_set_setting:
+ * @self: an #AiConfig
+ * @app: (nullable): as for ai_config_save_settings()
+ * @name: a setting's name, `ui.theme`
+ * @value: the value; empty to unset a text
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Sets a value in memory, checked as it would be in a file, and writes
+ * nothing: what a command-line option or a running program's menu does.
+ *
+ * Returns: %TRUE when @name takes @value
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_set_setting(
+	AiConfig     *self,
+	const gchar  *app,
+	const gchar  *name,
+	const gchar  *value,
+	GError      **error
+){
+	const ConfigSetting *setting;
+	g_autofree gchar *why = NULL;
+	gint index;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(name != NULL && value != NULL, FALSE);
+
+	setting = config_setting_find(name);
+	index = config_app_index(app);
+	if (setting == NULL)
+		config_say(&why, "'%s' is not a setting", name);
+	else if (app != NULL && (index < 0 || !setting->per_app))
+		config_say(&why, "%s is not a setting of '%s'", name, app);
+	else
+		config_check_value(setting, value, &why);
+	if (why != NULL)
 	{
-		if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
-		{
-			g_propagate_error(error, (GError *)g_steal_pointer(&read_error));
-			return FALSE;
-		}
-		contents = g_strdup("{}\n");
-		length = 3;
+		g_set_error_literal(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, why);
+		return FALSE;
 	}
-	document = config_yaml_parse(contents, length, error);
-	if (document == NULL)
-		return FALSE;
-	mapping_id = config_yaml_copy_mapping(document, 1, "updates");
-	config_yaml_set_plain(document, mapping_id, "check", enabled ? "true" : "false");
-	if (!config_yaml_store_user(&document, error))
-		return FALSE;
-	self->update_check = enabled;
+	config_apply_value(self, (guint)(index + 1), setting, value);
+	if (index < 0 && g_str_equal(name, "default_provider"))
+		self->default_provider_programmatic = TRUE;
+	if (index < 0 && g_str_equal(name, "default_model"))
+		self->default_model_programmatic = TRUE;
 	return TRUE;
 }
 
-/* @app's own ui: section, or NULL for none: @app is NULL or unknown. */
-static ConfigUi *
-config_app_ui(AiConfig *self, const gchar *app)
-{
-	gint index = config_app_index(app);
+/**
+ * ai_config_set_setting_list:
+ * @self: an #AiConfig
+ * @app: (nullable): as for ai_config_save_settings()
+ * @name: a setting that is a list
+ * @items: (nullable) (array zero-terminated=1): its items; %NULL for none
+ * @error: (out) (optional): return location for a #GError
+ *
+ * ai_config_set_setting() for a list.
+ *
+ * Returns: %TRUE when @name takes @items
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_set_setting_list(
+	AiConfig             *self,
+	const gchar          *app,
+	const gchar          *name,
+	const gchar * const  *items,
+	GError              **error
+){
+	const ConfigSetting *setting;
+	g_autofree gchar *why = NULL;
+	gint index;
 
-	return index >= 0 ? &self->app_ui[index] : NULL;
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(name != NULL, FALSE);
+
+	setting = config_setting_find(name);
+	index = config_app_index(app);
+	if (setting == NULL)
+		config_say(&why, "'%s' is not a setting", name);
+	else if (app != NULL && (index < 0 || !setting->per_app))
+		config_say(&why, "%s is not a setting of '%s'", name, app);
+	else if (setting->kind < CONFIG_FIRST_LIST)
+		config_say(&why, "%s is one value, not a list", name);
+	else if (items != NULL)
+		config_check_list(setting, items, &why);
+	if (why != NULL)
+	{
+		g_set_error_literal(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, why);
+		return FALSE;
+	}
+	config_put_list(self, (guint)(index + 1), name, (gchar **)items);
+	return TRUE;
 }
 
 /**
@@ -2311,13 +2959,8 @@ config_app_ui(AiConfig *self, const gchar *app)
 const gchar *
 ai_config_get_keymap(AiConfig *self, const gchar *app)
 {
-	const ConfigUi *own;
-
 	g_return_val_if_fail(AI_IS_CONFIG(self), "none");
-	own = config_app_ui(self, app);
-	if (own != NULL && own->keymap != NULL)
-		return own->keymap;
-	return self->ui.keymap != NULL ? self->ui.keymap : "none";
+	return config_get_text(self, app, "ui.keymap");
 }
 
 /**
@@ -2336,17 +2979,21 @@ ai_config_get_keymap(AiConfig *self, const gchar *app)
 gchar **
 ai_config_dup_bindings(AiConfig *self, const gchar *app)
 {
-	const ConfigUi *own;
 	GPtrArray *lines;
+	gint index;
+	gchar **own;
+	gchar **shared;
 	guint i;
 
 	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
-	own = config_app_ui(self, app);
+	index = config_app_index(app);
+	own = index >= 0 ? g_hash_table_lookup(self->lists[1 + index], "ui.bindings") : NULL;
+	shared = g_hash_table_lookup(self->lists[0], "ui.bindings");
 	lines = g_ptr_array_new();
-	for (i = 0; self->ui.bindings != NULL && self->ui.bindings[i] != NULL; i++)
-		g_ptr_array_add(lines, g_strdup(self->ui.bindings[i]));
-	for (i = 0; own != NULL && own->bindings != NULL && own->bindings[i] != NULL; i++)
-		g_ptr_array_add(lines, g_strdup(own->bindings[i]));
+	for (i = 0; shared != NULL && shared[i] != NULL; i++)
+		g_ptr_array_add(lines, g_strdup(shared[i]));
+	for (i = 0; own != NULL && own[i] != NULL; i++)
+		g_ptr_array_add(lines, g_strdup(own[i]));
 	g_ptr_array_add(lines, NULL);
 	return (gchar **)g_ptr_array_free(lines, FALSE);
 }
@@ -2367,173 +3014,222 @@ ai_config_dup_bindings(AiConfig *self, const gchar *app)
 guint
 ai_config_get_which_key_delay(AiConfig *self, const gchar *app)
 {
-	const ConfigUi *own;
-
 	g_return_val_if_fail(AI_IS_CONFIG(self), 0);
-	own = config_app_ui(self, app);
-	if (own != NULL && own->which_key_delay >= 0)
-		return (guint)own->which_key_delay;
-	return (guint)MAX(self->ui.which_key_delay, 0);
+	return config_get_number(self, app, "ui.which-key-delay");
 }
 
-/*
- * Reads the user's file for an edit of a ui: section, a missing one as
- * empty, and returns the document with *@ui_id at the section of @app
- * (NULL: the shared one), which is made when it is not there.
+/**
+ * ai_config_get_permission_mode:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   the setting every application shares
+ *
+ * How much an agent may do without asking: `apps.@app.ui.permission-mode`,
+ * else `ui.permission-mode`. The words are #AiPermissionMode's.
+ *
+ * Returns: (transfer none) (nullable): `supervised`, `accept-edits`, `auto`,
+ *   `full-access` or `plan`; %NULL when nobody chose, and a provider's own
+ *   settings decide
+ *
+ * Since: 0.32.0
  */
-static yaml_document_t *
-config_yaml_edit_ui(const gchar *app, gint *ui_id, GError **error)
+const gchar *
+ai_config_get_permission_mode(AiConfig *self, const gchar *app)
 {
-	g_autoptr(yaml_document_t) document = NULL;
-	g_autoptr(GError) read_error = NULL;
-	g_autofree gchar *path = NULL;
-	g_autofree gchar *contents = NULL;
-	gsize length;
-	gint scope = 1;
-
-	if (app != NULL && config_app_index(app) < 0)
-	{
-		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR, "Unknown app '%s'", app);
-		return NULL;
-	}
-	path = g_build_filename(g_get_user_config_dir(), "ai-glib", AI_CONFIG_FILENAME, NULL);
-	if (!g_file_get_contents(path, &contents, &length, &read_error))
-	{
-		if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
-		{
-			g_propagate_error(error, (GError *)g_steal_pointer(&read_error));
-			return NULL;
-		}
-		contents = g_strdup("{}\n");
-		length = 3;
-	}
-	document = config_yaml_parse(contents, length, error);
-	if (document == NULL)
-		return NULL;
-	if (app != NULL)
-	{
-		scope = config_yaml_copy_mapping(document, 1, "apps");
-		scope = config_yaml_copy_mapping(document, scope, app);
-	}
-	*ui_id = config_yaml_copy_mapping(document, scope, "ui");
-	return (yaml_document_t *)g_steal_pointer(&document);
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	return config_get_text(self, app, "ui.permission-mode");
 }
 
 /**
- * ai_config_save_keymap:
+ * ai_config_get_theme:
  * @self: an #AiConfig
  * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
- *   every application
- * @keymap: `none`, `doom`, `emacs` or `vim`
- * @error: (out) (optional): return location for a #GError
+ *   the setting every application shares
  *
- * Writes only `ui.keymap` (or `apps.@app.ui.keymap`) in the user's
- * `config.yaml`. Everything else in the file is kept, but comments and
- * formatting are not, as for ai_config_save_defaults(). A malformed file
- * is left untouched. It blocks on the disk: call it off the main loop, or
- * where that does not matter.
+ * The colours: `apps.@app.ui.theme`, else `ui.theme`. Only the form of the
+ * name was checked: it may be a palette of this library, a theme file of the
+ * person's, or neither, and then the frontend says so and uses its default.
  *
- * Returns: %TRUE on success; @self then has the new value
+ * Returns: (transfer none) (nullable): the name, or %NULL when nobody chose
+ *
+ * Since: 0.32.0
+ */
+const gchar *
+ai_config_get_theme(AiConfig *self, const gchar *app)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	return config_get_text(self, app, "ui.theme");
+}
+
+/**
+ * ai_config_get_notify:
+ * @self: an #AiConfig
+ * @kind: what happened, as `notifications:` spells it: `needs-you`,
+ *   `finished`, `failed`, `limit-reset` or `pull-request`
+ *
+ * Returns: whether a person wants to be told; %TRUE when nothing says, and
+ *   %FALSE for a kind there is no setting for
  *
  * Since: 0.32.0
  */
 gboolean
-ai_config_save_keymap(
-	AiConfig     *self,
-	const gchar  *app,
-	const gchar  *keymap,
-	GError      **error
-){
-	g_autoptr(yaml_document_t) document = NULL;
-	ConfigUi *ui;
-	gint ui_id = 0;
+ai_config_get_notify(AiConfig *self, const gchar *kind)
+{
+	g_autofree gchar *name = NULL;
+	const ConfigSetting *setting;
 
 	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
-	g_return_val_if_fail(keymap != NULL, FALSE);
-	if (!g_str_equal(keymap, ai_keymap_profile_to_string(ai_keymap_profile_from_string(keymap))))
-	{
-		g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
-		            "Unknown keymap '%s': none, doom, emacs or vim", keymap);
+	g_return_val_if_fail(kind != NULL, FALSE);
+	name = g_strconcat("notifications.", kind, NULL);
+	setting = config_setting_find(name);
+	if (setting == NULL || setting->kind != CONFIG_BOOLEAN || g_str_equal(kind, "show-content"))
 		return FALSE;
-	}
-	document = config_yaml_edit_ui(app, &ui_id, error);
-	if (document == NULL)
-		return FALSE;
-	config_yaml_set_plain(document, ui_id, "keymap", keymap);
-	if (!config_yaml_store_user(&document, error))
-		return FALSE;
-	ui = app != NULL ? config_app_ui(self, app) : &self->ui;
-	g_free(ui->keymap);
-	ui->keymap = g_strdup(keymap);
-	return TRUE;
+	return config_get_boolean(self, name);
 }
 
 /**
- * ai_config_save_bindings:
+ * ai_config_get_notify_show_content:
  * @self: an #AiConfig
- * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
- *   every application
- * @bindings: (nullable) (array zero-terminated=1): the entries of that
- *   section, all of them: "C-c t = next-theme"
- * @error: (out) (optional): return location for a #GError
  *
- * Writes only `ui.bindings` (or `apps.@app.ui.bindings`), as
- * ai_config_save_keymap() does. An entry that is not a binding is refused
- * and nothing is written.
+ * `notifications.show-content`: whether a notification may show what was
+ * said, where a lock screen or an onlooker can read it.
  *
- * Returns: %TRUE on success; @self then has the new entries
+ * Returns: %FALSE unless somebody said yes
  *
  * Since: 0.32.0
  */
 gboolean
-ai_config_save_bindings(
-	AiConfig             *self,
-	const gchar          *app,
-	const gchar * const  *bindings,
-	GError              **error
-){
-	g_autoptr(yaml_document_t) document = NULL;
-	g_auto(GStrv) lines = NULL;
-	yaml_node_t *node;
-	yaml_node_pair_t *pair;
-	ConfigUi *ui;
-	gint ui_id = 0;
-	gint list_id;
-	guint i;
-
+ai_config_get_notify_show_content(AiConfig *self)
+{
 	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
-	lines = bindings != NULL ? g_strdupv((gchar **)bindings) : g_new0(gchar *, 1);
-	for (i = 0; lines[i] != NULL; i++)
-	{
-		if (!ai_keymap_binding_is_valid(lines[i], error))
-			return FALSE;
-	}
-	document = config_yaml_edit_ui(app, &ui_id, error);
-	if (document == NULL)
-		return FALSE;
-	list_id = yaml_document_add_sequence(document, (const yaml_char_t *)YAML_SEQ_TAG, YAML_BLOCK_SEQUENCE_STYLE);
-	for (i = 0; lines[i] != NULL; i++)
-	{
-		/* quoted: ":" and "#" are keys here and syntax to YAML */
-		gint item_id = yaml_document_add_scalar(document, (const yaml_char_t *)YAML_STR_TAG,
-			(const yaml_char_t *)lines[i], -1, YAML_DOUBLE_QUOTED_SCALAR_STYLE);
+	return config_get_boolean(self, "notifications.show-content");
+}
 
-		yaml_document_append_sequence_item(document, list_id, item_id);
-	}
-	/* put the key there, then point it at the list */
-	config_yaml_set_plain(document, ui_id, "bindings", "");
-	node = yaml_document_get_node(document, ui_id);
-	for (pair = node->data.mapping.pairs.start; pair < node->data.mapping.pairs.top; pair++)
-	{
-		yaml_node_t *key = yaml_document_get_node(document, pair->key);
+/**
+ * ai_config_dup_notify_command:
+ * @self: an #AiConfig
+ *
+ * `notifications.command`: a program to run for each notification, as the
+ * program and its arguments. It is never a line for a shell.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the words; empty when
+ *   there is no such program
+ *
+ * Since: 0.32.0
+ */
+gchar **
+ai_config_dup_notify_command(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	return config_dup_list(self, "notifications.command");
+}
 
-		if (g_str_equal((const gchar *)key->data.scalar.value, "bindings"))
-			pair->value = list_id;
-	}
-	if (!config_yaml_store_user(&document, error))
-		return FALSE;
-	ui = app != NULL ? config_app_ui(self, app) : &self->ui;
-	g_strfreev(ui->bindings);
-	ui->bindings = (gchar **)g_steal_pointer(&lines);
-	return TRUE;
+/**
+ * ai_config_get_text_generation_provider:
+ * @self: an #AiConfig
+ *
+ * `text-generation.provider`: who writes titles, branch names and commit
+ * messages.
+ *
+ * Returns: (transfer none) (nullable): a provider's or preset's name, or
+ *   %NULL to ask nobody
+ *
+ * Since: 0.32.0
+ */
+const gchar *
+ai_config_get_text_generation_provider(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	return config_get_text(self, NULL, "text-generation.provider");
+}
+
+/**
+ * ai_config_get_text_generation_model:
+ * @self: an #AiConfig
+ *
+ * Returns: (transfer none) (nullable): `text-generation.model`, or %NULL for
+ *   the provider's own
+ *
+ * Since: 0.32.0
+ */
+const gchar *
+ai_config_get_text_generation_model(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	return config_get_text(self, NULL, "text-generation.model");
+}
+
+/**
+ * ai_config_dup_worktree_location:
+ * @self: an #AiConfig
+ *
+ * `worktrees.location`: the directory new worktrees go in, with `~/` written
+ * out.
+ *
+ * Returns: (transfer full) (nullable): an absolute path, or %NULL for the
+ *   usual place beside the repository
+ *
+ * Since: 0.32.0
+ */
+gchar *
+ai_config_dup_worktree_location(AiConfig *self)
+{
+	const gchar *text;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	text = config_get_text(self, NULL, "worktrees.location");
+	if (text != NULL && g_str_has_prefix(text, "~/"))
+		return g_build_filename(g_get_home_dir(), text + 2, NULL);
+	return g_strdup(text);
+}
+
+/**
+ * ai_config_get_worktree_branch_prefix:
+ * @self: an #AiConfig
+ *
+ * Returns: (transfer none): `worktrees.branch-prefix`, how a new branch's
+ *   name starts; `ai/` when nothing says
+ *
+ * Since: 0.32.0
+ */
+const gchar *
+ai_config_get_worktree_branch_prefix(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), "ai/");
+	return config_get_text(self, NULL, "worktrees.branch-prefix");
+}
+
+/**
+ * ai_config_dup_worktree_cleanup:
+ * @self: an #AiConfig
+ *
+ * `worktrees.cleanup`: which worktrees may be removed without being asked
+ * for: `merged`, `idle` and `settled`, #AiWorktreePolicy's flags.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the words; empty, which
+ *   is off, unless somebody said otherwise
+ *
+ * Since: 0.32.0
+ */
+gchar **
+ai_config_dup_worktree_cleanup(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	return config_dup_list(self, "worktrees.cleanup");
+}
+
+/**
+ * ai_config_get_worktree_idle_days:
+ * @self: an #AiConfig
+ *
+ * Returns: `worktrees.idle-days`, after how many days `idle` applies; 14
+ *   when nothing says
+ *
+ * Since: 0.32.0
+ */
+guint
+ai_config_get_worktree_idle_days(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), 14);
+	return config_get_number(self, NULL, "worktrees.idle-days");
 }

@@ -146,8 +146,55 @@ ai_config_save_update_check(
 	GError   **error
 );
 
+gboolean
+ai_config_save_default_provider(
+	AiConfig     *self,
+	const gchar  *app,
+	const gchar  *provider,
+	const gchar  *model,
+	GError      **error
+);
+
+gboolean
+ai_config_save_settings(
+	AiConfig             *self,
+	const gchar          *app,
+	const gchar * const  *settings,
+	GError              **error
+);
+
+gboolean
+ai_config_save_setting_list(
+	AiConfig             *self,
+	const gchar          *app,
+	const gchar          *name,
+	const gchar * const  *items,
+	GError              **error
+);
+
+gboolean
+ai_config_set_setting(
+	AiConfig     *self,
+	const gchar  *app,
+	const gchar  *name,
+	const gchar  *value,
+	GError      **error
+);
+
+gboolean
+ai_config_set_setting_list(
+	AiConfig             *self,
+	const gchar          *app,
+	const gchar          *name,
+	const gchar * const  *items,
+	GError              **error
+);
+
 AiProviderType
 ai_config_get_app_provider(AiConfig *self, const gchar *app);
+
+gchar *
+ai_config_dup_app_provider_name(AiConfig *self, const gchar *app);
 
 const gchar *
 ai_config_get_app_model(AiConfig *self, const gchar *app);
@@ -163,6 +210,39 @@ ai_config_dup_bindings(AiConfig *self, const gchar *app);
 
 guint
 ai_config_get_which_key_delay(AiConfig *self, const gchar *app);
+
+const gchar *
+ai_config_get_permission_mode(AiConfig *self, const gchar *app);
+
+const gchar *
+ai_config_get_theme(AiConfig *self, const gchar *app);
+
+gboolean
+ai_config_get_notify(AiConfig *self, const gchar *kind);
+
+gboolean
+ai_config_get_notify_show_content(AiConfig *self);
+
+gchar **
+ai_config_dup_notify_command(AiConfig *self);
+
+const gchar *
+ai_config_get_text_generation_provider(AiConfig *self);
+
+const gchar *
+ai_config_get_text_generation_model(AiConfig *self);
+
+gchar *
+ai_config_dup_worktree_location(AiConfig *self);
+
+const gchar *
+ai_config_get_worktree_branch_prefix(AiConfig *self);
+
+gchar **
+ai_config_dup_worktree_cleanup(AiConfig *self);
+
+guint
+ai_config_get_worktree_idle_days(AiConfig *self);
 
 gboolean
 ai_config_save_keymap(
@@ -188,6 +268,12 @@ ai_config_set_default_provider(
     AiConfig       *self,
     AiProviderType  provider
 );
+
+gchar *
+ai_config_dup_default_provider_name(AiConfig *self);
+
+gboolean
+ai_config_set_default_provider_name(AiConfig *self, const gchar *name);
 
 const gchar *
 ai_config_get_default_model(AiConfig *self);

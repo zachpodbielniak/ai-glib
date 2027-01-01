@@ -160,7 +160,7 @@ gchar *
 ai_setup_plan_dup_summary(AiSetupPlan *self);
 
 GList *
-ai_setup_plan_list_unsaved(AiSetupPlan *self);
+ai_setup_plan_list_settings(AiSetupPlan *self);
 
 gboolean
 ai_setup_plan_save(

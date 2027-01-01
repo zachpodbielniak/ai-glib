@@ -182,6 +182,33 @@ test_resolve_name(void)
 	                                                &name, &model, &error));
 	g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
 	g_assert_null(name);
+
+	/* Configured: the model goes with it, and with nothing else. */
+	{
+		AiProviderType type = AI_PROVIDER_CLAUDE;
+
+		g_clear_error(&error);
+		g_assert_true(ai_config_set_setting(config, "ai", "default_provider", "copilot", &error));
+		g_assert_true(ai_config_set_setting(config, "ai", "default_model", "m", &error));
+		g_clear_pointer(&name, g_free);
+		g_clear_pointer(&model, g_free);
+		g_assert_true(ai_provider_factory_resolve_name(config, "ai", "default", NULL, &name, &model, &error));
+		g_assert_cmpstr(name, ==, "copilot");
+		g_assert_cmpstr(model, ==, "m");
+		g_clear_pointer(&name, g_free);
+		g_clear_pointer(&model, g_free);
+		/* ACP is what it runs on, and not what was configured. */
+		g_assert_true(ai_provider_factory_resolve_name(config, "ai", "acp", NULL, &name, &model, &error));
+		g_assert_cmpstr(name, ==, "acp");
+		g_assert_null(model);
+		g_clear_pointer(&name, g_free);
+		/* By type there is nothing to give but an agent with no command. */
+		g_assert_false(ai_provider_factory_resolve_defaults(config, "ai", "default", NULL, &type, &model, &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
+		g_assert_nonnull(strstr(error->message, "'copilot'"));
+		g_assert_cmpint(type, ==, (AiProviderType)-1);
+		g_clear_error(&error);
+	}
 }
 
 /* The preset's command and variable reach a real agent process. */
