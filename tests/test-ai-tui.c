@@ -2986,7 +2986,9 @@ test_themes_and_resizing(void)
 {
 	Stub *stub;
 	guint i;
-	const gchar *names[] = { "catppuccin-latte", "nord", "terminal", "monochrome", "catppuccin-mocha" };
+	const gchar *names[] = { "catppuccin-latte", "nord", "gruvbox-dark", "dracula", "tokyo-night",
+		"solarized-dark", "solarized-light", "christmas-dark", "christmas-light", "terminal", "monochrome",
+		"catppuccin-mocha" };
 	const gchar *capture[] = { "capture-pane", "-t", TUI_SESSION, "-p", "-e", NULL };
 	g_autofree gchar *pane = NULL;
 

@@ -1,0 +1,75 @@
+#+title: Notes from stream "view"
+#+description: API for the frontends, changes wanted in files others own, CHANGELOG and AGENTS.md lines, limits
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+Gaps 36, 37, 39, 47, 49, 50, 52. Written up for users in =docs/transcript.org=, =docs/themes.org=, =docs/attachments.org= and =docs/secrets.org=; this is what the other streams need.
+
+* Works without anybody doing anything
+Every =AiViewTextBlock= in both frontends now has tables, nested and numbered lists, tasks, quotations, rules, strikethrough, reference links, footnotes, formulas and Mermaid, laid out again for each width. ai-gui has the new built-in palettes in its menu.
+
+* Changes wanted in files of others
+** ai-gui (=gui/=)
+- =gui/ai-gui-style.c=, =TYPEFACES=: add ={ AI_STYLE_GRID, TRUE, FALSE }=, ={ AI_STYLE_RULE, TRUE, FALSE }= (monospace: tables and diagrams do not line up without it) and ={ AI_STYLE_EMPHASIS, FALSE, TRUE }= (italic). In =ai_gui_style_attributes()= add =pango_attr_strikethrough_new(TRUE)= for =AI_STYLE_STRIKE=. Inside a table a =code=, =strong= or =link= cell is not =GRID=, so a label with a whole document in it still needs either a monospace face for lines that have =RULE= in them, or, better, widgets from =AiMarkupDoc= (=docs/transcript.org=, "The document, for a frontend with widgets").
+- =gui/ai-gui-content.c=, =ai_gui_content_span_at()=: for =AI_STYLE_LINK= return =ai_rendered_text_get_link_at(rendered, index)= instead of the span's text. The text is the label. Show the address before opening it; allow http, https and files.
+- =gui/ai-gui-content.c=, =ai_gui_content_code_blocks()=: replace by =ai_markup_doc_dup_blocks()= + =ai_markup_block_dup_content()= for =AI_MARKUP_CODE= and =AI_MARKUP_DIAGRAM=. The present one counts fences differently from the renderer.
+- =gui/main.c=, before =--list-themes= and =resolve_appearance()=: =ai_theme_registry_load(ai_theme_registry_get_default());=. After the window is up: =ai_theme_registry_set_watching(..., TRUE)= and on =changed= call =ai_gui_style_set_theme(ai_gui_style_get_theme())= and refill the preferences list. =ai_theme_count()/get()/find()= already include the themes from files.
+- Session store: save =ai_view_block_get_created_at()= and =_get_finished_at()= with each block, and restore with =ai_view_block_set_times()= *after* =ai_view_block_set_complete()= (0, 0 for an old session).
+- Turn list and minimap: =AiTurnIndex= is a =GListModel=; bind =busy=. Composer: =ai_quote_new()= with the =AiRenderedText= the label shows (Pango's byte offsets are the offsets it wants), =ai_secret_scan()= on send, =ai_attachment_*= for drops and pastes over =AI_ATTACHMENT_PASTE_LIMIT=.
+** ai-tui (=bin/=)
+- =bin/ai-tui.c= uses =THEMES[i]= and =G_N_ELEMENTS(THEMES)= in six places (lines 214, 1763, 1814, 4623, 4627, 6683-6700 at the base commit). That table has only the built-in palettes: use =ai_theme_get(i)=, =ai_theme_count()=, =ai_theme_find()=, and load =AiThemeRegistry= before =--theme= and =--list-themes= are looked at. On =changed= run the colour set-up again.
+- Attributes: =AI_STYLE_EMPHASIS= can be =A_ITALIC=. There is no strikethrough in ncurses; =STRIKE= is the muted colour.
+- =ai_turn_index_render(index, width, height, position, &first)= is made for a side panel; line n is turn =first + n=.
+- =docs/tui.org= and =docs/gui.org= list the old five themes.
+** interact (provider files)
+- =src/providers/ai-openai-shared.c=, =ai_openai_shared_serialize_messages_array()=: in the loop over blocks (beside =AI_IS_IMAGE_CONTENT=, line 316) collect =AI_IS_DOCUMENT_CONTENT(block)= into a =documents= list; make the condition at line 345 =images != NULL || documents != NULL=, and the one at 384 too; in =emit_multimodal_user_message()= take the list and, after the images:
+  #+begin_src c
+  for (i = documents; i != NULL; i = i->next)
+  {
+  	g_autoptr(JsonNode) part = ai_document_content_to_openai_part(AI_DOCUMENT_CONTENT(i->data));
+
+  	if (part != NULL)
+  		json_builder_add_value(builder, g_steal_pointer(&part));
+  }
+  #+end_src
+  Only OpenAI itself takes the =file= part. For Grok and Ollama, which share this file, send =ai_document_content_dup_text()= as text and skip a PDF; the native Ollama branch (line 349) wants a string, so append the text there.
+- =src/providers/ai-gemini-client.c=, beside =AI_IS_IMAGE_CONTENT= (line 168): =json_builder_add_value(builder, ai_document_content_to_gemini_part(AI_DOCUMENT_CONTENT(block)))= when that is not =NULL=. One place serves both paths.
+- Then, and only then, add =|| AI_IS_OPENAI_CLIENT(provider) || AI_IS_GEMINI_CLIENT(provider)= to =takes_documents()= in =src/model/ai-attachment.c=. Until that line a PDF for them is a path, not a block that disappears. =tests/test-ai-attachment.c= has the shape of the test (=document-sent=).
+- =src/core/ai-cli-client.c=, the projection of messages to text (line 196, beside =AI_IS_IMAGE_CONTENT=): project an =AiDocumentContent= as =ai_document_content_dup_text()=, or =[Document: name; media type; bytes]= for a PDF. It reaches a CLI only in the history of a conversation that began with Claude over HTTP, and is left out now. The same goes for the builders above: after a switch of provider, a document in the history is dropped by one that does not know the block.
+- =src/core/ai-enums.{h,c}=: =AI_CONTENT_TYPE_DOCUMENT= after =AI_CONTENT_TYPE_IMAGE=, name "document". =AiDocumentContent= answers =AI_CONTENT_TYPE_IMAGE + 1= today, which is that value.
+** context (=src/view/ai-conversation.c=)
+- =ai_conversation_send_images_async()= and =AiPromptQueue= refuse a block that is not an =AiImageContent=. They need to take any =AiContentBlock=, or what =ai_attachment_store_prepare_finish()= returns cannot be sent: documents to Claude, and text to the others. Validate images as now and let =AiDocumentContent= and =AiTextContent= through; =[Images attached]= becomes =[Attached]= or the names.
+- Tool blocks are never marked complete, so =finished-at= stays 0 for them. Where =open_tools= is set to =NULL= (lines 327, 345, 586, ...), call =ai_view_block_set_complete(self->open_tools, TRUE)= first. =AiTurnIndex= makes do with the calls' own durations until then.
+
+* Load-bearing rules for AGENTS.md
+- *One parser.* =ai-markup-doc.c= decides where a block begins and ends. The renderer, the language server's fences, quotations and both frontends read its answer. Do not look for a fence or a table anywhere else.
+- *A rendering can be laid out again.* A table, a diagram, a rule and a hanging indent are *regions* of an =AiRenderedText= (=ai-style-private.h=); =ai_rendered_text_wrap()= asks the region and does not fill its lines. =ai_view_block_render()= still asks a block once, unwrapped. =ai_rendered_text_append_rendered()= does not copy regions.
+- *Every search in the parser has a bound*, or remembers that it failed. =test-ai-markup= =large= feeds a megabyte of each way to be slow. A block is parsed again for every delta.
+- *Formulas and diagrams are all or nothing.* =NULL= means "show the source". Never draw part of one.
+- *Theme pointers are for ever.* =AiThemeRegistry= changes an =AiTheme= in place and frees none: frontends keep the pointer. A user theme never takes a built-in name.
+- *A secret is never in a =GError=, a log line or a property*, and =AiSecretMatch= has a range and no value. Every new pattern in =ai-secret-scan.c= comes with a line in =test-ai-secrets= =passed= that looks like it and is harmless.
+- *=takes_documents()= in =ai-attachment.c= lists the providers whose request builder writes =AiDocumentContent=.* Add a class with its serialiser, never before.
+
+* CHANGELOG
+- Prose in the transcript has tables (laid out for the width, with inline markup and wide characters), nested and numbered lists, tasks, quotations, rules, strikethrough, footnotes, reference links, and TeX formulas and Mermaid flowcharts and sequence diagrams as text. New: =AiMarkupDoc=, =AiMarkupBlock=, =ai_markup_math_to_text()=, =ai_markup_mermaid_render()=.
+- New style tags =strong=, =emphasis=, =strike=, =subheading=, =grid=, =rule= and =math=. *Bold prose is =strong= and no longer =heading=*, and headings of the third level down are =subheading=: a frontend that maps tags by name needs entries for them. Numbered lists keep their numbers.
+- =AiRenderedText= knows its links' addresses and which bytes of the source each run came from.
+- =AiViewBlock:created-at= and =:finished-at=; =AiTurnIndex= and =AiTurn=; =AiQuote=.
+- Themes from files (=AiUserTheme=, =AiThemeRegistry=): ai-glib's YAML, base16/base24, VS Code. Seven new built-in palettes and three installed ones.
+- =AiAttachment=, =AiAttachmentStore=, =AiDocumentContent=; =ai_secret_scan()=, =ai_secret_redact()=, =AiSecretVault=.
+
+* One edit outside this stream's files
+=tests/test-ai-tui.c=, =test_themes_and_resizing=: it walks the whole theme cycle by name, so the seven new palettes had to be added to its list. Nothing else in that file changed.
+
+* Limits
+- Inline markup does not cross a line. A bold run over two lines stays as written.
+- Code indented by four spaces without a fence is a paragraph. Reference links need their definition in the same block.
+- Mermaid: no subgraphs, no self-links, no other diagram kinds. Two lines may cross; a crossing and a junction are the same character.
+- TeX: one line per row, so fractions are =a/b= and matrices =(a b; c d)=.
+- The request shapes for OpenAI and Gemini are from their published documentation and types. Neither was called; Claude's was checked against a loopback server only.
+- =AiAttachmentStore= and =AiSecretVault= have synchronous calls for use off the loop; on it, use =prepare_async= and =protect_async=.
+- The secret scan is for text somebody typed or pasted. It is not a scanner for a repository, and =docs/secrets.org= says what the vault does not protect from.
+- =tests/test-gi-bindings.py= is not this stream's; the new API was driven from PyGObject by hand (documents, links, turns, quotations, secrets, themes, =prepare_async=) and worked. The GIR scanner has no warnings.

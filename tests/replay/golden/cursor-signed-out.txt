@@ -22,5 +22,5 @@ $ 1
 > Say hello
 
 ✖ cursor is not signed in, or its credentials were refused (cursor: CLI failed
-(exit 1; stderr: Error: Authentication required. Please run 'agent login'
-first, or set CURSOR_API_KEY environment variable.))
+(exit 1; stderr: Error: Authentication required. Please run 'agent login' first,
+or set CURSOR_API_KEY environment variable.))

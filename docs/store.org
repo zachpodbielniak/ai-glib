@@ -1,0 +1,234 @@
+#+title: The store: conversations, search, usage and small texts
+#+description: What ai-glib keeps between runs, where, and how a frontend uses it
+#+authors: ai-glib contributors
+#+categories: subsystem
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What it is
+=src/store/= is the library's memory. ai-tui, ai-gui and a script all keep conversations in the same place through it, so one opens what another wrote, and a search finds both. It has no toolkit in it and no opinion about what a list looks like.
+
+| Type | What it is |
+|------+------------|
+| =AiThread= | one conversation: what it is, what was said, what has not been sent |
+| =AiThreadStore= | the directory the threads are in |
+| =AiThreadIndex=, =AiThreadHit= | search over all of them |
+| =AiPriceBook= | what a model's tokens cost |
+| =AiUsageLedger=, =AiUsageRecord=, =AiUsageSummary= | what was used, turn by turn, and its sums |
+| =AiQuotaPool= | what is left across several accounts and machines |
+| =AiTextGenerator= | titles, branch names, commit messages, pull requests, the next prompt |
+
+Everything that touches a disk has an =_async= form that does it on a worker. The plain forms block, and are for scripts, tests and the last save before an exit.
+
+* Where things are
+| Path | What | Safe to delete |
+|------+------+----------------|
+| =$XDG_STATE_HOME/ai-glib/threads/= | the threads | no |
+| =$XDG_CACHE_HOME/ai-glib/threads-*.db= | the search index | yes: it is made again |
+| =$XDG_STATE_HOME/ai-glib/usage/= | the usage ledger | no; =import-*= can be made again |
+| =$PREFIX/share/ai-glib/prices.yaml= | the prices ai-glib ships | |
+| =$XDG_CONFIG_HOME/ai-glib/prices.yaml= | your corrections to them | |
+| =$XDG_CONFIG_HOME/ai-glib/config.yaml=, =text-generation:= | who writes titles | |
+
+Files are =0600= and directories =0700=.
+
+* Threads
+** On disk
+#+begin_example
+threads/
+  .lock            one lock for the directory
+  <id>.json        the record: small, rewritten whole
+  <id>.jsonl       the conversation: a header, then a line per message or block
+  <id>.files/      the images those two name
+  .trash/          what was removed
+#+end_example
+
+The record and the conversation are apart for two reasons. A list of ten thousand threads reads ten thousand small files and no conversations (about 0.4 s on a busy machine), and one more turn adds lines instead of rewriting everything said so far.
+
+A message and a block are both kept, because they are different things: messages are what a model is sent when the conversation goes on, blocks are what a person sees. A block is stored as its own words and not as it is drawn. A turn is drawn as => what you typed=; storing that would add one =>= each time a thread was saved and opened. A group of tool calls is stored call by call and comes back as a group.
+
+Images are never in either file. Each has a name made once and a file under it. One is at most 20 MiB, and a thread keeps at most 512 MiB of them.
+
+** Damage
+- A line that a crash cut short costs itself. The next append starts a new line first, so it does not take the following one with it.
+- A record that cannot be read does not hide the conversation: the thread is listed and loaded, titled from its first prompt, and =ai_thread_get_damaged()= is not 0. The next save puts the remains aside as =<id>.json.damaged=.
+- A member or a line type this version does not know is kept and written back. A record with a higher =version= can be read and is never written over: saving fails with =AI_ERROR_NOT_SUPPORTED=.
+
+** Two programs, one thread
+A save takes the lock, reads the record again and merges. What only one side changed is that side's. Of what both changed:
+
+| What | Result |
+|------+--------|
+| messages and blocks | both, in the order they were saved |
+| links, stashes, checkpoints, queued prompts | both sides' additions, without what either removed |
+| usage totals | added up |
+| =updated=, =seen= | the later |
+| lifecycle, draft | the one being saved, whole |
+| any other field | the one being saved |
+
+So a prompt that one program has sent from the queue does not come back from the other.
+
+One case cannot be merged: this side took part of the conversation back (=ai_thread_truncate()=, =ai_thread_set_messages()=) and the other has added to it since. Nothing is lost there either. The other's thread stays as it is, this one is saved as a new thread with =parent= set to it, its id changes, and =AiThreadStore::thread-split= says so.
+
+** Lifecycle
+| State | Meaning | Comes back to active |
+|-------+---------+----------------------|
+| =AI_THREAD_PINNED= | kept on top | when unpinned |
+| =AI_THREAD_ACTIVE= | in use | |
+| =AI_THREAD_SNOOZED= | out of the way | at its time, or on activity (to pinned, if it was) |
+| =AI_THREAD_SETTLED= | finished, still searched | on activity |
+| =AI_THREAD_ARCHIVED= | put away; not searched unless asked | only by a person |
+
+=ai_thread_get_lifecycle()= takes the time, so a snooze ends when it is over and nothing has to be running at that moment. Every change records when and by whom, and =ai_thread_undo_lifecycle()= takes the last one back. =ai_thread_can_settle()= says whether a host's own rule may settle a thread: active, quiet long enough, nothing running, waiting, queued or half written.
+
+** Queue, draft, stashes
+=ai_thread_set_queue()= keeps prompts that were waiting for a turn to end. =ai_thread_load_queue()= puts them back and *pauses* the queue, because the turn they were waiting for ended with the program that held them and nobody has said they should be sent now.
+
+** From ai-gui's old files
+=ai_thread_store_import_gui_sessions_async()= makes a thread of each session in =$XDG_DATA_HOME/ai-glib/gui/sessions=, under the same id. Call it at every start. A session that is a thread already is left alone, except that one whose file is newer is read again while nobody has touched the thread. A thread somebody removed does not come back. The old files are only read.
+
+Those files never held the messages, only what was shown. A thread made from one therefore has blocks and no messages, and goes on through its native session id as it did before. Nothing is invented to fill the gap.
+
+** From another program's session
+#+begin_src C
+/* What there is, newest first ... */
+ai_cli_client_list_native_sessions_async(client, directory, 50, cancellable, on_listed, self);
+
+/* ... and, on a worker, one of them as a thread. */
+g_autoptr(AiNativeSession) session = ai_native_session_info_read(info, &error);
+g_autoptr(AiThread) thread = ai_thread_new_from_native_session(session,
+    ai_native_session_info_get_directory(info),
+    ai_native_session_info_get_title(info));
+#+end_src
+
+See [[file:native-session.org][native session import]] for which programs.
+
+* Search
+#+begin_src C
+g_autoptr(AiThreadIndex) index = ai_thread_index_new(store, NULL);
+
+/* When the search box opens, and on ::thread-changed while it is open. */
+ai_thread_index_update_async(index, NULL, on_updated, self);
+
+/* On every key. */
+g_cancellable_cancel(self->searching);
+g_set_object(&self->searching, fresh_cancellable);
+ai_thread_index_search_async(index, text, 50, self->searching, on_hits, self);
+#+end_src
+
+** What can be typed
+| Typed | Finds |
+|-------+-------|
+| =comma parser= | threads with both words anywhere: title, branch, project, links or what was said |
+| ="trailing comma"= | the words together |
+| =par= | the last word may be unfinished |
+| =par* comma= | and so may any other that says so |
+| =project:glib provider:codex= | by part of a name; the same filter twice means either |
+| =after:2026-09-08 before:7d= | days, months, years, =today=, =yesterday=, =3h=, =7d=, =2w= |
+| =is:waiting=, =is:unread= | |
+| =is:pinned=, =is:active=, =is:snoozed=, =is:settled=, =is:archived= | twice means either |
+
+Case and accents do not matter. Nothing that can be typed is an error. Archived threads are found only with =is:archived=. With no words the newest come first.
+
+** How it works
+There is one document for each thread, so that two words match when they are in the same thread. A word in the title is worth ten in the conversation, and one in the branch, project or a link five. Ranking is FTS5's =bm25()=.
+
+With sqlite3 the documents are in an FTS5 table. Without it (=HAVE_SQLITE=0=, an SQLite without FTS5, a cache that cannot be written) they are in memory and every search goes through all of them. Words are cut the same way, the ranking is the same formula, and the filters and snippets are shared code, so both give the same threads in the same order; =/store/index/same-order= compares them. The scan keeps the last 1 MiB of each conversation where the index keeps 4 MiB, and 128 MiB in all.
+
+Ten thousand threads of up to eighty words, on a machine with a load of 50: the first update takes 0.5 to 1 s, one with nothing new 0.1 s, and a search 10 to 45 ms either way.
+
+A hit has its snippet on one line and the matches as byte spans into its UTF-8, like every span in this library.
+
+** Other programs' sessions
+They are searched only if =ai_thread_index_add_native_client()= or =ai_thread_index_add_native_root()= is called, which should be somebody's choice. They are only read. A session one of the threads continues is found as that thread.
+
+* Usage
+** Writing it down
+#+begin_src C
+g_autoptr(AiUsageRecord) record = ai_usage_record_new_for_turn(provider,
+    ai_response_get_usage(response), ai_response_get_cost_micros(response),
+    g_get_real_time());
+
+g_object_set(record, "thread", ai_thread_get_id(thread), "project", project, NULL);
+ai_usage_ledger_add_async(ledger, record, NULL, NULL, NULL);
+#+end_src
+
+In a record =input= is fresh input alone. Codex counts cached input as input, Claude does not; =ai_usage_record_new_for_turn()= takes it out for Codex so that the two add up. A provider whose convention is not known is recorded as it reported.
+
+** Adding it up
+=ai_usage_ledger_summarise_async()= groups by any combination of day, provider, model, project, account and thread, and =ai_usage_summaries_to_csv()= and =_to_json()= write the result. =ai_usage_ledger_export_csv()= writes every turn.
+
+What is not known is never 0. A turn that reported nothing, or whose model has no price, is counted in =ai_usage_summary_get_unpriced()=; a sum in which no cost is known is -1; in CSV it is an empty field and in JSON =null=.
+
+A cost the provider stated is kept. Any other is worked out from the prices when it is asked for and not written down, so a corrected price applies to what was used before. =ai_usage_summary_get_estimated_micros()= is that part. A turn on a subscription is counted at what the API would have charged, which is not a bill.
+
+** Prices
+=data/prices.yaml= lists US dollars per million tokens, each read from the provider's own page on the date in the file. A model those pages did not list is left out and has no price. Your own file has the same format and wins:
+
+#+begin_src yaml
+models:
+  - model: my-finetune
+    input: 3.0
+    output: 15.0
+map:
+  some-preview-id: claude-opus-5-6
+#+end_src
+
+A model is found as it is written, then without a vendor in front (=anthropic/=), a context size behind (=[1m]=) or a date (=-20251101=). Nothing looser: =-mini= is another model. An alias such as =opus= has no price until you map it, since what it means changes.
+
+Some models charge more for a whole request above a number of input tokens. A turn is often several requests and only its sum is known, so a turn whose sum is above that line has no known cost. One read from a transcript is a single request and does.
+
+** What a CLI used without ai-glib
+=ai_usage_ledger_import_client_async()= reads Claude Code's and Codex's transcripts, if somebody asks for it. A request is counted once, however often a transcript repeats it and however many transcripts hold a copy. Where a transcript covers a turn ai-glib ran too, the transcript counts, with the thread and project of ours.
+
+* Quota across accounts
+#+begin_src C
+/* On a worker: this reads a file. */
+identity = ai_quota_pool_dup_identity("claude-code", config_dir);
+
+ai_quota_pool_add_report(pool, report, "work", identity);
+ai_quota_pool_sync_async(pool, shared_directory, NULL, on_synced, self);
+#+end_src
+
+- One login is one account, whatever directories or machines it is used from. Claude Code keeps its account's id in its settings, and a hash of that is what machines compare. Other CLIs keep theirs only beside their tokens, which are not read for this; those accounts are told apart by their label on one machine, and one from *another* machine is listed but left out of the sum, since it may be one that is in it already.
+- Which way a percentage runs is =src/core/ai-quota.h='s decision. One that does not say is unknown.
+- An allowance that has been reset since it was checked is unknown, not what it was.
+- Machines exchange files in a directory. How it gets from one to the other is up to you: nothing here opens a connection. A file holds labels, hashes, times and percentages.
+
+* Small texts
+#+begin_src C
+/* At once ... */
+title = ai_text_generator_local(AI_TEXT_TITLE, prompt);
+ai_thread_set_title(thread, title, AI_THREAD_TITLE_PROMPT);
+
+/* ... and perhaps better, later. */
+ai_text_generator_generate_async(generator, AI_TEXT_TITLE, prompt, NULL, on_title, self);
+#+end_src
+
+Who writes them is configured, and by default nobody does. These requests cost money with most providers, and having a provider set up is not a decision to spend it on titles:
+
+#+begin_src yaml
+text-generation:
+  provider: ollama
+  model: qwen3:8b
+  timeout: 20
+#+end_src
+
+- With nobody configured, on a failure, after the timeout, or when the answer is not what was asked for, the result is the local one. The only error is a cancellation.
+- An answer has to look right. A commit message begins with a Conventional Commits subject, a branch is a name git takes, a title is one line of a title's length. Fences, quotes, labels and lines crediting somebody are removed. Anything else is discarded, not repaired.
+- The input is cut to 32 KiB, its beginning and its end, after =ai_text_generator_redact()= has taken out what looks like a key, a token, a password or a private key. That knows common shapes; it is no reason to send a file that holds secrets.
+- A wrapped CLI is run without tools and keeps no session, because what it reads is often somebody else's text. Cursor and ACP agents cannot be run without tools and are refused.
+- Nothing here runs git or changes a thread. It returns text.
+
+* Building
+=sqlite3= is optional (Fedora: =sqlite-devel=). =HAVE_SQLITE=0= builds without it: the search scans, opencode's sessions cannot be read, and the API is the same. =src/store/sqlite.mk= is where it is found.
+
+* Tests
+| Test | Covers |
+|------+--------|
+| =test-store-thread= | round trips, damage at every offset, merging, two processes writing, ai-gui's files |
+| =test-store-index= | the same cases against both searches, both against each other, ten thousand threads, damaged databases |
+| =test-store-usage= | the shipped prices, the ledger, both importers, the pool |
+| =test-store-text= | local answers, cleaning, redaction, a model that fails, lies or is late |
+| =test-prompt-queue=, =test-native-session= | the saved queue; the readers and the list |

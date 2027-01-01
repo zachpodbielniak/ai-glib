@@ -21,6 +21,7 @@
 #include "core/ai-event-source.h"
 #include "core/ai-image-generator.h"
 #include "model/ai-text-content.h"
+#include "model/ai-document-fallback-private.h"
 #include "model/ai-tool-use.h"
 #include "model/ai-tool-result.h"
 #include "model/ai-image-request.h"
@@ -181,6 +182,24 @@ ai_gemini_client_build_request(
 				json_builder_add_string_value(builder, base64);
 				json_builder_end_object(builder);
 				json_builder_end_object(builder);
+			}
+			else if (AI_IS_DOCUMENT_CONTENT(block))
+			{
+				JsonNode *part =
+					ai_document_content_to_gemini_part(AI_DOCUMENT_CONTENT(block));
+
+				if (part != NULL)
+					json_builder_add_value(builder, part);
+				else
+				{
+					g_autofree gchar *instead =
+						ai_document_content_dup_fallback_internal(AI_DOCUMENT_CONTENT(block));
+
+					json_builder_begin_object(builder);
+					json_builder_set_member_name(builder, "text");
+					json_builder_add_string_value(builder, instead);
+					json_builder_end_object(builder);
+				}
 			}
             else if (AI_IS_TOOL_USE(block) && role == AI_ROLE_ASSISTANT)
             {

@@ -91,6 +91,16 @@ static const AiTheme AI_THEMES[] = {
 	{ "catppuccin-mocha", 0x1e1e2e, 0x313244, 0xcdd6f4, 0xa6adc8, 0xcba6f7, 0x89dceb, 0xa6e3a1, 0xf9e2af, 0xf38ba8, 0xfab387, 0x89b4fa },
 	{ "catppuccin-latte", 0xeff1f5, 0xdce0e8, 0x4c4f69, 0x6c6f85, 0x8839ef, 0x047e98, 0x40a02b, 0x9a6700, 0xd20f39, 0xfe640b, 0x1e66f5 },
 	{ "nord",             0x2e3440, 0x3b4252, 0xeceff4, 0xd8dee9, 0x88c0d0, 0x8fbcbb, 0xa3be8c, 0xebcb8b, 0xbf616a, 0xd08770, 0x88c0d0 },
+	/* lattice's, with the entries it has no name for taken from the same
+	 * published palettes. A muted that was made for comments is lightened
+	 * where it would be hard to read as text. */
+	{ "gruvbox-dark",     0x282828, 0x3c3836, 0xebdbb2, 0xa89984, 0xfabd2f, 0x8ec07c, 0xb8bb26, 0xd79921, 0xfb4934, 0xfe8019, 0x83a598 },
+	{ "dracula",          0x282a36, 0x44475a, 0xf8f8f2, 0x919dc4, 0xbd93f9, 0x8be9fd, 0x50fa7b, 0xf1fa8c, 0xff5555, 0xffb86c, 0x50fa7b },
+	{ "tokyo-night",      0x1a1b26, 0x24283b, 0xc0caf5, 0x9aa5ce, 0x7aa2f7, 0x7dcfff, 0x9ece6a, 0xe0af68, 0xf7768e, 0xff9e64, 0x2ac3de },
+	{ "solarized-dark",   0x002b36, 0x073642, 0x93a1a1, 0x768d94, 0x268bd2, 0x2aa198, 0x859900, 0xb58900, 0xe0403d, 0xdb4b91, 0x268bd2 },
+	{ "solarized-light",  0xfdf6e3, 0xeee8d5, 0x586e75, 0x758a90, 0x268bd2, 0x23877f, 0x6d7d00, 0x946f00, 0xdc322f, 0xd33682, 0x268bd2 },
+	{ "christmas-dark",   0x14221b, 0x1b2c23, 0xf4efe2, 0x8a9a8b, 0xf2c46b, 0x8fd6c8, 0x6fd39a, 0xe8a74a, 0xff7b74, 0xffb38a, 0x9fd0ff },
+	{ "christmas-light",  0xe1eee5, 0xfafdfb, 0x17251d, 0x586b5f, 0x17663e, 0x1b6a72, 0x17663e, 0x80520a, 0xb3262f, 0x9a4512, 0x1f5f8b },
 	{ "terminal",         0,        0,        0,        0,        0,        0,        0,        0,        0,        0,        0        },
 	{ "monochrome",       0,        0,        0,        0,        0,        0,        0,        0,        0,        0,        0        }
 };
@@ -160,15 +170,30 @@ typedef enum
 	AI_THEME_EMPHASIS_FAINT     = 1 << 2
 } AiThemeEmphasis;
 
+/*
+ * The palettes a person added, after the ones above. They live in the
+ * library (ai-user-theme.c), which is the one thing here that is not
+ * inline: two copies of a list that changes while a program runs would be
+ * two lists. Empty until a front-end loads #AiThemeRegistry.
+ *
+ * A palette is never freed or moved, and a changed file changes it in
+ * place, so a pointer from ai_theme_get() may be kept as it always could.
+ */
+guint
+ai_user_theme_count_internal(void);
+
+const AiTheme *
+ai_user_theme_nth_internal(guint index);
+
 /**
  * ai_theme_count:
  *
- * Returns: how many palettes there are
+ * Returns: how many palettes there are, the person's own among them
  */
 static inline guint
 ai_theme_count(void)
 {
-	return (guint)G_N_ELEMENTS(AI_THEMES);
+	return (guint)G_N_ELEMENTS(AI_THEMES) + ai_user_theme_count_internal();
 }
 
 /**
@@ -180,7 +205,14 @@ ai_theme_count(void)
 static inline const AiTheme *
 ai_theme_get(guint index)
 {
-	return &AI_THEMES[index < G_N_ELEMENTS(AI_THEMES) ? index : 0];
+	const AiTheme *own;
+
+	if (index < G_N_ELEMENTS(AI_THEMES))
+		return &AI_THEMES[index];
+
+	own = ai_user_theme_nth_internal(index - (guint)G_N_ELEMENTS(AI_THEMES));
+
+	return own != NULL ? own : &AI_THEMES[0];
 }
 
 /**
@@ -202,6 +234,7 @@ ai_theme_find(
 	const gchar *name,
 	guint       *out_index
 ){
+	guint count = ai_theme_count();
 	guint i;
 
 	if (name == NULL || *name == '\0')
@@ -210,14 +243,16 @@ ai_theme_find(
 	if (g_str_equal(name, "system"))
 		name = "terminal";
 
-	for (i = 0; i < G_N_ELEMENTS(AI_THEMES); i++)
+	for (i = 0; i < count; i++)
 	{
-		if (g_str_equal(name, AI_THEMES[i].name))
+		const AiTheme *theme = ai_theme_get(i);
+
+		if (g_str_equal(name, theme->name))
 		{
 			if (out_index != NULL)
 				*out_index = i;
 
-			return &AI_THEMES[i];
+			return theme;
 		}
 	}
 
@@ -297,6 +332,7 @@ ai_theme_role_for_tag(AiStyleTag tag)
 	{
 		case AI_STYLE_USER_PROMPT:
 		case AI_STYLE_HEADING:
+		case AI_STYLE_STRONG:
 			return AI_THEME_ROLE_TEXT;
 
 		case AI_STYLE_DIM:
@@ -304,16 +340,20 @@ ai_theme_role_for_tag(AiStyleTag tag)
 		case AI_STYLE_LINK:
 		case AI_STYLE_MARKER:
 		case AI_STYLE_SYNTAX_COMMENT:
+		case AI_STYLE_STRIKE:
+		case AI_STYLE_RULE:
 			return AI_THEME_ROLE_MUTED;
 
 		case AI_STYLE_TOOL_NAME:
 		case AI_STYLE_COMMAND:
 		case AI_STYLE_SYNTAX_KEYWORD:
+		case AI_STYLE_SUBHEADING:
 			return AI_THEME_ROLE_ACCENT;
 
 		case AI_STYLE_TOOL_TARGET:
 		case AI_STYLE_CODE:
 		case AI_STYLE_MENTION:
+		case AI_STYLE_MATH:
 			return AI_THEME_ROLE_CYAN;
 
 		case AI_STYLE_TOOL_OK:
@@ -341,6 +381,8 @@ ai_theme_role_for_tag(AiStyleTag tag)
 
 		case AI_STYLE_DEFAULT:
 		case AI_STYLE_TODO_PENDING:
+		case AI_STYLE_EMPHASIS:
+		case AI_STYLE_GRID:
 		default:
 			/*
 			 * A tag this build does not know about draws as ordinary
@@ -365,6 +407,8 @@ ai_theme_emphasis_for_tag(AiStyleTag tag)
 	{
 		case AI_STYLE_USER_PROMPT:
 		case AI_STYLE_HEADING:
+		case AI_STYLE_SUBHEADING:
+		case AI_STYLE_STRONG:
 		case AI_STYLE_TOOL_NAME:
 		case AI_STYLE_COMMAND:
 		case AI_STYLE_TODO_ACTIVE:
@@ -378,6 +422,8 @@ ai_theme_emphasis_for_tag(AiStyleTag tag)
 		case AI_STYLE_THINKING:
 		case AI_STYLE_MARKER:
 		case AI_STYLE_TODO_DONE:
+		case AI_STYLE_STRIKE:
+		case AI_STYLE_RULE:
 			return AI_THEME_EMPHASIS_FAINT;
 
 		default:

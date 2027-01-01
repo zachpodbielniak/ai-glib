@@ -16,6 +16,7 @@
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-interactive.h"
 #include "core/ai-wire-log-private.h"
+#include "model/ai-document-fallback-private.h"
 #include "core/ai-error.h"
 #include "core/ai-event-source.h"
 #include "core/ai-subprocess-util.h"
@@ -206,6 +207,13 @@ project_message(AiMessage *message, gboolean multimodal)
                     ? ai_image_get_mime_type(image) : "unknown",
                 image != NULL ? ai_image_get_size(image) : 0,
 				multimodal ? "" : "; binary content is not representable in a CLI stdin prompt");
+
+            append_projected_part(body, part);
+        }
+        else if (AI_IS_DOCUMENT_CONTENT(block))
+        {
+            g_autofree gchar *part =
+                ai_document_content_dup_fallback_internal(AI_DOCUMENT_CONTENT(block));
 
             append_projected_part(body, part);
         }

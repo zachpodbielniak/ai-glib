@@ -3,8 +3,8 @@
 #+authors: ai-glib
 #+categories: subsystem
 #+created: 2026-09-08
-#+updated: 2026-09-08
-#+version: 0.3.0
+#+updated: 2027-01-01
+#+version: 0.4.0
 
 * Native session import
 
@@ -55,14 +55,20 @@ last compaction. That fallback is the common case.
 | =claude-tmux= | the same file | yes |
 | =codex-cli= | =~/.codex/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl= | yes |
 | =grok-build= | =~/.grok/sessions/<encoded-cwd>/<id>/updates.jsonl= | yes |
-| =opencode= | =~/.local/share/opencode/opencode.db= | no --- SQLite |
-| =cursor= | =~/.cursor/chats/<hash>/<id>/store.db= | no --- SQLite |
-| =antigravity= | =~/.gemini/antigravity-cli/conversations/<id>.db= | no --- SQLite |
+| =opencode= | =~/.local/share/opencode/opencode.db= | yes, with sqlite3 |
+| =cursor= | =~/.cursor/projects/<encoded-cwd>/agent-transcripts/<id>/<id>.jsonl= | yes, without tool results |
+| =antigravity= | =~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl= | yes, without tool results |
 
-The three SQLite harnesses are deliberately =AI_NATIVE_SESSION_UNSUPPORTED=
-rather than half-read. Reading them would mean a new hard dependency and a
-schema this library does not control, and a partial import is worse than
-none: the gap is invisible to the model that receives it.
+Each is found through the client's own environment, so a second account's sessions are the second account's (=CLAUDE_CONFIG_DIR=, =CODEX_HOME=, =GROK_HOME=, =XDG_DATA_HOME=, and =HOME= for the rest).
+
+What is particular to the last three:
+
+- No compaction marker of theirs has been confirmed, so they are read whole. That is more than another provider needs and never less.
+- cursor and antigravity also have SQLite stores (=chats/<hash>/<id>/store.db=, =conversations/<id>.db=) whose contents are undocumented; those are not read. The JSONL transcript each writes beside them names its tool calls and not what they returned. The digest says so to the model that receives it, because a gap nobody mentions reads as a model that ignored its own results.
+- antigravity names a project only for its *last* conversation there. Any other one is listed without a project, and is never taken for this one's.
+- opencode keeps every session in one file, so =ai_native_session_read_file()= needs the id. Child sessions are subagents' and are not offered. A database that stops answering half way is an error, not a short conversation. A build without sqlite3 reports opencode as =AI_NATIVE_SESSION_UNSUPPORTED=.
+
+The formats are the ones =bin/ai-tui-history.h= reads to redraw a session. They are tested here against fixtures made from that code, not against the programs.
 
 =ai_native_session_kind_for_provider()= answers the question without paying
 for a directory scan that will find nothing.
@@ -103,6 +109,16 @@ alone --- an id means nothing to a model that never saw the call frame.
 Tool arguments and results are truncated at 2 KiB apiece. A 300 KiB file
 read pasted into a system prompt spends the whole context window on
 something the new provider can simply read again.
+
+** What is there to import
+
+=ai_cli_client_list_native_sessions_async()= lists a CLI's sessions, newest first, for one project or for all. Each =AiNativeSessionInfo= has the id, the title (the program's own, or the first line of the first prompt), the project where the store names one, and when it last changed; =ai_native_session_info_read()= reads it. Files are put in order before any is opened, so a limit bounds the reading too. A session another project's directory happens to share an encoded name with is left out, and so is a subagent's.
+
+The same list finds the session to read when a client has no =session-id=. For codex that matters: its rollouts are filed by date, and the newest one is usually another project's.
+
+** Messages and items
+
+The messages are a text projection for a model. =ai_native_session_get_n_items()= and =ai_native_session_get_item()= give the same history as it happened --- prose, tool calls with their arguments, results, each with its time where the transcript has one --- for a frontend to draw or [[file:store.org][a thread]] to keep. Tool arguments and results there are cut at 64 KiB instead of 2.
 
 ** Bounds and failure
 
@@ -202,14 +218,15 @@ two callbacks --- *that table is the registration*, the same pattern as
 
 #+begin_src C
 { "newharness", "AiNewHarnessClient",
-  AI_NATIVE_SESSION_JSONL, newharness_scan, newharness_collect }
+  AI_NATIVE_SESSION_JSONL, newharness_scan, newharness_collect,
+  "NEWHARNESS_HOME", ".newharness", NULL, find_newharness, describe_newharness, TRUE }
 #+end_src
 
 - =scan= runs first and records the index of the last compaction boundary.
 - =collect= runs second and folds every record after it into the session
   with =append_message()=, =append_tool_call()= and =append_tool_result()=.
-- Add a locator beside =locate_claude()= if the layout is not one of the
-  three already handled.
+- =find= adds every transcript file under the root with =add_candidate()=, and =describe= reads records from the start of one until it knows the title and the project.
+- The last member says whether the transcript holds tool results.
 
 The table is keyed on the canonical provider name and the client's C type
 name, *never* on =ai_provider_get_name()=. That returns a display name

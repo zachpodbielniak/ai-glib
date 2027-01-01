@@ -63,7 +63,13 @@
 #include "core/ai-prompt-scorer.h"
 
 /* View layer: a UI-agnostic model of a conversation */
+#include "core/ai-user-theme.h"
+#include "model/ai-document-content.h"
+#include "model/ai-attachment.h"
+#include "core/ai-secret-scan.h"
+#include "core/ai-secret-vault.h"
 #include "view/ai-style.h"
+#include "view/ai-markup-doc.h"
 #include "view/ai-tool-call.h"
 #include "view/ai-tool-style.h"
 #include "view/ai-view-block.h"
@@ -71,6 +77,8 @@
 #include "view/ai-view-tool-block.h"
 #include "view/ai-view-plan-block.h"
 #include "view/ai-transcript.h"
+#include "view/ai-turn-index.h"
+#include "view/ai-quote.h"
 #include "view/ai-conversation.h"
 #include "view/ai-prompt-queue.h"
 
@@ -210,4 +218,11 @@
 #include "voice/ai-livekit-transport.h"
 #include "voice/ai-local-audio-transport.h"
 #include "voice/ai-voiceprint-identifier.h"
+#include "store/ai-thread.h"
+#include "store/ai-thread-store.h"
+#include "store/ai-thread-index.h"
+#include "store/ai-price-book.h"
+#include "store/ai-usage-ledger.h"
+#include "store/ai-quota-pool.h"
+#include "store/ai-text-generator.h"
 #undef AI_GLIB_INSIDE

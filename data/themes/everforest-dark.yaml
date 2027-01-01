@@ -1,0 +1,17 @@
+# Everforest Dark, for ai-tui and ai-gui. See docs/themes.org for what each entry is.
+# Copy it to ~/.config/ai-glib/themes/ to change it: yours comes first.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: "everforest-dark"
+label: "Everforest Dark"
+colors:
+  background: "#2d353b"
+  surface: "#3d484d"
+  text: "#d3c6aa"
+  muted: "#9da9a0"
+  accent: "#a7c080"
+  cyan: "#83c092"
+  green: "#a7c080"
+  yellow: "#dbbc7f"
+  red: "#e67e80"
+  number: "#d699b6"
+  function: "#7fbbb3"

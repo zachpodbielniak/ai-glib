@@ -10,6 +10,7 @@
 #include "config.h"
 
 #include "providers/ai-openai-client.h"
+#include "providers/ai-openai-compatible-client.h"
 #include "core/ai-json-util.h"
 #include "providers/ai-openai-shared.h"
 #include "providers/ai-image-shared.h"
@@ -109,7 +110,10 @@ ai_openai_client_build_request(
      * blocks which OpenAI rejects for tool flows). */
     json_builder_set_member_name(builder, "messages");
     json_builder_begin_array(builder);
-    ai_openai_shared_serialize_messages_array(builder, messages, system_prompt, AI_OPENAI_SERIALIZE_DEFAULT);
+    ai_openai_shared_serialize_messages_array(builder, messages, system_prompt,
+        /* A server that only speaks the protocol may refuse a file part. */
+        AI_IS_OPENAI_COMPATIBLE_CLIENT(client) ? AI_OPENAI_SERIALIZE_DEFAULT
+                                               : AI_OPENAI_SERIALIZE_FILES);
     json_builder_end_array(builder);
 
     /* Tools */

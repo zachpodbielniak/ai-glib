@@ -41,8 +41,9 @@ static void
 test_theme_names(void)
 {
 	static const gchar *const EXPECTED[] = {
-		"catppuccin-mocha", "catppuccin-latte", "nord", "terminal",
-		"monochrome"
+		"catppuccin-mocha", "catppuccin-latte", "nord", "gruvbox-dark",
+		"dracula", "tokyo-night", "solarized-dark", "solarized-light",
+		"christmas-dark", "christmas-light", "terminal", "monochrome"
 	};
 	guint i;
 
@@ -159,7 +160,14 @@ test_theme_roles(void)
 		{ AI_STYLE_REMOVED,         AI_THEME_ROLE_RED },
 		{ AI_STYLE_ERROR,           AI_THEME_ROLE_RED },
 		{ AI_STYLE_SYNTAX_NUMBER,   AI_THEME_ROLE_NUMBER },
-		{ AI_STYLE_SYNTAX_FUNCTION, AI_THEME_ROLE_FUNCTION }
+		{ AI_STYLE_SYNTAX_FUNCTION, AI_THEME_ROLE_FUNCTION },
+		{ AI_STYLE_STRONG,          AI_THEME_ROLE_TEXT },
+		{ AI_STYLE_EMPHASIS,        AI_THEME_ROLE_DEFAULT },
+		{ AI_STYLE_STRIKE,          AI_THEME_ROLE_MUTED },
+		{ AI_STYLE_SUBHEADING,      AI_THEME_ROLE_ACCENT },
+		{ AI_STYLE_GRID,            AI_THEME_ROLE_DEFAULT },
+		{ AI_STYLE_RULE,            AI_THEME_ROLE_MUTED },
+		{ AI_STYLE_MATH,            AI_THEME_ROLE_CYAN }
 	};
 	guint i;
 

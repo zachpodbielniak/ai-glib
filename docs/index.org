@@ -38,6 +38,7 @@ see their provider pages.
 - [[file:configuration.org][Configuration]] - Environment variables and configuration options
 - [[file:architecture.org][Architecture]] - Design overview and class hierarchy
 - [[file:provider-switching.org][Provider switching]] - Continue one =AiConversation= on another provider
+- [[file:store.org][The store]] - Conversations, search, usage, quota and small texts, shared by every frontend
 - [[file:native-session.org][Native session import]] - Read a wrapped CLI's own transcript so a switch does not lose it
 - [[file:tui.org][ai-tui]] - The terminal agent harness
 - [[file:gui.org][ai-gui]] - The GTK4 desktop client

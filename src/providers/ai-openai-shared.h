@@ -36,12 +36,16 @@ G_BEGIN_DECLS
  *     the rest of the message shape is OpenAI-compatible.
  * @AI_OPENAI_SERIALIZE_OLLAMA_IMAGES: native /api/chat image arrays of base64
  *     strings alongside text content, rather than OpenAI image_url parts.
+ * @AI_OPENAI_SERIALIZE_FILES: the server takes `file` parts, which is how a
+ *     PDF is sent. OpenAI itself does; without this a document is its text,
+ *     or a note that there was one.
  */
 typedef enum
 {
     AI_OPENAI_SERIALIZE_DEFAULT         = 0,
     AI_OPENAI_SERIALIZE_ARGS_AS_OBJECT  = 1 << 0,
-	AI_OPENAI_SERIALIZE_OLLAMA_IMAGES = 1 << 1
+	AI_OPENAI_SERIALIZE_OLLAMA_IMAGES = 1 << 1,
+	AI_OPENAI_SERIALIZE_FILES         = 1 << 2
 } AiOpenAISerializeFlags;
 
 /*
