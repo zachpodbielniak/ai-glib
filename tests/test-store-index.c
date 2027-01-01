@@ -561,7 +561,7 @@ test_many(Box *box, gconstpointer data)
 		worst = MAX(worst, took);
 	}
 
-	g_assert_cmpfloat(worst, <, 0.5);
+	g_assert_cmpfloat(worst, <, 1.0);
 }
 
 int

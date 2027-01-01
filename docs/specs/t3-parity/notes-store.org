@@ -1,0 +1,75 @@
+#+title: 0.32.0 notes: store
+#+description: What the store stream built, how the frontends use it, and what it did not do
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* Changelog lines
+- feat(store): =AiThread= and =AiThreadStore=: one record per conversation for ai-tui, ai-gui and scripts, with messages, blocks and their times, the unsent draft, named stashes, the pending queue, links, checkpoints, usage, unread, and pin, snooze, settle and archive with one step of undo. Two programs can have one thread open and both keep what they wrote. ai-gui's sessions are imported without being changed.
+- feat(store): =AiThreadIndex=: search every thread by title, branch, project, link and text, with phrases, unfinished words and filters, on SQLite FTS5 or without it.
+- feat(store): =AiUsageLedger=, =AiPriceBook= and =data/prices.yaml=: what was used and what it cost, by day, model, project, provider, account or thread; import from Claude Code's and Codex's transcripts on request; CSV and JSON.
+- feat(store): =AiQuotaPool=: what is left across accounts and, through a shared directory, machines.
+- feat(store): =AiTextGenerator=: titles, branch names, commit messages, pull requests and a next prompt, from a provider chosen under =text-generation:=, or worked out locally.
+- feat(native-session): opencode (with sqlite3), cursor and antigravity sessions can be read; =ai_cli_client_list_native_sessions_async()= lists what there is to import; items give tool calls and times.
+- feat(prompt-queue): =ai_prompt_queue_to_json()= and =ai_prompt_queue_load_json()=.
+- fix(native-session): leaving codex with no session id reads this directory's newest rollout, not the newest of any project.
+- build: =sqlite3= is an optional dependency of the library (=HAVE_SQLITE=), no longer only of ai-tui.
+
+* Rules for AGENTS.md
+Suggested section, "The store (=src/store/=)":
+- *A record is a JSON object edited in place.* Members and line types this version does not know are written back. Never rebuild a record from getters. A record of a higher =version= is never written over.
+- *Saving is a three-way merge under one lock.* =ai_store_json_merge()= has every rule; a new member that is one decision goes in =is_atomic()=, a clock in =is_latest()=, a counter under =usage=. Two counters that read the same after both went up are two changes.
+- *The transcript is only appended to.* Only =truncate= and =set_messages= rewrite, and a rewrite that meets somebody else's lines becomes a thread of its own, never an overwrite.
+- *A block is stored as its own words*, tool groups call by call; images beside the thread under a name made once, never hashed or written on the loop.
+- *A loaded queue is paused.*
+- *The index is a cache.* Raise =INDEX_VERSION= when a document would come out differently. Both searches share the word cutter, the weights and the filters; =/store/index/same-order= compares them.
+- *Unknown is -1, never 0*, in usage, prices and quota. A cost from a price table is never written to the ledger. A price without a page it was read from does not go in =data/prices.yaml=.
+- *A text from a model is used only if it looks like what was asked for.* A new kind has a cleaner and a local answer. The generator never runs git.
+- *Other programs' sessions and transcripts are read only when somebody asked*, and never written.
+
+* For the frontends
+=docs/store.org= has the whole of it with examples.
+
+** At start
+1. =store = ai_thread_store_new(NULL)=; =ai_thread_store_watch()=; connect =::thread-changed= (reload that row) and =::thread-split= (the thread you have open has a new id: tell the person, move the loops and the work session).
+2. =ai_thread_store_import_gui_sessions_async(store, NULL, ...)= in both frontends, every start.
+3. =ai_thread_store_list_async()=; sort with =ai_thread_compare()=. Rows have no conversation (=ai_thread_get_complete()=), but can be pinned, renamed and saved.
+4. =generator = ai_text_generator_new_from_config(NULL, &error)= on a worker; on an error show it and use =ai_text_generator_new(NULL)=.
+
+** In a conversation
+| When | Call |
+|------+------|
+| opening | =ai_thread_store_load_async()=; =ai_thread_dup_view_block()= into the transcript with =ai_thread_get_block()='s time; =ai_thread_get_messages()= into the conversation; =ai_thread_load_queue()=, =ai_thread_get_draft()= |
+| a block is complete | =ai_thread_append_block(thread, block, now)= |
+| a message joins the history | =ai_thread_append_message(thread, message, now)= |
+| a turn ends | =ai_thread_set_provider()= (the CLI has named its session by now), =ai_thread_add_usage()=, =ai_usage_ledger_add_async()=, =ai_thread_record_activity()=, =ai_thread_store_save_async()= |
+| it is on screen | =ai_thread_mark_seen()= |
+| the composer changes | =ai_thread_set_draft()= and a save half a second later |
+| the queue changes | =ai_thread_set_queue()= and a save |
+| closing | =ai_thread_store_save()=, which waits for a running one |
+| rewind | =ai_thread_get_checkpoint()= gives the counts for =ai_thread_truncate()= |
+| compaction | =ai_thread_set_messages()= |
+
+Do not append a =/help= or any other built-in as a message. Do not append the "Restored from disk" note as a block.
+
+** Needed from others
+- *context* (=ai-conversation.*=): a way to put =ai_thread_get_messages()= back into an =AiConversation= on load. Until there is one, a thread without a native session id is reopened for reading.
+- *tui*: =bin/ai-tui-history.h= can lose its finders and parsers. =ai_cli_client_read_native_session()= and =ai_native_session_get_item()= have the same history; =ai_thread_new_from_native_session()= followed by =ai_thread_dup_view_block()= makes the blocks. What is missing there is reasoning, which the library drops, and codex's =item_completed= events, which it reads as =response_item= instead. Until then the two coexist.
+- *gui*: =gui/ai-gui-session-store.c= is replaced by =AiThreadStore=. Keep reading its directory through the import, and do not delete it.
+- *keys / config*: =text-generation:= at the top of =config.yaml= is read by =src/store/ai-text-generator.c= itself. =AiConfig= accepts the section already, since it lets unknown top-level members pass. =docs/configuration.org= should name it.
+- *view* (=AiSecretScan=): =ai_text_generator_redact()= is this stream's own. If the two are to be one, replace its patterns and keep the function.
+- *agents*: =ai_price_book_to_table()= gives =AiBudget= prices it does not have today.
+- =docs/provider-switching.org= and =docs/tui.org= still say that opencode, cursor and antigravity are not read. =AGENTS.md= does too, under Native session import, and its table of boundaries there should say that those three are read whole.
+- =tests/test-native-context.c= uses cursor as its example of an unreadable store, with the real =HOME=. It still passes, since there is no session for its temporary directory, but =AiAcpClient= is what it means.
+
+* Not done, and why
+- Nothing here has run against the real opencode, cursor, antigravity, Claude Code or Codex. The fixtures are built from what =bin/ai-tui-history.h= and =tests/test-ai-defaults.c= read, and for token counts from the fields =ai-codex-cli-client.c= and t3code read.
+- opencode's own compaction is not recognised: no marker is documented in this repository, so its sessions are read whole.
+- An account's identity is known for Claude Code only. Codex keeps one beside its tokens, and that file is not read for this.
+- Prices cover what the four pages listed on 2027-01-01. Missing on purpose: =gemini-3.5-flash=, =gemini-2.5-pro= and =gemini-2.5-flash= (not on the part of Google's page that could be read), =grok-5-beta= (a promotional price), Claude Mythos (no id to match), and every batch, priority and fast tier. =docs.x.ai= and =ai.google.dev= now redirect to the addresses in the file.
+- No model was asked for a text. The generator is tested with =AiMockProvider=.
+- Images in a message loaded from a thread are all read into memory with it.
+- The ledger is read whole for every sum, and an import file grows without end. That is some tens of megabytes a year of heavy use.
+- =Makefile= and =.pc= changes: one =include=, the two wildcards, the install rule of =data/prices.yaml=, and =sqlite3= in =Requires.private=. =ai-tui='s own =-lsqlite3= is now redundant in a build that has it and still needed in one with =HAVE_SQLITE=0=.
