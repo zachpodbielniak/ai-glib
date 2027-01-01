@@ -80,6 +80,8 @@ typedef enum
  * @AI_TOOL_FEATURE_BACKGROUND: the `agent_spawn`, `agent_status`,
  *   `agent_result`, `agent_wait` and `agent_cancel` tools
  * @AI_TOOL_FEATURE_ALL: both
+ * @AI_TOOL_FEATURE_HTML: the `render_html` tool (off by default, not in
+ *   %AI_TOOL_FEATURE_ALL; see ai_html_render_register())
  *
  * Which optional groups of tools an executor is willing to offer.
  *
@@ -101,7 +103,8 @@ typedef enum
     AI_TOOL_FEATURE_NONE       = 0,
     AI_TOOL_FEATURE_SUBAGENTS  = 1 << 0,
     AI_TOOL_FEATURE_BACKGROUND = 1 << 1,
-    AI_TOOL_FEATURE_ALL        = (1 << 0) | (1 << 1)
+    AI_TOOL_FEATURE_ALL        = (1 << 0) | (1 << 1),
+    AI_TOOL_FEATURE_HTML       = 1 << 8
 } AiToolFeatures;
 
 #define AI_TYPE_TOOL_EXECUTOR (ai_tool_executor_get_type())
