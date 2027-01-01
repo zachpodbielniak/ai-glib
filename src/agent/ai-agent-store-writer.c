@@ -19,6 +19,7 @@ struct _AiAgentStoreWriter
 	GHashTable      *waiting;   /* id -> AiAgentSnapshot, NULL to remove */
 	GQueue           order;     /* the ids of @waiting, oldest first */
 	gboolean         running;
+	GThread         *thread;    /* the last one started, until joined */
 	gchar           *error;
 
 	GMutex           io;        /* held around every call on the store */
@@ -60,6 +61,8 @@ ai_agent_store_writer_unref(AiAgentStoreWriter *self)
 {
 	if (self == NULL || !g_atomic_ref_count_dec(&self->refs)) return;
 
+	/* Possibly the thread itself, which cannot wait for itself. */
+	if (self->thread != NULL) g_thread_unref(self->thread);
 	g_queue_clear_full(&self->order, g_free);
 	g_hash_table_unref(self->waiting);
 	g_object_unref(self->store);
@@ -163,9 +166,11 @@ enqueue(AiAgentStoreWriter *self, const gchar *id, AiAgentSnapshot *snapshot)
 
 	if (!self->running)
 	{
+		/* The last one is past its final look at anything of ours. */
+		if (self->thread != NULL) g_thread_join(self->thread);
 		self->running = TRUE;
-		g_thread_unref(g_thread_new("ai-agent-store", writer_thread,
-		                            ai_agent_store_writer_ref(self)));
+		self->thread = g_thread_new("ai-agent-store", writer_thread,
+		                            ai_agent_store_writer_ref(self));
 	}
 
 	g_mutex_unlock(&self->lock);
@@ -189,9 +194,17 @@ ai_agent_store_writer_remove(AiAgentStoreWriter *self, const gchar *id)
 void
 ai_agent_store_writer_flush(AiAgentStoreWriter *self)
 {
+	GThread *thread;
+
 	g_mutex_lock(&self->lock);
 	while (self->running) g_cond_wait(&self->idle, &self->lock);
+	thread = g_steal_pointer(&self->thread);
 	g_mutex_unlock(&self->lock);
+
+	/* Written is not yet let go of: the thread holds the store, and with
+	 * it the claim, a moment longer.  Whoever flushes and then opens the
+	 * same session again would be told that it is in use. */
+	if (thread != NULL) g_thread_join(thread);
 }
 
 gchar *

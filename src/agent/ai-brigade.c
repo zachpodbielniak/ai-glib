@@ -2064,6 +2064,9 @@ restore_thread (GTask *task, gpointer source, gpointer data,
     (void)source;
     (void)cancellable;
 
+    /* Before the callback, for the reason flush_thread() gives. */
+    g_task_set_task_data(task, NULL, NULL);
+
     if (loaded == NULL)
         g_task_return_error(task, error != NULL ? error : g_error_new_literal(
             AI_ERROR, AI_ERROR_TOOL_ERROR, "the agents could not be read"));
@@ -2278,6 +2281,9 @@ flush_thread (GTask *task, gpointer source, gpointer data,
     (void)cancellable;
 
     if (data != NULL) ai_agent_store_writer_flush(data);
+    /* Let go before saying so: the store's claim goes with the last
+     * reference, and a task outlives its callback. */
+    g_task_set_task_data(task, NULL, NULL);
     g_task_return_boolean(task, TRUE);
 }
 
