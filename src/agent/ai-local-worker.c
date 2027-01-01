@@ -14,6 +14,7 @@
 #include "agent/ai-agent-private.h"
 #include "agent/ai-json-schema.h"
 #include "core/ai-cli-client.h"
+#include "core/ai-cli-client-private.h"
 #include "core/ai-error.h"
 #include "core/ai-event.h"
 #include "core/ai-event-source.h"
@@ -724,6 +725,9 @@ run_place (Run *run)
         ai_cli_client_set_session_id (AI_CLI_CLIENT (provider), NULL);
 
     ai_agent_set_session_directory_internal (run->agent, here);
+
+    /* With a session it is sent only what is new; without one, all of it. */
+    ai_cli_client_mark_portable_context (AI_CLI_CLIENT (provider));
 }
 
 /* Send what the agent has been told so far, and listen. */

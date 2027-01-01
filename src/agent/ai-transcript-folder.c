@@ -182,6 +182,35 @@ finish_call(
 	ai_view_tool_block_call_changed(owner);
 }
 
+/*
+ * A call is announced twice when its provider streams: by the provider as
+ * the model writes it, and by the executor as it runs.  The stream ends
+ * between the two, which closes the group, so the call is looked for
+ * before one is made.  One that has its result is a different call, from
+ * an engine that counts from one again every round.
+ */
+static void
+start_call(AiTranscriptFolder *self, AiToolUse *tool_use)
+{
+	AiViewToolBlock *owner = NULL;
+	AiToolCall      *call = NULL;
+
+	if (tool_use != NULL)
+		call = find_call(self, ai_tool_use_get_id(tool_use), &owner);
+
+	if (call != NULL && ai_tool_call_get_state(call) <= AI_TOOL_CALL_RUNNING)
+	{
+		ai_tool_call_set_tool_use(call, tool_use);
+		ai_view_tool_block_call_changed(owner);
+		return;
+	}
+
+	if (call != NULL && AI_VIEW_BLOCK(owner) == self->open_tools)
+		self->open_tools = NULL;
+
+	ai_view_tool_block_add_call(ensure_tools(self), tool_use);
+}
+
 void
 ai_transcript_folder_add_event(AiTranscriptFolder *self, AiEvent *event)
 {
@@ -198,8 +227,7 @@ ai_transcript_folder_add_event(AiTranscriptFolder *self, AiEvent *event)
 			break;
 
 		case AI_EVENT_TOOL_STARTED:
-			ai_view_tool_block_add_call(ensure_tools(self),
-			                            ai_event_get_tool_use(event));
+			start_call(self, ai_event_get_tool_use(event));
 			break;
 
 		case AI_EVENT_TOOL_FINISHED:
@@ -258,7 +286,7 @@ ai_transcript_folder_add_response(
 		GList           *iter;
 
 		for (iter = uses; iter != NULL; iter = iter->next)
-			ai_view_tool_block_add_call(ensure_tools(self), iter->data);
+			start_call(self, iter->data);
 	}
 
 	if (text != NULL && text[0] != '\0')
@@ -287,7 +315,7 @@ ai_transcript_folder_add_message(AiTranscriptFolder *self, AiMessage *message)
 		}
 		else if (AI_IS_TOOL_USE(iter->data))
 		{
-			ai_view_tool_block_add_call(ensure_tools(self), iter->data);
+			start_call(self, iter->data);
 		}
 		else if (AI_IS_TOOL_RESULT(iter->data))
 		{

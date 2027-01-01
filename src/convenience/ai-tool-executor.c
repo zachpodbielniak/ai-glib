@@ -28,6 +28,7 @@
 #include "agent/ai-agent-private.h"
 #include "agent/ai-brigade-private.h"
 #include "harness/ai-project.h"
+#include "harness/ai-work-session.h"
 #include "providers/ai-acp-client.h"
 #include <glib/gstdio.h>
 #include "core/ai-event.h"
@@ -4125,7 +4126,8 @@ find_project (
 
     if (path == NULL)
     {
-        g_autolist(AiProject)  projects = ai_project_list (NULL, NULL);
+        g_autofree gchar      *sessions = ai_work_session_default_directory ();
+        g_autolist(AiProject)  projects = ai_project_list (sessions, NULL);
         AiProject             *project = ai_project_find (projects, wanted,
                                                           error);
 
