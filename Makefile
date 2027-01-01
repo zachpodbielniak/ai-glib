@@ -602,6 +602,15 @@ $(OUTDIR)/tests/test-ai-loop-cli: $(BIN_BINARIES)
 # self-test proves the check still catches a bare one before it is
 # trusted to pass the tree.
 #
+# The same checks as `test`, with the binaries side by side.  The GIR check
+# comes after them: it relinks the library they load.
+.PHONY: test-parallel
+test-parallel: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
+	@build-aux/run-tests.bash $(TEST_BINARIES)
+	@$(MAKE) --no-print-directory test-gir-clean
+	@$(MAKE) --no-print-directory test-version
+	@echo "All tests passed!"
+
 .PHONY: check-http-constructors
 check-http-constructors:
 	@bash tests/check-http-constructors.sh --self-test

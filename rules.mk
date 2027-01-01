@@ -172,6 +172,7 @@ help:
 	@echo "  shared       - Build shared library only"
 	@echo "  static       - Build static library only"
 	@echo "  test         - Build and run tests"
+	@echo "  test-parallel - The same checks, TEST_JOBS (8) binaries at a time"
 	@echo "  test-verbose - Build and run tests with verbose output"
 	@echo "  test-gi      - Run the PyGObject binding smoke test (needs python3-gobject)"
 	@echo "  test-gir-clean - Assert g-ir-scanner emits zero warnings"

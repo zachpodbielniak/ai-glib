@@ -159,8 +159,13 @@ test_toggle(void)
 	key("toggle", "C-]");
 	path = g_build_filename(sandbox, "opened", NULL);
 	{
-		gint64 deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
-		while (!g_file_get_contents(path, &opened, NULL, NULL) && g_get_monotonic_time() < deadline) g_usleep(20000);
+		gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+		/* The opener creates the file before it writes the address. */
+		while ((!g_file_get_contents(path, &opened, NULL, NULL) || *opened == '\0') && g_get_monotonic_time() < deadline)
+		{
+			g_clear_pointer(&opened, g_free);
+			g_usleep(20000);
+		}
 	}
 	g_assert_cmpstr(opened, ==, "https://example.invalid/owner/repo/issues/42");
 	write_file("delay", "yes");
@@ -170,7 +175,7 @@ test_toggle(void)
 	demonstrate("toggle", "Dashboard stays usable while provider work runs");
 	g_assert_true(wait_text("toggle", "DONE"));
 	{
-		gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+		gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
 		do {
 			g_clear_pointer(&name, g_free);
 			name = tmux("display-message", "-p", "-t", "toggle", "#{window_name}", NULL);
