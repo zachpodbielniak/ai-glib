@@ -185,4 +185,5 @@
 #include "store/ai-price-book.h"
 #include "store/ai-usage-ledger.h"
 #include "store/ai-quota-pool.h"
+#include "store/ai-text-generator.h"
 #undef AI_GLIB_INSIDE
