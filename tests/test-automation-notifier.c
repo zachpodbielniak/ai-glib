@@ -34,7 +34,8 @@ typedef struct
 	guint            object;
 	guint            name;
 	gboolean         owned;
-	gboolean         silent;      /* take the call and never answer */
+	gboolean         silent;      /* take the call and do not answer */
+	GDBusMethodInvocation *unanswered;
 	AiNotifier      *notifier;
 	guint            shown;
 	guint            last_id;
@@ -78,7 +79,9 @@ on_call(GDBusConnection *connection, const gchar *sender, const gchar *path, con
 
 	f->shown++;
 
-	if (!f->silent)
+	if (f->silent)
+		f->unanswered = invocation;
+	else
 		g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", f->replaced != 0 ? f->replaced
 		                                                                : ++f->last_id));
 }
@@ -358,6 +361,8 @@ test_loop_keeps_running(Fixture *f, gconstpointer data)
 	/* Gone while the call is out. */
 	g_object_run_dispose(G_OBJECT(f->notifier));
 	turn(100);
+	g_dbus_method_invocation_return_value(g_steal_pointer(&f->unanswered), g_variant_new("(u)", 1));
+	turn(50);
 }
 
 int

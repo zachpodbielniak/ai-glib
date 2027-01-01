@@ -529,6 +529,72 @@ test_loop_keeps_running(Fixture *f, gconstpointer data)
 }
 
 static void
+on_run(AiScheduler *scheduler, const gchar *id, const gchar *label, const gchar *run_id, const gchar *thread_id,
+       gpointer user_data)
+{
+	(void)scheduler; (void)id; (void)label; (void)run_id;
+	*(gchar **)user_data = g_strdup(thread_id);
+}
+
+/* A schedule that names a pull request runs when it changes, and stops
+ * watching when it is over. */
+static void
+test_scheduler(void)
+{
+	g_autofree gchar         *directory = file("schedules");
+	g_autofree gchar         *threads = file("threads");
+	g_autoptr(AiScheduler)    scheduler = ai_scheduler_new(directory);
+	g_autoptr(AiSchedule)     schedule = ai_schedule_new("deal with it");
+	g_autoptr(AiSchedule)     after = NULL;
+	g_autoptr(AiThreadRecord) record = NULL;
+	g_autoptr(GError)         error = NULL;
+	g_autofree gchar         *thread_id = NULL;
+	g_autofree gchar         *url = NULL;
+	g_autofree gchar         *inbox = NULL;
+	g_autofree gchar         *message = NULL;
+	g_autofree gchar         *path = NULL;
+	g_autoptr(GDir)           dir = NULL;
+
+	unstage("sleep");
+	github("aaa", "MERGED", "UNKNOWN", "", "", "");
+	g_object_set(schedule, "watch-url", GITHUB, NULL);
+	g_object_set(schedule, "directory", sandbox, "watch-state",
+	             "{\"version\":1,\"url\":\"" GITHUB "\",\"baseline\":true,\"head\":\"aaa\"}", NULL);
+	g_assert_true(ai_scheduler_save(scheduler, schedule, &error));
+	g_object_set(scheduler, "program", "/bin/true", "thread-store", threads, NULL);
+	g_signal_connect(scheduler, "run-started", G_CALLBACK(on_run), &thread_id);
+	ai_scheduler_start(scheduler);
+
+	while (thread_id == NULL)
+		g_main_context_iteration(NULL, TRUE);
+
+	inbox = g_build_filename(threads, thread_id, "inbox", NULL);
+	dir = g_dir_open(inbox, 0, &error);
+	g_assert_no_error(error);
+	path = g_build_filename(inbox, g_dir_read_name(dir), NULL);
+	g_assert_true(g_file_get_contents(path, &message, NULL, NULL));
+	g_assert_nonnull(strstr(message, "deal with it"));
+	g_assert_nonnull(strstr(message, "it was merged"));
+
+	do
+	{
+		g_main_context_iteration(NULL, TRUE);
+		g_clear_object(&after);
+		g_clear_pointer(&url, g_free);
+		after = ai_scheduler_find(scheduler, ai_schedule_get_id(schedule), &error);
+		g_assert_no_error(error);
+		g_object_get(after, "watch-url", &url, NULL);
+	}
+	while (url != NULL);
+
+	g_assert_cmpuint(ai_schedule_get_n_runs(after), ==, 1);
+	ai_scheduler_stop(scheduler);
+
+	while (ai_scheduler_is_polling(scheduler))
+		g_main_context_iteration(NULL, TRUE);
+}
+
+static void
 test_urls(void)
 {
 	static const gchar *const BAD[] = {
@@ -600,6 +666,7 @@ main(int argc, char **argv)
 
 #define ADD(name, func) g_test_add("/automation/watch/" name, Fixture, NULL, set_up, func, tear_down)
 	g_test_add_func("/automation/watch/urls", test_urls);
+	g_test_add_func("/automation/watch/scheduler", test_scheduler);
 	ADD("checks", test_checks);
 	ADD("unchanged-is-cheap", test_unchanged_is_cheap);
 	ADD("talk", test_talk);

@@ -771,7 +771,7 @@ test_units(Fixture *f, gconstpointer data)
 	g_autoptr(GError)     error = NULL;
 	g_autofree gchar     *notes = NULL;
 	g_autofree gchar     *name = NULL;
-	g_autofree gchar     *ids[4] = { NULL, NULL, NULL, NULL };
+	g_auto(GStrv)         ids = g_new0(gchar *, 5);
 	g_autofree gchar     *target = g_build_filename(f->directory, "units", NULL);
 	const gchar          *text;
 
