@@ -181,4 +181,5 @@
 #include "voice/ai-voiceprint-identifier.h"
 #include "store/ai-thread.h"
 #include "store/ai-thread-store.h"
+#include "store/ai-thread-index.h"
 #undef AI_GLIB_INSIDE
