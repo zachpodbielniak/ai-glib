@@ -123,6 +123,13 @@ ai_wire_exited(
 	const gchar *stderr_text
 );
 
+/* @client's streamed run has its answer, or @error (nullable). */
+void
+ai_wire_stream_over(
+	GObject      *client,
+	const GError *error
+);
+
 /* ── HTTP ──────────────────────────────────────────────────────────── */
 
 /* @client is about to send @message with @body (nullable). */

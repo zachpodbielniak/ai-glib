@@ -1635,7 +1635,7 @@ ai_wire_exited(
 	if (G_LIKELY(ai_wire_state() == 0))
 		return;
 	if ((ai_wire_state() & AI_WIRE_TRACING) != 0)
-		ai_trace_note_exited(process);
+		ai_trace_note_exited(process, stdout_text != NULL);
 
 	exchange = wire_exchange_of(process);
 	if (exchange == NULL || !g_atomic_int_compare_and_exchange(&exchange->ended, 0, 1))
@@ -1656,6 +1656,13 @@ ai_wire_exited(
 	else if (g_subprocess_get_if_exited(process))
 		json_object_set_int_member(fields, "status", g_subprocess_get_exit_status(process));
 	wire_push(exchange->recorder, exchange, AI_WIRE_EXIT, -1, NULL, fields, FALSE);
+}
+
+void
+ai_wire_stream_over(GObject *client, const GError *error)
+{
+	if (G_UNLIKELY((ai_wire_state() & AI_WIRE_TRACING) != 0))
+		ai_trace_note_stream_over(client, error);
 }
 
 /*

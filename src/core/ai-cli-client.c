@@ -6045,6 +6045,7 @@ stream_run_finish_once(
     }
 
     run->finished = TRUE;
+    ai_wire_stream_over(G_OBJECT(run->client), error);
 
     /*
      * Nothing is waited for once the task is answered.  Destroyed here

@@ -74,8 +74,18 @@ ai_trace_note_spawned(
 	gint64       began
 );
 
+/* @collected: nobody is reading a stream of it, so its request is over too. */
 void
-ai_trace_note_exited(GSubprocess *process);
+ai_trace_note_exited(
+	GSubprocess *process,
+	gboolean     collected
+);
+
+void
+ai_trace_note_stream_over(
+	GObject      *client,
+	const GError *error
+);
 
 void
 ai_trace_note_request(

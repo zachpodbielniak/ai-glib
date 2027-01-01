@@ -1716,7 +1716,24 @@ ai_trace_note_spawned(
 }
 
 void
-ai_trace_note_exited(GSubprocess *process)
+ai_trace_note_stream_over(GObject *client, const GError *error)
+{
+	TraceState *state = trace_state_of(client);
+	g_autofree gchar *failure = trace_failure(error);
+	g_autoptr(AiTrace) trace = NULL;
+
+	/* An answer's own STREAM_END was here first. */
+	if (state == NULL || state->http)
+		return;
+	trace = g_object_ref(state->trace);
+	trace_state_close(state, failure);
+	g_object_set_qdata(client, trace_state_quark(), NULL);
+	if (trace_turn_of(client) == 0)
+		trace_close_tools(trace, client, 0);
+}
+
+void
+ai_trace_note_exited(GSubprocess *process, gboolean collected)
 {
 	TraceState *running = trace_state_of(process);
 	g_autoptr(GObject) client = trace_dup_client(process);
@@ -1738,8 +1755,11 @@ ai_trace_note_exited(GSubprocess *process)
 	trace_state_close(running, failure);
 	g_object_set_qdata(G_OBJECT(process), trace_state_quark(), NULL);
 
-	/* A run that is not streamed publishes no events to end it. */
-	if (client != NULL)
+	/*
+	 * A run that is not streamed publishes no events to end it.  One that
+	 * is may have lines left to read, and ends when they have been.
+	 */
+	if (client != NULL && collected)
 	{
 		TraceState *request = trace_state_of(client);
 
@@ -1748,8 +1768,8 @@ ai_trace_note_exited(GSubprocess *process)
 			trace_state_close(request, failure);
 			g_object_set_qdata(client, trace_state_quark(), NULL);
 		}
-		g_object_set_data(G_OBJECT(process), "ai-trace-client", NULL);
 	}
+	g_object_set_data(G_OBJECT(process), "ai-trace-client", NULL);
 }
 
 void
