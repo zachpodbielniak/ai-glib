@@ -826,6 +826,81 @@ test_async(VcsFixture *f, gconstpointer data)
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
 }
 
+/* Indexes that are not the plain kind, and SHA-256 object names. */
+static void
+test_odd_indexes(VcsFixture *f, gconstpointer data)
+{
+	g_autofree gchar *other = g_build_filename(f->root, "sha256", NULL);
+	const gchar *repos[2];
+	gsize i;
+
+	(void)data;
+	g_mkdir_with_parents(other, 0755);
+	vcs_git(other, "init", "-q", "--object-format=sha256");
+	repos[0] = f->repo;
+	repos[1] = other;
+	for (i = 0; i < G_N_ELEMENTS(repos); i++)
+	{
+		g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(repos[i], "s1");
+		g_autoptr(AiCheckpoint) before = NULL;
+		g_autoptr(AiCheckpointPlan) done = NULL;
+		g_autofree gchar *state = NULL;
+		g_autofree gchar *state_after = NULL;
+		g_autofree gchar *names = NULL;
+
+		vcs_seed(repos[i]);
+		vcs_git(repos[i], "update-index", "--split-index");
+		vcs_write(repos[i], "intended.txt", "not added yet\n");
+		vcs_git(repos[i], "add", "-N", "intended.txt");
+		vcs_git(repos[i], "update-index", "--assume-unchanged", "one.txt");
+		vcs_write(repos[i], "one.txt", "git was told not to look\n");
+		state = git_state(repos[i]);
+		before = capture(store, AI_CHECKPOINT_BEFORE_TURN, 1);
+		names = vcs_git_out(repos[i], "diff", "--name-only", "HEAD", ai_checkpoint_get_tree(before));
+		g_assert_nonnull(strstr(names, "intended.txt"));
+		vcs_write(repos[i], "one.txt", "x\n");
+		vcs_remove(repos[i], "intended.txt");
+		done = restore(store, before);
+		vcs_assert_file(repos[i], "one.txt", "git was told not to look\n");
+		vcs_assert_file(repos[i], "intended.txt", "not added yet\n");
+		state_after = git_state(repos[i]);
+		g_assert_cmpstr(state, ==, state_after);
+	}
+}
+
+/* Several at once in one worktree take turns, and none is lost. */
+static void
+test_concurrent(VcsFixture *f, gconstpointer data)
+{
+	AiCheckpointStore *stores[4];
+	VcsWait waits[4] = { { 0 } };
+	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+	guint i;
+
+	(void)data;
+	vcs_seed(f->repo);
+	for (i = 0; i < 4; i++)
+	{
+		g_autofree gchar *name = g_strdup_printf("s%u", i % 2);
+
+		stores[i] = ai_checkpoint_store_new(f->repo, name);
+		waits[i].loop = loop;
+		ai_checkpoint_store_capture_async(stores[i], AI_CHECKPOINT_BEFORE_TURN, (gint)i, NULL, NULL, vcs_wait_done, &waits[i]);
+	}
+	while (waits[0].result == NULL || waits[1].result == NULL || waits[2].result == NULL || waits[3].result == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	for (i = 0; i < 4; i++)
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(AiCheckpoint) item = ai_checkpoint_store_capture_finish(stores[i], waits[i].result, &error);
+
+		g_assert_no_error(error);
+		g_assert_cmpuint(ai_checkpoint_get_number(item), ==, 1);
+		g_object_unref(waits[i].result);
+		g_object_unref(stores[i]);
+	}
+}
+
 #define ADD(path, func) g_test_add("/vcs/checkpoint/" path, VcsFixture, NULL, vcs_set_up, func, vcs_tear_down)
 
 int
@@ -852,6 +927,8 @@ main(int argc, char **argv)
 	ADD("missing-object", test_missing_object);
 	ADD("linked-worktree", test_linked_worktree);
 	ADD("sparse", test_sparse);
+	ADD("odd-indexes", test_odd_indexes);
+	ADD("concurrent", test_concurrent);
 	ADD("not-a-repository", test_not_a_repository);
 	ADD("async", test_async);
 	return g_test_run();

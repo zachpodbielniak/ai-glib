@@ -1,0 +1,172 @@
+#+title: Version control
+#+description: Checkpoints, diffs, reviews, worktrees, forges, issue trackers and dev servers in src/vcs
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What is here
+=src/vcs/= is what a coding session needs to know about the repository it works in. It links no toolkit, and ai-tui, ai-gui and Emacs are meant to call the same functions and show the same text.
+
+| Type | Does |
+|------+------|
+| =AiCheckpointStore= | snapshots a worktree without touching it, and goes back to one |
+| =AiDiff=, =AiDiffSource=, =AiDiffRendering= | what changed, loaded per file, and one way to draw it |
+| =AiReview= | comments on a diff, as a prompt or as a pull request review |
+| =AiWorktrees=, =AiWorktreeIsolation= | linked worktrees for sessions and agents |
+| =AiProjectFile= | the checked-in =.ai-glib.yaml=: [[file:vcs-project-file.org][The project file]] |
+| =AiForge= | commit, push, pull and merge requests: [[file:vcs-forge.org][Forges and issue trackers]] |
+| =AiIssueTracker= | Jira, Linear and Bitbucket: [[file:vcs-forge.org][Forges and issue trackers]] |
+| =AiRepositorySet= | a project that is several repositories |
+| =AiDevServers= | what the session is serving on this machine |
+
+* Common rules
+- *Blocking and async.* Every function that does I/O comes twice: =ai_x_do()= blocks and is for a worker, =ai_x_do_async()= runs it on one. A frontend uses the second. The objects that are passed around are set up once, so several may run at a time.
+- *Git.* Every git is run as an argument vector, with =GIT_OPTIONAL_LOCKS=0=, no prompt, no pager, no =fsmonitor= program, no hooks (commit, push and =worktree add= excepted, where the hooks are the point), and without the =GIT_DIR= family a surrounding hook may have set. File names travel NUL-separated or as object ids, so a newline or a byte that is not UTF-8 in one is fine.
+- *Paths* in the API are bytes, as GLib's =filename= type. =ai_diff_file_dup_display_path()= makes one fit to show.
+- *Errors* are =G_IO_ERROR=. =NOT_FOUND= is the answer to "is there one", =BUSY= and =WRONG_ETAG= mean "ask the person", =PERMISSION_DENIED= means a login or an approval is missing. URLs in git's messages have their user and password removed.
+
+* Checkpoints
+#+begin_src c
+g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(directory, session_id);
+
+/* around every turn */
+ai_checkpoint_store_capture_async(store, AI_CHECKPOINT_BEFORE_TURN, turn, NULL, cancellable, on_captured, app);
+#+end_src
+
+** What is stored
+Every tracked file and every untracked one that is not ignored, as it is on disk. A checkpoint is a hidden commit at =refs/ai-glib/checkpoints/<session>/<n>=; =refs/ai-glib/turns/<session>/<turn>/before= and =/after= name the one of each moment. When nothing changed there is no new checkpoint, only another name for the last one, and =ai_checkpoint_get_is_new()= is =FALSE=.
+
+The user's index, HEAD, branches, stash, configuration and hooks are never written. Everything is staged into an index of our own in =<git dir>/ai-glib/=. =git log --all= and =git push --mirror= do see the refs.
+
+Each checkpoint has two trees. =files= holds the exact bytes, with no end-of-line conversion and no clean filter, and is what a restore writes: a file with mixed line endings comes back with them, and a Git LFS file comes back as the file. =git= holds what =git add= would have stored and is what =ai_checkpoint_get_tree()= gives, so it can be compared with any commit. A filter that cannot run costs the second tree only. Permissions other than the usual ones are noted too, so a =0600= file comes back =0600=.
+
+** What is not stored
+It is named, by =ai_checkpoint_get_skipped()=, with a reason:
+- an untracked file larger than =max-file-size= (32 MiB), or past =max-untracked-size= (512 MiB) or =max-untracked-files= (20000) together,
+- a repository inside the worktree,
+- a file that cannot be read, a socket, a device.
+
+Submodules are noted with their commit and whether they had changes, and not stored: give each a store of its own, which =AiRepositorySet= does. Empty directories are not noted.
+
+** Going back
+#+begin_src c
+plan = ai_checkpoint_store_plan_restore_finish(store, result, &error);   /* changes nothing */
+for (i = 0; ai_checkpoint_plan_get_change(plan, i, &path, &action, &detail, NULL); i++)
+	show(path, action, detail);
+/* the person says yes */
+ai_checkpoint_store_restore_async(store, plan, AI_CHECKPOINT_RESTORE_NONE, NULL, on_restored, app);
+#+end_src
+
+1. The plan lists every path that will be created, overwritten, deleted or kept, and why it is kept.
+2. =restore= takes a safety checkpoint of what is there now. If that is no longer what the plan described it stops with =WRONG_ETAG=; plan again, or pass =AI_CHECKPOINT_RESTORE_CHANGED=.
+3. If another live session works in the same worktree it stops with =BUSY=, since that session's changes would go too; =AI_CHECKPOINT_RESTORE_SHARED= says the person knows.
+4. Every object that is needed is looked for. One missing and nothing is changed.
+5. Each file is replaced in one step, after its contents are hashed once more and found to be what the safety checkpoint holds. A file somebody saved a second ago is left alone and reported.
+
+The result is a plan again, with what was done and =ai_checkpoint_plan_get_safety()=: restoring that one is the undo.
+
+A file is *deleted* only when the target checkpoint proves that it did not exist: it is in neither the tree, nor the list of what was skipped, nor the list of what was ignored then. So loosening =.gitignore= does not turn a year of logs into "created since". Ignored files are never touched in either direction, and nothing behind a symlink is read, written or removed.
+
+** When it is interrupted
+A note is kept in the git directory from the first change to the last. If the process dies between them, =ai_checkpoint_store_get_interrupted()= gives the safety checkpoint; offer to restore it, and call =ai_checkpoint_store_clear_interrupted()= if the person declines. Ask once when a session is opened. Pruning never removes that checkpoint.
+
+** Turns that are undone
+After a rewind to turn N call =ai_checkpoint_store_forget_turns_after(store, N)=: the numbers will be used again. =ai_checkpoint_store_prune_async()= applies =max-count= (200) and =max-age-days= (30); =ai_checkpoint_store_delete_all_async()= is for a deleted session. Git frees the space at its next =gc=.
+
+* Diffs
+#+begin_src c
+source = ai_diff_source_new(directory, session_id);
+ai_diff_source_load_async(source, AI_DIFF_KIND_LATEST_TURN, NULL, NULL, on_diff, app);
+/* then, for the file that is opened: */
+ai_diff_file_load_async(file, NULL, on_lines, app);
+#+end_src
+
+| Kind | Argument | Compares |
+|------+----------+----------|
+| =UNCOMMITTED= | none | HEAD and the files on disk, untracked ones too |
+| =LATEST_TURN=, =TURN= | none, a number | before and after that turn; while it runs, before and now |
+| =BRANCH= | a base, or =NULL= for =origin='s default, =main= or =master= | the merge base and the files on disk |
+| =COMMIT= | a commit | its first parent and it |
+
+=ai_diff_source_between_async()= compares any two of a commit, a branch, =ai_checkpoint_get_tree()= and, as =NULL=, the files on disk. =ai_diff_source_list_commits_async()= gives the last hundred to choose from.
+
+An =AiDiff= is a =GListModel= of =AiDiffFile=. The list has names, renames, modes, whether a file is binary, and counts. Hunks and lines are read when a file is loaded, from the two objects that were compared, so they belong to the list however much has been written since. A file larger than 8 MiB is listed and not read; past 20000 lines the rest is left out; both say so in =ai_diff_file_get_note()=. =ignore-whitespace= and =context-lines= are properties of the source.
+
+=ai_diff_new_from_texts()= compares an edit tool's before and after with no git and no I/O, and =ai_diff_new_from_patch()= reads any unified diff.
+
+** Words
+=ai_diff_file_get_emphasis()= gives the byte ranges of a changed line that are themselves the change. Lines with little in common have none.
+
+** Drawing
+=ai_diff_render()= and =ai_diff_render_file()= draw unified or split into an =AiDiffRendering=:
+- =ai_diff_rendering_get_text()= is an =AiRenderedText=, with the style tags every frontend already maps. =ADDED= and =REMOVED= cover the changed lines.
+- =ai_diff_rendering_get_row()= says for each row what it is, and which line of which file. That is what a click, a cursor and a comment need.
+- =ai_diff_rendering_get_emphasis()= gives the changed words as ranges of that text, to draw stronger over the span.
+
+Tabs are expanded, wrapped rows keep their line, and control characters and text direction marks are drawn as pictures: a file cannot drive the terminal.
+
+* Reviews
+#+begin_src c
+review = ai_review_new(session_id);                   /* or a pull request's URL */
+ai_review_load_async(review, NULL, on_loaded, app);
+ai_review_add(review, file, AI_DIFF_SIDE_NEW, 12, 14, "why not a switch?", &error);
+ai_review_save_async(review, NULL, NULL, NULL);
+prompt = ai_review_dup_prompt(review);                /* send it as the next turn */
+#+end_src
+
+A comment keeps the lines it was made on and three around them. =ai_review_reanchor()= finds them again in a newer diff; when they are gone the comment is outdated and still quotes what it was about. Comments are kept in =$XDG_STATE_HOME/ai-glib/reviews/=; an empty review leaves no file. =ai_forge_review_async()= posts the same object to a pull request.
+
+* Worktrees
+#+begin_src c
+worktrees = ai_worktrees_new(directory);
+options = ai_worktree_options_new();
+g_object_set(options, "session", session_id, NULL);
+ai_project_file_apply_worktree_defaults(project_file, options);
+ai_worktrees_create_async(worktrees, options, NULL, on_created, app);
+#+end_src
+
+The layout is the one ai-tui and ai-gui have always used: =/src/project= gets =/src/.ai-worktrees/project-<id>= on the branch =ai/<id>=. =root= and =branch-prefix= change that. Options give the base, the branch, an exact path, submodules and a sparse checkout. What is not committed stays where it was.
+
+Who a worktree belongs to is written in its own git directory, so it goes away with it. =ai_worktrees_mark_async()= changes the owner, says it is settled, and counts as use. A worktree without that record is listed and never cleaned up; marking it takes it over.
+
+** Removing
+=ai_worktrees_check_async()= looks for everything a removal would lose:
+- uncommitted changes and untracked files, and files marked assume-unchanged, whose changes git hides,
+- commits that are on no remote and no other branch, unless the main branch has them, also squashed into one,
+- a submodule's own changes and unpushed commits, since its repository is deleted too,
+- a repository inside an ignored directory,
+- a merge, rebase, cherry-pick, revert or bisect half way,
+- a live session in it, a lock, or this program's own working directory.
+
+=ai_worktrees_remove_async()= keeps a worktree with any of these and says why. Ignored files do go; =ai_worktree_check_get_n_ignored()= is there to tell the person. The branch is deleted only if ai-glib made it and nothing on it would be lost.
+
+With =force= uncommitted files are saved as a checkpoint first, whose commit is in the reason, and a branch with commits of its own stays.
+
+=ai_worktrees_cleanup_async()= does this for every worktree ai-glib made that the policy covers: =MERGED=, =IDLE= for =idle-days= (14), =SETTLED=. With =dry_run= it only says what would happen. =ai_worktrees_prune_async()= forgets worktrees whose directory is gone.
+
+** Agents
+=AiWorktreeIsolation= is an =AiAgentIsolation=: =prepare= gives an agent a worktree at the commit its parent has checked out, starting in the same subdirectory, and =teardown= removes it if the agent left nothing in it. Otherwise it stays and =ai_worktree_isolation_dup_kept_reason()= says why. The interface has no asynchronous half, so both belong on a worker.
+
+* Several repositories
+=AiRepositorySet= looks at the project's folder, at each folder in it, and one level deeper inside folders that are no repository. Hidden folders, symlinks, a second worktree of the same repository and what =repositories.ignore= names are left out.
+
+=diff= is one =AiDiff= with the repository's name in front of each path; =capture= and =plan_restore= answer once for each repository; =restore= carries out one plan at a time, so that a caller always knows which were done. =create_worktrees= lays the worktrees out as the project is, in one folder and on branches of one name, and leaves none when one cannot be made. When the project's own folder is a repository the others are made inside its worktree, which is then never clean to git: remove the inner ones first.
+
+* Dev servers
+#+begin_src c
+servers = ai_dev_servers_new(session_id);   /* start its programs with AI_GLIB_SESSION=session_id */
+ai_dev_servers_add_process(servers, pid);
+ai_dev_servers_list_async(servers, NULL, on_servers, app);
+#+end_src
+
+Listening TCP sockets are matched with the processes of the session: what descends from a process that was added, what did at an earlier look and is still the same process, and what has =AI_GLIB_SESSION= in its environment. =ai_dev_servers_stop_async()= asks the process to end and ends it after five seconds. It goes by pid and start time, through a pidfd, so a number that was given to somebody else is never signalled. A server inside a container has a network of its own and is not seen.
+
+* Files
+| Where | What |
+|-------+------|
+| =refs/ai-glib/= | checkpoints and turns |
+| =<git dir>/ai-glib/= | the lock, temporary indexes, a cache of file hashes, the note of a running restore, a worktree's owner |
+| =$XDG_STATE_HOME/ai-glib/reviews/= | reviews |
+| =$XDG_STATE_HOME/ai-glib/project-scripts/= | approved scripts |

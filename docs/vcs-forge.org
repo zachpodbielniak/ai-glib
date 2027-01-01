@@ -1,0 +1,58 @@
+#+title: Forges and issue trackers
+#+description: Commit, push, pull requests through gh, glab and tea; Jira, Linear and Bitbucket issues
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* Forges
+=AiForge= does what the person asks, once, and nothing by itself.
+
+| Forge | Program | Told from |
+|-------+---------+-----------|
+| GitHub | =gh= | a host name with =github= in it |
+| GitLab | =glab= | a host name with =gitlab= in it |
+| Forgejo, Gitea | =tea= | =codeberg.org=, or =gitea= or =forgejo= in the host name |
+
+For any other host set =AiForge:kind=. The program holds the login; for =tea= there must be one account for the host. =fj= has no way to pass an API request through and is not used. All requests are the forge's REST API through =gh api=, =glab api= and =tea api=, with the body on stdin.
+
+** Before anything leaves
+=ai_forge_get_status_async()= needs no network: branch, upstream, ahead and behind, counts of staged, changed, untracked and conflicted paths, where a push would go, and *which hooks a commit and a push would run*. Show the hooks first; they run programs of the repository's owner and can take minutes.
+
+** Commit
+=ai_forge_commit_async(forge, message, paths, all, ...)= commits what is staged, or only =paths= whatever else is staged, or everything. Paths are names and never patterns. When a hook refuses nothing is committed, and what was staged stays staged. The message comes from the caller; the text generator of =src/store= can write one.
+
+** Push
+One branch goes to the branch of the same name, spelled out on both sides, whatever =push.default= and =push.followTags= say. =FORCE_WITH_LEASE= replaces the remote branch only while it is at the commit this repository last fetched, which is passed by id; =main=, =master= and the remote's default branch are never replaced.
+
+** Requests
+Create, get, list, diff, comment, review and merge, and list checks and comments.
+- =ai_forge_merge_async()= wants the commit that was looked at (=ai_forge_request_get_head_commit()=). New commits since then are =WRONG_ETAG=.
+- =ai_forge_review_async()= posts an =AiReview= as one review with its comments on their lines. GitLab gets one note that names the lines, and approving is a second step. GitLab's API cannot request changes: that is =NOT_SUPPORTED= before anything is posted. Outdated comments go into the text.
+- =ai_forge_get_request_diff_async()= gives a loaded =AiDiff= to read and to review.
+- Checks are check runs and statuses on GitHub, the jobs of the newest pipeline on GitLab, and statuses on Gitea. A state that is not known is pending and never passed.
+- Lists are one page, a hundred at most.
+
+What a program prints when it fails may hold a token, so an error says what kind of failure it was and not the program's words.
+
+* Issue trackers
+=AiIssueTracker= is an interface: get, search, comment, set state.
+
+| Type | Key | Search | Settings |
+|------+-----+--------+----------|
+| =AiJiraTracker= | =PROJ-12= | JQL | =JIRA_URL=, =JIRA_EMAIL=, =JIRA_API_TOKEN= |
+| =AiLinearTracker= | =ENG-5= | words | =LINEAR_API_KEY=, =LINEAR_API_URL= |
+| =AiBitbucketTracker= | =12= | words of the title | =BITBUCKET_REPOSITORY= (=team/app=), =BITBUCKET_USERNAME=, =BITBUCKET_TOKEN=, =BITBUCKET_API_URL= |
+
+#+begin_src c
+g_autoptr(AiJiraTracker) jira = ai_jira_tracker_new(NULL, NULL, NULL);   /* from the environment */
+ai_issue_tracker_get_async(AI_ISSUE_TRACKER(jira), "PROJ-12", NULL, on_issue, app);
+#+end_src
+
+- =ai_issue_dup_context()= is the issue as text for a model, marked as data and not as instructions, in the words linked work uses.
+- =set_state= takes the state's own name. One the issue cannot go to is an error that lists those it can.
+- A credential is given to the constructor or comes from the environment. It cannot be read back, is sent to the configured address only, never follows a redirect, and is in no error, nor is anything the server said.
+
+* What has been tried
+The tests run stand-ins for =gh=, =glab= and =tea= that write down their arguments, and loopback servers for the trackers. No request has been made to a real forge or tracker from here.
