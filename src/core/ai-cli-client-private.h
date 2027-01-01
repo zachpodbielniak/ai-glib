@@ -30,6 +30,48 @@ ai_cli_launcher_spawnv(
     GError              **error
 );
 
+/*
+ * How a class spells each AiPermissionMode in its own settings.  A mode
+ * sets skip-permissions to @skip and @property (when it names one) to
+ * @value; a property another row sets and this one does not is put back
+ * to NULL when it still holds that row's value.  The argv is then built
+ * from those settings as it always was, so there is one way to say each
+ * thing to a CLI.  Ends with a row of AI_PERMISSION_MODE_DEFAULT.
+ *
+ * A mode with no row is one the CLI does not enforce by itself: it is
+ * refused, never approximated by something looser.
+ */
+typedef struct
+{
+    AiPermissionMode  mode;
+    gboolean          skip;
+    const gchar      *property;
+    const gchar      *value;
+} AiCliModeRow;
+
+/*
+ * Says no to a mode that has a row but that this instance, as it is set
+ * up, cannot enforce.  Returns why (static), or NULL when it can.
+ */
+typedef const gchar * (*AiCliModeCheck) (AiCliClient      *self,
+                                         AiPermissionMode  mode);
+
+/* @missing is the sentence for a mode without a row. */
+void
+ai_cli_client_class_set_modes(
+    AiCliClientClass   *klass,
+    const AiCliModeRow *rows,
+    AiCliModeCheck      check,
+    const gchar        *missing
+);
+
+/*
+ * Whether this run asks a person: somebody listens, and the settings do
+ * not say to do everything unasked.
+ */
+gboolean
+ai_cli_client_asks_internal(AiCliClient *self, gboolean skip_permissions);
+
 /* Refuses a launch when tools-disabled is set on a class that cannot
  * honour it.  Every path that starts a CLI calls it. */
 gboolean ai_cli_client_check_tools_internal(AiCliClient *self, GError **error);
@@ -176,6 +218,37 @@ ai_cli_client_keep_process(
     AiCliKeptSkip  skip,
     guint          idle_ms
 );
+
+/*
+ * For a CLI whose first line opens a handshake (codex app-server, ACP),
+ * which a process that is already up has behind it.
+ *
+ * @warm gives the line for a kept process instead of the one build_stdin
+ * returned, and @cold undoes it when the turn has to start over in a new
+ * process.  The warm line must ask for nothing but an answer: until the
+ * parser calls ai_cli_stream_prompt_taken() the process may be replaced,
+ * and is, when AI_CLI_WARM_TIMEOUT_MS pass.  So a turn is never begun
+ * twice: the prompt goes in only after the process has proved it is there.
+ *
+ * @detail is what else has to be the same for the process to be used --
+ * settings that travel in the protocol and not in argv.
+ */
+#define AI_CLI_WARM_TIMEOUT_MS (10000)
+
+typedef gchar * (*AiCliWarmInput) (AiCliClient *self);
+typedef void    (*AiCliColdInput) (AiCliClient *self);
+
+void
+ai_cli_client_set_warm_start(
+    AiCliClient    *self,
+    AiCliWarmInput  warm,
+    AiCliColdInput  cold,
+    const gchar    *detail
+);
+
+/* For such a parser: the process answered; what follows is this turn's. */
+void
+ai_cli_stream_prompt_taken(void);
 
 void
 ai_cli_client_end_kept_process(AiCliClient *self);

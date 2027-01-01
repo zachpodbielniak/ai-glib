@@ -9,6 +9,8 @@
 
 #include "config.h"
 
+#include <string.h>
+
 #include "core/ai-event.h"
 
 /*
@@ -31,6 +33,8 @@ struct _AiEvent
     gint64        cost_micros;
     GError       *error;
     gchar        *source;
+    gchar        *stream;
+    AiPlan       *plan;
     gint64        timestamp;
 
     gint          ref_count;
@@ -365,6 +369,66 @@ ai_event_new_draft_refused(const gchar *feedback)
 }
 
 /**
+ * ai_event_new_tool_output_delta:
+ * @tool_use_id: (nullable): the call that is running
+ * @chunk: (nullable): what it wrote
+ * @stream: (nullable): "stdout" or "stderr", or %NULL when not known
+ *
+ * Creates an %AI_EVENT_TOOL_OUTPUT_DELTA event.  Bytes that are not text
+ * are replaced, and a piece over %AI_EVENT_TOOL_OUTPUT_MAX keeps its end.
+ *
+ * Returns: (transfer full): a new #AiEvent
+ *
+ * Since: 0.32.0
+ */
+AiEvent *
+ai_event_new_tool_output_delta(
+    const gchar *tool_use_id,
+    const gchar *chunk,
+    const gchar *stream
+){
+    AiEvent *self;
+    gsize length = chunk != NULL ? strlen(chunk) : 0;
+
+    self = ai_event_alloc(AI_EVENT_TOOL_OUTPUT_DELTA);
+    self->tool_use_id = g_strdup(tool_use_id);
+    self->stream = g_strdup(stream);
+    if (length > AI_EVENT_TOOL_OUTPUT_MAX)
+    {
+        /* On to the next start of a character. */
+        chunk += length - AI_EVENT_TOOL_OUTPUT_MAX;
+        while ((*chunk & 0xC0) == 0x80)
+            chunk++;
+    }
+    self->text = g_utf8_make_valid(chunk != NULL ? chunk : "", -1);
+
+    return self;
+}
+
+/**
+ * ai_event_new_plan_proposed:
+ * @plan: the plan
+ *
+ * Creates an %AI_EVENT_PLAN_PROPOSED event.
+ *
+ * Returns: (transfer full): a new #AiEvent
+ *
+ * Since: 0.32.0
+ */
+AiEvent *
+ai_event_new_plan_proposed(AiPlan *plan)
+{
+    AiEvent *self;
+
+    g_return_val_if_fail(AI_IS_PLAN(plan), NULL);
+
+    self = ai_event_alloc(AI_EVENT_PLAN_PROPOSED);
+    self->plan = g_object_ref(plan);
+
+    return self;
+}
+
+/**
  * ai_event_ref:
  * @self: (nullable): an #AiEvent
  *
@@ -408,6 +472,8 @@ ai_event_unref(AiEvent *self)
     g_free(self->text);
     g_free(self->tool_use_id);
     g_free(self->source);
+    g_free(self->stream);
+    g_clear_object(&self->plan);
     g_clear_object(&self->tool_use);
     g_clear_object(&self->tool_result);
     g_clear_pointer(&self->usage, ai_usage_free);
@@ -525,6 +591,40 @@ ai_event_get_cost_micros(const AiEvent *self)
 }
 
 /**
+ * ai_event_get_stream:
+ * @self: an #AiEvent
+ *
+ * Returns: (transfer none) (nullable): "stdout" or "stderr" for an
+ *   %AI_EVENT_TOOL_OUTPUT_DELTA whose engine tells them apart
+ *
+ * Since: 0.32.0
+ */
+const gchar *
+ai_event_get_stream(const AiEvent *self)
+{
+    g_return_val_if_fail(self != NULL, NULL);
+
+    return self->stream;
+}
+
+/**
+ * ai_event_get_plan:
+ * @self: an #AiEvent
+ *
+ * Returns: (transfer none) (nullable): the plan of an
+ *   %AI_EVENT_PLAN_PROPOSED
+ *
+ * Since: 0.32.0
+ */
+AiPlan *
+ai_event_get_plan(const AiEvent *self)
+{
+    g_return_val_if_fail(self != NULL, NULL);
+
+    return self->plan;
+}
+
+/**
  * ai_event_get_error:
  * @self: an #AiEvent
  *
@@ -625,6 +725,8 @@ ai_event_kind_to_string(AiEventKind kind)
         case AI_EVENT_TURN_CONTINUED:   return "turn-continued";
         case AI_EVENT_BACKGROUND_ABANDONED: return "background-abandoned";
         case AI_EVENT_DRAFT_REFUSED:    return "draft-refused";
+        case AI_EVENT_TOOL_OUTPUT_DELTA: return "tool-output-delta";
+        case AI_EVENT_PLAN_PROPOSED:    return "plan-proposed";
         default:                        return "unknown";
     }
 }

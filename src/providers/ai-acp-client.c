@@ -2834,6 +2834,13 @@ finalize(GObject *object)
 	G_OBJECT_CLASS(ai_acp_client_parent_class)->finalize(object);
 }
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow acp_modes[] = {
+	{ AI_PERMISSION_MODE_SUPERVISED, FALSE, NULL, NULL },
+	{ AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+	{ AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_acp_client_class_init(AiAcpClientClass *klass)
 {
@@ -2844,6 +2851,8 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	object_class->set_property = set_property;
 	object_class->finalize = finalize;
 
+	ai_cli_client_class_set_modes(cli, acp_modes, NULL,
+		"each ACP agent has modes of its own; pick one of them with session-mode.");
 	cli->get_executable_path = get_executable;
 	cli->build_argv = build_argv;
 	/*

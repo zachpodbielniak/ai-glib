@@ -17,6 +17,7 @@
 #include <gio/gio.h>
 #include <json-glib/json-glib.h>
 
+#include "core/ai-permission-mode.h"
 #include "core/ai-config.h"
 #include "core/ai-tool-endpoint.h"
 #include "core/ai-tool-endpoint-consumer.h"
@@ -323,6 +324,23 @@ void
 ai_cli_client_set_confine_tools(
     AiCliClient *self,
     gboolean     confine
+);
+
+AiPermissionMode
+ai_cli_client_get_access_mode(AiCliClient *self);
+
+AiPermissionMode
+ai_cli_client_set_access_mode(
+    AiCliClient       *self,
+    AiPermissionMode   mode,
+    gchar            **reason
+);
+
+gboolean
+ai_cli_client_supports_access_mode(
+    AiCliClient       *self,
+    AiPermissionMode   mode,
+    gchar            **reason
 );
 
 const gchar *

@@ -14,6 +14,7 @@
 #include "core/ai-cli-kept-private.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
+#include "core/ai-interactive.h"
 #include "core/ai-error.h"
 #include "core/ai-event-source.h"
 #include "core/ai-subprocess-util.h"
@@ -303,8 +304,14 @@ typedef struct
      */
     AiCliKeptSkip keep_skip;   /* NULL: every turn starts its own */
     guint         keep_idle_ms;
+    AiCliWarmInput warm_input;
+    AiCliColdInput cold_input;
+    gchar        *keep_detail;
     AiCliKept    *kept;
     guint         turn_serial;
+
+    AiPermissionMode access_mode;  /* DEFAULT: the provider's settings */
+    gboolean         applying_mode;
 } AiCliClientPrivate;
 
 static void
@@ -327,12 +334,15 @@ cgroup_procs_release(gpointer data)
 static void ai_cli_client_endpoint_consumer_init(
     AiToolEndpointConsumerInterface *iface);
 static void ai_cli_client_steerable_init(AiSteerableInterface *iface);
+static void ai_cli_client_interactive_init(AiInteractiveInterface *iface);
 
 G_DEFINE_TYPE_WITH_CODE(AiCliClient, ai_cli_client, G_TYPE_OBJECT,
                         G_ADD_PRIVATE(AiCliClient)
                         G_IMPLEMENT_INTERFACE(AI_TYPE_EVENT_SOURCE, NULL)
                         G_IMPLEMENT_INTERFACE(AI_TYPE_TOOL_ENDPOINT_CONSUMER,
                                               ai_cli_client_endpoint_consumer_init)
+                        G_IMPLEMENT_INTERFACE(AI_TYPE_INTERACTIVE,
+                                              ai_cli_client_interactive_init)
                         G_IMPLEMENT_INTERFACE(AI_TYPE_STEERABLE,
                                               ai_cli_client_steerable_init))
 
@@ -400,6 +410,7 @@ enum
     PROP_TOOLS_DISABLED,
     PROP_CONFINE_TOOLS,
     PROP_EXCLUSIVE_MCP_CONFIG,
+    PROP_ACCESS_MODE,
     N_PROPS
 };
 
@@ -542,6 +553,7 @@ ai_cli_client_finalize(GObject *object)
     g_clear_pointer(&priv->failed_usage, ai_usage_free);
     g_clear_pointer(&priv->exclusive_mcp, g_free);
     g_clear_pointer(&priv->cgroup_procs, cgroup_procs_release);
+    g_clear_pointer(&priv->keep_detail, g_free);
 
     G_OBJECT_CLASS(ai_cli_client_parent_class)->finalize(object);
 }
@@ -614,6 +626,9 @@ ai_cli_client_get_property(
             break;
         case PROP_EXCLUSIVE_MCP_CONFIG:
             g_value_set_string(value, priv->exclusive_mcp);
+            break;
+        case PROP_ACCESS_MODE:
+            g_value_set_enum(value, priv->access_mode);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -732,6 +747,16 @@ ai_cli_client_set_property(
             ai_cli_client_set_exclusive_mcp_config(self,
                                                    g_value_get_string(value));
             break;
+        case PROP_ACCESS_MODE:
+        {
+            g_autofree gchar *reason = NULL;
+
+            ai_cli_client_set_access_mode(self, g_value_get_enum(value),
+                                          &reason);
+            if (reason != NULL)
+                g_message("ai-cli: %s", reason);
+            break;
+        }
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
@@ -753,6 +778,8 @@ ai_cli_client_constructed(GObject *object)
     }
 }
 
+static void ai_cli_client_notify(GObject *object, GParamSpec *pspec);
+
 static void
 ai_cli_client_class_init(AiCliClientClass *klass)
 {
@@ -763,6 +790,7 @@ ai_cli_client_class_init(AiCliClientClass *klass)
     object_class->get_property = ai_cli_client_get_property;
     object_class->set_property = ai_cli_client_set_property;
     object_class->constructed = ai_cli_client_constructed;
+    object_class->notify = ai_cli_client_notify;
 
     /* Virtual methods default to NULL - subclasses must implement */
     klass->get_executable_path = NULL;
@@ -1148,6 +1176,33 @@ ai_cli_client_class_init(AiCliClientClass *klass)
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
                             G_PARAM_EXPLICIT_NOTIFY);
+
+    /**
+     * AiCliClient:access-mode:
+     *
+     * How much the agent may do without asking, in the one vocabulary
+     * every provider shares.  Setting it writes the provider's own
+     * settings (skip-permissions, and permission-mode, mode, agent or
+     * sandbox); setting one of those afterwards puts this back to
+     * %AI_PERMISSION_MODE_DEFAULT, because it no longer says what is in
+     * force.  A mode the CLI does not enforce becomes
+     * %AI_PERMISSION_MODE_SUPERVISED, or changes nothing when it does not
+     * enforce that either: use ai_cli_client_set_access_mode() to be told.
+     *
+     * It is not called permission-mode because claude-code, claude-tmux
+     * and grok-build already have a property of that name, with the CLI's
+     * own words in it.
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_ACCESS_MODE] =
+        g_param_spec_enum("access-mode",
+                          "Access Mode",
+                          "How much the agent may do without asking",
+                          AI_TYPE_PERMISSION_MODE,
+                          AI_PERMISSION_MODE_DEFAULT,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+                          G_PARAM_EXPLICIT_NOTIFY);
 
     g_object_class_install_properties(object_class, N_PROPS, properties);
 
@@ -3103,6 +3158,7 @@ cli_launch_process_key(AiCliClient *self, CliLaunchPrep *prep)
     sum = g_checksum_new(G_CHECKSUM_SHA256);
     process_key_add(sum, prep->executable);
     process_key_add(sum, priv->working_directory);
+    process_key_add(sum, priv->keep_detail);
 
     for (i = 1; prep->argv[i] != NULL; i++)
     {
@@ -5324,6 +5380,280 @@ ai_cli_client_steerable_init(AiSteerableInterface *iface)
     iface->steer_finish = ai_cli_client_steer_finish;
 }
 
+/*
+ * Every CLI wrapper is an AiInteractive, so a caller can ask any of them
+ * whether it puts questions to a person.  The base says no; a wrapper
+ * whose CLI has a protocol for it implements the interface again.
+ */
+static void
+ai_cli_client_interactive_init(AiInteractiveInterface *iface)
+{
+    iface->can_ask = NULL;
+    iface->refusal = NULL;
+}
+
+gboolean
+ai_cli_client_asks_internal(AiCliClient *self, gboolean skip_permissions)
+{
+    return !skip_permissions &&
+           ai_interactive_has_handler(AI_INTERACTIVE(self));
+}
+
+/* ------------------------------------------------------------------ */
+/* One permission vocabulary                                           */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+    const AiCliModeRow *rows;
+    AiCliModeCheck      check;
+    const gchar        *missing;
+} CliModes;
+
+static GQuark
+cli_modes_quark(void)
+{
+    return g_quark_from_static_string("ai-cli-client-modes");
+}
+
+/* Type data, for the reason the endpoint hooks give. */
+void
+ai_cli_client_class_set_modes(
+    AiCliClientClass   *klass,
+    const AiCliModeRow *rows,
+    AiCliModeCheck      check,
+    const gchar        *missing
+){
+    CliModes *modes;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT_CLASS(klass));
+    g_return_if_fail(rows != NULL);
+
+    modes = g_new0(CliModes, 1);
+    modes->rows = rows;
+    modes->check = check;
+    modes->missing = missing;
+    g_type_set_qdata(G_TYPE_FROM_CLASS(klass), cli_modes_quark(), modes);
+}
+
+static const CliModes *
+cli_modes_lookup(AiCliClient *self)
+{
+    GType type;
+
+    for (type = G_OBJECT_TYPE(self); type != 0 && type != AI_TYPE_CLI_CLIENT;
+         type = g_type_parent(type))
+    {
+        CliModes *modes = g_type_get_qdata(type, cli_modes_quark());
+
+        if (modes != NULL)
+            return modes;
+    }
+    return NULL;
+}
+
+static const AiCliModeRow *
+cli_mode_row(const CliModes *modes, AiPermissionMode mode)
+{
+    const AiCliModeRow *row;
+
+    for (row = modes != NULL ? modes->rows : NULL;
+         row != NULL && row->mode != AI_PERMISSION_MODE_DEFAULT; row++)
+    {
+        if (row->mode == mode)
+            return row;
+    }
+    return NULL;
+}
+
+/* Writes @row (NULL for DEFAULT: nothing granted) to the provider's own settings. */
+static void
+cli_mode_apply(
+    AiCliClient        *self,
+    const CliModes     *modes,
+    const AiCliModeRow *row
+){
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    const AiCliModeRow *other;
+
+    priv->applying_mode = TRUE;
+    g_object_freeze_notify(G_OBJECT(self));
+
+    for (other = modes->rows; other->mode != AI_PERMISSION_MODE_DEFAULT; other++)
+    {
+        g_autofree gchar *held = NULL;
+
+        if (other->property == NULL)
+            continue;
+        g_object_get(self, other->property, &held, NULL);
+        if (held != NULL && g_strcmp0(held, other->value) == 0)
+            g_object_set(self, other->property, NULL, NULL);
+    }
+    /* A bypass and a narrower setting contradict each other, and codex
+     * refuses to start on both: whatever the host had set there goes. */
+    if (row != NULL && row->skip)
+        for (other = modes->rows; other->mode != AI_PERMISSION_MODE_DEFAULT; other++)
+            if (other->property != NULL && g_str_equal(other->property, "sandbox"))
+                g_object_set(self, other->property, NULL, NULL);
+
+    g_object_set(self, "skip-permissions", row != NULL && row->skip, NULL);
+    if (row != NULL && row->property != NULL)
+        g_object_set(self, row->property, row->value, NULL);
+
+    g_object_thaw_notify(G_OBJECT(self));
+    priv->applying_mode = FALSE;
+}
+
+/*
+ * One of the settings a mode is made of was changed by hand: the mode no
+ * longer describes what is in force.
+ */
+static void
+ai_cli_client_notify(GObject *object, GParamSpec *pspec)
+{
+    AiCliClient *self = AI_CLI_CLIENT(object);
+    AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+    const CliModes *modes;
+    const AiCliModeRow *row;
+    gboolean ours;
+
+    if (priv->access_mode != AI_PERMISSION_MODE_DEFAULT && !priv->applying_mode)
+    {
+        modes = cli_modes_lookup(self);
+        ours = g_str_equal(pspec->name, "skip-permissions");
+        for (row = modes != NULL ? modes->rows : NULL;
+             !ours && row != NULL && row->mode != AI_PERMISSION_MODE_DEFAULT;
+             row++)
+            ours = row->property != NULL &&
+                   g_str_equal(pspec->name, row->property);
+        if (ours)
+        {
+            priv->access_mode = AI_PERMISSION_MODE_DEFAULT;
+            g_object_notify_by_pspec(object, properties[PROP_ACCESS_MODE]);
+        }
+    }
+
+    if (G_OBJECT_CLASS(ai_cli_client_parent_class)->notify != NULL)
+        G_OBJECT_CLASS(ai_cli_client_parent_class)->notify(object, pspec);
+}
+
+/**
+ * ai_cli_client_supports_access_mode:
+ * @self: an #AiCliClient
+ * @mode: an #AiPermissionMode
+ * @reason: (out) (optional) (nullable) (transfer full): why not
+ *
+ * Whether this CLI, as the client is set up now, enforces @mode by itself.
+ * %AI_PERMISSION_MODE_DEFAULT always is: it asks for nothing.
+ *
+ * Returns: whether ai_cli_client_set_access_mode() would take @mode as it is
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_cli_client_supports_access_mode(
+    AiCliClient       *self,
+    AiPermissionMode   mode,
+    gchar            **reason
+){
+    const CliModes *modes;
+    const gchar *why = NULL;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), FALSE);
+
+    if (reason != NULL)
+        *reason = NULL;
+    if (mode == AI_PERMISSION_MODE_DEFAULT)
+        return TRUE;
+
+    modes = cli_modes_lookup(self);
+    if (cli_mode_row(modes, mode) != NULL)
+        why = modes->check != NULL ? modes->check(self, mode) : NULL;
+    else if (modes != NULL && modes->missing != NULL)
+        why = modes->missing;
+    else
+        why = "ai-glib has no verified way to make this CLI keep to it.";
+
+    if (why == NULL)
+        return TRUE;
+    if (reason != NULL)
+        *reason = g_strdup_printf("%s is not available here: %s",
+                                  ai_permission_mode_get_label(mode), why);
+    return FALSE;
+}
+
+/**
+ * ai_cli_client_get_access_mode:
+ * @self: an #AiCliClient
+ *
+ * Returns: the mode in force; %AI_PERMISSION_MODE_DEFAULT when the
+ *   provider's own settings decide
+ *
+ * Since: 0.32.0
+ */
+AiPermissionMode
+ai_cli_client_get_access_mode(AiCliClient *self)
+{
+    AiCliClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), AI_PERMISSION_MODE_DEFAULT);
+
+    priv = ai_cli_client_get_instance_private(self);
+    return priv->access_mode;
+}
+
+/**
+ * ai_cli_client_set_access_mode:
+ * @self: an #AiCliClient
+ * @mode: the mode wanted
+ * @reason: (out) (optional) (nullable) (transfer full): why it is not the
+ *   one in force, as a sentence for a person
+ *
+ * Sets #AiCliClient:access-mode for the turns started from now on.
+ *
+ * A mode this CLI does not enforce is replaced by
+ * %AI_PERMISSION_MODE_SUPERVISED.  When it does not enforce that either,
+ * nothing changes.  It is never replaced by something that allows more.
+ * %AI_PERMISSION_MODE_DEFAULT takes back what an earlier mode granted.
+ *
+ * Returns: the mode now in force
+ *
+ * Since: 0.32.0
+ */
+AiPermissionMode
+ai_cli_client_set_access_mode(
+    AiCliClient       *self,
+    AiPermissionMode   mode,
+    gchar            **reason
+){
+    AiCliClientPrivate *priv;
+    const CliModes *modes;
+
+    g_return_val_if_fail(AI_IS_CLI_CLIENT(self), AI_PERMISSION_MODE_DEFAULT);
+
+    priv = ai_cli_client_get_instance_private(self);
+    modes = cli_modes_lookup(self);
+    if (!ai_cli_client_supports_access_mode(self, mode, reason))
+    {
+        mode = AI_PERMISSION_MODE_SUPERVISED;
+        if (!ai_cli_client_supports_access_mode(self, mode, NULL))
+            return priv->access_mode;
+    }
+
+    /* Nothing was granted through here, so nothing is taken back. */
+    if (mode == AI_PERMISSION_MODE_DEFAULT &&
+        priv->access_mode == AI_PERMISSION_MODE_DEFAULT)
+        return mode;
+
+    cli_mode_apply(self, modes, cli_mode_row(modes, mode));
+    if (priv->access_mode != mode)
+    {
+        priv->access_mode = mode;
+        g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ACCESS_MODE]);
+    }
+    return mode;
+}
+
 /**
  * ai_cli_client_events_to_delta:
  * @events: (nullable) (element-type AiEvent): events from one parsed line
@@ -5536,6 +5866,24 @@ ai_cli_client_keep_process(
 
     if (priv->keep_skip == NULL)
         ai_cli_client_end_kept_process(self);
+}
+
+void
+ai_cli_client_set_warm_start(
+    AiCliClient    *self,
+    AiCliWarmInput  warm,
+    AiCliColdInput  cold,
+    const gchar    *detail
+){
+    AiCliClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLI_CLIENT(self));
+
+    priv = ai_cli_client_get_instance_private(self);
+    priv->warm_input = warm;
+    priv->cold_input = cold;
+    g_free(priv->keep_detail);
+    priv->keep_detail = g_strdup(detail);
 }
 
 /*
@@ -5841,6 +6189,28 @@ typedef struct
     gboolean          reused;
     gboolean          prompt_taken;
     gchar           **cold_argv;
+
+    /*
+     * For a protocol whose opening a kept process has behind it
+     * (ai_cli_client_set_warm_start()): the line a new process needs, and
+     * how long the kept one has to answer at all.
+     */
+    gchar            *cold_stdin;
+    AiCliColdInput    cold_input;
+    GSource          *warm_source;   /* owned; NULL when none is armed */
+
+    /*
+     * Waiting for a person (ai_cli_steer_channel_ask()).  The deadline
+     * and the background wait measure the CLI, which is doing nothing
+     * while somebody reads what it asked, so both stop: what each had
+     * left is kept here in microseconds, -1 when it was not running.
+     * @holds keeps the run while it is emitting signals: a handler may
+     * run a loop of its own, in which the run can end.
+     */
+    gboolean          waiting;
+    gint64            timeout_left;
+    gint64            background_left;
+    guint             holds;
 } StreamRun;
 
 /*
@@ -5860,6 +6230,15 @@ static void stream_run_complete(StreamRun *run);
 static void stream_run_maybe_complete(StreamRun *run);
 static gboolean stream_run_park(StreamRun *run);
 static gboolean stream_run_start_over(StreamRun *run);
+
+static void
+stream_run_disarm_warm(StreamRun *run)
+{
+    if (run->warm_source == NULL)
+        return;
+    g_source_destroy(run->warm_source);
+    g_clear_pointer(&run->warm_source, g_source_unref);
+}
 
 /*
  * Closes the text block that is open, if there is one.
@@ -5946,6 +6325,8 @@ stream_run_free(StreamRun *run)
     g_free(run->keep_key);
     g_free(run->kept_session);
     g_strfreev(run->cold_argv);
+    g_free(run->cold_stdin);
+    stream_run_disarm_warm(run);
     g_clear_pointer(&run->steer, ai_cli_steer_channel_unref);
 
     if (run->accumulated_text != NULL)
@@ -5979,7 +6360,7 @@ stream_run_maybe_free(StreamRun *run)
     GTask *task;
 
     if (!run->finished || run->read_pending || run->stderr_pending ||
-        run->wait_pending || run->write_pending)
+        run->wait_pending || run->write_pending || run->holds > 0)
         return;
 
     /* Nothing is reading or writing it now, and the caller may well
@@ -6039,6 +6420,7 @@ stream_run_finish_once(
     }
 
     run->finished = TRUE;
+    stream_run_disarm_warm(run);
 
     /*
      * Nothing is waited for once the task is answered.  Destroyed here
@@ -6152,6 +6534,59 @@ on_stream_timeout(gpointer user_data)
     stream_run_finish_once(run, NULL, error);
 
     return G_SOURCE_REMOVE;
+}
+
+/* Stops a held timer, keeping what it had left; -1 when none was armed. */
+static gint64
+stream_run_pause_source(GSource **source)
+{
+    gint64 left;
+
+    if (*source == NULL)
+        return -1;
+    left = MAX(g_source_get_ready_time(*source) - g_get_monotonic_time(), 0);
+    g_source_destroy(*source);
+    g_clear_pointer(source, g_source_unref);
+    return left;
+}
+
+/* Arms it again for what it had left, on the context this runs on. */
+static void
+stream_run_resume_source(
+    StreamRun   *run,
+    GSource    **source,
+    gint64       left,
+    GSourceFunc  func
+){
+    if (left < 0 || *source != NULL)
+        return;
+    *source = g_timeout_source_new((guint)MIN(left / 1000 + 1, G_MAXINT));
+    g_source_set_callback(*source, func, run, NULL);
+    g_source_attach(*source, g_main_context_get_thread_default());
+}
+
+static gboolean on_stream_background_timeout(gpointer user_data);
+
+/* The run began, or stopped, waiting for a person to answer. */
+static void
+on_stream_asks_waiting(gboolean waiting, gpointer user_data)
+{
+    StreamRun *run = user_data;
+
+    if (run->finished || run->waiting == waiting)
+        return;
+    run->waiting = waiting;
+    if (waiting)
+    {
+        run->timeout_left = stream_run_pause_source(&run->timeout_source);
+        run->background_left = stream_run_pause_source(&run->background_source);
+        return;
+    }
+    stream_run_resume_source(run, &run->timeout_source, run->timeout_left,
+                             on_stream_timeout);
+    stream_run_resume_source(run, &run->background_source,
+                             run->background_left,
+                             on_stream_background_timeout);
 }
 
 /*
@@ -6461,6 +6896,7 @@ ai_cli_stream_await_background(
             g_clear_pointer(&run->background_source, g_source_unref);
         }
 
+        run->background_left = -1;
         g_clear_pointer(&run->background_what, g_free);
         run->background_open = 0;
         return;
@@ -6477,6 +6913,14 @@ ai_cli_stream_await_background(
 
     if (wait_ms <= 0)
         return;
+
+    /* It starts once the person has answered. */
+    if (run->waiting)
+    {
+        if (run->background_left < 0)
+            run->background_left = (gint64)wait_ms * 1000;
+        return;
+    }
 
     /* The thread-default context, for the reason the deadline gives. */
     run->background_source = g_timeout_source_new(wait_ms);
@@ -6585,6 +7029,28 @@ ai_cli_stream_note_prompt(const gchar *uuid)
     quoted = g_strdup_printf("\"%s\"", uuid);
     if (strstr(run->stdin_data, quoted) != NULL)
         run->prompt_taken = TRUE;
+}
+
+void
+ai_cli_stream_prompt_taken(void)
+{
+    StreamRun *run = g_private_get(&current_stream_run);
+
+    if (run == NULL || run->finished)
+        return;
+    run->prompt_taken = TRUE;
+    stream_run_disarm_warm(run);
+}
+
+/* The kept process has not said a word to the one thing it was asked. */
+static gboolean
+on_stream_warm_timeout(gpointer user_data)
+{
+    StreamRun *run = user_data;
+
+    g_clear_pointer(&run->warm_source, g_source_unref);
+    stream_run_start_over(run);
+    return G_SOURCE_REMOVE;
 }
 
 /*
@@ -6748,8 +7214,22 @@ on_stream_line_read(
         stream_run_dispatch_event(run, (AiEvent *)g_ptr_array_index(events, i));
     }
 
-    if (!stream_run_park(run))
-        stream_run_read_next(run);
+    if (stream_run_park(run))
+        return;
+    stream_run_read_next(run);
+
+    /*
+     * What the line asked, put to somebody only now: the events that came
+     * with it are out, and the next line is being read, so a handler that
+     * runs a loop of its own still sees the rest of the turn.
+     */
+    if (run->steer != NULL)
+    {
+        run->holds++;
+        ai_cli_steer_channel_offer(run->steer);
+        run->holds--;
+        stream_run_maybe_free(run);
+    }
 }
 
 static void
@@ -7062,6 +7542,8 @@ stream_run_start(StreamRun *run)
         run->steer = ai_cli_steer_channel_new(run->client, stdin_stream,
                                               run->stdin_data,
                                               on_steer_input_failed, run);
+        ai_cli_steer_channel_watch_asks(run->steer, on_stream_asks_waiting,
+                                        run);
         if (run->keep_key != NULL)
             ai_cli_steer_channel_hold_input(run->steer,
                                             on_stream_input_drained, run);
@@ -7140,6 +7622,8 @@ stream_run_new(
     GCancellable *cancellable = g_task_get_cancellable(task);
     StreamRun *run = g_slice_new0(StreamRun);
 
+    run->timeout_left = -1;
+    run->background_left = -1;
     run->client = g_object_ref(client);
     run->task = task;
     run->subprocess = g_object_ref(subprocess);
@@ -7202,6 +7686,13 @@ stream_run_start_over(StreamRun *run)
         return TRUE;
     }
 
+    if (run->cold_input != NULL)
+    {
+        run->cold_input(run->client);
+        g_free(run->stdin_data);
+        run->stdin_data = g_steal_pointer(&run->cold_stdin);
+    }
+
     /* A steer that arrives between the two runs hears "still starting". */
     client = g_object_ref(run->client);
     ai_cli_steer_starting_begin(client);
@@ -7213,6 +7704,12 @@ stream_run_start_over(StreamRun *run)
 
     /* What is left of the old run unwinds by itself. */
     run->finished = TRUE;
+    stream_run_disarm_warm(run);
+    if (run->timeout_source != NULL)
+    {
+        g_source_destroy(run->timeout_source);
+        g_clear_pointer(&run->timeout_source, g_source_unref);
+    }
     ai_cli_steer_channel_end(run->steer);
     g_cancellable_cancel(run->io_cancellable);
     ai_subprocess_kill_tree_async(run->subprocess, AI_SUBPROCESS_TREE_GRACE_MS);
@@ -7242,6 +7739,8 @@ on_stream_prepared(
     g_auto(GStrv) argv = NULL;
     g_autoptr(GSubprocess) subprocess = NULL;
     gchar *stdin_data = NULL;
+    gchar *cold_stdin = NULL;
+    AiCliColdInput cold_input = NULL;
     StreamRun *run;
     GSubprocessFlags flags;
 
@@ -7279,6 +7778,19 @@ on_stream_prepared(
         return;
     }
 
+    /* A protocol already open needs another first line. */
+    if (kept != NULL)
+    {
+        AiCliClientPrivate *priv = ai_cli_client_get_instance_private(self);
+
+        if (priv->warm_input != NULL)
+        {
+            cold_stdin = stdin_data;
+            stdin_data = priv->warm_input(self);
+            cold_input = priv->cold_input;
+        }
+    }
+
     run = stream_run_new(self, task, subprocess, stdin_data);
     run->fork_turn = ai_cli_client_fork_turn_begin(self);
     if (run->steerable && ai_cli_client_get_session_persistence(self))
@@ -7293,6 +7805,17 @@ on_stream_prepared(
         run->reused = TRUE;
         run->data_stream = g_object_ref(ai_cli_kept_get_output(kept));
         run->cold_argv = g_steal_pointer(&argv);
+        run->cold_stdin = cold_stdin;
+        run->cold_input = cold_input;
+        if (cold_input != NULL)
+        {
+            run->warm_source = g_timeout_source_new(AI_CLI_WARM_TIMEOUT_MS);
+            g_source_set_callback(run->warm_source, on_stream_warm_timeout,
+                                  run, NULL);
+            /* The thread-default context, for the reason the deadline gives. */
+            g_source_attach(run->warm_source,
+                            g_main_context_get_thread_default());
+        }
         ai_cli_kept_unref(kept);
     }
 

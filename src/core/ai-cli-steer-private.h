@@ -27,6 +27,8 @@
 #endif
 
 #include "core/ai-cli-client.h"
+#include "core/ai-interaction-private.h"
+#include "core/ai-interactive.h"
 #include "core/ai-steerable.h"
 
 G_BEGIN_DECLS
@@ -174,6 +176,72 @@ ai_cli_steer_channel_set_data(
 
 const gchar *
 ai_cli_steer_channel_get_turn_id(AiCliSteerChannel *channel);
+
+/* --- asking a person (AiInteractive) -------------------------------- */
+
+/*
+ * Whether a parser should ask at all: somebody listens to
+ * #AiInteractive::interaction on the client.  When nobody does, it
+ * answers by itself, as it did before there was anybody to ask.
+ */
+gboolean
+ai_cli_steer_channel_can_ask(AiCliSteerChannel *channel);
+
+/*
+ * The line that answers the engine.  @interaction says how it ended:
+ * ANSWERED, CANCELLED by the person, or WITHDRAWN because the turn is
+ * over, for which this is the protocol's own "cancelled".  Anything that
+ * is not an allowing choice must come out as a refusal.  NULL writes
+ * nothing.  Runs on the channel's context.
+ */
+typedef gchar * (*AiCliAskReply) (AiCliSteerChannel *channel,
+                                  AiInteraction     *interaction,
+                                  gpointer           user_data);
+
+/*
+ * Puts @interaction (taken) to whoever listens, once the line being
+ * parsed has been dealt with.  @key is the engine's id for the request.
+ * If nobody takes it, it is denied.  @reply is called once at most.
+ */
+void
+ai_cli_steer_channel_ask(
+    AiCliSteerChannel *channel,
+    AiInteraction     *interaction,
+    const gchar       *key,
+    AiCliAskReply      reply,
+    gpointer           user_data,
+    GDestroyNotify     destroy
+);
+
+/* The engine took the request back: it expects no answer. */
+void
+ai_cli_steer_channel_retract(
+    AiCliSteerChannel *channel,
+    const gchar       *key
+);
+
+/* Every open request gets the protocol's "cancelled". */
+void
+ai_cli_steer_channel_cancel_asks(AiCliSteerChannel *channel);
+
+/* For the stream reader: emit for what a parse asked. */
+void
+ai_cli_steer_channel_offer(AiCliSteerChannel *channel);
+
+/*
+ * For the stream reader: told when the run begins and stops waiting for a
+ * person, so its deadlines do not count that time.  Never called after
+ * ai_cli_steer_channel_end().
+ */
+typedef void (*AiCliAskWaiting) (gboolean waiting,
+                                 gpointer user_data);
+
+void
+ai_cli_steer_channel_watch_asks(
+    AiCliSteerChannel *channel,
+    AiCliAskWaiting    waiting,
+    gpointer           user_data
+);
 
 /* --- used by AiSteerable implementations ---------------------------- */
 

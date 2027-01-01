@@ -1262,6 +1262,15 @@ static const AiCliLimitPattern agy_limit_patterns[] = {
     { 0, NULL }
 };
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow antigravity_modes[] = {
+	{ AI_PERMISSION_MODE_SUPERVISED, FALSE, NULL, NULL },
+	{ AI_PERMISSION_MODE_ACCEPT_EDITS, FALSE, "mode", "accept-edits" },
+	{ AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+	{ AI_PERMISSION_MODE_PLAN, FALSE, "mode", "plan" },
+	{ AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_antigravity_client_class_init(AiAntigravityClientClass *klass)
 {
@@ -1272,6 +1281,8 @@ ai_antigravity_client_class_init(AiAntigravityClientClass *klass)
 	object_class->get_property = ai_antigravity_client_get_property;
 	object_class->set_property = ai_antigravity_client_set_property;
 
+	ai_cli_client_class_set_modes(cli_class, antigravity_modes, NULL,
+		"agy has no mode in which it reviews its own commands.");
 	cli_class->get_executable_path = ai_antigravity_client_get_executable_path;
 	ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "agy", agy_limit_patterns);
 	cli_class->build_argv          = ai_antigravity_client_build_argv;

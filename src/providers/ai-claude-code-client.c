@@ -18,7 +18,9 @@
 #include "providers/ai-claude-code-client.h"
 #include "providers/ai-claude-code-client-internal.h"
 #include "providers/ai-claude-launch.h"
+#include "providers/ai-claude-interact.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-interactive.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
@@ -141,6 +143,7 @@ struct _AiClaudeCodeClient
 static void ai_claude_code_client_provider_init(AiProviderInterface *iface);
 static void ai_claude_code_client_streamable_init(AiStreamableInterface *iface);
 static void ai_claude_code_client_steerable_init(AiSteerableInterface *iface);
+static void ai_claude_code_client_interactive_init(AiInteractiveInterface *iface);
 
 G_DEFINE_TYPE_WITH_CODE(AiClaudeCodeClient, ai_claude_code_client, AI_TYPE_CLI_CLIENT,
                         G_IMPLEMENT_INTERFACE(AI_TYPE_PROVIDER,
@@ -148,7 +151,9 @@ G_DEFINE_TYPE_WITH_CODE(AiClaudeCodeClient, ai_claude_code_client, AI_TYPE_CLI_C
                         G_IMPLEMENT_INTERFACE(AI_TYPE_STREAMABLE,
                                               ai_claude_code_client_streamable_init)
                         G_IMPLEMENT_INTERFACE(AI_TYPE_STEERABLE,
-                                              ai_claude_code_client_steerable_init))
+                                              ai_claude_code_client_steerable_init)
+                        G_IMPLEMENT_INTERFACE(AI_TYPE_INTERACTIVE,
+                                              ai_claude_code_client_interactive_init))
 
 /*
  * Property IDs.
@@ -1032,6 +1037,7 @@ ai_claude_code_client_build_argv(
     const gchar *session_id;
     gboolean persist;
     gboolean open_input;
+    gboolean asks;
     g_autofree gchar *program = NULL;
     g_autoptr(GError) spill_error = NULL;
 
@@ -1078,7 +1084,10 @@ ai_claude_code_client_build_argv(
      * flags are --print-only and need stream-json output, which a
      * streamed turn always has.
      */
-    open_input = streaming && (self->steerable || self->keep_process);
+    asks = streaming && ai_cli_client_asks_internal(client, self->skip_permissions);
+    if (streaming)
+        ai_cli_steer_set_protocol_input(client, asks);
+    open_input = streaming && (self->steerable || self->keep_process || asks);
     self->stdin_json = open_input ||
         ai_cli_messages_have_images(ai_cli_client_messages_for_images(client, messages));
     if (self->stdin_json)
@@ -1088,6 +1097,17 @@ ai_claude_code_client_build_argv(
     }
     if (open_input)
         g_ptr_array_add(args, g_strdup("--replay-user-messages"));
+
+    /*
+     * Somebody listens for AiInteractive::interaction: claude asks over
+     * the open stdin instead of refusing what it would have asked about.
+     * "stdio" is the value the Agent SDK passes; see ai-claude-interact.c.
+     */
+    if (asks)
+    {
+        g_ptr_array_add(args, g_strdup("--permission-prompt-tool"));
+        g_ptr_array_add(args, g_strdup("stdio"));
+    }
 
     /*
      * Not with a spending limit: claude counts --max-budget-usd over the
@@ -3230,6 +3250,9 @@ ai_claude_code_client_parse_stream_events(
     }
     type = ai_json_get_string(obj, "type", NULL);
 
+    if (ai_claude_interact_line(client, obj, out_events))
+        return TRUE;
+
     /*
      * A process kept from the last turn, which has not taken this turn's
      * prompt yet.  Its echo and what claude says about the session count;
@@ -3712,6 +3735,16 @@ ai_claude_code_client_endpoint_applied(
  */
 static const gchar * const claude_code_config_dir_env[] = { "CLAUDE_CONFIG_DIR", NULL };
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow claude_code_modes[] = {
+    { AI_PERMISSION_MODE_SUPERVISED, FALSE, "permission-mode", "manual" },
+    { AI_PERMISSION_MODE_ACCEPT_EDITS, FALSE, "permission-mode", "acceptEdits" },
+    { AI_PERMISSION_MODE_AUTO, FALSE, "permission-mode", "auto" },
+    { AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+    { AI_PERMISSION_MODE_PLAN, FALSE, "permission-mode", "plan" },
+    { AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
 {
@@ -3723,6 +3756,8 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     object_class->set_property = ai_claude_code_client_set_property;
 
     /* Override virtual methods */
+    ai_cli_client_class_set_modes(cli_class, claude_code_modes, NULL,
+        NULL);
     cli_class->get_executable_path = ai_claude_code_client_get_executable_path;
     cli_class->endpoint_applied = ai_claude_code_client_endpoint_applied;
     cli_class->endpoint_kinds = claude_code_endpoint_kinds;
@@ -5263,6 +5298,30 @@ ai_claude_code_client_steer_finish(
     GError       **error
 ){
     return ai_cli_steer_finish(AI_CLI_CLIENT(steerable), result, error);
+}
+
+/* A streamed turn asks, unless it was told to do everything unasked. */
+static gboolean
+ai_claude_code_client_can_ask(
+    AiInteractive     *interactive,
+    AiInteractionKind  kind
+){
+    return !AI_CLAUDE_CODE_CLIENT(interactive)->skip_permissions &&
+           kind != AI_INTERACTION_SECRET;
+}
+
+static const gchar *
+ai_claude_code_client_ask_refusal(AiInteractive *interactive)
+{
+    (void)interactive;
+    return "Everything is allowed, so claude asks nothing.";
+}
+
+static void
+ai_claude_code_client_interactive_init(AiInteractiveInterface *iface)
+{
+    iface->can_ask = ai_claude_code_client_can_ask;
+    iface->refusal = ai_claude_code_client_ask_refusal;
 }
 
 static void

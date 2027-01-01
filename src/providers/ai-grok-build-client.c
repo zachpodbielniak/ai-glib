@@ -2125,6 +2125,16 @@ static const AiCliLimitPattern grok_build_limit_patterns[] = {
  */
 static const gchar * const grok_build_config_dir_env[] = { "GROK_HOME", NULL };
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow grok_build_modes[] = {
+    { AI_PERMISSION_MODE_SUPERVISED, FALSE, "permission-mode", "default" },
+    { AI_PERMISSION_MODE_ACCEPT_EDITS, FALSE, "permission-mode", "acceptEdits" },
+    { AI_PERMISSION_MODE_AUTO, FALSE, "permission-mode", "auto" },
+    { AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+    { AI_PERMISSION_MODE_PLAN, FALSE, "permission-mode", "plan" },
+    { AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_grok_build_client_class_init(AiGrokBuildClientClass *klass)
 {
@@ -2136,6 +2146,8 @@ ai_grok_build_client_class_init(AiGrokBuildClientClass *klass)
     object_class->set_property = ai_grok_build_client_set_property;
 
     /* Override virtual methods */
+    ai_cli_client_class_set_modes(cli_class, grok_build_modes, NULL,
+        NULL);
     cli_class->get_executable_path = ai_grok_build_client_get_executable_path;
     cli_class->endpoint_applied    = ai_grok_build_client_endpoint_applied;
     ai_cli_client_class_set_endpoint_prepare(cli_class, grok_build_endpoint_prepare,

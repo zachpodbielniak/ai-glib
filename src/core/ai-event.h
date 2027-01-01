@@ -15,11 +15,22 @@
 
 #include <glib-object.h>
 
+#include "core/ai-plan.h"
 #include "model/ai-usage.h"
 #include "model/ai-tool-use.h"
 #include "model/ai-tool-result.h"
 
 G_BEGIN_DECLS
+
+/**
+ * AI_EVENT_TOOL_OUTPUT_MAX:
+ *
+ * The most bytes one %AI_EVENT_TOOL_OUTPUT_DELTA carries.  A longer piece
+ * keeps its end, which is what a live view shows.
+ *
+ * Since: 0.32.0
+ */
+#define AI_EVENT_TOOL_OUTPUT_MAX (65536)
 
 /**
  * AiEventKind:
@@ -48,6 +59,14 @@ G_BEGIN_DECLS
  *   or collects text deltas forgets the turn's text here.  The text is
  *   what the hook said.  Never sent when refused drafts are kept.
  *   Since: 0.25.8
+ * @AI_EVENT_TOOL_OUTPUT_DELTA: a running tool wrote something.  The tool
+ *   use id says which, the text is the piece, always whole characters, and
+ *   ai_event_get_stream() says where it wrote it.  For showing while it
+ *   runs: the result in %AI_EVENT_TOOL_FINISHED is what counts, and it
+ *   replaces this.  Since: 0.32.0
+ * @AI_EVENT_PLAN_PROPOSED: the agent wrote or updated a plan,
+ *   ai_event_get_plan().  One with the id of an earlier one replaces it.
+ *   Since: 0.32.0
  *
  * What an #AiEvent describes.
  *
@@ -57,7 +76,7 @@ G_BEGIN_DECLS
  * would gain a new bug every time one changed.  A translator per provider is
  * written once; everything downstream reads only this.
  *
- * The last three are appended rather than placed beside the stream
+ * The values after %AI_EVENT_STREAM_END are appended rather than placed beside the stream
  * boundaries so that every earlier value keeps its number.
  */
 typedef enum
@@ -74,7 +93,9 @@ typedef enum
     AI_EVENT_STREAM_END,
     AI_EVENT_TURN_CONTINUED,
     AI_EVENT_BACKGROUND_ABANDONED,
-    AI_EVENT_DRAFT_REFUSED
+    AI_EVENT_DRAFT_REFUSED,
+    AI_EVENT_TOOL_OUTPUT_DELTA,
+    AI_EVENT_PLAN_PROPOSED
 } AiEventKind;
 
 #define AI_TYPE_EVENT (ai_event_get_type())
@@ -139,6 +160,16 @@ AiEvent *
 ai_event_new_draft_refused(const gchar *feedback);
 
 AiEvent *
+ai_event_new_tool_output_delta(
+    const gchar *tool_use_id,
+    const gchar *chunk,
+    const gchar *stream
+);
+
+AiEvent *
+ai_event_new_plan_proposed(AiPlan *plan);
+
+AiEvent *
 ai_event_ref(AiEvent *self);
 
 void
@@ -164,6 +195,12 @@ ai_event_get_usage(const AiEvent *self);
 
 gint64
 ai_event_get_cost_micros(const AiEvent *self);
+
+const gchar *
+ai_event_get_stream(const AiEvent *self);
+
+AiPlan *
+ai_event_get_plan(const AiEvent *self);
 
 const GError *
 ai_event_get_error(const AiEvent *self);
