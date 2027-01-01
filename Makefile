@@ -913,7 +913,8 @@ uninstall:
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
 	rm -f $(DESTDIR)$(PREFIX)/bin/ai-gui
-	rm -rf $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)
+	rm -f $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/prices.yaml
+	-rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME) 2>/dev/null || true
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/org.copyleft.AiGlib.Gui.desktop
 	rm -f $(DESTDIR)$(LIBDIR)/girepository-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).typelib
 	rm -f $(DESTDIR)$(PREFIX)/share/gir-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).gir
