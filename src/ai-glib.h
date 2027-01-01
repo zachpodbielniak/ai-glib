@@ -57,6 +57,8 @@
 
 /* View layer: a UI-agnostic model of a conversation */
 #include "core/ai-user-theme.h"
+#include "core/ai-secret-scan.h"
+#include "core/ai-secret-vault.h"
 #include "view/ai-style.h"
 #include "view/ai-markup-doc.h"
 #include "view/ai-tool-call.h"
