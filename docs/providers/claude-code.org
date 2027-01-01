@@ -642,6 +642,14 @@ How the next turn tells its own output from what is left of the last one: the pr
 
 The tests drive a stand-in (=tests/test-cli-kept.c=). That claude keeps running after a =result= while its stdin is open, and answers a prompt written then, was seen with claude 2.1.325; see [[file:../steering.org][Steering]], "How this was verified". How much time it saves has not been measured.
 
+*** Asking a person (since 0.32.0)
+
+With a handler of =AiInteractive::interaction= a streamed turn runs with =--permission-prompt-tool stdio= and stream-json input, and what claude would have asked in its terminal comes to the handler: permissions, =AskUserQuestion=, =ExitPlanMode= and MCP forms. Without one nothing changes: claude refuses what it would have asked. Turns that are not streamed never ask. See [[file:../interactions.org][Interactions]].
+
+- "For this session" and "always" are kept by =AiConversation=, not written into claude's settings.
+- Accepting a plan also sets claude's mode for the rest of the turn: =default=, or =acceptEdits= when that was the choice. Otherwise it would go back to whatever mode came before.
+- The directory shown is the one claude was started in. claude does not say where its shell has moved since.
+
 ** Response Format
 Every run ends with a result envelope (non-streaming runs write the
 turn's other lines before it; see "A turn's text"):

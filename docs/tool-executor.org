@@ -367,6 +367,13 @@ Set =approval-policy= to =AI_TOOL_APPROVAL_DENY= for an unattended agent:
 nobody is there to say yes, so an unanswered call should be a refusal rather
 than a silent grant.
 
+** ALLOW_ALWAYS is for the tool that was there
+It lasts one run and is kept with a digest of the tool's name, description
+and input schema. An MCP server can change what a name does; a
+registration that changes any of the three, or removes the tool, forgets
+the answer and the next call asks. An identical registration keeps it. A
+tool replaced while the handler was waiting for a person is refused.
+
 ** The accumulator
 Not =g_signal_accumulator_first_wins=, which halts after the first handler
 *whatever it returns* --- so a handler answering =DEFAULT= would silently
@@ -412,8 +419,10 @@ other. See [[file:tools.org::*An agent asks for approval like its parent][the ta
 ** This never fires for the CLI wrappers
 claude-code, opencode, grok-build, antigravity and cursor run their own tools inside their own
 processes; ai-glib never sees those calls, so it cannot offer them for
-approval. Their equivalent is =--skip-permissions= and the per-provider
-=permission-mode= and =allowed-tools= properties. That is also why
+approval here. What they ask is an [[file:interactions.org][interaction]], on a signal of its own,
+and =access-mode= says how much they ask. =AiConversation= puts this
+executor's calls through that signal too once an access mode is set, so a
+frontend has one queue. That is also why
 [[file:api-reference/ai-conversation.org][AiConversation]] refuses
 =local-tools= for them.
 

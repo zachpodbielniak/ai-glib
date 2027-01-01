@@ -49,15 +49,22 @@ The protocol, the steer tri-state and every difference from exec are in
 - Text streams as real deltas. Tool events keep exec's names. Usage is
   summed from =thread/tokenUsage/updated=. Failures are classified with the
   same limit table, plus codex's structured =codexErrorInfo=.
-- Approval requests, which approval policy =never= should prevent, are
+- Approval requests: with a handler of =AiInteractive::interaction= they
+  are put to it, and codex is started with a policy that asks. With none
+  the policy is =never= as before, and a request that comes anyway is
   answered as exec would decide: declined, or accepted under
-  =skip-permissions=; other server requests get a JSON-RPC error.
+  =skip-permissions=; other server requests get a JSON-RPC error. See
+  [[file:../interactions.org][Interactions]] for the mapping of =access-mode=.
+- "Deny and say why" is a =decline= followed by a =turn/steer= with the
+  words: codex's answer has no room for a reason.
 - Sync, async and streamed calls all run the protocol, and all are
   steerable.
 
 | Property | Type | Default | Meaning |
 |----------+------+---------+---------|
 | =transport= | string | =exec= | =exec= or =app-server=; anything else fails before launch |
+| =keep-process= | boolean | FALSE | Keep app-server running for the next turn. Used only while the thread's settings, the environment and the session are the same; asked =thread/loaded/list= before the prompt is sent, and replaced when it does not answer in 10 s, so no turn is begun twice. Not kept after a turn that failed or left a command running |
+| =keep-process-idle-ms= | uint | 300000 | How long it waits for another turn; 0 is no limit |
 | =steer-timeout-ms= | uint | 10000 | How long a steer waits for =turn/steer='s answer before =AI_STEER_INDETERMINATE=; 0 waits for the run's end |
 
 ** Models

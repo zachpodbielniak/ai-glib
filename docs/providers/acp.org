@@ -17,7 +17,8 @@ ai_acp_client_set_skip_permissions(agent, TRUE);
 #+end_src
 
 ** Protocol version and sources
-- *Version:* ACP major version =1= (=AI_ACP_PROTOCOL_VERSION=), the current version on agentclientprotocol.com. ai-glib sends it in =initialize=; an agent that answers with another version is refused before a session opens ("the ACP agent speaks protocol version N; ai-glib speaks 1"), which is what the negotiation rules ask of a client that does not support the agent's choice.
+- *Version 2* is an opt-in (=protocol-version= = 2). Its authors call it a preview that is ready to build on and not frozen. An agent that only speaks 1 answers so and the turn goes on in 1, but without =client-fs=, whose methods v2 dropped and a v2 =initialize= cannot offer. Supported: the new lifecycle (the turn ends with an =idle= =state_update=, not with the prompt's answer), message and tool upserts, content chunks, agent-owned terminals as live output, =plan_update=, permission subjects, subagents' requests, =session/resume=, =auth/login=. Not used: =tool_call/cancel=, =terminal/cancel=, =session/list=, =close= and =delete=, replay. A rewritten message cannot be taken back from a stream, so its new words follow the old.
+- *Version:* ACP major version =1= (=AI_ACP_PROTOCOL_VERSION=) is the default. ai-glib sends it in =initialize=; an agent that answers with another version is refused before a session opens ("the ACP agent speaks protocol version N; ai-glib speaks 1"), which is what the negotiation rules ask of a client that does not support the agent's choice.
 - *Written from:* the published v1 protocol pages -- Overview, Initialization, Session Setup, Prompt Turn, Content, Tool Calls, File System and the Schema (=ErrorCode=, =StopReason=) -- and checked against the ACP driver of OpenMausBot (=server/drivers/acp/core.ts=, =docs/custom-engines.md=).
 - *Tested against:* =tests/fixtures/fake-acp-agent.bash= only (=tests/test-acp-client.c=). No real ACP agent has been run against it here. To check one, run a turn with =ai -p acp --set command="..." --stream "hi"= and compare with the table below.
 
@@ -43,28 +44,35 @@ A =session/load= the agent refuses (anything but =-32000=) is followed by =sessi
 | =command=             | unset   | The agent's command line, split shell-style with no shell run (no =$VAR=, no pipes). Unset falls back to =$AI_ACP_COMMAND=; with neither, a turn fails before anything starts. =ai_acp_client_set_argv()= quotes an argv into it exactly. |
 | =skip-permissions=    | FALSE   | How =session/request_permission= is answered, and whether file writes are offered. |
 | =client-fs=           | TRUE    | Whether =fs/read_text_file= (and, with =skip-permissions=, =fs/write_text_file=) is offered and served. |
+| =session-mode=        | unset   | The agent's own mode to run in (=session/set_mode=, or its =mode= config option). An agent without it fails the turn before the prompt. |
+| =config-options=      | unset   | =id=value,...= set with =session/set_config_option= in order; a category name (=model=, =thought_level=) stands for the option of that category. One the agent does not take fails the turn before the prompt. |
+| =auth-method=         | unset   | Which advertised sign-in method to use when a session is refused with =-32000=. Unset, a handler of =AiInteractive::interaction= is asked; with none the turn fails as signed out. =terminal= methods are never run. |
+| =keep-process=        | FALSE   | Keep the agent and its session for the next turn. Asked an unknown method (=_ai-glib/ping=, which an agent must answer) before the prompt is sent, and replaced when it does not answer in 10 s. |
+| =keep-process-idle-ms= | 300000 | How long it waits for another turn; 0 is no limit. |
+| =protocol-version=    | 1       | 2 asks for the v2 preview. |
 | =shutdown-timeout-ms= | 5000    | Grace for the agent to exit after its answer, or to honour =session/cancel=, before it is killed. 0 kills at once. |
 
-Inherited from =AiCliClient=: =working-directory= is the session's =cwd= (made absolute) and the root of every file request; =session-persistence= and =session-id= drive =session/load=; =system-prompt= is sent in a =<system>= block at the head of the prompt text; =process-timeout-ms= bounds the whole run; environment variables and the =env= of a tool endpoint reach the agent's process. =model= is reported as =default= and not sent: ACP v1 has no stable request that selects a model, so the agent's own configuration or its command line chooses it. =effort-level= is ignored for the same reason.
+Inherited from =AiCliClient=: =working-directory= is the session's =cwd= (made absolute) and the root of every file request; =session-persistence= and =session-id= drive =session/load=; =system-prompt= is sent in a =<system>= block at the head of the prompt text; =process-timeout-ms= bounds the whole run; environment variables and the =env= of a tool endpoint reach the agent's process. =model= other than =default= is set through the agent's =model= config option when it has one that lists it; otherwise the agent's own choice stands, with a status when it offers others. =ai_acp_client_dup_session_settings()= gives what the agent last offered (modes, config options, sign-in methods) as JSON. =effort-level= is ignored for the same reason.
 
 ** Client capabilities
 | Capability            | Offered                                   | Why |
 |-----------------------+-------------------------------------------+-----|
 | =fs.readTextFile=     | when =client-fs= (default on)              | Reads are confined to the working directory and harmless to answer headless. |
 | =fs.writeTextFile=    | when =client-fs= *and* =skip-permissions= | A write through =fs/= is not preceded by a permission request the client could refuse, so it is offered only where every permission would have been granted anyway. |
+| =elicitation=, =plan=, boolean config options | when somebody listens for interactions | A form or a page needs a person. |
 | =terminal=            | never                                     | Running commands for the agent would be a second, unapproved way to execute what its own tools already run behind =session/request_permission=. |
 
 File requests are confined to the working directory: the path must be absolute (ACP requires it); =.= and =..= are folded; the deepest existing part is resolved through its symlinks and the rest appended, and the result must lie under the working directory's real path. That check is by name and the agent runs meanwhile, so the read or write itself never reopens the name: it goes through a descriptor of the working directory, resolving every component beneath it (=openat2= with =RESOLVE_BENEATH=; where the kernel or a seccomp filter lacks =openat2=, each component is opened with =O_NOFOLLOW=, which refuses every link). A file or directory swapped for a link out after the check is refused, a write replaces a link of the target's name rather than writing through it, and a fifo is refused without waiting (VENTURE #913). Reads are regular files of at most 8 MiB of valid UTF-8, with =line= (1-based) and =limit= in lines honoured. Writes create missing directories and replace the file atomically. The read and the write run on a worker; the JSON-RPC reply is sent from that task's callback on the run's context, including when the read was cancelled, so the agent is not left waiting (VENTURE #322). A refused request answers JSON-RPC =-32602= with the reason; a method that was not offered answers =-32601=. Permission requests stay on the run's context.
 
 ** Permissions
-=session/request_permission= is answered at once, the way ai-glib's other CLI wrappers decide without asking anybody:
+With a handler of =AiInteractive::interaction= a request is put to a person; see [[file:../interactions.org][Interactions]]. Without one, =session/request_permission= is answered at once, the way ai-glib's other CLI wrappers decide without asking anybody:
 
 - =skip-permissions= TRUE picks the agent's =allow_once= option, else =allow_always=.
 - FALSE (the default) picks =reject_once=, else =reject_always=.
 - The option is chosen by its =kind=, never its position or name.
 - No option of the wanted kind, or a request that arrives after =session/cancel=, is answered with the =cancelled= outcome (the prompt-turn page requires it while cancelling).
 
-Every answer is also a status event ("ACP agent asked permission for Write notes.txt: reject_once"). There is no interactive approval callback yet; a host that wants one drives the agent itself.
+Every answer is also a status event ("ACP agent asked permission for Write notes.txt: reject_once").
 
 ** Events
 | =session/update= kind       | Becomes |
@@ -72,8 +80,8 @@ Every answer is also a status event ("ACP agent asked permission for Write notes
 | =agent_message_chunk= (text) | =AI_EVENT_TEXT_DELTA=; the text is the response, split into a new block at each tool call |
 | =agent_thought_chunk= (text) | =AI_EVENT_THINKING_DELTA= (not part of the response) |
 | =tool_call=                 | =AI_EVENT_TOOL_STARTED=, named =acp_<kind>= (=acp_execute=, =acp_edit=, ...), input ={title, kind, name, rawInput, locations}= |
-| =tool_call_update=          | merged into the call; started again when its title or =rawInput= arrives late; =AI_EVENT_TOOL_FINISHED= at =completed= or =failed= (failed is an error result), output from its text content, a line per diff or terminal, else =rawOutput= |
-| =plan=                      | =AI_EVENT_STATUS=: "Plan:" and a line per entry, =[x]= done, =[>]= running, =[ ]= to do |
+| =tool_call_update=          | merged into the call; new content of a running call is =AI_EVENT_TOOL_OUTPUT_DELTA=; started again when its title or =rawInput= arrives late; =AI_EVENT_TOOL_FINISHED= at =completed= or =failed= (failed is an error result), output from its text content, a line per diff or terminal, else =rawOutput= |
+| =plan=, =plan_update=       | =AI_EVENT_PLAN_PROPOSED=, a checklist or a text (a status line before 0.32) |
 | =usage_update=              | its =cost= when in USD becomes the response's session total (=ai_response_get_session_cost_micros()=): ACP defines it as the session's cumulative cost, so the turn's own cost stays -1 |
 | anything else               | dropped (user message chunks, commands, modes, session info) |
 
@@ -113,7 +121,7 @@ The client accepts an =AI_ENDPOINT_KIND_MCP_CONFIG= endpoint (a Claude-schema =.
 
 ** Limits
 - One run per client at a time: the plan of a starting run is kept on the client until its first line arrives (the same as codex's app-server).
-- No =authenticate=, no =session/set_mode= or model selection, no terminals, no =embeddedContext= resources: the prompt is one text block plus images.
+- No terminals, no =embeddedContext= resources: the prompt is one text block plus images.
 - Images are the newest message's only, and only when the agent advertised =promptCapabilities.image=; otherwise they are left out with a status.
 - No native-session import (=AiNativeSession=): an ACP agent's history lives where that agent keeps it.
 
