@@ -61,7 +61,7 @@ A preset (=copilot=, =kiro=, =muse-code=, =fx=) has no =AiProviderType=. A front
 - New provider =pi= (=AiPiClient=), and =copilot=, =kiro=, =muse-code= and =fx= as ACP presets. =ai_acp_registry_fetch_async()= reads the public ACP registry and installs nothing.
 - =AiSetupPlan=: the steps and rules of a first-run wizard; it saves the default provider and model, the permission mode, the keys and the theme.
 - Saving a setting changes that key in =config.yaml= and no other byte: comments, order, quotes, flow style, CRLF and unknown keys stay, a link to a dotfiles copy is followed, and a file that cannot be edited safely is refused with the reason.
-- New settings: =ui.permission-mode= and =ui.theme= (shared or per application), =notifications:=, =text-generation:= and =worktrees:=; =ai_config_save_settings()=, =ai_config_set_setting()= and getters. A refused file says which key and why.
+- New settings: =ui.permission-mode= and =ui.theme= (shared or per application), =notifications:=, =text-generation:= and =worktrees:=; =ai_config_save_settings()=, =ai_config_set_setting()= and getters. A file that is not used because of a mistake in it is named on stderr once, with the key and why; it used to be silent.
 - =default_provider= can be an ACP preset. =ai -p pi=, =-p copilot= and the other presets work, =ai --list-providers= shows them, =ai --setup= offers them and, as scope 5, the permission mode, keys and theme. =ai --launch -p pi=.
 - An empty =config.yaml=, or one of comments only, is an empty configuration and no longer an error.
 - fix: saving a setting no longer replaces a =config.yaml= that is a symbolic link with a file.

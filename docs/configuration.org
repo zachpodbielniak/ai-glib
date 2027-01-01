@@ -98,7 +98,7 @@ worktrees:
 
 All keys are optional. Missing keys are skipped (fall through to env vars / defaults). A section whose keys are all commented out is fine, and so is a file of comments only.
 
-A key that is not in the list below is left alone, in case a newer version knows it. One that is, with a value it does not take, refuses the whole file: a typo must not read as "no preference". The log names the key, the value and what it takes.
+A key that is not in the list below is left alone, in case a newer version knows it. One that is, with a value it does not take, refuses the whole file: a typo must not read as "no preference". The program says so once on stderr, with the key, the value and what it takes.
 
 *** Loading a Custom Config File
 #+begin_src C

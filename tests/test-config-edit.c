@@ -714,6 +714,22 @@ test_settings(void)
 	g_assert_cmpstr(ai_config_get_permission_mode(config, NULL), ==, "supervised");
 }
 
+/* A mistake drops the whole file: that is said, once, and is not fatal. */
+static void
+test_ignored_file(void)
+{
+	g_autoptr(AiConfig) first = NULL;
+	g_autoptr(AiConfig) second = NULL;
+
+	put("default_model: x\nui: {keymap: nano}\n");
+	g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE, "*config.yaml*ui.keymap*nano*");
+	first = ai_config_new();
+	second = ai_config_new();
+	g_test_assert_expected_messages();
+	g_assert_null(ai_config_get_default_model(first));
+	g_assert_null(ai_config_get_default_model(second));
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -742,6 +758,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/config-edit/at-once", test_at_once);
 	g_test_add_func("/config-edit/preset", test_preset);
 	g_test_add_func("/config-edit/settings", test_settings);
+	g_test_add_func("/config-edit/ignored-file", test_ignored_file);
 	status = g_test_run();
 	g_unlink(path);
 	g_rmdir(directory);

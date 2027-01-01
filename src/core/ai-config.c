@@ -2013,6 +2013,31 @@ ai_config_load_from_file(
 }
 
 /*
+ * Says that a whole file goes unused, where somebody sees it: one typo takes
+ * every key with it. A program makes many configs, so each thing is said
+ * once.
+ */
+static void
+config_complain(const gchar *path, const gchar *why)
+{
+	static GMutex lock;
+	static GHashTable *said = NULL;
+	gchar *text = g_strdup_printf("Ignoring config file %s: %s", path, why);
+	gboolean first;
+
+	g_mutex_lock(&lock);
+	if (said == NULL)
+		said = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	first = !g_hash_table_contains(said, text);
+	if (first)
+		g_hash_table_add(said, g_strdup(text));
+	g_mutex_unlock(&lock);
+	if (first)
+		g_message("%s", text);
+	g_free(text);
+}
+
+/*
  * ai_config_load_files:
  * @self: an #AiConfig
  *
@@ -2046,7 +2071,7 @@ ai_config_load_files(AiConfig *self)
 			g_autoptr(GError) error = NULL;
 
 			if (!ai_config_load_from_file(self, paths[i], &error))
-				g_debug("Ignoring config file %s: %s", paths[i], error->message);
+				config_complain(paths[i], error->message);
         }
     }
 }
