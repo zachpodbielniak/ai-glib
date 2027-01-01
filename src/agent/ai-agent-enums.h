@@ -62,6 +62,25 @@ typedef enum
 } AiAgentState;
 
 /**
+ * AiAgentSendResult:
+ * @AI_AGENT_SEND_FAILED: nothing was accepted; a #GError says why
+ * @AI_AGENT_SEND_STEERED: the running agent is being given the words now.
+ *   Should its run end before it takes them, they start its next one
+ * @AI_AGENT_SEND_QUEUED: the words wait for the agent's next run, which
+ *   starts by itself when the current one ends or a slot frees
+ * @AI_AGENT_SEND_STARTED: the agent had finished, and is working again
+ *
+ * What ai_brigade_send() did with a message.
+ */
+typedef enum
+{
+    AI_AGENT_SEND_FAILED = 0,
+    AI_AGENT_SEND_STEERED,
+    AI_AGENT_SEND_QUEUED,
+    AI_AGENT_SEND_STARTED
+} AiAgentSendResult;
+
+/**
  * ai_agent_state_to_string:
  * @state: an #AiAgentState
  *
@@ -96,5 +115,19 @@ ai_agent_state_is_terminal (AiAgentState state);
  */
 gboolean
 ai_agent_state_is_live (AiAgentState state);
+
+/**
+ * ai_agent_state_is_settled:
+ * @state: an #AiAgentState
+ *
+ * Whether an agent in @state has stopped and has no run waiting: a
+ * terminal state, or %AI_AGENT_STATE_INTERRUPTED.  This, and not
+ * "not live", is what "may its answer be collected" means: a queued agent
+ * is not live and has not begun.
+ *
+ * Returns: %TRUE when nothing more will happen without being asked for.
+ */
+gboolean
+ai_agent_state_is_settled (AiAgentState state);
 
 G_END_DECLS

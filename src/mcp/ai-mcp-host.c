@@ -49,7 +49,8 @@ static const gchar * const catalog[] = {
 	"conversation_clear", "conversation_transcript", "todo_read", "todo_write",
 	"read", "write", "edit", "multi_edit", "glob", "grep", "ls",
 	"web_search", "web_fetch",
-	"agent_spawn", "agent_status", "agent_result", "agent_cancel", NULL
+	"agent_spawn", "agent_send", "agent_list", "agent_status", "agent_result",
+	"agent_cancel", NULL
 };
 
 const gchar * const *
@@ -212,7 +213,8 @@ create_tool(AiMcpHost *self, const gchar *name)
 	}
 	/* Reuse executor definitions for filesystem and agent tools so MCP
 	 * advertises the same arguments that the implementation consumes. */
-	if (!g_str_has_prefix(name, "conversation_") && !g_str_equal(name, "todo_read"))
+	if (!g_str_has_prefix(name, "conversation_") && !g_str_equal(name, "todo_read") &&
+	    !g_str_equal(name, "agent_list"))
 	{
 		for (iter = ai_tool_executor_get_tools(ai_conversation_get_executor(self->conversation));
 		     iter != NULL; iter = iter->next)
@@ -220,7 +222,10 @@ create_tool(AiMcpHost *self, const gchar *name)
 				return g_object_ref(iter->data);
 		return NULL;
 	}
+	if (g_str_equal(name, "agent_list") && ai_conversation_get_brigade(self->conversation) == NULL)
+		return NULL;
 	tool = ai_tool_new(name,
+		g_str_equal(name, "agent_list") ? "List the host's background agents as JSON: state, what each runs on, what it has spent, and whether it waits for an approval. Agents whose answer was collected are marked; agent_send reaches them too." :
 		g_str_equal(name, "conversation_status") ? "Read provider, activity, turn status, operation ID and last error." :
 		g_str_equal(name, "conversation_send") ? "Start a user turn in the host. Returns immediately; poll conversation_status. External controllers only; do not send to yourself." :
 		g_str_equal(name, "conversation_cancel") ? "Cancel the active host turn; returns immediately." :
@@ -235,6 +240,41 @@ create_tool(AiMcpHost *self, const gchar *name)
 		ai_tool_add_parameter(tool, "limit", "integer", "Maximum messages, 1..100 (default 20)", FALSE);
 	}
 	return tool;
+}
+
+/* What a controller decides by; what an agent said is agent_result's. */
+static JsonObject *
+agent_object(AiAgent *agent, gboolean collected)
+{
+	JsonObject *object = json_object_new();
+	AiBudget *budget = ai_agent_get_budget(agent);
+	AiToolUse *waiting = ai_agent_get_pending_approval(agent);
+	g_autofree gchar *target = ai_agent_dup_target(agent);
+	gint64 cost = ai_agent_get_cost_micros(agent);
+
+	json_object_set_string_member(object, "id", ai_agent_get_id(agent));
+	json_object_set_string_member(object, "state", ai_agent_state_to_string(ai_agent_get_state(agent)));
+	json_object_set_string_member(object, "target", target);
+	if (ai_agent_get_description(agent) != NULL)
+	{
+		g_autofree gchar *what = g_utf8_make_valid(ai_agent_get_description(agent), -1);
+		if (g_utf8_strlen(what, -1) > 200)
+			*g_utf8_offset_to_pointer(what, 200) = '\0';
+		json_object_set_string_member(object, "description", what);
+	}
+	if (ai_agent_get_group(agent) != NULL)
+		json_object_set_string_member(object, "group", ai_agent_get_group(agent));
+	json_object_set_int_member(object, "elapsed_ms", ai_agent_get_elapsed_ms(agent));
+	json_object_set_int_member(object, "runs", ai_agent_get_run_count(agent));
+	json_object_set_int_member(object, "turns", ai_budget_get_turns(budget));
+	json_object_set_int_member(object, "input_tokens", (gint64)ai_budget_get_input_tokens(budget));
+	json_object_set_int_member(object, "output_tokens", (gint64)ai_budget_get_output_tokens(budget));
+	/* Absent when unknown: 0 would read as free. */
+	if (cost >= 0) json_object_set_int_member(object, "cost_micros", cost);
+	if (waiting != NULL)
+		json_object_set_string_member(object, "waiting_for_approval", ai_tool_use_get_name(waiting));
+	json_object_set_boolean_member(object, "collected", collected);
+	return object;
 }
 
 /* Validate the whole input before touching shared state; failed writes are atomic. */
@@ -348,6 +388,19 @@ invoke_tool(McpServer *server, const gchar *name, JsonObject *arguments, gpointe
 		json_object_set_int_member(output, "next_offset", index);
 		json_object_set_boolean_member(output, "has_more", iter != NULL);
 	}
+	else if (g_str_equal(name, "agent_list"))
+	{
+		AiBrigade *brigade = ai_conversation_get_brigade(conversation);
+		g_autoptr(GList) agents = ai_brigade_list(brigade);
+		g_autoptr(GList) collected = ai_brigade_list_collected(brigade);
+		JsonArray *list = json_array_new();
+		GList *iter;
+		json_object_set_array_member(output, "agents", list);
+		for (iter = agents; iter != NULL; iter = iter->next)
+			json_array_add_object_element(list, agent_object(AI_AGENT(iter->data), FALSE));
+		for (iter = collected; iter != NULL; iter = iter->next)
+			json_array_add_object_element(list, agent_object(AI_AGENT(iter->data), TRUE));
+	}
 	else if (g_str_equal(name, "todo_read"))
 	{
 		JsonArray *todos = json_array_new();
@@ -373,7 +426,9 @@ invoke_tool(McpServer *server, const gchar *name, JsonObject *arguments, gpointe
 			if (g_list_length(agents) >= MCP_HOST_MAX_AGENTS)
 				return text_result("Agent limit reached (128 tracked); collect completed agents with agent_result before spawning more", TRUE);
 		}
-		if (g_str_equal(name, "agent_spawn") && !json_object_has_member(arguments, "provider"))
+		/* Another machine has its own default, and may not have ours. */
+		if (g_str_equal(name, "agent_spawn") && !json_object_has_member(arguments, "provider") &&
+		    !json_object_has_member(arguments, "machine"))
 		{
 			GObject *provider = ai_conversation_get_provider(conversation);
 			const gchar *model = AI_IS_CLI_CLIENT(provider) ? ai_cli_client_get_model(AI_CLI_CLIENT(provider)) :

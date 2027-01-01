@@ -1,0 +1,6 @@
+{"wire":1,"provider":"openai","source":"constructed","note":"from the provider's published API and the samples in tests/test-http-chat.c","model":"gpt-4o","settings":{"model":"gpt-4o"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":true}
+{"n":1,"t":1000,"kind":"request","method":"POST","path":"/v1/chat/completions","headers":{"content-type":"application/json"},"text":"*"}
+{"n":1,"t":2000,"kind":"response","status":429,"content_type":"application/json"}
+{"n":1,"t":3000,"kind":"body","text":"{\"error\":{\"message\":\"Rate limit reached for requests\",\"type\":\"requests\",\"code\":\"rate_limit_exceeded\"}}"}
+{"n":1,"t":4000,"kind":"end"}

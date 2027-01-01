@@ -12,15 +12,146 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <glib/gstdio.h>
 
 #include "core/ai-mcp-config.h"
 #include "core/ai-error.h"
+#include "core/ai-json-util.h"
 #include "core/ai-tool-endpoint-consumer.h"
 
 /* ------------------------------------------------------------------
  * Loading
  * ------------------------------------------------------------------ */
+
+/* More than any real configuration; a project's file is not ours. */
+#define MCP_CONFIG_MAX_BYTES (4 * 1024 * 1024)
+
+/*
+ * The root object of @path.  The file is opened once and judged on the
+ * descriptor, so what is checked is what is read: a fifo somebody named
+ * .mcp.json cannot block us and a device cannot feed us for ever.
+ *
+ * Returns FALSE with @error set; TRUE with @out NULL when there is no
+ * such file.
+ */
+static gboolean
+load_root(
+	const gchar  *path,
+	JsonObject  **out,
+	GError      **error
+){
+	g_autoptr(JsonParser) parser = NULL;
+	g_autoptr(GString)    text   = NULL;
+	JsonNode             *root;
+	struct stat           st;
+	gint                  fd;
+
+	*out = NULL;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0)
+	{
+		gint saved = errno;
+
+		if (saved == ENOENT || saved == ENOTDIR)
+			return TRUE;
+		g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(saved),
+		            "%s: %s", path, g_strerror(saved));
+		return FALSE;
+	}
+
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > MCP_CONFIG_MAX_BYTES)
+	{
+		close(fd);
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "%s: not a regular file of at most 4 MiB", path);
+		return FALSE;
+	}
+
+	text = g_string_new(NULL);
+	for (;;)
+	{
+		gchar  chunk[16384];
+		gssize got = read(fd, chunk, sizeof chunk);
+
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got < 0)
+		{
+			gint saved = errno;
+
+			close(fd);
+			g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(saved),
+			            "%s: %s", path, g_strerror(saved));
+			return FALSE;
+		}
+		if (got == 0)
+			break;
+		g_string_append_len(text, chunk, got);
+		if (text->len > MCP_CONFIG_MAX_BYTES)
+		{
+			close(fd);
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			            "%s: larger than 4 MiB", path);
+			return FALSE;
+		}
+	}
+	close(fd);
+
+	parser = json_parser_new();
+	if (!json_parser_load_from_data(parser, text->str, (gssize)text->len, error))
+	{
+		g_prefix_error(error, "%s: ", path);
+		return FALSE;
+	}
+
+	root = json_parser_get_root(parser);
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root) || json_node_get_object(root) == NULL)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "%s: an MCP configuration must be a JSON object", path);
+		return FALSE;
+	}
+
+	*out = json_object_ref(json_node_get_object(root));
+	return TRUE;
+}
+
+/* Copies the `mcpServers` of @holder into @merged. */
+static gboolean
+merge_section(
+	JsonObject   *holder,
+	const gchar  *path,
+	JsonObject   *merged,
+	GError      **error
+){
+	g_autoptr(GList) names = NULL;
+	JsonNode        *section;
+	JsonObject      *servers;
+	GList           *l;
+
+	section = ai_json_get_node(holder, "mcpServers");
+	if (section == NULL)
+		return TRUE;
+	if (!JSON_NODE_HOLDS_OBJECT(section) || json_node_get_object(section) == NULL)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "%s: mcpServers must be a JSON object", path);
+		return FALSE;
+	}
+
+	servers = json_node_get_object(section);
+	names = json_object_get_members(servers);
+	for (l = names; l != NULL; l = l->next)
+	{
+		const gchar *name = (const gchar *)l->data;
+
+		json_object_set_member(merged, name, json_node_copy(json_object_get_member(servers, name)));
+	}
+	return TRUE;
+}
 
 JsonObject *
 ai_mcp_config_load_servers(
@@ -32,49 +163,209 @@ ai_mcp_config_load_servers(
 
 	for (i = 0; paths != NULL && paths[i] != NULL; i++)
 	{
-		g_autoptr(JsonParser) parser = NULL;
-		g_autoptr(GList)      names  = NULL;
-		JsonNode             *root;
-		JsonNode             *section;
-		JsonObject           *servers;
-		GList                *l;
+		g_autoptr(JsonObject) root = NULL;
 
-		if (!g_file_test(paths[i], G_FILE_TEST_EXISTS))
-			continue;
-
-		parser = json_parser_new();
-		if (!json_parser_load_from_file(parser, paths[i], error))
-		{
-			g_prefix_error(error, "%s: ", paths[i]);
+		if (!load_root(paths[i], &root, error))
 			return NULL;
-		}
-
-		root = json_parser_get_root(parser);
-		if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root) || json_node_get_object(root) == NULL)
-		{
-			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			            "%s: an MCP configuration must be a JSON object", paths[i]);
+		if (root != NULL && !merge_section(root, paths[i], merged, error))
 			return NULL;
-		}
-
-		section = json_object_get_member(json_node_get_object(root), "mcpServers");
-		if (section == NULL)
-			continue;
-		if (!JSON_NODE_HOLDS_OBJECT(section) || json_node_get_object(section) == NULL)
-		{
-			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			            "%s: mcpServers must be a JSON object", paths[i]);
-			return NULL;
-		}
-
-		servers = json_node_get_object(section);
-		names = json_object_get_members(servers);
-		for (l = names; l != NULL; l = l->next)
-			json_object_set_member(merged, l->data,
-			                       json_node_copy(json_object_get_member(servers, l->data)));
 	}
 
 	return (JsonObject *)g_steal_pointer(&merged);
+}
+
+JsonObject *
+ai_mcp_config_load_project_servers(
+	const gchar  *path,
+	const gchar  *project_dir,
+	GError      **error
+){
+	g_autoptr(JsonObject) merged = json_object_new();
+	g_autoptr(JsonObject) root   = NULL;
+	JsonObject           *entry;
+
+	g_return_val_if_fail(path != NULL, NULL);
+	g_return_val_if_fail(project_dir != NULL, NULL);
+
+	if (!load_root(path, &root, error))
+		return NULL;
+
+	entry = ai_json_get_object(ai_json_get_object(root, "projects"), project_dir);
+	if (entry != NULL && !merge_section(entry, path, merged, error))
+		return NULL;
+
+	return (JsonObject *)g_steal_pointer(&merged);
+}
+
+/* ------------------------------------------------------------------
+ * Variables
+ * ------------------------------------------------------------------ */
+
+/*
+ * One pass: a value that itself contains ${...} is not expanded again, so
+ * a variable's content can never name another variable.
+ */
+static gchar *
+expand_text(
+	const gchar          *text,
+	const gchar * const  *env,
+	GError              **error
+){
+	g_autoptr(GString) out = g_string_new(NULL);
+	const gchar       *p   = text;
+
+	while (*p != '\0')
+	{
+		const gchar      *start = strstr(p, "${");
+		const gchar      *end   = start != NULL ? strchr(start, '}') : NULL;
+		const gchar      *fallback;
+		const gchar      *value;
+		g_autofree gchar *name = NULL;
+		gsize             i;
+
+		if (end == NULL)
+		{
+			g_string_append(out, p);
+			break;
+		}
+
+		g_string_append_len(out, p, start - p);
+		name = g_strndup(start + 2, (gsize)(end - start - 2));
+		p = end + 1;
+
+		fallback = strstr(name, ":-");
+		if (fallback != NULL)
+		{
+			name[fallback - name] = '\0';
+			fallback += 2;
+		}
+
+		for (i = 0; name[i] != '\0'; i++)
+			if (!g_ascii_isalnum(name[i]) && name[i] != '_')
+				break;
+		if (i == 0 || name[i] != '\0')
+		{
+			/* Not a variable name: text that happens to look like one. */
+			g_string_append_len(out, start, end + 1 - start);
+			continue;
+		}
+
+		value = g_environ_getenv((gchar **)env, name);
+		if (value == NULL || (*value == '\0' && fallback != NULL))
+			value = fallback;
+		if (value == NULL)
+		{
+			g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
+			            "the environment variable %s is not set", name);
+			return NULL;
+		}
+		g_string_append(out, value);
+	}
+
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
+/* @node with every string in it expanded; objects and arrays one deep are
+ * all the schema has, and depth is bounded by the parser anyway. */
+static JsonNode *
+expand_node(
+	JsonNode             *node,
+	const gchar * const  *env,
+	GError              **error
+){
+	if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING)
+	{
+		g_autofree gchar *text = expand_text(json_node_get_string(node), env, error);
+		JsonNode         *result;
+
+		if (text == NULL)
+			return NULL;
+		result = json_node_new(JSON_NODE_VALUE);
+		json_node_set_string(result, text);
+		return result;
+	}
+
+	if (JSON_NODE_HOLDS_ARRAY(node))
+	{
+		g_autoptr(JsonArray) out    = json_array_new();
+		JsonArray           *array  = json_node_get_array(node);
+		JsonNode            *result = NULL;
+		guint                i;
+
+		for (i = 0; i < json_array_get_length(array); i++)
+		{
+			JsonNode *item = expand_node(json_array_get_element(array, i), env, error);
+
+			if (item == NULL)
+				return NULL;
+			json_array_add_element(out, item);
+		}
+		result = json_node_new(JSON_NODE_ARRAY);
+		json_node_set_array(result, out);
+		return result;
+	}
+
+	if (JSON_NODE_HOLDS_OBJECT(node))
+	{
+		g_autoptr(JsonObject) out    = json_object_new();
+		g_autoptr(GList)      names  = json_object_get_members(json_node_get_object(node));
+		JsonNode             *result = NULL;
+		GList                *l;
+
+		for (l = names; l != NULL; l = l->next)
+		{
+			const gchar *name = (const gchar *)l->data;
+			JsonNode    *item = expand_node(json_object_get_member(json_node_get_object(node), name), env, error);
+
+			if (item == NULL)
+				return NULL;
+			json_object_set_member(out, name, item);
+		}
+		result = json_node_new(JSON_NODE_OBJECT);
+		json_node_set_object(result, out);
+		return result;
+	}
+
+	return json_node_copy(node);
+}
+
+JsonObject *
+ai_mcp_config_expand_server(
+	JsonObject           *server,
+	const gchar * const  *environ_,
+	GError              **error
+){
+	static const gchar * const fields[] = { "command", "args", "env", "url", "headers", NULL };
+	g_autoptr(JsonObject) out   = json_object_new();
+	g_autoptr(GList)      names = NULL;
+	g_auto(GStrv)         own   = NULL;
+	GList                *l;
+
+	g_return_val_if_fail(server != NULL, NULL);
+
+	if (environ_ == NULL)
+	{
+		own = g_get_environ();
+		environ_ = (const gchar * const *)own;
+	}
+
+	names = json_object_get_members(server);
+	for (l = names; l != NULL; l = l->next)
+	{
+		const gchar *name = (const gchar *)l->data;
+		JsonNode    *node = json_object_get_member(server, name);
+		JsonNode    *copy;
+
+		if (g_strv_contains(fields, name))
+			copy = expand_node(node, environ_, error);
+		else
+			copy = json_node_copy(node);
+		if (copy == NULL)
+			return NULL;
+		json_object_set_member(out, name, copy);
+	}
+
+	return (JsonObject *)g_steal_pointer(&out);
 }
 
 /* ------------------------------------------------------------------

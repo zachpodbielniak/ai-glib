@@ -1,0 +1,5 @@
+{"wire":1,"provider":"opencode","source":"constructed","note":"from docs/providers/opencode.org and tests/test-opencode-subprocess.c","model":"opencode/test-model","settings":{"model":"opencode/test-model"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"error\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"error\":{\"name\":\"APIError\",\"data\":{\"message\":\"Usage limit reached.\"}}}"}
+{"n":1,"t":3000,"kind":"exit","status":1}

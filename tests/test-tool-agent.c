@@ -1039,6 +1039,134 @@ test_a_reaped_agent_is_not_announced(void)
 	g_assert_null(ai_brigade_list(brigade));
 }
 
+static gchar *
+host_tool(AiToolUse *use, GCancellable *cancellable, GError **error,
+          gpointer user_data)
+{
+	(void)cancellable; (void)error;
+	(*(guint *)user_data)++;
+	return g_strdup(ai_tool_use_get_name(use));
+}
+
+static void
+add_host_tool(AiToolExecutor *executor, const gchar *name, guint *calls)
+{
+	g_autoptr(AiTool) tool = ai_tool_new(name, "the host's");
+
+	ai_tool_executor_register_callback(executor, tool, host_tool, calls, NULL);
+}
+
+static gint
+refuse(AiToolExecutor *executor, AiToolUse *use, gpointer user_data)
+{
+	(void)executor;
+	if (g_strcmp0(ai_tool_use_get_name(use), "mcp__b") == 0)
+		(*(guint *)user_data)++;
+	return AI_TOOL_APPROVAL_DENY;
+}
+
+/*
+ * An agent has its parent's callback tools by its own list, whenever they
+ * were registered, and never the ones that would let it spawn.
+ */
+static void
+test_host_tools_follow_the_list(void)
+{
+	g_autofree gchar         *dir = g_dir_make_tmp("ai-tool-agent-XXXXXX", NULL);
+	g_autofree gchar         *agents = g_build_filename(dir, ".claude", "agents", NULL);
+	g_autofree gchar         *file = g_build_filename(agents, "narrow.md", NULL);
+	g_autofree gchar         *claude = g_build_filename(dir, ".claude", NULL);
+	g_autoptr(AiResourceRegistry) registry = ai_resource_registry_new();
+	g_autoptr(AiBrigade)      brigade = brigade_with_worker(NULL);
+	g_autoptr(AiToolExecutor) parent = ai_tool_executor_new();
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	g_autoptr(AiAgent)        open = NULL;
+	g_autoptr(AiAgent)        narrow = NULL;
+	g_autoptr(GError)         error = NULL;
+	AiToolExecutor           *wide;
+	AiToolExecutor           *tight;
+	guint                     calls = 0;
+	guint                     asked = 0;
+
+	g_assert_cmpint(g_mkdir_with_parents(agents, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(file,
+		"---\nname: narrow\ntools: Read, mcp__b\n---\nx\n", -1, NULL));
+	ai_resource_registry_set_working_directory(registry, dir);
+	ai_resource_registry_scan(registry);
+
+	ai_tool_executor_set_brigade(parent, brigade);
+	ai_tool_executor_set_resource_registry(parent, registry);
+	add_host_tool(parent, "mcp__a", &calls);
+	add_host_tool(parent, "agent_spawn", &calls);
+
+	open = ai_tool_executor_create_agent(parent, "ollama", NULL, NULL, &error);
+	g_assert_no_error(error);
+	narrow = ai_tool_executor_create_agent(parent, "ollama", "narrow", NULL,
+	                                       &error);
+	g_assert_no_error(error);
+	wide = ai_agent_get_executor(open);
+	tight = ai_agent_get_executor(narrow);
+
+	g_assert_true(offers(wide, "mcp__a"));
+	g_assert_false(offers(wide, "agent_spawn"));
+	g_assert_false(offers(tight, "mcp__a"));
+
+	/* Loaded later, as tool_search does. */
+	add_host_tool(parent, "mcp__b", &calls);
+	add_host_tool(parent, "mcp__c", &calls);
+	add_host_tool(parent, "agent_send", &calls);
+	g_assert_true(offers(wide, "mcp__b") && offers(wide, "mcp__c"));
+	g_assert_false(offers(wide, "agent_send"));
+	g_assert_true(offers(tight, "mcp__b"));
+	g_assert_false(offers(tight, "mcp__c"));
+
+	{
+		g_autofree gchar *out = call_tool(tight, "mcp__b", "{}", &error);
+
+		g_assert_cmpstr(out, ==, "mcp__b");
+		g_assert_cmpuint(calls, ==, 1);
+	}
+
+	/* Taken away here, gone there; taken off the agent, gone for good. */
+	ai_tool_executor_unregister(parent, "mcp__c");
+	g_assert_false(offers(wide, "mcp__c"));
+	ai_tool_executor_unregister(wide, "mcp__a");
+	add_host_tool(parent, "mcp__a", &calls);
+	g_assert_false(offers(wide, "mcp__a"));
+	g_assert_true(offers(parent, "mcp__a"));
+
+	/* And it is the parent's watcher who is asked. */
+	g_signal_connect(parent, "approval-requested", G_CALLBACK(refuse), &asked);
+	ai_agent_set_provider(narrow, AI_PROVIDER(mock));
+	ai_mock_provider_push_tool_use(mock, "mcp__b", "{}");
+	ai_mock_provider_push_text(mock, "done");
+	g_assert_true(ai_brigade_start(brigade, narrow, "go", NULL));
+	while (!ai_brigade_is_settled(brigade, ai_agent_get_id(narrow)))
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(asked, ==, 1);
+	g_assert_cmpuint(calls, ==, 1);
+
+	g_unlink(file);
+	g_rmdir(agents);
+	g_rmdir(claude);
+	g_rmdir(dir);
+}
+
+/* A group outside ALL can still be asked for by property. */
+static void
+test_features_beyond_all(void)
+{
+	g_autoptr(AiToolExecutor) executor = ai_tool_executor_new();
+	guint                     wanted = AI_TOOL_FEATURE_ALL | (1u << 8);
+	guint                     got = 0;
+
+	g_object_get(executor, "features", &got, NULL);
+	g_assert_cmpuint(got, ==, AI_TOOL_FEATURE_ALL);
+	g_object_set(executor, "features", wanted, NULL);
+	g_object_get(executor, "features", &got, NULL);
+	g_assert_cmpuint(got, ==, wanted);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1110,6 +1238,11 @@ main(int argc, char *argv[])
 	                test_the_model_is_told_when_an_agent_finishes);
 	g_test_add_func("/ai-glib/agent-tools/reaped-not-announced",
 	                test_a_reaped_agent_is_not_announced);
+
+	g_test_add_func("/ai-glib/agent-tools/host-tools-follow-the-list",
+	                test_host_tools_follow_the_list);
+	g_test_add_func("/ai-glib/agent-tools/features-beyond-all",
+	                test_features_beyond_all);
 
 	return g_test_run();
 }

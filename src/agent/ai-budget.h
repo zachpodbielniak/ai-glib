@@ -62,6 +62,7 @@ void ai_budget_add_usage (AiBudget *self, guint64 in_tokens,
                           guint64 out_tokens, gint64 cost_micros);
 void ai_budget_add_turn  (AiBudget *self);
 void ai_budget_start     (AiBudget *self);
+void ai_budget_stop      (AiBudget *self);
 
 guint64 ai_budget_get_input_tokens  (const AiBudget *self);
 guint64 ai_budget_get_output_tokens (const AiBudget *self);

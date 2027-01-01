@@ -1,0 +1,56 @@
+# grok-build, constructed
+
+## events of turn 1
+thinking-delta "Run make."
+text-delta "Build"
+text-delta "ing."
+tool-started id=c1 name=run_terminal_command input={}
+tool-input-delta id=- "{\"command\":"
+tool-input-delta id=- "\"make\"}"
+tool-started id=c1 name=run_terminal_command input={"command":"make"}
+tool-finished id=c1 error=no "built"
+text-delta "It builds."
+usage in=21 out=9 cost=2000
+stream-end
+
+## response of turn 1
+stop end_turn
+model "grok-4.7"
+id ""
+usage in=21 out=9
+cost turn=2000 session=-1
+block AiTextContent
+block AiTextContent
+text "Building.\nIt builds."
+
+## sent
+$ 1
+  --prompt-file
+  /dev/stdin
+  --output-format
+  streaming-messages-json
+  --include-partial-messages
+  --model
+  grok-4.7
+  --verbatim
+  --background-wait-timeout
+  1800
+  --reasoning-effort
+  medium
+> 1
+  Build it
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> Build it
+
+✳ thinking ›
+
+Building.
+
+Ran make ›
+
+It builds.
+
+21 in / 9 out  $0.0020

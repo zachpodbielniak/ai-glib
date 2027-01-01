@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "core/ai-cli-steer-private.h"
+#include "core/ai-wire-log-private.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-steerable-private.h"
 
@@ -283,6 +284,8 @@ channel_close_input(AiCliSteerChannel *channel)
     if (channel->input == NULL)
         return;
 
+    ai_wire_stdin_eof(channel->input);
+
     /* EOF is what tells the CLI the conversation is over. */
     g_output_stream_close(channel->input, NULL, NULL);
     g_clear_object(&channel->input);
@@ -502,6 +505,8 @@ channel_pump(AiCliSteerChannel *channel)
         return;
 
     channel->writing = TRUE;
+    if (write->offset == 0)
+        ai_wire_stdin(channel->input, write->data);
 
     /*
      * Pipes may accept only PIPE_BUF bytes without blocking, and a larger

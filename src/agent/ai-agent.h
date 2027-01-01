@@ -19,7 +19,11 @@
 #include "core/ai-provider.h"
 #include "convenience/ai-tool-executor.h"
 #include "agent/ai-agent-enums.h"
+#include "agent/ai-agent-isolation.h"
+#include "agent/ai-agent-worker.h"
 #include "agent/ai-budget.h"
+#include "core/ai-event.h"
+#include "view/ai-transcript.h"
 
 G_BEGIN_DECLS
 
@@ -101,9 +105,10 @@ const gchar *ai_agent_get_description (AiAgent *self);
  *
  * How long the run has been going, or how long it took.
  *
- * Measured from the move to %AI_AGENT_STATE_RUNNING and frozen on
- * entering a terminal state, so a finished agent keeps reporting what it
- * cost rather than counting up forever after nobody is watching.
+ * Measured from the move to %AI_AGENT_STATE_RUNNING and frozen when the
+ * agent stops, so a finished agent keeps reporting what it cost rather
+ * than counting up forever after nobody is watching.  A follow-up adds to
+ * it; the time in between does not count.
  *
  * Returns: milliseconds, or 0 if the agent never started.
  */
@@ -166,5 +171,48 @@ void ai_agent_set_result (AiAgent *self, const gchar *result);
 const GError *ai_agent_get_error (AiAgent *self);
 
 void ai_agent_take_error (AiAgent *self, GError *error);
+
+/* What it was told and what it said. */
+void          ai_agent_begin_run         (AiAgent *self, const gchar *prompt);
+void          ai_agent_publish_event     (AiAgent *self, AiEvent *event);
+GList        *ai_agent_get_history       (AiAgent *self);
+AiTranscript *ai_agent_get_transcript    (AiAgent *self);
+guint         ai_agent_get_run_count     (AiAgent *self);
+AiToolUse    *ai_agent_get_pending_approval (AiAgent *self);
+
+/* What it runs on, and where. */
+void          ai_agent_set_provider_name (AiAgent *self, const gchar *name);
+gchar        *ai_agent_dup_provider_name (AiAgent *self);
+gchar        *ai_agent_dup_target        (AiAgent *self);
+gchar        *ai_agent_dup_session_id    (AiAgent *self);
+void          ai_agent_set_working_directory (AiAgent *self, const gchar *path);
+const gchar  *ai_agent_get_working_directory (AiAgent *self);
+const gchar  *ai_agent_get_run_directory (AiAgent *self);
+void          ai_agent_set_project       (AiAgent *self, const gchar *project);
+const gchar  *ai_agent_get_project       (AiAgent *self);
+void          ai_agent_set_worker        (AiAgent *self, AiAgentWorker *worker);
+AiAgentWorker *ai_agent_get_worker       (AiAgent *self);
+void          ai_agent_set_machine       (AiAgent *self, const gchar *machine);
+const gchar  *ai_agent_get_machine       (AiAgent *self);
+void          ai_agent_set_isolation     (AiAgent *self,
+                                          AiAgentIsolation *isolation);
+AiAgentIsolation *ai_agent_get_isolation (AiAgent *self);
+void          ai_agent_set_isolated      (AiAgent *self, gboolean isolated);
+gboolean      ai_agent_get_isolated      (AiAgent *self);
+const gchar  *ai_agent_get_group         (AiAgent *self);
+
+/* What it cost and changed. */
+gint64        ai_agent_get_cost_micros   (AiAgent *self);
+gboolean      ai_agent_get_diffstat      (AiAgent *self, guint *out_files,
+                                          guint *out_added,
+                                          guint *out_removed);
+
+/* Typed results. */
+gboolean      ai_agent_set_output_schema (AiAgent *self, const gchar *schema,
+                                          GError **error);
+const gchar  *ai_agent_get_output_schema (AiAgent *self);
+gboolean      ai_agent_submit_output     (AiAgent *self, const gchar *json,
+                                          GError **error);
+const gchar  *ai_agent_get_output        (AiAgent *self);
 
 G_END_DECLS

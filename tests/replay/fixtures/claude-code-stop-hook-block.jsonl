@@ -1,0 +1,13 @@
+{"wire":1,"provider":"claude-code","source":"captured","note":"stdout recorded from Claude Code and sanitised (commit 0388125); stdin and exit added when it became a wire fixture","model":"claude-sonnet-5","settings":{"model":"claude-sonnet-5"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-stop-hook\"}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Yellow.\"}]}}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Stop hook feedback:\\nStop gate: reply with just the word ok to confirm.\"}]}}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"type\":\"system\",\"subtype\":\"notification\"}"}
+{"n":1,"t":6000,"kind":"stdout","text":"{\"type\":\"system\",\"subtype\":\"thinking_tokens\"}"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"type\":\"system\",\"subtype\":\"thinking_tokens\"}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"}]}}"}
+{"n":1,"t":9000,"kind":"stdout","text":"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}"}
+{"n":1,"t":10000,"kind":"stdout","text":"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"stop_reason\":\"end_turn\",\"num_turns\":2,\"session_id\":\"s-stop-hook\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"}
+{"n":1,"t":11000,"kind":"exit","status":0}

@@ -61,6 +61,14 @@ updates:
   upstream: origin/master  # REMOTE/BRANCH; default: the branch's upstream
   source-dir: /home/me/src/ai-glib
   run-tests: false
+
+# Keys (ai-tui, ai-gui); see keys.org
+ui:
+  keymap: doom             # none (default), doom, emacs, vim
+  which-key-delay: 0       # ms before the keys that may follow are listed
+  bindings:
+    - "C-c t = next-theme"
+    - "normal: g r = retry"
 #+end_src
 
 All keys are optional. Missing keys are skipped (fall through to env vars / defaults).
@@ -211,6 +219,21 @@ file, as for every other key. =AI_GLIB_NO_UPDATE_CHECK= turns background
 checks off regardless, =AI_GLIB_SOURCE_DIR= overrides =source-dir=, and
 =AI_GLIB_UPDATE_MAKE= names the =make= to run. See
 [[file:updating.org][Versions and self-update]].
+
+** Keys
+=ui.keymap= (=none=, =doom=, =emacs= or =vim=), =ui.bindings= (a list of =SEQUENCE = ACTION=) and =ui.which-key-delay= (0 to 60000 milliseconds) style the keys of ai-tui and ai-gui; [[file:keys.org][keys.org]] has the tables. They are one person's habit wherever they type, so unlike the default provider and model an application /does/ inherit them: =apps.ai-tui.ui.keymap= and =apps.ai-tui.ui.which-key-delay= replace the shared value, and =apps.ai-tui.ui.bindings= are added after the shared ones and win. Between files, a later file's =bindings= list replaces an earlier file's.
+
+A profile that is not one of the four, a delay that is not a number, or an entry that is not a binding refuses the whole file, as for every other key, and the entry is named in the log. An action's name is only checked for its form.
+
+| Function | What it reads or writes |
+|----------+-------------------------|
+| =ai_config_get_keymap(config, app)= | the profile; =app= NULL: the shared one |
+| =ai_config_dup_bindings(config, app)= | the entries, shared then the application's |
+| =ai_config_get_which_key_delay(config, app)= | milliseconds |
+| =ai_config_save_keymap(config, app, keymap, &error)= | writes only that key to the user's file |
+| =ai_config_save_bindings(config, app, lines, &error)= | writes that section's whole list |
+
+The properties =keymap=, =bindings= and =which-key-delay= are the shared section. Saving keeps the rest of the file, but comments and formatting go, as with =ai_config_save_defaults()=. The save functions block on the disk.
 
 ** Validation
 Validate configuration before making requests:

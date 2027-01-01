@@ -8,6 +8,7 @@
  */
 
 #include "agent/ai-budget.h"
+#include "agent/ai-agent-private.h"
 
 struct _AiBudget
 {
@@ -22,6 +23,7 @@ struct _AiBudget
     guint   turns;
     gint64  cost_micros;
     gint64  started_us;
+    gint64  banked_us;     /* spent by clocks already stopped */
 };
 
 G_DEFINE_BOXED_TYPE (AiBudget, ai_budget, ai_budget_copy, ai_budget_free)
@@ -83,6 +85,37 @@ ai_budget_start (AiBudget *self)
     self->started_us = g_get_monotonic_time();
 }
 
+/**
+ * ai_budget_stop:
+ * @self: an #AiBudget
+ *
+ * Stops the clock and keeps what it read.  A later ai_budget_start() adds
+ * to that, so an agent asked a second thing is charged for the time it
+ * worked and not for the time it sat waiting to be asked.
+ */
+void
+ai_budget_stop (AiBudget *self)
+{
+    g_return_if_fail(self != NULL);
+    if (self->started_us == 0) return;
+    self->banked_us += g_get_monotonic_time() - self->started_us;
+    self->started_us = 0;
+}
+
+void
+ai_budget_restore_internal (AiBudget *self, guint turns, guint64 in_tokens,
+                            guint64 out_tokens, gint64 cost_micros,
+                            gint64 elapsed_ms)
+{
+    g_return_if_fail(self != NULL);
+    self->turns = turns;
+    self->input_tokens = in_tokens;
+    self->output_tokens = out_tokens;
+    self->cost_micros = cost_micros;
+    self->banked_us = elapsed_ms * 1000;
+    self->started_us = 0;
+}
+
 void
 ai_budget_add_usage (AiBudget *self, guint64 in_tokens,
                      guint64 out_tokens, gint64 cost_micros)
@@ -104,8 +137,9 @@ gint64
 ai_budget_get_elapsed_ms (const AiBudget *self)
 {
     g_return_val_if_fail(self != NULL, 0);
-    if (self->started_us == 0) return 0;
-    return (g_get_monotonic_time() - self->started_us) / 1000;
+    return (self->banked_us + (self->started_us != 0
+                               ? g_get_monotonic_time() - self->started_us
+                               : 0)) / 1000;
 }
 
 /* Zero means unlimited for that dimension, which is why every test is

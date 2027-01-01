@@ -1,0 +1,12 @@
+{"wire":1,"provider":"antigravity","source":"constructed","note":"from docs/providers/antigravity.org and tests/test-antigravity-client.c","model":"gemini-3.7-flash-high","settings":{"model":"gemini-3.7-flash-high"}}
+{"t":0,"kind":"turn","text":"Say hi with echo","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"event\":\"init\",\"conversation_id\":\"c3b66b04\",\"init\":{\"cwd\":\"/work\"}}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"thinking_delta\":\"One command.\"}}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"Run\"}}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"ning it.\"}}"}
+{"n":1,"t":6000,"kind":"stdout","text":"{\"event\":\"step_update\",\"step_update\":{\"step_index\":2,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"echo hi\"}}}}"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"event\":\"step_update\",\"step_update\":{\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"echo hi\"},\"output\":\"hi\\n\"}}}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"event\":\"step_update\",\"step_update\":{\"step_index\":3,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"It said hi.\"}}"}
+{"n":1,"t":9000,"kind":"stdout","text":"{\"event\":\"result\",\"result\":{\"conversation_id\":\"c3b66b04\",\"status\":\"SUCCESS\",\"response\":\"Running it.It said hi.\",\"usage\":{\"input_tokens\":5,\"output_tokens\":8}}}"}
+{"n":1,"t":10000,"kind":"exit","status":0}

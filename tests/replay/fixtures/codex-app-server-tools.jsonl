@@ -1,0 +1,19 @@
+{"wire":1,"provider":"codex-cli","source":"constructed","note":"from openai/codex rust-v0.169.0's published app-server protocol, as tests/test-codex-app-server.c has it","model":"gpt-6-astra","settings":{"transport":"app-server","model":"gpt-6-astra"}}
+{"t":0,"kind":"turn","text":"List the files","stream":true}
+{"n":1,"t":1000,"kind":"stdin","text":"*"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"id\":1,\"result\":{\"userAgent\":\"codex/0\",\"codexHome\":\"/home/user/.codex\",\"platformFamily\":\"unix\",\"platformOs\":\"linux\"}}"}
+{"n":1,"t":3000,"kind":"stdin","text":"*"}
+{"n":1,"t":4000,"kind":"stdin","text":"*"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"id\":2,\"result\":{\"thread\":{\"id\":\"thr-1\",\"items\":[]},\"model\":\"gpt-6-astra\",\"modelProvider\":\"openai\",\"cwd\":\"/work\",\"approvalPolicy\":\"never\",\"approvalsReviewer\":\"user\",\"sandbox\":{\"type\":\"readOnly\"}}}"}
+{"n":1,"t":6000,"kind":"stdin","text":"*"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"id\":3,\"result\":{\"turn\":{\"id\":\"turn-1\",\"items\":[],\"status\":\"inProgress\"}}}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"turn-1\",\"items\":[],\"status\":\"inProgress\"}}}"}
+{"n":1,"t":9000,"kind":"stdout","text":"{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"turn-1\",\"startedAtMs\":1,\"item\":{\"type\":\"commandExecution\",\"id\":\"cmd-1\",\"command\":\"ls\",\"cwd\":\"/work\",\"status\":\"inProgress\",\"commandActions\":[]}}}"}
+{"n":1,"t":10000,"kind":"stdout","text":"{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"turn-1\",\"completedAtMs\":2,\"item\":{\"type\":\"commandExecution\",\"id\":\"cmd-1\",\"command\":\"ls\",\"cwd\":\"/work\",\"status\":\"completed\",\"commandActions\":[],\"aggregatedOutput\":\"a.txt\\n\",\"exitCode\":0}}}"}
+{"n":1,"t":11000,"kind":"stdout","text":"{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"turn-1\",\"itemId\":\"msg-1\",\"delta\":\"One \"}}"}
+{"n":1,"t":12000,"kind":"stdout","text":"{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"turn-1\",\"itemId\":\"msg-1\",\"delta\":\"file.\"}}"}
+{"n":1,"t":13000,"kind":"stdout","text":"{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"turn-1\",\"completedAtMs\":3,\"item\":{\"type\":\"agentMessage\",\"id\":\"msg-1\",\"text\":\"One file.\"}}}"}
+{"n":1,"t":14000,"kind":"stdout","text":"{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"turn-1\",\"tokenUsage\":{\"last\":{\"inputTokens\":50,\"outputTokens\":7,\"cachedInputTokens\":40,\"reasoningOutputTokens\":0,\"totalTokens\":57},\"total\":{\"inputTokens\":50,\"outputTokens\":7,\"cachedInputTokens\":40,\"reasoningOutputTokens\":0,\"totalTokens\":57}}}}"}
+{"n":1,"t":15000,"kind":"stdout","text":"{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"turn-1\",\"items\":[],\"status\":\"completed\"}}}"}
+{"n":1,"t":16000,"kind":"stdin-eof"}
+{"n":1,"t":17000,"kind":"exit","status":0}
