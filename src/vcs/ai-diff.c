@@ -491,7 +491,7 @@ body_from_texts(const gchar *old_text, gsize old_length, const gchar *new_text, 
 		{
 			guint gap = 0;
 
-			while (i < a->len && in_a[i])
+			while (i < a->len && in_a[i] && body->lines->len < limits->max_lines)
 			{
 				const Piece *piece = &g_array_index(a, Piece, i++);
 
@@ -499,7 +499,7 @@ body_from_texts(const gchar *old_text, gsize old_length, const gchar *new_text, 
 					piece->no_newline;
 				hunk->old_count++;
 			}
-			while (j < b->len && in_b[j])
+			while (j < b->len && in_b[j] && body->lines->len < limits->max_lines)
 			{
 				const Piece *piece = &g_array_index(b, Piece, j++);
 

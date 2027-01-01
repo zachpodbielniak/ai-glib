@@ -672,12 +672,33 @@ write_git_tree(Scan *scan, GError **error)
 	own_path = g_canonicalize_filename(own, scan->repo->root);
 	if (g_file_test(own_path, G_FILE_TEST_EXISTS))
 	{
-		g_autoptr(GBytes) copy = ai_vcs_read_regular(AT_FDCWD, own_path, G_MAXINT32, error);
+		g_autoptr(GBytes) copy = NULL;
+		const gchar *bytes;
+		struct timespec times[2];
+		struct stat st;
 		gsize length = 0;
-		const gchar *bytes = copy != NULL ? g_bytes_get_data(copy, &length) : NULL;
 
-		if (copy == NULL || !g_file_set_contents_full(index, bytes, (gssize)length, G_FILE_SET_CONTENTS_NONE, 0600, error))
+		/* Git tells a file that was written in the same instant as the index
+		 * from an unchanged one by the index file's own time. A copy dated
+		 * now would hide such an edit, so it keeps the original's date,
+		 * read before the contents: too old is safe, too new is not. */
+		if (stat(own_path, &st) != 0 || (copy = ai_vcs_read_regular(AT_FDCWD, own_path, G_MAXINT32, error)) == NULL)
+		{
+			if (error != NULL && *error == NULL)
+				g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno), "Cannot read the index");
 			return NULL;
+		}
+		bytes = g_bytes_get_data(copy, &length);
+		if (!g_file_set_contents_full(index, bytes, (gssize)length, G_FILE_SET_CONTENTS_NONE, 0600, error))
+			return NULL;
+		times[0] = st.st_mtim;
+		times[1] = st.st_mtim;
+		if (utimensat(AT_FDCWD, index, times, 0) != 0)
+		{
+			g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno), "Cannot date the index copy");
+			remove_index(index);
+			return NULL;
+		}
 	}
 	for (i = 0; i < scan->gone->len; i++)
 		append_index_info(gone, "0", ai_vcs_repo_zero_oid(scan->repo), g_ptr_array_index(scan->gone, i));
