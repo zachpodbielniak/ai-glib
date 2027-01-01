@@ -1,0 +1,58 @@
+# pi, constructed
+
+## events of turn 1
+stream-start
+thinking-delta "Read it."
+text-delta "Look"
+text-delta "ing."
+tool-started id=tc1 name=read input={"path":"Makefile"}
+tool-started id=tc2 name=find input={"pattern":"*.mk"}
+tool-finished id=tc1 error=no "all: app"
+tool-finished id=tc2 error=no "rules.mk"
+usage in=30 out=12 cost=1000
+status "Pi is retrying: 529 overloaded_error"
+stream-start
+text-delta "One target"
+text-delta ", app."
+usage in=75 out=20 cost=3000
+stream-end
+
+## response of turn 1
+stop end_turn
+model "anthropic/claude-sonnet-5-6"
+id ""
+usage in=75 out=20
+cost turn=3000 session=-1
+block AiTextContent
+block AiTextContent
+text "Looking.\nOne target, app."
+
+## sent
+$ 1
+  --mode
+  json
+  --model
+  anthropic/claude-sonnet-5-6
+  --thinking
+  medium
+> 1
+  What is in the Makefile?
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> What is in the Makefile?
+
+✳ thinking ›
+
+Looking.
+
+Read Makefile, searched *.mk ›
+
+30 in / 12 out  $0.0010
+
+○ Pi is retrying: 529 overloaded_error
+
+One target, app.
+
+75 in / 20 out  $0.0030
