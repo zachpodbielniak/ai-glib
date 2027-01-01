@@ -37,6 +37,7 @@ endif
 ifndef __MIXED
 
 include config.mk
+include src/store/sqlite.mk
 
 # Make `make` (no args) build everything. Without this, the first target
 # defined by include rules.mk ($(OUTDIR):) would become the default goal.
@@ -479,7 +480,7 @@ $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in config.mk
 	     -e 's|@LIBDIR@|$(LIBDIR)|g' \
 	     -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|g' \
 	     -e 's|@VERSION@|$(VERSION)|g' \
-	     -e 's|@REQUIRES_PRIVATE@|$(if $(filter 1,$(HAVE_ONNXRUNTIME)),$(ONNXRUNTIME_DEPS))|g' \
+	     -e 's|@REQUIRES_PRIVATE@|$(if $(filter 1,$(HAVE_ONNXRUNTIME)),$(ONNXRUNTIME_DEPS)) $(if $(filter 1,$(HAVE_SQLITE)),$(SQLITE_DEPS))|g' \
 	     $< > $@
 
 # Tests
