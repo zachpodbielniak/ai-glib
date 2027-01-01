@@ -90,7 +90,10 @@ test_layout(VcsFixture *f, gconstpointer data)
 	g_assert_no_error(error);
 	g_assert_cmpuint(g_list_length(list), ==, 3);
 	g_assert_true(ai_worktree_get_is_main(list->data));
+	/* Git lists them in no order that means anything. */
 	item = list->next->data;
+	if (!g_str_equal(ai_worktree_get_path(item), expected))
+		item = list->next->next->data;
 	g_assert_true(ai_worktree_get_is_managed(item));
 	g_assert_cmpstr(ai_worktree_get_session(item), ==, "s1");
 
