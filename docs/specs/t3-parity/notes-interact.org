@@ -71,6 +71,7 @@ ai-tui's existing approval of local tools still works and is asked first; anythi
 ** New blocks and events
 - =AiViewPlanBlock= (=AI_VIEW_BLOCK_PLAN=): =get_plan()=, =get_state()=. Needs a row in ai-gui's =BLOCK_STYLES= and a name in =block_kind_name()= (ai-gui-session.c), and to be restored as text. =ai_plan_to_markdown()= is the copy and save text.
 - Live output: =AiViewToolBlock= draws the last lines of a running call by itself, with =show-previews= or when expanded. =ai_tool_call_get_live_output()= for a pane of your own; it changes with =::block-changed=.
+- =AiConversation::event= does not repeat the executor's =TOOL_STARTED= and =TOOL_FINISHED=: listen to =ai_conversation_get_executor()= for those, as the voice worker does. Live output is on both.
 - A conversation now shows the results of its own local tools. Before, the executor's events never reached the transcript, so a local call stayed "waiting for output".
 
 ** Managing approvals

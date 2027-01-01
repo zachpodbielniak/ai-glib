@@ -545,9 +545,16 @@ describe_tool_call(AiToolUse *tool_use)
 static void
 fold_event(
     AiConversation *self,
-    AiEvent        *event
+    AiEvent        *event,
+    gboolean        from_provider
 ){
-    ai_event_source_emit(AI_EVENT_SOURCE(self), event);
+    /*
+     * Everything the provider says is said again here.  Of what the
+     * executor says only live output is: a host that wants a local tool's
+     * start and result listens to the executor, and would get both twice.
+     */
+    if (from_provider || ai_event_get_kind(event) == AI_EVENT_TOOL_OUTPUT_DELTA)
+        ai_event_source_emit(AI_EVENT_SOURCE(self), event);
 
     switch (ai_event_get_kind(event))
     {
@@ -718,7 +725,7 @@ on_event(
 ){
     (void)source;
 
-    fold_event(AI_CONVERSATION(user_data), event);
+    fold_event(AI_CONVERSATION(user_data), event, TRUE);
 }
 
 /*
@@ -738,7 +745,7 @@ on_executor_event(
         return;
     if (kind == AI_EVENT_TOOL_STARTED || kind == AI_EVENT_TOOL_OUTPUT_DELTA ||
         kind == AI_EVENT_TOOL_FINISHED)
-        fold_event(AI_CONVERSATION(user_data), event);
+        fold_event(AI_CONVERSATION(user_data), event, FALSE);
 }
 
 /* ================================================================
