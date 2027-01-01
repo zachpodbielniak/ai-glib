@@ -224,6 +224,9 @@ gpointer ai_vcs_run_finish(
 	GError       **error
 );
 
+/* What ai_vcs_run_async() was given as @data, in the finish function. */
+gpointer ai_vcs_result_data(GAsyncResult *result);
+
 /* For lists, where an empty answer is NULL and not an error. */
 typedef struct
 {

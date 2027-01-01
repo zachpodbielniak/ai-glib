@@ -1089,6 +1089,12 @@ ai_vcs_run_finish(
 	return g_task_propagate_pointer(G_TASK(result), error);
 }
 
+gpointer
+ai_vcs_result_data(GAsyncResult *result)
+{
+	return ((Job *)g_task_get_task_data(G_TASK(result)))->data;
+}
+
 AiVcsList *
 ai_vcs_list_new(GList *list)
 {
