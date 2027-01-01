@@ -21,7 +21,7 @@ Close gaps 1-66 from the comparison with t3code, and give ai-tui and ai-gui latt
 - t3code (=~/source/public/t3code=, MIT, read-only) is a reference for behaviour. Write original C; do not copy text or code from it. lattice (=~/source/projects/lattice=, AGPL, same author, read-only) may be ported.
 - Honest limits: anything that needs a service, a login or a program that is not on this machine is tested with a stub and said so in the notes. Never make a paid or authenticated model call, never log in, never post to a forge.
 - Tests sandbox =HOME=, =XDG_*= and the working directory, bind loopback only, and never read real user state.
-- The machine is shared and busy: =nice make -j6=. While working, run the tests you touched; before you finish run =make -j6 all tests= and =make test-parallel= once (a lock makes suites take turns), and =ASAN=1= on your own new tests in a separate build directory copy or with =make DEBUG=1 ASAN=1=.
+- The machine is shared and busy: =nice -n 15 make -j4=. While working, run the tests you touched; before you finish run =nice -n 15 make -j4 all tests= and =nice -n 15 make test-parallel= once (a lock makes suites take turns), and =ASAN=1= on your own new tests in a separate build directory copy or with =make DEBUG=1 ASAN=1=.
 - Finish with a commit, a clean =git status=, and a short report: what works, what was tested, what is missing.
 
 * Shared vocabulary

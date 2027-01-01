@@ -197,7 +197,11 @@ work_title_thread(GTask *task, gpointer source, gpointer data, GCancellable *can
 	{
 		const gchar *rename[] = {"rename-window", "-t", values[0], name, NULL};
 		const gchar *remember[] = {"set-option", "-w", "-t", values[0], "@ai_last", *best ? name : "", NULL};
-		g_autofree gchar *a = g_strcmp0(name, values[1]) != 0 ? work_tmux(job->socket, rename) : NULL;
+		/* The first write always renames: tmux's automatic-rename was still on
+		 * when the name was read, so it may have changed since.  Left alone,
+		 * that change would look like the user's own rename ever after. */
+		g_autofree gchar *a = g_strcmp0(name, values[1]) != 0 || (!*values[2] && *best) ?
+			work_tmux(job->socket, rename) : NULL;
 		g_autofree gchar *b = work_tmux(job->socket, remember);
 		if (!*best && *values[2])
 		{
