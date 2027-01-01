@@ -634,6 +634,12 @@ test: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
 
+# Write tests/replay/golden/ again from what the providers do now.  Never
+# part of a test run: read the diff before committing it.
+.PHONY: replay-update
+replay-update: $(OUTDIR)/tests/test-replay
+	AI_REPLAY_UPDATE=1 $(OUTDIR)/tests/test-replay -p /replay/golden
+
 # The newest heading in CHANGELOG.org must name the version in config.mk.
 # Catches a bump without its entry, and an entry without its bump.
 .PHONY: test-version

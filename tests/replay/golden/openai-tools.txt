@@ -1,0 +1,30 @@
+# openai, constructed
+
+## events of turn 1
+stream-start
+text-delta ""
+text-delta "Let me "
+text-delta "look."
+usage in=9 out=5 cost=-1
+stream-end
+
+## response of turn 1
+stop tool_use
+model "m"
+id "chatcmpl-1"
+usage in=9 out=5
+cost turn=-1 session=-1
+block AiTextContent
+block AiToolUse
+tool call_1 get_weather {"city":"Oslo"}
+text "Let me look."
+
+## sent
+POST /v1/chat/completions {"model":"gpt-4o","max_tokens":1024,"messages":[{"role":"user","content":"What is the weather in Oslo?"}],"stream":true,"stream_options":{"include_usage":true}}
+
+## transcript
+> What is the weather in Oslo?
+
+Let me look.
+
+9 in / 5 out

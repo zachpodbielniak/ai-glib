@@ -105,7 +105,7 @@ static const WireRule wire_rules[] = {
 	{ "\\b(?:sk|pk|rk|xai|gsk|hf|tgp|npm|r8)[-_][A-Za-z0-9_-]{16,}", 0, REDACTED },
 	{ "\\bgh[pousr]_[A-Za-z0-9]{20,}", 0, REDACTED },
 	{ "\\bgithub_pat_\\w{20,}", 0, REDACTED },
-	{ "\\bgl[a-z]{2,4}-[\\w-]{16,}", 0, REDACTED },
+	{ "\\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent)-[\\w-]{16,}", 0, REDACTED },
 	{ "\\bAIza[\\w-]{30,}", 0, REDACTED },
 	{ "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", 0, REDACTED },
 	{ "\\bxox[abeoprs]-[\\w-]{10,}", 0, REDACTED },
@@ -1728,7 +1728,12 @@ wire_push_response(WireExchange *exchange, SoupMessage *message)
 {
 	JsonObject *fields = json_object_new();
 
+	const gchar *type = soup_message_headers_get_one(
+		soup_message_get_response_headers(message), "Content-Type");
+
 	json_object_set_int_member(fields, "status", soup_message_get_status(message));
+	if (type != NULL)
+		json_object_set_string_member(fields, "content_type", type);
 	json_object_set_object_member(fields, "headers",
 		wire_headers(soup_message_get_response_headers(message)));
 	wire_push(exchange->recorder, exchange, AI_WIRE_RESPONSE, -1, NULL, fields, FALSE);

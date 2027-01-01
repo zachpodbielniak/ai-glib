@@ -1,0 +1,46 @@
+# claude-code, constructed
+
+## events of turn 1
+status "claude: init"
+text-delta "Hello there, friend, nice day."
+text-delta "\n\nGreetings, good morning, have a lovely day."
+text-delta "\n\nWarm wishes to you today."
+usage in=1 out=1 cost=-1
+stream-end
+
+## response of turn 1
+stop end_turn
+model "claude-sonnet-5"
+id ""
+usage in=1 out=1
+cost turn=-1 session=-1
+block AiTextContent
+text "Hello there, friend, nice day.\n\nGreetings, good morning, have a lovely day.\n\nWarm wishes to you today."
+
+## sent
+$ 1
+  --print
+  --output-format
+  stream-json
+  --verbose
+  --model
+  claude-sonnet-5
+  --effort
+  medium
+> 1
+  Say hello
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> Say hello
+
+○ claude: init
+
+Hello there, friend, nice day.
+
+Greetings, good morning, have a lovely day.
+
+Warm wishes to you today.
+
+1 in / 1 out

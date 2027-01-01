@@ -1,0 +1,11 @@
+{"wire":1,"provider":"opencode","source":"constructed","note":"from docs/providers/opencode.org and tests/test-opencode-subprocess.c","model":"opencode/test-model","settings":{"model":"opencode/test-model"}}
+{"t":0,"kind":"turn","text":"List the files","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"step_start\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"type\":\"step-start\"}}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"type\":\"text\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"type\":\"text\",\"text\":\"Looking.\"}}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"type\":\"tool_use\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"prt_1\",\"callID\":\"call_1\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"ls\"},\"output\":\"a.txt\\n\"}}}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"type\":\"step_finish\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"reason\":\"tool-calls\",\"tokens\":{\"input\":10,\"output\":4},\"cost\":0.001}}"}
+{"n":1,"t":6000,"kind":"stdout","text":"{\"type\":\"step_start\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"type\":\"step-start\"}}"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"type\":\"text\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"type\":\"text\",\"text\":\"One file: a.txt.\"}}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"type\":\"step_finish\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"reason\":\"stop\",\"tokens\":{\"input\":20,\"output\":6},\"cost\":0.002}}"}
+{"n":1,"t":9000,"kind":"exit","status":0}
