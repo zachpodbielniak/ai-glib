@@ -130,6 +130,12 @@
 #include "agent/ai-local-worker.h"
 #include "agent/ai-mock-provider.h"
 
+/* MCP servers as tools, their apps, and pages an agent made */
+#include "mcp/ai-mcp-types.h"
+#include "mcp/ai-mcp-app.h"
+#include "mcp/ai-mcp-tools.h"
+#include "mcp/ai-html-render.h"
+
 /* Harness layer - commands, skills and agents on disk */
 #include "harness/ai-work-session.h"
 #include "harness/ai-project.h"

@@ -10,6 +10,7 @@
 #include "config.h"
 
 #include "model/ai-tool.h"
+#include "core/ai-json-util.h"
 
 /*
  * Structure for storing parameter information.
@@ -35,6 +36,7 @@ struct _AiTool
     gchar *description;
     GList *parameters;      /* List of AiToolParameter */
     GList *required_params; /* List of required parameter names (borrowed) */
+    JsonNode *input_schema; /* a whole schema, used instead of parameters */
 };
 
 G_DEFINE_TYPE(AiTool, ai_tool, G_TYPE_OBJECT)
@@ -80,6 +82,7 @@ ai_tool_finalize(GObject *object)
     g_clear_pointer(&self->description, g_free);
     g_list_free_full(self->parameters, (GDestroyNotify)ai_tool_parameter_free);
     g_list_free(self->required_params);
+    g_clear_pointer(&self->input_schema, json_node_unref);
 
     G_OBJECT_CLASS(ai_tool_parent_class)->finalize(object);
 }
@@ -379,10 +382,140 @@ ai_tool_add_array_parameter(
 }
 
 /**
+ * ai_tool_set_input_schema:
+ * @self: an #AiTool
+ * @schema: (nullable): a JSON Schema object, or %NULL to go back to the
+ *   parameters added one at a time
+ *
+ * Gives the tool a complete JSON Schema for its input, in place of the
+ * parameters added with ai_tool_add_parameter() and its siblings.
+ *
+ * It is for a definition that came from elsewhere -- an MCP server, an
+ * OpenAPI document -- where nesting, `anyOf`, `$defs` and defaults have
+ * no equivalent in the parameter functions and would be lost. The schema
+ * is copied. `"type": "object"` and an empty `properties` are added when
+ * they are missing, because every provider refuses a tool without them.
+ * Anything but a JSON object is ignored with a debug message.
+ */
+void
+ai_tool_set_input_schema(
+    AiTool   *self,
+    JsonNode *schema
+){
+    g_autoptr(JsonObject) root = NULL;
+    g_autoptr(GList) members = NULL;
+    JsonObject *source;
+    GList *l;
+
+    g_return_if_fail(AI_IS_TOOL(self));
+
+    g_clear_pointer(&self->input_schema, json_node_unref);
+
+    if (schema == NULL)
+    {
+        return;
+    }
+
+    if (!JSON_NODE_HOLDS_OBJECT(schema) ||
+        (source = json_node_get_object(schema)) == NULL)
+    {
+        g_debug("ai_tool_set_input_schema: the schema of '%s' is not an "
+                "object", self->name);
+        return;
+    }
+
+    /* A new top level, so the caller's own object is not changed. */
+    root = json_object_new();
+    members = json_object_get_members(source);
+
+    for (l = members; l != NULL; l = l->next)
+    {
+        const gchar *name = (const gchar *)l->data;
+
+        json_object_set_member(root, name,
+            json_node_copy(json_object_get_member(source, name)));
+    }
+
+    if (g_strcmp0(ai_json_get_string(root, "type", NULL), "object") != 0)
+    {
+        json_object_set_string_member(root, "type", "object");
+    }
+
+    if (ai_json_get_object(root, "properties") == NULL)
+    {
+        json_object_set_object_member(root, "properties", json_object_new());
+    }
+
+    self->input_schema = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(self->input_schema, root);
+}
+
+/**
+ * ai_tool_has_input_schema:
+ * @self: an #AiTool
+ *
+ * Returns: %TRUE when ai_tool_set_input_schema() gave the tool a schema
+ */
+gboolean
+ai_tool_has_input_schema(AiTool *self)
+{
+    g_return_val_if_fail(AI_IS_TOOL(self), FALSE);
+
+    return self->input_schema != NULL;
+}
+
+/*
+ * The schema as the Messages and OpenAI-style APIs accept it: both refuse
+ * a request when any tool has oneOf, anyOf or allOf at the top level, and
+ * one such tool would fail every turn. Nested ones are fine. Takes
+ * ownership of @schema.
+ */
+static JsonNode *
+without_top_level_combinators(JsonNode *schema)
+{
+    static const gchar * const refused[] = { "oneOf", "anyOf", "allOf", NULL };
+    g_autoptr(JsonNode) owned = schema;
+    g_autoptr(JsonObject) copy = NULL;
+    g_autoptr(GList) members = NULL;
+    JsonObject *root;
+    GList *l;
+    JsonNode *result;
+
+    root = json_node_get_object(owned);
+
+    if (!json_object_has_member(root, refused[0]) &&
+        !json_object_has_member(root, refused[1]) &&
+        !json_object_has_member(root, refused[2]))
+    {
+        return (JsonNode *)g_steal_pointer(&owned);
+    }
+
+    copy = json_object_new();
+    members = json_object_get_members(root);
+
+    for (l = members; l != NULL; l = l->next)
+    {
+        const gchar *name = (const gchar *)l->data;
+
+        if (!g_strv_contains(refused, name))
+        {
+            json_object_set_member(copy, name,
+                json_node_copy(json_object_get_member(root, name)));
+        }
+    }
+
+    result = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(result, copy);
+
+    return result;
+}
+
+/**
  * ai_tool_get_parameters_json:
  * @self: an #AiTool
  *
- * Gets the parameters schema as a JSON node.
+ * Gets the parameters schema as a JSON node: the one given to
+ * ai_tool_set_input_schema(), or else one built from the parameters.
  *
  * Returns: (transfer full) (nullable): the parameters schema
  */
@@ -393,6 +526,11 @@ ai_tool_get_parameters_json(AiTool *self)
     GList *l;
 
     g_return_val_if_fail(AI_IS_TOOL(self), NULL);
+
+    if (self->input_schema != NULL)
+    {
+        return json_node_copy(self->input_schema);
+    }
 
     builder = json_builder_new();
 
@@ -493,6 +631,11 @@ ai_tool_to_json(
     builder = json_builder_new();
     params_node = ai_tool_get_parameters_json(self);
 
+    if (self->input_schema != NULL && provider != AI_PROVIDER_GEMINI)
+    {
+        params_node = without_top_level_combinators(g_steal_pointer(&params_node));
+    }
+
     switch (provider)
     {
         case AI_PROVIDER_CLAUDE:
@@ -550,7 +693,15 @@ ai_tool_to_json(
             json_builder_add_string_value(builder,
                 self->description != NULL ? self->description : "");
 
-            json_builder_set_member_name(builder, "parameters");
+            /*
+             * `parameters` takes only Gemini's own subset and answers 400
+             * to $schema, $ref, additionalProperties and the rest;
+             * `parametersJsonSchema` is the field for a real JSON Schema
+             * (ai.google.dev/api/caching#FunctionDeclaration).
+             */
+            json_builder_set_member_name(builder,
+                self->input_schema != NULL ? "parametersJsonSchema"
+                                           : "parameters");
             json_builder_add_value(builder, g_steal_pointer(&params_node));
 
             json_builder_end_object(builder);

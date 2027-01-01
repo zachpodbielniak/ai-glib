@@ -80,6 +80,10 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/core/ai-tool-endpoint.h \
 	$(SRCDIR)/core/ai-tool-endpoint-consumer.h \
 	$(SRCDIR)/core/ai-mcp-config.h \
+	$(SRCDIR)/mcp/ai-mcp-types.h \
+	$(SRCDIR)/mcp/ai-mcp-app.h \
+	$(SRCDIR)/mcp/ai-mcp-tools.h \
+	$(SRCDIR)/mcp/ai-html-render.h \
 	$(SRCDIR)/core/ai-prompt-scorer.h \
 	$(SRCDIR)/view/ai-style.h \
 	$(SRCDIR)/view/ai-tool-call.h \
@@ -181,6 +185,14 @@ LIB_SOURCES = \
 	$(SRCDIR)/harness/ai-project.c \
 	$(SRCDIR)/harness/ai-work-context.c \
 	$(SRCDIR)/mcp/ai-mcp-host.c \
+	$(SRCDIR)/mcp/ai-mcp-types.c \
+	$(SRCDIR)/mcp/ai-mcp-link.c \
+	$(SRCDIR)/mcp/ai-mcp-http.c \
+	$(SRCDIR)/mcp/ai-mcp-result.c \
+	$(SRCDIR)/mcp/ai-mcp-servers.c \
+	$(SRCDIR)/mcp/ai-mcp-app.c \
+	$(SRCDIR)/mcp/ai-mcp-tools.c \
+	$(SRCDIR)/mcp/ai-html-render.c \
 	$(SRCDIR)/core/ai-build-info.c \
 	$(SRCDIR)/core/ai-updater.c \
 	$(SRCDIR)/core/ai-error.c \
