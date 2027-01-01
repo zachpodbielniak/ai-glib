@@ -151,6 +151,10 @@
 #include "vcs/ai-worktree-isolation.h"
 #include "vcs/ai-project-file.h"
 #include "vcs/ai-forge.h"
+#include "vcs/ai-issue-tracker.h"
+#include "vcs/ai-jira-tracker.h"
+#include "vcs/ai-linear-tracker.h"
+#include "vcs/ai-bitbucket-tracker.h"
 
 /* Benchmarks - measure and compare providers, models and features */
 #include "bench/ai-benchmark-enums.h"
