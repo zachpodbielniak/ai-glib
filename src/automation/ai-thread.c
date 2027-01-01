@@ -404,8 +404,8 @@ ai_thread_launch(const gchar *store, const gchar *id, const gchar *program, GErr
  * @now_us: real time in microseconds
  * @error: (nullable): return location for a #GError
  *
- * Saves @record, posts @prompt and launches it. On failure nothing is left
- * behind.
+ * Saves @record, posts @prompt and launches it. On failure the record is
+ * removed again, and a worktree made for it with it.
  *
  * Returns: %TRUE once it is started
  */
@@ -437,7 +437,7 @@ ai_thread_start(
 	    ai_thread_launch(store, id, program, error))
 		return TRUE;
 
-	ai_thread_record_delete(store, id, NULL);
+	ai_thread_remove(store, id, NULL, NULL);
 	return FALSE;
 }
 

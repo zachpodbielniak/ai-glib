@@ -14,6 +14,8 @@ ai [OPTIONS] [PROMPT]
 echo "PROMPT" | ai [OPTIONS]
 ai loop|goal SUBCOMMAND ...     see "Loops and goals" below
 ai project [list|show] ...      see "Projects" below
+ai thread COMMAND ...           see "Headless threads" below
+ai schedule COMMAND ...         see "Schedules" below
 ai decide ...                   see "Typed decisions"
 #+end_example
 
@@ -179,6 +181,36 @@ The command only reads; it never changes a session. Exit status is 0 on
 success (including an empty registry), 1 when no project matches or the
 registry cannot be read, 2 for a usage error. A prompt that is literally
 "project" still works as =ai -- project=.
+
+** Headless threads (=ai thread=)
+
+Conversations without a window: start one, send to it, wait for it, answer it. The full account is [[file:threads.org][Headless threads]].
+
+#+begin_example
+ai thread start [DIR] PROMPT [-p NAME] [-m ID] [--permission MODE] [--worktree] [--wait]
+ai thread send ID TEXT [--wait] [--fresh|--steer]
+ai thread wait|show|settle|reopen|stop|rm ID
+ai thread answer ID allow|always|deny|TEXT
+ai thread configure ID [--provider|--model|--permission|--title|--max-*]
+ai thread list [--all] [--json]
+#+end_example
+
+=PROMPT=, =TEXT= and the answer can be =-= for standard input. Exit status: 0 done, 1 failed, 2 waiting for you, 3 =--timeout= ran out, 64 wrong arguments.
+
+** Schedules (=ai schedule=)
+
+Prompts that run at a time or on an event with no session open. The full account is [[file:automation.org][Automation]].
+
+#+begin_example
+ai schedule add WHEN PROMPT [options]
+ai schedule list|show|edit|pause|resume|now|next|history|rm [ID]
+ai schedule hook ID enable|show|disable|deliveries
+ai schedule run [--webhooks [ADDRESS:]PORT] [--notify]
+ai schedule run [ID] --once
+ai schedule units [--timers] [--install]
+#+end_example
+
+=WHEN= is =once 2027-01-05 09:00=, =in 30m=, =every 2h=, =daily 09:00=, =weekdays 09:00=, =weekly mon,thu 09:00=, =cron 0 9 * * 1-5= or =event=. =ai loop= and =ai goal= are something else: they belong to an open session.
 
 ** CLI Process Deadline
 CLI chat and media runs default to =process-timeout-ms=0= in =ai= and in the library: nothing terminates a turn at thirty minutes. Set a positive number of milliseconds with =--set process-timeout-ms=600000= to impose a ten-minute deadline. Cancellation remains available. HTTP timeouts, native CLI limits, tmux-specific timeouts and usage/history report deadlines are separate controls. Antigravity emits =--print-timeout 168h= while the deadline is disabled, because =agy= otherwise stops at five minutes.
