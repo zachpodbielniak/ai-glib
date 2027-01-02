@@ -12,6 +12,7 @@
 #include "core/ai-quota.h"
 
 #include "ai-gui-quota.h"
+#include "ai-gui-i18n.h"
 
 /*
  * Asked more often than a query is allowed.
@@ -130,7 +131,7 @@ quota_build_row(JsonObject *row)
 	gtk_widget_set_hexpand(label, TRUE);
 	gtk_box_append(GTK_BOX(heading), label);
 
-	label = gtk_label_new(percent != NULL ? percent : "Unavailable");
+	label = gtk_label_new(percent != NULL ? percent : _("Unavailable"));
 	gtk_widget_add_css_class(label, "numeric");
 	gtk_box_append(GTK_BOX(heading), label);
 	gtk_box_append(GTK_BOX(box), heading);
@@ -155,7 +156,7 @@ quota_build_row(JsonObject *row)
 
 	if (reset != NULL)
 	{
-		g_autofree gchar *text = g_strdup_printf("Resets %s", reset);
+		g_autofree gchar *text = g_strdup_printf(_("Resets %s"), reset);
 
 		label = gtk_label_new(text);
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
@@ -194,9 +195,9 @@ quota_rebuild(AiGuiQuota *self)
 	{
 		const gchar *reason = ai_quota_reason(&self->quota);
 		GtkWidget *label = gtk_label_new(self->quota.pending
-			? "Loading…"
+			? _("Loading…")
 			: reason != NULL ? reason
-			: "No account report for this provider.");
+			: _("No account report for this provider."));
 
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 		gtk_label_set_wrap(GTK_LABEL(label), TRUE);

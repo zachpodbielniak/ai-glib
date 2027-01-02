@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "ai-gui-uri.h"
+#include "ai-gui-i18n.h"
 
 #define URI_SCHEME    "ai-glib"
 #define URI_MAX_BYTES (64 * 1024)
@@ -103,7 +104,7 @@ ai_gui_uri_parse(const gchar *text, GError **error)
 
 	if (strlen(text) > URI_MAX_BYTES)
 	{
-		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE, "That link is too long.");
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE, _("That link is too long."));
 		return NULL;
 	}
 	uri = g_uri_parse(text, G_URI_FLAGS_ENCODED_QUERY, error);
@@ -114,7 +115,7 @@ ai_gui_uri_parse(const gchar *text, GError **error)
 	if (g_ascii_strcasecmp(g_uri_get_scheme(uri), URI_SCHEME) != 0 || g_strcmp0(what, "new") != 0)
 	{
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-			"ai-gui opens links that begin with %s://new.", URI_SCHEME);
+			_("ai-gui opens links that begin with %s://new."), URI_SCHEME);
 		return NULL;
 	}
 	params = g_uri_get_query(uri) != NULL
@@ -134,7 +135,7 @@ ai_gui_uri_parse(const gchar *text, GError **error)
 		(self->directory == NULL || !g_path_is_absolute(self->directory)))
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME,
-			"That link names a directory that is not an absolute path.");
+			_("That link names a directory that is not an absolute path."));
 		return NULL;
 	}
 	return g_steal_pointer(&self);

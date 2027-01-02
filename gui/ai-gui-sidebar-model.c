@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "ai-gui-sidebar-model.h"
+#include "ai-gui-i18n.h"
 
 /* ================================================================
  * A row
@@ -302,7 +303,7 @@ build_rows(AiGuiSidebarModel *self)
 	g_ptr_array_sort_with_data(sessions, compare_sessions, self);
 	for (i = 0; i < sessions->len; i++)
 	{
-		static const gchar *names[] = { "Pinned", NULL, "Snoozed", "Settled", "Archived" };
+		static const gchar *names[] = { N_("Pinned"), NULL, N_("Snoozed"), N_("Settled"), N_("Archived") };
 		static const gchar *keys[] = { "pinned", NULL, "snoozed", "settled", "archived" };
 		AiGuiSession *session = g_ptr_array_index(sessions, i);
 		guint group = group_of(session);
@@ -311,7 +312,7 @@ build_rows(AiGuiSidebarModel *self)
 
 		if (heading == NULL || g_strcmp0(heading->key, key) != 0)
 		{
-			g_autofree gchar *label = group == 1 ? ai_project_label_for_path(key) : g_strdup(names[group]);
+			g_autofree gchar *label = group == 1 ? ai_project_label_for_path(key) : g_strdup(_(names[group]));
 
 			heading = new_heading(self, label, key, group == 1);
 			g_ptr_array_add(rows, heading);

@@ -11,6 +11,7 @@
 
 #include "ai-gui-content.h"
 #include "ai-gui-draft.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-preview.h"
 #include "ai-gui-style.h"
@@ -172,7 +173,7 @@ ai_gui_copy(
 	if (text == NULL)
 		return;
 	gdk_clipboard_set_text(gtk_widget_get_clipboard(widget), text);
-	gtk_accessible_announce(GTK_ACCESSIBLE(widget), "Copied",
+	gtk_accessible_announce(GTK_ACCESSIBLE(widget), _("Copied"),
 	                        GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_LOW);
 }
 
@@ -230,7 +231,7 @@ ai_gui_link_ask(
 	g_object_set_data_full(G_OBJECT(popover), "ai-target", g_strdup(target), g_free);
 	g_signal_connect(popover, "closed", G_CALLBACK(on_popover_closed), NULL);
 
-	label = gtk_label_new(kind == AI_GUI_LINK_WEB ? "This link goes to" : "This is not opened from here");
+	label = gtk_label_new(kind == AI_GUI_LINK_WEB ? _("This link goes to") : _("This is not opened from here"));
 	gtk_widget_add_css_class(label, "ai-caption");
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_box_append(GTK_BOX(box), label);
@@ -242,11 +243,11 @@ ai_gui_link_ask(
 
 	if (kind == AI_GUI_LINK_WEB)
 	{
-		button = gtk_button_new_with_label("Open");
+		button = gtk_button_new_with_label(_("Open"));
 		g_signal_connect(button, "clicked", G_CALLBACK(on_link_open), popover);
 		gtk_box_append(GTK_BOX(bar), button);
 	}
-	button = gtk_button_new_with_label("Copy address");
+	button = gtk_button_new_with_label(_("Copy address"));
 	g_signal_connect(button, "clicked", G_CALLBACK(on_link_copy), popover);
 	gtk_box_append(GTK_BOX(bar), button);
 	gtk_box_append(GTK_BOX(box), bar);
@@ -409,7 +410,7 @@ on_code_copy(
 ){
 	ai_gui_copy(GTK_WIDGET(button), g_object_get_data(G_OBJECT(user_data), "ai-copy"));
 	gtk_button_set_icon_name(button, "object-select-symbolic");
-	gtk_widget_set_tooltip_text(GTK_WIDGET(button), "Copied");
+	gtk_widget_set_tooltip_text(GTK_WIDGET(button), _("Copied"));
 }
 
 static void
@@ -480,7 +481,7 @@ code_card_fill(
 
 		for (; *p != '\0'; p++)
 			rest += *p == '\n';
-		words = g_strdup_printf("Show %u more lines", rest);
+		words = g_strdup_printf(_("Show %u more lines"), rest);
 		gtk_button_set_label(GTK_BUTTON(more), words);
 		gtk_widget_set_visible(more, TRUE);
 		folded = ai_gui_fold(shown);
@@ -512,7 +513,7 @@ ai_gui_code_card_new(
 	GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
 	GtkWidget *label = ai_gui_text_label_new(TRUE);
-	GtkWidget *name = gtk_label_new(title != NULL && *title != '\0' ? title : "text");
+	GtkWidget *name = gtk_label_new(title != NULL && *title != '\0' ? title : _("text"));
 	GtkWidget *button;
 
 	gtk_widget_add_css_class(card, "ai-code-card");
@@ -529,14 +530,14 @@ ai_gui_code_card_new(
 	gtk_button_set_icon_name(GTK_BUTTON(button), "format-justify-left-symbolic");
 	gtk_widget_add_css_class(button, "flat");
 	gtk_widget_add_css_class(button, "ai-small-button");
-	gtk_widget_set_tooltip_text(button, "Wrap long lines");
+	gtk_widget_set_tooltip_text(button, _("Wrap long lines"));
 	g_signal_connect(button, "toggled", G_CALLBACK(on_code_wrap), card);
 	gtk_box_append(GTK_BOX(bar), button);
 
 	button = gtk_button_new_from_icon_name("edit-copy-symbolic");
 	gtk_widget_add_css_class(button, "flat");
 	gtk_widget_add_css_class(button, "ai-small-button");
-	gtk_widget_set_tooltip_text(button, "Copy");
+	gtk_widget_set_tooltip_text(button, _("Copy"));
 	g_signal_connect(button, "clicked", G_CALLBACK(on_code_copy), card);
 	gtk_box_append(GTK_BOX(bar), button);
 	gtk_box_append(GTK_BOX(card), bar);
@@ -927,7 +928,7 @@ on_table_copy(
 	gpointer   user_data
 ){
 	AiMarkupBlock *table = g_object_get_data(G_OBJECT(user_data), "ai-table");
-	g_autofree gchar *text = g_strcmp0(gtk_button_get_label(button), "Copy as TSV") == 0
+	g_autofree gchar *text = g_strcmp0(gtk_button_get_label(button), _("Copy as TSV")) == 0
 		? ai_gui_table_to_tsv(table) : ai_gui_table_to_markdown(table);
 	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
 
@@ -1015,14 +1016,14 @@ table_new(
 	gtk_widget_add_css_class(menu, "flat");
 	gtk_widget_add_css_class(menu, "ai-small-button");
 	gtk_widget_add_css_class(menu, "ai-table-copy");
-	gtk_widget_set_tooltip_text(menu, "Copy this table");
+	gtk_widget_set_tooltip_text(menu, _("Copy this table"));
 	gtk_widget_set_halign(menu, GTK_ALIGN_END);
 	gtk_widget_set_valign(menu, GTK_ALIGN_START);
 	popover = gtk_popover_new();
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
 	for (i = 0; i < 2; i++)
 	{
-		GtkWidget *button = gtk_button_new_with_label(i == 0 ? "Copy as TSV" : "Copy as Markdown");
+		GtkWidget *button = gtk_button_new_with_label(i == 0 ? _("Copy as TSV") : _("Copy as Markdown"));
 
 		gtk_widget_add_css_class(button, "flat");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_table_copy), overlay);
@@ -1052,7 +1053,7 @@ on_image_loaded(
 	gtk_widget_set_sensitive(button, TRUE);
 	if (texture == NULL)
 	{
-		gtk_button_set_label(GTK_BUTTON(button), "This is not a picture that can be shown");
+		gtk_button_set_label(GTK_BUTTON(button), _("This is not a picture that can be shown"));
 		return;
 	}
 	{
@@ -1120,7 +1121,7 @@ image_new(
 		g_autofree gchar *path = ai_gui_content_link_path(target);
 		g_autofree gchar *name = g_path_get_basename(path);
 
-		words = g_strdup_printf("Show the picture %s", name);
+		words = g_strdup_printf(_("Show the picture %s"), name);
 		button = gtk_button_new_with_label(words);
 		g_object_set_data_full(G_OBJECT(button), "ai-path",
 			g_path_is_absolute(path) || self->directory == NULL ? g_strdup(path)
@@ -1129,7 +1130,7 @@ image_new(
 	}
 	else
 	{
-		words = g_strdup_printf("%s, on the web and not loaded", ai_rendered_text_get_text(rendered));
+		words = g_strdup_printf(_("%s, on the web and not loaded"), ai_rendered_text_get_text(rendered));
 		button = gtk_button_new_with_label(words);
 		g_signal_connect_data(button, "clicked", G_CALLBACK(on_remote_image_clicked),
 		                      g_strdup(target != NULL ? target : ""), free_target, 0);
@@ -1201,7 +1202,7 @@ part_fill(
 			GtkWidget *name = g_object_get_data(G_OBJECT(part->inner), "ai-name");
 
 			gtk_label_set_text(GTK_LABEL(name),
-				language != NULL && *language != '\0' ? language : "text");
+				language != NULL && *language != '\0' ? language : _("text"));
 			code_card_fill(part->inner, rendered, code, self->needle);
 			break;
 		}
@@ -1383,7 +1384,7 @@ markdown_rebuild(
 	gtk_widget_set_visible(self->more, block < n);
 	if (block < n)
 	{
-		g_autofree gchar *words = g_strdup_printf("Show the rest (%u more parts)", n - block);
+		g_autofree gchar *words = g_strdup_printf(_("Show the rest (%u more parts)"), n - block);
 
 		gtk_button_set_label(GTK_BUTTON(self->more), words);
 	}

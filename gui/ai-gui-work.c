@@ -16,6 +16,7 @@
 #include "core/ai-subprocess-util.h"
 
 #include "ai-gui-work.h"
+#include "ai-gui-i18n.h"
 #include "harness/ai-project-rows.h"
 
 /* Every subprocess here is a local git or tmux call that should answer
@@ -97,7 +98,7 @@ work_new_thread(
 	if (session == NULL)
 	{
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
-		                        "Cannot identify the project directory");
+		                        _("Cannot identify the project directory"));
 		return;
 	}
 
@@ -257,8 +258,8 @@ work_focus_thread(
 	if (g_strcmp0(owner, focus->id) != 0)
 	{
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
-			"That pane no longer belongs to this session. "
-			"Resume it instead, or open the project again.");
+			_("That pane no longer belongs to this session. "
+			"Resume it instead, or open the project again."));
 		return;
 	}
 
@@ -267,7 +268,7 @@ work_focus_thread(
 	if (result == NULL)
 	{
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
-		                        "tmux would not switch to that pane");
+		                        _("tmux would not switch to that pane"));
 		return;
 	}
 
@@ -292,14 +293,14 @@ ai_gui_work_focus_pane_async(
 	    *work_field(session, "socket") == '\0')
 	{
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-			"That session is not in a tmux pane on this machine.");
+			_("That session is not in a tmux pane on this machine."));
 		return;
 	}
 
 	if (!ai_gui_work_is_live(session))
 	{
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
-			"That session has disconnected.");
+			_("That session has disconnected."));
 		return;
 	}
 
@@ -347,7 +348,7 @@ work_worktree_thread(
 	if (g_mkdir_with_parents(root, 0700) != 0)
 	{
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
-		                        "Cannot create %s", root);
+		                        _("Cannot create %s"), root);
 		return;
 	}
 
@@ -382,9 +383,9 @@ work_worktree_thread(
 			 * actionable; "could not create a worktree" is not.
 			 */
 			g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
-				"git worktree add failed: %s",
+				_("git worktree add failed: %s"),
 				stderr_text != NULL && *g_strstrip(stderr_text) != '\0'
-					? g_strstrip(stderr_text) : "no detail reported");
+					? g_strstrip(stderr_text) : _("no detail reported"));
 			return;
 		}
 	}
@@ -444,7 +445,7 @@ ai_gui_work_claim(
 	if (g_mkdir_with_parents(directory, 0700) != 0)
 	{
 		g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
-		            "Cannot create %s", directory);
+		            _("Cannot create %s"), directory);
 		return -1;
 	}
 
@@ -455,7 +456,7 @@ ai_gui_work_claim(
 	if (fd < 0)
 	{
 		g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
-		            "Cannot open %s", path);
+		            _("Cannot open %s"), path);
 		return -1;
 	}
 
@@ -463,7 +464,7 @@ ai_gui_work_claim(
 	{
 		g_close(fd, NULL);
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_BUSY,
-		            "Another ai-glib front-end already owns that session.");
+		            _("Another ai-glib front-end already owns that session."));
 		return -1;
 	}
 

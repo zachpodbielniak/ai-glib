@@ -82,7 +82,7 @@
 | 37 pasted secrets | done | =src/core/ai-secret-scan.c=, =ai-secret-vault.c= | =test-ai-secrets=, =/tui/turns/secret=, =secret-file=, =/ai-gui/conversation/secret= |
 | 38 dictation and read-aloud | done | =bin/ai-tui-voice.h=, =gui/ai-gui-voice.c= | =/tui/turns/voice=, =/ai-gui/conversation/voice=; loopback services, no microphone |
 | 39 stash, suggestion, quoting | done | =AiQuote=, =suggest-prompts=, =stash-draft= | =/tui/turns/stash-and-editor=, =test-ai-gui-draft= |
-| 40 keys, translations, screen readers | partly: keys are done; there is a template (=po/ai-gui.pot=) without a translation, the conversation's own words are not in it, and no screen reader was tried | =src/keys/=, =po/= | =test-keymap=, =test-tui-keys=, =make gui-smoke= |
+| 40 keys, translations, screen readers | partly: keys are done and every word ai-gui draws is in the template (=po/ai-gui.pot=), which =make test= checks; nobody has written a translation, and no screen reader was tried | =src/keys/=, =po/= | =test-keymap=, =test-tui-keys=, =make gui-smoke=, =tests/check-gui-strings.py= |
 | 41 inline HTML and MCP Apps | done in ai-gui; a terminal has the text | =src/mcp/ai-mcp-app.c=, =gui/ai-gui-html.c= | =/ai-gui/conversation/page=, =page-walls= |
 | 43 steer a running turn | done; claude-code, codex and local tools take it | =ai_steerable_steer_async()= | =/tui/turns/steer=, =/ai-gui/session/steer-falls-back= |
 | 44 live command output | done for codex, ACP and local =bash=; the other programs do not report it | =AI_EVENT_TOOL_OUTPUT_DELTA= | =/tui/turns/live-output= |

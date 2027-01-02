@@ -8,6 +8,7 @@
  */
 
 #include "ai-gui-session-store.h"
+#include "ai-gui-i18n.h"
 
 /* A burst of changes is one write. */
 #define STORE_SAVE_DELAY_MS   (500)
@@ -168,7 +169,7 @@ on_saved(GObject *source, GAsyncResult *result, gpointer user_data)
 		return;
 	if (self != NULL && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 	{
-		g_autofree gchar *text = g_strdup_printf("This conversation could not be saved: %s", error->message);
+		g_autofree gchar *text = g_strdup_printf(_("This conversation could not be saved: %s"), error->message);
 
 		store_notice(self, session, text);
 	}
@@ -485,7 +486,7 @@ on_removed(GObject *source, GAsyncResult *result, gpointer user_data)
 	if (!ai_thread_store_remove_finish(AI_THREAD_STORE(source), result, &error) &&
 		!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
 	{
-		g_autofree gchar *text = g_strdup_printf("The conversation could not be removed: %s", error->message);
+		g_autofree gchar *text = g_strdup_printf(_("The conversation could not be removed: %s"), error->message);
 
 		store_notice(self, NULL, text);
 	}
@@ -845,8 +846,8 @@ on_thread_split(AiThreadStore *threads, AiThread *thread, const gchar *old_id, g
 	AiGuiSessionStore *self = user_data;
 
 	store_notice(self, ai_gui_session_store_lookup(self, ai_thread_get_id(thread)),
-		"Another program changed this conversation in a way that cannot be joined with what was done here. "
-		"Both are kept: this one is a conversation of its own now.");
+		_("Another program changed this conversation in a way that cannot be joined with what was done here. "
+		"Both are kept: this one is a conversation of its own now."));
 	store_list(self);
 }
 

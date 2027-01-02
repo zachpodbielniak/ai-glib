@@ -25,6 +25,7 @@
 #include "ai-gui-composer.h"
 #include "ai-gui-content.h"
 #include "ai-gui-html.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-panel.h"
 #include "ai-gui-preview.h"
@@ -480,13 +481,13 @@ on_allow_request(
 		return FALSE;
 	if (g_ptr_array_find_with_equal_func(self->allowed, key, g_str_equal, NULL))
 		return TRUE;
-	heading = g_strdup_printf("This page wants %s to do something", ai_mcp_app_get_server(app));
+	heading = g_strdup_printf(_("This page wants %s to do something"), ai_mcp_app_get_server(app));
 	dialog = adw_alert_dialog_new(heading, NULL);
 	adw_alert_dialog_set_heading_use_markup(ADW_ALERT_DIALOG(dialog), FALSE);
 	label = ai_gui_text_label_new(TRUE);
 	gtk_label_set_text(GTK_LABEL(label), detail != NULL ? detail : "");
 	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), label);
-	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "deny", "Refuse", "allow", "Allow", NULL);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "deny", _("Refuse"), "allow", _("Allow"), NULL);
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "deny");
 	ask.loop = g_main_loop_new(g_main_context_get_thread_default(), FALSE);
 
@@ -583,7 +584,7 @@ page_view_build(PageView *self)
 	if (!self->network && hosts != NULL)
 	{
 		g_autofree gchar *all = g_strjoinv(", ", hosts);
-		g_autofree gchar *words = g_strdup_printf("This page wants to reach %s. It cannot unless you allow it.", all);
+		g_autofree gchar *words = g_strdup_printf(_("This page wants to reach %s. It cannot unless you allow it."), all);
 
 		adw_banner_set_title(ADW_BANNER(self->banner), words);
 		adw_banner_set_revealed(ADW_BANNER(self->banner), TRUE);
@@ -605,14 +606,14 @@ page_present(
 	self->csp = g_strdup(page->app != NULL ? ai_mcp_app_get_csp(page->app) : ai_html_render_get_csp(page->render));
 	self->dialog = adw_dialog_new();
 	g_object_set_data_full(G_OBJECT(self->dialog), "ai-page", self, page_view_free);
-	adw_dialog_set_title(self->dialog, title != NULL ? title : "Page");
+	adw_dialog_set_title(self->dialog, title != NULL ? title : _("Page"));
 	adw_dialog_set_content_width(self->dialog, 1000);
 	adw_dialog_set_content_height(self->dialog, 760);
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), adw_header_bar_new());
 	self->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	self->banner = adw_banner_new("");
 	adw_banner_set_use_markup(ADW_BANNER(self->banner), FALSE);
-	adw_banner_set_button_label(ADW_BANNER(self->banner), "Allow");
+	adw_banner_set_button_label(ADW_BANNER(self->banner), _("Allow"));
 	g_signal_connect(self->banner, "button-clicked", G_CALLBACK(on_network_allowed), self);
 	gtk_box_append(GTK_BOX(self->box), self->banner);
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), self->box);
@@ -679,7 +680,7 @@ ai_gui_html_card_new(const gchar *tool_use_id)
 	card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 	gtk_widget_add_css_class(card, "ai-card");
 	gtk_box_append(GTK_BOX(card), gtk_image_new_from_icon_name("text-html-symbolic"));
-	label = gtk_label_new(title != NULL ? title : "Page");
+	label = gtk_label_new(title != NULL ? title : _("Page"));
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 	gtk_widget_add_css_class(label, "ai-card-title");
@@ -687,13 +688,13 @@ ai_gui_html_card_new(const gchar *tool_use_id)
 	gtk_box_append(GTK_BOX(card), label);
 	if (page->render != NULL)
 	{
-		button = gtk_button_new_with_label("As text");
+		button = gtk_button_new_with_label(_("As text"));
 		gtk_widget_add_css_class(button, "ai-row-button");
 		g_signal_connect_data(button, "clicked", G_CALLBACK(on_page_text), g_strdup(tool_use_id), free_id, 0);
 		gtk_box_append(GTK_BOX(card), button);
 	}
 #ifdef AI_GUI_HAVE_WEBKIT
-	button = gtk_button_new_with_label("Open the page");
+	button = gtk_button_new_with_label(_("Open the page"));
 	gtk_widget_add_css_class(button, "ai-row-button");
 	g_signal_connect_data(button, "clicked", G_CALLBACK(on_page_open), g_strdup(tool_use_id), free_id, 0);
 	gtk_box_append(GTK_BOX(card), button);

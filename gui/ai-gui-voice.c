@@ -15,6 +15,7 @@
 
 #include "ai-gui-draft.h"
 #include "ai-gui-hub.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-voice.h"
 
 #define SPEAKER "local"
@@ -183,7 +184,7 @@ dictation_reset(AiGuiDictation *self)
 	if (self->button != NULL)
 	{
 		gtk_widget_remove_css_class(self->button, "ai-recording");
-		gtk_widget_set_tooltip_text(self->button, "Speak the message");
+		gtk_widget_set_tooltip_text(self->button, _("Speak the message"));
 	}
 }
 
@@ -197,7 +198,7 @@ dictation_done(AiGuiDictation *self)
 	if (*text != '\0')
 		g_signal_emit(self, signals[SIGNAL_TEXT], 0, text);
 	else
-		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, "Nothing was understood.");
+		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, _("Nothing was understood."));
 }
 
 static void
@@ -205,7 +206,7 @@ dictation_failed(
 	AiGuiDictation *self,
 	const GError   *error
 ){
-	g_autofree gchar *words = g_strdup(error != NULL ? error->message : "It could not listen.");
+	g_autofree gchar *words = g_strdup(error != NULL ? error->message : _("It could not listen."));
 	g_autofree gchar *text = g_strdup(self->heard->str);
 
 	dictation_reset(self);
@@ -287,7 +288,7 @@ on_second(gpointer user_data)
 	g_autofree gchar *words = g_strdup_printf("%d:%02d", (gint)(took / G_USEC_PER_SEC / 60),
 		(gint)(took / G_USEC_PER_SEC % 60));
 
-	gtk_label_set_text(GTK_LABEL(self->time), self->finishing ? "Writing it down" : words);
+	gtk_label_set_text(GTK_LABEL(self->time), self->finishing ? _("Writing it down") : words);
 
 	/* A microphone that somebody forgot is closed. */
 	if (took > LONGEST_US && !self->finishing)
@@ -318,7 +319,7 @@ dictation_start(AiGuiDictation *self)
 	if (url == NULL)
 	{
 		g_signal_emit(self, signals[SIGNAL_NOTICE], 0,
-			"No speech service is set up: voice.stt_url in config.yaml (docs/voice.org).");
+			_("No speech service is set up: voice.stt_url in config.yaml (docs/voice.org)."));
 		return;
 	}
 	self->recognizer = g_str_has_prefix(url, "ws")
@@ -330,12 +331,12 @@ dictation_start(AiGuiDictation *self)
 	self->since = g_get_monotonic_time();
 	self->recording = TRUE;
 	self->finishing = FALSE;
-	gtk_label_set_text(GTK_LABEL(self->partial), "Listening");
+	gtk_label_set_text(GTK_LABEL(self->partial), _("Listening"));
 	gtk_label_set_text(GTK_LABEL(self->time), "0:00");
 	gtk_widget_set_visible(self->bar, TRUE);
 	gtk_widget_add_css_class(self->button, "ai-recording");
-	gtk_widget_set_tooltip_text(self->button, "Done: write down what was said");
-	gtk_accessible_announce(GTK_ACCESSIBLE(self), "Recording", GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH);
+	gtk_widget_set_tooltip_text(self->button, _("Done: write down what was said"));
+	gtk_accessible_announce(GTK_ACCESSIBLE(self), _("Recording"), GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH);
 	if (!ai_speech_recognizer_begin(self->recognizer, SPEAKER, &error))
 	{
 		dictation_failed(self, error);
@@ -367,7 +368,7 @@ ai_gui_dictation_toggle(AiGuiDictation *self)
 		return;
 	self->finishing = TRUE;
 	dictation_close_microphone(self);
-	gtk_label_set_text(GTK_LABEL(self->time), "Writing it down");
+	gtk_label_set_text(GTK_LABEL(self->time), _("Writing it down"));
 	ai_speech_recognizer_end(self->recognizer, SPEAKER);
 }
 
@@ -539,7 +540,7 @@ on_microphones(
 
 	while ((child = gtk_widget_get_first_child(box)) != NULL)
 		gtk_box_remove(GTK_BOX(box), child);
-	add_microphone(box, "The desktop's own choice", NULL);
+	add_microphone(box, _("The desktop's own choice"), NULL);
 	for (i = 0; found != NULL && i < found->len; i++)
 	{
 		AiGuiAudioDevice *device = g_ptr_array_index(found, i);
@@ -652,7 +653,7 @@ ai_gui_dictation_init(AiGuiDictation *self)
 	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(self->level), 90);
 	gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(self->level), 20);
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(self->level), on_level_draw, self, NULL);
-	gtk_accessible_update_property(GTK_ACCESSIBLE(self->level), GTK_ACCESSIBLE_PROPERTY_LABEL, "How loud it is", -1);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(self->level), GTK_ACCESSIBLE_PROPERTY_LABEL, _("How loud it is"), -1);
 	gtk_box_append(GTK_BOX(self->bar), self->level);
 	self->partial = gtk_label_new(NULL);
 	gtk_label_set_ellipsize(GTK_LABEL(self->partial), PANGO_ELLIPSIZE_START);
@@ -664,17 +665,17 @@ ai_gui_dictation_init(AiGuiDictation *self)
 	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(self->devices), "audio-input-microphone-symbolic");
 	gtk_menu_button_set_direction(GTK_MENU_BUTTON(self->devices), GTK_ARROW_UP);
 	gtk_widget_add_css_class(self->devices, "flat");
-	gtk_widget_set_tooltip_text(self->devices, "Which microphone, from the next time");
+	gtk_widget_set_tooltip_text(self->devices, _("Which microphone, from the next time"));
 	gtk_popover_set_child(GTK_POPOVER(popover), gtk_box_new(GTK_ORIENTATION_VERTICAL, 2));
 	g_signal_connect(popover, "show", G_CALLBACK(on_devices_open), self);
 	gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->devices), popover);
 	gtk_box_append(GTK_BOX(self->bar), self->devices);
 
-	button = gtk_button_new_with_label("Cancel");
+	button = gtk_button_new_with_label(_("Cancel"));
 	gtk_widget_add_css_class(button, "ai-row-button");
 	g_signal_connect(button, "clicked", G_CALLBACK(on_cancel_clicked), self);
 	gtk_box_append(GTK_BOX(self->bar), button);
-	button = gtk_button_new_with_label("Done");
+	button = gtk_button_new_with_label(_("Done"));
 	gtk_widget_add_css_class(button, "ai-row-button");
 	g_signal_connect(button, "clicked", G_CALLBACK(on_done_clicked), self);
 	gtk_box_append(GTK_BOX(self->bar), button);
@@ -850,13 +851,13 @@ ai_gui_voice_read(
 	}
 	if (url == NULL)
 	{
-		ai_gui_window_toast(window, "No voice is set up: voice.tts_url in config.yaml (docs/voice.org).");
+		ai_gui_window_toast(window, _("No voice is set up: voice.tts_url in config.yaml (docs/voice.org)."));
 		return;
 	}
 	pieces = ai_gui_speakable(text);
 	if (pieces[0] == NULL)
 	{
-		ai_gui_window_toast(window, "There is nothing in this to read aloud.");
+		ai_gui_window_toast(window, _("There is nothing in this to read aloud."));
 		return;
 	}
 	self = g_new0(Reading, 1);
@@ -871,7 +872,7 @@ ai_gui_voice_read(
 	g_signal_connect(self->voice, "audio", G_CALLBACK(on_voice_audio), self);
 	reading = self;
 	ai_audio_transport_join_async(self->transport, "", "", self->cancellable, on_reading_joined, self);
-	ai_gui_window_toast(window, "Reading aloud. The same again stops it.");
+	ai_gui_window_toast(window, _("Reading aloud. The same again stops it."));
 }
 
 const gchar *

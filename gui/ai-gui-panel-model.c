@@ -9,6 +9,7 @@
 
 #include "ai-gui-panel-model.h"
 #include "ai-gui-content.h"
+#include "ai-gui-i18n.h"
 
 #include "vcs/ai-vcs-private.h"
 
@@ -441,7 +442,7 @@ ai_gui_chart_data_by_day(GList *summaries, AiUsageGroup series, const gchar *kin
 	for (i = 0; i < kept; i++)
 		g_hash_table_insert(at, g_ptr_array_index(self->names, i), GUINT_TO_POINTER(i + 1));
 	if (self->other)
-		g_ptr_array_add(self->names, g_strdup("Other"));
+		g_ptr_array_add(self->names, g_strdup(_("Other")));
 
 	g_array_set_size(self->values, self->names->len * self->labels->len);
 	for (l = summaries; l != NULL; l = l->next)
@@ -488,7 +489,7 @@ ai_gui_chart_data_by_label(GList *summaries, AiUsageGroup group, const gchar *ki
 	}
 	if (rest > 0.0)
 	{
-		g_ptr_array_add(self->labels, g_strdup("Other"));
+		g_ptr_array_add(self->labels, g_strdup(_("Other")));
 		g_array_append_val(self->values, rest);
 		self->other = TRUE;
 	}
@@ -628,14 +629,14 @@ ai_gui_files_list(const gchar *root, const gchar *directory, GCancellable *cance
 	{
 		gint code = errno;
 
-		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(code), "This folder cannot be read: %s",
+		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(code), _("This folder cannot be read: %s"),
 		            g_strerror(code));
 		return NULL;
 	}
 	if (!is_below(real_root, real))
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
-		                    "This folder is outside the project");
+		                    _("This folder is outside the project"));
 		return NULL;
 	}
 	dir = g_dir_open(full, 0, error);
@@ -792,7 +793,7 @@ open_folder(const gchar *root, const gchar *path, gchar **leaf, GError **error)
 	{
 		gint code = errno;
 
-		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(code), "The project's folder cannot be opened: %s",
+		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(code), _("The project's folder cannot be opened: %s"),
 		            g_strerror(code));
 		return -1;
 	}
@@ -822,7 +823,7 @@ ai_gui_document_read(const gchar *root, const gchar *path, GCancellable *cancell
 		gint code = errno;
 
 		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(code), "%s",
-		            code == ENOENT ? "This file does not exist (any more)" : g_strerror(code));
+		            code == ENOENT ? _("This file does not exist (any more)") : g_strerror(code));
 		return NULL;
 	}
 	outside = !is_below(real_root, real);
@@ -896,8 +897,8 @@ ai_gui_document_write(AiGuiDocument *document, const gchar *text, gboolean force
 	if (document->outside || document->read_only)
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_READ_ONLY,
-		                    document->outside ? "This file is outside the project and is only shown"
-		                                      : "This file cannot be written");
+		                    document->outside ? _("This file is outside the project and is only shown")
+		                                      : _("This file cannot be written"));
 		return FALSE;
 	}
 	if (g_cancellable_set_error_if_cancelled(cancellable, error))
@@ -913,7 +914,7 @@ ai_gui_document_write(AiGuiDocument *document, const gchar *text, gboolean force
 	{
 		close(folder);
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
-		            "The file on disk is gone or is something else now (%s)", problem->message);
+		            _("The file on disk is gone or is something else now (%s)"), problem->message);
 		return FALSE;
 	}
 	digest = now != NULL ? g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, now) : NULL;
@@ -921,7 +922,7 @@ ai_gui_document_write(AiGuiDocument *document, const gchar *text, gboolean force
 	{
 		close(folder);
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
-		                    "The file changed on disk since it was opened");
+		                    _("The file changed on disk since it was opened"));
 		return FALSE;
 	}
 
@@ -944,7 +945,7 @@ ai_gui_document_write(AiGuiDocument *document, const gchar *text, gboolean force
 	close(folder);
 	if (code != 0)
 	{
-		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(code), "The file was not saved: %s", g_strerror(code));
+		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(code), _("The file was not saved: %s"), g_strerror(code));
 		return FALSE;
 	}
 	g_clear_pointer(&document->bytes, g_bytes_unref);
@@ -991,11 +992,11 @@ add_comment(GArray *rows, guint file, AiReviewComment *comment, guint columns)
 	guint i;
 
 	if (ai_review_comment_get_is_outdated(comment))
-		ai_rendered_text_append(text, "Comment on lines that are gone", AI_STYLE_DIM);
+		ai_rendered_text_append(text, _("Comment on lines that are gone"), AI_STYLE_DIM);
 	else if (start == end)
-		ai_rendered_text_append_printf(text, AI_STYLE_DIM, "Comment on line %u", start);
+		ai_rendered_text_append_printf(text, AI_STYLE_DIM, _("Comment on line %u"), start);
 	else
-		ai_rendered_text_append_printf(text, AI_STYLE_DIM, "Comment on lines %u to %u", start, end);
+		ai_rendered_text_append_printf(text, AI_STYLE_DIM, _("Comment on lines %u to %u"), start, end);
 	ai_rendered_text_append(text, "\n", AI_STYLE_DEFAULT);
 	ai_rendered_text_append(text, body, AI_STYLE_DEFAULT);
 	wrapped = ai_rendered_text_wrap(text, columns > 8 ? columns - 4 : 0);
@@ -1053,7 +1054,7 @@ ai_gui_diff_rows(AiDiff *diff, GPtrArray *renderings, GHashTable *folded, AiRevi
 				commented++;
 		if (drawn == NULL)
 		{
-			add_row(rows, AI_GUI_DIFF_NOTE, i, 0, -1, -1, NULL, g_strdup("Reading…"));
+			add_row(rows, AI_GUI_DIFF_NOTE, i, 0, -1, -1, NULL, g_strdup(_("Reading…")));
 			continue;
 		}
 		for (k = 0; k < ai_diff_rendering_get_n_rows(drawn); k++)
@@ -1173,7 +1174,7 @@ ai_gui_diff_range(AiDiff *diff, GArray *rows, guint first, guint last, gboolean 
 				continue;
 			if (the_file >= 0 && (guint)the_file != row->file)
 			{
-				*reason = "A comment is about one file: the lines marked are in two";
+				*reason = _("A comment is about one file: the lines marked are in two");
 				return FALSE;
 			}
 			the_file = (gint)row->file;
@@ -1193,7 +1194,7 @@ ai_gui_diff_range(AiDiff *diff, GArray *rows, guint first, guint last, gboolean 
 			return TRUE;
 		}
 	}
-	*reason = "Put the cursor on a line of the file first";
+	*reason = _("Put the cursor on a line of the file first");
 	return FALSE;
 }
 
@@ -1214,8 +1215,8 @@ enum
 };
 
 static const gchar *const PART_NAMES[N_PARTS] = {
-	"System prompt", "Carried from another provider", "What you said", "What the model said", "Tool calls",
-	"Tool results", "Images and documents"
+	N_("System prompt"), N_("Carried from another provider"), N_("What you said"), N_("What the model said"), N_("Tool calls"),
+	N_("Tool results"), N_("Images and documents")
 };
 
 GArray *

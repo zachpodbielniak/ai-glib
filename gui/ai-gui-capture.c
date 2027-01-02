@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "ai-gui-capture.h"
+#include "ai-gui-i18n.h"
 
 #ifdef GDK_WINDOWING_WAYLAND
 #include <gdk/wayland/gdkwayland.h>
@@ -102,7 +103,7 @@ on_response(
 	if (response != 0 || !g_variant_lookup(results, "uri", "&s", &uri) || !g_str_has_prefix(uri, "file:"))
 	{
 		g_autoptr(GError) error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
-			"The desktop did not give a picture.");
+			_("The desktop did not give a picture."));
 
 		capture_finish(self, NULL, error);
 		return;
@@ -125,7 +126,7 @@ on_asked(
 		return;
 	{
 		g_autoptr(GError) told = g_error_new(G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-			"This desktop has no portal for pictures of windows (xdg-desktop-portal).");
+			_("This desktop has no portal for pictures of windows (xdg-desktop-portal)."));
 
 		g_debug("ai-gui: the screenshot portal: %s", error->message);
 		capture_finish(self, NULL, told);

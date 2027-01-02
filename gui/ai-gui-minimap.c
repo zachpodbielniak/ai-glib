@@ -8,6 +8,7 @@
  */
 
 #include "ai-gui-minimap.h"
+#include "ai-gui-i18n.h"
 
 #define MARK_STEP  (12.0)
 #define MARK_MIN   (5.0)
@@ -308,7 +309,7 @@ ai_gui_minimap_init(AiGuiMinimap *self)
 	gtk_widget_set_has_tooltip(GTK_WIDGET(self), TRUE);
 	g_signal_connect(self, "query-tooltip", G_CALLBACK(on_query_tooltip), NULL);
 	gtk_accessible_update_property(GTK_ACCESSIBLE(self), GTK_ACCESSIBLE_PROPERTY_LABEL,
-		"The turns of this conversation", -1);
+		_("The turns of this conversation"), -1);
 	gtk_widget_set_visible(GTK_WIDGET(self), FALSE);
 }
 

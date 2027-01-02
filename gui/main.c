@@ -59,58 +59,58 @@ static gboolean  opt_license = FALSE;
 
 static const GOptionEntry option_entries[] = {
 	{ "provider", 'p', 0, G_OPTION_ARG_STRING, &opt_provider,
-	  "Provider: claude, openai, gemini, grok, ollama, claude-code, "
+	  N_("Provider: claude, openai, gemini, grok, ollama, claude-code, "
 	  "claude-tmux, opencode, grok-build, antigravity, cursor, codex-cli "
-	  "(omitted: saved ai-gui defaults)", "NAME" },
+	  "(omitted: saved ai-gui defaults)"), N_("NAME") },
 	{ "model", 'm', 0, G_OPTION_ARG_STRING, &opt_model,
-	  "Model id (omitted: the saved ai-gui model, else the native default)",
-	  "MODEL" },
+	  N_("Model id (omitted: the saved ai-gui model, else the native default)"),
+	  N_("MODEL") },
 	{ "system", 's', 0, G_OPTION_ARG_STRING, &opt_system,
-	  "System prompt", "TEXT" },
+	  N_("System prompt"), N_("TEXT") },
 	{ "effort", 0, 0, G_OPTION_ARG_STRING, &opt_effort,
-	  "Reasoning effort: low, medium, high, xhigh, max", "LEVEL" },
+	  N_("Reasoning effort: low, medium, high, xhigh, max"), N_("LEVEL") },
 	{ "directory", 'C', 0, G_OPTION_ARG_FILENAME, &opt_directory,
-	  "Working directory for mentions and tools (default: this one)", "DIR" },
+	  N_("Working directory for mentions and tools (default: this one)"), N_("DIR") },
 	{ "max-tokens", 0, 0, G_OPTION_ARG_INT, &opt_max_tokens,
-	  "Maximum tokens per response (default 4096)", "N" },
+	  N_("Maximum tokens per response (default 4096)"), N_("N") },
 	{ "no-stream", 0, 0, G_OPTION_ARG_NONE, &opt_no_stream,
-	  "Wait for each whole turn instead of streaming it", NULL },
+	  N_("Wait for each whole turn instead of streaming it"), NULL },
 	{ "continue", 'c', 0, G_OPTION_ARG_NONE, &opt_continue,
-	  "Continue the provider's most recent session", NULL },
+	  N_("Continue the provider's most recent session"), NULL },
 	{ "skip-permissions", 0, 0, G_OPTION_ARG_NONE, &opt_skip_permissions,
-	  "Let a wrapped CLI run its tools without asking", NULL },
+	  N_("Let a wrapped CLI run its tools without asking"), NULL },
 	{ "local-tools", 0, 0, G_OPTION_ARG_NONE, &opt_local_tools,
-	  "Run tools in this process (HTTP providers only)", NULL },
+	  N_("Run tools in this process (HTTP providers only)"), NULL },
 	{ "yes", 'y', 0, G_OPTION_ARG_NONE, &opt_yes,
-	  "Approve every local tool call without asking", NULL },
+	  N_("Approve every local tool call without asking"), NULL },
 	{ "set", 0, 0, G_OPTION_ARG_STRING_ARRAY, &opt_set,
-	  "Set a provider property (repeatable)", "PROP=VALUE" },
+	  N_("Set a provider property (repeatable)"), N_("PROP=VALUE") },
 	{ "no-expand", 0, 0, G_OPTION_ARG_NONE, &opt_no_expand,
-	  "Send input verbatim: no @ mentions, no / commands", NULL },
+	  N_("Send input verbatim: no @ mentions, no / commands"), NULL },
 	{ "no-agents", 0, 0, G_OPTION_ARG_NONE, &opt_no_agents,
-	  "Do not let the model start background agents", NULL },
+	  N_("Do not let the model start background agents"), NULL },
 	{ "dashboard", 0, 0, G_OPTION_ARG_NONE, &opt_dashboard,
-	  "Open the project dashboard instead of a conversation", NULL },
+	  N_("Open the project dashboard instead of a conversation"), NULL },
 	{ "no-dashboard", 0, 0, G_OPTION_ARG_NONE, &opt_no_dashboard,
-	  "Open a conversation even when the saved preference says otherwise",
+	  N_("Open a conversation even when the saved preference says otherwise"),
 	  NULL },
 	{ "permission-mode", 0, 0, G_OPTION_ARG_STRING, &opt_permission_mode,
-	  "What new conversations may do without asking: plan, supervised, "
-	  "accept-edits, auto, full-access", "MODE" },
+	  N_("What new conversations may do without asking: plan, supervised, "
+	  "accept-edits, auto, full-access"), N_("MODE") },
 	{ "attach", 'a', 0, G_OPTION_ARG_FILENAME_ARRAY, &opt_attach,
-	  "Attach a file to the first message (repeatable)", "FILE" },
+	  N_("Attach a file to the first message (repeatable)"), N_("FILE") },
 	{ "theme", 0, 0, G_OPTION_ARG_STRING, &opt_theme,
-	  "Colour theme (overrides AI_GUI_THEME and NO_COLOR)", "NAME" },
+	  N_("Colour theme (overrides AI_GUI_THEME and NO_COLOR)"), N_("NAME") },
 	{ "list-themes", 0, 0, G_OPTION_ARG_NONE, &opt_list_themes,
-	  "List colour themes and exit", NULL },
+	  N_("List colour themes and exit"), NULL },
 	{ "color-scheme", 0, 0, G_OPTION_ARG_STRING, &opt_color_scheme,
-	  "Light or dark: system, light, dark", "NAME" },
+	  N_("Light or dark: system, light, dark"), N_("NAME") },
 	{ "version", 'v', 0, G_OPTION_ARG_NONE, &opt_version,
-	  "Print the version and exit", NULL },
+	  N_("Print the version and exit"), NULL },
 	{ "license", 0, 0, G_OPTION_ARG_NONE, &opt_license,
-	  "Print licensing information and exit", NULL },
+	  N_("Print licensing information and exit"), NULL },
 	{ G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_STRING_ARRAY, &opt_rest,
-	  NULL, "[ai-glib://new?prompt=... | DIRECTORY]" },
+	  NULL, N_("[ai-glib://new?prompt=... | DIRECTORY]") },
 	{ NULL, 0, 0, 0, NULL, NULL, NULL }
 };
 
@@ -395,8 +395,8 @@ main(
 	/* what ai-tui and ai thread say has a conversation open */
 	g_set_prgname("ai-gui");
 
-	context = g_option_context_new("- a desktop front-end for ai-glib");
-	g_option_context_add_main_entries(context, option_entries, NULL);
+	context = g_option_context_new(_("- a desktop front-end for ai-glib"));
+	g_option_context_add_main_entries(context, option_entries, AI_GUI_GETTEXT_DOMAIN);
 	g_option_context_set_description(context, description_text);
 
 	if (!g_option_context_parse(context, &argc, &argv, &error))

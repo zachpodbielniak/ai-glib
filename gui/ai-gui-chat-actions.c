@@ -176,7 +176,7 @@ ACTION(act_goto_turn)
 
 		candidates = g_list_prepend(candidates, ai_candidate_new(AI_CANDIDATE_MESSAGE, ai_turn_get_title(turn), facts, value));
 	}
-	ai_minibuffer_read(ai_actions_get_minibuffer(actions), "goto-turn", "Go to:", NULL, candidates, TRUE,
+	ai_minibuffer_read(ai_actions_get_minibuffer(actions), "goto-turn", _("Go to:"), NULL, candidates, TRUE,
 		on_turn_chosen, window, NULL);
 	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
 }
@@ -226,7 +226,7 @@ ACTION(act_block_actions)
 static void
 copied(AiActions *actions, gpointer window, const gchar *text)
 {
-	g_autofree gchar *words = g_strdup_printf("Copied %ld characters", g_utf8_strlen(text, -1));
+	g_autofree gchar *words = g_strdup_printf(_("Copied %ld characters"), g_utf8_strlen(text, -1));
 
 	gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(window)), text);
 	say(actions, words);
@@ -277,12 +277,12 @@ ACTION(act_copy_block)
 	{
 		if (block == NULL)
 		{
-			say(actions, "Nothing to copy");
+			say(actions, _("Nothing to copy"));
 			return;
 		}
 		if (argument != NULL && !ai_export_format_from_string(argument, &format))
 		{
-			ai_gui_window_toast(AI_GUI_WINDOW(window), "Copy as text, markdown or org.");
+			ai_gui_window_toast(AI_GUI_WINDOW(window), _("Copy as text, markdown or org."));
 			return;
 		}
 		text = ai_gui_block_dup_text(block, format);
@@ -302,7 +302,7 @@ ACTION(act_copy_code)
 	code = ai_gui_content_code_blocks(ai_view_text_block_get_text(AI_VIEW_TEXT_BLOCK(block)));
 	if (code[0] == NULL)
 	{
-		say(actions, "No code in this");
+		say(actions, _("No code in this"));
 		return;
 	}
 	all = g_strjoinv("\n", code);
@@ -320,7 +320,7 @@ ACTION(act_quote_block)
 	if (quote != NULL && composer_of(window) != NULL)
 		ai_gui_composer_quote(composer_of(window), quote);
 	else
-		say(actions, "Only an answer can be quoted");
+		say(actions, _("Only an answer can be quoted"));
 }
 
 ACTION(act_side_question)
@@ -400,7 +400,7 @@ ACTION(act_search)
 	}
 	g_signal_handlers_disconnect_by_func(chat, (gpointer)on_search_changed, NULL);
 	g_signal_connect(chat, "search-changed", G_CALLBACK(on_search_changed), NULL);
-	ai_minibuffer_read_search(minibuffer, "search-transcript", "Search:", NULL, on_search_done, window, NULL);
+	ai_minibuffer_read_search(minibuffer, "search-transcript", _("Search:"), NULL, on_search_done, window, NULL);
 	ai_minibuffer_set_search_func(minibuffer, on_search, window, NULL);
 }
 
@@ -451,7 +451,7 @@ ACTION(act_stash)
 
 	/* The same key both ways: from an empty box it brings one back. */
 	if (composer != NULL && !ai_gui_composer_stash(composer) && !ai_gui_composer_pop_stash(composer))
-		say(actions, "Nothing to put aside, and nothing is");
+		say(actions, _("Nothing to put aside, and nothing is"));
 }
 
 static void
@@ -474,7 +474,7 @@ ACTION(act_pop_stash)
 
 	if (stashes == NULL)
 	{
-		say(actions, "Nothing is put aside");
+		say(actions, _("Nothing is put aside"));
 		return;
 	}
 	if (stashes->next == NULL)
@@ -490,7 +490,7 @@ ACTION(act_pop_stash)
 		g_strdelimit(line, "\r\n\t", ' ');
 		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_MESSAGE, line, NULL, index));
 	}
-	ai_minibuffer_read(ai_actions_get_minibuffer(actions), NULL, "Bring back:", NULL, candidates, TRUE,
+	ai_minibuffer_read(ai_actions_get_minibuffer(actions), NULL, _("Bring back:"), NULL, candidates, TRUE,
 		on_stash_chosen, window, NULL);
 	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
 }
@@ -562,7 +562,7 @@ on_editor_done(GObject *source, GAsyncResult *result, gpointer user_data)
 
 	if (!g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, NULL))
 	{
-		ai_gui_window_toast(self->window, "The editor did not end well. The draft is as it was.");
+		ai_gui_window_toast(self->window, _("The editor did not end well. The draft is as it was."));
 		editing_free(self);
 		return;
 	}
@@ -582,7 +582,7 @@ on_draft_written(GObject *source, GAsyncResult *result, gpointer user_data)
 
 	if (editor == NULL)
 	{
-		ai_gui_window_toast(self->window, "Set VISUAL to an editor with a window of its own.");
+		ai_gui_window_toast(self->window, _("Set VISUAL to an editor with a window of its own."));
 		editing_free(self);
 		return;
 	}
@@ -601,7 +601,7 @@ on_draft_written(GObject *source, GAsyncResult *result, gpointer user_data)
 		editing_free(self);
 		return;
 	}
-	ai_minibuffer_message(ai_gui_window_get_minibuffer(self->window), "The draft is in your editor");
+	ai_minibuffer_message(ai_gui_window_get_minibuffer(self->window), _("The draft is in your editor"));
 	g_subprocess_wait_check_async(process, NULL, on_editor_done, self);
 }
 
@@ -678,7 +678,7 @@ rewind_to(gpointer window, AiConversation *conversation, guint turn)
 		ai_gui_window_toast(AI_GUI_WINDOW(window), "%s", words);
 	else if (method == AI_REWIND_FRESH)
 		ai_gui_window_toast(AI_GUI_WINDOW(window),
-			"A new session goes on from here. It knows what was said, not what was done between.");
+			_("A new session goes on from here. It knows what was said, not what was done between."));
 	return TRUE;
 }
 
@@ -689,7 +689,7 @@ idle_session(gpointer window)
 
 	if (session != NULL && ai_gui_session_get_busy(session))
 	{
-		ai_gui_window_toast(AI_GUI_WINDOW(window), "A turn is running. Stop it first.");
+		ai_gui_window_toast(AI_GUI_WINDOW(window), _("A turn is running. Stop it first."));
 		return NULL;
 	}
 	return session;
@@ -716,9 +716,9 @@ ACTION(act_retry)
 		return;
 	}
 	if (text == NULL)
-		say(actions, "Nothing was sent yet");
+		say(actions, _("Nothing was sent yet"));
 	else if (!ai_gui_session_send(session, text, blocks, &error))
-		ai_gui_window_toast(AI_GUI_WINDOW(window), "%s", error != NULL ? error->message : "It could not be sent.");
+		ai_gui_window_toast(AI_GUI_WINDOW(window), "%s", error != NULL ? error->message : _("It could not be sent."));
 	g_list_free_full(blocks, g_object_unref);
 	ai_gui_chat_view_select(chat, NULL);
 	ai_gui_chat_view_scroll_to_bottom(chat);
@@ -740,7 +740,7 @@ ACTION(act_edit_from_here)
 	turn = turn_of(chat, conversation);
 	text = turn_text(conversation, turn, &blocks);
 	if (text == NULL)
-		say(actions, "There is no message to edit here");
+		say(actions, _("There is no message to edit here"));
 	else if (rewind_to(window, conversation, (guint)turn))
 	{
 		ai_gui_composer_stash(composer);
@@ -775,7 +775,7 @@ ACTION(act_fork_here)
 	turn = turn_of(chat, conversation);
 	if (turn < 0)
 	{
-		say(actions, "There is no turn to branch after");
+		say(actions, _("There is no turn to branch after"));
 		return;
 	}
 	/* To where the next one begins; the last turn is all there is. */
@@ -788,7 +788,7 @@ ACTION(act_fork_here)
 				break;
 		if (at < 0 || i == ai_transcript_get_n_blocks(transcript))
 		{
-			say(actions, "That turn is in a summary by now, and cannot be branched from");
+			say(actions, _("That turn is in a summary by now, and cannot be branched from"));
 			return;
 		}
 		n_messages = (guint)at;
@@ -797,7 +797,7 @@ ACTION(act_fork_here)
 	fork = ai_gui_session_fork(session, n_messages, n_blocks);
 	ai_gui_session_store_add(ai_gui_hub_get_store(ai_gui_window_get_hub(AI_GUI_WINDOW(window))), fork);
 	ai_gui_window_show_session(AI_GUI_WINDOW(window), fork, TRUE);
-	say(actions, "A new session that goes on after this turn. The other one stays as it is.");
+	say(actions, _("A new session that goes on after this turn. The other one stays as it is."));
 }
 
 /* ---- "How to sign in", from an error ---- */
@@ -809,10 +809,10 @@ on_health(GObject *source, GAsyncResult *result, gpointer user_data)
 	g_autoptr(AiProviderHealth) health = ai_provider_health_check_finish(result, NULL);
 	const gchar *command = health != NULL ? ai_provider_health_get_login_command(health) : NULL;
 	const gchar *message = health != NULL ? ai_provider_health_get_message(health) : NULL;
-	AdwDialog *dialog = adw_alert_dialog_new("Signing in", command != NULL
-		? "Run this in a terminal, then try again. It is on the clipboard." : NULL);
+	AdwDialog *dialog = adw_alert_dialog_new(_("Signing in"), command != NULL
+		? _("Run this in a terminal, then try again. It is on the clipboard.") : NULL);
 	GtkWidget *label = gtk_label_new(command != NULL ? command
-		: message != NULL ? message : "This provider did not say how.");
+		: message != NULL ? message : _("This provider did not say how."));
 
 	/* Shown and copied, never run: signing in is the person's to do. */
 	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
@@ -824,7 +824,7 @@ on_health(GObject *source, GAsyncResult *result, gpointer user_data)
 		gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(window)), command);
 	}
 	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), label);
-	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", "Close");
+	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", _("Close"));
 	adw_dialog_present(dialog, GTK_WIDGET(window));
 }
 
@@ -1008,7 +1008,7 @@ ACTION(act_deny)
 ACTION(act_answer)
 {
 	if (dock_of(window) == NULL || !ai_gui_interaction_dock_focus(dock_of(window)))
-		say(actions, "Nothing is waiting for you");
+		say(actions, _("Nothing is waiting for you"));
 }
 
 /* ================================================================
@@ -1074,9 +1074,9 @@ ai_gui_chat_register(AiGuiWindow *window)
 		ai_actions_register(actions, HANDLERS[i].name, NULL, NULL, HANDLERS[i].func, window, NULL);
 
 	/* Not one of the table: only a row with an error offers it. */
-	ai_actions_register(actions, "sign-in", "Show how to sign in to the provider", "Model and permissions",
+	ai_actions_register(actions, "sign-in", _("Show how to sign in to the provider"), "Model and permissions",
 		act_sign_in, window, NULL);
-	ai_actions_register(actions, "fork-from-here", "Branch a new session after this turn", "Turns",
+	ai_actions_register(actions, "fork-from-here", _("Branch a new session after this turn"), "Turns",
 		act_fork_here, window, NULL);
 }
 
@@ -1097,18 +1097,18 @@ ai_gui_conversation_dup_refusal(
 
 	if (g_strv_contains(ANSWERS, name) && (composer == NULL || ai_gui_interaction_dock_get_current(
 		AI_GUI_INTERACTION_DOCK(ai_gui_composer_get_dock(composer))) == NULL))
-		return g_strdup("Nothing is waiting for you");
+		return g_strdup(_("Nothing is waiting for you"));
 	if (g_strv_contains(AFTER, name))
 	{
 		if (session == NULL || ai_transcript_get_n_blocks(ai_gui_session_get_transcript(session)) == 0)
-			return g_strdup("Nothing was said yet");
+			return g_strdup(_("Nothing was said yet"));
 		if (ai_gui_session_get_busy(session))
-			return g_strdup("A turn is running");
+			return g_strdup(_("A turn is running"));
 	}
 	if (g_strcmp0(name, "read-aloud") == 0 && !ai_gui_voice_can_speak())
-		return g_strdup("No voice is set up (voice.tts_url)");
+		return g_strdup(_("No voice is set up (voice.tts_url)"));
 	if (g_strcmp0(name, "dictate") == 0 && !ai_gui_voice_can_listen())
-		return g_strdup("No speech service is set up (voice.stt_url)");
+		return g_strdup(_("No speech service is set up (voice.stt_url)"));
 	return NULL;
 }
 

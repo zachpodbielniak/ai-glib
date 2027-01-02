@@ -8,6 +8,7 @@
  */
 
 #include "ai-gui-waiting.h"
+#include "ai-gui-i18n.h"
 
 typedef struct
 {
@@ -291,7 +292,7 @@ ai_gui_stored_rule(
 		return NULL;
 	what = ai_approval_rule_dup_description(rule);
 	says = g_strdup_printf("%s: %s", choice == AI_INTERACTION_CHOICE_ALLOW_SESSION
-		? "Allow for this session" : "Always allow", what);
+		? _("Allow for this session") : _("Always allow"), what);
 	return g_str_equal(label, says) ? g_steal_pointer(&rule) : NULL;
 }
 
