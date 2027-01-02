@@ -30,6 +30,7 @@
 #include "automation/ai-automation-private.h"
 #include "automation/ai-schedule-private.h"
 #include "core/ai-error.h"
+#include "core/ai-permission-mode.h"
 #include "core/ai-json-util.h"
 #include "harness/ai-loop.h"
 
@@ -114,6 +115,9 @@ enum
 	PROP_MAX_DURATION_US,
 	PROP_MAX_COST_MICROS,
 	PROP_HOOK_RATE,
+	PROP_HOOK_TOLERANCE,
+	PROP_ALLOW_NETWORK,
+	PROP_RESUME_AT_RESET,
 	N_PROPS
 };
 
@@ -146,6 +150,9 @@ struct _AiSchedule
 	gint64           max_duration_us;
 	gint64           max_cost_micros;
 	guint            hook_rate;
+	guint            hook_tolerance;
+	gboolean         allow_network;
+	gboolean         resume_at_reset;
 
 	gchar           *running_id;
 	GPtrArray       *runs;      /* Run, newest first */
@@ -395,6 +402,15 @@ ai_schedule_get_property(GObject *object, guint id, GValue *value, GParamSpec *p
 	case PROP_HOOK_RATE:
 		g_value_set_uint(value, self->hook_rate);
 		break;
+	case PROP_HOOK_TOLERANCE:
+		g_value_set_uint(value, self->hook_tolerance);
+		break;
+	case PROP_ALLOW_NETWORK:
+		g_value_set_boolean(value, self->allow_network);
+		break;
+	case PROP_RESUME_AT_RESET:
+		g_value_set_boolean(value, self->resume_at_reset);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 		break;
@@ -465,6 +481,15 @@ ai_schedule_set_property(GObject *object, guint id, const GValue *value, GParamS
 		break;
 	case PROP_HOOK_RATE:
 		self->hook_rate = g_value_get_uint(value);
+		break;
+	case PROP_HOOK_TOLERANCE:
+		self->hook_tolerance = g_value_get_uint(value);
+		break;
+	case PROP_ALLOW_NETWORK:
+		self->allow_network = g_value_get_boolean(value);
+		break;
+	case PROP_RESUME_AT_RESET:
+		self->resume_at_reset = g_value_get_boolean(value);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
@@ -548,6 +573,44 @@ ai_schedule_class_init(AiScheduleClass *klass)
 		G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
 	/**
+	 * AiSchedule:hook-tolerance:
+	 *
+	 * For a sender that signs the time too (`Stripe-Signature`,
+	 * `X-Slack-Signature`): how many seconds that time may be from now.
+	 *
+	 * Since: 0.32.0
+	 */
+	properties[PROP_HOOK_TOLERANCE] = g_param_spec_uint("hook-tolerance", "Hook tolerance",
+		"How old a signed time may be, in seconds", 10, 86400, 300, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiSchedule:allow-network:
+	 *
+	 * Whether a run started by somebody else's text, a webhook or a pull
+	 * request, keeps the schedule's permission mode. Without it such a
+	 * run asks before it runs a command, uses the network or reads
+	 * outside its directory, since that text can tell it to send a file
+	 * somewhere. It is the schedule's owner who sets this; nothing that
+	 * arrives can.
+	 *
+	 * Since: 0.32.0
+	 */
+	properties[PROP_ALLOW_NETWORK] = g_param_spec_boolean("allow-network", "Allow network",
+		"Whether runs started by text from outside keep the permission mode", FALSE,
+		G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiSchedule:resume-at-reset:
+	 *
+	 * Whether a run that stops at the account's usage limit goes on by
+	 * itself, once, when it is over; see #AiThreadRecord:resume-at-reset.
+	 *
+	 * Since: 0.32.0
+	 */
+	properties[PROP_RESUME_AT_RESET] = g_param_spec_boolean("resume-at-reset", "Resume at reset",
+		"Whether a run goes on by itself when a usage limit is over", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
 	 * AiSchedule:hook-rate:
 	 *
 	 * Webhook deliveries accepted per minute.
@@ -591,6 +654,7 @@ ai_schedule_init(AiSchedule *self)
 	self->max_turns = DEFAULT_TURNS;
 	self->max_duration_us = DEFAULT_TIME_US;
 	self->hook_rate = 30;
+	self->hook_tolerance = 300;
 	self->text[TEXT_PERMISSION] = g_strdup("supervised");
 	self->text[TEXT_HOOK_SIGNATURE_HEADER] = g_strdup("X-Hub-Signature-256");
 
@@ -1297,11 +1361,9 @@ ai_schedule_get_next_us(AiSchedule *self)
 static gboolean
 permission_is_known(const gchar *mode)
 {
-	static const gchar *const MODES[] = {
-		"supervised", "accept-edits", "auto", "full-access", "plan", NULL
-	};
+	AiPermissionMode known;
 
-	return mode != NULL && g_strv_contains(MODES, mode);
+	return ai_permission_mode_from_string(mode, &known) && known != AI_PERMISSION_MODE_DEFAULT;
 }
 
 /**
@@ -1959,7 +2021,15 @@ ai_schedule_dup_details(AiSchedule *self, gint64 now_us)
 	if (self->max_cost_micros > 0)
 		g_string_append_printf(out, ", $%.2f", (gdouble)self->max_cost_micros / 1e6);
 
+	if (self->resume_at_reset)
+		g_string_append(out, "; goes on once after a usage limit");
+
 	g_string_append_c(out, '\n');
+
+	if (self->allow_network)
+		g_string_append(out, "  Network     allowed, also when text from outside starts a run\n");
+	else if (self->text[TEXT_WATCH_URL] != NULL || self->text[TEXT_HOOK_TOKEN] != NULL)
+		g_string_append(out, "  Network     a run that text from outside starts asks first, as it does for commands\n");
 
 	if (self->text[TEXT_WATCH_URL] != NULL)
 		g_string_append_printf(out, "  Watches     %s\n", self->text[TEXT_WATCH_URL]);
@@ -2030,6 +2100,8 @@ serialize_common(AiSchedule *self, JsonBuilder *builder)
 	ai_automation_add_string(builder, "prompt", self->text[TEXT_PROMPT]);
 	ai_automation_add_string(builder, "directory", self->text[TEXT_DIRECTORY]);
 	ai_automation_add_boolean(builder, "worktree", self->worktree);
+	ai_automation_add_boolean(builder, "allow_network", self->allow_network);
+	ai_automation_add_boolean(builder, "resume_at_reset", self->resume_at_reset);
 	ai_automation_add_string(builder, "provider", self->text[TEXT_PROVIDER]);
 	ai_automation_add_string(builder, "model", self->text[TEXT_MODEL]);
 	ai_automation_add_string(builder, "permission", self->text[TEXT_PERMISSION]);
@@ -2047,6 +2119,7 @@ serialize_common(AiSchedule *self, JsonBuilder *builder)
 	ai_automation_add_string(builder, "hook_signature_header", self->text[TEXT_HOOK_SIGNATURE_HEADER]);
 	ai_automation_add_string(builder, "hook_dedupe", self->text[TEXT_HOOK_DEDUPE]);
 	ai_automation_add_int(builder, "hook_rate", self->hook_rate);
+	ai_automation_add_int(builder, "hook_tolerance", self->hook_tolerance);
 }
 
 /**
@@ -2216,6 +2289,9 @@ ai_schedule_deserialize(JsonObject *object, const gchar *id, GError **error)
 	self->max_turns = (guint)CLAMP(ai_json_get_int(object, "max_turns", DEFAULT_TURNS), 1, 1000);
 	self->max_duration_us = CLAMP(ai_json_get_int(object, "max_duration_us", DEFAULT_TIME_US), MIN_EVERY_US, MAX_TIME_US);
 	self->max_cost_micros = MAX(ai_json_get_int(object, "max_cost_micros", 0), 0);
+	self->allow_network = ai_json_get_boolean(object, "allow_network", FALSE);
+	self->resume_at_reset = ai_json_get_boolean(object, "resume_at_reset", FALSE);
+	self->hook_tolerance = (guint)CLAMP(ai_json_get_int(object, "hook_tolerance", 300), 10, 86400);
 	self->hook_rate = (guint)CLAMP(ai_json_get_int(object, "hook_rate", 30), 1, 600);
 	self->revision = g_strdup(ai_json_get_string(object, "revision", NULL));
 	self->running_id = g_strdup(ai_json_get_string(object, "running", NULL));

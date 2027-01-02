@@ -42,8 +42,9 @@
 /* A request is this long, or it is over; and so many wait at a time. */
 #define READ_SECONDS   30
 #define MAX_READING    64
-#define MAX_KEYS       500
-#define KEY_LIFE_US    (86400 * (gint64)G_USEC_PER_SEC)
+/* Seen deliveries: a week of them, or so many, whichever is less. */
+#define MAX_KEYS       5000
+#define KEY_LIFE_US    (7 * 86400 * (gint64)G_USEC_PER_SEC)
 #define VALUE_MAX      4000
 #define BODY_IN_PROMPT 8000
 
@@ -460,12 +461,72 @@ find_schedule(AiWebhooks *self, const gchar *token)
 }
 
 static gboolean
-signature_is_good(Delivery *delivery, const gchar *secret, const gchar *name)
+hmac_is(const gchar *secret, const gchar *prefix, GBytes *body, const gchar *given)
+{
+	g_autoptr(GByteArray) signed_bytes = g_byte_array_new();
+	g_autoptr(GBytes)     whole = NULL;
+	g_autoptr(GBytes)     key = g_bytes_new(secret, strlen(secret));
+	g_autofree gchar     *wanted = NULL;
+	g_autofree gchar     *lower = g_ascii_strdown(given, -1);
+
+	g_byte_array_append(signed_bytes, (const guint8 *)prefix, (guint)strlen(prefix));
+	g_byte_array_append(signed_bytes, g_bytes_get_data(body, NULL), (guint)g_bytes_get_size(body));
+	whole = g_byte_array_free_to_bytes(g_steal_pointer(&signed_bytes));
+	wanted = g_compute_hmac_for_bytes(G_CHECKSUM_SHA256, key, whole);
+	return ai_automation_equal(lower, wanted);
+}
+
+/*
+ * Stripe signs "TIME.BODY" and sends `t=TIME,v1=HEX`, more than one v1
+ * while a secret is being replaced. Slack signs "v0:TIME:BODY" and sends
+ * the time in a header of its own. Returns the time, or -1 when it is not
+ * signed by @secret.
+ */
+static gint64
+signed_time(Delivery *delivery, const gchar *secret, const gchar *given, gboolean slack)
+{
+	g_auto(GStrv)     parts = g_strsplit(given, ",", -1);
+	g_autofree gchar *prefix = NULL;
+	const gchar      *text = slack ? header(delivery, "X-Slack-Request-Timestamp") : NULL;
+	const gchar      *name = slack ? "v0=" : "v1=";
+	gint64            seconds;
+	guint             i;
+
+	for (i = 0; parts[i] != NULL; i++)
+	{
+		g_strstrip(parts[i]);
+
+		if (!slack && text == NULL && g_str_has_prefix(parts[i], "t="))
+			text = parts[i] + 2;
+	}
+
+	if (text == NULL || !g_ascii_string_to_signed(text, 10, 1, G_MAXINT64 / G_USEC_PER_SEC, &seconds, NULL))
+		return -1;
+
+	/* The text and not the number: it is what was signed. */
+	prefix = slack ? g_strdup_printf("v0:%s:", text) : g_strconcat(text, ".", NULL);
+
+	for (i = 0; parts[i] != NULL && i < 8; i++)
+	{
+		if (g_str_has_prefix(parts[i], name) && hmac_is(secret, prefix, delivery->body, parts[i] + 3))
+			return seconds;
+	}
+
+	return -1;
+}
+
+/*
+ * Whether the body is from whoever has @secret. @seen receives a name for
+ * exactly this signing when it has a time in it: the same one again is a
+ * copy, whatever its other headers say.
+ */
+static gboolean
+signature_is_good(Delivery *delivery, const gchar *secret, const gchar *name, guint tolerance, gchar **seen, gchar **why)
 {
 	const gchar      *given = header(delivery, name);
-	g_autoptr(GBytes) key = NULL;
-	g_autofree gchar *wanted = NULL;
-	g_autofree gchar *lower = NULL;
+	gboolean          slack = g_ascii_strcasecmp(name, "X-Slack-Signature") == 0;
+	g_autofree gchar *what = NULL;
+	gint64            seconds;
 
 	if (given == NULL)
 		return FALSE;
@@ -474,10 +535,29 @@ signature_is_good(Delivery *delivery, const gchar *secret, const gchar *name)
 	if (g_ascii_strcasecmp(name, "X-Gitlab-Token") == 0)
 		return ai_automation_equal(given, secret);
 
-	key = g_bytes_new(secret, strlen(secret));
-	wanted = g_compute_hmac_for_bytes(G_CHECKSUM_SHA256, key, delivery->body);
-	lower = g_ascii_strdown(given, -1);
-	return ai_automation_equal(g_str_has_prefix(lower, "sha256=") ? lower + 7 : lower, wanted);
+	if (!slack && g_ascii_strcasecmp(name, "Stripe-Signature") != 0 &&
+	    !(g_str_has_prefix(given, "t=") && strstr(given, "v1=") != NULL))
+		return hmac_is(secret, "", delivery->body, g_ascii_strncasecmp(given, "sha256=", 7) == 0 ? given + 7 : given);
+
+	seconds = signed_time(delivery, secret, given, slack);
+
+	if (seconds < 0)
+		return FALSE;
+
+	if (ABS(delivery->now_us / G_USEC_PER_SEC - seconds) > (gint64)tolerance)
+	{
+		*why = g_strdup("its signed time is too far from now");
+		return FALSE;
+	}
+
+	{
+		g_autofree gchar *digest = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, delivery->body);
+
+		what = g_strdup_printf("%" G_GINT64_FORMAT ".%s", seconds, digest);
+		*seen = g_compute_checksum_for_string(G_CHECKSUM_SHA256, what, -1);
+	}
+
+	return TRUE;
 }
 
 static gboolean
@@ -591,13 +671,14 @@ key_is_known(JsonObject *log, const gchar *key, gint64 now_us)
 	return FALSE;
 }
 
-/* The log with this delivery first, and its key when it was accepted. */
+/* The log with this delivery first, and its keys when it was accepted. */
 static void
-write_log(AiWebhooks *self, Delivery *delivery, JsonObject *old, const gchar *key)
+write_log(AiWebhooks *self, Delivery *delivery, JsonObject *old, const gchar *key, const gchar *seen)
 {
 	g_autofree gchar      *path = log_path(self->scheduler, delivery->schedule_id);
 	g_autoptr(JsonBuilder) builder = json_builder_new();
 	g_autoptr(GError)      error = NULL;
+	const gchar           *keys[2];
 	JsonArray             *array;
 	guint                  i;
 	guint                  n;
@@ -622,12 +703,17 @@ write_log(AiWebhooks *self, Delivery *delivery, JsonObject *old, const gchar *ke
 	json_builder_end_array(builder);
 	json_builder_set_member_name(builder, "keys");
 	json_builder_begin_array(builder);
+	keys[0] = key;
+	keys[1] = seen;
 	n = 0;
 
-	if (key != NULL)
+	for (i = 0; i < G_N_ELEMENTS(keys); i++)
 	{
+		if (keys[i] == NULL)
+			continue;
+
 		json_builder_begin_object(builder);
-		ai_automation_add_string(builder, "key", key);
+		ai_automation_add_string(builder, "key", keys[i]);
 		ai_automation_add_int(builder, "at_us", delivery->now_us);
 		json_builder_end_object(builder);
 		n++;
@@ -673,7 +759,10 @@ process(AiWebhooks *self, Delivery *delivery)
 	JsonNode             *root = NULL;
 	gsize                 size;
 	const gchar          *raw = g_bytes_get_data(delivery->body, &size);
+	g_autofree gchar     *seen = NULL;
+	g_autofree gchar     *why = NULL;
 	guint                 rate;
+	guint                 tolerance;
 	guint                 i;
 
 	if (schedule == NULL)
@@ -684,7 +773,7 @@ process(AiWebhooks *self, Delivery *delivery)
 
 	delivery->schedule_id = g_strdup(ai_schedule_get_id(schedule));
 	g_object_get(schedule, "hook-secret", &secret, "hook-signature-header", &signature_header,
-	             "hook-dedupe", &dedupe, "hook-rate", &rate, "prompt", &prompt, NULL);
+	             "hook-dedupe", &dedupe, "hook-rate", &rate, "hook-tolerance", &tolerance, "prompt", &prompt, NULL);
 
 	/* Before the hash and the log: this is what bounds both. */
 	if (!within_rate(self, delivery->schedule_id, rate, delivery->now_us, &delivery->retry_after))
@@ -699,14 +788,14 @@ process(AiWebhooks *self, Delivery *delivery)
 
 	if (secret == NULL && !self->local)
 		decide(delivery, 403, "refused", g_strdup("a hook needs a signing secret when the server is not on loopback"));
-	else if (secret != NULL && !signature_is_good(delivery, secret, signature_header))
-		decide(delivery, 401, "bad-signature", NULL);
+	else if (secret != NULL && !signature_is_good(delivery, secret, signature_header, tolerance, &seen, &why))
+		decide(delivery, 401, "bad-signature", g_steal_pointer(&why));
 	else if (memchr(raw != NULL ? raw : "", '\0', size) != NULL || !g_utf8_validate(raw, (gssize)size, NULL))
 		decide(delivery, 400, "refused", g_strdup("the body is not text"));
 
 	if (delivery->status != 0)
 	{
-		write_log(self, delivery, old, NULL);
+		write_log(self, delivery, old, NULL, NULL);
 		return;
 	}
 
@@ -719,10 +808,10 @@ process(AiWebhooks *self, Delivery *delivery)
 	key = delivery_key(delivery, root, dedupe,
 	                   secret != NULL && g_ascii_strcasecmp(signature_header, "X-Gitlab-Token") != 0);
 
-	if (key_is_known(old, key, delivery->now_us))
+	if (key_is_known(old, key, delivery->now_us) || key_is_known(old, seen, delivery->now_us))
 	{
 		decide(delivery, 200, "duplicate", NULL);
-		write_log(self, delivery, old, NULL);
+		write_log(self, delivery, old, NULL, NULL);
 		return;
 	}
 
@@ -733,7 +822,7 @@ process(AiWebhooks *self, Delivery *delivery)
 		if (!filter_holds(delivery, root, filters[i]))
 		{
 			decide(delivery, 202, "filtered", g_strdup(filters[i]));
-			write_log(self, delivery, old, NULL);
+			write_log(self, delivery, old, NULL, NULL);
 			return;
 		}
 	}
@@ -751,7 +840,7 @@ process(AiWebhooks *self, Delivery *delivery)
 		decide(delivery, 503, "refused", g_strdup(error->message));
 
 	/* Only what was accepted is remembered: a refused one may be retried. */
-	write_log(self, delivery, old, delivery->status == 202 ? key : NULL);
+	write_log(self, delivery, old, delivery->status == 202 ? key : NULL, delivery->status == 202 ? seen : NULL);
 }
 
 static void
