@@ -183,6 +183,10 @@ class Gui(object):
                 self.proc.kill()
                 self.fail('did not end')
         for line in self.output().splitlines():
+            # GDK's own words about when the headless compositor says a frame
+            # was shown; nothing ai-gui does, and a busy machine brings it out.
+            if 'gdk_frame_timings_presented' in line:
+                continue
             if 'CRITICAL' in line or 'WARNING' in line or 'ERROR: AddressSanitizer' in line:
                 self.fail(line)
         return self.failures

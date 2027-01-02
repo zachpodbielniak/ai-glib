@@ -25,7 +25,9 @@ ai-glib is built on GLib/GObject principles, providing:
 | =src/store/= | Threads on disk, search, usage and prices, small texts |
 | =src/automation/= | Schedules, headless threads, pull request watches, webhooks, notifications |
 | =src/bench/=, =src/voice/= | Benchmarks; live voice |
-| =bin/=, =tui/=, =gui/= | =ai=, =ai-tui=, =ai-gui=, =ai-call= |
+| =bin/= | =ai=, =ai-call=, and the terminal half of =ai-tui= |
+| =tui/= | What of ai-tui needs no terminal: input, rows, the composer, cards, and its pages |
+| =gui/= | =ai-gui=; the files that decide something include no GTK |
 | =deps/= | yaml-glib and mcp-glib (submodules), webrtc-vad (vendored) |
 
 The order is roughly from the bottom up; it is one library, and =src/view/= and =src/harness/= use each other. Nothing under =src/= includes a toolkit. =<ai-glib.h>= is the one header a program includes; a header named =-private.h= or =-internal.h= is not installed.
@@ -279,10 +281,9 @@ into text plus styled spans. It decides that five tool calls read as
 is.
 
 A frontend supplies exactly two things: a map from style role to appearance,
-and a way to put characters somewhere. =bin/ai-tui.c= does it with ncurses;
-=examples/transcript-render.c= does it with ANSI
-escapes in a hundred. An Emacs frontend replaces that one file and shares
-the rest.
+and a way to put characters somewhere. =examples/transcript-render.c= does it
+with ANSI escapes in a hundred lines. What ai-tui and ai-gui add is in
+[[*The clients][The clients]].
 
 See [[file:events.org][The event stream]] and
 [[file:transcript.org][The transcript]].
@@ -347,3 +348,20 @@ A schedule, a webhook or =ai thread start= runs a thread without a window: a pro
 
 * Recording and replay
 Hooks in the send paths of both base classes feed =AiWireLog= (what was exchanged, redacted) and =AiTrace= (how long it took, without content). The same recordings, played back through the real provider classes, are the tests in =tests/replay/=. See [[file:tracing.org][Recording and tracing]] and [[file:testing.org][Testing]].
+
+* The clients
+#+begin_example
+   AiActions, AiKeymap, AiMinibuffer      AiThreadStore, AiConversation, AiInteraction
+                 └───────────────┬────────────────────────┘
+              ┌──────────────────┴───────────────────┐
+   ai-tui: bin/ai-tui-*.h (ncurses)        ai-gui: gui/ai-gui-*.c (GTK 4)
+           tui/ai-tui-core-*.c                     GUI_MODEL_SOURCES, no GTK
+           tui/ai-tui-page-*.c, a page each        gui/ai-gui-panel-*.c, a panel each
+#+end_example
+
+- Both register a handler for each action of the library's table, so a key, a menu, =M-x= and a slash command do the same. They draw the minibuffer and own no list of names.
+- A session is an =AiThread=. Whoever holds its claim runs its turns, and everybody else reads along: ai-tui, ai-gui and =ai thread= see each other that way.
+- A page of ai-tui answers with text and spans for a width and knows no ncurses; a panel of ai-gui is a widget made with a kit. Each is one file and one line in a table, and both read and write on a worker.
+- A decision is in a file without a toolkit, where a test needs no display. Widgets and keys are tested on a private tmux server and a headless compositor.
+
+See [[file:tui.org][ai-tui]], [[file:tui-pages.org][its pages]], [[file:gui.org][ai-gui]], [[file:gui-conversation.org][its conversation]] and [[file:gui-panels.org][its panels]].

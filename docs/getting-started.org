@@ -6,7 +6,7 @@ This guide will help you get started using ai-glib for interacting with AI provi
 - libsoup >= 3.0, json-glib >= 1.6, libxml2, libdex, libyaml
 - GStreamer 1.0 with its app library (voice)
 - GCC with gnu89 support
-- Optional: GObject introspection (=make GIR=1=), ncursesw (ai-tui), GTK 4 and libadwaita (ai-gui), sqlite3 (full-text search, opencode's sessions), onnxruntime (voiceprints). Without one, what needs it is left out with a notice; the library's API stays the same
+- Optional: GObject introspection (=make GIR=1=), ncursesw (ai-tui), gdk-pixbuf (its pictures), GTK 4 and libadwaita (ai-gui), VTE, GtkSourceView 5 and WebKitGTK 6 (its terminal, editor colours and pages), sqlite3 (full-text search, opencode's sessions), onnxruntime (voiceprints). Without one, what needs it is left out with a notice; the library's API stays the same
 
 *** Fedora
 #+begin_src sh
@@ -16,6 +16,9 @@ dnf install gcc make pkgconf-pkg-config glib2-devel libsoup3-devel \
 # optional: bindings, ai-tui, ai-gui, search and opencode's sessions, voiceprints
 dnf install gobject-introspection-devel ncurses-devel gtk4-devel \
             libadwaita-devel sqlite-devel onnxruntime-devel
+# optional: pictures in ai-tui; a terminal, editor colours and pages in ai-gui
+dnf install gdk-pixbuf2-devel vte291-gtk4-devel gtksourceview5-devel \
+            webkitgtk6.0-devel
 #+end_src
 
 *** Ubuntu/Debian
@@ -25,7 +28,8 @@ apt install build-essential pkg-config libglib2.0-dev libsoup-3.0-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 # optional, as above
 apt install gobject-introspection libgirepository1.0-dev libncurses-dev \
-            libgtk-4-dev libadwaita-1-dev libsqlite3-dev
+            libgtk-4-dev libadwaita-1-dev libsqlite3-dev libgdk-pixbuf-2.0-dev \
+            libvte-2.91-gtk4-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev
 #+end_src
 
 ** Building
@@ -40,6 +44,16 @@ Optional flags:
 
 - =make DEBUG=1= → debug build to =build/debug/= (coexists with release)
 - =make GIR=1= → also generate GObject introspection (=build/<type>/AiGlib-1.0.{gir,typelib}=) for Python/GJS/Vala bindings. See the [[file:examples/python-bindings.org][Python walkthrough]].
+
+** The programs
+#+begin_src sh
+ai --setup                         # which provider and model, and what may run unasked
+ai "What does this error mean?"    # one answer
+ai-tui                             # a conversation in the terminal
+ai-gui                             # the same on the desktop
+#+end_src
+
+ai-tui and ai-gui have the same sessions, actions and key profiles; =C-p= in the one and =Ctrl+Shift+P= in the other run any action by name. See [[file:tui.org][ai-tui]], [[file:gui.org][ai-gui]] and [[file:keys.org][the keys]]. What was tried against real services, and what was not, is in [[file:specs/t3-parity/outcome.org::*To try by hand][a list]].
 
 ** Quick Start (Simple API)
 The fastest way to call an LLM from C:

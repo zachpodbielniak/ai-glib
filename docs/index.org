@@ -44,9 +44,6 @@ see their provider pages.
 - [[file:automation.org][Automation]] - =ai schedule=: prompts at a time, on a pull request or a webhook, and notifications
 - [[file:store.org][The store]] - Conversations, search, usage, quota and small texts, shared by every frontend
 - [[file:native-session.org][Native session import]] - Read a wrapped CLI's own transcript so a switch does not lose it
-- [[file:tui.org][ai-tui]] - The terminal agent harness, and [[file:herdr.org][herdr]] around it
-- [[file:gui.org][ai-gui]] - The GTK4 desktop client
-- [[file:gui-panels.org][The panels of ai-gui]] - Changes, files, pull requests, agents, terminals, usage and the rest
 - [[file:message-queue.org][Queued follow-ups and /btw]] - Coalesced next turns and independent side questions
 - [[file:mcp.org][MCP]] - Servers as tools for every provider, project approval, =tool_search=, MCP Apps; and ai-glib as a server
 - [[file:keys.org][Keys and the minibuffer]] - Key sequences, profiles, which-key, named actions and prompts
@@ -55,6 +52,16 @@ see their provider pages.
 - [[file:cli.org][The =ai= CLI]] - Command-line front-end for every provider
 - [[file:cli-reporting.org][CLI usage and history reports]] - Native account reporting through C, text, and JSON
 - [[file:updating.org][Versions and self-update]] - Build provenance, =--check-update=, =--update= and =/update=
+
+*** The two clients
+One set of sessions, keys and actions in both; what one starts the other can go on with.
+
+- [[file:tui.org][ai-tui]] - The terminal client: sessions, answering an agent, writing during a turn, going back; [[file:herdr.org][herdr]] around it
+- [[file:tui-pages.org][The pages of ai-tui]] - Changes, repository, pull requests, agents, schedules, usage and the rest, and how to write one
+- [[file:dashboard.org][The dashboard]] - Every ai-tui and ai-gui on this machine, by project, through tmux
+- [[file:gui.org][ai-gui]] - The desktop client: its window, sessions, links, themes, preferences
+- [[file:gui-conversation.org][The conversation in ai-gui]] - Reading, requests, the message box, attachments, pictures, voice, pages
+- [[file:gui-panels.org][The panels of ai-gui]] - Changes, files, pull requests, agents, terminals, usage and the rest
 
 *** Voice
 | Guide | Description |
@@ -152,6 +159,7 @@ see their provider pages.
 - [[file:examples/transcript-render.org][transcript-render]] - A frontend in a hundred lines, without a terminal library
 
 *** Contributing
+- [[file:specs/t3-parity/outcome.org][What became of the t3code gap list]] - The state of each of the 66, how it was tested, what to try by hand, and the known limits
 - [[file:mcp-submodule-review.org][Review of the bundled mcp-glib]] - Why =src/mcp/= has a session and an HTTP transport of its own
 - [[file:contributing.org][Contributing]] - How to contribute to ai-glib
 

@@ -227,7 +227,11 @@ static gpointer
 do_create(gpointer input, GCancellable *cancellable, GError **error)
 {
 	Ask *ask = input;
-	g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(ask->directory);
+	/* Where and under which name, as everywhere a worktree is made. */
+	g_autoptr(AiConfig) config = ai_config_new();
+	g_autofree gchar *location = ai_config_dup_worktree_location(config);
+	g_autoptr(AiWorktrees) worktrees = g_object_new(AI_TYPE_WORKTREES, "directory", ask->directory, "root", location,
+		"branch-prefix", ai_config_get_worktree_branch_prefix(config), NULL);
 	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
 	g_autoptr(AiProjectFile) file = ai_project_file_load(ask->directory, cancellable, NULL);
 

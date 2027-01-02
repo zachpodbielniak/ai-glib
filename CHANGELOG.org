@@ -6,10 +6,25 @@ release may change the API.
 
 * 0.32.0 - 2027-01-02
 
-A conversation with any provider can now ask, be gone back on, be kept and found again, and go on without a window.  Public classes and interfaces keep their sizes, and enumerations grew at their ends only; rebuild anyway, since =AI_STYLE_N_TAGS= and =AI_TOOL_FEATURE_*= are compiled into programs.
+A conversation with any provider can now ask, be gone back on, be kept and found again, and go on without a window.  ai-tui and ai-gui are new programs on top of that, with the same sessions, keys and actions in both.  Nothing of it has run against a real provider account, forge or tracker: =docs/specs/t3-parity/outcome.org= says what was tested how, and what to try by hand.  Public classes and interfaces keep their sizes, and enumerations grew at their ends only; rebuild anyway, since =AI_STYLE_N_TAGS= and =AI_TOOL_FEATURE_*= are compiled into programs.
 
 ** Check when upgrading
-For programs that link the library.  Nothing else a turn does changes until you ask for it.
+*** If you use ai-tui or ai-gui
+- *ai-tui: =C-p= runs a command by name.*  The details panel it used to open is =C-x p=, and =C-o= opens a page of keys.
+- *ai-tui: a provider that can ask starts supervised*, and asks before it changes something, where it had its own default before.  =ui.permission-mode= in =config.yaml=, or =--skip-permissions=, says otherwise.  ai-gui keeps the provider's own default until you choose.
+- *ai-tui: =/model=, =/provider= and =/effort= without a name ask in the minibuffer.*
+- *ai-tui: a picture for a CLI that takes none goes as a file it can open*; it was refused.
+- *ai-tui: with a model set under =text-generation:=, that model is asked for a suggested next prompt after each turn.*  In ai-gui this is a switch in the preferences, off at first.
+- *ai-gui's conversations are in the store that ai-tui and =ai thread= use*, =$XDG_STATE_HOME/ai-glib/threads=.  The old files are read at the start and left where they are; nothing writes them any more.
+- *One program at a time runs a conversation.*  A second one shows it read-only and says who has it.
+- *ai-gui is one process.*  A second start hands its directory or link to the first and ends.  Closing the window waits, for a bounded time, until turns, MCP servers and agents have ended.
+- *ai-gui: the provider and model menus for a single question are gone*; the model of the conversation is under the message, and =side-question= asks aside.
+- *Both take a snapshot of the files around every turn* in a git worktree, under =refs/ai-glib/= of that repository.  =ai checkpoint= lists them.
+- *=ai-gui.desktop= registers the scheme =ai-glib:=.*
+- *A =doom= or =emacs= keymap makes =C-c= a prefix*: =C-g= and =C-c C-k= stop a turn there.  Without a profile =C-c= is as it was.
+
+*** If your program links the library
+Nothing else a turn does changes until you ask for it.
 
 - *A Claude Code login that is gone is =AI_ERROR_INVALID_API_KEY=*, streamed or not.  It was =AI_ERROR_CLI_EXECUTION=.  The message is the same.
 - *Claude Code, Grok Build, OpenCode, Antigravity and Cursor publish =AI_EVENT_STREAM_START=*, once, before anything else, as the others did.  Code that counts events or takes the first one for text sees one more.
@@ -28,9 +43,41 @@ For programs that link the library.  Nothing else a turn does changes until you 
 - *=sqlite3= is an optional dependency of the library*, where only ai-tui had it.  Static linking needs it; =make HAVE_SQLITE=0= builds without.
 
 ** Added
-# ---------------------------------------------------------------------------
-# CLIENTS: what is new in ai-tui and ai-gui goes here, first, before the tag.
-# ---------------------------------------------------------------------------
+*** ai-tui and ai-gui: sessions
+- Several conversations run at once, in a list by project that says which one runs, needs you, failed or is unread.  Switch with a preview, fork, rename, pin, snooze, settle, archive, and undo; search what was said in all of them.  Drafts, queues and stashes are there after a restart.
+- A conversation started in one program goes on in the other, or headless.  While somebody else runs it you can read along and answer what it asks; a headless one can be taken over.
+- ai-gui: a rail of projects, up to six conversations side by side, windows of their own, and one thing at a time on a narrow screen.  =ai-glib://new?prompt=...= opens a draft and never sends it.
+- A first start that says what is installed and signed in, and shows the command that fixes the rest.
+
+*** ai-tui and ai-gui: keys and the minibuffer
+- Every command, button and menu item is an action with a name.  =M-x=, =C-p= (ai-tui) or =Ctrl+Shift+P= (ai-gui) runs any of them, and says why one cannot be run now.
+- Sessions, models, files, themes and branches are picked in a minibuffer with fuzzy matching, previews and history, and which-key lists what a half-typed sequence can become.  Four profiles, and =ai-tui --list-keys=.  ai-gui rebinds a key by pressing it.
+
+*** ai-tui and ai-gui: answering an agent
+- Permissions, questions, plans and forms come as cards, one queue for all sessions and agents, with the whole command, the files and the difference.  A key or click that was meant for something else does not answer, and nothing is allowed by default.
+- The access mode is always in sight, and =Shift-Tab= changes it.
+- Enter during a turn queues, steers, or in ai-tui interrupts (=ui.while-busy=); the queue is edited and sorted.
+
+*** ai-tui and ai-gui: the conversation
+- Retry, edit from an earlier prompt, fork there, and put the files back, with the plan shown first.
+- Times and durations, a map of your prompts, live command output, tables, tool cards with differences, clicks on blocks, paths and links.  ai-tui draws pictures on terminals with kitty graphics or sixel.
+- Any file as an attachment, a question about pasted keys and tokens, quoting, suggested prompts, dictation and reading aloud.  ai-gui can also picture a window, mark up a picture, and put a secret in a file instead of the message.
+- ai-gui: pages of agents and MCP Apps in a frame without network, and side questions in a panel.
+
+*** ai-tui and ai-gui: changes and forges
+- Diffs of a turn, the uncommitted changes, a branch, a commit or a pull request, with comments that go to the agent or to the forge.  Stage, commit, push, open, review and merge; issues, checkpoints and worktrees.  What writes history, tells a forge or overwrites a file says what it will do and asks first.
+- Project scripts and dev servers.  ai-gui also has an editor for files and a terminal.
+
+*** ai-tui and ai-gui: agents and automation
+- Read an agent's transcript, write to it, answer it, compare several models on one task and keep one.  Schedules, headless threads, loops and goals.
+- MCP servers with their definitions and approval, and everything that was allowed for good, to take back.
+- Notifications when you are not looking, and =next-waiting= goes to the session that needs you.
+
+*** ai-tui and ai-gui: usage
+- How full the context is, compaction with undo, what was used and what it cost by day, model and project, and going on by itself when a limit resets.
+
+*** ai-tui and ai-gui: look
+- Your own themes, seen as you save them.  ai-gui imports VS Code and base16 themes, takes one for light and one for dark, and moves each colour until it can be read; fonts, zoom, compact rows, reduced motion, names for screen readers, and a template for translations.
 
 *** In the middle of a turn
 - Agents can ask a person: permissions, questions, plans and forms from Claude Code, Codex (app-server) and ACP agents arrive as an =AiInteraction= on one signal, of the client or of =AiConversation=.  Only an explicit yes is one.  With nobody listening the program is started as before, told not to ask.  Background agents that are wrapped CLIs ask the same way.  =docs/interactions.org=.
@@ -94,7 +141,11 @@ For programs that link the library.  Nothing else a turn does changes until you 
 *** Recording and tests
 - =ai trace=: record what a provider exchanges, show it, clean it, and play it back through the real provider.  Recordings are redacted before they are written.
 - =AI_GLIB_TRACE=: where a turn's time went, as spans without content, shown by =ai trace show= and sent as OTLP when asked.
-- Replayed exchanges for every provider, one contract they are all held to, =make test-parallel=, and =make check-docs=.
+- Replayed exchanges for every provider, one contract they are all held to, =make test-parallel=, =make check-docs=, and =make check-install=, which installs and uninstalls in a temporary directory.
+- =make gui-smoke= and =make gui-conversation= press real keys in ai-gui on a headless compositor of their own.  They need =mutter= and =python3-gobject=, and are not part of =make test=.
+
+*** Building
+- Optional packages, by their Fedora names: =sqlite-devel= (full-text search and opencode's sessions), =gdk-pixbuf2-devel= (pictures in ai-tui), =vte291-gtk4-devel= (ai-gui's terminal), =gtksourceview5-devel= (colours in its editor) and =webkitgtk6.0-devel= (pages of agents).  Without one, what needs it is left out or falls back to text.
 
 ** Changed
 - A request with a document a provider cannot take tells the model what it was, instead of leaving it out.

@@ -1404,16 +1404,26 @@ on_agents_restored(GObject *source, GAsyncResult *result, gpointer user_data)
 }
 
 static void
-session_start_agents(AiGuiSession *self)
+session_start_agents(AiGuiSession *self, AiConfig *config)
 {
 	AiBrigade *brigade;
 	g_autoptr(AiFileAgentStore) store = NULL;
+	g_autoptr(AiWorktreeIsolation) isolation = NULL;
+	g_autoptr(GError) error = NULL;
 
 	if (!self->options->agents)
 		return;
 	brigade = ai_conversation_enable_background_agents(self->conversation, AI_GUI_AGENT_MAX);
+	if (brigade == NULL)
+		return;
+	/* Sandboxes are worktrees named after this session, which is what finds
+	 * them again after a restart.  Both are there before an agent is. */
+	isolation = ai_worktree_isolation_new(self->working_directory, ai_thread_get_id(self->thread));
+	ai_brigade_set_isolation(brigade, AI_AGENT_ISOLATION(isolation));
+	if (ai_ssh_machines_add(brigade, config, &error) < 0)
+		session_note(self, AI_VIEW_STATUS_ERROR, error->message, FALSE);
 	store = ai_file_agent_store_new_for_session(ai_thread_get_id(self->thread));
-	if (brigade == NULL || store == NULL)
+	if (store == NULL)
 		return;
 	ai_brigade_set_store(brigade, AI_AGENT_STORE(store));
 	ai_brigade_restore_async(brigade, self->open_cancellable, on_agents_restored, g_object_ref(self));
@@ -1421,9 +1431,8 @@ session_start_agents(AiGuiSession *self)
 
 /* What it asked before it runs: as it was, else as it was configured. */
 static void
-session_start_mode(AiGuiSession *self)
+session_start_mode(AiGuiSession *self, AiConfig *config)
 {
-	g_autoptr(AiConfig) config = ai_config_new();
 	AiPermissionMode mode = AI_PERMISSION_MODE_DEFAULT;
 	g_autofree gchar *reason = NULL;
 	const gchar *word = ai_thread_get_field(self->thread, "permission-mode");
@@ -1457,6 +1466,8 @@ session_start_mode(AiGuiSession *self)
 static void
 session_configure(AiGuiSession *self, AiResourceRegistry *registry)
 {
+	g_autoptr(AiConfig) config = NULL;
+
 	ai_conversation_set_stream(self->conversation, self->options->stream);
 	ai_conversation_set_max_tokens(self->conversation,
 	                               self->options->max_tokens);
@@ -1479,8 +1490,9 @@ session_configure(AiGuiSession *self, AiResourceRegistry *registry)
 	if (self->approvals != NULL)
 		ai_conversation_set_approval_store(self->conversation, self->approvals,
 			ai_gui_session_get_project(self));
-	session_start_mode(self);
-	session_start_agents(self);
+	config = ai_config_new();
+	session_start_mode(self, config);
+	session_start_agents(self, config);
 	session_start_mcp(self);
 	session_register_work(self);
 }

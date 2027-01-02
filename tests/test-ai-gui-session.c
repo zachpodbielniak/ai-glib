@@ -1205,6 +1205,34 @@ test_session_approval_needs_a_window(Fixture *fixture, gconstpointer data)
 	ai_gui_options_free(options);
 }
 
+/* A comparison "in a worktree each" and agents.machines both need the
+ * session's brigade to know of them. */
+static void
+test_agents_have_places(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
+	g_autofree gchar *path = g_build_filename(g_get_user_config_dir(), "ai-glib", "config.yaml", NULL);
+	g_autofree gchar *parent = g_path_get_dirname(path);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiGuiSession) session = NULL;
+	g_auto(GStrv) machines = NULL;
+	AiBrigade *brigade;
+
+	g_assert_cmpint(g_mkdir_with_parents(parent, 0700), ==, 0);
+	g_file_set_contents(path, "agents:\n  machines:\n    buildbox:\n      host: me@buildbox.invalid\n", -1, &error);
+	g_assert_no_error(error);
+	options->agents = TRUE;
+	session = ai_gui_session_new(options, "ollama", NULL, &error);
+	g_assert_no_error(error);
+	brigade = ai_conversation_get_brigade(ai_gui_session_get_conversation(session));
+	g_assert_nonnull(brigade);
+	g_assert_true(AI_IS_WORKTREE_ISOLATION(ai_brigade_get_isolation(brigade)));
+	machines = ai_brigade_list_machines(brigade);
+	g_assert_cmpuint(g_strv_length(machines), ==, 1);
+	g_assert_cmpstr(machines[0], ==, "buildbox");
+	g_unlink(path);
+}
+
 #define ADD(path, test) \
 	g_test_add("/ai-gui/" path, Fixture, NULL, fixture_set_up, test, fixture_tear_down)
 
@@ -1228,6 +1256,7 @@ main(
 	ADD("session/headless-asks", test_headless_asks);
 	ADD("session/take-over", test_take_over);
 	ADD("session/usage-is-counted-once", test_usage_is_counted_once);
+	ADD("session/agents-have-places", test_agents_have_places);
 	ADD("session/system-prompt", test_system_prompt);
 	ADD("session/paused-send-stays-queued", test_paused_send_stays_queued);
 	ADD("session/linked-work-round-trip", test_linked_work_round_trip);

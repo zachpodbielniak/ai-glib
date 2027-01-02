@@ -6,6 +6,8 @@
 #+updated: 2027-01-01T00:00:00-05:00
 #+version: 1
 
+/This is the plan as it was. What became of it is in [[file:outcome.org][outcome.org]]; the notes of each stream that it speaks of were folded into that page and deleted./
+
 * Goal
 Close gaps 1-66 from the comparison with t3code, and give ai-tui and ai-gui lattice's key sequences, which-key and fuzzy minibuffer. Library first: everything a frontend decides is decided in =src/=, tested headless; =bin/= and =gui/= draw it. One minor release, 0.32.0.
 

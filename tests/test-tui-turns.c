@@ -429,6 +429,33 @@ test_live_output(void)
 	tserver_free(api);
 }
 
+/* What the model is offered for an agent: a worktree, and the machines of
+ * the configuration by name, never by address. */
+static void
+test_agents_have_places(void)
+{
+	TServer *api = tserver_new();
+	g_autofree gchar *sent = NULL;
+
+	drive_begin();
+	config("agents:\n  machines:\n    buildbox:\n      host: me@secret-host.invalid\n");
+	g_setenv("OPENAI_API_KEY", "test-key", TRUE);
+	g_setenv("OPENAI_BASE_URL", api->base_url, TRUE);
+	tserver_set_response(api, 200, "{\"id\":\"t\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"I see them\"},\"finish_reason\":\"stop\"}]}");
+	drive_start("a", "-p openai --local-tools --no-stream");
+	g_unsetenv("OPENAI_API_KEY");
+	g_unsetenv("OPENAI_BASE_URL");
+	drive_send("a", "who can help");
+	drive_see("a", "I see them");
+	sent = tserver_dup_last_body(api);
+	g_assert_nonnull(strstr(sent, "\"buildbox\""));
+	g_assert_nonnull(strstr(sent, "\"isolate\""));
+	g_assert_null(strstr(sent, "secret-host"));
+	drive_quit("a");
+	drive_end();
+	tserver_free(api);
+}
+
 /* A service's answer: two seconds of silence, as docs/voice.org has it. */
 static void
 answer_with_silence(TServer *server)
@@ -528,6 +555,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/tui/turns/go-back", test_go_back);
 	g_test_add_func("/tui/turns/mouse", test_mouse);
 	g_test_add_func("/tui/turns/live-output", test_live_output);
+	g_test_add_func("/tui/turns/agents-have-places", test_agents_have_places);
 	g_test_add_func("/tui/turns/voice", test_voice);
 	return drive_finish();
 }

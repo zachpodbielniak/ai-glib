@@ -3434,8 +3434,8 @@ ai_config_get_worktree_branch_prefix(AiConfig *self)
  * ai_config_dup_worktree_cleanup:
  * @self: an #AiConfig
  *
- * `worktrees.cleanup`: which worktrees may be removed without being asked
- * for: `merged`, `idle` and `settled`, #AiWorktreePolicy's flags.
+ * `worktrees.cleanup`: which worktrees `ai worktree clean` removes when it is
+ * not told: `merged`, `idle` and `settled`, #AiWorktreePolicy's flags.
  *
  * Returns: (transfer full) (array zero-terminated=1): the words; empty, which
  *   is off, unless somebody said otherwise

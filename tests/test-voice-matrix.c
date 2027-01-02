@@ -568,7 +568,8 @@ drop_oversized(MatrixFixture *f, gconstpointer data)
 	a->primed = TRUE;
 	g_test_expect_message(NULL, G_LOG_LEVEL_MESSAGE, "*over 64 KiB*");
 	watch_drop(a);
-	while (g_file_test(path, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < limit)
+	/* the file goes on the worker, before its answer is here */
+	while ((g_file_test(path, G_FILE_TEST_EXISTS) || a->drop_busy) && g_get_monotonic_time() < limit)
 		pump_ms(10);
 	pump_ms(20);
 	g_test_assert_expected_messages();

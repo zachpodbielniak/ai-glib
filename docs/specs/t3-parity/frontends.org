@@ -6,6 +6,8 @@
 #+updated: 2027-01-01T00:00:00-05:00
 #+version: 1
 
+/This is the plan as it was. What became of it is in [[file:outcome.org][outcome.org]]; the =notes-*.org= it speaks of were folded into that page and deleted./
+
 The rules of [[file:contract.org][the contract]] hold here too. The library is done (streams keys, interact, vcs, agents, mcp, store, catalog, automation, view, replay: read their =notes-*.org= section "for the frontends" before writing anything). A client decides nothing the library can decide and formats nothing the library formats. What is missing in the library goes in your notes, or in the library with a test if it is small and the file has no other owner now.
 
 * Both clients
