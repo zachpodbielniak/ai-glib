@@ -396,8 +396,7 @@ add_button(
 	GtkWidget *button = gtk_button_new();
 	GtkWidget *label = gtk_label_new(words);
 
-	/* A lasting answer says exactly what it will remember, and that can
-	 * be long: it wraps rather than hide the end. */
+	/* An engine's words can be long: they wrap rather than hide the end. */
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 	gtk_label_set_max_width_chars(GTK_LABEL(label), 46);
@@ -424,10 +423,107 @@ choice_key(AiInteractionChoice choice)
 	}
 }
 
+/* A lasting option's button: short, since what it covers is on the card. */
+#define OPTION_SHORT (32)
+
+static const gchar *
+option_words(
+	AiInteraction       *interaction,
+	guint                option,
+	AiInteractionChoice  choice,
+	const gchar         *label
+){
+	g_autoptr(AiApprovalRule) rule = ai_gui_stored_rule(interaction, option);
+	gboolean lasts = choice == AI_INTERACTION_CHOICE_ALLOW_SESSION || choice == AI_INTERACTION_CHOICE_ALLOW_ALWAYS;
+
+	if (rule == NULL && (!lasts || g_utf8_strlen(label, -1) <= OPTION_SHORT))
+		return label;
+	return choice == AI_INTERACTION_CHOICE_ALLOW_SESSION ? "For this session" : "Always in this project";
+}
+
+/*
+ * What a yes that lasts would cover, before it is chosen.  Two kinds of
+ * them: what ai-glib keeps, where the rule itself is shown, and what the
+ * engine offered, where its words are all there is.
+ */
 static void
-build_options(
+build_lasting(
 	AiGuiInteractionDock *self,
-	GtkWidget            *bar
+	GtkWidget            *box
+){
+	g_autoptr(GString) names = g_string_new(NULL);
+	g_autoptr(AiApprovalRule) rule = NULL;
+	const gchar *source = ai_interaction_get_source(self->current);
+	guint n_names = 0;
+	guint i;
+
+	for (i = 0; i < ai_interaction_get_n_options(self->current); i++)
+	{
+		AiInteractionChoice choice = AI_INTERACTION_CHOICE_NONE;
+		const gchar *label = NULL;
+		g_autoptr(AiApprovalRule) kept = NULL;
+
+		if (!ai_interaction_get_option(self->current, i, &choice, &label) ||
+		    (choice != AI_INTERACTION_CHOICE_ALLOW_SESSION && choice != AI_INTERACTION_CHOICE_ALLOW_ALWAYS))
+			continue;
+		kept = ai_gui_stored_rule(self->current, i);
+		if (kept != NULL)
+		{
+			/* One request has one rule: the two differ in how long. */
+			g_string_append_printf(names, "%s\xe2\x80\x9c%s\xe2\x80\x9d", n_names > 0 ? " and " : "",
+				option_words(self->current, i, choice, label));
+			n_names++;
+			g_set_object(&rule, kept);
+			continue;
+		}
+		{
+			g_autofree gchar *words = g_strdup_printf(
+				"\xe2\x80\x9c%s\xe2\x80\x9d is the answer %s offers, in its own words. It remembers that by itself and "
+				"decides what it covers, which can be more than this request.",
+				label, source != NULL ? source : "the agent");
+
+			add_label(box, words, "ai-ask-lasting", FALSE);
+		}
+	}
+	if (rule == NULL)
+		return;
+	{
+		g_autofree gchar *words = NULL;
+		GtkWidget *value;
+
+		switch (ai_approval_rule_get_kind(rule))
+		{
+			case AI_APPROVAL_RULE_COMMAND:
+				words = g_strdup_printf("%s: this exact command, in %s, and no other", names->str,
+					ai_approval_rule_get_cwd(rule));
+				break;
+			case AI_APPROVAL_RULE_PATH:
+				words = g_strdup_printf("%s: %s on this file, and on no other", names->str,
+					ai_approval_rule_get_tool(rule));
+				break;
+			case AI_APPROVAL_RULE_TOOL:
+			default:
+				words = g_strdup_printf("%s: every use of this tool in this project, whatever it is given", names->str);
+				break;
+		}
+		add_label(box, words, "ai-ask-lasting", FALSE);
+		value = ai_gui_text_label_new(TRUE);
+		{
+			g_autofree gchar *folded = ai_gui_fold(ai_approval_rule_get_value(rule));
+
+			gtk_label_set_text(GTK_LABEL(value), folded);
+		}
+		add_scrolled(box, value, 120, "ai-ask-rule");
+	}
+}
+
+/* The refusals, or the rest: a no comes first, and none of them is made to
+ * look like the one to press. */
+static void
+build_options_of(
+	AiGuiInteractionDock *self,
+	GtkWidget            *bar,
+	gboolean              refusals
 ){
 	guint i;
 
@@ -436,20 +532,28 @@ build_options(
 		AiInteractionChoice choice = AI_INTERACTION_CHOICE_NONE;
 		const gchar *label = NULL;
 		GtkWidget *button;
-		g_autofree gchar *tip = NULL;
 
-		if (!ai_interaction_get_option(self->current, i, &choice, &label))
+		if (!ai_interaction_get_option(self->current, i, &choice, &label) || label == NULL ||
+		    (choice == AI_INTERACTION_CHOICE_DENY || choice == AI_INTERACTION_CHOICE_DENY_FEEDBACK) != refusals)
 			continue;
-		button = add_button(bar, label, G_CALLBACK(on_option), self);
+		button = add_button(bar, option_words(self->current, i, choice, label), G_CALLBACK(on_option), self);
 		g_object_set_data(G_OBJECT(button), "ai-choice", GINT_TO_POINTER(choice));
-		if (choice == AI_INTERACTION_CHOICE_DENY || choice == AI_INTERACTION_CHOICE_DENY_FEEDBACK)
-			gtk_widget_add_css_class(button, "ai-answer-no");
 		if (choice_key(choice) != NULL)
 		{
-			tip = g_strdup_printf("%s (%s, with the keyboard in here)", label, choice_key(choice));
+			g_autofree gchar *tip = g_strdup_printf("%s (%s, with the keyboard in here)", label, choice_key(choice));
+
 			gtk_widget_set_tooltip_text(button, tip);
 		}
 	}
+}
+
+static void
+build_options(
+	AiGuiInteractionDock *self,
+	GtkWidget            *bar
+){
+	build_options_of(self, bar, TRUE);
+	build_options_of(self, bar, FALSE);
 
 	self->words_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	self->words = gtk_entry_new();
@@ -941,6 +1045,7 @@ dock_build(AiGuiInteractionDock *self)
 	{
 		case AI_INTERACTION_PERMISSION:
 			build_permission(self, box);
+			build_lasting(self, box);
 			build_options(self, bar);
 			break;
 		case AI_INTERACTION_PLAN:
@@ -977,7 +1082,6 @@ dock_build(AiGuiInteractionDock *self)
 			}
 			button = add_button(bar, "Decline", G_CALLBACK(on_option), self);
 			g_object_set_data(G_OBJECT(button), "ai-choice", GINT_TO_POINTER(AI_INTERACTION_CHOICE_DENY));
-			gtk_widget_add_css_class(button, "ai-answer-no");
 			break;
 		}
 		case AI_INTERACTION_QUESTION:
@@ -991,12 +1095,10 @@ dock_build(AiGuiInteractionDock *self)
 			add_button(bar, "Answer", G_CALLBACK(on_submit), self);
 			button = add_button(bar, "Do not answer", G_CALLBACK(on_option), self);
 			g_object_set_data(G_OBJECT(button), "ai-choice", GINT_TO_POINTER(AI_INTERACTION_CHOICE_DENY));
-			gtk_widget_add_css_class(button, "ai-answer-no");
 			break;
 		}
 	}
 	button = add_button(bar, "Stop", G_CALLBACK(on_stop_all), self);
-	gtk_widget_add_css_class(button, "ai-answer-no");
 	gtk_widget_set_tooltip_text(button, "Refuse this and end the turn");
 
 	self->problem = gtk_label_new(NULL);
@@ -1201,11 +1303,13 @@ ai_gui_interaction_css(void)
 	".ai-ask-command label { padding: 8px 12px; }\n"
 	".ai-ask-diff label { padding: 6px 12px; }\n"
 	".ai-ask-plan { border-radius: 10px; }\n"
-	".ai-ask-target { color: @accent_color; font-size: 0.94em; }\n"
+	".ai-ask-target { color: @accent_color; font-size: round(0.94em, 1px); }\n"
 	".ai-ask-question { font-weight: bold; }\n"
 	".ai-ask-choice { padding: 3px 4px; }\n"
-	".ai-answer { border-radius: 999px; padding: 4px 16px; min-height: 26px; font-size: 0.94em; }\n"
-	".ai-answer-no { font-weight: normal; }\n";
+	".ai-answer { border-radius: 999px; padding: 4px 16px; min-height: 26px; font-size: 0.94em; font-weight: normal; }\n"
+	".ai-ask-lasting { color: alpha(@card_fg_color, 0.75); font-size: 0.92em; }\n"
+	".ai-ask-rule { border: 1px solid alpha(@card_fg_color, 0.18); border-radius: 10px; }\n"
+	".ai-ask-rule label { padding: 6px 12px; }\n";
 }
 
 static void

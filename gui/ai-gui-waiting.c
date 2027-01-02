@@ -266,6 +266,35 @@ ai_gui_waiting_may_answer(
 	       now_us - entry->shown_us >= AI_GUI_WAITING_GUARD_US;
 }
 
+AiApprovalRule *
+ai_gui_stored_rule(
+	AiInteraction *interaction,
+	guint          option
+){
+	AiInteractionChoice choice = AI_INTERACTION_CHOICE_NONE;
+	const gchar *label = NULL;
+	const gchar *cwd;
+	g_autoptr(AiApprovalRule) rule = NULL;
+	g_autofree gchar *what = NULL;
+	g_autofree gchar *says = NULL;
+
+	g_return_val_if_fail(AI_IS_INTERACTION(interaction), NULL);
+
+	if (!ai_interaction_get_option(interaction, option, &choice, &label) || label == NULL ||
+	    (choice != AI_INTERACTION_CHOICE_ALLOW_SESSION && choice != AI_INTERACTION_CHOICE_ALLOW_ALWAYS))
+		return NULL;
+
+	/* Which project it is for is not part of what it says. */
+	cwd = ai_interaction_get_cwd(interaction);
+	rule = ai_approval_rule_new_for_interaction(interaction, cwd != NULL ? cwd : "/");
+	if (rule == NULL)
+		return NULL;
+	what = ai_approval_rule_dup_description(rule);
+	says = g_strdup_printf("%s: %s", choice == AI_INTERACTION_CHOICE_ALLOW_SESSION
+		? "Allow for this session" : "Always allow", what);
+	return g_str_equal(label, says) ? g_steal_pointer(&rule) : NULL;
+}
+
 /* ================================================================
  * GListModel, GObject
  * ================================================================ */

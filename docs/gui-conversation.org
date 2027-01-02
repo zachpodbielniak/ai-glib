@@ -62,8 +62,9 @@ After =retry= and =edit-from-here= a line says what became of the wrapped progra
 
 What waits for an answer is a card above the message box: who asks, the exact command, files and diff, and the folder. Requests of agents and of other sessions come here as well, oldest first, with "1 of 3" and a way to the session.
 
-- The buttons are the engine's own options in its own words. The one for "always" shows the exact rule.
-- No button is the default: Enter in the message box never allows anything.
+- What a lasting yes covers is on the card before you choose it. "For this session" and "Always in this project" keep one rule, shown in full: one exact command in one folder, one tool on one file, or every use of a tool of ai-glib's own. A compound command has no such buttons, since nothing may be kept for it ([[file:interactions.org][rules]]).
+- A lasting answer of the engine's own is shown in its words, with a line that the engine keeps it and decides what it covers.
+- The refusals come first, all buttons look alike, and none is the default: Enter in the message box never allows anything.
 - A click or a key within 400 ms of a card appearing does not count. It was meant for what was there before.
 - =approve=, =approve-always=, =deny [WORDS]= and =answer-question= do it from the keyboard.
 - Questions have choices, several where that is allowed, free text and a file; forms come from their JSON schema; a plan can be approved, sent back with words, or planned further.
