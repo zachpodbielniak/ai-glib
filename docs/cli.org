@@ -16,6 +16,9 @@ ai loop|goal SUBCOMMAND ...     see "Loops and goals" below
 ai project [list|show] ...      see "Projects" below
 ai thread COMMAND ...           see "Headless threads" below
 ai schedule COMMAND ...         see "Schedules" below
+ai checkpoint COMMAND ...       see "Checkpoints" below
+ai worktree COMMAND ...         see "Worktrees" below
+ai usage COMMAND ...            see "Usage" below
 ai decide ...                   see "Typed decisions"
 #+end_example
 
@@ -187,15 +190,17 @@ registry cannot be read, 2 for a usage error. A prompt that is literally
 Conversations without a window: start one, send to it, wait for it, answer it. The full account is [[file:threads.org][Headless threads]].
 
 #+begin_example
-ai thread start [DIR] PROMPT [-p NAME] [-m ID] [--permission MODE] [--worktree] [--wait]
-ai thread send ID TEXT [--wait] [--fresh|--steer]
-ai thread wait|show|settle|reopen|stop|rm ID
-ai thread answer ID allow|always|deny|TEXT
+ai thread start [DIR] PROMPT [-p NAME] [-m ID] [--permission MODE] [--worktree] [--attach FILE] [--external] [--wait]
+ai thread send ID TEXT [--attach FILE] [--external] [--wait] [--fresh|--steer]
+ai thread wait|show|settle|reopen|stop|rm|restore ID
+ai thread answer ID ANSWER... [--question QID] [--because TEXT]
 ai thread configure ID [--provider|--model|--permission|--title|--max-*]
 ai thread list [--all] [--json]
+ai thread search QUERY [--limit N] [--json]
+ai thread export ID [--format org|markdown|text|json] [-o FILE]
 #+end_example
 
-=PROMPT=, =TEXT= and the answer can be =-= for standard input. Exit status: 0 done, 1 failed, 2 waiting for you, 3 =--timeout= ran out, 64 wrong arguments.
+They are the threads of ai-tui and ai-gui too. =PROMPT=, =TEXT= and an answer can be =-= for standard input. Exit status: 0 done, 1 failed, 2 waiting for you, 3 =--timeout= ran out, 64 wrong arguments.
 
 ** Schedules (=ai schedule=)
 
@@ -211,6 +216,35 @@ ai schedule units [--timers] [--install]
 #+end_example
 
 =WHEN= is =once 2027-01-05 09:00=, =in 30m=, =every 2h=, =daily 09:00=, =weekdays 09:00=, =weekly mon,thu 09:00=, =cron 0 9 * * 1-5= or =event=. =ai loop= and =ai goal= are something else: they belong to an open session.
+
+** Checkpoints (=ai checkpoint=)
+
+The snapshots of a worktree that a session takes around its turns ([[file:vcs.org][Version control]]).
+
+#+begin_example
+ai checkpoint list [--session ID] [--json]
+ai checkpoint diff N [M] [--stat] [--json]
+ai checkpoint restore N [--yes] [--shared] [--json]
+#+end_example
+
+=restore= prints what it would create, overwrite, delete and keep, and exits 2 until you add =--yes=. It saves what is there first and prints the command that undoes it. When a session is working in the worktree it wants =--shared= too. Numbers are a session's own; without =--session= they are the newest session's.
+
+** Worktrees (=ai worktree=)
+#+begin_example
+ai worktree list [DIR] [--json]
+ai worktree clean [DIR] [--merged] [--idle] [--settled] [--yes] [--json]
+#+end_example
+
+=clean= says for every worktree ai-glib made whether it can go and why not, and exits 2 until you add =--yes=. One with uncommitted files, commits that are nowhere else or a session in it is never removed. Without a rule it uses =worktrees.cleanup=, and merged and settled when that is not set.
+
+** Usage (=ai usage=)
+#+begin_example
+ai usage cost [--by day,model,...] [--since 30d] [--until DAY] [--import] [--csv|--json]
+ai usage tokens ...
+ai usage limits [-p NAME] [--sync DIR] [--json]
+#+end_example
+
+=cost= and =tokens= add up the ledger ([[file:store.org][the store]]). =~= means that a price list had a part in the sum, =-= that nobody knows, and turns without a known cost are counted and named, never shown as $0. =--import= first reads what Claude Code and Codex did without ai-glib, from their own transcripts. =limits= asks each CLI what is left, without a model call. =ai -p NAME --usage= is that CLI's own report.
 
 ** CLI Process Deadline
 CLI chat and media runs default to =process-timeout-ms=0= in =ai= and in the library: nothing terminates a turn at thirty minutes. Set a positive number of milliseconds with =--set process-timeout-ms=600000= to impose a ten-minute deadline. Cancellation remains available. HTTP timeouts, native CLI limits, tmux-specific timeouts and usage/history report deadlines are separate controls. Antigravity emits =--print-timeout 168h= while the deadline is disabled, because =agy= otherwise stops at five minutes.
