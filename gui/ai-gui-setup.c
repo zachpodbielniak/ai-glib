@@ -212,17 +212,41 @@ choice_row(AiGuiSetup *self, const AiSetupChoice *choice, AiSetupStep step)
 	return row;
 }
 
+/* What is ready is what most people want: it is chosen until they say
+ * otherwise. */
+static void
+choose_recommended(AiGuiSetup *self, AiSetupStep step)
+{
+	GList *choices;
+	GList *iter;
+
+	if (ai_setup_plan_get_choice(self->plan, step) != NULL)
+		return;
+	choices = ai_setup_plan_list_choices(self->plan, step);
+	for (iter = choices; iter != NULL; iter = iter->next)
+		if (ai_setup_choice_get_recommended(iter->data))
+		{
+			ai_setup_plan_choose(self->plan, step, ai_setup_choice_get_value(iter->data), NULL);
+			break;
+		}
+	g_list_free_full(choices, (GDestroyNotify)ai_setup_choice_unref);
+}
+
 static void
 setup_draw(AiGuiSetup *self)
 {
 	AiSetupStep step = ai_setup_plan_get_step(self->plan);
-	GList *choices = ai_setup_plan_list_choices(self->plan, step);
-	g_autofree gchar *problem = ai_setup_plan_dup_problem(self->plan, step);
+	GList *choices;
+	g_autofree gchar *problem = NULL;
 	GtkListBoxRow *selected = NULL;
 	GtkWidget *child;
 	GList *iter;
 	guint i;
 
+	if (step == AI_SETUP_STEP_PROVIDER || step == AI_SETUP_STEP_MODEL)
+		choose_recommended(self, step);
+	choices = ai_setup_plan_list_choices(self->plan, step);
+	problem = ai_setup_plan_dup_problem(self->plan, step);
 	g_signal_handlers_block_by_func(self->list, G_CALLBACK(on_row_selected), self);
 	gtk_list_box_remove_all(GTK_LIST_BOX(self->list));
 	gtk_label_set_text(GTK_LABEL(self->title), ai_setup_plan_get_step_title(self->plan, step));

@@ -1753,6 +1753,18 @@ on_page_activated(GtkListBox *list, GtkListBoxRow *row, gpointer user_data)
 	adw_navigation_split_view_set_show_content(ADW_NAVIGATION_SPLIT_VIEW(prefs->split), TRUE);
 }
 
+/* Escape in the search field is Escape in the dialog. */
+static void
+on_search_stopped(GtkSearchEntry *entry, gpointer user_data)
+{
+	Prefs *prefs = user_data;
+
+	if (*gtk_editable_get_text(GTK_EDITABLE(entry)) != '\0')
+		gtk_editable_set_text(GTK_EDITABLE(entry), "");
+	else
+		adw_dialog_close(prefs->dialog);
+}
+
 static void
 on_closed(AdwDialog *dialog, gpointer user_data)
 {
@@ -1787,6 +1799,7 @@ ai_gui_prefs_present(AiGuiWindow *window, const gchar *page)
 	adw_dialog_set_title(prefs->dialog, _("Preferences"));
 	adw_dialog_set_content_width(prefs->dialog, 860);
 	adw_dialog_set_content_height(prefs->dialog, 640);
+	gtk_widget_set_size_request(GTK_WIDGET(prefs->dialog), 340, 300);
 	/* The dialog owns the state for exactly as long as it exists: the
 	 * closure's destroy notify is the point of this handler. */
 	g_signal_connect_data(prefs->dialog, "closed", G_CALLBACK(on_closed), prefs, prefs_free, 0);
@@ -1814,6 +1827,7 @@ ai_gui_prefs_present(AiGuiWindow *window, const gchar *page)
 
 	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), _("Search the settings"));
 	g_signal_connect(search, "search-changed", G_CALLBACK(on_search), prefs);
+	g_signal_connect(search, "stop-search", G_CALLBACK(on_search_stopped), prefs);
 	gtk_widget_set_margin_start(search, 10);
 	gtk_widget_set_margin_end(search, 10);
 	gtk_box_append(GTK_BOX(left), search);

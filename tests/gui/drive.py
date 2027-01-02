@@ -44,7 +44,9 @@ class Gui(object):
         scratch: str = os.environ['AI_GUI_SCRATCH']
         self.log_path: str = os.path.join(scratch, 'ai-gui.log')
         self.log = open(self.log_path, 'w', encoding='utf-8')
-        environ: dict[str, str] = dict(os.environ, AI_GUI_SMOKE='1', **(env or {}))
+        # the CLIs somebody has installed, and their Ollama, are not for a test
+        environ: dict[str, str] = {**os.environ, 'AI_GUI_SMOKE': '1', 'PATH': '/usr/bin:/usr/sbin',
+                                   'OLLAMA_HOST': 'http://127.0.0.1:9', **(env or {})}
         self.proc: subprocess.Popen = subprocess.Popen(
             command, stdout=self.log, stderr=subprocess.STDOUT, env=environ,
             cwd=os.path.join(scratch, 'project'))

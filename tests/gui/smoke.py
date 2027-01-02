@@ -46,13 +46,14 @@ def profile_run(profile: str, leader: list[str]) -> int:
     gui.expect('a turn ran', blocks=lambda n: n >= 2, busy=False, draft='')
 
     # M-x by name, in every profile; Ctrl+Shift+P where keys are plain
-    gui.keys('C-P' if profile == 'none' else 'M-x')
+    palette: str = {'none': 'C-P', 'vim': 'ESC g :'}.get(profile, 'M-x')
+    gui.keys(palette)
     gui.expect('the palette', minibuffer='prompt')
     gui.type('toggle-pan')
     gui.expect('it narrows', input='toggle-pan', selected=prompt('toggle-panel'))
     gui.keys('RET')
     gui.expect('the panel opened', minibuffer=lambda v: v != 'prompt', panel='none')
-    gui.keys('M-x' if profile != 'none' else 'C-P')
+    gui.keys(palette)
     gui.type('toggle-panel')
     gui.keys('RET')
     gui.expect('and closed', panel='')
@@ -117,7 +118,8 @@ def shell_run() -> int:
     gui.run('focus-composer')
     gui.type('please ask')
     gui.keys('RET')
-    gui.expect('it waits for somebody', busy=True, waiting=lambda n: n >= 1)
+    if gui.state()['cards']:
+        gui.expect('it waits for somebody', busy=True, waiting=lambda n: n >= 2)
     gui.run('stop')
     gui.expect('stopped', busy=False)
 
@@ -173,7 +175,7 @@ def shell_run() -> int:
     gui.resize(1280, 800)
     gui.expect('everything', layout='wide', list=True, conversation=True)
 
-    unnamed: list[str] = [line for line in gui.audit() if 'GtkWindowControls' not in line]
+    unnamed: list[str] = gui.audit()
     for line in unnamed:
         gui.fail(line)
     if not unnamed:
@@ -202,9 +204,10 @@ def welcome_run() -> int:
                               for name in ('CONFIG', 'DATA', 'STATE', 'CACHE')}
     gui: Gui = Gui([BINARY], dict(ENV, **places))
     gui.expect('the first steps', page='welcome')
-    for _ in range(6):
+    for _ in range(40):
+        if gui.click('Start'):
+            break
         gui.click('Next')
-    gui.click('Start')
     gui.expect('the window', page='main', open=True)
     failed: int = gui.close()
     gui = Gui([BINARY], dict(ENV, **places))

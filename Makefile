@@ -941,7 +941,7 @@ $(GUI_SEED): $(TESTDIR)/gui/seed.c $(LIB_SHARED)
 .PHONY: gui-smoke
 gui-smoke: $(GUI_BINARY) $(GUI_SEED)
 	@status=0; \
-	tools/ai-gui-headless.sh python3 -I $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
+	tools/ai-gui-headless.sh --size 1600x1000 python3 -I $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
 	if [ $$status -eq 77 ]; then echo "gui-smoke: skipped"; else exit $$status; fi
 
 .PHONY: gui-shots
