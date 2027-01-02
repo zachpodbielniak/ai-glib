@@ -46,6 +46,7 @@ see their provider pages.
 - [[file:native-session.org][Native session import]] - Read a wrapped CLI's own transcript so a switch does not lose it
 - [[file:tui.org][ai-tui]] - The terminal agent harness, and [[file:herdr.org][herdr]] around it
 - [[file:gui.org][ai-gui]] - The GTK4 desktop client
+- [[file:gui-panels.org][The panels of ai-gui]] - Changes, files, pull requests, agents, terminals, usage and the rest
 - [[file:message-queue.org][Queued follow-ups and /btw]] - Coalesced next turns and independent side questions
 - [[file:mcp.org][MCP]] - Servers as tools for every provider, project approval, =tool_search=, MCP Apps; and ai-glib as a server
 - [[file:keys.org][Keys and the minibuffer]] - Key sequences, profiles, which-key, named actions and prompts

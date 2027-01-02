@@ -1,0 +1,16 @@
+#+title: Notes: guishell
+#+description: The seams of ai-gui's window for the other two streams, rules, changelog lines, limits
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* For guichat and guipanels
+- *Hooks* (=gui/ai-gui-hooks.h=): define =const gchar *ai_gui_<file>_css(void)= and =void ai_gui_<file>_register(AiGuiWindow *)= and they are found, without an edit in the window or the style. A file that is not in the list there: add one =X(name)=.
+- *Actions*: register handlers in your =_register()= with =ai_actions_register(ai_gui_window_get_actions(window), "copy-block", NULL, NULL, func, window, NULL)=. Ask =ai_gui_window_get_chat()= and =ai_gui_window_get_composer()= when the action runs: with a split they are the pane with the keyboard. =_register()= runs after the window's own, so yours wins.
+- *A panel's action opens it by itself*: =AiGuiPanelClass.action= is registered for every row of =gui/ai-gui-panels.c=.
+- *Buttons*: =ai_gui_keys_icon_button(keys, icon, action, text)= or =ai_gui_keys_bind_button()= with =ai_gui_window_get_keys(window)=: runs the action, has an accessible name, and a tooltip with the key of the profile in force. In a menu: =win.run= with the action's line as its target.
+- *Words*: =_("...")= from =gui/ai-gui-i18n.h=.
+- *Keys*: the window sees every key first. What stays in a widget is editing. The composer's cases for Ctrl+O, Ctrl+Shift+V, Ctrl+\ and Alt+Q can go.
+- *Looking at it*: =tools/ai-gui-headless.sh python3 -I tests/gui/smoke.py build/release=; =tests/gui/drive.py= types real keys and takes pictures.

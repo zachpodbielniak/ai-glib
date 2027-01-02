@@ -1,41 +1,51 @@
 /*
- * ai-gui-dashboard.c - Every ai-glib session on this machine, at a glance
+ * ai-gui-dashboard.c - What needs you, what works, and every project
  *
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This file is part of ai-glib.
+ *
+ * Two sources: the conversations of the store, which ai-tui and threads
+ * without a window share, and the registry of programs that run now
+ * (AiWorkSession). A record of the registry that is one of the store's
+ * conversations is not a second row. Reading the registry is files, so it
+ * is done on a worker.
  */
 
 #include <string.h>
 
 #include "ai-gui-dashboard.h"
-#include "ai-gui-style.h"
+#include "ai-gui-hooks.h"
+#include "ai-gui-i18n.h"
+#include "ai-gui-keys.h"
+#include "ai-gui-rail.h"
+#include "ai-gui-sidebar-model.h"
 #include "ai-gui-work.h"
 #include "harness/ai-project-rows.h"
 
-/* Slower than a conversation redraw on purpose: these are files on disk,
- * and the registry's own heartbeat is three seconds. */
-#define AI_GUI_DASHBOARD_INTERVAL_MS 2000
+#define AI_GUI_DASHBOARD_INTERVAL_MS (2000)
+#define DASHBOARD_RECENT             (6)
 
 struct _AiGuiDashboard
 {
 	GtkWidget parent_instance;
 
-	GtkWidget *box;
-	GtkWidget *list;
-	GtkWidget *empty;
-	GtkWidget *scroller;
-	GtkWidget *notice;
-
+	AiGuiWindow       *window;       /* borrowed: it holds this; NULL in a test */
 	AiGuiSessionStore *store;
-	GPtrArray         *rows;
+	AiGuiSidebarModel *model;        /* the projects, as the rail has them */
 	gchar             *registry;
-	gchar             *selected_id;
+	GPtrArray         *rows;         /* AiWorkSession, as read last */
 	gchar             *projection;
+	gboolean           polling;
+	gboolean           reading;
 	GSource           *tick;
 	GCancellable      *cancellable;
-	gboolean           polling;
+
+	GtkWidget *box;
+	GtkWidget *notice;
+	GtkWidget *summary;
+	GtkWidget *content;
 };
 
 G_DEFINE_FINAL_TYPE(AiGuiDashboard, ai_gui_dashboard, GTK_TYPE_WIDGET)
@@ -52,519 +62,545 @@ enum
 
 static guint signals[N_SIGNALS];
 
-static void dashboard_rebuild(AiGuiDashboard *self);
-
-/* ================================================================
- * Helpers
- * ================================================================ */
+const gchar *
+ai_gui_dashboard_css(void)
+{
+	return
+	"aidashboard { background: @window_bg_color; }\n"
+	".ai-dash-section { font-size: 0.86em; font-weight: bold; opacity: 0.75; margin: 14px 4px 6px 4px; }\n"
+	".ai-dash-list { padding: 4px; }\n"
+	".ai-dash-list > row { border-radius: 10px; padding: 7px 8px; }\n"
+	".ai-compact .ai-dash-list > row { padding: 3px 8px; }\n"
+	".ai-dash-list .title { font-weight: bold; font-size: 0.97em; }\n"
+	".ai-dash-list .detail { font-size: 0.85em; opacity: 0.65; }\n"
+	".ai-dash-list .detail.waiting { color: @warning_color; opacity: 1; }\n"
+	".ai-dash-list .detail.failed { color: @error_color; opacity: 1; }\n"
+	".ai-dash-list .detail.working { color: @accent_color; opacity: 1; }\n"
+	".ai-dash-list .when { font-size: 0.78em; opacity: 0.55; }\n"
+	".ai-dash-list.needs { border-color: alpha(@warning_color, 0.45); }\n"
+	".ai-dash-project { padding: 10px 12px; border-radius: 14px; font-weight: normal; }\n"
+	".ai-dash-project .title { font-weight: bold; }\n"
+	".ai-dash-project .detail { font-size: 0.8em; opacity: 0.6; }\n"
+	".ai-dash-summary { opacity: 0.7; }\n";
+}
 
 static const gchar *
-row_field(
-	AiWorkSession *work,
-	const gchar   *name
-){
+row_field(AiWorkSession *work, const gchar *name)
+{
 	const gchar *value = ai_work_session_get_field(work, name);
 
 	return value != NULL ? value : "";
 }
 
 static void
-dashboard_notify(
-	AiGuiDashboard *self,
-	const gchar    *format,
-	...
-){
-	g_autofree gchar *text = NULL;
-	va_list args;
+dashboard_notify(AiGuiDashboard *self, const gchar *text)
+{
+	g_autofree gchar *escaped = g_markup_escape_text(text != NULL ? text : "", -1);
 
-	if (format == NULL)
-	{
-		gtk_widget_set_visible(self->notice, FALSE);
-		return;
-	}
-
-	va_start(args, format);
-	text = g_strdup_vprintf(format, args);
-	va_end(args);
-
-	adw_banner_set_title(ADW_BANNER(self->notice), text);
-	gtk_widget_set_visible(self->notice, TRUE);
+	adw_banner_set_title(ADW_BANNER(self->notice), escaped);
+	adw_banner_set_revealed(ADW_BANNER(self->notice), text != NULL);
 }
 
-/*
- * A row is this window's own when a local session already carries that
- * record. Comparing ids rather than directories matters: two windows can
- * be open on one checkout, and only one of them is this row.
- */
+/* The store's conversation that @work is the running side of. */
 static AiGuiSession *
-dashboard_local_session(
-	AiGuiDashboard *self,
-	AiWorkSession  *work
-){
+session_of(AiGuiDashboard *self, AiWorkSession *work)
+{
+	AiGuiSession *session;
 	guint i;
-	guint n;
 
 	if (self->store == NULL)
 		return NULL;
-
-	n = ai_gui_session_store_get_n_sessions(self->store);
-
-	for (i = 0; i < n; i++)
+	session = ai_gui_session_store_lookup(self->store, row_field(work, "loop-owner"));
+	if (session == NULL)
+		session = ai_gui_session_store_lookup(self->store, ai_work_session_get_id(work));
+	for (i = 0; session == NULL && i < ai_gui_session_store_get_n_sessions(self->store); i++)
 	{
-		AiGuiSession *session = ai_gui_session_store_get(self->store, i);
-		AiWorkSession *theirs = ai_gui_session_get_work(session);
+		AiGuiSession *each = ai_gui_session_store_get(self->store, i);
+		AiWorkSession *theirs = ai_gui_session_get_work(each);
 
-		if (theirs != NULL &&
-		    g_strcmp0(ai_work_session_get_id(theirs),
-		              ai_project_row_key(work)) == 0)
-		{
-			return session;
-		}
+		if (theirs != NULL && g_strcmp0(ai_work_session_get_id(theirs), ai_project_row_key(work)) == 0)
+			session = each;
 	}
-
-	return NULL;
+	return session;
 }
 
 /* ================================================================
- * Row actions
+ * Rows
  * ================================================================ */
 
-static AiWorkSession *
-button_row(GtkWidget *button)
-{
-	return g_object_get_data(G_OBJECT(button), "ai-work");
-}
-
 static void
-on_focus_ready(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	AiGuiDashboard *self = user_data;
+on_focus_ready(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiDashboard) self = user_data;
 	g_autoptr(GError) error = NULL;
 
 	if (!ai_gui_work_focus_pane_finish(result, &error) &&
 	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-	{
-		dashboard_notify(self, "%s", error->message);
-	}
-
-	g_object_unref(self);
+		dashboard_notify(self, error->message);
 }
 
 static void
-dashboard_activate(
-	AiGuiDashboard *self,
-	AiWorkSession  *work
-){
-	AiGuiSession *local = dashboard_local_session(self, work);
+on_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointer user_data)
+{
+	AiGuiDashboard *self = user_data;
+	AiGuiSession *session = g_object_get_data(G_OBJECT(row), "ai-session");
+	AiWorkSession *work = g_object_get_data(G_OBJECT(row), "ai-work");
 
 	dashboard_notify(self, NULL);
-
-	if (g_object_get_data(G_OBJECT(work), "ai-project-placeholder") != NULL) {
-		g_signal_emit(self, signals[SIGNAL_PROJECT], 0, row_field(work, "directory")); return;
-	}
-	if (local != NULL)
-	{
-		g_signal_emit(self, signals[SIGNAL_ACTIVATED], 0, local);
-		return;
-	}
-
-	/*
-	 * Not ours: it belongs to an ai-tui somewhere. The registry is
-	 * shared between the front-ends, so this window can put a terminal
-	 * session in front of the person without being one.
-	 */
-	ai_gui_work_focus_pane_async(work, self->cancellable, on_focus_ready,
-	                             g_object_ref(self));
+	if (session != NULL)
+		g_signal_emit(self, signals[SIGNAL_ACTIVATED], 0, session);
+	else if (work != NULL)
+		/* It belongs to an ai-tui somewhere, which this window can bring to
+		 * the front without having it. */
+		ai_gui_work_focus_pane_async(work, self->cancellable, on_focus_ready, g_object_ref(self));
 }
 
 static void
-on_open_clicked(
-	GtkButton *button,
-	gpointer   user_data
-){
-	dashboard_activate(user_data, button_row(GTK_WIDGET(button)));
+on_resume_clicked(GtkButton *button, gpointer user_data)
+{
+	dashboard_notify(user_data, NULL);
+	g_signal_emit(user_data, signals[SIGNAL_RESUME], 0, g_object_get_data(G_OBJECT(button), "ai-work"));
 }
 
 static void
-on_resume_clicked(
-	GtkButton *button,
-	gpointer   user_data
-){
-	AiGuiDashboard *self = user_data;
-
-	dashboard_notify(self, NULL);
-	g_signal_emit(self, signals[SIGNAL_RESUME], 0,
-	              button_row(GTK_WIDGET(button)));
+on_worktree_clicked(GtkButton *button, gpointer user_data)
+{
+	dashboard_notify(user_data, NULL);
+	g_signal_emit(user_data, signals[SIGNAL_WORKTREE], 0, g_object_get_data(G_OBJECT(button), "ai-work"));
 }
 
 static void
-on_worktree_clicked(
-	GtkButton *button,
-	gpointer   user_data
-){
-	AiGuiDashboard *self = user_data;
-
-	dashboard_notify(self, NULL);
-	g_signal_emit(self, signals[SIGNAL_WORKTREE], 0,
-	              button_row(GTK_WIDGET(button)));
-}
-
-static void
-on_link_clicked(
-	GtkButton *button,
-	gpointer   user_data
-){
-	AiGuiDashboard *self = user_data;
-	const gchar *url = g_object_get_data(G_OBJECT(button), "ai-url");
+on_link_clicked(GtkButton *button, gpointer user_data)
+{
 	g_autoptr(GError) error = NULL;
 
-	if (url != NULL && !ai_gui_work_open_url(url, &error))
-		dashboard_notify(self, "%s", error->message);
+	if (!ai_gui_work_open_url(g_object_get_data(G_OBJECT(button), "ai-url"), &error))
+		dashboard_notify(user_data, error->message);
 }
 
-/* ================================================================
- * Building the list
- * ================================================================ */
-
 static GtkWidget *
-dashboard_status_pill(const gchar *status)
+text_line(const gchar *text, const gchar *css_class)
 {
-	GtkWidget *label = gtk_label_new(status);
+	GtkWidget *label = gtk_label_new(text);
 
-	gtk_widget_add_css_class(label, "ai-status");
-	gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
-	gtk_widget_set_size_request(label, 110, -1);
-
-	/*
-	 * One CSS class per state rather than a colour chosen here: the
-	 * stylesheet decides what INPUT looks like, exactly as the style
-	 * module decides what an AiStyleTag looks like.
-	 */
-	{
-		g_autofree gchar *lowered = g_ascii_strdown(status, -1);
-		g_autofree gchar *name = g_strconcat("ai-status-", lowered, NULL);
-
-		gtk_widget_add_css_class(label, name);
-	}
-
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+	gtk_widget_add_css_class(label, css_class);
 	return label;
 }
 
 static GtkWidget *
-dashboard_build_row(
-	AiGuiDashboard *self,
-	AiWorkSession  *work
-){
-	GtkWidget *row = gtk_list_box_row_new();
-	GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	GtkWidget *title;
-	GtkWidget *detail;
-	GtkWidget *activity;
-	g_auto(GStrv) links = ai_work_session_dup_links(work);
-	g_autofree gchar *detail_text = NULL;
-	const gchar *task = row_field(work, "title");
-	gboolean mine = dashboard_local_session(self, work) != NULL;
+row_button(GtkWidget *box, const gchar *icon, const gchar *tip, AiWorkSession *work, GCallback callback, gpointer data)
+{
+	GtkWidget *button = gtk_button_new_from_icon_name(icon);
 
-	gtk_widget_set_margin_start(outer, 10);
-	gtk_widget_set_margin_end(outer, 10);
-	gtk_widget_set_margin_top(outer, 8);
-	gtk_widget_set_margin_bottom(outer, 8);
-
-	gtk_box_append(GTK_BOX(outer),
-	               dashboard_status_pill(row_field(work, "status")));
-
-	title = gtk_label_new(*task != '\0' ? task : "(untitled)");
-	gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
-	gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(title, "heading");
-	gtk_box_append(GTK_BOX(column), title);
-
-	{
-		g_autofree gchar *base = g_path_get_basename(row_field(work, "directory"));
-		const gchar *branch = row_field(work, "branch");
-		const gchar *provider = row_field(work, "provider");
-		const gchar *model = row_field(work, "model");
-
-		detail_text = g_strdup_printf("%s%s%s%s%s%s%s%s",
-			base,
-			*branch != '\0' ? " · " : "", branch,
-			*provider != '\0' ? " · " : "", provider,
-			*model != '\0' ? " · " : "", model,
-			mine ? "  (this window)" : "");
-	}
-
-	detail = gtk_label_new(detail_text);
-	gtk_label_set_xalign(GTK_LABEL(detail), 0.0f);
-	gtk_label_set_ellipsize(GTK_LABEL(detail), PANGO_ELLIPSIZE_MIDDLE);
-	gtk_widget_add_css_class(detail, "dim-label");
-	gtk_widget_add_css_class(detail, "ai-session-subtitle");
-	gtk_box_append(GTK_BOX(column), detail);
-
-	/*
-	 * Loops and goals, read from the session's own schedule file -- so a
-	 * row shows them whichever front-end runs it, running or not.
-	 */
-	{
-		const gchar *owner = row_field(work, "loop-owner");
-		g_autofree gchar *loops = *owner != '\0'
-			? ai_loop_store_dup_summary(NULL, owner, g_get_real_time()) : NULL;
-
-		if (loops != NULL)
-		{
-			GtkWidget *label = gtk_label_new(loops);
-
-			gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-			gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
-			gtk_widget_add_css_class(label, "dim-label");
-			gtk_widget_add_css_class(label, "ai-session-subtitle");
-			gtk_box_append(GTK_BOX(column), label);
-		}
-	}
-
-	activity = gtk_label_new(row_field(work, "activity"));
-	gtk_label_set_xalign(GTK_LABEL(activity), 0.0f);
-	gtk_label_set_ellipsize(GTK_LABEL(activity), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(activity, "dim-label");
-	gtk_widget_add_css_class(activity, "ai-session-subtitle");
-	gtk_box_append(GTK_BOX(column), activity);
-
-	/*
-	 * Links as buttons rather than decoration. Opening one is an
-	 * explicit action and the reference number is what somebody reads:
-	 * the cached remote state sits beside it, never instead of it.
-	 */
-	if (links[0] != NULL)
-	{
-		GtkWidget *strip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-		guint i;
-
-		for (i = 0; links[i] != NULL; i++)
-		{
-			const gchar *state = ai_work_session_get_link_state(work, links[i]);
-			const gchar *link_title = ai_work_session_get_link_title(work, links[i]);
-			g_autofree gchar *base = g_path_get_basename(links[i]);
-			g_autofree gchar *label = g_strdup_printf("#%s%s%s", base,
-				state != NULL && *state != '\0' ? " · " : "",
-				state != NULL ? state : "");
-			GtkWidget *button = gtk_button_new_with_label(label);
-
-			gtk_widget_add_css_class(button, "flat");
-			gtk_widget_add_css_class(button, "ai-session-subtitle");
-			gtk_widget_set_tooltip_text(button,
-				link_title != NULL && *link_title != '\0' ? link_title : links[i]);
-			g_object_set_data_full(G_OBJECT(button), "ai-url",
-			                       g_strdup(links[i]), g_free);
-			g_signal_connect(button, "clicked", G_CALLBACK(on_link_clicked),
-			                 self);
-			gtk_box_append(GTK_BOX(strip), button);
-		}
-
-		gtk_box_append(GTK_BOX(column), strip);
-	}
-
-	gtk_widget_set_hexpand(column, TRUE);
-	gtk_box_append(GTK_BOX(outer), column);
-
-	/* ---- actions ---- */
-
-	{
-		GtkWidget *open = gtk_button_new_from_icon_name("go-next-symbolic");
-		GtkWidget *worktree = gtk_button_new_from_icon_name("list-add-symbolic");
-		GtkWidget *resume = gtk_button_new_from_icon_name("view-refresh-symbolic");
-
-		gtk_widget_add_css_class(open, "flat");
-		gtk_widget_set_valign(open, GTK_ALIGN_CENTER);
-		gtk_widget_set_tooltip_text(open, mine
-			? "Switch to this conversation"
-			: "Focus this session's tmux pane");
-		gtk_widget_set_sensitive(open, mine || ai_gui_work_is_live(work) ||
-			g_object_get_data(G_OBJECT(work), "ai-project-placeholder") != NULL);
-		g_object_set_data_full(G_OBJECT(open), "ai-work",
-		                       g_object_ref(work), g_object_unref);
-		g_signal_connect(open, "clicked", G_CALLBACK(on_open_clicked), self);
-
-		gtk_widget_add_css_class(worktree, "flat");
-		gtk_widget_set_valign(worktree, GTK_ALIGN_CENTER);
-		gtk_widget_set_tooltip_text(worktree,
-			"New isolated Git worktree from this checkout");
-		g_object_set_data_full(G_OBJECT(worktree), "ai-work",
-		                       g_object_ref(work), g_object_unref);
-		g_signal_connect(worktree, "clicked", G_CALLBACK(on_worktree_clicked),
-		                 self);
-
-		gtk_widget_add_css_class(resume, "flat");
-		gtk_widget_set_valign(resume, GTK_ALIGN_CENTER);
-		gtk_widget_set_tooltip_text(resume,
-			"Resume this disconnected session in a new conversation");
-		gtk_widget_set_sensitive(resume, ai_gui_work_can_resume(work));
-		g_object_set_data_full(G_OBJECT(resume), "ai-work",
-		                       g_object_ref(work), g_object_unref);
-		g_signal_connect(resume, "clicked", G_CALLBACK(on_resume_clicked),
-		                 self);
-
-		gtk_widget_set_visible(resume, ai_gui_work_can_resume(work));
-		gtk_box_append(GTK_BOX(outer), resume);
-		gtk_box_append(GTK_BOX(outer), worktree);
-		gtk_box_append(GTK_BOX(outer), open);
-	}
-
-	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), outer);
-	g_object_set_data_full(G_OBJECT(row), "ai-work", g_object_ref(work),
-	                       g_object_unref);
-
-	return row;
+	gtk_widget_add_css_class(button, "flat");
+	gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+	gtk_widget_set_tooltip_text(button, tip);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, tip, -1);
+	if (work != NULL)
+		g_object_set_data_full(G_OBJECT(button), "ai-work", g_object_ref(work), g_object_unref);
+	g_signal_connect(button, "clicked", callback, data);
+	gtk_box_append(GTK_BOX(box), button);
+	return button;
 }
 
-static void
-on_project_button(GtkButton *button, gpointer data)
+/* One line of a list: @session, or @work when it is nobody's here. */
+static GtkWidget *
+build_row(AiGuiDashboard *self, AiGuiSession *session, AiWorkSession *work)
 {
-	g_signal_emit(data, signals[SIGNAL_PROJECT], 0, g_object_get_data(G_OBJECT(button), "ai-project-path"));
+	GtkWidget *row = gtk_list_box_row_new();
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	GtkWidget *lines = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+	g_autofree gchar *project = NULL;
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *loops = NULL;
+	g_autofree gchar *when = NULL;
+	const gchar *title;
+	const gchar *css = NULL;
+	GtkWidget *line;
+
+	if (session != NULL)
+	{
+		AiGuiSessionState state = ai_gui_session_get_state(session);
+		const gchar *label = ai_gui_session_state_label(state);
+		g_autofree gchar *why = ai_gui_session_dup_waiting_text(session);
+		const gchar *last = state == AI_GUI_SESSION_WORKING ? ai_gui_session_get_activity(session) : why;
+
+		css = state == AI_GUI_SESSION_WAITING ? "waiting" : state == AI_GUI_SESSION_FAILED ? "failed"
+			: state == AI_GUI_SESSION_WORKING ? "working" : NULL;
+		if (last == NULL || *last == '\0')
+			last = ai_gui_session_get_field(session, "preview");
+		project = ai_project_label_for_path(ai_gui_session_get_project(session));
+		title = ai_gui_session_get_title(session);
+		detail = g_strdup_printf("%s%s%s%s%s%s", project, label != NULL ? " · " : "", label != NULL ? _(label) : "",
+			last != NULL ? " · " : "", last != NULL ? last : "",
+			ai_gui_session_get_external(session) ? _(" · started by text from outside") : "");
+		g_strdelimit(detail, "\n\r\t", ' ');
+		when = ai_gui_format_relative_time(ai_gui_session_get_updated_at(session));
+		loops = ai_gui_session_dup_loop_summary(session);
+		g_object_set_data_full(G_OBJECT(row), "ai-session", g_object_ref(session), g_object_unref);
+	}
+	else
+	{
+		const gchar *status = row_field(work, "status");
+
+		css = g_str_equal(status, "INPUT") ? "waiting" : g_str_equal(status, "ERROR") ? "failed"
+			: g_str_equal(status, "WORK") ? "working" : NULL;
+		project = ai_project_label_for_path(row_field(work, "project"));
+		title = *row_field(work, "title") != '\0' ? row_field(work, "title") : _("Untitled");
+		detail = g_strdup_printf("%s · %s · %s · %s", project, status, ai_gui_provider_label(row_field(work, "provider")),
+			row_field(work, "activity"));
+		if (*row_field(work, "loop-owner") != '\0')
+			loops = ai_loop_store_dup_summary(NULL, row_field(work, "loop-owner"), g_get_real_time());
+	}
+	g_object_set_data_full(G_OBJECT(row), "ai-work", work != NULL ? g_object_ref(work) : NULL, g_object_unref);
+
+	gtk_box_append(GTK_BOX(box), ai_gui_avatar_new(project, 30));
+	gtk_widget_set_hexpand(lines, TRUE);
+	gtk_widget_set_valign(lines, GTK_ALIGN_CENTER);
+	gtk_box_append(GTK_BOX(lines), text_line(title, "title"));
+	line = text_line(detail, "detail");
+	if (css != NULL)
+		gtk_widget_add_css_class(line, css);
+	gtk_box_append(GTK_BOX(lines), line);
+	if (loops != NULL)
+		gtk_box_append(GTK_BOX(lines), text_line(loops, "detail"));
+	gtk_box_append(GTK_BOX(box), lines);
+
+	if (work != NULL)
+	{
+		g_auto(GStrv) links = ai_work_session_dup_links(work);
+		guint i;
+
+		for (i = 0; links != NULL && links[i] != NULL && i < 3; i++)
+		{
+			const gchar *name = ai_work_session_get_link_title(work, links[i]);
+			GtkWidget *button = row_button(box, "web-browser-symbolic", name != NULL ? name : links[i], NULL,
+				G_CALLBACK(on_link_clicked), self);
+
+			g_object_set_data_full(G_OBJECT(button), "ai-url", g_strdup(links[i]), g_free);
+		}
+		if (session == NULL && ai_gui_work_can_resume(work))
+			row_button(box, "media-playback-start-symbolic", _("Go on with it in a new conversation"), work,
+				G_CALLBACK(on_resume_clicked), self);
+		if (session == NULL)
+			row_button(box, "list-add-symbolic", _("New conversation in a worktree of this checkout"), work,
+				G_CALLBACK(on_worktree_clicked), self);
+	}
+	if (when != NULL)
+		gtk_box_append(GTK_BOX(box), text_line(when, "when"));
+	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+	{
+		g_autofree gchar *spoken = g_strdup_printf("%s, %s", title, detail);
+
+		gtk_accessible_update_property(GTK_ACCESSIBLE(row), GTK_ACCESSIBLE_PROPERTY_LABEL, spoken, -1);
+	}
+	return row;
 }
 
 static GtkWidget *
-dashboard_build_header(AiGuiDashboard *self, const gchar *project)
+add_section(AiGuiDashboard *self, const gchar *title, const gchar *css_class)
 {
-	GtkWidget *row = gtk_list_box_row_new();
-	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	GtkWidget *name;
-	GtkWidget *path;
-	/* Shared with the sidebar's own group headings: one project must not
-	 * appear under two names in one window. */
-	g_autofree gchar *base = ai_project_label_for_path(project);
+	GtkWidget *heading = gtk_label_new(title);
+	GtkWidget *list = gtk_list_box_new();
 
-	gtk_widget_set_margin_start(box, 10);
-	gtk_widget_set_margin_end(box, 10);
-	gtk_widget_set_margin_top(box, 10);
-	gtk_widget_set_margin_bottom(box, 2);
+	gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+	gtk_widget_add_css_class(heading, "ai-dash-section");
+	gtk_widget_add_css_class(list, "ai-card");
+	gtk_widget_add_css_class(list, "ai-dash-list");
+	if (css_class != NULL)
+		gtk_widget_add_css_class(list, css_class);
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(list), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+	g_signal_connect(list, "row-activated", G_CALLBACK(on_row_activated), self);
+	gtk_box_append(GTK_BOX(self->content), heading);
+	gtk_box_append(GTK_BOX(self->content), list);
+	return list;
+}
 
-	name = gtk_label_new(base);
-	gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
-	gtk_widget_add_css_class(name, "heading");
-	gtk_box_append(GTK_BOX(box), name);
+static void
+on_project_clicked(GtkButton *button, gpointer user_data)
+{
+	g_signal_emit(user_data, signals[SIGNAL_PROJECT], 0, g_object_get_data(G_OBJECT(button), "ai-project-path"));
+}
 
-	{
-		g_autofree gchar *root = g_str_has_suffix(project, "/.git") ? g_path_get_dirname(project) : g_strdup(project);
-		path = gtk_label_new(root);
-	}
-	gtk_label_set_xalign(GTK_LABEL(path), 0.0f);
-	gtk_label_set_ellipsize(GTK_LABEL(path), PANGO_ELLIPSIZE_MIDDLE);
-	gtk_widget_add_css_class(path, "dim-label");
-	gtk_widget_add_css_class(path, "ai-session-subtitle");
-	gtk_box_append(GTK_BOX(box), path);
+static GtkWidget *
+build_project(AiGuiDashboard *self, const gchar *path, const gchar *label, guint n, AiGuiSessionState state, guint unread)
+{
+	GtkWidget *button = gtk_button_new();
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	GtkWidget *lines = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+	const gchar *word = ai_gui_session_state_label(state);
+	g_autofree gchar *root = g_str_has_suffix(path, "/.git") ? g_path_get_dirname(path) : g_strdup(path);
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *tip = g_strdup_printf(_("New conversation in %s"), root);
+	g_autoptr(GString) counts = g_string_new(NULL);
+	GtkWidget *name = text_line(label, "title");
+	GtkWidget *line;
 
-	{
-		g_autofree gchar *root = g_str_has_suffix(project, "/.git") ? g_path_get_dirname(project) : g_strdup(project);
-		GtkWidget *open = gtk_button_new_with_label("Open project");
-		gtk_widget_set_halign(open, GTK_ALIGN_START);
-		g_object_set_data_full(G_OBJECT(open), "ai-project-path", g_strdup(root), g_free);
-		g_signal_connect(open, "clicked", G_CALLBACK(on_project_button), self);
-		gtk_box_append(GTK_BOX(box), open);
-	}
-	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
-	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
-	gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(row), FALSE);
+	g_string_append_printf(counts, ngettext_gui("%u session", "%u sessions", n), n);
+	if (unread > 0)
+		g_string_append_printf(counts, _(", %u unread"), unread);
+	detail = word != NULL ? g_strdup_printf("%s · %s", _(word), counts->str) : g_strdup(counts->str);
+	line = text_line(detail, "detail");
+	gtk_label_set_width_chars(GTK_LABEL(name), 18);
+	gtk_box_append(GTK_BOX(box), ai_gui_avatar_new(label, 34));
+	gtk_box_append(GTK_BOX(lines), name);
+	gtk_box_append(GTK_BOX(lines), line);
+	gtk_widget_set_hexpand(lines, TRUE);
+	gtk_box_append(GTK_BOX(box), lines);
+	gtk_button_set_child(GTK_BUTTON(button), box);
+	gtk_widget_add_css_class(button, "ai-dash-project");
+	gtk_widget_set_tooltip_text(button, tip);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, tip, -1);
+	g_object_set_data_full(G_OBJECT(button), "ai-project-path", g_steal_pointer(&root), g_free);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_project_clicked), self);
+	return button;
+}
 
-	return row;
+/* ================================================================
+ * Everything
+ * ================================================================ */
+
+static gint
+compare_oldest(gconstpointer a, gconstpointer b)
+{
+	gint64 first = ai_gui_session_get_updated_at((AiGuiSession *)a);
+	gint64 second = ai_gui_session_get_updated_at((AiGuiSession *)b);
+
+	return first < second ? -1 : first > second ? 1 : 0;
+}
+
+/* A question before a failure before an answer nobody has read; of each,
+ * whoever asked an hour ago is stuck for one. */
+static gint
+compare_urgent(gconstpointer a, gconstpointer b)
+{
+	static const gint ranks[] = { 2, 2, 0, 1 };
+	gint first = ranks[MIN((guint)ai_gui_session_get_state((AiGuiSession *)a), G_N_ELEMENTS(ranks) - 1)];
+	gint second = ranks[MIN((guint)ai_gui_session_get_state((AiGuiSession *)b), G_N_ELEMENTS(ranks) - 1)];
+
+	return first != second ? first - second : compare_oldest(a, b);
+}
+
+static gint
+compare_newest(gconstpointer a, gconstpointer b)
+{
+	return compare_oldest(b, a);
+}
+
+/* Which registry record a conversation has, for its buttons. */
+static AiWorkSession *
+work_of(AiGuiDashboard *self, AiGuiSession *session)
+{
+	guint i;
+
+	for (i = 0; self->rows != NULL && i < self->rows->len; i++)
+		if (session_of(self, g_ptr_array_index(self->rows, i)) == session)
+			return g_ptr_array_index(self->rows, i);
+	return ai_gui_session_get_work(session);
+}
+
+static void
+fill_section(AiGuiDashboard *self, const gchar *title, const gchar *css_class, GList *sessions, guint most)
+{
+	GtkWidget *list;
+	GList *iter;
+
+	if (sessions == NULL)
+		return;
+	list = add_section(self, title, css_class);
+	for (iter = sessions; iter != NULL && most > 0; iter = iter->next, most--)
+		gtk_list_box_append(GTK_LIST_BOX(list), build_row(self, iter->data, work_of(self, iter->data)));
 }
 
 static void
 dashboard_rebuild(AiGuiDashboard *self)
 {
+	g_autoptr(GList) needs = NULL;
+	g_autoptr(GList) working = NULL;
+	g_autoptr(GList) recent = NULL;
+	g_autoptr(GHashTable) known = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autoptr(GPtrArray) projects = NULL;
+	GtkWidget *elsewhere = NULL;
+	GtkWidget *flow;
 	GtkWidget *child;
-	const gchar *project = NULL;
-	g_autofree gchar *selected = g_strdup(self->selected_id);
+	guint n = self->store != NULL ? ai_gui_session_store_get_n_sessions(self->store) : 0;
 	guint i;
 
-	while ((child = gtk_widget_get_first_child(self->list)) != NULL)
-		gtk_list_box_remove(GTK_LIST_BOX(self->list), child);
+	while ((child = gtk_widget_get_first_child(self->content)) != NULL)
+		gtk_box_remove(GTK_BOX(self->content), child);
 
-	gtk_widget_set_visible(self->empty,
-	                       self->rows == NULL || self->rows->len == 0);
+	for (i = 0; i < n; i++)
+	{
+		AiGuiSession *session = ai_gui_session_store_get(self->store, i);
+		AiGuiSessionState state = ai_gui_session_get_state(session);
+		gboolean unread = ai_gui_session_get_unread(session);
 
-	if (self->rows == NULL)
-		return;
+		if (state == AI_GUI_SESSION_WAITING)
+			needs = g_list_prepend(needs, session);
+		else if (ai_gui_session_get_lifecycle(session) == AI_THREAD_ARCHIVED)
+			continue;
+		else if (state == AI_GUI_SESSION_WORKING)
+			working = g_list_prepend(working, session);
+		else if (unread && ai_gui_session_get_lifecycle(session) != AI_THREAD_SNOOZED)
+			needs = g_list_prepend(needs, session);
+		else
+			recent = g_list_prepend(recent, session);
+	}
+	needs = g_list_sort(needs, compare_urgent);
+	working = g_list_sort(working, compare_newest);
+	recent = g_list_sort(recent, compare_newest);
+	{
+		g_autofree gchar *text = g_strdup_printf(_("%u for you, %u working, %u in all"),
+			g_list_length(needs), g_list_length(working), n);
 
-	for (i = 0; i < self->rows->len; i++)
+		gtk_label_set_text(GTK_LABEL(self->summary), text);
+	}
+	fill_section(self, _("Needs you"), "needs", needs, G_MAXUINT);
+	fill_section(self, _("Working"), NULL, working, G_MAXUINT);
+
+	for (i = 0; self->rows != NULL && i < self->rows->len; i++)
 	{
 		AiWorkSession *work = g_ptr_array_index(self->rows, i);
-		GtkWidget *row;
 
-		/* The shared project projection keeps every project's rows together,
-		 * ordered by that project's most urgent conversation. */
-		if (g_strcmp0(project, row_field(work, "project")) != 0)
-		{
-			project = row_field(work, "project");
-			gtk_list_box_append(GTK_LIST_BOX(self->list),
-			                    dashboard_build_header(self, project));
-		}
+		if (g_object_get_data(G_OBJECT(work), "ai-project-placeholder") != NULL || session_of(self, work) != NULL)
+			continue;
+		if (elsewhere == NULL)
+			elsewhere = add_section(self, _("In other windows"), NULL);
+		gtk_list_box_append(GTK_LIST_BOX(elsewhere), build_row(self, NULL, work));
+	}
+	fill_section(self, _("Recent"), NULL, recent, DASHBOARD_RECENT);
 
-		row = dashboard_build_row(self, work);
-		gtk_list_box_append(GTK_LIST_BOX(self->list), row);
+	/* ---- projects, of the conversations and the registered ones ---- */
+	child = gtk_label_new(_("Projects"));
+	gtk_label_set_xalign(GTK_LABEL(child), 0.0f);
+	gtk_widget_add_css_class(child, "ai-dash-section");
+	gtk_box_append(GTK_BOX(self->content), child);
+	flow = gtk_flow_box_new();
+	gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(flow), GTK_SELECTION_NONE);
+	gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(flow), TRUE);
+	gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 8);
+	gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 8);
+	gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(flow), 4);
+	gtk_box_append(GTK_BOX(self->content), flow);
+	if (self->model != NULL)
+		projects = ai_gui_sidebar_model_dup_projects(self->model);
+	for (i = 0; projects != NULL && i < projects->len; i++)
+	{
+		const AiGuiProject *project = g_ptr_array_index(projects, i);
 
-		if (g_strcmp0(selected, ai_project_row_key(work)) == 0)
-			gtk_list_box_select_row(GTK_LIST_BOX(self->list),
-			                        GTK_LIST_BOX_ROW(row));
+		g_hash_table_add(known, project->path);
+		gtk_flow_box_append(GTK_FLOW_BOX(flow), build_project(self, project->path, project->label,
+			project->n_sessions, project->state, project->n_unread));
+	}
+	for (i = 0; self->rows != NULL && i < self->rows->len; i++)
+	{
+		const gchar *path = row_field(g_ptr_array_index(self->rows, i), "project");
+		g_autofree gchar *label = NULL;
+
+		if (*path == '\0' || !g_hash_table_add(known, (gpointer)path))
+			continue;
+		label = ai_project_label_for_path(path);
+		gtk_flow_box_append(GTK_FLOW_BOX(flow), build_project(self, path, label, 0, AI_GUI_SESSION_IDLE, 0));
 	}
 }
 
-/* Do not replace focused buttons/rows on every heartbeat. Only a visible
- * change rebuilds the list; identity, links and schedule summaries count. */
+/* Not on every look: a rebuilt row loses the keyboard and a click. */
 static gchar *
-dashboard_projection(GPtrArray *rows)
+dashboard_projection(AiGuiDashboard *self)
 {
-	g_autoptr(GString) result = g_string_new("");
-	const gchar *fields[] = {"project", "directory", "branch", "title", "provider", "model",
-		"provider-session", "socket", "pane", "activity", "status", "loop-owner", NULL};
-	guint i, j;
-	for (i = 0; i < rows->len; i++) {
-		AiWorkSession *row = g_ptr_array_index(rows, i);
-		g_auto(GStrv) links = ai_work_session_dup_links(row);
-		const gchar *owner = row_field(row, "loop-owner");
-		g_autofree gchar *loops = *owner ? ai_loop_store_dup_summary(NULL, owner, g_get_real_time()) : NULL;
-		g_string_append_printf(result, "%s\n", ai_project_row_key(row));
-		for (j = 0; fields[j] != NULL; j++) {
-			const gchar *value = row_field(row, fields[j]);
-			g_string_append_printf(result, "%zu:%s", strlen(value), value);
-		}
-		for (j = 0; links[j] != NULL; j++) {
-			const gchar *title = ai_work_session_get_link_title(row, links[j]);
-			const gchar *state = ai_work_session_get_link_state(row, links[j]);
-			g_string_append_printf(result, "\n%s\n%s\n%s", links[j], title != NULL ? title : "", state != NULL ? state : "");
-		}
-		g_string_append_printf(result, "\n%s\n", loops != NULL ? loops : "");
+	static const gchar *fields[] = {
+		"project", "title", "provider", "pane", "activity", "status", "loop-owner", NULL
+	};
+	GString *out = g_string_new(NULL);
+	guint i;
+	guint j;
+
+	for (i = 0; self->store != NULL && i < ai_gui_session_store_get_n_sessions(self->store); i++)
+	{
+		AiGuiSession *session = ai_gui_session_store_get(self->store, i);
+		g_autofree gchar *when = ai_gui_format_relative_time(ai_gui_session_get_updated_at(session));
+		g_autofree gchar *loops = ai_gui_session_dup_loop_summary(session);
+
+		g_string_append_printf(out, "%s\n%s\n%s\n%d %d %d\n%s\n%s\n%s\n", ai_gui_session_get_id(session),
+			ai_gui_session_get_title(session), ai_gui_session_get_project(session), (gint)ai_gui_session_get_state(session),
+			ai_gui_session_get_unread(session), (gint)ai_gui_session_get_lifecycle(session), when, loops != NULL ? loops : "",
+			ai_gui_session_get_state(session) == AI_GUI_SESSION_WORKING && ai_gui_session_get_activity(session) != NULL
+				? ai_gui_session_get_activity(session) : "");
 	}
-	return g_string_free(g_steal_pointer(&result), FALSE);
+	for (i = 0; self->rows != NULL && i < self->rows->len; i++)
+	{
+		AiWorkSession *row = g_ptr_array_index(self->rows, i);
+		g_auto(GStrv) links = ai_work_session_dup_links(row);
+
+		g_string_append_printf(out, "%s\n", ai_project_row_key(row));
+		for (j = 0; fields[j] != NULL; j++)
+			g_string_append_printf(out, "%s\n", row_field(row, fields[j]));
+		for (j = 0; links != NULL && links[j] != NULL; j++)
+			g_string_append_printf(out, "%s\n", links[j]);
+	}
+	return g_string_free(out, FALSE);
+}
+
+static void
+dashboard_sync(AiGuiDashboard *self)
+{
+	g_autofree gchar *projection = dashboard_projection(self);
+
+	if (g_strcmp0(self->projection, projection) == 0)
+		return;
+	g_free(self->projection);
+	self->projection = g_steal_pointer(&projection);
+	dashboard_rebuild(self);
+}
+
+static void
+read_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+	GError *error = NULL;
+	GPtrArray *rows = ai_gui_work_list(data, &error);
+
+	if (rows != NULL)
+		g_task_return_pointer(task, rows, (GDestroyNotify)g_ptr_array_unref);
+	else
+		g_task_return_error(task, error);
+}
+
+static void
+on_read(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiDashboard) self = user_data;
+	g_autoptr(GError) error = NULL;
+	GPtrArray *rows = g_task_propagate_pointer(G_TASK(result), &error);
+
+	self->reading = FALSE;
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		return;
+	if (rows == NULL)
+		dashboard_notify(self, error != NULL ? error->message : _("The registry of running sessions cannot be read."));
+	else
+	{
+		g_clear_pointer(&self->rows, g_ptr_array_unref);
+		self->rows = rows;
+	}
+	dashboard_sync(self);
 }
 
 void
 ai_gui_dashboard_refresh(AiGuiDashboard *self)
 {
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GPtrArray) rows = NULL;
-	g_autofree gchar *projection = NULL;
+	g_autoptr(GTask) task = NULL;
 
 	g_return_if_fail(AI_GUI_IS_DASHBOARD(self));
 
-	rows = ai_gui_work_list(self->registry, &error);
-
-	if (rows == NULL)
-	{
-		dashboard_notify(self, "%s", error != NULL
-			? error->message : "Cannot read the session registry.");
+	if (self->reading)
 		return;
-	}
-
-	projection = dashboard_projection(rows);
-	if (g_strcmp0(self->projection, projection) == 0) return;
-	g_free(self->projection);
-	self->projection = g_steal_pointer(&projection);
-	g_clear_pointer(&self->rows, g_ptr_array_unref);
-	self->rows = g_steal_pointer(&rows);
-	dashboard_rebuild(self);
+	self->reading = TRUE;
+	task = g_task_new(NULL, self->cancellable, on_read, g_object_ref(self));
+	g_task_set_task_data(task, g_strdup(self->registry), g_free);
+	g_task_run_in_thread(task, read_thread);
 }
 
 static gboolean
@@ -575,176 +611,106 @@ on_tick(gpointer user_data)
 }
 
 void
-ai_gui_dashboard_set_polling(
-	AiGuiDashboard *self,
-	gboolean        polling
-){
+ai_gui_dashboard_set_polling(AiGuiDashboard *self, gboolean polling)
+{
 	g_return_if_fail(AI_GUI_IS_DASHBOARD(self));
 
 	if (self->polling == polling)
 		return;
-
 	self->polling = polling;
-
 	if (!polling)
 	{
-		if (self->tick != NULL)
-		{
-			/* Through the GSource, never an id: an id means something
-			 * only inside the context it was attached to. */
-			g_source_destroy(self->tick);
-			g_clear_pointer(&self->tick, g_source_unref);
-		}
-
+		g_source_destroy(self->tick);
+		g_clear_pointer(&self->tick, g_source_unref);
 		return;
 	}
-
+	dashboard_sync(self);
 	ai_gui_dashboard_refresh(self);
-
-	if (self->tick == NULL)
-	{
-		self->tick = g_timeout_source_new(AI_GUI_DASHBOARD_INTERVAL_MS);
-		g_source_set_callback(self->tick, on_tick, self, NULL);
-		g_source_attach(self->tick, g_main_context_get_thread_default());
-	}
+	self->tick = g_timeout_source_new(AI_GUI_DASHBOARD_INTERVAL_MS);
+	g_source_set_callback(self->tick, on_tick, self, NULL);
+	g_source_attach(self->tick, g_main_context_get_thread_default());
 }
 
 void
-ai_gui_dashboard_set_store(
-	AiGuiDashboard    *self,
-	AiGuiSessionStore *store
-){
+ai_gui_dashboard_set_store(AiGuiDashboard *self, AiGuiSessionStore *store)
+{
 	g_return_if_fail(AI_GUI_IS_DASHBOARD(self));
 
 	g_set_object(&self->store, store);
+	g_clear_object(&self->model);
+	if (store != NULL)
+		self->model = ai_gui_sidebar_model_new(store);
 }
 
 void
-ai_gui_dashboard_set_registry(
-	AiGuiDashboard *self,
-	const gchar    *directory
-){
-	g_return_if_fail(AI_GUI_IS_DASHBOARD(self));
-
-	g_free(self->registry);
-	self->registry = g_strdup(directory);
-}
-
-/* ================================================================
- * Toolbar
- * ================================================================ */
-
-static void
-on_row_activated(
-	GtkListBox    *list,
-	GtkListBoxRow *row,
-	gpointer       user_data
-){
-	AiWorkSession *work = g_object_get_data(G_OBJECT(row), "ai-work");
-
-	if (work != NULL)
-		dashboard_activate(user_data, work);
-}
-
-static void
-on_row_selected(
-	GtkListBox    *list,
-	GtkListBoxRow *row,
-	gpointer       user_data
-){
-	AiGuiDashboard *self = user_data;
-	AiWorkSession *work = row != NULL
-		? g_object_get_data(G_OBJECT(row), "ai-work") : NULL;
-
-	g_clear_pointer(&self->selected_id, g_free);
-
-	if (work != NULL)
-		self->selected_id = g_strdup(ai_project_row_key(work));
-}
-
-static void
-on_project_chosen(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	AiGuiDashboard *self = user_data;
-	g_autoptr(GFile) folder = NULL;
-	g_autoptr(GError) error = NULL;
-	g_autofree gchar *path = NULL;
-
-	folder = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(source),
-	                                              result, &error);
-
-	if (folder == NULL)
-	{
-		g_debug("ai-gui: no project chosen: %s",
-		        error != NULL ? error->message : "dismissed");
-		g_object_unref(self);
-		return;
-	}
-
-	path = g_file_get_path(folder);
-
-	if (path != NULL)
-		g_signal_emit(self, signals[SIGNAL_PROJECT], 0, path);
-
-	g_object_unref(self);
-}
-
-static void
-on_open_project(
-	GtkButton *button,
-	gpointer   user_data
-){
-	AiGuiDashboard *self = user_data;
-	g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
-	GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(self));
-
-	gtk_file_dialog_set_title(dialog, "Open a project");
-	gtk_file_dialog_select_folder(dialog,
-		GTK_IS_WINDOW(root) ? GTK_WINDOW(root) : NULL, NULL,
-		on_project_chosen, g_object_ref(self));
-}
-
-static void
-on_path_activate(GtkEntry *entry, gpointer data)
+ai_gui_dashboard_set_registry(AiGuiDashboard *self, const gchar *directory)
 {
-	AiGuiDashboard *self = data;
-	const gchar *text = gtk_editable_get_text(GTK_EDITABLE(entry));
-	g_autofree gchar *path = g_str_has_prefix(text, "~/")
-		? g_build_filename(g_get_home_dir(), text + 2, NULL) : g_canonicalize_filename(text, NULL);
-	if (!*text || !g_file_test(path, G_FILE_TEST_IS_DIR)) {
-		dashboard_notify(self, "Choose an existing project directory."); return;
-	}
-	g_signal_emit(self, signals[SIGNAL_PROJECT], 0, path);
+	g_return_if_fail(AI_GUI_IS_DASHBOARD(self));
+	g_set_str(&self->registry, directory);
 }
 
 static void
-on_close_clicked(
-	GtkButton *button,
-	gpointer   user_data
-){
-	g_signal_emit(user_data, signals[SIGNAL_CLOSED], 0);
-}
-
-static void
-on_refresh_clicked(
-	GtkButton *button,
-	gpointer   user_data
-){
+on_banner_closed(AdwBanner *banner, gpointer user_data)
+{
 	dashboard_notify(user_data, NULL);
-	ai_gui_dashboard_refresh(user_data);
 }
-
-/* ================================================================
- * GObject boilerplate
- * ================================================================ */
 
 GtkWidget *
-ai_gui_dashboard_new(void)
+ai_gui_dashboard_new(AiGuiWindow *window)
 {
-	return g_object_new(AI_GUI_TYPE_DASHBOARD, NULL);
+	AiGuiDashboard *self = g_object_new(AI_GUI_TYPE_DASHBOARD, NULL);
+	GtkWidget *scroller = gtk_scrolled_window_new();
+	GtkWidget *clamp = adw_clamp_new();
+	GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	GtkWidget *names = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	GtkWidget *title = gtk_label_new(_("Dashboard"));
+
+	self->window = window;
+	self->notice = adw_banner_new("");
+	adw_banner_set_button_label(ADW_BANNER(self->notice), _("Close"));
+	g_signal_connect(self->notice, "button-clicked", G_CALLBACK(on_banner_closed), self);
+	gtk_box_append(GTK_BOX(self->box), self->notice);
+
+	gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+	gtk_widget_add_css_class(title, "title-2");
+	self->summary = text_line("", "ai-dash-summary");
+	gtk_box_append(GTK_BOX(names), title);
+	gtk_box_append(GTK_BOX(names), self->summary);
+	gtk_widget_set_hexpand(names, TRUE);
+	gtk_box_append(GTK_BOX(top), names);
+	if (window != NULL)
+	{
+		AiGuiKeys *keys = ai_gui_window_get_keys(window);
+		static const gchar *buttons[][3] = {
+			{ "list-add-symbolic", "new-session", N_("New session") },
+			{ "folder-open-symbolic", "open-project", N_("Open a project") },
+			{ "edit-find-symbolic", "search-sessions", N_("Search every session") }
+		};
+		gsize i;
+
+		for (i = 0; i < G_N_ELEMENTS(buttons); i++)
+		{
+			GtkWidget *button = ai_gui_keys_icon_button(keys, buttons[i][0], buttons[i][1], _(buttons[i][2]));
+
+			gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+			gtk_box_append(GTK_BOX(top), button);
+		}
+	}
+	gtk_box_append(GTK_BOX(page), top);
+	self->content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_append(GTK_BOX(page), self->content);
+	gtk_widget_set_margin_start(page, 16);
+	gtk_widget_set_margin_end(page, 16);
+	gtk_widget_set_margin_top(page, 8);
+	gtk_widget_set_margin_bottom(page, 24);
+	adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 980);
+	adw_clamp_set_child(ADW_CLAMP(clamp), page);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), clamp);
+	gtk_widget_set_vexpand(scroller, TRUE);
+	gtk_box_append(GTK_BOX(self->box), scroller);
+	return GTK_WIDGET(self);
 }
 
 static void
@@ -754,10 +720,9 @@ ai_gui_dashboard_dispose(GObject *object)
 
 	ai_gui_dashboard_set_polling(self, FALSE);
 	g_cancellable_cancel(self->cancellable);
-	g_clear_object(&self->cancellable);
+	g_clear_object(&self->model);
 	g_clear_object(&self->store);
 	g_clear_pointer(&self->box, gtk_widget_unparent);
-
 	G_OBJECT_CLASS(ai_gui_dashboard_parent_class)->dispose(object);
 }
 
@@ -766,165 +731,43 @@ ai_gui_dashboard_finalize(GObject *object)
 {
 	AiGuiDashboard *self = AI_GUI_DASHBOARD(object);
 
+	g_clear_object(&self->cancellable);
 	g_clear_pointer(&self->rows, g_ptr_array_unref);
 	g_free(self->registry);
-	g_free(self->selected_id);
 	g_free(self->projection);
-
 	G_OBJECT_CLASS(ai_gui_dashboard_parent_class)->finalize(object);
 }
 
 static void
 ai_gui_dashboard_class_init(AiGuiDashboardClass *klass)
 {
-	GObjectClass *object_class = G_OBJECT_CLASS(klass);
-	GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(klass);
+	GType type = G_TYPE_FROM_CLASS(klass);
 
-	object_class->dispose = ai_gui_dashboard_dispose;
-	object_class->finalize = ai_gui_dashboard_finalize;
+	G_OBJECT_CLASS(klass)->dispose = ai_gui_dashboard_dispose;
+	G_OBJECT_CLASS(klass)->finalize = ai_gui_dashboard_finalize;
+	gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(klass), GTK_TYPE_BIN_LAYOUT);
+	gtk_widget_class_set_css_name(GTK_WIDGET_CLASS(klass), "aidashboard");
 
-	gtk_widget_class_set_layout_manager_type(widget_class,
-	                                         GTK_TYPE_BIN_LAYOUT);
-	gtk_widget_class_set_css_name(widget_class, "aidashboard");
-
-	/**
-	 * AiGuiDashboard::session-activated:
-	 * @self: the dashboard
-	 * @session: one of this window's own sessions
-	 */
-	signals[SIGNAL_ACTIVATED] = g_signal_new("session-activated",
-		G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	/* (AiGuiSession): show it */
+	signals[SIGNAL_ACTIVATED] = g_signal_new("session-activated", type, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 		G_TYPE_NONE, 1, AI_GUI_TYPE_SESSION);
-
-	/**
-	 * AiGuiDashboard::resume-requested:
-	 * @self: the dashboard
-	 * @work: a disconnected record naming a native provider session
-	 */
-	signals[SIGNAL_RESUME] = g_signal_new("resume-requested",
-		G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	/* (AiWorkSession): its program is gone, and its provider's session is named */
+	signals[SIGNAL_RESUME] = g_signal_new("resume-requested", type, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 		G_TYPE_NONE, 1, AI_TYPE_WORK_SESSION);
-
-	/**
-	 * AiGuiDashboard::worktree-requested:
-	 * @self: the dashboard
-	 * @work: the record whose checkout to branch from
-	 */
-	signals[SIGNAL_WORKTREE] = g_signal_new("worktree-requested",
-		G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	/* (AiWorkSession): a worktree of its checkout */
+	signals[SIGNAL_WORKTREE] = g_signal_new("worktree-requested", type, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 		G_TYPE_NONE, 1, AI_TYPE_WORK_SESSION);
-
-	/**
-	 * AiGuiDashboard::project-requested:
-	 * @self: the dashboard
-	 * @directory: where to open a new conversation
-	 */
-	signals[SIGNAL_PROJECT] = g_signal_new("project-requested",
-		G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	/* (directory): a new conversation there */
+	signals[SIGNAL_PROJECT] = g_signal_new("project-requested", type, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 		G_TYPE_NONE, 1, G_TYPE_STRING);
-
-	/**
-	 * AiGuiDashboard::closed:
-	 * @self: the dashboard
-	 */
-	signals[SIGNAL_CLOSED] = g_signal_new("closed",
-		G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	signals[SIGNAL_CLOSED] = g_signal_new("closed", type, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 		G_TYPE_NONE, 0);
 }
 
 static void
 ai_gui_dashboard_init(AiGuiDashboard *self)
 {
-	GtkWidget *toolbar;
-	GtkWidget *overlay;
-
 	self->cancellable = g_cancellable_new();
-
 	self->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_set_parent(self->box, GTK_WIDGET(self));
-
-	toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	gtk_widget_set_margin_start(toolbar, 12);
-	gtk_widget_set_margin_end(toolbar, 12);
-	gtk_widget_set_margin_top(toolbar, 8);
-	gtk_widget_set_margin_bottom(toolbar, 8);
-
-	{
-		GtkWidget *heading = gtk_label_new("Projects");
-
-		gtk_widget_add_css_class(heading, "title-4");
-		gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
-		gtk_widget_set_hexpand(heading, TRUE);
-		gtk_box_append(GTK_BOX(toolbar), heading);
-	}
-
-	{
-		GtkWidget *project = gtk_button_new_with_label("Open project…");
-		GtkWidget *refresh =
-			gtk_button_new_from_icon_name("view-refresh-symbolic");
-		GtkWidget *close =
-			gtk_button_new_from_icon_name("go-previous-symbolic");
-
-		gtk_widget_set_tooltip_text(project,
-			"Start a conversation in another directory");
-		g_signal_connect(project, "clicked", G_CALLBACK(on_open_project), self);
-		gtk_box_append(GTK_BOX(toolbar), project);
-
-		gtk_widget_add_css_class(refresh, "flat");
-		gtk_widget_set_tooltip_text(refresh, "Re-read the registry now");
-		g_signal_connect(refresh, "clicked", G_CALLBACK(on_refresh_clicked),
-		                 self);
-		gtk_box_append(GTK_BOX(toolbar), refresh);
-
-		gtk_widget_add_css_class(close, "flat");
-		gtk_widget_set_tooltip_text(close,
-			"Back to the conversation (Ctrl+backslash)");
-		g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), self);
-		gtk_box_append(GTK_BOX(toolbar), close);
-	}
-
-	gtk_box_append(GTK_BOX(self->box), toolbar);
-	{
-		GtkWidget *entry = gtk_entry_new();
-		gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Open project by path — type a directory and press Enter");
-		gtk_widget_set_margin_start(entry, 12);
-		gtk_widget_set_margin_end(entry, 12);
-		g_signal_connect(entry, "activate", G_CALLBACK(on_path_activate), self);
-		gtk_box_append(GTK_BOX(self->box), entry);
-	}
-
-	self->notice = adw_banner_new("");
-	gtk_widget_set_visible(self->notice, FALSE);
-	gtk_box_append(GTK_BOX(self->box), self->notice);
-
-	self->list = gtk_list_box_new();
-	gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->list),
-	                                GTK_SELECTION_SINGLE);
-	gtk_widget_add_css_class(self->list, "navigation-sidebar");
-	g_signal_connect(self->list, "row-activated",
-	                 G_CALLBACK(on_row_activated), self);
-	g_signal_connect(self->list, "row-selected",
-	                 G_CALLBACK(on_row_selected), self);
-
-	self->scroller = gtk_scrolled_window_new();
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->scroller),
-	                               GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->scroller),
-	                              self->list);
-	gtk_widget_set_vexpand(self->scroller, TRUE);
-
-	overlay = gtk_overlay_new();
-	gtk_overlay_set_child(GTK_OVERLAY(overlay), self->scroller);
-
-	self->empty = adw_status_page_new();
-	adw_status_page_set_icon_name(ADW_STATUS_PAGE(self->empty),
-	                              "view-grid-symbolic");
-	adw_status_page_set_title(ADW_STATUS_PAGE(self->empty), "No sessions yet");
-	adw_status_page_set_description(ADW_STATUS_PAGE(self->empty),
-		"Every ai-gui window and every ai-tui on this machine registers "
-		"here. Open a project to start one.");
-	gtk_widget_set_can_target(self->empty, FALSE);
-	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), self->empty);
-
-	gtk_box_append(GTK_BOX(self->box), overlay);
 }

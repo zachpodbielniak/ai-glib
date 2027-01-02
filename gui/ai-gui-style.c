@@ -11,6 +11,9 @@
 
 #include "core/ai-theme.h"
 
+#include "ai-gui-hooks.h"
+#include "ai-gui-keys.h"
+#include "ai-gui-palette.h"
 #include "ai-gui-style.h"
 
 /*
@@ -65,6 +68,9 @@ static const AiGuiTypeface TYPEFACES[] = {
 	{ AI_STYLE_CODE,            TRUE,  FALSE },
 	{ AI_STYLE_MENTION,         TRUE,  FALSE },
 	{ AI_STYLE_THINKING,        FALSE, TRUE  },
+	{ AI_STYLE_EMPHASIS,        FALSE, TRUE  },
+	{ AI_STYLE_GRID,            TRUE,  FALSE },
+	{ AI_STYLE_RULE,            TRUE,  FALSE },
 	{ AI_STYLE_SYNTAX_KEYWORD,  TRUE,  FALSE },
 	{ AI_STYLE_SYNTAX_STRING,   TRUE,  FALSE },
 	{ AI_STYLE_SYNTAX_COMMENT,  TRUE,  TRUE  },
@@ -74,6 +80,40 @@ static const AiGuiTypeface TYPEFACES[] = {
 };
 
 static const gchar *APP_CSS =
+	/* The shell: flat bars on the page's own colour, a quieter list, and
+	 * nothing raised that is not in front. */
+	".ai-left, .ai-left headerbar { background: @sidebar_bg_color; color: @sidebar_fg_color; }\n"
+	".ai-right headerbar { background: @window_bg_color; box-shadow: none; border: none; }\n"
+	".ai-left headerbar { box-shadow: none; border: none; }\n"
+	"headerbar { min-height: 44px; }\n"
+	"headerbar .title { font-size: 0.98em; }\n"
+	"headerbar .subtitle { font-size: 0.8em; opacity: 0.6; }\n"
+	"paned > separator { background: alpha(currentColor, 0.10); min-width: 1px; min-height: 1px; }\n"
+	".ai-key {\n"
+	"  font-size: 0.78em; font-family: monospace; opacity: 0.8;\n"
+	"  background: alpha(currentColor, 0.08); border-radius: 6px; padding: 1px 6px;\n"
+	"}\n"
+	".ai-mode-badge {\n"
+	"  font-size: 0.7em; font-weight: bold; letter-spacing: 0.06em; opacity: 0.6;\n"
+	"  border-radius: 6px; padding: 1px 6px; background: alpha(currentColor, 0.08);\n"
+	"}\n"
+	".ai-mode-badge.normal { opacity: 1; color: @accent_fg_color; background: @accent_color; }\n"
+	".ai-attention {\n"
+	"  font-size: 0.82em; font-weight: bold; min-height: 24px; padding: 0 10px; border-radius: 999px;\n"
+	"  color: @warning_color; background: alpha(@warning_color, 0.16);\n"
+	"}\n"
+	".ai-attention:hover { background: alpha(@warning_color, 0.26); }\n"
+	".ai-on { color: @accent_color; }\n"
+	".ai-pane-strip { padding: 2px 4px 2px 12px; font-size: 0.86em; opacity: 0.65; min-height: 26px; }\n"
+	"ai-pane.current > box > .ai-pane-strip { opacity: 1; box-shadow: inset 0 -2px 0 alpha(@accent_color, 0.7); }\n"
+	".ai-pane-strip button { min-width: 22px; min-height: 22px; padding: 0; }\n"
+	".ai-pane-composer { margin: 0 12px 12px 12px; }\n"
+	"ai-side { background: @window_bg_color; }\n"
+	".ai-side-empty { padding: 10px 12px; }\n"
+	".ai-card {\n"
+	"  background: @card_bg_color; color: @card_fg_color; border-radius: 14px; padding: 12px;\n"
+	"  border: 1px solid alpha(currentColor, 0.07);\n"
+	"}\n"
 	".ai-transcript { background: transparent; }\n"
 	".ai-block { padding: 6px 10px; }\n"
 	".ai-block-body { font-size: 1.0em; }\n"
@@ -273,7 +313,10 @@ ai_gui_style_tag_colour(
 		return TRUE;
 	}
 
-	style_rgba_from_rgb(ai_theme_colour(style_theme, role), out_rgba);
+	/* A hue chosen for a terminal's large letters is moved a little
+	 * towards the text where it could not be read at this size. */
+	style_rgba_from_rgb(ai_gui_palette_readable(ai_theme_colour(style_theme, role), style_theme->background,
+		style_theme->text, AI_GUI_CONTRAST_TEXT), out_rgba);
 	return TRUE;
 }
 
@@ -301,49 +344,45 @@ style_append_colour(
 static gchar *
 style_build_palette_css(const AiTheme *theme)
 {
-	g_autoptr(GString) css = g_string_new(NULL);
+	GString *css = g_string_new(NULL);
+	AiGuiPalette palette;
+	gsize i;
 
-	style_append_colour(css, "window_bg_color", theme->background);
-	style_append_colour(css, "window_fg_color", theme->text);
-	style_append_colour(css, "view_bg_color", theme->background);
-	style_append_colour(css, "view_fg_color", theme->text);
-	style_append_colour(css, "headerbar_bg_color", theme->surface);
-	style_append_colour(css, "headerbar_fg_color", theme->text);
-	style_append_colour(css, "headerbar_border_color", theme->text);
-	style_append_colour(css, "sidebar_bg_color", theme->surface);
-	style_append_colour(css, "sidebar_fg_color", theme->text);
-	style_append_colour(css, "secondary_sidebar_bg_color", theme->surface);
-	style_append_colour(css, "secondary_sidebar_fg_color", theme->text);
-	style_append_colour(css, "card_bg_color", theme->surface);
-	style_append_colour(css, "card_fg_color", theme->text);
-	style_append_colour(css, "dialog_bg_color", theme->surface);
-	style_append_colour(css, "dialog_fg_color", theme->text);
-	style_append_colour(css, "popover_bg_color", theme->surface);
-	style_append_colour(css, "popover_fg_color", theme->text);
+	if (!ai_gui_palette_for_theme(theme->name, &palette))
+		return g_string_free(css, FALSE);
+	{
+		const struct
+		{
+			const gchar *name;
+			guint        rgb;
+		} colours[] = {
+			{ "window_bg_color", palette.window_bg }, { "window_fg_color", palette.window_fg },
+			{ "view_bg_color", palette.window_bg }, { "view_fg_color", palette.window_fg },
+			{ "headerbar_bg_color", palette.window_bg }, { "headerbar_fg_color", palette.window_fg },
+			{ "headerbar_border_color", palette.window_fg }, { "headerbar_backdrop_color", palette.window_bg },
+			{ "sidebar_bg_color", palette.sidebar_bg }, { "sidebar_fg_color", palette.window_fg },
+			{ "sidebar_backdrop_color", palette.sidebar_bg },
+			{ "secondary_sidebar_bg_color", palette.sidebar_bg }, { "secondary_sidebar_fg_color", palette.window_fg },
+			{ "card_bg_color", palette.card_bg }, { "card_fg_color", palette.window_fg },
+			{ "dialog_bg_color", palette.window_bg }, { "dialog_fg_color", palette.window_fg },
+			{ "popover_bg_color", palette.popover_bg }, { "popover_fg_color", palette.window_fg },
+			{ "thumbnail_bg_color", palette.card_bg }, { "thumbnail_fg_color", palette.window_fg },
+			{ "accent_color", palette.accent }, { "accent_bg_color", palette.accent },
+			{ "accent_fg_color", palette.accent_fg },
+			{ "success_color", palette.success }, { "success_bg_color", palette.success },
+			{ "success_fg_color", palette.success_fg },
+			{ "warning_color", palette.warning }, { "warning_bg_color", palette.warning },
+			{ "warning_fg_color", palette.warning_fg },
+			{ "error_color", palette.error }, { "error_bg_color", palette.error },
+			{ "error_fg_color", palette.error_fg },
+			{ "destructive_color", palette.error }, { "destructive_bg_color", palette.error },
+			{ "destructive_fg_color", palette.error_fg }
+		};
 
-	style_append_colour(css, "accent_color", theme->accent);
-	style_append_colour(css, "accent_bg_color", theme->accent);
-	/*
-	 * Text *on* the accent, which is the background rather than the
-	 * palette's foreground: an accent is chosen to contrast with the
-	 * page, so the page is what reads on top of it.
-	 */
-	style_append_colour(css, "accent_fg_color", theme->background);
-
-	style_append_colour(css, "success_color", theme->green);
-	style_append_colour(css, "success_bg_color", theme->green);
-	style_append_colour(css, "success_fg_color", theme->background);
-	style_append_colour(css, "warning_color", theme->yellow);
-	style_append_colour(css, "warning_bg_color", theme->yellow);
-	style_append_colour(css, "warning_fg_color", theme->background);
-	style_append_colour(css, "error_color", theme->red);
-	style_append_colour(css, "error_bg_color", theme->red);
-	style_append_colour(css, "error_fg_color", theme->background);
-	style_append_colour(css, "destructive_color", theme->red);
-	style_append_colour(css, "destructive_bg_color", theme->red);
-	style_append_colour(css, "destructive_fg_color", theme->background);
-
-	return g_string_free(g_steal_pointer(&css), FALSE);
+		for (i = 0; i < G_N_ELEMENTS(colours); i++)
+			style_append_colour(css, colours[i].name, colours[i].rgb);
+	}
+	return g_string_free(css, FALSE);
 }
 
 static AdwColorScheme
@@ -496,6 +535,23 @@ on_scheme_changed(
 	style_notify();
 }
 
+/* The window's stylesheet, then each file's own (ai-gui-hooks.h). */
+static gchar *
+style_build_css(void)
+{
+	GString *css = g_string_new(APP_CSS);
+
+	g_string_append(css, ai_gui_keys_css());
+#define APPEND(file) \
+	if (ai_gui_##file##_css != NULL) \
+		g_string_append(css, ai_gui_##file##_css());
+	AI_GUI_HOOK_FILES(APPEND)
+#undef APPEND
+	if (ai_gui_conversation_css != NULL)
+		g_string_append(css, ai_gui_conversation_css());
+	return g_string_free(css, FALSE);
+}
+
 void
 ai_gui_style_init(
 	const gchar *theme,
@@ -505,7 +561,11 @@ ai_gui_style_init(
 	g_autoptr(GtkCssProvider) provider = gtk_css_provider_new();
 	GdkDisplay *display = gdk_display_get_default();
 
-	gtk_css_provider_load_from_string(provider, APP_CSS);
+	{
+		g_autofree gchar *css = style_build_css();
+
+		gtk_css_provider_load_from_string(provider, css);
+	}
 
 	if (display != NULL)
 	{
@@ -523,6 +583,134 @@ ai_gui_style_init(
 
 	if (!ai_gui_style_set_theme(theme))
 		ai_gui_style_set_theme(ai_theme_get(0)->name);
+}
+
+/* ================================================================
+ * Fonts, size, room, motion
+ * ================================================================ */
+
+static GtkCssProvider *style_text_provider;
+static gint            style_base_dpi;
+static gint            style_desktop_animations = -1;
+static gboolean        style_compact;
+static gboolean        style_reduced;
+
+/* Whether the person would like it dark now: what was asked for here, else
+ * the desktop. A palette that forces light or dark says nothing about it. */
+gboolean
+ai_gui_style_get_wants_dark(void)
+{
+	if (g_strcmp0(style_color_scheme, "dark") == 0)
+		return TRUE;
+	if (g_strcmp0(style_color_scheme, "light") == 0 || gtk_settings_get_default() == NULL)
+		return FALSE;
+#if GTK_CHECK_VERSION(4, 20, 0)
+	{
+		GtkInterfaceColorScheme scheme = GTK_INTERFACE_COLOR_SCHEME_DEFAULT;
+
+		g_object_get(gtk_settings_get_default(), "gtk-interface-color-scheme", &scheme, NULL);
+		return scheme == GTK_INTERFACE_COLOR_SCHEME_DARK;
+	}
+#else
+	/* the forced answer, when a palette forces one */
+	return adw_style_manager_get_dark(adw_style_manager_get_default());
+#endif
+}
+
+/* Classes a window's CSS depends on. */
+void
+ai_gui_style_decorate(GtkWidget *window)
+{
+	if (style_compact)
+		gtk_widget_add_css_class(window, "ai-compact");
+	else
+		gtk_widget_remove_css_class(window, "ai-compact");
+	if (style_reduced)
+		gtk_widget_add_css_class(window, "ai-reduced-motion");
+	else
+		gtk_widget_remove_css_class(window, "ai-reduced-motion");
+}
+
+static void
+append_font(GString *css, const gchar *selector, const gchar *font)
+{
+	g_autofree gchar *name = NULL;
+
+	if (font == NULL || *font == '\0')
+		return;
+	/* A family's name goes into a string of CSS. */
+	name = g_strdup(font);
+	g_strdelimit(name, "\"\\\n\r;{}", ' ');
+	g_string_append_printf(css, "%s { font-family: \"%s\"; }\n", selector, name);
+}
+
+void
+ai_gui_style_apply_settings(const AiGuiSettings *settings)
+{
+	GtkSettings *gtk = gtk_settings_get_default();
+	GdkDisplay *display = gdk_display_get_default();
+	g_autoptr(GString) css = g_string_new(NULL);
+	gboolean animate = TRUE;
+	const gchar *theme;
+	g_autoptr(GList) windows = NULL;
+	GList *iter;
+
+	g_return_if_fail(settings != NULL);
+
+	if (gtk == NULL || display == NULL)
+		return;
+	if (style_base_dpi == 0)
+		g_object_get(gtk, "gtk-xft-dpi", &style_base_dpi, NULL);
+	if (style_base_dpi <= 0)
+		style_base_dpi = 96 * 1024;
+	/* Text is drawn at the desktop's own resolution times the zoom, so the
+	 * desktop's text scaling still counts; icons follow. */
+	g_object_set(gtk, "gtk-xft-dpi", (gint)((gint64)style_base_dpi * settings->zoom / 100), NULL);
+	g_string_append_printf(css, "image { -gtk-icon-size: %dpx; }\n", 16 * settings->zoom / 100);
+
+	append_font(css, "window, popover, tooltip", settings->font);
+	append_font(css, ".monospace, .ai-monospace, .ai-key, .ai-minibuffer-status, textview.monospace",
+		settings->mono_font);
+	if (settings->font_size > 0)
+		g_string_append_printf(css, "window { font-size: %dpt; }\n", settings->font_size);
+	if (settings->opaque)
+		g_string_append(css, "* { text-shadow: none; }\n"
+			".ai-minibuffer, popover > contents, .card, .ai-card { box-shadow: none; }\n"
+			".ai-minibuffer { background: @window_bg_color; }\n");
+
+	if (style_desktop_animations < 0)
+	{
+		gboolean on = TRUE;
+
+		g_object_get(gtk, "gtk-enable-animations", &on, NULL);
+		style_desktop_animations = on;
+	}
+	if (g_strcmp0(settings->motion, "reduced") == 0)
+		animate = FALSE;
+	else if (g_strcmp0(settings->motion, "full") != 0)
+		animate = style_desktop_animations != 0;
+	g_object_set(gtk, "gtk-enable-animations", animate, NULL);
+	style_reduced = !animate;
+	style_compact = settings->compact;
+
+	if (style_text_provider == NULL)
+	{
+		style_text_provider = gtk_css_provider_new();
+		gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(style_text_provider),
+			GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+	}
+	gtk_css_provider_load_from_string(style_text_provider, css->str);
+	windows = gtk_window_list_toplevels();
+	for (iter = windows; iter != NULL; iter = iter->next)
+		ai_gui_style_decorate(iter->data);
+
+	/* One theme for day and one for night, when that was chosen. */
+	if (settings->follow_scheme)
+	{
+		theme = ai_gui_settings_get_theme_for(settings, ai_gui_style_get_wants_dark());
+		if (g_strcmp0(theme, ai_gui_style_get_theme()) != 0)
+			ai_gui_style_set_theme(theme);
+	}
 }
 
 /* ================================================================
@@ -616,6 +804,9 @@ ai_gui_style_attributes(AiRenderedText *rendered)
 			style_add(attributes, pango_attr_foreground_alpha_new(0xaaaa),
 			          start, len);
 		}
+
+		if (tag == AI_STYLE_STRIKE)
+			style_add(attributes, pango_attr_strikethrough_new(TRUE), start, len);
 
 		typeface = style_typeface(tag);
 

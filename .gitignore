@@ -73,3 +73,4 @@ trees/
 
 # Local acceptance ledgers and agent coordination.
 .unlazy/
+__pycache__/
