@@ -44,6 +44,7 @@ A session is a saved conversation with its provider, directory, draft, queue and
 |------------+--------+--------------|
 | =C-x b= | =switch-session= | find one by title, project or branch; the one under the cursor is shown as you go |
 | =C-x n= | =new-session= | a new one here |
+| | =import-sessions= | go on with a session of Claude Code, Codex, Grok Build, OpenCode, Cursor or Antigravity: those of this directory, =A= for every one, =TAB= for the end of what was said. Their files are read and never written |
 | | =new-session-worktree= | a new one in a git worktree of its own; it asks for the branch, and in a folder of several repositories whether each gets one. The [[file:vcs-project-file.org][project's scripts]] prepare it: the first time each is shown whole and asked about, and =No= is under the cursor |
 | =C-x >= =C-x <= | =next-session=, =previous-session= | |
 | =M-j= | =next-waiting= | the one that needs you |

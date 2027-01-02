@@ -835,6 +835,9 @@ ACTION(act_switch_session)
 	App *app = user_data;
 	const gchar *id = argument != NULL ? find_session_id(app, argument) : NULL;
 
+	/* One that was saved a moment ago is not in the list yet. */
+	if (id == NULL && argument != NULL && g_uuid_string_is_valid(argument))
+		id = argument;
 	if (id != NULL)
 		session_open(app, id);
 	else if (argument != NULL)
@@ -2213,8 +2216,7 @@ static const struct
 	const gchar *name;
 	const gchar *why;
 } NOT_HERE[] = {
-	{ "attach-window-capture", "a terminal cannot picture another window" },
-	{ "import-sessions", "ai-tui -p PROVIDER -c goes on with the latest one of a program" }
+	{ "attach-window-capture", "a terminal cannot picture another window" }
 };
 
 /*
