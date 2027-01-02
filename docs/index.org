@@ -91,6 +91,7 @@ see their provider pages.
 
 *** Observing a turn
 - [[file:events.org][The event stream]] - Watch a turn happen: text, reasoning, tool calls, usage
+- [[file:context.org][The context window]] - How full it is, compaction and undo, rewinding, restoring a saved conversation, usage limits
 - [[file:interactions.org][Interactions]] - Approvals, questions and plans in the middle of a turn; access modes; remembered approvals
 - [[file:tracing.org][Recording and tracing]] - =ai trace=, redacted recordings, replay, spans and OTLP
 - [[file:testing.org][Testing]] - Replayed exchanges and the provider contract

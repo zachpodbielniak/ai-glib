@@ -45,6 +45,7 @@
 #include "core/ai-native-session.h"
 #include "core/ai-streamable.h"
 #include "model/ai-message.h"
+#include "model/ai-document-content.h"
 #include "model/ai-image-content.h"
 
 static void conversation_interactive_init(AiInteractiveInterface *iface);
@@ -98,6 +99,8 @@ static gboolean on_provider_interaction(AiInteractive *provider,
 static void conversation_show_plan(AiConversation *self, AiPlan *plan);
 static void conversation_leave_plan(AiConversation *self);
 static void conversation_watch_interactions(AiConversation *self);
+static void conversation_watch_worker(AiConversation *self,
+                                      AiAgentWorker  *worker);
 static void push_working_directory_to_provider(AiConversation *self,
                                                const gchar    *path,
                                                gboolean        moved);
@@ -260,6 +263,16 @@ close_open_blocks(AiConversation *self)
     }
 }
 
+/* The group is over: nothing joins it, and its end has a time. */
+static void
+close_open_tools(AiConversation *self)
+{
+	AiViewBlock *block = g_steal_pointer(&self->open_tools);
+
+	if (block != NULL)
+		ai_view_block_set_complete(block, TRUE);
+}
+
 static AiViewBlock *
 ensure_text_block(AiConversation *self)
 {
@@ -271,7 +284,7 @@ ensure_text_block(AiConversation *self)
         ai_transcript_append(self->transcript, block);
 
         /* A tool group cannot continue past new prose either. */
-        self->open_tools = NULL;
+        close_open_tools(self);
         self->open_thinking = NULL;
     }
 
@@ -289,7 +302,7 @@ ensure_thinking_block(AiConversation *self)
         ai_transcript_append(self->transcript, block);
 
         self->open_text = NULL;
-        self->open_tools = NULL;
+        close_open_tools(self);
     }
 
     return self->open_thinking;
@@ -504,8 +517,9 @@ fold_event(
             else
             {
                 if (call != NULL && AI_VIEW_BLOCK(owner) == self->open_tools)
-                    self->open_tools = NULL;
+                    close_open_tools(self);
                 ai_view_tool_block_add_call(ensure_tool_block(self), tool_use);
+                self->turn_tools++;
             }
             set_activity(self, doing);
             break;
@@ -551,12 +565,23 @@ fold_event(
 
         case AI_EVENT_USAGE:
         {
-            g_autoptr(AiViewBlock) block = ai_view_status_block_new_usage(
-                ai_event_get_usage(event),
-                ai_event_get_cost_micros(event));
+            AiUsage *usage = ai_event_get_usage(event);
+            g_autoptr(AiViewBlock) block = NULL;
+
+            ai_conversation_history_note_usage(self, usage,
+                                               ai_event_get_cost_micros(event));
+
+            /* An agent that says only how full the context is used nothing
+             * that it told us of. */
+            if (usage != NULL && ai_usage_get_input_tokens(usage) == 0 &&
+                ai_usage_get_output_tokens(usage) == 0 &&
+                ai_usage_get_context_tokens(usage) >= 0)
+                break;
+            block = ai_view_status_block_new_usage(
+                usage, ai_event_get_cost_micros(event));
 
             close_open_blocks(self);
-            self->open_tools = NULL;
+            close_open_tools(self);
             ai_transcript_append(self->transcript, block);
             break;
         }
@@ -571,6 +596,7 @@ fold_event(
         }
 
         case AI_EVENT_STREAM_START:
+            self->request_us = g_get_monotonic_time();
             set_activity(self, "Waiting for the model");
             break;
 
@@ -580,14 +606,14 @@ fold_event(
                 AI_VIEW_STATUS_ERROR, ai_event_get_text(event));
 
             close_open_blocks(self);
-            self->open_tools = NULL;
+            close_open_tools(self);
             ai_transcript_append(self->transcript, block);
             break;
         }
 
         case AI_EVENT_STREAM_END:
             close_open_blocks(self);
-            self->open_tools = NULL;
+            close_open_tools(self);
             break;
 
         case AI_EVENT_TOOL_OUTPUT_DELTA:
@@ -626,9 +652,21 @@ on_event(
     AiEvent       *event,
     gpointer       user_data
 ){
+    AiConversation *self = AI_CONVERSATION(user_data);
+
     (void)source;
 
-    fold_event(AI_CONVERSATION(user_data), event, TRUE);
+    /* What the model says while it writes a summary is not for the
+     * transcript; what it cost is. */
+    if (self->compaction != NULL)
+    {
+        if (ai_event_get_kind(event) == AI_EVENT_USAGE)
+            ai_conversation_history_note_usage(self, ai_event_get_usage(event),
+                                               ai_event_get_cost_micros(event));
+        return;
+    }
+
+    fold_event(self, event, TRUE);
 }
 
 /*
@@ -684,6 +722,7 @@ fold_response(
         AiViewToolBlock *block = ensure_tool_block(self);
 
         ai_view_tool_block_add_call(block, iter->data);
+        self->turn_tools++;
     }
 
     g_list_free(tool_uses);
@@ -699,13 +738,35 @@ fold_response(
 
     if (ai_response_get_usage(response) != NULL)
     {
+        ai_conversation_history_note_usage(self, ai_response_get_usage(response),
+                                           ai_response_get_cost_micros(response));
+    }
+
+    if (ai_response_get_usage(response) != NULL)
+    {
         g_autoptr(AiViewBlock) block =
             ai_view_status_block_new_usage(ai_response_get_usage(response), -1);
 
         close_open_blocks(self);
-        self->open_tools = NULL;
+        close_open_tools(self);
         ai_transcript_append(self->transcript, block);
     }
+}
+
+/*
+ * A reply of the executor's that was not streamed: nothing else says what
+ * it used, and how full the context is now.
+ */
+static gboolean
+on_executor_turn(AiToolExecutor *executor, AiResponse *response, gpointer user_data)
+{
+	AiConversation *self = user_data;
+
+	if (!ai_tool_executor_get_stream(executor) && ai_response_get_usage(response) != NULL)
+		ai_conversation_history_note_usage(self, ai_response_get_usage(response),
+		                                   ai_response_get_cost_micros(response));
+	self->request_us = g_get_monotonic_time();
+	return TRUE;
 }
 
 static void
@@ -716,7 +777,7 @@ conversation_finish_turn(
     GTask *task = self->task;
 
     close_open_blocks(self);
-    self->open_tools = NULL;
+    close_open_tools(self);
 
     self->task = NULL;
     g_clear_list(&self->request_messages, g_object_unref);
@@ -731,6 +792,7 @@ conversation_finish_turn(
 
     set_activity(self, NULL);
     conversation_leave_plan(self);
+    ai_conversation_history_turn_ended(self, error);
 
     if (task == NULL)
     {
@@ -787,7 +849,7 @@ on_executor_done(
             AI_VIEW_STATUS_ERROR, error->message);
 
         close_open_blocks(self);
-        self->open_tools = NULL;
+        close_open_tools(self);
         ai_transcript_append(self->transcript, block);
 
         commit_messages(self, NULL);
@@ -839,7 +901,7 @@ on_provider_done(
             error != NULL ? error->message : "the turn produced no response");
 
         close_open_blocks(self);
-        self->open_tools = NULL;
+        close_open_tools(self);
         ai_transcript_append(self->transcript, block);
 
         commit_messages(self, NULL);
@@ -859,6 +921,12 @@ on_provider_done(
     if (!self->stream || !AI_IS_STREAMABLE(source))
     {
         fold_response(self, response);
+    }
+    else if (self->turn_usage == NULL)
+    {
+        /* Streamed, and no event said what it used. */
+        ai_conversation_history_note_usage(self, ai_response_get_usage(response),
+                                           ai_response_get_cost_micros(response));
     }
 
     if (ai_response_get_content_blocks(response) != NULL)
@@ -936,6 +1004,7 @@ static gchar *
 effective_system_prompt(AiConversation *self)
 {
 	g_autofree gchar *base = NULL;
+	g_autofree gchar *digest = ai_conversation_history_dup_digest(self);
 	const gchar *prompt = self->system_prompt;
 
 	/* A non-NULL effective prompt overrides a provider's own default.
@@ -948,12 +1017,12 @@ effective_system_prompt(AiConversation *self)
 			prompt = ai_cli_client_get_system_prompt(AI_CLI_CLIENT(self->provider));
 	}
 
-	if (self->carried_context == NULL)
+	if (digest == NULL)
 		base = g_strdup(prompt);
 	else if (prompt == NULL || prompt[0] == '\0')
-		base = g_strdup(self->carried_context);
+		base = g_strdup(digest);
 	else
-		base = g_strconcat(self->carried_context, "\n", prompt, NULL);
+		base = g_strconcat(digest, "\n", prompt, NULL);
 	if (self->plan_mode)
 		return g_strconcat(base != NULL ? base : "",
 			"\n[Plan mode]\nResearch the request and produce an actionable implementation plan. "
@@ -964,6 +1033,42 @@ effective_system_prompt(AiConversation *self)
 	return g_steal_pointer(&base);
 }
 
+gchar *
+ai_conversation_dup_effective_prompt_internal(AiConversation *self)
+{
+	return effective_system_prompt(self);
+}
+
+void
+ai_conversation_set_activity_internal(AiConversation *self, const gchar *activity)
+{
+	set_activity(self, activity);
+}
+
+void
+ai_conversation_set_busy_internal(AiConversation *self, gboolean busy)
+{
+	if (self->busy == busy)
+		return;
+	self->busy = busy;
+	if (busy)
+		self->activity_started_us = g_get_monotonic_time();
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_BUSY]);
+}
+
+void
+ai_conversation_say_internal(
+	AiConversation   *self,
+	AiViewStatusKind  kind,
+	const gchar      *text
+){
+	g_autoptr(AiViewBlock) block = ai_view_status_block_new(kind, text);
+
+	close_open_blocks(self);
+	close_open_tools(self);
+	ai_transcript_append(self->transcript, block);
+}
+
 static void
 conversation_dispatch(AiConversation *self)
 {
@@ -971,6 +1076,7 @@ conversation_dispatch(AiConversation *self)
     GList *messages = self->request_messages != NULL ? self->request_messages : self->messages;
 
     conversation_watch_interactions(self);
+    self->request_us = g_get_monotonic_time();
 
     if (self->local_tools)
     {
@@ -1090,10 +1196,8 @@ ai_conversation_send_full_async(
  * @callback: (scope async): completion callback
  * @user_data: callback data
  *
- * Sends text and image content blocks in one user message. The message takes
- * references to the images before returning; callers may release their list.
- * The transcript records an attachment marker without embedding image bytes.
- * Complete with ai_conversation_send_finish().
+ * ai_conversation_send_blocks_async() for images alone; anything else in
+ * @images is refused. Complete with ai_conversation_send_finish().
  */
 void
 ai_conversation_send_images_async(
@@ -1105,10 +1209,137 @@ ai_conversation_send_images_async(
     GAsyncReadyCallback  callback,
     gpointer             user_data
 ){
+    GList *l;
+
+    g_return_if_fail(AI_IS_CONVERSATION(self));
+
+    for (l = images; l != NULL; l = l->next)
+    {
+        if (!AI_IS_IMAGE_CONTENT(l->data))
+        {
+            g_autoptr(GTask) task = g_task_new(self, cancellable, callback, user_data);
+
+            g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                                    "attachment must be an image content block with bytes and a MIME type");
+            return;
+        }
+    }
+    ai_conversation_send_blocks_async(self, display_text, text, images,
+                                      cancellable, callback, user_data);
+}
+
+/* Why @block cannot go with a prompt, or NULL when it can. */
+static const gchar *
+attachment_problem(gpointer block)
+{
+	if (AI_IS_IMAGE_CONTENT(block))
+	{
+		AiImage *image = ai_image_content_get_image(block);
+
+		return image == NULL || ai_image_get_bytes(image) == NULL ||
+		       ai_image_get_size(image) == 0 || ai_image_get_mime_type(image) == NULL
+			? "attachment must be an image content block with bytes and a MIME type" : NULL;
+	}
+	if (AI_IS_DOCUMENT_CONTENT(block))
+		return ai_document_content_get_bytes(block) == NULL ||
+		       g_bytes_get_size(ai_document_content_get_bytes(block)) == 0
+			? "an attached document is empty" : NULL;
+	/* A call or a result is the model's and the tool's to make. */
+	return AI_IS_TEXT_CONTENT(block) ? NULL
+		: "only text, images and documents can be attached";
+}
+
+/* "[Images attached]", as it always was, or what they are. */
+static gchar *
+attachment_note(GList *blocks)
+{
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	gboolean only_images = TRUE;
+	g_autofree gchar *joined = NULL;
+	GList *l;
+
+	for (l = blocks; l != NULL; l = l->next)
+	{
+		const gchar *name = "image";
+
+		if (AI_IS_DOCUMENT_CONTENT(l->data))
+		{
+			name = ai_document_content_get_name(l->data);
+			if (name == NULL || *name == '\0')
+				name = "document";
+		}
+		else if (!AI_IS_IMAGE_CONTENT(l->data))
+			name = "text";
+		only_images = only_images && AI_IS_IMAGE_CONTENT(l->data);
+		g_ptr_array_add(names, g_strdup(name));
+	}
+	if (only_images)
+		return g_strdup("[Images attached]");
+	g_ptr_array_add(names, NULL);
+	joined = g_strjoinv(", ", (gchar **)names->pdata);
+	/* A file's name is not ours, and this is one line. */
+	g_strdelimit(joined, "\r\n\t", ' ');
+	return g_strdup_printf("[Attached: %s]", joined);
+}
+
+/* The request itself, once the history is as it is to be sent. */
+static void
+conversation_go(AiConversation *self)
+{
+    GList *l;
+
+    self->turn_history_length = g_list_length(self->messages) - 1;
+
+    /* Retrieval completes later; history may be cleared in the meantime. */
+    if (self->work_session != NULL)
+    {
+        for (l = self->messages; l != NULL; l = l->next)
+            self->request_messages = g_list_append(self->request_messages, g_object_ref(l->data));
+        set_activity(self, "Reading linked work");
+        ai_work_session_read_context_async(self->work_session, self->cancellable,
+            on_work_context, self);
+        return;
+    }
+    set_activity(self, "Waiting for the model");
+    conversation_dispatch(self);
+}
+
+/**
+ * ai_conversation_send_blocks_async:
+ * @self: an #AiConversation
+ * @display_text: (nullable): transcript text, or %NULL to display @text
+ * @text: (nullable): text to send; may be empty with @blocks
+ * @blocks: (nullable) (element-type AiContentBlock) (transfer none): what
+ *   goes with it: #AiImageContent, #AiDocumentContent or #AiTextContent,
+ *   such as ai_attachment_store_prepare_finish() returns
+ * @cancellable: (nullable): cancellation token
+ * @callback: (scope async): completion callback
+ * @user_data: callback data
+ *
+ * Sends text and content blocks in one user message. The message takes
+ * references before returning; callers may release their list. The
+ * transcript names the attachments without holding their bytes. A provider
+ * that cannot take a document is sent its text, or a note of what it was.
+ *
+ * Complete with ai_conversation_send_blocks_finish().
+ *
+ * Since: 0.32.0
+ */
+void
+ai_conversation_send_blocks_async(
+    AiConversation      *self,
+    const gchar         *display_text,
+    const gchar         *text,
+    GList               *blocks,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
     GTask *task;
     GList *l;
     g_autoptr(AiMessage) message = NULL;
     g_autofree gchar *display = NULL;
+    g_autofree gchar *note = NULL;
     g_autoptr(AiViewBlock) turn = NULL;
 
     g_return_if_fail(AI_IS_CONVERSATION(self));
@@ -1123,7 +1354,7 @@ ai_conversation_send_images_async(
         return;
     }
 
-    if ((text == NULL || text[0] == '\0') && images == NULL)
+    if ((text == NULL || text[0] == '\0') && blocks == NULL)
     {
         g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
                                 "nothing to send");
@@ -1131,16 +1362,14 @@ ai_conversation_send_images_async(
         return;
     }
 
-    for (l = images; l != NULL; l = l->next)
+    for (l = blocks; l != NULL; l = l->next)
     {
-		AiImage *image = AI_IS_IMAGE_CONTENT(l->data) ?
-			ai_image_content_get_image(l->data) : NULL;
+        const gchar *problem = attachment_problem(l->data);
 
-        if (image == NULL || ai_image_get_bytes(image) == NULL ||
-			ai_image_get_size(image) == 0 || ai_image_get_mime_type(image) == NULL)
+        if (problem != NULL)
         {
             g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-                                    "attachment must be an image content block with bytes and a MIME type");
+                                    "%s", problem);
             g_object_unref(task);
             return;
         }
@@ -1153,31 +1382,27 @@ ai_conversation_send_images_async(
      * was actually sent would make a surprising answer impossible to
      * explain.
      */
-    display = g_strdup_printf("%s%s", display_text != NULL ? display_text :
-                              (text != NULL ? text : ""), images != NULL ? "\n[Images attached]" : "");
+    note = blocks != NULL ? attachment_note(blocks) : NULL;
+    display = g_strdup_printf("%s%s%s", display_text != NULL ? display_text :
+                              (text != NULL ? text : ""), note != NULL ? "\n" : "",
+                              note != NULL ? note : "");
     turn = ai_view_turn_block_new(display);
     ai_transcript_append(self->transcript, turn);
 
     close_open_blocks(self);
-    self->open_tools = NULL;
+    close_open_tools(self);
 
     self->turn_history_length = g_list_length(self->messages);
     message = ai_message_new_user(text != NULL ? text : "");
-    for (l = images; l != NULL; l = l->next)
+    for (l = blocks; l != NULL; l = l->next)
         ai_message_add_content_block(message, g_object_ref(l->data));
+    ai_conversation_history_turn_begins(self, turn, message);
     self->messages = g_list_append(self->messages, g_steal_pointer(&message));
 
     self->task = task;
     self->cancellable = cancellable != NULL
         ? g_object_ref(cancellable)
         : g_cancellable_new();
-
-    /* Retrieval completes later; history may be cleared in the meantime. */
-    if (self->work_session != NULL)
-    {
-        for (l = self->messages; l != NULL; l = l->next)
-            self->request_messages = g_list_append(self->request_messages, g_object_ref(l->data));
-    }
 
     self->busy = TRUE;
     ai_trace_note_turn_started(G_OBJECT(self), (GObject *)self->provider,
@@ -1186,13 +1411,7 @@ ai_conversation_send_images_async(
     set_activity(self, "Waiting for the model");
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_BUSY]);
 
-    if (self->work_session != NULL)
-    {
-        set_activity(self, "Reading linked work");
-        ai_work_session_read_context_async(self->work_session, self->cancellable,
-            on_work_context, self);
-    }
-    else conversation_dispatch(self);
+    ai_conversation_history_before_request(self, conversation_go);
 }
 
 /**
@@ -1327,6 +1546,7 @@ ai_conversation_clear(AiConversation *self)
      * lose an hour of it. ai_brigade_cancel_all() is how you stop them.
      */
     self->agent_block = NULL;
+    ai_conversation_history_cleared(self);
 }
 
 /* ================================================================
@@ -1345,6 +1565,9 @@ ai_conversation_clear(AiConversation *self)
 static void
 conversation_watch_interactions(AiConversation *self)
 {
+	AiAgentWorker *worker = self->brigade != NULL
+		? ai_brigade_get_worker(self->brigade) : NULL;
+	gboolean heard = ai_interactive_has_handler(AI_INTERACTIVE(self));
 	gboolean wanted = AI_IS_INTERACTIVE(self->provider) &&
 		ai_interactive_has_handler(AI_INTERACTIVE(self));
 
@@ -1358,6 +1581,23 @@ conversation_watch_interactions(AiConversation *self)
 		g_signal_handler_disconnect(self->provider, self->interaction_id);
 		self->interaction_id = 0;
 	}
+	conversation_watch_worker(self,
+		heard && AI_IS_INTERACTIVE(worker) ? worker : NULL);
+}
+
+/* An agent that is a wrapped program asks through its worker. */
+static void
+conversation_watch_worker(AiConversation *self, AiAgentWorker *worker)
+{
+	if (self->worker == worker)
+		return;
+	if (self->worker != NULL)
+		g_signal_handler_disconnect(self->worker, self->worker_interaction_id);
+	self->worker_interaction_id = 0;
+	g_set_object(&self->worker, worker);
+	if (worker != NULL)
+		self->worker_interaction_id = g_signal_connect(worker, "interaction",
+			G_CALLBACK(on_provider_interaction), self);
 }
 
 /* Plan mode changes nothing, whatever was allowed in another. */
@@ -1400,7 +1640,7 @@ conversation_show_plan(AiConversation *self, AiPlan *plan)
 	}
 	block = ai_view_plan_block_new(plan);
 	close_open_blocks(self);
-	self->open_tools = NULL;
+	close_open_tools(self);
 	ai_transcript_append(self->transcript, block);
 	if (ai_plan_get_id(plan) != NULL)
 		g_hash_table_insert(self->plan_blocks, g_strdup(ai_plan_get_id(plan)),
@@ -1483,6 +1723,9 @@ local_tool_is_harmless(const gchar *name)
 		"todo_write", "skill", "agent_status", "agent_result", "agent_wait", NULL
 	};
 
+	/* Fetching takes an address, and an address can carry what was read. */
+	if (g_strcmp0(name, "web_fetch") == 0 || g_strcmp0(name, "web_search") == 0)
+		return FALSE;
 	return ai_plan_tool_is_read_only(name) ||
 	       (name != NULL && g_strv_contains(names, name));
 }
@@ -2041,8 +2284,11 @@ on_brigade_agent_state_changed(
 ){
     (void)brigade;
     (void)agent_id;
-    (void)state;
 
+    /* A person can start one between turns, and it asks as it runs: this
+     * comes before its program is launched. */
+    if (state == AI_AGENT_STATE_RUNNING)
+        conversation_watch_interactions(user_data);
     conversation_refresh_agents(user_data);
 }
 
@@ -2105,6 +2351,7 @@ ai_conversation_set_brigade(
 
     self->agent_state_id = 0;
     self->agent_finished_id = 0;
+    conversation_watch_worker(self, NULL);
 
     g_set_object(&self->brigade, brigade);
     ai_tool_executor_set_brigade(self->executor, brigade);
@@ -2175,6 +2422,9 @@ ai_conversation_finalize(GObject *object)
         g_signal_handler_disconnect(self->executor, self->executor_event_id);
     }
 
+    if (self->executor != NULL)
+        ai_tool_executor_set_turn_func(self->executor, NULL, NULL);
+
     if (self->todos_id != 0 && self->executor != NULL)
     {
         g_signal_handler_disconnect(self->executor, self->todos_id);
@@ -2193,6 +2443,7 @@ ai_conversation_finalize(GObject *object)
     g_clear_pointer(&self->desk, ai_interaction_desk_free);
     g_clear_pointer(&self->plan_blocks, g_hash_table_unref);
 
+    conversation_watch_worker(self, NULL);
     g_clear_object(&self->brigade);
 	ai_conversation_history_finalize(self);
 	conversation_plan_overlay(self, FALSE);
@@ -2280,6 +2531,8 @@ ai_conversation_get_property(
             g_value_set_object(value, self->brigade);
             break;
         default:
+            if (ai_conversation_history_get_property(self, pspec->name, value))
+                break;
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
     }
@@ -2347,6 +2600,8 @@ ai_conversation_set_property(
 			break;
 		}
         default:
+            if (ai_conversation_history_set_property(self, pspec->name, value))
+                break;
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
     }
@@ -2595,6 +2850,7 @@ ai_conversation_class_init(AiConversationClass *klass)
                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
     g_object_class_install_properties(object_class, N_PROPS, properties);
+    ai_conversation_history_class_init(object_class);
 
     /**
      * AiConversation::approval-requested:
@@ -2682,6 +2938,7 @@ ai_conversation_init(AiConversation *self)
                                                self);
     g_signal_connect(self->executor, "approval-requested",
                      G_CALLBACK(on_executor_approval), self);
+    ai_tool_executor_set_turn_func(self->executor, on_executor_turn, self);
     self->todos_id = g_signal_connect(self->executor, "todos-changed",
                                       G_CALLBACK(on_executor_todos_changed),
                                       self);
@@ -2709,6 +2966,7 @@ ai_conversation_new(GObject *provider)
 
     self = g_object_new(AI_TYPE_CONVERSATION, NULL);
     self->provider = g_object_ref(provider);
+    ai_conversation_history_provider_changed(self);
 
     /* A construct-time "working-directory" property runs through the
      * setter before there is a provider to push it to, so re-push it
@@ -2825,6 +3083,8 @@ harvest_native_context(AiConversation *self)
                 error->message);
         return;
     }
+
+    ai_conversation_history_archive(self, ai_native_session_get_messages(session));
 
     /*
      * Excluding the portable history is not an optimisation.  Sending an
@@ -3072,6 +3332,7 @@ ai_conversation_set_provider(
             G_OBJECT(self), properties[PROP_PASSTHROUGH_COMMANDS]);
     }
 
+    ai_conversation_history_provider_changed(self);
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_PROVIDER]);
 
     return TRUE;
@@ -3801,28 +4062,31 @@ ai_conversation_send_input_async(
     GAsyncReadyCallback  callback,
     gpointer             user_data
 ){
-	ai_conversation_send_input_images_async(self, line, NULL, cancellable,
+	ai_conversation_send_input_blocks_async(self, line, NULL, cancellable,
 	                                        callback, user_data);
 }
 
 /**
- * ai_conversation_send_input_images_async:
+ * ai_conversation_send_input_blocks_async:
  * @self: an #AiConversation
- * @line: input to resolve and expand; may be empty with images
- * @images: (nullable) (element-type AiImageContent) (transfer none): images
+ * @line: input to resolve and expand; may be empty with @blocks
+ * @blocks: (nullable) (element-type AiContentBlock) (transfer none): what
+ *   goes with it, as for ai_conversation_send_blocks_async()
  * @cancellable: (nullable): cancellation token
  * @callback: (scope async): completion callback
  * @user_data: callback data
  *
- * Runs the normal command and mention pipeline while retaining image blocks.
- * Local built-ins do not send images; frontends should keep those attachments
- * in the draft. Complete with ai_conversation_send_input_finish().
+ * Runs the normal command and mention pipeline while retaining the blocks.
+ * Local built-ins send nothing; frontends should keep those attachments
+ * in the draft. Complete with ai_conversation_send_input_blocks_finish().
+ *
+ * Since: 0.32.0
  */
 void
-ai_conversation_send_input_images_async(
+ai_conversation_send_input_blocks_async(
     AiConversation      *self,
     const gchar         *line,
-    GList               *images,
+    GList               *blocks,
     GCancellable        *cancellable,
     GAsyncReadyCallback  callback,
     gpointer             user_data
@@ -3873,7 +4137,7 @@ ai_conversation_send_input_images_async(
                 expanded = ai_mention_expand(to_send != NULL ? to_send : "",
                                              self->working_directory, 0,
                                              NULL);
-                ai_conversation_send_images_async(self, line, expanded, images,
+                ai_conversation_send_blocks_async(self, line, expanded, blocks,
                                                 cancellable, callback,
                                                 user_data);
                 return;
@@ -3889,15 +4153,53 @@ ai_conversation_send_input_images_async(
         /* Byte-for-byte. The wrapped CLI resolves its own mentions and
          * its own commands, and doing it twice would be worse than not
          * at all. */
-        ai_conversation_send_images_async(self, NULL, line, images, cancellable, callback,
+        ai_conversation_send_blocks_async(self, NULL, line, blocks, cancellable, callback,
                                    user_data);
         return;
     }
 
     expanded = ai_mention_expand(line, self->working_directory, 0, NULL);
 
-    ai_conversation_send_images_async(self, line, expanded, images, cancellable,
+    ai_conversation_send_blocks_async(self, line, expanded, blocks, cancellable,
                                     callback, user_data);
+}
+
+/**
+ * ai_conversation_send_input_images_async:
+ * @self: an #AiConversation
+ * @line: input to resolve and expand; may be empty with images
+ * @images: (nullable) (element-type AiImageContent) (transfer none): images
+ * @cancellable: (nullable): cancellation token
+ * @callback: (scope async): completion callback
+ * @user_data: callback data
+ *
+ * ai_conversation_send_input_blocks_async() for images.
+ * Complete with ai_conversation_send_input_finish().
+ */
+void
+ai_conversation_send_input_images_async(
+    AiConversation      *self,
+    const gchar         *line,
+    GList               *images,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    GList *l;
+
+    for (l = images; l != NULL; l = l->next)
+    {
+        if (!AI_IS_IMAGE_CONTENT(l->data))
+        {
+            g_autoptr(GTask) task = g_task_new(self, cancellable, callback, user_data);
+
+            g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+                                    "attachment must be an image content block with bytes and a MIME type");
+            return;
+        }
+    }
+    ai_conversation_send_input_blocks_async(self, line, images, cancellable,
+                                            callback, user_data);
 }
 
 /**

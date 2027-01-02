@@ -342,6 +342,17 @@ http_take_endpoint(
 	}
 }
 
+/* Whether what a server said can be sent back to it in a header. */
+static gboolean
+header_safe(const gchar *value)
+{
+	const gchar *p;
+
+	for (p = value; *p >= 0x20 && *p < 0x7f; p++)
+		;
+	return *p == '\0' && p - value <= 1024;
+}
+
 /* A whole line of an event stream. */
 static void
 answer_line(Answer *answer)
@@ -398,7 +409,7 @@ answer_line(Answer *answer)
 	{
 		g_string_assign(answer->event, value);
 	}
-	else if (g_str_equal(answer->line->str, "id"))
+	else if (g_str_equal(answer->line->str, "id") && header_safe(value))
 	{
 		g_string_assign(answer->id, value);
 	}

@@ -170,6 +170,12 @@ void ai_agent_set_result (AiAgent *self, const gchar *result);
  */
 const GError *ai_agent_get_error (AiAgent *self);
 
+gboolean
+ai_agent_get_limit (
+    AiAgent *self,
+    gint64  *out_reset_us
+);
+
 void ai_agent_take_error (AiAgent *self, GError *error);
 
 /* What it was told and what it said. */

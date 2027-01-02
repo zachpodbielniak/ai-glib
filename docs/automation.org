@@ -114,8 +114,8 @@ Off unless =--webhooks= is given, and on loopback unless an address is. Put a re
 - *The address* is =POST /hook/TOKEN=, 256 random bits. It is a secret. =enable= again replaces it.
 - *The signature* is HMAC-SHA256 of the body in =X-Hub-Signature-256= (=--signature-header=), as GitHub, Forgejo and Gitea send it. =--signature-header X-Gitlab-Token= compares the secret itself, which is what GitLab sends.
 - *Filters* (=--filter=, all must hold): =body.action=opened|reopened=, =body.draft!=true=, =header:X-GitHub-Event=push=.
-- *A delivery runs once* in 24 hours. It is named by =X-GitHub-Delivery= and its relatives, or =--dedupe body.id=.
-- *Limits*: 1 MiB, checked before the body is read; 30 a minute for each hook.
+- *A delivery runs once* in 24 hours. It is named by =X-GitHub-Delivery= and its relatives, or =--dedupe body.id=. With a signature, which is of the body alone, a forge's delivery is named by its body: the same one under another name is a duplicate. After 24 hours nothing recognises it.
+- *Limits*: 1 MiB, checked before the body is read; 30 seconds to send the request; 64 connections at a time; 30 a minute for each hook.
 
 | Status | Means |
 |--------+-------|

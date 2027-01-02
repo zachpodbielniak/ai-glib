@@ -8,7 +8,7 @@ text-delta "Hel"
 error ai-glib-error-quark:10 "Server error (HTTP 529): Overloaded"
 
 ## sent
-POST /v1/messages {"model":"claude-sonnet-5","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"Say hello"}]}
+POST /v1/messages {"model":"claude-sonnet-5","max_tokens":1024,"messages":[{"role":"user","content":[{"type":"text","text":"Say hello","cache_control":{"type":"ephemeral"}}]}],"stream":true}
 
 ## transcript
 > Say hello
