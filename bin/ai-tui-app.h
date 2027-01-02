@@ -189,6 +189,7 @@ struct _App
 	GPtrArray       *sessions;       /* Session*, in the order opened */
 	Session         *s;              /* the one on screen */
 	AiConfig        *config;
+	AiSecretVault   *secrets;       /* NULL until something is put in it */
 	AiThreadStore   *store;
 	AiThreadIndex   *index;
 	GCancellable    *search_cancel;

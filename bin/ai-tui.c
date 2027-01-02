@@ -644,6 +644,7 @@ app_clear(App *app)
 	g_clear_object(&app->approvals);
 	g_clear_object(&app->attachments);
 	g_clear_object(&app->ledger);
+	g_clear_object(&app->secrets);
 	g_clear_object(&app->generator);
 	g_clear_object(&app->config);
 	g_clear_object(&app->cancel);

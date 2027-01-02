@@ -79,7 +79,7 @@
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
 | 36 any attachment | done | =src/model/ai-attachment.c= | =test-ai-attachment=, =/tui/turns/attach=, =/ai-gui/conversation/long-paste= |
-| 37 pasted secrets | partly: ai-tui blacks the value out or sends it; only ai-gui puts the value in a file | =src/core/ai-secret-scan.c=, =ai-secret-vault.c= | =test-ai-secrets=, =/tui/turns/secret=, =/ai-gui/conversation/secret= |
+| 37 pasted secrets | done | =src/core/ai-secret-scan.c=, =ai-secret-vault.c= | =test-ai-secrets=, =/tui/turns/secret=, =secret-file=, =/ai-gui/conversation/secret= |
 | 38 dictation and read-aloud | done | =bin/ai-tui-voice.h=, =gui/ai-gui-voice.c= | =/tui/turns/voice=, =/ai-gui/conversation/voice=; loopback services, no microphone |
 | 39 stash, suggestion, quoting | done | =AiQuote=, =suggest-prompts=, =stash-draft= | =/tui/turns/stash-and-editor=, =test-ai-gui-draft= |
 | 40 keys, translations, screen readers | partly: keys are done; there is a template (=po/ai-gui.pot=) without a translation, the conversation's own words are not in it, and no screen reader was tried | =src/keys/=, =po/= | =test-keymap=, =test-tui-keys=, =make gui-smoke= |

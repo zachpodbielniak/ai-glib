@@ -199,7 +199,7 @@ The output of a running command is shown as it comes, its last lines; unfolded, 
 ** Attachments
 Any file can go with a message: =find-file=, a path in =@...=, =C-v= for a picture on the clipboard, a large paste. Providers that take pictures or documents get them; others get the path of a file they can open. =clear-draft= drops them.
 
-Something in the draft that looks like a key or a token is asked about before it goes anywhere: keep editing, send it blacked out, or send it as it is.
+Something in the draft that looks like a key or a token is asked about before it goes anywhere: keep editing, send it blacked out, put it in a file, or send it as it is. In a file it is readable for you alone, gone after 15 minutes or with ai-tui, and the draft names the file instead; an agent that reads files can read it ([[file:secrets.org][secrets]]).
 
 *** Clipboard dependencies and limits
 
