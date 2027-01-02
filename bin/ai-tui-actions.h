@@ -83,10 +83,35 @@ select_block(App *app, gint index)
 	app_schedule_redraw(app);
 }
 
+/* The next block that folds, round the end; -1 when none does. */
+static gint
+next_folding(App *app)
+{
+	AiTranscript *transcript = shown_transcript(app);
+	gint n = (gint)ai_transcript_get_n_blocks(transcript), i;
+
+	for (i = 1; i <= n; i++)
+	{
+		gint at = (app->s->selected + i) % n;
+		AiViewBlockKind kind = ai_view_block_get_kind(ai_transcript_get_block(transcript, (guint)at));
+
+		if (kind == AI_VIEW_BLOCK_TOOL || kind == AI_VIEW_BLOCK_THINKING)
+			return at;
+	}
+	return -1;
+}
+
 ACTION(act_select_next)
 {
 	App *app = user_data;
 
+	/* Ctrl+N without a profile has always gone from one tool block to the
+	 * next; the arrows take it from there block by block. */
+	if (argument == NULL && !app->by_arrow && ai_keymap_get_profile(app->keymap) == AI_KEYMAP_PROFILE_NONE && next_folding(app) >= 0)
+	{
+		select_block(app, next_folding(app));
+		return;
+	}
 	select_block(app, app->s->selected < 0 ? 0 : app->s->selected + count_of(argument));
 }
 
@@ -603,7 +628,7 @@ on_planned(GObject *source, GAsyncResult *result, gpointer user_data)
 		g_autofree gchar *name = NULL;
 
 		ai_checkpoint_plan_get_change(rewind->plan, i, &path, &action, &detail, NULL);
-		name = ai_tui_clean_line(path);
+		name = ai_visible_text(path, AI_VISIBLE_COMMAND | AI_VISIBLE_LINE, NULL);
 		ai_rendered_text_append(body, MARKS[action], TAGS[action]);
 		ai_rendered_text_append_printf(body, AI_STYLE_DEFAULT, "%s%s%s\n", name, detail != NULL ? "  " : "", detail != NULL ? detail : "");
 	}
@@ -1434,6 +1459,8 @@ ACTION(act_context)
 	show_context(((App *)user_data)->s, word);
 }
 
+ACTION(act_undo_compaction);
+
 static void
 on_compacted(GObject *source, GAsyncResult *result, gpointer user_data)
 {
@@ -1448,7 +1475,7 @@ on_compacted(GObject *source, GAsyncResult *result, gpointer user_data)
 	{
 		if (ok)
 			say(s, "%s%s", message != NULL ? message : "The history was compacted.",
-				ai_conversation_can_undo_compaction(s->conversation) ? " M-x undo-compaction takes it back." : "");
+				ai_conversation_can_undo_compaction(s->conversation) ? " /compact undo takes it back." : "");
 		else if (!send_error_is_cancelled(error))
 			say(s, "Not compacted: %s", error->message);
 		session_flush_queue(s);
@@ -1462,8 +1489,19 @@ ACTION(act_compact)
 {
 	App *app = user_data;
 	Session *s = app->s;
+	g_autofree gchar *word = word_of(argument);
 	g_autofree gchar *reason = NULL;
 
+	if (g_strcmp0(word, "undo") == 0)
+	{
+		act_undo_compaction(actions, NULL, user_data);
+		return;
+	}
+	if (app_is_busy(s))
+	{
+		app_message(app, "A turn is running");
+		return;
+	}
 	if (ai_conversation_get_compact_method(s->conversation, &reason) == AI_COMPACT_NONE)
 	{
 		app_message(app, "%s", reason != NULL ? reason : "This history cannot be compacted");
@@ -1474,7 +1512,7 @@ ACTION(act_compact)
 	s->cancellable = g_cancellable_new();
 	app->busy_work++;
 	app_message(app, "Compacting the history...");
-	ai_conversation_compact_async(s->conversation, argument, s->cancellable, on_compacted, session_ref(s));
+	ai_conversation_compact_async(s->conversation, word, s->cancellable, on_compacted, session_ref(s));
 }
 
 ACTION(act_undo_compaction)

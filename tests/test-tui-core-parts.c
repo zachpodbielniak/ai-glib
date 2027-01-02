@@ -186,7 +186,7 @@ test_ask_permission(void)
 	guint line = 0;
 
 	text = ai_tui_ask_render(ask, 60, &line);
-	g_assert_true(contains(text, "$ rm -rf build[2J && make"));
+	g_assert_true(contains(text, "$ rm -rf build<U+001B>[2J && make"));
 	g_assert_null(strchr(ai_rendered_text_get_text(text), '\033'));
 	g_assert_true(contains(text, "in /srv/work"));
 	g_assert_true(contains(text, "+new"));

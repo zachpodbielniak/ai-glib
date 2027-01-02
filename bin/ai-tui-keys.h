@@ -302,7 +302,9 @@ selection_key(App *app, const gchar *key)
 	for (i = 0; i < G_N_ELEMENTS(KEYS); i++)
 		if (g_str_equal(KEYS[i].key, key))
 		{
+			app->by_arrow = TRUE;
 			ai_actions_run(app->actions, KEYS[i].action);
+			app->by_arrow = FALSE;
 			return TRUE;
 		}
 	return FALSE;
@@ -430,6 +432,17 @@ app_key(App *app, const AiTuiEvent *event)
 	if (g_str_equal(key, "C-c") && ctrl_c_interrupts(app))
 	{
 		handle_interrupt(app);
+		return;
+	}
+	/* The next linked issue or pull request, in the browser. */
+	if (g_str_equal(key, "C-]"))
+	{
+		g_auto(GStrv) links = ai_work_session_dup_links(s->work);
+
+		if (links[0] != NULL)
+			work_open_url(app, links[s->work_link++ % g_strv_length(links)]);
+		else
+			app_message(app, "Nothing is linked here");
 		return;
 	}
 	if (app->dashboard)
@@ -704,7 +717,7 @@ mouse_wheel(App *app, const AiTuiEvent *event, gint step)
 		ask->scrolled = TRUE;
 		ask->scroll = (guint)MAX(0, (gint)ask->scroll + step * 2);
 	}
-	else
+	else if (event->y >= 2)
 		scroll_transcript(app, step * 3);
 }
 

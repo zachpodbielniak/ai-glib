@@ -22,6 +22,8 @@
 #include <gio/gio.h>
 #include <unistd.h>
 #include "ai-glib.h"
+#include <stdlib.h>
+#include "tui-sandbox.h"
 
 /* ----------------------------------------------------------------
  * Harness
@@ -4160,6 +4162,7 @@ main(int argc, char *argv[])
 	g_unsetenv("LAYA_API_KEY");
 	g_unsetenv("OLLAMA_HOST");
 	g_unsetenv("OLLAMA_API_KEY");
+	tui_sandbox_enter();
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/ai-glib/ai-tui/decision/interactive", test_decision_interactive);
 	/* Never inherit the developer's tmux options or touch their sessions. */

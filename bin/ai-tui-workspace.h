@@ -888,7 +888,7 @@ on_project_chosen(const gchar *value, const AiCandidate *candidate, gpointer use
 static void
 work_ask_project(App *app)
 {
-	ai_minibuffer_read_file(app->minibuffer, "open-project", "Open project:", "~/", work_field(app->s->work, "directory"),
+	ai_minibuffer_read_file(app->minibuffer, "open-project", "Open project:", NULL, work_field(app->s->work, "directory"),
 		TRUE, on_project_chosen, app, NULL);
 }
 

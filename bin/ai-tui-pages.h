@@ -61,8 +61,7 @@ queue_page_destroy(gpointer data)
 	if (app->running && app->s != NULL && app->s->queue_edit < 0)
 	{
 		ai_prompt_queue_set_paused(app->s->queue, FALSE);
-		if (!app->s->queue_blocked)
-			session_flush_queue(app->s);
+		session_flush_queue(app->s);
 	}
 	g_free(page);
 }

@@ -16,6 +16,7 @@
 #pragma once
 
 #include "ai-tui-app.h"
+#include "core/ai-visible-text-private.h"
 
 static Ask *
 asks_front(App *app, Session *s)
@@ -299,8 +300,8 @@ mcp_ask_pending(Session *s)
 			continue;
 		g_object_set_data(G_OBJECT(s->mcp), key, GINT_TO_POINTER(TRUE));
 		title = g_strdup_printf("Start the MCP server \"%s\" of this project?", ai_mcp_server_get_name(server));
-		what = ai_tui_clean_text(ai_mcp_server_get_summary(server));
-		whole = ai_tui_clean_text(ai_mcp_server_get_definition(server));
+		what = ai_visible_text(ai_mcp_server_get_summary(server), AI_VISIBLE_COMMAND, NULL);
+		whole = ai_visible_text(ai_mcp_server_get_definition(server) != NULL ? ai_mcp_server_get_definition(server) : "", AI_VISIBLE_COMMAND, NULL);
 		body = ai_rendered_text_new();
 		ai_rendered_text_append_printf(body, AI_STYLE_STRONG, "%s\n", title);
 		ai_rendered_text_append_printf(body, AI_STYLE_CODE, "%s\n", what);

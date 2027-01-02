@@ -112,7 +112,6 @@ struct _Session
 	GCancellable    *attach_cancel;
 	gchar           *secret_ok;      /* this text may go as it is */
 	AiPromptQueue   *queue;
-	gboolean         queue_blocked;
 	gint             queue_edit;     /* entry in the composer, or -1 */
 	gchar           *queue_draft;
 	GList           *queue_attachments;
@@ -126,6 +125,8 @@ struct _Session
 	const gchar     *outcome;
 	gint64           awaiting_since;
 	gint64           seen_at;
+	AiUsage         *usage;          /* of the turn, as last reported */
+	gint64           cost;
 	GList           *pending_images; /* to hang on the turn's block */
 	gint             turn;
 	AiCheckpointStore *checkpoints;
@@ -283,6 +284,7 @@ struct _App
 	gchar           *tmux_socket;
 	gchar           *tmux_pane;
 
+	gboolean         by_arrow;       /* an arrow moves the selection, not C-n */
 	gboolean         from_slash;     /* a command was typed, not a key */
 	gchar           *pop_out;        /* goes to a tmux window when it is closed */
 

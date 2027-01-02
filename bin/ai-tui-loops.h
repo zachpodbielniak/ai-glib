@@ -242,19 +242,14 @@ loop_after_turn(Session *s, const GError *error)
 		return;
 	}
 
-	if (send_error_is_cancelled(error))
+	/* It sorts out a cancelled turn and a usage limit by itself. */
+	if (error != NULL)
 	{
-		ai_loop_runner_turn_cancelled(s->loops, g_get_real_time());
+		ai_loop_runner_turn_failed(s->loops, error, g_get_real_time());
 		return;
 	}
-
-	if (error == NULL)
-	{
-		text = loop_assistant_text(s);
-	}
-
-	ai_loop_runner_turn_finished(s->loops, text, error != NULL ? error->message : NULL,
-								 g_get_real_time());
+	text = loop_assistant_text(s);
+	ai_loop_runner_turn_finished(s->loops, text, NULL, g_get_real_time());
 }
 
 /* A one-shot run stays up while a goal it started still wants turns. */

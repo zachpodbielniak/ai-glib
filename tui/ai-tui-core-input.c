@@ -515,6 +515,9 @@ parse_escape(AiTuiInput *self, gboolean settled, AiTuiEvent *event)
 			gchar final = at[i];
 
 			consume(self, i + 1);
+			/* Broken off by something that ends no sequence. */
+			if (final != '$' && (final < 0x40 || final == 0x7f))
+				return PARSE_NOTHING;
 			if (final == '~' && g_str_equal(body, "200"))
 			{
 				self->pasting = TRUE;

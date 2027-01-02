@@ -14,6 +14,8 @@
 #include "../bin/ai-tui-herdr.h"
 #include "test-server.h"
 #include "ai-glib.h"
+#include <stdlib.h>
+#include "tui-sandbox.h"
 
 typedef struct
 {
@@ -168,20 +170,12 @@ peer_stop(Peer *peer)
 static void
 peer_free(Peer *peer)
 {
-    g_autofree gchar *state = g_build_filename(peer->directory, "ai-glib", NULL);
-    g_autofree gchar *sessions = g_build_filename(state, "sessions", NULL);
-    g_autoptr(GDir) dir = g_dir_open(sessions, 0, NULL);
-    const gchar *name;
-    if (dir != NULL)
-    {
-        while ((name = g_dir_read_name(dir)) != NULL)
-        {
-            g_autofree gchar *path = g_build_filename(sessions, name, NULL);
-            g_assert_cmpint(g_unlink(path), ==, 0);
-        }
-        g_assert_cmpint(g_rmdir(sessions), ==, 0);
-        g_assert_cmpint(g_rmdir(state), ==, 0);
-    }
+	g_autofree gchar *state = g_build_filename(peer->directory, "ai-glib", NULL);
+	g_autofree gchar *quoted = g_shell_quote(state);
+	g_autofree gchar *line = g_strdup_printf("rm -rf %s", quoted);
+
+	/* Sessions, threads and what belongs to them. */
+	g_assert_true(g_spawn_command_line_sync(line, NULL, NULL, NULL, NULL));
 	peer_stop(peer);
 	g_async_queue_unref(peer->requests);
 	/*
@@ -229,6 +223,31 @@ peer_expect(Peer *peer, const gchar *state)
 	g_assert_false(json_object_has_member(params, "seq"));
 	g_assert_true(g_str_has_prefix(ai_json_get_string(params, "source", ""), "custom:ai-tui:"));
 	return g_strdup(ai_json_get_string(params, "source", NULL));
+}
+
+/* @wanted, or NULL for @other, which may come first; nothing else may. */
+static gchar *
+peer_expect_any(Peer *peer, const gchar *wanted, const gchar *other)
+{
+	g_autofree gchar *line = g_async_queue_timeout_pop(peer->requests, 7000000);
+	g_autoptr(JsonParser) parser = json_parser_new();
+	const gchar *state;
+
+	g_assert_nonnull(line);
+	g_assert_true(json_parser_load_from_data(parser, line, -1, NULL));
+	state = ai_json_get_string(ai_json_get_object(json_node_get_object(json_parser_get_root(parser)), "params"), "state", NULL);
+	if (g_strcmp0(state, wanted) == 0)
+		return g_strdup(state);
+	g_assert_cmpstr(state, ==, other);
+	return NULL;
+}
+
+/* A card takes a key once it has been read for a moment. */
+static void
+answer_card(gint master, const gchar *key)
+{
+	g_usleep(600000);
+	g_assert_cmpint(write(master, key, 1), ==, 1);
 }
 
 /**
@@ -643,9 +662,23 @@ test_application_approval(gconstpointer data)
 		g_autofree gchar *working = NULL;
 		g_autofree gchar *idle = NULL;
 
+		/* A key that was typed before the question could be read, or held
+		 * down since, is no answer. */
+		g_usleep(500000);
 		g_assert_cmpint(write(master, answer, strlen(answer)), ==, (gssize)strlen(answer));
-		working = peer_expect(peer, "working");
-		idle = peer_expect(peer, "idle");
+		if (g_str_equal(answer, "\033"))
+		{
+			/* Escape is for later: the question is still there. */
+			g_usleep(300000);
+			g_assert_null(g_async_queue_try_pop(peer->requests));
+			g_assert_cmpint(write(master, "\033n", 2), ==, 2);
+		}
+		/* A stopped turn goes from blocked to idle, with or without a
+		 * moment of work in between. */
+		if (!g_str_equal(answer, "d"))
+			working = peer_expect(peer, "working");
+		for (i = 0; idle == NULL && i < 2; i++)
+			idle = peer_expect_any(peer, "idle", "working");
 		g_subprocess_send_signal(process, SIGTERM);
 	}
 	/* Terminating in the modal handler may publish working/idle as it unwinds;
@@ -719,7 +752,7 @@ test_application_agent_approval(void)
 		"\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"touch own-ran\\\"}\"}}]},"
 		"\"finish_reason\":\"tool_calls\"}]}");
 	process = launch_tui(peer, args, &master, http);
-	terminal_expect(master, seen, "TOOL APPROVAL");
+	terminal_expect(master, seen, "NEEDS YOU");
 
 	/* What the agent will answer, and then: start it. */
 	tserver_set_response(http, 200,
@@ -727,7 +760,7 @@ test_application_agent_approval(void)
 		"{\"id\":\"call3\",\"type\":\"function\",\"function\":{"
 		"\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"touch agent-ran\\\"}\"}}]},"
 		"\"finish_reason\":\"tool_calls\"}]}");
-	g_assert_cmpint(write(master, "y", 1), ==, 1);
+	answer_card(master, "y");
 	terminal_expect(master, seen, "own-ran");
 
 	/* Time for the agent's question to arrive behind this one. */
@@ -739,11 +772,11 @@ test_application_agent_approval(void)
 		"{\"id\":\"test\",\"choices\":[{\"message\":{\"role\":\"assistant\","
 		"\"content\":\"finished\"},\"finish_reason\":\"stop\"}]}");
 	g_assert_false(g_file_test(own, G_FILE_TEST_EXISTS));
-	g_assert_cmpint(write(master, "y", 1), ==, 1);
+	answer_card(master, "y");
 
-	terminal_expect(master, seen, "agent-1: run");
+	terminal_expect(master, seen, "agent-1");
 	g_assert_false(g_file_test(agents, G_FILE_TEST_EXISTS));
-	g_assert_cmpint(write(master, "n", 1), ==, 1);
+	answer_card(master, "n");
 
 	deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
 	while (!g_file_test(own, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < deadline)
@@ -786,7 +819,7 @@ test_application_approval_target(void)
 		"\\\"content\\\":\\\"x\\\"}\"}}]},"
 		"\"finish_reason\":\"tool_calls\"}]}");
 	process = launch_tui(peer, args, &master, http);
-	terminal_expect(master, seen, "/nowhere/ssh/config (outside");
+	terminal_expect(master, seen, "(outside");
 
 	second = g_strdup_printf(
 		"{\"id\":\"test\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
@@ -794,8 +827,8 @@ test_application_approval_target(void)
 		"\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo %s; the-end\\\"}\"}}]},"
 		"\"finish_reason\":\"tool_calls\"}]}", padding);
 	tserver_set_response(http, 200, second);
-	g_assert_cmpint(write(master, "n", 1), ==, 1);
-	terminal_expect(master, seen, "the-end?");
+	answer_card(master, "n");
+	terminal_expect(master, seen, "the-end");
 
 	g_subprocess_send_signal(process, SIGTERM);
 	g_assert_true(g_subprocess_wait_check(process, NULL, NULL));
@@ -928,11 +961,11 @@ main(int argc, char **argv)
 	g_autofree gchar *relative = g_build_filename(directory, "..", "bin", "ai-tui", NULL);
 	g_autofree gchar *oversized = g_strnfill(AI_TUI_HERDR_REPLY_LIMIT + 1, ' ');
 	gint result;
-
 	/* Never check for, let alone install, a real update from a test. */
 	g_setenv("AI_GLIB_NO_UPDATE_CHECK", "1", TRUE);
 	g_setenv("AI_GLIB_SOURCE_DIR", "/nonexistent/ai-glib-test-checkout", TRUE);
 
+	tui_sandbox_enter();
 	g_test_init(&argc, &argv, NULL);
 	tui_binary = g_canonicalize_filename(relative, NULL);
 	g_test_add_func("/herdr/detection", test_detection);

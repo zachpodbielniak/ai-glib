@@ -509,8 +509,10 @@ $(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS) $(PIXBUF_CFLAGS)
 $(OUTDIR)/bin/ai-tui: LDFLAGS += $(NCURSES_LIBS) $(PIXBUF_LIBS) -lsqlite3
 $(OUTDIR)/tests/test-ai-defaults: LDFLAGS += -lsqlite3
 ifeq ($(HAVE_NCURSES),1)
-$(OUTDIR)/tests/test-tui-images: CFLAGS += $(NCURSES_CFLAGS)
-$(OUTDIR)/tests/test-tui-images: LDFLAGS += $(NCURSES_LIBS) -lsqlite3
+$(OUTDIR)/tests/test-tui-images: CFLAGS += $(NCURSES_CFLAGS) $(PIXBUF_CFLAGS) -Itui
+$(OUTDIR)/tests/test-tui-images: LDFLAGS += $(NCURSES_LIBS) $(PIXBUF_LIBS) -lsqlite3
+$(OUTDIR)/tests/test-tui-images: EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
+$(OUTDIR)/tests/test-tui-images: $(TUI_OBJECTS)
 $(OUTDIR)/tests/test-ai-tui-panel: CFLAGS += $(NCURSES_CFLAGS)
 $(OUTDIR)/tests/test-ai-tui-panel: LDFLAGS += $(NCURSES_LIBS)
 $(OUTDIR)/tests/test-ai-tui-panel: bin/ai-tui-panel.h

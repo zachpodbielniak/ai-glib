@@ -252,7 +252,7 @@ model_candidates(App *app, GList *also)
 			continue;
 		g_hash_table_add(seen, (gpointer)id);
 		detail = g_strdup_printf("%s%s%s%s%s%s", g_strcmp0(id, current) == 0 ? "current  " : "",
-			ai_model_info_get_name(info) != NULL ? ai_model_info_get_name(info) : "",
+			ai_model_info_get_name(info) != NULL && g_strcmp0(ai_model_info_get_name(info), id) != 0 ? ai_model_info_get_name(info) : "",
 			window != NULL ? "  " : "", window != NULL ? window : "",
 			status == AI_MODEL_STATUS_PREVIEW ? "  preview" : "",
 			status == AI_MODEL_STATUS_DEPRECATED ? "  deprecated" : "");

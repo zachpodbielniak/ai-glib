@@ -65,6 +65,7 @@ session_unref(Session *s)
 	g_clear_list(&s->pending_images, g_object_unref);
 	g_clear_list(&s->held_blocks, g_object_unref);
 	ai_tui_composer_clear(&s->draft);
+	g_clear_pointer(&s->usage, ai_usage_free);
 	g_free(s->secret_ok);
 	g_free(s->queue_draft);
 	g_free(s->held_line);
@@ -124,7 +125,7 @@ on_session_saved(GObject *source, GAsyncResult *result, gpointer user_data)
 static void
 session_save(Session *s)
 {
-	if (s->app->dump_loop != NULL || s->app->store == NULL || (!s->stored && !session_is_worth_keeping(s)))
+	if (!s->app->interactive || (!s->stored && !session_is_worth_keeping(s)))
 		return;
 	if (s->saving)
 	{
@@ -152,7 +153,7 @@ on_save_due(gpointer user_data)
 static void
 session_save_soon(Session *s)
 {
-	if (s->app->dump_loop != NULL || s->closing)
+	if (!s->app->interactive || s->closing)
 		return;
 	if (s->save_id != 0)
 		g_source_remove(s->save_id);
@@ -313,6 +314,29 @@ on_blocks_changed(AiTranscript *transcript, guint position, guint removed, guint
 	}
 }
 
+/* What the turn used, for the thread's own sum. */
+static void
+on_conversation_event(AiEventSource *source, AiEvent *event, gpointer user_data)
+{
+	Session *s = user_data;
+
+	if (ai_event_get_kind(event) != AI_EVENT_USAGE || ai_event_get_usage(event) == NULL)
+		return;
+	g_clear_pointer(&s->usage, ai_usage_free);
+	s->usage = ai_usage_copy(ai_event_get_usage(event));
+	if (ai_event_get_cost_micros(event) >= 0)
+		s->cost = ai_event_get_cost_micros(event);
+}
+
+/* The queue and a loop that is due go before compacting an idle session. */
+static gboolean
+on_hold_compaction(AiConversation *conversation, gpointer user_data)
+{
+	Session *s = user_data;
+
+	return ai_prompt_queue_get_length(s->queue) > 0 || ai_loop_runner_get_active_id(s->loops) != NULL;
+}
+
 /* Which pictures a tool brought, when its result is in. */
 static void
 on_tool_event(AiEventSource *source, AiEvent *event, gpointer user_data)
@@ -440,7 +464,8 @@ limit_should_wait(AiLimitRecovery *limit, gpointer user_data)
 {
 	Session *s = user_data;
 
-	return s->loading || app_is_busy(s) || asks_count(s->app, s) > 0;
+	return s->loading || app_is_busy(s) || asks_count(s->app, s) > 0 || ai_prompt_queue_get_length(s->queue) > 0 ||
+		ai_loop_schedule_get_hold(ai_loop_runner_get_schedule(s->loops), NULL);
 }
 
 static gboolean
@@ -587,10 +612,10 @@ session_connect(Session *s)
 	g_signal_connect(s->conversation, "notify::busy", G_CALLBACK(on_busy_changed), s);
 	g_signal_connect(s->conversation, "notify::activity", G_CALLBACK(on_activity_changed), s);
 	g_signal_connect_swapped(s->conversation, "notify::access-mode", G_CALLBACK(session_sync_settings), s);
-	if (g_object_class_find_property(G_OBJECT_GET_CLASS(s->conversation), "suggested-prompt") != NULL)
-		g_signal_connect(s->conversation, "notify::suggested-prompt", G_CALLBACK(on_suggestion), s);
-	if (g_signal_lookup("history-changed", AI_TYPE_CONVERSATION) != 0)
-		g_signal_connect(s->conversation, "history-changed", G_CALLBACK(on_history_changed), s);
+	g_signal_connect(s->conversation, "event", G_CALLBACK(on_conversation_event), s);
+	g_signal_connect(s->conversation, "hold-compaction", G_CALLBACK(on_hold_compaction), s);
+	g_signal_connect(s->conversation, "notify::suggested-prompt", G_CALLBACK(on_suggestion), s);
+	g_signal_connect(s->conversation, "history-changed", G_CALLBACK(on_history_changed), s);
 	g_signal_connect(ai_conversation_get_executor(s->conversation), "event", G_CALLBACK(on_tool_event), s);
 	if (s->app->dump_loop == NULL && s->app->interactive)
 		g_signal_connect(s->conversation, "interaction", G_CALLBACK(on_interaction), s);
@@ -629,6 +654,7 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 	s->selected = -1;
 	s->follow = TRUE;
 	s->queue_edit = -1;
+	s->cost = -1;
 	s->registered = app->interactive && !app->dashboard;
 	s->system_prompt = g_strdup(opt_system);
 	s->side_questions = g_ptr_array_new_with_free_func(g_object_unref);
@@ -669,8 +695,13 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 		if (app->generator != NULL)
 			ai_conversation_set_text_generator(s->conversation, app->generator);
 		set_if_any(G_OBJECT(s->conversation), "suggest-prompts", GINT_TO_POINTER(TRUE));
-		set_if_any(G_OBJECT(s->conversation), "history-tools", GINT_TO_POINTER(TRUE));
+		set_if_any(G_OBJECT(s->conversation), "history-tools", GINT_TO_POINTER(ai_conversation_get_local_tools(s->conversation)));
 	}
+	/* Nobody chose: with somebody to ask, and an engine that asks, ask. */
+	if (mode == AI_PERMISSION_MODE_DEFAULT && app->interactive &&
+	    (ai_conversation_get_local_tools(s->conversation) ||
+	     ai_interactive_can_ask(AI_INTERACTIVE(s->conversation), AI_INTERACTION_PERMISSION)))
+		mode = AI_PERMISSION_MODE_SUPERVISED;
 	if (mode != AI_PERMISSION_MODE_DEFAULT)
 	{
 		g_autofree gchar *reason = NULL;
@@ -1263,7 +1294,7 @@ session_archive_copy(Session *s)
 	g_autoptr(AiThread) copy = NULL;
 
 	session_flush_thread(s, TRUE);
-	if (app->dump_loop != NULL || app->store == NULL || ai_thread_get_n_blocks(s->thread) == 0)
+	if (!app->interactive || ai_thread_get_n_blocks(s->thread) == 0)
 		return;
 	copy = ai_thread_fork(s->thread, ai_thread_get_n_messages(s->thread), ai_thread_get_n_blocks(s->thread));
 	ai_thread_set_lifecycle(copy, AI_THREAD_ARCHIVED, 0, "clear", g_get_real_time());
@@ -1421,7 +1452,8 @@ item_for(App *app, AiThread *thread, Session *s, gint64 now)
 	}
 	item->branch = g_strdup(s != NULL ? work_field(s->work, "branch") : ai_thread_get_field(thread, "branch"));
 	item->provider = g_strdup(ai_thread_get_field(thread, "provider"));
-	item->updated = ai_thread_get_updated(thread);
+	/* One nobody has written in yet has no age worth a column. */
+	item->updated = s != NULL && !s->stored ? 0 : ai_thread_get_updated(thread);
 	item->lifecycle = ai_thread_get_lifecycle(thread, now);
 	item->open = s != NULL;
 	if (s != NULL)

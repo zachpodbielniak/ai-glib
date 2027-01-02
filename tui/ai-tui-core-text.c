@@ -72,8 +72,8 @@ ai_tui_fit(const gchar *text, gint columns)
 	const gchar *p;
 	gint used = 0;
 
-	if (columns <= 1)
-		return g_strdup(columns == 1 && line[0] != '\0' ? "…" : "");
+	if (columns <= 0)
+		return g_strdup("");
 	if ((gint)ai_style_text_width(line) <= columns)
 		return g_steal_pointer(&line);
 

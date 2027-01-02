@@ -291,19 +291,22 @@ session_turn_finished(Session *s, const GError *error)
 	s->failed = error != NULL && !stopped;
 	work_publish(s);
 
-	if (s->limit != NULL && error != NULL && !stopped)
+	if (s->limit != NULL)
 	{
 		g_autofree gchar *name = ai_provider_factory_dup_name(ai_conversation_get_provider(s->conversation));
 
-		if (ai_limit_recovery_note_error(s->limit, error, name, g_get_real_time()) &&
-		    ai_limit_recovery_can_accept(s->limit))
+		/* After every turn: one that went well ends what was waiting. */
+		if (ai_limit_recovery_note_error(s->limit, error, name, g_get_real_time()) && ai_limit_recovery_can_accept(s->limit))
 		{
-			g_autofree gchar *where = ai_keymap_where_is(app->keymap, "resume-at-reset");
+			g_autofree gchar *text = ai_limit_recovery_dup_text(s->limit, g_get_real_time());
 
-			say(s, "The usage limit was reached. %s or /resume-at-reset goes on when it is over.",
-				where != NULL ? where : "M-x resume-at-reset");
+			say(s, "%s\n/resume-at-reset goes on when it is over.", text != NULL ? text : "The usage limit was reached.");
 		}
 	}
+	if (s->usage != NULL)
+		ai_thread_add_usage(s->thread, s->usage, s->cost);
+	g_clear_pointer(&s->usage, ai_usage_free);
+	s->cost = -1;
 	if (s->checkpoints != NULL && s->turn_saved && !s->capturing)
 	{
 		s->capturing = TRUE;
@@ -461,6 +464,40 @@ session_enqueue(Session *s, const gchar *line, GList *blocks)
 	return TRUE;
 }
 
+static gboolean
+session_takes_pictures(Session *s)
+{
+	GObject *provider = ai_conversation_get_provider(s->conversation);
+
+	return !AI_IS_CLI_CLIENT(provider) || ai_cli_client_takes_images(AI_CLI_CLIENT(provider));
+}
+
+static void session_prepare(Session *s, const gchar *line, GList *attachments, gboolean other, gboolean now);
+
+/* A picture queued for one provider and now due at one that takes none
+ * goes as a file it can open. */
+static gboolean
+pictures_as_files(Session *s, const gchar *line, GList *blocks)
+{
+	GList *attachments = NULL, *l;
+
+	if (blocks == NULL || session_takes_pictures(s))
+		return FALSE;
+	for (l = blocks; l != NULL; l = l->next)
+		if (AI_IS_IMAGE_CONTENT(l->data))
+		{
+			AiImage *image = ai_image_content_get_image(l->data);
+			g_autofree gchar *name = g_strdup_printf("picture-%u.%s", g_list_length(attachments) + 1,
+				strrchr(ai_image_get_mime_type(image), '/') + 1);
+
+			attachments = g_list_append(attachments, ai_attachment_new_from_bytes(ai_image_get_bytes(image), name));
+		}
+	if (attachments == NULL)
+		return FALSE;
+	session_prepare(s, line, attachments, FALSE, TRUE);
+	return TRUE;
+}
+
 /* The next queued prompt, when nothing stands in its way.  Its words and
  * pictures never touch the draft. */
 static gboolean
@@ -470,7 +507,7 @@ session_flush_queue(Session *s)
 	g_autofree gchar *line = NULL;
 	const gchar *name_end;
 
-	if (app_is_busy(s) || s->loading || ai_prompt_queue_get_length(s->queue) == 0 || ai_prompt_queue_get_paused(s->queue))
+	if (app_is_busy(s) || s->loading || s->attaching || ai_prompt_queue_get_length(s->queue) == 0 || ai_prompt_queue_get_paused(s->queue))
 		return FALSE;
 	line = ai_prompt_queue_pop(s->queue, &blocks);
 	session_queue_changed(s);
@@ -487,6 +524,11 @@ session_flush_queue(Session *s)
 			handle_builtin(s, name, *name_end != '\0' ? name_end + 1 : NULL);
 			return session_flush_queue(s) || app_is_busy(s);
 		}
+	}
+	if (pictures_as_files(s, line, blocks))
+	{
+		g_list_free_full(blocks, g_object_unref);
+		return TRUE;
 	}
 	session_begin(s, line, blocks, !opt_no_expand);
 	return TRUE;
@@ -628,7 +670,7 @@ session_dispatch(Session *s, const gchar *line, GList *blocks, gboolean other)
 	if (!app_is_busy(s))
 	{
 		/* What waits goes first, unless it is waiting for a person. */
-		if (ai_prompt_queue_get_length(s->queue) > 0 && !s->queue_blocked)
+		if (ai_prompt_queue_get_length(s->queue) > 0)
 		{
 			if (session_enqueue(s, line, blocks))
 			{
@@ -658,6 +700,7 @@ typedef struct
 	Session  *session;
 	gchar    *line;
 	gboolean  other;
+	gboolean  now;            /* it has had its turn in the queue */
 	GList    *attachments;
 } Prepare;
 
@@ -689,13 +732,33 @@ on_prepared(GObject *source, GAsyncResult *result, gpointer user_data)
 		g_autofree gchar *line = text != NULL ? g_strdup_printf("%s%s%s", prepare->line,
 			*prepare->line != '\0' ? "\n\n" : "", text) : g_strdup(prepare->line);
 
-		session_dispatch(s, line, blocks, prepare->other);
+		if (prepare->now)
+			session_begin(s, line, blocks, !opt_no_expand);
+		else
+			session_dispatch(s, line, blocks, prepare->other);
 	}
 	app_schedule_redraw(s->app);
 	g_list_free_full(prepare->attachments, g_object_unref);
 	g_free(prepare->line);
 	g_free(prepare);
 	session_unref(s);
+}
+
+/* @attachments is taken. */
+static void
+session_prepare(Session *s, const gchar *line, GList *attachments, gboolean other, gboolean now)
+{
+	Prepare *prepare = g_new0(Prepare, 1);
+
+	prepare->session = session_ref(s);
+	prepare->line = g_strdup(line);
+	prepare->other = other;
+	prepare->now = now;
+	prepare->attachments = attachments;
+	s->attaching = TRUE;
+	ai_attachment_store_prepare_async(s->app->attachments, prepare->attachments,
+		AI_PROVIDER(ai_conversation_get_provider(s->conversation)),
+		ai_conversation_get_working_directory(s->conversation), NULL, on_prepared, prepare);
 }
 
 static void
@@ -869,18 +932,7 @@ session_submit(Session *s, gboolean other)
 		app_schedule_redraw(app);
 		return;
 	}
-	{
-		Prepare *prepare = g_new0(Prepare, 1);
-
-		prepare->session = session_ref(s);
-		prepare->line = g_steal_pointer(&line);
-		prepare->other = other;
-		prepare->attachments = g_steal_pointer(&s->attachments);
-		s->attaching = TRUE;
-		ai_attachment_store_prepare_async(app->attachments, prepare->attachments,
-			AI_PROVIDER(ai_conversation_get_provider(s->conversation)),
-			ai_conversation_get_working_directory(s->conversation), NULL, on_prepared, prepare);
-	}
+	session_prepare(s, line, g_steal_pointer(&s->attachments), other, FALSE);
 	app_schedule_redraw(app);
 }
 

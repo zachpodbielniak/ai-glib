@@ -366,6 +366,31 @@ add_line(AiRenderedText *out, const gchar *lead, const gchar *text, AiStyleTag t
 	ai_rendered_text_append(out, "\n", AI_STYLE_DEFAULT);
 }
 
+/* One a line.  A path that leads out of the directory says so: that is
+ * easily read over in a long one. */
+static void
+add_targets(AiRenderedText *out, const gchar *targets, const gchar *cwd)
+{
+	g_auto(GStrv) each = g_strsplit(targets != NULL ? targets : "", "\n", -1);
+	guint i;
+
+	for (i = 0; each[i] != NULL; i++)
+	{
+		gsize n = cwd != NULL ? strlen(cwd) : 0;
+		g_autofree gchar *clean = NULL;
+
+		if (each[i][0] == '\0')
+			continue;
+		clean = ai_tui_clean_line(each[i]);
+		ai_rendered_text_append(out, clean, AI_STYLE_TOOL_TARGET);
+		while (n > 1 && cwd[n - 1] == '/')
+			n--;
+		if (each[i][0] == '/' && n > 1 && !(strncmp(each[i], cwd, n) == 0 && (each[i][n] == '/' || each[i][n] == '\0')))
+			ai_rendered_text_append(out, " (outside the working directory)", AI_STYLE_TODO_ACTIVE);
+		ai_rendered_text_append(out, "\n", AI_STYLE_DEFAULT);
+	}
+}
+
 static void
 add_diff(AiRenderedText *out, const gchar *diff)
 {
@@ -525,7 +550,7 @@ ai_tui_ask_render(AiTuiAsk *self, guint width, guint *cursor_line)
 	/* A command says its own target. */
 	if (ai_interaction_get_command(self->interaction) == NULL ||
 	    g_strcmp0(ai_interaction_get_command(self->interaction), ai_interaction_get_target(self->interaction)) != 0)
-		add_line(text, NULL, ai_interaction_get_target(self->interaction), AI_STYLE_TOOL_TARGET);
+		add_targets(text, ai_interaction_get_target(self->interaction), ai_interaction_get_cwd(self->interaction));
 	add_line(text, "in ", ai_interaction_get_cwd(self->interaction), AI_STYLE_DIM);
 	add_line(text, NULL, ai_interaction_get_detail(self->interaction), AI_STYLE_DEFAULT);
 	add_line(text, "page: ", ai_interaction_get_url(self->interaction), AI_STYLE_LINK);

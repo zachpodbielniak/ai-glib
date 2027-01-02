@@ -202,7 +202,7 @@ static void
 test_text(void)
 {
 	static const struct { const gchar *text; gint columns; const gchar *fitted; } CASES[] = {
-		{ "hello", 5, "hello" }, { "hello", 4, "hel…" }, { "hello", 1, "…" }, { "hello", 0, "" },
+		{ "hello", 5, "hello" }, { "hello", 4, "hel…" }, { "hello", 1, "…" }, { "hello", 0, "" }, { "|", 1, "|" },
 		{ "a\nb\033[31mc", 20, "a b [31mc" }, { "中文字", 6, "中文字" }, { "中文字", 5, "中文…" }, { "中文字", 4, "中…" },
 		{ "x\xe2\x80\xaegpj.exe", 20, "x gpj.exe" }
 	};
