@@ -206,5 +206,5 @@ static const AiTuiKind KIND = {
 	sizeof(ApprovalsPage), COMMANDS, approvals_start, approvals_load, approvals_build, NULL, approvals_clear, NULL, NULL, 0
 };
 
-AI_TUI_DEFINE_PAGE(ai_tui_page_approvals, "approvals", "Remembered approvals", NULL, KIND,
+AI_TUI_DEFINE_PAGE(ai_tui_page_approvals, "approvals", "Remembered approvals", "approvals", KIND,
                    "TAB details  D take back  X take everything back  / filter  ? keys")

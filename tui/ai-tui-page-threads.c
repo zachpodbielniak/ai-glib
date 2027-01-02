@@ -674,5 +674,5 @@ static const AiTuiKind KIND = {
 	sizeof(ThreadsPage), COMMANDS, threads_start, threads_load, threads_build, threads_open, threads_clear, NULL, threads_load, 5
 };
 
-AI_TUI_DEFINE_PAGE(ai_tui_page_threads, "threads", "Threads", NULL, KIND,
+AI_TUI_DEFINE_PAGE(ai_tui_page_threads, "threads", "Threads", "threads", KIND,
                    "TAB read  n new  a answer  m tell  K stop  z settle  D remove  ? keys")

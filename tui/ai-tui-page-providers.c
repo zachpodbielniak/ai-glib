@@ -353,5 +353,5 @@ static const AiTuiKind KIND = {
 	sizeof(ProvidersPage), COMMANDS, providers_start, providers_load, providers_build, providers_open, providers_clear, NULL, NULL, 0
 };
 
-AI_TUI_DEFINE_PAGE(ai_tui_page_providers, "providers", "Providers", "switch-provider", KIND,
+AI_TUI_DEFINE_PAGE(ai_tui_page_providers, "providers", "Providers", "providers", KIND,
                    "TAB details and models  x fix  s use  M models  U update  ? keys")

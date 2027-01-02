@@ -533,7 +533,7 @@ static const gchar *const REQUIRED[] = {
 	"review-plan", "diff-turn", "diff-uncommitted", "diff-branch", "diff-commits", "comment-on-diff",
 	"git-commit", "git-push", "create-pr", "review-pr", "merge-pr", "linked-items", "issues", "worktrees",
 	"worktree-clean", "project-scripts", "dev-servers", "files", "terminal", "agents", "open-agent",
-	"message-agent", "fan-out", "loops", "goals", "schedules", "usage", "context", "compact",
+	"message-agent", "fan-out", "loops", "goals", "schedules", "threads", "approvals", "providers", "usage", "context", "compact",
 	"resume-at-reset", "tools", "mcp-servers", "skills", "themes", "next-theme", "preferences", "dashboard",
 	"dictate", "read-aloud", "attach-window-capture", "split-right", "split-below", "other-pane",
 	"close-pane", "pop-out", "toggle-sidebar", "toggle-panel", "describe-bindings", "describe-key", "help",
