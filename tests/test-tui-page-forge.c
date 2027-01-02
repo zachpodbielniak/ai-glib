@@ -33,6 +33,8 @@ set_up_forge(PageFixture *f)
 	page_forge_answer(f, "repos_o_r_issues_7_comments_per_page_100",
 		"[{\"user\":{\"login\":\"hubot\"},\"body\":\"Looks *fine* to me\",\"created_at\":\"2026-12-31T00:00:00Z\"}]");
 	page_forge_answer(f, "repos_o_r_pulls_7_comments_per_page_100", "[]");
+	page_forge_answer(f, "repos_o_r_compare_" SHA "...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_per_page_1", "{\"ahead_by\":3,\"behind_by\":0}");
+	page_forge_answer(f, "repos_o_r_compare_" SHA "...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_per_page_1", "{\"ahead_by\":1,\"behind_by\":0}");
 }
 
 static void
@@ -133,17 +135,64 @@ test_merge_and_review(PageFixture *f, gconstpointer data)
 	page_answer(f, "Approve");
 	page_answer(f, "again");
 	page_confirm(f, "Approve #7");
-	page_wait(f, "New commits arrived");
+	page_expect_prompt(f, "Read the pull request again now?");
+	g_assert_true(page_has(f, "3 new commits since you looked"));
 	{
 		g_autofree gchar *after = page_forge_calls(f);
 
-		g_assert_null(strstr(after, "again"));
+		g_assert_null(strstr(after, "again\""));
 	}
+	page_answer(f, "Yes");
+	page_wait(f, "aaaaaaaaaaaaaaaa");
+	g_assert_false(page_has(f, "since you looked"));
+	/* what was written is offered again */
+	page_press(f, "v");
+	page_answer(f, "Approve");
+	page_expect_prompt(f, "What to say");
+	g_assert_cmpstr(ai_minibuffer_get_input(f->minibuffer), ==, "again");
+	page_answer(f, "");
+	ai_minibuffer_cancel(f->minibuffer);
 	/* an empty comment review says nothing */
 	page_press(f, "v");
 	page_answer(f, "Comment");
 	page_answer(f, "");
 	g_assert_nonnull(strstr(f->message, "nothing to say"));
+}
+
+/* A branch that moved while its diff was read: refused, nothing is lost. */
+static void
+test_review_refused(PageFixture *f, gconstpointer data)
+{
+	static const gchar patch[] =
+		"diff --git a/one.txt b/one.txt\n--- a/one.txt\n+++ b/one.txt\n@@ -1,2 +1,2 @@\n first\n-second\n+second new\n";
+	g_autofree gchar *calls = NULL;
+
+	(void)data;
+	set_up_forge(f);
+	page_forge_answer(f, "Accept: application/vnd.github.diff", patch);
+	page_open(f, "pr", "7");
+	page_wait(f, "Comments (1)");
+	page_forge_answer(f, "repos_o_r_pulls_7", PR("7", "Add a thing", "open"));
+	page_open(f, "diff", "pr 7");
+	page_wait(f, "second new");
+	page_go(f, "second new");
+	page_until(f, (page_press(f, "c"), ai_minibuffer_get_state(f->minibuffer) == AI_MINIBUFFER_PROMPT));
+	page_answer(f, "why though?");
+	page_wait(f, "why though?");
+	page_forge_answer(f, "moved", "");
+	page_press(f, "S");
+	page_answer(f, "Request changes");
+	page_answer(f, "see below");
+	page_expect_prompt(f, "request changes on #7 at commit 1234567890");
+	page_answer(f, "Yes");
+	page_expect_prompt(f, "Read the newer changes now?");
+	g_assert_true(page_has(f, "since you looked"));
+	g_assert_true(page_has(f, "why though?"));
+	calls = page_forge_calls(f);
+	g_assert_null(strstr(calls, "REQUEST_CHANGES"));
+	page_answer(f, "Yes");
+	page_wait(f, "At commit bbbbbbbbbb");
+	page_wait(f, "why though?");
 }
 
 static void
@@ -259,6 +308,7 @@ main(int argc, char *argv[])
 	page_test_init(&argc, &argv);
 	PAGE_TEST("/tui-page/pr/list-and-one", test_list_and_one);
 	PAGE_TEST("/tui-page/pr/merge-and-review", test_merge_and_review);
+	PAGE_TEST("/tui-page/pr/review-refused", test_review_refused);
 	PAGE_TEST("/tui-page/pr/watch", test_watch);
 	PAGE_TEST("/tui-page/pr/stalled", test_stalled);
 	PAGE_TEST("/tui-page/pr/no-forge", test_no_forge);

@@ -342,6 +342,22 @@ ai_issue_base_url(const gchar *url, GError **error)
 	return g_steal_pointer(&text);
 }
 
+gboolean
+ai_issue_link_is_gone(const gchar *text, GError **error)
+{
+	g_autoptr(GUri) uri = text != NULL ? g_uri_parse(text, G_URI_FLAGS_NONE, NULL) : NULL;
+	const gchar *host = uri != NULL ? g_uri_get_host(uri) : NULL;
+
+	if (host == NULL || strstr(g_uri_get_path(uri), "/issues") == NULL ||
+	    (g_ascii_strcasecmp(host, "bitbucket.org") != 0 && g_ascii_strcasecmp(host, "www.bitbucket.org") != 0 &&
+	     g_ascii_strcasecmp(host, "api.bitbucket.org") != 0))
+		return FALSE;
+	g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+	                    "Atlassian removed Bitbucket's issue tracker and its API on 20 August 2026; "
+	                    "this issue cannot be read any more");
+	return TRUE;
+}
+
 JsonObject *
 ai_issue_object(JsonNode *node)
 {
@@ -532,6 +548,13 @@ needs(const gchar *text, const gchar *what, GError **error)
 	return FALSE;
 }
 
+/* People paste links where a key is wanted. */
+static gboolean
+needs_key(const gchar *key, GError **error)
+{
+	return needs(key, "An issue's key", error) && !ai_issue_link_is_gone(key, error);
+}
+
 /**
  * ai_issue_tracker_dup_name:
  * @self: a tracker
@@ -566,7 +589,7 @@ ai_issue_tracker_get(AiIssueTracker *self, const gchar *key, GCancellable *cance
 
 	g_return_val_if_fail(AI_IS_ISSUE_TRACKER(self), NULL);
 	iface = AI_ISSUE_TRACKER_GET_IFACE(self);
-	if (!needs(key, "An issue's key", error) || (iface->get == NULL && !unsupported(error)))
+	if (!needs_key(key, error) || (iface->get == NULL && !unsupported(error)))
 		return NULL;
 	return iface->get(self, key, cancellable, error);
 }
@@ -617,7 +640,7 @@ ai_issue_tracker_comment(AiIssueTracker *self, const gchar *key, const gchar *bo
 
 	g_return_val_if_fail(AI_IS_ISSUE_TRACKER(self), FALSE);
 	iface = AI_ISSUE_TRACKER_GET_IFACE(self);
-	if (!needs(key, "An issue's key", error) || !needs(body, "The comment", error) ||
+	if (!needs_key(key, error) || !needs(body, "The comment", error) ||
 	    (iface->comment == NULL && !unsupported(error)))
 		return FALSE;
 	return iface->comment(self, key, body, cancellable, error);
@@ -644,7 +667,7 @@ ai_issue_tracker_set_state(AiIssueTracker *self, const gchar *key, const gchar *
 
 	g_return_val_if_fail(AI_IS_ISSUE_TRACKER(self), FALSE);
 	iface = AI_ISSUE_TRACKER_GET_IFACE(self);
-	if (!needs(key, "An issue's key", error) || !needs(state, "The state", error) ||
+	if (!needs_key(key, error) || !needs(state, "The state", error) ||
 	    (iface->set_state == NULL && !unsupported(error)))
 		return FALSE;
 	return iface->set_state(self, key, state, cancellable, error);

@@ -52,6 +52,7 @@ typedef struct
 	gchar       *root;
 	AiDiff      *diff;
 	AiReview    *review;
+	gboolean     review_read;  /* kept comments are in it; adding before would lose the new one */
 	AiForgeRequest *request;
 	AiTuiLayout  layout;
 	gboolean     ignore_whitespace;
@@ -224,7 +225,7 @@ load_diff(AiTuiJob *job, GCancellable *cancellable, GError **error)
 
 		loaded->request = ai_forge_get_request(forge, (guint)turn, cancellable, error);
 		if (loaded->request != NULL)
-			loaded->diff = ai_forge_get_request_diff(forge, (guint)turn, cancellable, error);
+			loaded->diff = ai_forge_diff_request(forge, loaded->request, cancellable, error);
 	}
 	else
 	{
@@ -337,8 +338,9 @@ on_review_loaded(GObject *source, GAsyncResult *result, gpointer data)
 	    && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
 	    && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 		ai_tui_say(self, "The comments could not be read: %s", error->message);
-	if (!self->base.dead)
+	if (!self->base.dead && source == (GObject *)self->review)
 	{
+		self->review_read = TRUE;
 		/* a comment finds its lines again once they are read */
 		for (i = 0; self->diff != NULL && i < ai_review_get_n_comments(self->review); i++)
 		{
@@ -398,6 +400,7 @@ on_loaded(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
 	{
 		g_clear_object(&self->review);
 		self->review = ai_review_new(id);
+		self->review_read = FALSE;
 		ai_review_load_async(self->review, self->base.cancellable, on_review_loaded, ai_tui_ref(self));
 	}
 	else
@@ -851,6 +854,11 @@ do_comment(gpointer page)
 		edit_comment(self, row->item);
 		return;
 	}
+	if (self->review != NULL && !self->review_read)
+	{
+		ai_tui_say(self, "Your earlier comments are still being read");
+		return;
+	}
 	if (self->review == NULL || !current_spot(self, &here))
 	{
 		ai_tui_say(self, "Put the cursor on a line of a file first");
@@ -984,18 +992,8 @@ ai_tui_post_review(
 	GError             **error
 ){
 	g_autoptr(AiForge) forge = ai_forge_new(directory);
-	g_autoptr(AiForgeRequest) now = ai_forge_get_request(forge, ai_forge_request_get_number(shown), cancellable, error);
 
-	if (now == NULL)
-		return FALSE;
-	if (g_strcmp0(ai_forge_request_get_head_commit(now), ai_forge_request_get_head_commit(shown)) != 0)
-	{
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
-		            "New commits arrived: it is at %.10s now and you looked at %.10s. Nothing was posted; read it again with g.",
-		            ai_forge_request_get_head_commit(now), ai_forge_request_get_head_commit(shown));
-		return FALSE;
-	}
-	return ai_forge_review(forge, ai_forge_request_get_number(shown), event, review, cancellable, error);
+	return ai_forge_review_request(forge, shown, event, review, cancellable, error);
 }
 
 static gpointer
@@ -1006,16 +1004,31 @@ post_review(AiTuiJob *job, GCancellable *cancellable, GError **error)
 }
 
 static void
+on_read_again(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	(void)value;
+	(void)job;
+	ai_tui_set_error(page, NULL);
+	diff_load(page);
+}
+
+static void
 on_posted(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
 {
 	DiffPage *self = page;
 
 	(void)job;
 	(void)result;
-	if (error != NULL)
+	if (error == NULL)
+	{
+		ai_review_clear(self->review);
+		ai_review_set_summary(self->review, "");
+		save_review(self);
 		return;
-	ai_review_clear(self->review);
-	save_review(self);
+	}
+	/* what was written stays, and finds its lines in the newer diff */
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
+		ai_tui_confirm(self, "Read the newer changes now?\nNothing was posted. Your comments are kept.", "Yes, read them", NULL, on_read_again);
 }
 
 static void
@@ -1038,6 +1051,9 @@ on_post_summary(gpointer page, const gchar *value, AiTuiJob *job)
 	g_autofree gchar *yes = NULL;
 	AiTuiJob next = *job;
 
+	/* kept with the comments until it is posted */
+	ai_review_set_summary(self->review, value);
+	save_review(self);
 	ai_review_set_summary(review, value);
 	next.object = review;
 	question = g_strdup_printf("Publicly %s #%d at commit %.10s, with %s?", verbs[job->number2], (gint)job->number,
@@ -1054,7 +1070,8 @@ on_post_event(gpointer page, const gchar *value, AiTuiJob *job)
 	for (i = 0; i < G_N_ELEMENTS(EVENTS); i++)
 		if (strcmp(value, EVENTS[i]) == 0)
 			job->number2 = i;
-	ai_tui_ask(page, "review-summary", "What to say on the whole (may be empty):", NULL, job, on_post_summary);
+	ai_tui_ask(page, "review-summary", "What to say on the whole (may be empty):", ai_review_get_summary(((DiffPage *)page)->review), job,
+	           on_post_summary);
 }
 
 static void

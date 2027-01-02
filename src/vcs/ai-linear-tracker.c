@@ -8,7 +8,10 @@
  *
  * One GraphQL endpoint. Values travel as variables and never as part of a
  * query. An error comes with HTTP 200 and an `errors` member.
- * linear.app/developers/graphql.
+ * linear.app/developers/graphql. Queries, mutations and fields are those of
+ * packages/sdk/src/schema.graphql in Linear's own SDK, read 2027-01-01:
+ * searchIssues(term: String!, first: Int), which took the place of the
+ * deprecated issueSearch and may be asked thirty times a minute.
  */
 
 #include "vcs/ai-linear-tracker.h"

@@ -392,9 +392,12 @@ static const gchar page_forge_stub[] G_GNUC_UNUSED =
 	"{ printf '%s' \"${0##*/}\"; for a in \"$@\"; do printf ' %s' \"$a\"; last=\"$a\"; done; echo; } > \"$call\"\n"
 	"case \" $* \" in *' --input - '*|*' @- '*) cat >> \"$call\" ;; esac\n"
 	"[ -f \"$HOME/answers/stall\" ] && exec sleep 30\n"
+	"case \" $* \" in *vnd.github.diff*) cat \"$HOME/answers/Accept: application/vnd.github.diff\"; exit ;; esac\n"
 	"[ \"$1\" = login ] && last=login\n"
 	"name=$(printf '%s' \"$last\" | tr '/?&=%' '_____')\n"
 	"if [ -f \"$HOME/answers/$name.fail\" ]; then cat \"$HOME/answers/$name.fail\" >&2; exit 1; fi\n"
+	"if [ -f \"$HOME/answers/moved\" ] && [ \"$name\" = repos_o_r_pulls_7 ]; then\n"
+	"  sed 's/1234567890123456789012345678901234567890/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' \"$HOME/answers/$name\"; exit; fi\n"
 	"if [ -f \"$HOME/answers/$name\" ]; then cat \"$HOME/answers/$name\"; else echo '{\"id\":1}'; fi\n";
 
 static inline void

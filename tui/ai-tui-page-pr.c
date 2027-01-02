@@ -613,10 +613,29 @@ post_review(AiTuiJob *job, GCancellable *cancellable, GError **error)
 }
 
 static void
+on_read_again(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	(void)value;
+	(void)job;
+	ai_tui_set_error(page, NULL);
+	pr_load(page);
+}
+
+/* For a review and for a merge: both are about the commit that was read. */
+static void
+on_decided(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
+		ai_tui_confirm(page, "Read the pull request again now?\nNothing was done. What you wrote is kept.", "Yes, read it again", NULL, on_read_again);
+	else
+		reload(page, job, result, error);
+}
+
+static void
 on_review_confirmed(gpointer page, const gchar *value, AiTuiJob *job)
 {
 	(void)value;
-	ai_tui_act(page, "Posting the review", "The review is posted", job, post_review, NULL, reload);
+	ai_tui_act(page, "Posting the review", "The review is posted", job, post_review, NULL, on_decided);
 }
 
 static const gchar *const VERBS[] = { "Comment on", "Approve", "Request changes on" };
@@ -637,6 +656,9 @@ on_review_summary(gpointer page, const gchar *value, AiTuiJob *job)
 		ai_tui_say(self, "There is nothing to say in this review");
 		return;
 	}
+	/* kept with the line comments until it is posted */
+	ai_review_set_summary(self->one->review, value);
+	ai_review_save_async(self->one->review, NULL, NULL, NULL);
 	ai_review_set_summary(review, value);
 	next.object = review;
 	question = g_strdup_printf("%s #%d, publicly, at commit %.10s?\nWith %s. \"%s\"", VERBS[job->number2], (gint)job->number,
@@ -649,7 +671,8 @@ static void
 on_review_kind(gpointer page, const gchar *value, AiTuiJob *job)
 {
 	job->number2 = g_ascii_strtoll(value, NULL, 10);
-	ai_tui_ask(page, "review-summary", "What to say on the whole (may be empty):", NULL, job, on_review_summary);
+	ai_tui_ask(page, "review-summary", "What to say on the whole (may be empty):", ai_review_get_summary(((PrPage *)page)->one->review), job,
+	           on_review_summary);
 }
 
 static void
@@ -689,7 +712,7 @@ on_merge_confirmed(gpointer page, const gchar *value, AiTuiJob *job)
 	g_autofree gchar *did = g_strdup_printf("#%d is merged", (gint)job->number);
 
 	(void)value;
-	ai_tui_act(page, "Merging", did, job, merge, NULL, reload);
+	ai_tui_act(page, "Merging", did, job, merge, NULL, on_decided);
 }
 
 static void

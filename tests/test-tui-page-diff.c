@@ -124,7 +124,7 @@ test_comments(PageFixture *f, gconstpointer data)
 
 	/* one line */
 	page_go(f, "second new");
-	page_press(f, "c");
+	page_until(f, (page_press(f, "c"), ai_minibuffer_get_state(f->minibuffer) == AI_MINIBUFFER_PROMPT));
 	page_expect_prompt(f, "line 2:");
 	page_answer(f, "why new?");
 	g_assert_true(page_has(f, "why new?"));

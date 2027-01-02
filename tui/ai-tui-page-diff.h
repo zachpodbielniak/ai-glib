@@ -43,8 +43,9 @@ void
 ai_tui_diff_files(gpointer page, AiDiff *diff, AiTuiLayout layout, const gchar *key, gint file_kind, gint line_kind);
 
 /*
- * Posts a review of the pull request as it was @shown; blocks. New commits
- * since then are %G_IO_ERROR_WRONG_ETAG and nothing is posted.
+ * Posts a review of the pull request as it was @shown, which is the object
+ * that was on screen and not one fetched for this; blocks. New commits since
+ * then are %G_IO_ERROR_WRONG_ETAG and nothing is posted.
  */
 gboolean
 ai_tui_post_review(
