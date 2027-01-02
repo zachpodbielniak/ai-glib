@@ -1717,7 +1717,14 @@ export_to(AiGuiWindow *self, GFile *file, AiExportFormat format)
 	if (session == NULL)
 		return;
 	text = ai_gui_session_export(session, format);
-	bytes = text != NULL ? g_bytes_new_take(text, strlen(text)) : g_bytes_new_static("", 0);
+	/* never nothing at all: GIO's asynchronous write refuses an empty one,
+	 * and then never answers */
+	if (text == NULL || *text == '\0')
+	{
+		g_free(text);
+		text = g_strdup("\n");
+	}
+	bytes = g_bytes_new_take(text, strlen(text));
 	g_file_replace_contents_bytes_async(file, bytes, NULL, FALSE, G_FILE_CREATE_NONE, NULL, on_exported,
 		g_object_ref(self));
 }

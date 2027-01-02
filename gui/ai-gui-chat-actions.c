@@ -618,7 +618,9 @@ ACTION(act_edit_in_editor)
 	self->window = g_object_ref(window);
 	self->path = g_build_filename(g_get_user_runtime_dir(), name, NULL);
 	file = g_file_new_for_path(self->path);
-	bytes = g_bytes_new(text, strlen(text));
+	/* not nothing: GIO's asynchronous write refuses an empty one, and then
+	 * never answers */
+	bytes = text != NULL && *text != '\0' ? g_bytes_new(text, strlen(text)) : g_bytes_new_static("\n", 1);
 	g_file_replace_contents_bytes_async(file, bytes, NULL, FALSE, G_FILE_CREATE_PRIVATE, NULL, on_draft_written, self);
 }
 

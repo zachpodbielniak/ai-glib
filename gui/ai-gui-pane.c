@@ -44,6 +44,7 @@ struct _AiGuiPane
 	GtkWidget *reading;        /* in place of the composer */
 	GtkWidget *reading_text;
 	GtkWidget *take_over;
+	GtkWidget *cards_place;    /* the cards show themselves; this hides them */
 	GtkWidget *cards;          /* what it waits for, or NULL in a build without */
 	GtkWidget *strip;
 	GtkWidget *strip_title;
@@ -272,7 +273,7 @@ sync_read_only(AiGuiPane *self)
 	{
 		/* the composer has its own, and is not there now */
 		ai_gui_interaction_dock_set_owner(self->cards, reason != NULL ? G_OBJECT(self->session) : NULL);
-		gtk_widget_set_visible(self->cards, reason != NULL);
+		gtk_widget_set_visible(self->cards_place, reason != NULL);
 	}
 	gtk_widget_set_visible(self->take_over, self->session != NULL && ai_gui_session_can_take_over(self->session));
 }
@@ -579,9 +580,11 @@ ai_gui_pane_new(AiGuiWindow *window, AiGuiHub *hub)
 	if (ai_gui_interaction_dock_new != NULL && ai_gui_waiting_get_default != NULL)
 	{
 		self->cards = ai_gui_interaction_dock_new(ai_gui_waiting_get_default());
-		gtk_widget_add_css_class(self->cards, "ai-pane-composer");
-		gtk_widget_set_visible(self->cards, FALSE);
-		gtk_box_append(GTK_BOX(below), self->cards);
+		self->cards_place = adw_bin_new();
+		adw_bin_set_child(ADW_BIN(self->cards_place), self->cards);
+		gtk_widget_add_css_class(self->cards_place, "ai-pane-composer");
+		gtk_widget_set_visible(self->cards_place, FALSE);
+		gtk_box_append(GTK_BOX(below), self->cards_place);
 	}
 	self->reading = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 	gtk_widget_add_css_class(self->reading, "ai-card");
@@ -600,6 +603,7 @@ ai_gui_pane_new(AiGuiWindow *window, AiGuiHub *hub)
 	gtk_box_append(GTK_BOX(below), self->reading);
 	/* as wide as the message box it stands in for */
 	adw_clamp_set_maximum_size(ADW_CLAMP(clamp), PANE_COLUMN);
+	adw_clamp_set_tightening_threshold(ADW_CLAMP(clamp), PANE_COLUMN);
 	adw_clamp_set_child(ADW_CLAMP(clamp), below);
 	gtk_box_append(GTK_BOX(chat_page), clamp);
 	g_signal_connect(self->composer, "submit", G_CALLBACK(on_submit), self);

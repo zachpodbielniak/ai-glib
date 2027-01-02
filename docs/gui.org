@@ -107,6 +107,8 @@ Fonts, text size, zoom, compact rows, reduced motion and plain surfaces are on t
 =Ctrl+,=, or =M-x preferences= with a page: =general=, =providers=, =permissions=, =keys=, =appearance=, =notifications=, =writing=, =worktrees=, =usage=. The field at the top searches all of them. What belongs to ai-glib is written to =config.yaml=, one key at a time with everything else in the file kept, for ai-gui alone or for every program as each page says; see [[file:configuration.org][configuration]]. What belongs to the window is in =$XDG_DATA_HOME/ai-glib/gui/settings.json=. The provider page lists every writable property of the provider in use, for as long as the conversation is open.
 
 ** Without a mouse, without a screen
+[[file:screenshots/gui-narrow.png]]
+
 Every control has a name for a screen reader, a row of the list says its state in words, and prompts, messages and new requests are announced. =F6= goes through the areas and Tab through one. =make gui-smoke= fails for a button without a name or outside the window.
 
 Strings go through gettext. =make pot= writes =po/ai-gui.pot=, =make translations= compiles =po/*.po=, =make install-translations= installs them. Without any of it ai-gui is in English. Words that come from the library are not translated.
