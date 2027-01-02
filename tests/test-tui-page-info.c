@@ -326,6 +326,14 @@ test_files(PageFixture *f, gconstpointer data)
 	g_assert_false(page_has(f, "one.txt"));
 }
 
+static gboolean
+line_ends(PageFixture *f, const gchar *text)
+{
+	g_autofree gchar *line = page_line(f);
+
+	return line != NULL && g_str_has_suffix(line, text);
+}
+
 /* "at=LINE PATH": that file, open, with the cursor on the line, also past
  * where a look inside usually ends, and also one that git ignores. */
 static void
@@ -342,12 +350,12 @@ test_files_at_line(PageFixture *f, gconstpointer data)
 	vcs_write(f->directory, "noise.log", "ignored one\nignored two\n");
 	page_open(f, "files", "at=1234 src/many.txt");
 	page_wait(f, "row number 1234");
-	page_until(f, g_str_has_suffix(page_line(f), "row number 1234"));
+	page_until(f, line_ends(f, "row number 1234"));
 	page_press(f, "e");
 	g_assert_nonnull(strstr(f->suspended, "+1234 "));
 	page_open(f, "files", "at=2 noise.log");
 	page_wait(f, "ignored two");
-	page_until(f, g_str_has_suffix(page_line(f), "ignored two"));
+	page_until(f, line_ends(f, "ignored two"));
 	page_open(f, "files", "at=3 ../outside.txt");
 	page_until(f, page_has(f, "one.txt") || ((AiTuiBase *)f->page)->n_loading == 0);
 	g_assert_false(page_has(f, "outside.txt\n"));
@@ -437,7 +445,7 @@ test_every_page(PageFixture *f, gconstpointer data)
 		page_spin();
 		page_shut(f);
 	}
-	g_assert_cmpuint(i, ==, 23);
+	g_assert_cmpuint(i, ==, 24);
 }
 
 /* A program with one pane closes the page that opens another, or that puts

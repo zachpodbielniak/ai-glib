@@ -422,6 +422,10 @@ test in `tests/test-acp-client.c`:
   under `skip-permissions`, else reject; once before always), never by
   position. `cancelled` when no option fits or after `session/cancel`;
   unoffered methods get -32601.
+- **A terminal sign-in is the host's to run.** `terminal-auth` only advertises it;
+  `ai_acp_client_get_terminal_login()` gives the agent's own program with the method's
+  words, and a client shows that before it runs. The environment it gives can hold keys:
+  never in an argv, never on a screen. `/tui/asks/acp-sign-in`.
 - **Capabilities are a security decision.** `terminal` is never offered;
   `fs.readTextFile` with `client-fs`; `fs.writeTextFile` only with `client-fs`
   *and* `skip-permissions`, because an fs/ write is not preceded by a permission
@@ -1415,6 +1419,8 @@ Threads, search, usage, prices, quota, small texts. `docs/store.org`; tests
 
 A client decides nothing the library can decide and formats nothing it formats.
 
+- **A request nobody typed is a setting, off by default.** A conversation takes them with
+  `ai_conversation_apply_config()` when it is made, never one by one.
 - **Nothing in `LIB_SOURCES` links a toolkit.** `$(GTK_CFLAGS)` is in one rule of
   `rules.mk`; a daemon or an Emacs module embeds the library.
 - **An action is a row of the library's table and a handler here.** A key, `M-x`, a menu
