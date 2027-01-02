@@ -20,6 +20,7 @@ typedef enum
 {
 	MODE_JSON = 0,
 	MODE_EVENTS,
+	MODE_BAD_ID,        /* its event ids would be two header lines */
 	MODE_LEGACY,
 	MODE_LEGACY_ELSEWHERE,
 	MODE_LOGIN,
@@ -51,6 +52,8 @@ typedef struct
 	gchar             *custom;
 	gchar             *session;
 	gchar             *version;
+	guint              streams;
+	gchar             *last_id;
 } Peer;
 
 static gchar *
@@ -129,6 +132,15 @@ on_request(SoupServer *server, SoupServerMessage *msg, const char *path, GHashTa
 			soup_message_headers_set_encoding(soup_server_message_get_response_headers(msg), SOUP_ENCODING_CHUNKED);
 			soup_message_headers_replace(soup_server_message_get_response_headers(msg), "Content-Type", "text/event-stream");
 			push_event(peer, "endpoint", peer->mode == MODE_LEGACY ? "/post?s=1" : "http://127.0.0.2:9/post");
+		}
+		else if (peer->mode == MODE_BAD_ID)
+		{
+			peer->streams++;
+			g_free(peer->last_id);
+			peer->last_id = g_strdup(soup_message_headers_get_one(headers, "Last-Event-ID"));
+			respond(msg, 200, "text/event-stream",
+				"id: good\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n"
+				"id: 5\rX-Evil: 1\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n");
 		}
 		else
 		{
@@ -340,6 +352,7 @@ teardown(Fixture *f, gconstpointer data)
 	g_free(peer->custom);
 	g_free(peer->session);
 	g_free(peer->version);
+	g_free(peer->last_id);
 	g_mutex_clear(&peer->lock);
 	g_cond_clear(&peer->ready);
 }
@@ -398,6 +411,31 @@ test_streamable(Fixture *f, gconstpointer data)
 	g_mutex_lock(&f->peer.lock);
 	g_assert_cmpstr(f->peer.session, ==, "sess-1");
 	g_assert_cmpstr(f->peer.version, ==, "2025-06-18");
+	g_mutex_unlock(&f->peer.lock);
+}
+
+/* An event's id goes back in a header: one that is no header value is not
+ * kept, and is not a critical of ours either. */
+static void
+test_bad_id(Fixture *f, gconstpointer data)
+{
+	gint64 until = g_get_monotonic_time() + 15 * G_USEC_PER_SEC;
+	guint streams = 0;
+
+	(void)data;
+	configure(f, "http", NULL);
+	start(f);
+	while (streams < 2 && g_get_monotonic_time() < until)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(5000);
+		g_mutex_lock(&f->peer.lock);
+		streams = f->peer.streams;
+		g_mutex_unlock(&f->peer.lock);
+	}
+	g_assert_cmpuint(streams, >=, 2);
+	g_mutex_lock(&f->peer.lock);
+	g_assert_cmpstr(f->peer.last_id, ==, "good");
 	g_mutex_unlock(&f->peer.lock);
 }
 
@@ -559,6 +597,7 @@ main(int argc, char *argv[])
 	g_test_init(&argc, &argv, NULL);
 
 	ADD("streamable/json", MODE_JSON, test_streamable);
+	ADD("streamable/bad-event-id", MODE_BAD_ID, test_bad_id);
 	ADD("streamable/events", MODE_EVENTS, test_streamable);
 	ADD("streamable/session-lost", MODE_JSON, test_session_lost);
 	ADD("legacy", MODE_LEGACY, test_legacy);
