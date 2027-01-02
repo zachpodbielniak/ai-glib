@@ -60,7 +60,8 @@ measure(AiConversation *conversation, gsize *parts, guint *n_messages)
 
 	parts[PART_SYSTEM] = length_of(ai_conversation_get_system_prompt(conversation));
 	parts[PART_CARRIED] = length_of(ai_conversation_get_carried_context(conversation));
-	if (executor != NULL)
+	/* an executor is there without local tools too, and then nothing of it is sent */
+	if (executor != NULL && ai_conversation_get_local_tools(conversation))
 		for (l = ai_tool_executor_get_tools(executor); l != NULL; l = l->next)
 		{
 			g_autoptr(JsonNode) schema = ai_tool_get_parameters_json(l->data);

@@ -60,7 +60,7 @@ tools_build(gpointer page)
 	GList *l;
 	gint pass;
 
-	if (executor == NULL)
+	if (executor == NULL || !ai_conversation_get_local_tools(conversation))
 	{
 		ai_tui_note(self, AI_STYLE_DEFAULT, AI_IS_CLI_CLIENT(ai_conversation_get_provider(conversation))
 		            ? "The program behind this conversation has tools of its own and runs them itself."

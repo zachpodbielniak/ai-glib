@@ -451,7 +451,7 @@ main(int argc, char *argv[])
 	ai_conversation_set_working_directory(self.conversation, self.directory);
 	self.work = ai_work_session_new(self.directory);
 	self.minibuffer = ai_minibuffer_new();
-	keymap = g_object_new(AI_TYPE_KEYMAP, NULL);
+	keymap = g_object_new(AI_TYPE_KEYMAP, "frontend", AI_KEYMAP_FRONTEND_TERMINAL, NULL);
 	self.actions = ai_actions_new(self.minibuffer, keymap);
 	self.loop = g_main_loop_new(NULL, FALSE);
 	self.host.data = &self;

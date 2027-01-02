@@ -114,7 +114,7 @@ page_set_up(PageFixture *f, gconstpointer data)
 	ai_conversation_set_working_directory(f->conversation, f->directory);
 	f->work = ai_work_session_new(f->directory);
 	f->minibuffer = ai_minibuffer_new();
-	f->keymap = g_object_new(AI_TYPE_KEYMAP, NULL);
+	f->keymap = g_object_new(AI_TYPE_KEYMAP, "frontend", AI_KEYMAP_FRONTEND_TERMINAL, NULL);
 	f->actions = ai_actions_new(f->minibuffer, f->keymap);
 	f->submitted = g_ptr_array_new_with_free_func(g_free);
 	f->host.data = f;
