@@ -33,6 +33,7 @@ struct _AiClaudeClient
     AiClient parent_instance;
 
     gchar *api_version;
+    guint  cache_lifetime;
 };
 
 /*
@@ -54,6 +55,7 @@ enum
 {
     PROP_0,
     PROP_API_VERSION,
+    PROP_CACHE_LIFETIME,
     N_PROPS
 };
 
@@ -83,6 +85,9 @@ ai_claude_client_get_property(
         case PROP_API_VERSION:
             g_value_set_string(value, self->api_version);
             break;
+        case PROP_CACHE_LIFETIME:
+            g_value_set_uint(value, self->cache_lifetime);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
@@ -103,6 +108,11 @@ ai_claude_client_set_property(
         case PROP_API_VERSION:
             g_clear_pointer(&self->api_version, g_free);
             self->api_version = g_value_dup_string(value);
+            break;
+        case PROP_CACHE_LIFETIME:
+            /* The service has two; anything between is the nearer longer. */
+            self->cache_lifetime = g_value_get_uint(value) == 0 ? 0
+                : g_value_get_uint(value) <= 300 ? 300 : 3600;
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -262,6 +272,65 @@ claude_add_temperature(
 }
 
 /*
+ * {"type":"ephemeral"} is the five minutes, and "ttl":"1h" the hour.  At
+ * most four marks are allowed in a request; this makes two.
+ * https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+ */
+static JsonNode *
+claude_cache_control(AiClaudeClient *self)
+{
+	JsonObject *object = json_object_new();
+	JsonNode *node = json_node_new(JSON_NODE_OBJECT);
+
+	json_object_set_string_member(object, "type", "ephemeral");
+	if (self->cache_lifetime > 300)
+		json_object_set_string_member(object, "ttl", "1h");
+	json_node_take_object(node, object);
+	return node;
+}
+
+/*
+ * Marks the last block of @message that can carry a mark: not reasoning,
+ * and not an empty text, both of which the service refuses.  Content that
+ * is a plain string becomes the one block it stands for.
+ */
+static void
+claude_mark_message(AiClaudeClient *self, JsonObject *message)
+{
+	JsonArray *content = ai_json_get_array(message, "content");
+	const gchar *text = ai_json_get_string(message, "content", NULL);
+	guint i;
+
+	if (content == NULL)
+	{
+		JsonObject *block;
+
+		if (text == NULL || text[0] == '\0')
+			return;
+		block = json_object_new();
+		json_object_set_string_member(block, "type", "text");
+		json_object_set_string_member(block, "text", text);
+		json_object_set_member(block, "cache_control", claude_cache_control(self));
+		content = json_array_new();
+		json_array_add_object_element(content, block);
+		json_object_set_array_member(message, "content", content);
+		return;
+	}
+	for (i = json_array_get_length(content); i > 0; i--)
+	{
+		JsonObject *block = ai_json_array_get_object(content, i - 1);
+		const gchar *type = ai_json_get_string(block, "type", "");
+
+		if (block == NULL || g_str_has_suffix(type, "thinking") ||
+		    (g_str_equal(type, "text") &&
+		     ai_json_get_string(block, "text", "")[0] == '\0'))
+			continue;
+		json_object_set_member(block, "cache_control", claude_cache_control(self));
+		return;
+	}
+}
+
+/*
  * Build the JSON request body for Claude's Messages API.
  */
 static JsonNode *
@@ -277,8 +346,6 @@ ai_claude_client_build_request(
     const gchar *model;
     gboolean thinking;
     GList *l;
-
-    (void)self;
 
     model = ai_client_get_model(client);
     if (model == NULL)
@@ -299,7 +366,22 @@ ai_claude_client_build_request(
     if (system_prompt != NULL && system_prompt[0] != '\0')
     {
         json_builder_set_member_name(builder, "system");
-        json_builder_add_string_value(builder, system_prompt);
+        if (self->cache_lifetime == 0)
+            json_builder_add_string_value(builder, system_prompt);
+        else
+        {
+            /* A mark covers everything before it, and tools come first. */
+            json_builder_begin_array(builder);
+            json_builder_begin_object(builder);
+            json_builder_set_member_name(builder, "type");
+            json_builder_add_string_value(builder, "text");
+            json_builder_set_member_name(builder, "text");
+            json_builder_add_string_value(builder, system_prompt);
+            json_builder_set_member_name(builder, "cache_control");
+            json_builder_add_value(builder, claude_cache_control(self));
+            json_builder_end_object(builder);
+            json_builder_end_array(builder);
+        }
     }
 
     /* Messages */
@@ -311,6 +393,9 @@ ai_claude_client_build_request(
         AiMessage *msg = l->data;
         g_autoptr(JsonNode) msg_node = ai_message_to_json(msg);
 
+        if (l->next == NULL && self->cache_lifetime > 0 &&
+            JSON_NODE_HOLDS_OBJECT(msg_node))
+            claude_mark_message(self, json_node_get_object(msg_node));
         json_builder_add_value(builder, g_steal_pointer(&msg_node));
     }
 
@@ -327,6 +412,12 @@ ai_claude_client_build_request(
             AiTool *tool = l->data;
             g_autoptr(JsonNode) tool_node = ai_tool_to_json(tool, AI_PROVIDER_CLAUDE);
 
+            /* Without a system prompt the tools end what never changes. */
+            if (l->next == NULL && self->cache_lifetime > 0 &&
+                (system_prompt == NULL || system_prompt[0] == '\0') &&
+                JSON_NODE_HOLDS_OBJECT(tool_node))
+                json_object_set_member(json_node_get_object(tool_node),
+                                       "cache_control", claude_cache_control(self));
             json_builder_add_value(builder, g_steal_pointer(&tool_node));
         }
 
@@ -338,6 +429,34 @@ ai_claude_client_build_request(
     json_builder_end_object(builder);
 
     return json_builder_get_root(builder);
+}
+
+/*
+ * The counts of a usage object.  Anthropic's input_tokens leaves out what
+ * was read from the prompt cache and written to it, which are the two other
+ * counts; all three together are the request.
+ * https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+ * @before: (nullable): what message_start said.  message_delta repeats the
+ *   input counts only in newer API versions
+ */
+static AiUsage *
+claude_read_usage(JsonObject *object, const AiUsage *before)
+{
+	AiUsage *usage = ai_usage_new(
+		(gint)CLAMP(ai_json_get_int(object, "input_tokens",
+			before != NULL ? ai_usage_get_input_tokens(before) : 0), 0, G_MAXINT),
+		(gint)CLAMP(ai_json_get_int(object, "output_tokens", 0), 0, G_MAXINT));
+	gint64 read = ai_json_get_int(object, "cache_read_input_tokens",
+		before != NULL ? ai_usage_get_cache_read_tokens(before) : -1);
+	gint64 written = ai_json_get_int(object, "cache_creation_input_tokens",
+		before != NULL ? ai_usage_get_cache_write_tokens(before) : -1);
+
+	ai_usage_set_cache_tokens(usage, (gint)CLAMP(read, -1, G_MAXINT),
+	                          (gint)CLAMP(written, -1, G_MAXINT));
+	/* One request: what it was given and what it answered. */
+	ai_usage_set_context(usage, (gint64)ai_usage_get_input_tokens(usage)
+		+ ai_usage_get_output_tokens(usage) + MAX(read, 0) + MAX(written, 0), -1);
+	return usage;
 }
 
 /*
@@ -414,9 +533,7 @@ ai_claude_client_parse_response(
 
         if (usage_obj != NULL)
         {
-            gint input_tokens = (gint)ai_json_get_int(usage_obj, "input_tokens", 0);
-            gint output_tokens = (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
-            g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
+            g_autoptr(AiUsage) usage = claude_read_usage(usage_obj, NULL);
 
             ai_response_set_usage(response, usage);
         }
@@ -525,6 +642,28 @@ ai_claude_client_class_init(AiClaudeClientClass *klass)
                             AI_CLAUDE_API_VERSION,
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+    /**
+     * AiClaudeClient:cache-lifetime:
+     *
+     * How long, in seconds, the service keeps the start of a request so
+     * that the next one need not pay for it again: 300, which is the
+     * default, 3600, which costs more to write, or 0 to send no
+     * `cache_control` at all.  Other values become one of these.
+     *
+     * Two places are marked: the end of the tools and the system prompt,
+     * which every turn repeats, and the end of the conversation, which the
+     * next turn repeats.  A prompt below the model's minimum is not cached,
+     * and that is no error.  A server at another address that speaks this
+     * protocol and refuses the member wants 0.
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_CACHE_LIFETIME] =
+        g_param_spec_uint("cache-lifetime", "Cache lifetime",
+                          "Seconds the start of a request is cached: 0, 300 or 3600",
+                          0, 3600, 300,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
     g_object_class_install_properties(object_class, N_PROPS, properties);
 }
 
@@ -532,6 +671,7 @@ static void
 ai_claude_client_init(AiClaudeClient *self)
 {
     self->api_version = g_strdup(AI_CLAUDE_API_VERSION);
+    self->cache_lifetime = 300;
 
     /* Set default model */
     ai_client_set_model(AI_CLIENT(self), AI_CLAUDE_DEFAULT_MODEL);
@@ -1110,9 +1250,7 @@ process_stream_event(
             /* Parse initial usage if present */
             if (usage_obj != NULL)
             {
-                gint input_tokens = (gint)ai_json_get_int(usage_obj, "input_tokens", 0);
-                gint output_tokens = (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
-                g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
+                g_autoptr(AiUsage) usage = claude_read_usage(usage_obj, NULL);
 
                 ai_response_set_usage(data->response, usage);
             }
@@ -1291,21 +1429,10 @@ process_stream_event(
 
             if (usage_obj != NULL)
             {
-                gint output_tokens = (gint)ai_json_get_int(usage_obj, "output_tokens", 0);
+                g_autoptr(AiUsage) usage = claude_read_usage(usage_obj,
+                    ai_response_get_usage(stream_response(data)));
 
-                /* Get existing usage to preserve input tokens */
-                AiUsage *old_usage = ai_response_get_usage(stream_response(data));
-                gint input_tokens = 0;
-
-                if (old_usage != NULL)
-                {
-                    input_tokens = ai_usage_get_input_tokens(old_usage);
-                }
-
-                {
-                    g_autoptr(AiUsage) usage = ai_usage_new(input_tokens, output_tokens);
-                    ai_response_set_usage(data->response, usage);
-                }
+                ai_response_set_usage(data->response, usage);
             }
         }
     }
@@ -1507,7 +1634,9 @@ on_stream_ready(
 }
 
 /*
- * Build a streaming request (adds "stream": true to the request).
+ * Build a streaming request: the same one, with "stream": true.  One
+ * builder, or the cache marks of the two would part and each would miss
+ * what the other had written.
  */
 static JsonNode *
 ai_claude_client_build_stream_request(
@@ -1517,76 +1646,12 @@ ai_claude_client_build_stream_request(
     gint         max_tokens,
     GList       *tools
 ){
-    AiClaudeClient *self = AI_CLAUDE_CLIENT(client);
-    g_autoptr(JsonBuilder) builder = json_builder_new();
-    const gchar *model;
-    gboolean thinking;
-    GList *l;
+    JsonNode *request = ai_claude_client_build_request(client, messages,
+                                                       system_prompt, max_tokens,
+                                                       tools);
 
-    (void)self;
-
-    model = ai_client_get_model(client);
-    if (model == NULL)
-    {
-        model = AI_CLAUDE_DEFAULT_MODEL;
-    }
-
-    json_builder_begin_object(builder);
-
-    /* Model */
-    json_builder_set_member_name(builder, "model");
-    json_builder_add_string_value(builder, model);
-
-    /* Max tokens, and how hard to think when an effort applies */
-    thinking = claude_add_max_tokens_and_thinking(builder, client, model, max_tokens);
-
-    /* Enable streaming */
-    json_builder_set_member_name(builder, "stream");
-    json_builder_add_boolean_value(builder, TRUE);
-
-    /* System prompt */
-    if (system_prompt != NULL && system_prompt[0] != '\0')
-    {
-        json_builder_set_member_name(builder, "system");
-        json_builder_add_string_value(builder, system_prompt);
-    }
-
-    /* Messages */
-    json_builder_set_member_name(builder, "messages");
-    json_builder_begin_array(builder);
-
-    for (l = messages; l != NULL; l = l->next)
-    {
-        AiMessage *msg = l->data;
-        g_autoptr(JsonNode) msg_node = ai_message_to_json(msg);
-
-        json_builder_add_value(builder, g_steal_pointer(&msg_node));
-    }
-
-    json_builder_end_array(builder);
-
-    /* Tools */
-    if (tools != NULL)
-    {
-        json_builder_set_member_name(builder, "tools");
-        json_builder_begin_array(builder);
-
-        for (l = tools; l != NULL; l = l->next)
-        {
-            AiTool *tool = l->data;
-            g_autoptr(JsonNode) tool_node = ai_tool_to_json(tool, AI_PROVIDER_CLAUDE);
-
-            json_builder_add_value(builder, g_steal_pointer(&tool_node));
-        }
-
-        json_builder_end_array(builder);
-    }
-
-    claude_add_temperature(builder, client, model, thinking);
-
-    json_builder_end_object(builder);
-
-    return json_builder_get_root(builder);
+    json_object_set_boolean_member(json_node_get_object(request), "stream", TRUE);
+    return request;
 }
 
 static void

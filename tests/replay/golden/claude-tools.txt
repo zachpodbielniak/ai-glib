@@ -23,7 +23,7 @@ tool toolu_1 get_weather {"city":"Oslo"}
 text "Let me look."
 
 ## sent
-POST /v1/messages {"model":"claude-sonnet-5","max_tokens":1024,"stream":true,"system":"Be brief.","messages":[{"role":"user","content":"What is the weather in Oslo?"}]}
+POST /v1/messages {"model":"claude-sonnet-5","max_tokens":1024,"system":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":[{"type":"text","text":"What is the weather in Oslo?","cache_control":{"type":"ephemeral"}}]}],"stream":true}
 
 ## transcript
 > What is the weather in Oslo?
