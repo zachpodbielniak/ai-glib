@@ -43,6 +43,8 @@ if (asked != NULL)
 | =ai_thread_is_running()= | =store=, =id= | whether a process holds the thread's claim |
 | =ai_thread_launch()= | =store=, =id=, =program= | Starts the process that works through the thread's inbox, in a session of its own with its output in the thread's =log=, so it outlives the caller |
 | =ai_thread_peek()= | =store=, =id=, =now_us= | The record, corrected for what the file cannot know: a thread recorded as working whose process is gone has failed, and one with unread messages is queued |
+| =ai_thread_post()= | =store=, =id=, =kind=, =text=, =now_us= | Puts something in a thread's inbox: a message, a steer, a stop, a setting, a fresh start. An answer goes through =ai_thread_answer()= |
+| =ai_thread_post_files()= | =store=, =id=, =kind=, =text=, =files=, =now_us= | The same with files |
 | =ai_thread_remove()= | =store=, =id=, =out_notice= | Moves an idle thread to the store's trash, from where =ai_thread_store_restore()= brings it back |
 | =ai_thread_start()= | =record=, =store=, =prompt=, =program=, =now_us= | =ai_thread_start_files()= without files |
 | =ai_thread_start_files()= | =record=, =store=, =prompt=, =files=, =program=, =now_us= | Saves =record=, posts =prompt= and launches it |
