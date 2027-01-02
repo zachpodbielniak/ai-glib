@@ -1322,7 +1322,12 @@ run_context_send (RunContext *ctx)
  * this every relative path resolved against whatever directory the
  * host process happened to be in, which for an editor is wherever the
  * user last visited a file.  An absolute path is left alone, and with
- * no working directory set the behaviour is exactly as before. */
+ * no working directory set the behaviour is exactly as before.
+ *
+ * A ".." is taken out by name.  The kernel takes it after the links in
+ * front of it, so "link/../x" would be a file beside whatever the link
+ * points to, while the question about the call, and the check that it
+ * stays in the directory, are about the "x" that is written there. */
 static gchar *
 executor_resolve_path (
     AiToolExecutor  *self,
@@ -1330,6 +1335,10 @@ executor_resolve_path (
 ){
     if (path == NULL)
         path = ".";
+
+    if (strstr (path, "..") != NULL)
+        return g_canonicalize_filename (path, self != NULL
+                                        ? self->working_directory : NULL);
 
     if (self == NULL || self->working_directory == NULL
         || g_path_is_absolute (path))

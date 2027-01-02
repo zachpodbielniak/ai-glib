@@ -209,12 +209,15 @@ test_vault(void)
 
 	/* One a dead process left, past its time; and one still in it. */
 	{
-		g_autofree gchar *stale = g_build_filename(folder, "stale", NULL);
-		g_autofree gchar *fresh = g_build_filename(folder, "fresh", NULL);
+		g_autofree gchar *stale = g_build_filename(folder, "key-0123456789abcdef", NULL);
+		g_autofree gchar *fresh = g_build_filename(folder, "key-fedcba9876543210", NULL);
+		g_autofree gchar *foreign = g_build_filename(folder, "notes.txt", NULL);
 		struct utimbuf later;
 
 		g_assert_true(g_file_set_contents(stale, "old", -1, NULL));
 		g_assert_true(g_file_set_contents(fresh, "new", -1, NULL));
+		/* No vault made this: a directory may be given that has files. */
+		g_assert_true(g_file_set_contents(foreign, "mine", -1, NULL));
 		later.actime = later.modtime = time(NULL) + 600;
 		g_assert_cmpint(utime(fresh, &later), ==, 0);
 		g_assert_cmpuint(ai_secret_vault_sweep(vault), ==, 1);
@@ -223,6 +226,8 @@ test_vault(void)
 		g_clear_object(&vault);
 		g_assert_false(g_file_test(other, G_FILE_TEST_EXISTS));
 		g_assert_true(g_file_test(fresh, G_FILE_TEST_EXISTS));
+		g_assert_true(g_file_test(foreign, G_FILE_TEST_EXISTS));
+		g_unlink(foreign);
 		g_unlink(fresh);
 	}
 }

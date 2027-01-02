@@ -49,7 +49,7 @@ Every key is checked. A misspelled one is an error that names it. Only unquoted 
 Whoever can push to the repository can write this file, and pulling a branch brings theirs.
 
 - *Scripts run only once they are approved.* Show =ai_project_script_dup_command_line()=, and call =ai_project_file_approve_async()= for the person's own yes and for nothing else. =ai_project_file_spawn_async()= refuses with =G_IO_ERROR_PERMISSION_DENIED= until then.
-- *An approval is of exactly that command*: its name, arguments and directory, whether it runs by itself, and the contents of every file of the repository that an argument names. Approving =./setup.sh= approves what it says today. Any change asks again, also one between showing it and starting it. What a program reads by itself is not covered: approving =npm run dev= trusts =package.json=.
+- *An approval is of exactly that command*: its name, arguments and directory, whether it runs by itself, and the contents of every file of the repository that an argument names, of any size and through a symlink. Approving =./setup.sh= approves what it says today. Any change asks again, also one between showing it and starting it. What a program reads by itself is not covered: approving =npm run dev= trusts =package.json=.
 - Approvals are kept by repository in =$XDG_STATE_HOME/ai-glib/project-scripts/=, never in the repository, and hold for all its worktrees.
 - *There is no shell.* =$HOME=, =|= and =&&= are ordinary text. A script that needs one says so: =[sh, -c, "a && b"]=, and that is what the person sees.
 - *Permissions only get stricter.* Use =ai_project_file_limit_permission_mode(file, chosen)=, never the file's own value.

@@ -24,9 +24,11 @@
 
 #include "config.h"
 
+#include <fcntl.h>
 #include <math.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <glib/gstdio.h>
 
@@ -1068,11 +1070,54 @@ delete_database(AiThreadIndex *self)
 	}
 }
 
+/*
+ * The file as SQLite is to find it: ours alone.  SQLite would make it with
+ * the umask, and its -wal and -shm, which hold what people wrote too, get
+ * the mode the database has when they are made.
+ *
+ * One that is there is never opened here: closing it would drop the locks
+ * SQLite holds on it in this process.
+ */
+static gboolean
+make_private(const gchar *path)
+{
+	static const gchar *const suffixes[] = { "", "-wal", "-shm" };
+	gint fd = g_open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	guint i;
+
+	if (fd >= 0)
+		close(fd);
+
+	for (i = 0; i < G_N_ELEMENTS(suffixes); i++)
+	{
+		g_autofree gchar *file = g_strconcat(path, suffixes[i], NULL);
+		GStatBuf status;
+
+		if (g_lstat(file, &status) != 0)
+		{
+			if (i == 0)
+				return FALSE;
+			continue;
+		}
+
+		if (!S_ISREG(status.st_mode)
+		    || ((status.st_mode & 0077) != 0 && g_chmod(file, 0600) != 0))
+		{
+			g_debug("index: %s is not a file of ours alone", file);
+			return FALSE;
+		}
+	}
+
+	return TRUE;
+}
+
 static sqlite3 *
 open_database(const gchar *path)
 {
 	sqlite3 *db = NULL;
 
+	if (!make_private(path))
+		return NULL;
 	if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
 	        | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK)
 	{
@@ -1139,8 +1184,6 @@ ensure_open(AiThreadIndex *self)
 		    && sqlite3_exec(self->writer, "COMMIT", NULL, NULL, NULL) == SQLITE_OK
 		    && (self->reader = open_database(self->path)) != NULL)
 		{
-			if (g_chmod(self->path, 0600) != 0)
-				g_debug("index: cannot restrict %s", self->path);
 			return TRUE;
 		}
 

@@ -233,6 +233,22 @@ store(AiSecretVault *self, const gchar *value, gsize length, const gchar *label,
 	}
 }
 
+/* Whether file_name() could have made @name: anything else is not ours to
+ * wipe, in whatever directory the vault was given. */
+static gboolean
+is_secret_name(const gchar *name)
+{
+	gsize length = strlen(name);
+	gsize i;
+
+	if (length < 18 || name[length - 17] != '-')
+		return FALSE;
+	for (i = length - 16; i < length; i++)
+		if (!g_ascii_isxdigit(name[i]))
+			return FALSE;
+	return TRUE;
+}
+
 /* Remove what is past its time, or, with @own, everything this vault made. */
 static guint
 sweep(AiSecretVault *self, gboolean own)
@@ -253,6 +269,8 @@ sweep(AiSecretVault *self, gboolean own)
 		struct stat info;
 		gboolean ours;
 
+		if (!is_secret_name(name))
+			continue;
 		g_mutex_lock(&self->lock);
 		ours = own && g_hash_table_contains(self->files, name);
 		g_mutex_unlock(&self->lock);

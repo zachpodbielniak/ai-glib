@@ -2616,9 +2616,10 @@ build_app_server_stdin(AiCodexCliClient *self, gchar *prompt)
 	}
 	json_builder_set_member_name(thread, "approvalPolicy");
 	json_builder_add_string_value(thread, policy);
-	if (mode != AI_PERMISSION_MODE_DEFAULT && !self->skip_permissions)
+	if ((mode != AI_PERMISSION_MODE_DEFAULT || rpc->asks) && !self->skip_permissions)
 	{
-		/* Said both ways: a resumed thread remembers the last one. */
+		/* Said both ways: a resumed thread remembers the last one, and
+		 * one that was in auto would go on deciding for the person. */
 		json_builder_set_member_name(thread, "approvalsReviewer");
 		json_builder_add_string_value(thread,
 			mode == AI_PERMISSION_MODE_AUTO ? "auto_review" : "user");
@@ -3147,10 +3148,32 @@ codex_ask_options(AiInteraction *interaction, gboolean session, gboolean feedbac
 			AI_INTERACTION_CHOICE_DENY_FEEDBACK, "Deny and say why", NULL);
 }
 
+/* One file of a patch: where, what happens to it, and the text of it.  A
+ * file that is moved is two, or the one it lands on would not be seen. */
+static void
+codex_ask_change(
+	GString     *paths,
+	GString     *diff,
+	const gchar *path,
+	const gchar *kind,
+	const gchar *moved_to,
+	const gchar *text
+){
+	g_string_append_printf(paths, "%s%s", paths->len > 0 ? "\n" : "", path);
+	if (moved_to != NULL)
+		g_string_append_printf(paths, "\n%s", moved_to);
+	g_string_append_printf(diff, "--- %s%s%s%s%s%s\n%s\n", path,
+	                       kind != NULL ? " (" : "", kind != NULL ? kind : "",
+	                       kind != NULL ? ")" : "",
+	                       moved_to != NULL ? ", moved to " : "",
+	                       moved_to != NULL ? moved_to : "", text);
+}
+
 /* The files of a fileChange item, and their diffs, for somebody to read. */
 static void
 codex_ask_changes(AiInteraction *interaction, JsonObject *item)
 {
+	gboolean nameless = FALSE;
 	JsonArray *changes = ai_json_get_array(item, "changes");
 	g_autoptr(GString) paths = g_string_new(NULL);
 	g_autoptr(GString) diff = g_string_new(NULL);
@@ -3160,18 +3183,23 @@ codex_ask_changes(AiInteraction *interaction, JsonObject *item)
 	{
 		JsonObject *change = ai_json_array_get_object(changes, i);
 		const gchar *path = ai_json_get_string(change, "path", NULL);
+		JsonObject *kind = ai_json_get_object(change, "kind");
 
 		if (path == NULL)
+		{
+			nameless = TRUE;
 			continue;
-		g_string_append_printf(paths, "%s%s", paths->len > 0 ? "\n" : "", path);
-		g_string_append_printf(diff, "--- %s\n%s\n", path,
-		                       ai_json_get_string(change, "diff", ""));
+		}
+		codex_ask_change(paths, diff, path,
+			ai_json_get_string(kind, "type", ai_json_get_string(change, "kind", NULL)),
+			ai_json_get_string(kind, "move_path", ai_json_get_string(kind, "movePath", NULL)),
+			ai_json_get_string(change, "diff", ""));
 	}
 	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TARGET, paths->str);
 	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DIFF, diff->str);
 
 	/* A change whose files we cannot name is not one to remember. */
-	if (paths->len == 0)
+	if (paths->len == 0 || nameless)
 		ai_interaction_set_unrepeatable_internal(interaction);
 }
 
@@ -3190,10 +3218,8 @@ codex_ask_legacy_changes(AiInteraction *interaction, JsonObject *changes)
 		const gchar *text = ai_json_get_string(change, "unified_diff",
 			ai_json_get_string(change, "content", ""));
 
-		g_string_append_printf(paths, "%s%s", paths->len > 0 ? "\n" : "",
-		                       (const gchar *)l->data);
-		g_string_append_printf(diff, "--- %s (%s)\n%s\n", (const gchar *)l->data,
-		                       ai_json_get_string(change, "type", "?"), text);
+		codex_ask_change(paths, diff, l->data, ai_json_get_string(change, "type", "?"),
+		                 ai_json_get_string(change, "move_path", NULL), text);
 	}
 	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TARGET, paths->str);
 	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DIFF, diff->str);

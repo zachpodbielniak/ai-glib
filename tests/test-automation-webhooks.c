@@ -282,6 +282,88 @@ test_dedupe_and_filters(Fixture *f, gconstpointer data)
 	g_assert_cmpstr(f->heard->str, ==, "accepted;duplicate;accepted;");
 }
 
+/* The signature is of the body: the delivery's name can be anybody's. */
+static void
+test_replay(Fixture *f, gconstpointer data)
+{
+	const gchar      *body = "{\"id\":1}";
+	g_autofree gchar *good = sign(data, body);
+	const gchar      *first[] = { "X-Hub-Signature-256", good, "X-GitHub-Delivery", "d-1", NULL };
+	const gchar      *again[] = { "X-Hub-Signature-256", good, "X-GitHub-Delivery", "d-2", NULL };
+
+	g_assert_cmpuint(deliver(f, body, first), ==, 202);
+	g_assert_cmpuint(deliver(f, body, again), ==, 200);
+	g_assert_cmpuint(deliver(f, body, first), ==, 200);
+	g_assert_cmpstr(f->heard->str, ==, "accepted;duplicate;duplicate;");
+}
+
+typedef struct
+{
+	GSocketConnection *connection;
+	gchar              buffer[256];
+	gboolean           over;
+} Slow;
+
+static void
+on_slow_read(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	Slow  *slow = user_data;
+	gssize got = g_input_stream_read_finish(G_INPUT_STREAM(source), result, NULL);
+
+	if (got <= 0)
+		slow->over = TRUE;
+	else
+		g_input_stream_read_async(G_INPUT_STREAM(source), slow->buffer, sizeof slow->buffer, 0, NULL,
+		                          on_slow_read, slow);
+}
+
+/* One that says nothing, one that stops in its headers, one in its body. */
+static void
+test_slow_sender(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *body = g_strdup_printf(
+		"POST /hook/%s HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{", f->token);
+	const gchar             *said[] = { "", "POST /hook/x HTTP/1.1\r\nHost:", body };
+	g_autoptr(GSocketClient) client = g_socket_client_new();
+	Slow                     slow[G_N_ELEMENTS(said)];
+	gint64                   until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	gboolean                 waiting = TRUE;
+	guint                    i;
+
+	(void)data;
+	ai_webhooks_set_read_ms(f->server, 200);
+
+	for (i = 0; i < G_N_ELEMENTS(said); i++)
+	{
+		g_autoptr(GError) error = NULL;
+
+		slow[i].over = FALSE;
+		slow[i].connection = g_socket_client_connect_to_host(client, "127.0.0.1",
+			(guint16)ai_webhooks_get_port(f->server), NULL, &error);
+		g_assert_no_error(error);
+		g_assert_true(g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(slow[i].connection)),
+			said[i], strlen(said[i]), NULL, NULL, NULL));
+		g_input_stream_read_async(g_io_stream_get_input_stream(G_IO_STREAM(slow[i].connection)),
+			slow[i].buffer, sizeof slow[i].buffer, 0, NULL, on_slow_read, &slow[i]);
+	}
+
+	while (waiting && g_get_monotonic_time() < until)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+		waiting = !slow[0].over || !slow[1].over || !slow[2].over;
+	}
+
+	g_assert_false(waiting);
+
+	for (i = 0; i < G_N_ELEMENTS(said); i++)
+		g_object_unref(slow[i].connection);
+
+	/* It still serves, and nothing of it started a run. */
+	g_assert_null(waiting_prompt(f));
+	g_assert_cmpuint(deliver(f, "{}", NULL), ==, 202);
+}
+
 static void
 test_rate_and_pause(Fixture *f, gconstpointer data)
 {
@@ -428,6 +510,8 @@ main(int argc, char **argv)
 	ADD("signature", SECRET, test_signature);
 	ADD("strangers", NULL, test_strangers);
 	ADD("dedupe-and-filters", NULL, test_dedupe_and_filters);
+	ADD("replay", SECRET, test_replay);
+	ADD("slow-sender", NULL, test_slow_sender);
 	ADD("rate-and-pause", NULL, test_rate_and_pause);
 	ADD("beyond-loopback", NULL, test_beyond_loopback);
 	ADD("loop-keeps-running", NULL, test_loop_keeps_running);

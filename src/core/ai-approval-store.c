@@ -54,7 +54,8 @@ struct _AiApprovalRule
 	gchar              *value;
 	gchar              *cwd;       /* a command's directory */
 	gchar              *definition; /* a whole tool's: its digest */
-	gchar              *real;      /* where a path led when it was allowed */
+	gchar              *real;      /* where the file, or a command's directory,
+	                                * led when it was asked about */
 	gint64              created;
 };
 
@@ -248,6 +249,9 @@ ai_approval_rule_new_for_interaction(
 	self->kind = kind;
 	self->value = g_strdup(value);
 	self->cwd = kind == AI_APPROVAL_RULE_COMMAND ? g_strdup(cwd) : NULL;
+	/* As it was looked up for the question, if it has been: what a link
+	 * points to by the time of the answer is not what was asked about. */
+	self->real = g_strdup(ai_interaction_real_internal(interaction));
 	self->definition = kind == AI_APPROVAL_RULE_TOOL
 		? g_strdup(ai_interaction_definition_internal(interaction)) : NULL;
 	self->created = g_get_real_time() / G_USEC_PER_SEC;
@@ -462,9 +466,23 @@ ai_approval_path_is_beneath_internal(
 	g_autofree gchar *real = approval_real_path(folded);
 	g_autofree gchar *root = approval_real_path(directory);
 	gsize length = root != NULL ? strlen(root) : 0;
+	g_auto(GStrv) parts = real != NULL ? g_strsplit(real, "/", -1) : NULL;
+	guint i;
+
+	/* What git runs by itself, or reads what to run from. */
+	for (i = 0; parts != NULL && parts[i] != NULL; i++)
+		if (g_ascii_strcasecmp(parts[i], ".git") == 0)
+			return FALSE;
 
 	return real != NULL && root != NULL && length > 1 &&
 	       strncmp(real, root, length) == 0 && real[length] == '/';
+}
+
+/* The place a rule depends on: its file, or the directory it runs in. */
+static const gchar *
+approval_rule_place(AiApprovalRule *rule)
+{
+	return rule->kind == AI_APPROVAL_RULE_PATH ? rule->value : rule->cwd;
 }
 
 /* Whether @held was given for what @asked is, which has just been derived. */
@@ -479,7 +497,7 @@ approval_rule_covers(AiApprovalRule *held, AiApprovalRule *asked)
 	       g_strcmp0(held->cwd, asked->cwd) == 0 &&
 	       (held->kind != AI_APPROVAL_RULE_TOOL || held->definition != NULL) &&
 	       g_strcmp0(held->definition, asked->definition) == 0 &&
-	       (held->kind != AI_APPROVAL_RULE_PATH ||
+	       (held->kind == AI_APPROVAL_RULE_TOOL ||
 	        (held->real != NULL && asked->real != NULL &&
 	         g_str_equal(held->real, asked->real)));
 }
@@ -830,16 +848,15 @@ ai_approval_store_add(
 	g_return_val_if_fail(AI_IS_APPROVAL_STORE(self), FALSE);
 	g_return_val_if_fail(AI_IS_APPROVAL_RULE(rule), FALSE);
 
-	if (rule->kind == AI_APPROVAL_RULE_PATH && rule->real == NULL)
+	if (rule->kind != AI_APPROVAL_RULE_TOOL && rule->real == NULL)
+		rule->real = approval_real_path(approval_rule_place(rule));
+	if (rule->kind != AI_APPROVAL_RULE_TOOL &&
+	    (rule->real == NULL || *rule->real == '\0'))
 	{
-		rule->real = approval_real_path(rule->value);
-		if (rule->real == NULL)
-		{
-			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			            "%s was not remembered: it is a link to nowhere",
-			            rule->value);
-			return FALSE;
-		}
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "%s was not remembered: it is a link to nowhere",
+		            approval_rule_place(rule));
+		return FALSE;
 	}
 
 	if (self->path == NULL)
@@ -913,8 +930,12 @@ ai_approval_store_match(
 	asked = ai_approval_rule_new_for_interaction(interaction, project);
 	if (asked == NULL)
 		return NULL;
-	if (asked->kind == AI_APPROVAL_RULE_PATH)
-		asked->real = approval_real_path(asked->value);
+	if (asked->kind != AI_APPROVAL_RULE_TOOL)
+	{
+		g_free(asked->real);
+		asked->real = approval_real_path(approval_rule_place(asked));
+		ai_interaction_set_real_internal(interaction, asked->real);
+	}
 
 	rules = approval_snapshot(self, error);
 	for (i = 0; rules != NULL && i < rules->len; i++)
