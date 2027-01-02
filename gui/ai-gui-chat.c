@@ -23,6 +23,7 @@
 #include "ai-gui-minimap.h"
 #include "ai-gui-panel.h"
 #include "ai-gui-preview.h"
+#include "ai-gui-html.h"
 #include "ai-gui-style.h"
 #include "ai-gui-voice.h"
 
@@ -1652,6 +1653,35 @@ on_jump_turn(
 	ai_gui_chat_view_move_turn(user_data, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "ai-delta")));
 }
 
+/* A page belongs to a call that was just made, so it is near the end.  The
+ * group is opened: a page nobody can see is there was not shown.  Only its
+ * card is: the page itself waits for a click. */
+static void
+on_page_came(
+	GObject     *owner,
+	const gchar *tool_use_id
+){
+	AiGuiChatView *self = AI_GUI_CHAT_VIEW(owner);
+	guint n = self->transcript != NULL ? ai_transcript_get_n_blocks(self->transcript) : 0;
+	guint i;
+	guint c;
+
+	for (i = n; i > 0 && n - i < 200; i--)
+	{
+		AiViewBlock *block = ai_transcript_get_block(self->transcript, i - 1);
+
+		if (!AI_IS_VIEW_TOOL_BLOCK(block))
+			continue;
+		for (c = 0; c < ai_view_tool_block_get_n_calls(AI_VIEW_TOOL_BLOCK(block)); c++)
+			if (g_strcmp0(ai_tool_call_get_id(ai_view_tool_block_get_call(AI_VIEW_TOOL_BLOCK(block), c)), tool_use_id) == 0)
+			{
+				ai_view_block_set_expanded(block, TRUE);
+				ai_view_block_changed(block);
+				return;
+			}
+	}
+}
+
 static void
 ai_gui_chat_view_init(AiGuiChatView *self)
 {
@@ -1806,6 +1836,7 @@ ai_gui_chat_view_init(AiGuiChatView *self)
 	gtk_popover_set_has_arrow(GTK_POPOVER(self->menu), FALSE);
 	gtk_widget_set_halign(self->menu, GTK_ALIGN_START);
 	gtk_widget_set_parent(self->menu, GTK_WIDGET(self));
+	ai_gui_html_listen(G_OBJECT(self), on_page_came);
 }
 
 GtkWidget *

@@ -21,6 +21,25 @@ G_BEGIN_DECLS
 void
 ai_gui_html_watch(AiToolExecutor *executor);
 
+/* A page came, for the call @tool_use_id: often after the call's row was
+ * drawn. */
+typedef void (*AiGuiHtmlFunc)(
+	GObject     *owner,
+	const gchar *tool_use_id
+);
+
+/* @func is called for every page until @owner is gone. */
+void
+ai_gui_html_listen(
+	GObject       *owner,
+	AiGuiHtmlFunc  func
+);
+
+/* MCP Apps of @tools, where a page can be shown.  Before they are started:
+ * a server is told then whether this program shows any. */
+void
+ai_gui_html_watch_servers(AiMcpTools *tools);
+
 /* A server's page for a tool call (AiMcpTools::app-ready). */
 void
 ai_gui_html_offer_app(AiMcpApp *app);

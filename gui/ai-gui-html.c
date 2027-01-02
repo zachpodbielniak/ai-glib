@@ -69,6 +69,54 @@ page_for(const gchar *id)
 	return page;
 }
 
+typedef struct
+{
+	GWeakRef      owner;
+	AiGuiHtmlFunc func;
+} Listener;
+
+static GPtrArray *listeners;
+
+static void
+listener_free(gpointer data)
+{
+	Listener *listener = data;
+
+	g_weak_ref_clear(&listener->owner);
+	g_free(listener);
+}
+
+void
+ai_gui_html_listen(
+	GObject       *owner,
+	AiGuiHtmlFunc  func
+){
+	Listener *listener = g_new0(Listener, 1);
+
+	if (listeners == NULL)
+		listeners = g_ptr_array_new_with_free_func(listener_free);
+	g_weak_ref_init(&listener->owner, owner);
+	listener->func = func;
+	g_ptr_array_add(listeners, listener);
+}
+
+static void
+page_came(const gchar *id)
+{
+	guint i;
+
+	for (i = listeners != NULL ? listeners->len : 0; i > 0; i--)
+	{
+		Listener *listener = g_ptr_array_index(listeners, i - 1);
+		g_autoptr(GObject) owner = g_weak_ref_get(&listener->owner);
+
+		if (owner == NULL)
+			g_ptr_array_remove_index(listeners, i - 1);
+		else
+			listener->func(owner, id);
+	}
+}
+
 static void
 on_rendered(
 	AiHtmlRender *render,
@@ -82,6 +130,7 @@ on_rendered(
 	page = page_for(tool_use_id);
 	g_clear_pointer(&page->render, ai_html_render_unref);
 	page->render = ai_html_render_ref(render);
+	page_came(tool_use_id);
 }
 
 gboolean
@@ -117,6 +166,28 @@ ai_gui_html_offer_app(AiMcpApp *app)
 		return;
 	page = page_for(ai_mcp_app_get_tool_use_id(app));
 	g_set_object(&page->app, app);
+	page_came(ai_mcp_app_get_tool_use_id(app));
+}
+
+static void
+on_app_ready(
+	AiMcpTools *tools,
+	AiMcpApp   *app,
+	gpointer    user_data
+){
+	ai_gui_html_offer_app(app);
+}
+
+void
+ai_gui_html_watch_servers(AiMcpTools *tools)
+{
+	g_return_if_fail(AI_IS_MCP_TOOLS(tools));
+
+	if (!ai_gui_html_available() || g_object_get_data(G_OBJECT(tools), "ai-gui-html") != NULL)
+		return;
+	g_object_set_data(G_OBJECT(tools), "ai-gui-html", tools);
+	g_object_set(tools, "enable-apps", TRUE, NULL);
+	g_signal_connect(tools, "app-ready", G_CALLBACK(on_app_ready), NULL);
 }
 
 /* ================================================================

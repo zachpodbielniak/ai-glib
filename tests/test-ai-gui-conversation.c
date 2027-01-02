@@ -1290,10 +1290,21 @@ test_page(Fixture *f, gconstpointer data)
 	link = ai_mcp_link_new(io, config, on_poke, NULL, NULL);
 	app = ai_mcp_app_new_internal(link, "chart", "page1", "ui://chart", "{}", "{}", 1000, document);
 	g_signal_connect(app, "send-message", G_CALLBACK(on_said), said);
-	ai_gui_html_offer_app(app);
+	/* the call is there and drawn, closed, before its page comes */
 	add_call(tools, "page1", "chart", "{}", "drawn", FALSE);
-	ai_view_block_set_expanded(tools, TRUE);
 	add(f, tools, 0, 0);
+	spin(200);
+	g_assert_null(button(f->window, "Open the page"));
+	{
+		g_autoptr(AiMcpTools) servers = ai_mcp_tools_new(".");
+		gboolean apps = FALSE;
+
+		/* as a session does it: told before they start, then offered */
+		ai_gui_html_watch_servers(servers);
+		g_object_get(servers, "enable-apps", &apps, NULL);
+		g_assert_true(apps);
+		g_signal_emit_by_name(servers, "app-ready", app);
+	}
 	UNTIL(button(f->window, "Open the page") != NULL);
 	press(f->window, "Open the page");
 	UNTIL(said->len > 0);                        /* it came up, and its hello was answered */
