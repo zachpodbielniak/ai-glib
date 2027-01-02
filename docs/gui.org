@@ -115,7 +115,7 @@ Fonts, text size, zoom, compact rows, reduced motion and plain surfaces are on t
 
 Every control has a name for a screen reader, a row of the list says its state in words, and prompts, messages and new requests are announced. =F6= goes through the areas and Tab through one. =make gui-smoke= fails for a button without a name or outside the window.
 
-Strings go through gettext. =make pot= writes =po/ai-gui.pot=, =make translations= compiles =po/*.po=, =make install-translations= installs them. Without any of it ai-gui is in English. Words that come from the library are not translated.
+Strings go through gettext. =make pot= writes =po/ai-gui.pot=, =make translations= compiles =po/*.po=, =make install-translations= installs them. Without any of it ai-gui is in English. =make test= fails on a call that draws a bare string (=tests/check-gui-strings.py=); words in a static table are =N_()= there and =_()= where they are drawn. Words that come from the library are not translated.
 
 ** Account quota
 

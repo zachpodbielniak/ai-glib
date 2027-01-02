@@ -16,6 +16,7 @@
 
 #include "ai-gui-content.h"
 #include "ai-gui-draft.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-interaction.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-panel.h"
@@ -438,7 +439,7 @@ option_words(
 
 	if (rule == NULL && (!lasts || g_utf8_strlen(label, -1) <= OPTION_SHORT))
 		return label;
-	return choice == AI_INTERACTION_CHOICE_ALLOW_SESSION ? "For this session" : "Always in this project";
+	return choice == AI_INTERACTION_CHOICE_ALLOW_SESSION ? _("For this session") : _("Always in this project");
 }
 
 /*
@@ -470,7 +471,7 @@ build_lasting(
 		if (kept != NULL)
 		{
 			/* One request has one rule: the two differ in how long. */
-			g_string_append_printf(names, "%s\xe2\x80\x9c%s\xe2\x80\x9d", n_names > 0 ? " and " : "",
+			g_string_append_printf(names, "%s\xe2\x80\x9c%s\xe2\x80\x9d", n_names > 0 ? _(" and ") : "",
 				option_words(self->current, i, choice, label));
 			n_names++;
 			g_set_object(&rule, kept);
@@ -478,9 +479,9 @@ build_lasting(
 		}
 		{
 			g_autofree gchar *words = g_strdup_printf(
-				"\xe2\x80\x9c%s\xe2\x80\x9d is the answer %s offers, in its own words. It remembers that by itself and "
-				"decides what it covers, which can be more than this request.",
-				label, source != NULL ? source : "the agent");
+				_("\xe2\x80\x9c%s\xe2\x80\x9d is the answer %s offers, in its own words. It remembers that by itself and "
+				"decides what it covers, which can be more than this request."),
+				label, source != NULL ? source : _("the agent"));
 
 			add_label(box, words, "ai-ask-lasting", FALSE);
 		}
@@ -494,16 +495,16 @@ build_lasting(
 		switch (ai_approval_rule_get_kind(rule))
 		{
 			case AI_APPROVAL_RULE_COMMAND:
-				words = g_strdup_printf("%s: this exact command, in %s, and no other", names->str,
+				words = g_strdup_printf(_("%s: this exact command, in %s, and no other"), names->str,
 					ai_approval_rule_get_cwd(rule));
 				break;
 			case AI_APPROVAL_RULE_PATH:
-				words = g_strdup_printf("%s: %s on this file, and on no other", names->str,
+				words = g_strdup_printf(_("%s: %s on this file, and on no other"), names->str,
 					ai_approval_rule_get_tool(rule));
 				break;
 			case AI_APPROVAL_RULE_TOOL:
 			default:
-				words = g_strdup_printf("%s: every use of this tool in this project, whatever it is given", names->str);
+				words = g_strdup_printf(_("%s: every use of this tool in this project, whatever it is given"), names->str);
 				break;
 		}
 		add_label(box, words, "ai-ask-lasting", FALSE);
@@ -540,7 +541,7 @@ build_options_of(
 		g_object_set_data(G_OBJECT(button), "ai-choice", GINT_TO_POINTER(choice));
 		if (choice_key(choice) != NULL)
 		{
-			g_autofree gchar *tip = g_strdup_printf("%s (%s, with the keyboard in here)", label, choice_key(choice));
+			g_autofree gchar *tip = g_strdup_printf(_("%s (%s, with the keyboard in here)"), label, choice_key(choice));
 
 			gtk_widget_set_tooltip_text(button, tip);
 		}
@@ -557,12 +558,12 @@ build_options(
 
 	self->words_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	self->words = gtk_entry_new();
-	gtk_entry_set_placeholder_text(GTK_ENTRY(self->words), "What to do instead");
+	gtk_entry_set_placeholder_text(GTK_ENTRY(self->words), _("What to do instead"));
 	gtk_widget_set_hexpand(self->words, TRUE);
 	g_signal_connect(self->words, "activate", G_CALLBACK(on_words_entered), self);
 	gtk_box_append(GTK_BOX(self->words_row), self->words);
 	{
-		GtkWidget *button = gtk_button_new_with_label("Refuse, and say so");
+		GtkWidget *button = gtk_button_new_with_label(_("Refuse, and say so"));
 
 		gtk_widget_add_css_class(button, "ai-answer");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_words_entered), self);
@@ -617,7 +618,7 @@ build_permission(
 	}
 	if (cwd != NULL && *cwd != '\0')
 	{
-		g_autofree gchar *words = g_strdup_printf("in %s", cwd);
+		g_autofree gchar *words = g_strdup_printf(_("in %s"), cwd);
 
 		add_label(box, words, "ai-caption", FALSE);
 	}
@@ -714,7 +715,7 @@ build_questions(
 		if (text != NULL && *text != '\0')
 			add_label(box, text, "ai-ask-question", FALSE);
 		if (field->multiple && n > 1)
-			add_label(box, "As many as apply", "ai-caption", FALSE);
+			add_label(box, _("As many as apply"), "ai-caption", FALSE);
 		for (j = 0; j < n; j++)
 		{
 			const gchar *label = NULL;
@@ -729,11 +730,11 @@ build_questions(
 
 			field->entry = secret ? gtk_password_entry_new() : gtk_entry_new();
 			if (!secret)
-				gtk_entry_set_placeholder_text(GTK_ENTRY(field->entry), n > 0 ? "Something else" : "Your answer");
+				gtk_entry_set_placeholder_text(GTK_ENTRY(field->entry), n > 0 ? _("Something else") : _("Your answer"));
 			else
 				gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(field->entry), TRUE);
 			gtk_accessible_update_property(GTK_ACCESSIBLE(field->entry), GTK_ACCESSIBLE_PROPERTY_LABEL,
-				text != NULL ? text : "Your answer", -1);
+				text != NULL ? text : _("Your answer"), -1);
 			gtk_widget_set_hexpand(field->entry, TRUE);
 			gtk_box_append(GTK_BOX(row), field->entry);
 			if (!secret)
@@ -741,7 +742,7 @@ build_questions(
 				GtkWidget *button = gtk_button_new_from_icon_name("mail-attachment-symbolic");
 
 				gtk_widget_add_css_class(button, "flat");
-				gtk_widget_set_tooltip_text(button, "Name a file");
+				gtk_widget_set_tooltip_text(button, _("Name a file"));
 				g_signal_connect(button, "clicked", G_CALLBACK(on_choose_file), field->entry);
 				gtk_box_append(GTK_BOX(row), button);
 			}
@@ -892,7 +893,7 @@ build_form(
 		field->required = array_has(required, name);
 		field->checks = g_ptr_array_new();
 		g_ptr_array_add(self->fields, field);
-		words = g_strdup_printf("%s%s", title != NULL ? title : name, field->required ? "" : " (optional)");
+		words = g_strdup_printf("%s%s", title != NULL ? title : name, field->required ? "" : _(" (optional)"));
 		add_label(box, words, "ai-ask-question", FALSE);
 		if (description != NULL)
 			add_label(box, description, "ai-caption", FALSE);
@@ -980,7 +981,7 @@ dock_sync_who(AiGuiInteractionDock *self)
 
 	if (agent != NULL)
 		g_string_append_printf(who, "%s, ", agent);
-	g_string_append(who, source != NULL && g_strcmp0(source, "local") != 0 ? source : "a tool of this program");
+	g_string_append(who, source != NULL && g_strcmp0(source, "local") != 0 ? source : _("a tool of this program"));
 	if (n > 1)
 		g_string_append_printf(who, " \xc2\xb7 1 of %u", n);
 	gtk_label_set_text(GTK_LABEL(self->who), who->str);
@@ -1024,7 +1025,7 @@ dock_build(AiGuiInteractionDock *self)
 	/* From another conversation: said first, and how to get there. */
 	if (owner != NULL && owner != self->owner)
 	{
-		g_autofree gchar *words = g_strdup_printf("In another conversation: %s",
+		g_autofree gchar *words = g_strdup_printf(_("In another conversation: %s"),
 			AI_GUI_IS_SESSION(owner) ? ai_gui_session_get_title(AI_GUI_SESSION(owner))
 				: g_object_get_data(owner, "ai-title") != NULL
 					? (const gchar *)g_object_get_data(owner, "ai-title") : "unnamed");
@@ -1034,7 +1035,7 @@ dock_build(AiGuiInteractionDock *self)
 		gtk_widget_add_css_class(button, "flat");
 		gtk_widget_add_css_class(button, "ai-more");
 		gtk_widget_set_halign(button, GTK_ALIGN_START);
-		gtk_widget_set_tooltip_text(button, "Go to it");
+		gtk_widget_set_tooltip_text(button, _("Go to it"));
 		g_signal_connect(button, "clicked", G_CALLBACK(on_show_owner), self);
 		gtk_box_append(GTK_BOX(box), button);
 	}
@@ -1070,7 +1071,7 @@ dock_build(AiGuiInteractionDock *self)
 			{
 				add_label(box, url, "ai-ask-target", TRUE);
 				if (ai_gui_content_link_kind(url) == AI_GUI_LINK_WEB)
-					add_button(bar, "Open this page", G_CALLBACK(on_open_page), self);
+					add_button(bar, _("Open this page"), G_CALLBACK(on_open_page), self);
 			}
 			else
 			{
@@ -1078,9 +1079,9 @@ dock_build(AiGuiInteractionDock *self)
 
 				build_form(self, body);
 				add_scrolled(box, body, 420, "ai-ask-body");
-				add_button(bar, "Answer", G_CALLBACK(on_submit), self);
+				add_button(bar, _("Answer"), G_CALLBACK(on_submit), self);
 			}
-			button = add_button(bar, "Decline", G_CALLBACK(on_option), self);
+			button = add_button(bar, _("Decline"), G_CALLBACK(on_option), self);
 			g_object_set_data(G_OBJECT(button), "ai-choice", GINT_TO_POINTER(AI_INTERACTION_CHOICE_DENY));
 			break;
 		}
@@ -1092,14 +1093,14 @@ dock_build(AiGuiInteractionDock *self)
 
 			build_questions(self, body);
 			add_scrolled(box, body, 420, "ai-ask-body");
-			add_button(bar, "Answer", G_CALLBACK(on_submit), self);
-			button = add_button(bar, "Do not answer", G_CALLBACK(on_option), self);
+			add_button(bar, _("Answer"), G_CALLBACK(on_submit), self);
+			button = add_button(bar, _("Do not answer"), G_CALLBACK(on_option), self);
 			g_object_set_data(G_OBJECT(button), "ai-choice", GINT_TO_POINTER(AI_INTERACTION_CHOICE_DENY));
 			break;
 		}
 	}
-	button = add_button(bar, "Stop", G_CALLBACK(on_stop_all), self);
-	gtk_widget_set_tooltip_text(button, "Refuse this and end the turn");
+	button = add_button(bar, _("Stop"), G_CALLBACK(on_stop_all), self);
+	gtk_widget_set_tooltip_text(button, _("Refuse this and end the turn"));
 
 	self->problem = gtk_label_new(NULL);
 	gtk_label_set_wrap(GTK_LABEL(self->problem), TRUE);
@@ -1201,7 +1202,7 @@ ai_gui_interaction_dock_answer(
 
 	if (self->current == NULL)
 	{
-		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, "Nothing is waiting for you.");
+		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, _("Nothing is waiting for you."));
 		return;
 	}
 	if (answer == AI_GUI_ANSWER_DENY)
@@ -1223,7 +1224,7 @@ ai_gui_interaction_dock_answer(
 		return;
 	}
 	g_signal_emit(self, signals[SIGNAL_NOTICE], 0, answer == AI_GUI_ANSWER_ALWAYS
-		? "This cannot be allowed for good: it is asked about each time." : "This cannot be allowed with one key.");
+		? _("This cannot be allowed for good: it is asked about each time.") : _("This cannot be allowed with one key."));
 }
 
 void

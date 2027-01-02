@@ -815,7 +815,7 @@ $(OUTDIR)/tests/test-thread-cli: $(BIN_BINARIES)
 # The same checks as `test`, with the binaries side by side.  The GIR check
 # comes after them: it relinks the library they load.
 .PHONY: test-parallel
-test-parallel: check-headers check-http-constructors check-docs $(TEST_BINARIES) $(BIN_BINARIES)
+test-parallel: check-headers check-http-constructors check-gui-strings check-docs $(TEST_BINARIES) $(BIN_BINARIES)
 	@build-aux/run-tests.bash $(TEST_BINARIES)
 	@$(MAKE) --no-print-directory test-gir-clean
 	@$(MAKE) --no-print-directory check-install
@@ -836,6 +836,16 @@ check-docs: $(BIN_BINARIES)
 	@tests/check-docs.bash --self-test $(OUTDIR)/bin
 	@tests/check-docs.bash $(OUTDIR)/bin
 
+# Words that ai-gui draws and no translation can find.  Without python3 it is
+# left out.
+.PHONY: check-gui-strings
+check-gui-strings:
+	@if command -v python3 >/dev/null 2>&1; then \
+		python3 -I $(TESTDIR)/check-gui-strings.py --self-test; \
+	else \
+		echo "SKIP: check-gui-strings needs python3"; \
+	fi
+
 .PHONY: check-http-constructors
 check-http-constructors:
 	@bash tests/check-http-constructors.sh --self-test
@@ -844,7 +854,7 @@ check-http-constructors:
 # G_MESSAGES_DEBUG=all makes GLib write debug lines to a child's stdout
 # (info and debug go to stdout, not stderr). Tests that read JSON from
 # that pipe then fail. Drop it for every binary, with CLAUDE_CONFIG_DIR.
-test: check-headers check-http-constructors check-docs $(TEST_BINARIES) $(BIN_BINARIES)
+test: check-headers check-http-constructors check-gui-strings check-docs $(TEST_BINARIES) $(BIN_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \

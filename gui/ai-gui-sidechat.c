@@ -15,6 +15,7 @@
 
 #include "ai-gui-chat.h"
 #include "ai-gui-composer.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-panel.h"
 #include "ai-gui-sidechat.h"
 #include "ai-gui-waiting.h"
@@ -93,7 +94,7 @@ side_sync(SideChat *self)
 	gboolean busy = self->branch != NULL && ai_conversation_get_busy(self->branch);
 
 	gtk_button_set_icon_name(GTK_BUTTON(self->send), busy ? "media-playback-stop-symbolic" : "go-up-symbolic");
-	gtk_widget_set_tooltip_text(self->send, busy ? "Stop" : "Ask");
+	gtk_widget_set_tooltip_text(self->send, busy ? _("Stop") : _("Ask"));
 	gtk_widget_set_sensitive(self->back, self->branch != NULL && side_answer(self) != NULL);
 }
 
@@ -240,15 +241,15 @@ side_create(
 	g_signal_connect(self->chat, "action", G_CALLBACK(on_side_action), self);
 	gtk_box_append(GTK_BOX(self->box), self->chat);
 
-	self->back = gtk_button_new_with_label("Bring back");
-	gtk_widget_set_tooltip_text(self->back, "Quote the answer, or what is selected of it, in the message");
+	self->back = gtk_button_new_with_label(_("Bring back"));
+	gtk_widget_set_tooltip_text(self->back, _("Quote the answer, or what is selected of it, in the message"));
 	gtk_widget_add_css_class(self->back, "ai-row-button");
 	gtk_widget_set_valign(self->back, GTK_ALIGN_CENTER);
 	g_signal_connect(self->back, "clicked", G_CALLBACK(on_bring_back), self);
 	self->entry = gtk_entry_new();
-	gtk_entry_set_placeholder_text(GTK_ENTRY(self->entry), "Ask aside");
+	gtk_entry_set_placeholder_text(GTK_ENTRY(self->entry), _("Ask aside"));
 	gtk_widget_set_hexpand(self->entry, TRUE);
-	gtk_accessible_update_property(GTK_ACCESSIBLE(self->entry), GTK_ACCESSIBLE_PROPERTY_LABEL, "Ask aside", -1);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(self->entry), GTK_ACCESSIBLE_PROPERTY_LABEL, _("Ask aside"), -1);
 	g_signal_connect(self->entry, "activate", G_CALLBACK(on_entered), self);
 	self->send = gtk_button_new();
 	gtk_widget_add_css_class(self->send, "ai-send");
@@ -272,7 +273,7 @@ side_create(
 	{
 		g_autoptr(AiTranscript) said = ai_transcript_new();
 		g_autoptr(AiViewBlock) block = ai_view_status_block_new(AI_VIEW_STATUS_ERROR,
-			error != NULL ? error->message : "There is no conversation to branch from.");
+			error != NULL ? error->message : _("There is no conversation to branch from."));
 
 		ai_transcript_append(said, block);
 		ai_gui_chat_view_set_transcript(AI_GUI_CHAT_VIEW(self->chat), said, NULL);
@@ -324,6 +325,6 @@ side_set_session(
 }
 
 const AiGuiPanelClass ai_gui_panel_side = {
-	"side", "Side question", "chat-message-new-symbolic", "side-question", TRUE,
+	"side", N_("Side question"), "chat-message-new-symbolic", "side-question", TRUE,
 	side_create, side_set_session, side_key
 };

@@ -8,6 +8,7 @@
  */
 
 #include "ai-gui-panels.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-session.h"
 #include "ai-gui-sidechat.h"
 

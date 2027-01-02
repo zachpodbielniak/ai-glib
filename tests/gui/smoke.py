@@ -213,6 +213,19 @@ def shell_run() -> int:
     gui.expect('and the window is still here', has_dialog=False, page='main')
     gui.run('toggle-panel')
 
+    # the panels a command opens, and the path that a slow folder holds not up
+    for action, panel in (('import-sessions', 'import'), ('issues', 'issues'), ('fan-out', 'fanout')):
+        gui.run(action)
+        gui.expect(f'{action} opens its panel', panel=panel)
+    gui.run('toggle-panel')
+    gui.keys('ESC')
+    gui.run('focus-composer')
+    gui.type('see @not')
+    time.sleep(0.6)
+    gui.keys('TAB')
+    gui.expect('a path is completed', draft=lambda text: 'see @notes.txt' in text)
+    gui.run('clear-draft')
+
     gui.run('zen')
     gui.expect('zen', zen=True, list=False)
     gui.run('zen')

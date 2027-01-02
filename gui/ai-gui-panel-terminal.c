@@ -200,7 +200,11 @@ on_exited(VteTerminal *terminal, gint status, gpointer user_data)
 
 	self->over = TRUE;
 	self->pid = 0;
-	vte_terminal_feed(terminal, "\r\n\033[2m[ended; press R for a new shell]\033[0m\r\n", -1);
+	{
+		g_autofree gchar *line = g_strdup_printf("\r\n\033[2m[%s]\033[0m\r\n", _("ended; press R for a new shell"));
+
+		vte_terminal_feed(terminal, line, -1);
+	}
 	if (self->program != NULL)
 	{
 		self->worked = status == 0;

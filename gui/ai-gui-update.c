@@ -13,6 +13,7 @@
  */
 
 #include "ai-gui-update.h"
+#include "ai-gui-i18n.h"
 
 struct _AiGuiUpdate
 {
@@ -186,8 +187,8 @@ ai_gui_update_dup_banner(AiGuiUpdate *self)
 	if (self->shut_down)
 		return NULL;
 	if (self->running)
-		return self->step != NULL ? g_strdup_printf("Updating ai-glib: %s…", self->step)
-		                          : g_strdup("Updating ai-glib…");
+		return self->step != NULL ? g_strdup_printf(_("Updating ai-glib: %s…"), self->step)
+		                          : g_strdup(_("Updating ai-glib…"));
 	if (self->installed != NULL)
 		return g_strdup(self->installed);
 	status = ai_updater_get_status(self->updater);
@@ -208,7 +209,7 @@ on_checked(GObject *source, GAsyncResult *res, gpointer data)
 	if (self->shut_down)
 		return;
 	summary = status != NULL ? ai_update_status_dup_summary(status)
-	                         : g_strdup_printf("Update check failed: %s", error->message);
+	                         : g_strdup_printf(_("Update check failed: %s"), error->message);
 	update_say(self, summary);
 	update_changed(self);
 }
@@ -225,7 +226,7 @@ ai_gui_update_check(AiGuiUpdate *self)
 	if (self->shut_down)
 		return;
 	update_say(self, line);
-	update_say(self, "Checking for updates…");
+	update_say(self, _("Checking for updates…"));
 	self->checking++;
 	ai_updater_check_async(self->updater, TRUE, self->cancel, on_checked, g_object_ref(self));
 }
@@ -267,7 +268,7 @@ ai_gui_update_run(AiGuiUpdate *self, gboolean turn_running)
 		return;
 	if (self->running)
 	{
-		update_say(self, "An update is already running.");
+		update_say(self, _("An update is already running."));
 		return;
 	}
 	if (turn_running)
@@ -279,7 +280,7 @@ ai_gui_update_run(AiGuiUpdate *self, gboolean turn_running)
 	}
 
 	self->running = TRUE;
-	update_say(self, "Updating ai-glib. Nothing is installed until the build succeeds.");
+	update_say(self, _("Updating ai-glib. Nothing is installed until the build succeeds."));
 	update_changed(self);
 	/* No terminal: pkexec for the install, if the desktop can ask. */
 	ai_updater_run_async(self->updater, AI_UPDATE_RUN_POLKIT, self->cancel, on_run_done,

@@ -1195,6 +1195,36 @@ test_machine(void)
 	stage_close(&stage);
 }
 
+/* What is left in every account: the program is asked and its answer is
+ * there.  The claude here answers one control request, as the real one. */
+static void
+test_pool(void)
+{
+	static const gchar FAKE[] =
+		"#!/bin/bash\n"
+		"IFS= read -r line\n"
+		"id=\"${line#*\\\"request_id\\\":\\\"}\"\n"
+		"printf '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"%s\",\"response\":"
+		"{\"subscription_type\":\"max\",\"rate_limits_available\":true,\"rate_limits\":"
+		"{\"five_hour\":{\"utilization\":15,\"resets_at\":\"2099-09-28T02:30:00+00:00\"}}}}}\\n' \"${id%%\\\"*}\"\n"
+		"cat > /dev/null\n";
+	g_autofree gchar *dir = g_dir_make_tmp("ai-gui-pool-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "claude", NULL);
+	Stage stage;
+
+	g_assert_true(g_file_set_contents_full(path, FAKE, -1, G_FILE_SET_CONTENTS_NONE, 0755, NULL));
+	g_setenv("CLAUDE_CODE_PATH", path, TRUE);
+	g_setenv("CODEX_PATH", "/nonexistent/codex", TRUE);
+	stage_open(&stage, "usage", NULL, 420, 700);
+	stage_wait(&stage, "Today");
+	stage_key(&stage, "L");
+	stage_wait(&stage, "All accounts on this machine");
+	stage_wait(&stage, "85% left");
+	stage_close(&stage);
+	g_unsetenv("CLAUDE_CODE_PATH");
+	g_unsetenv("CODEX_PATH");
+}
+
 /* ---- what the message box completes ---- */
 
 static GMutex gate;
@@ -1691,6 +1721,7 @@ main(int argc, char **argv)
 	g_test_add_func("/gui/panels/import", test_import);
 	g_test_add_func("/gui/panels/composer", test_composer_completes);
 	g_test_add_func("/gui/panels/machine", test_machine);
+	g_test_add_func("/gui/panels/pool", test_pool);
 	g_test_add_func("/gui/panels/worktree-session", test_worktree_session);
 	if (listing)
 		return g_test_run();

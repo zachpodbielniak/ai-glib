@@ -8,6 +8,7 @@
  */
 
 #include "ai-gui-markdown.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-queue.h"
 
 typedef struct {
@@ -58,7 +59,7 @@ queue_save(GtkButton *button, gpointer data)
 		if (gtk_check_button_get_active(g_ptr_array_index(editor->removed, i))) continue;
 		if (ai_prompt_queue_get(queue, i, &images) == NULL ||
 		    !ai_prompt_queue_push(check, text, images, text[0] == '/', &error)) {
-			gtk_label_set_text(GTK_LABEL(editor->error), error != NULL ? error->message : "The queue changed; close and reopen it.");
+			gtk_label_set_text(GTK_LABEL(editor->error), error != NULL ? error->message : _("The queue changed; close and reopen it."));
 			return;
 		}
 	}
@@ -86,21 +87,21 @@ ai_gui_queue_present(GtkWidget *parent, AiGuiSession *session)
 	editor->buffers = g_ptr_array_new_with_free_func(g_object_unref);
 	editor->removed = g_ptr_array_new();
 	editor->dialog = adw_dialog_new();
-	adw_dialog_set_title(editor->dialog, "Queued messages");
+	adw_dialog_set_title(editor->dialog, _("Queued messages"));
 	adw_dialog_set_content_width(editor->dialog, 640);
 	adw_dialog_set_content_height(editor->dialog, 520);
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
 	gtk_box_append(GTK_BOX(box), adw_header_bar_new());
-	gtk_box_append(GTK_BOX(box), gtk_label_new("Sending is paused while you edit. Attachments stay with each message."));
+	gtk_box_append(GTK_BOX(box), gtk_label_new(_("Sending is paused while you edit. Attachments stay with each message.")));
 	rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
 	gtk_widget_set_margin_start(rows, 16);
 	gtk_widget_set_margin_end(rows, 16);
 	for (i = 0; i < n; i++) {
 		GList *images = NULL;
 		const gchar *text = ai_prompt_queue_get(queue, i, &images);
-		g_autofree gchar *label = g_strdup_printf("Message %u%s", i + 1, images != NULL ? " · images attached" : "");
+		g_autofree gchar *label = g_strdup_printf(_("Message %u%s"), i + 1, images != NULL ? _(" · images attached") : "");
 		GtkWidget *view = gtk_text_view_new();
-		GtkWidget *remove = gtk_check_button_new_with_label("Remove this message");
+		GtkWidget *remove = gtk_check_button_new_with_label(_("Remove this message"));
 		GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
 		gtk_box_append(GTK_BOX(rows), gtk_label_new(label));
 		gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
@@ -112,7 +113,7 @@ ai_gui_queue_present(GtkWidget *parent, AiGuiSession *session)
 		g_ptr_array_add(editor->buffers, g_object_ref(buffer));
 		g_ptr_array_add(editor->removed, remove);
 	}
-	if (n == 0) gtk_box_append(GTK_BOX(rows), gtk_label_new("No queued messages."));
+	if (n == 0) gtk_box_append(GTK_BOX(rows), gtk_label_new(_("No queued messages.")));
 	scroll = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), rows);
@@ -126,8 +127,8 @@ ai_gui_queue_present(GtkWidget *parent, AiGuiSession *session)
 	gtk_widget_set_halign(bar, GTK_ALIGN_END);
 	gtk_widget_set_margin_end(bar, 16);
 	gtk_widget_set_margin_bottom(bar, 16);
-	cancel = gtk_button_new_with_label("Cancel");
-	save = gtk_button_new_with_label("Save and resume");
+	cancel = gtk_button_new_with_label(_("Cancel"));
+	save = gtk_button_new_with_label(_("Save and resume"));
 	gtk_widget_add_css_class(save, "suggested-action");
 	gtk_box_append(GTK_BOX(bar), cancel);
 	gtk_box_append(GTK_BOX(bar), save);
@@ -388,7 +389,7 @@ strip_sync(AiGuiQueueStrip *self)
 	AiPromptQueue *queue = self->session != NULL ? ai_gui_session_get_queue(self->session) : NULL;
 	guint n = queue != NULL ? ai_prompt_queue_get_length(queue) : 0;
 	gboolean paused = queue != NULL && ai_prompt_queue_get_paused(queue);
-	g_autofree gchar *words = g_strdup_printf(paused ? "%u queued, held back" : "%u queued", n);
+	g_autofree gchar *words = g_strdup_printf(paused ? _("%u queued, held back") : _("%u queued"), n);
 	GtkWidget *child;
 	guint i;
 
@@ -396,7 +397,7 @@ strip_sync(AiGuiQueueStrip *self)
 	gtk_label_set_text(GTK_LABEL(self->head), words);
 	gtk_button_set_icon_name(GTK_BUTTON(self->pause),
 		paused ? "media-playback-start-symbolic" : "media-playback-pause-symbolic");
-	gtk_widget_set_tooltip_text(self->pause, paused ? "Send these when a turn ends" : "Hold these back");
+	gtk_widget_set_tooltip_text(self->pause, paused ? _("Send these when a turn ends") : _("Hold these back"));
 	while ((child = gtk_widget_get_first_child(self->rows)) != NULL)
 		gtk_box_remove(GTK_BOX(self->rows), child);
 	for (i = 0; i < n; i++)
@@ -429,12 +430,12 @@ strip_sync(AiGuiQueueStrip *self)
 			GtkWidget *clip = gtk_image_new_from_icon_name("mail-attachment-symbolic");
 
 			gtk_widget_add_css_class(clip, "ai-dim");
-			gtk_widget_set_tooltip_text(clip, "With attachments");
+			gtk_widget_set_tooltip_text(clip, _("With attachments"));
 			gtk_box_append(GTK_BOX(row), clip);
 		}
-		row_button(self, row, i, "go-next-symbolic", "now", "Send it now");
-		row_button(self, row, i, "document-edit-symbolic", "edit", "Edit it");
-		row_button(self, row, i, "window-close-symbolic", "remove", "Do not send it");
+		row_button(self, row, i, "go-next-symbolic", "now", _("Send it now"));
+		row_button(self, row, i, "document-edit-symbolic", "edit", _("Edit it"));
+		row_button(self, row, i, "window-close-symbolic", "remove", _("Do not send it"));
 
 		g_signal_connect(keys, "key-pressed", G_CALLBACK(on_row_key), self);
 		gtk_widget_add_controller(row, keys);

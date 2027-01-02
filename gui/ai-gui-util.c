@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "ai-gui-util.h"
+#include "ai-gui-i18n.h"
 
 gboolean
 ai_gui_value_from_string(
@@ -170,22 +171,22 @@ ai_gui_format_relative_time(gint64 unix_time)
 	delta = now - unix_time;
 
 	if (delta < 60)
-		return g_strdup("just now");
+		return g_strdup(_("just now"));
 
 	if (delta < 3600)
-		return g_strdup_printf("%dm ago", (gint)(delta / 60));
+		return g_strdup_printf(_("%dm ago"), (gint)(delta / 60));
 
 	if (delta < 86400)
-		return g_strdup_printf("%dh ago", (gint)(delta / 3600));
+		return g_strdup_printf(_("%dh ago"), (gint)(delta / 3600));
 
 	if (delta < 86400 * 7)
-		return g_strdup_printf("%dd ago", (gint)(delta / 86400));
+		return g_strdup_printf(_("%dd ago"), (gint)(delta / 86400));
 
 	{
 		g_autoptr(GDateTime) when = g_date_time_new_from_unix_local(unix_time);
 
 		return when != NULL ? g_date_time_format(when, "%Y-%m-%d")
-		                    : g_strdup("a while ago");
+		                    : g_strdup(_("a while ago"));
 	}
 }
 

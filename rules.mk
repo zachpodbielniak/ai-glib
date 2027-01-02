@@ -183,6 +183,7 @@ help:
 	@echo "  test-gir-clean - Assert g-ir-scanner emits zero warnings"
 	@echo "  test-version - Assert CHANGELOG.org's newest heading matches config.mk"
 	@echo "  check-install - Install and uninstall in a temporary directory (run by test)"
+	@echo "  check-gui-strings - Fail on a word that ai-gui draws and nobody can translate (run by test)"
 	@echo "  check-http-constructors - Fail on a bare soup_message_new*/soup_session_new* (run by test)"
 	@echo "  examples     - Build example programs"
 	@echo "  binaries     - Build installable CLI binaries (the 'ai' front-end)"

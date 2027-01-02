@@ -385,11 +385,11 @@ set_up_detail(AiGuiRow *row)
 
 	gtk_widget_add_css_class(ai_gui_card_text(card, row->title, FALSE, FALSE), "heading");
 	ai_gui_card_text(card, _("ai-gui takes them from the environment it is started from. It keeps none of them, shows none of them, and sends each to its own service only."), FALSE, TRUE);
-	card = ai_gui_card_new(page, "Jira");
+	card = ai_gui_card_new(page, _("Jira"));
 	ai_gui_card_fact(card, "JIRA_URL", _("the site, https://example.atlassian.net"), AI_GUI_TONE_NONE);
 	ai_gui_card_fact(card, "JIRA_EMAIL", _("your account"), AI_GUI_TONE_NONE);
 	ai_gui_card_fact(card, "JIRA_API_TOKEN", _("an API token of it"), AI_GUI_TONE_NONE);
-	card = ai_gui_card_new(page, "Linear");
+	card = ai_gui_card_new(page, _("Linear"));
 	ai_gui_card_fact(card, "LINEAR_API_KEY", _("a personal API key"), AI_GUI_TONE_NONE);
 	return page;
 }

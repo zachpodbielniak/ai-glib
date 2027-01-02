@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "ai-gui-commands.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-panel.h"
 #include "ai-gui-queue.h"
 #include "ai-gui-work.h"
@@ -87,7 +88,7 @@ static void
 commands_help(AiGuiSession *session)
 {
 	AiCommandSet *set = ai_gui_session_get_commands(session);
-	g_autoptr(GString) text = g_string_new("Commands\n");
+	g_autoptr(GString) text = g_string_new(_("Commands\n"));
 	GList *list;
 	GList *iter;
 
@@ -114,8 +115,8 @@ commands_help(AiGuiSession *session)
 	g_list_free_full(list, g_object_unref);
 	g_string_append_printf(text, "\n%s\n", ai_loop_help_text());
 	g_string_append(text,
-		"\n@path mentions a file. Every command, button and menu item is an action as well: "
-		"M-x, or Ctrl+Shift+P, runs one by name, and F1 lists the keys.");
+		_("\n@path mentions a file. Every command, button and menu item is an action as well: "
+		"M-x, or Ctrl+Shift+P, runs one by name, and F1 lists the keys."));
 	ai_gui_commands_say(session, "%s", text->str);
 }
 
@@ -150,7 +151,7 @@ commands_resources(
 	g_list_free_full(list, g_object_unref);
 
 	if (shown == 0)
-		g_string_append(text, "  (none found on the search paths)");
+		g_string_append(text, _("  (none found on the search paths)"));
 
 	ai_gui_commands_say(session, "%s", text->str);
 }
@@ -160,7 +161,7 @@ commands_tools(AiGuiSession *session)
 {
 	AiToolExecutor *executor =
 		ai_conversation_get_executor(ai_gui_session_get_conversation(session));
-	g_autoptr(GString) text = g_string_new("Tools\n");
+	g_autoptr(GString) text = g_string_new(_("Tools\n"));
 	GList *tools = ai_tool_executor_get_tools(executor);
 	GList *iter;
 
@@ -175,7 +176,7 @@ commands_tools(AiGuiSession *session)
 	if (tools == NULL)
 	{
 		g_string_append(text,
-			"  (none — a wrapped CLI runs its own tools in its own process)");
+			_("  (none — a wrapped CLI runs its own tools in its own process)"));
 	}
 
 	g_list_free(tools);
@@ -187,7 +188,7 @@ commands_todos(AiGuiSession *session)
 {
 	AiToolExecutor *executor =
 		ai_conversation_get_executor(ai_gui_session_get_conversation(session));
-	g_autoptr(GString) text = g_string_new("Todos\n");
+	g_autoptr(GString) text = g_string_new(_("Todos\n"));
 	guint n = ai_tool_executor_get_n_todos(executor);
 	guint i;
 
@@ -205,7 +206,7 @@ commands_todos(AiGuiSession *session)
 	}
 
 	if (n == 0)
-		g_string_append(text, "  (the model has not written a plan)");
+		g_string_append(text, _("  (the model has not written a plan)"));
 
 	ai_gui_commands_say(session, "%s", text->str);
 }
@@ -222,19 +223,19 @@ commands_kill(
 	if (brigade == NULL)
 	{
 		ai_gui_commands_say(session,
-			"Background agents are off for this session.");
+			_("Background agents are off for this session."));
 		return;
 	}
 
 	if (arguments == NULL || *arguments == '\0')
 	{
-		commands_error(session, "/kill needs an agent id, or all.");
+		commands_error(session, _("/kill needs an agent id, or all."));
 		return;
 	}
 
 	if (g_strcmp0(arguments, "all") == 0)
 	{
-		ai_gui_commands_say(session, "Stopped %u agent(s).",
+		ai_gui_commands_say(session, _("Stopped %u agent(s)."),
 		                    ai_brigade_cancel_all(brigade));
 		return;
 	}
@@ -243,12 +244,12 @@ commands_kill(
 
 	if (agent == NULL)
 	{
-		commands_error(session, "No agent named '%s'.", arguments);
+		commands_error(session, _("No agent named '%s'."), arguments);
 		return;
 	}
 
 	ai_agent_cancel(agent);
-	ai_gui_commands_say(session, "Stopping %s.", arguments);
+	ai_gui_commands_say(session, _("Stopping %s."), arguments);
 }
 
 /* ================================================================
@@ -286,7 +287,7 @@ on_link_fetched(
 		 * saying the fetch did not work.
 		 */
 		commands_error(session, "%s", error != NULL
-			? error->message : "Could not read that link.");
+			? error->message : _("Could not read that link."));
 		return;
 	}
 
@@ -301,7 +302,7 @@ on_link_fetched(
 		if (!ai_gui_session_send(session, material, NULL, &send_error))
 		{
 			commands_error(session, "%s", send_error != NULL
-				? send_error->message : "Could not queue the assignment.");
+				? send_error->message : _("Could not queue the assignment."));
 		}
 	}
 }
@@ -339,7 +340,7 @@ commands_links(
 	if (work == NULL)
 	{
 		ai_gui_commands_say(session,
-			"This session has not registered with the dashboard yet.");
+			_("This session has not registered with the dashboard yet."));
 		return;
 	}
 
@@ -355,7 +356,7 @@ commands_links(
 			return;
 		}
 
-		ai_gui_commands_say(session, "Linked %s", url);
+		ai_gui_commands_say(session, _("Linked %s"), url);
 		commands_fetch_link(session, url, FALSE);
 		ai_gui_session_publish_work(session);
 		return;
@@ -367,14 +368,14 @@ commands_links(
 
 		ai_gui_commands_say(session, "%s",
 			ai_work_session_remove_link(work, url)
-				? "Link removed." : "Link not found.");
+				? _("Link removed.") : _("Link not found."));
 		ai_gui_session_publish_work(session);
 		return;
 	}
 
 	{
 		g_auto(GStrv) links = ai_work_session_dup_links(work);
-		g_autoptr(GString) text = g_string_new("Linked work\n");
+		g_autoptr(GString) text = g_string_new(_("Linked work\n"));
 		guint i;
 
 		for (i = 0; links[i] != NULL; i++)
@@ -396,7 +397,7 @@ commands_links(
 		if (links[0] == NULL)
 		{
 			g_string_append(text,
-				"  (none) — /issue link URL or /pr link URL");
+				_("  (none) — /issue link URL or /pr link URL"));
 		}
 
 		(void)name;
@@ -424,9 +425,9 @@ ai_gui_commands_handle(
 	if (g_strcmp0(name, "help") == 0 || g_strcmp0(name, "commands") == 0)
 		commands_help(session);
 	else if (g_strcmp0(name, "skills") == 0)
-		commands_resources(session, AI_RESOURCE_SKILL, "Skills");
+		commands_resources(session, AI_RESOURCE_SKILL, _("Skills"));
 	else if (g_strcmp0(name, "agents") == 0)
-		commands_resources(session, AI_RESOURCE_AGENT, "Agents");
+		commands_resources(session, AI_RESOURCE_AGENT, _("Agents"));
 	else if (g_strcmp0(name, "tools") == 0)
 		commands_tools(session);
 	else if (g_strcmp0(name, "todos") == 0)
@@ -443,13 +444,13 @@ ai_gui_commands_handle(
 	{
 		ai_gui_window_cancel_decision(window);
 		ai_gui_session_clear(session);
-		ai_gui_commands_say(session, "Conversation cleared.");
+		ai_gui_commands_say(session, _("Conversation cleared."));
 	}
 	else if (g_strcmp0(name, "reload") == 0)
 	{
 		ai_resource_registry_scan(
 			ai_command_set_get_registry(ai_gui_session_get_commands(session)));
-		ai_gui_commands_say(session, "Rescanned the command paths.");
+		ai_gui_commands_say(session, _("Rescanned the command paths."));
 	}
 	else if (g_strcmp0(name, "cwd") == 0)
 	{
@@ -462,7 +463,7 @@ ai_gui_commands_handle(
 		}
 		else if (!g_file_test(path, G_FILE_TEST_IS_DIR))
 		{
-			commands_error(session, "No such directory: %s", arguments);
+			commands_error(session, _("No such directory: %s"), arguments);
 		}
 		else
 		{
@@ -481,16 +482,16 @@ ai_gui_commands_handle(
 		if (g_strcmp0(arguments, "clear") == 0)
 		{
 			ai_conversation_clear_carried_context(conversation);
-			ai_gui_commands_say(session, "Carried context dropped.");
+			ai_gui_commands_say(session, _("Carried context dropped."));
 		}
 		else if (carried != NULL && *carried != '\0')
 		{
-			ai_gui_commands_say(session, "Carried context\n%s", carried);
+			ai_gui_commands_say(session, _("Carried context\n%s"), carried);
 		}
 		else
 		{
 			ai_gui_commands_say(session,
-				"No context is being carried from a previous provider.");
+				_("No context is being carried from a previous provider."));
 		}
 	}
 	else if (g_strcmp0(name, "expand") == 0)
@@ -508,7 +509,7 @@ ai_gui_commands_handle(
 		         AI_COMMAND_OUTCOME_BUILTIN)
 		{
 			ai_gui_commands_say(session,
-				"/%s is a built-in; nothing would be sent.",
+				_("/%s is a built-in; nothing would be sent."),
 				ai_command_result_get_name(resolved));
 		}
 		else
@@ -534,11 +535,11 @@ ai_gui_commands_handle(
 		if (work == NULL)
 		{
 			ai_gui_commands_say(session,
-				"This session has not registered with the dashboard yet.");
+				_("This session has not registered with the dashboard yet."));
 		}
 		else if (arguments == NULL || *arguments == '\0')
 		{
-			commands_error(session, "/work needs an issue or PR URL.");
+			commands_error(session, _("/work needs an issue or PR URL."));
 		}
 		else if (!ai_work_session_add_link(work, arguments, &error))
 		{
@@ -549,7 +550,7 @@ ai_gui_commands_handle(
 			commands_fetch_link(session, arguments, TRUE);
 			ai_gui_window_refresh_links(window);
 			ai_gui_commands_say(session,
-				"Loading the assignment; your draft is preserved.");
+				_("Loading the assignment; your draft is preserved."));
 		}
 	}
 	else if (g_strcmp0(name, "queue") == 0)
@@ -565,8 +566,8 @@ ai_gui_commands_handle(
 	else if (g_strcmp0(name, "btw") == 0)
 	{
 		ai_gui_commands_say(session,
-			"/btw is an ai-tui feature. Open a second session (Ctrl+N) to "
-			"ask something alongside this one.");
+			_("/btw is an ai-tui feature. Open a second session (Ctrl+N) to "
+			"ask something alongside this one."));
 	}
 	else if ((g_strcmp0(name, "loop") == 0 || g_strcmp0(name, "goal") == 0) &&
 		(arguments == NULL || *arguments == '\0'))
@@ -591,6 +592,6 @@ ai_gui_commands_handle(
 	}
 	else
 	{
-		ai_gui_commands_say(session, "/%s is not available here yet.", name);
+		ai_gui_commands_say(session, _("/%s is not available here yet."), name);
 	}
 }

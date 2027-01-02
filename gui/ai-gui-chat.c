@@ -241,7 +241,7 @@ on_file_resolved(
 		return;
 	if (path == NULL)
 	{
-		ai_gui_chat_view_notice(self, "There is no file %s here", open->reference);
+		ai_gui_chat_view_notice(self, _("There is no file %s here"), open->reference);
 		return;
 	}
 	/* The files panel when there is one, and a look at it otherwise. */
@@ -301,10 +301,10 @@ day_words(gint64 time_us)
 	if (g_date_time_get_year(then) == g_date_time_get_year(now))
 	{
 		if (g_date_time_get_day_of_year(then) == g_date_time_get_day_of_year(now))
-			return g_strdup("Today");
+			return g_strdup(_("Today"));
 		if (g_date_time_get_year(before) == g_date_time_get_year(then) &&
 		    g_date_time_get_day_of_year(then) == g_date_time_get_day_of_year(before))
-			return g_strdup("Yesterday");
+			return g_strdup(_("Yesterday"));
 		return g_date_time_format(then, "%A, %-d %B");
 	}
 	return g_date_time_format(then, "%A, %-d %B %Y");
@@ -1114,24 +1114,24 @@ chat_popup_menu(
 
 	if (block == NULL || self->session == NULL)
 		return;
-	menu_add(self, copy, "Copy", "copy-block");
-	menu_add(self, copy, "Copy as Markdown", "copy-block markdown");
-	menu_add(self, copy, "Copy as Org", "copy-block org");
+	menu_add(self, copy, _("Copy"), "copy-block");
+	menu_add(self, copy, _("Copy as Markdown"), "copy-block markdown");
+	menu_add(self, copy, _("Copy as Org"), "copy-block org");
 	if (AI_IS_VIEW_TEXT_BLOCK(block))
 	{
 		g_auto(GStrv) code = ai_gui_content_code_blocks(ai_view_text_block_get_text(AI_VIEW_TEXT_BLOCK(block)));
 
 		if (code[0] != NULL)
-			menu_add(self, copy, "Copy the code", "copy-code");
-		menu_add(self, use, "Quote", "quote-block");
-		menu_add(self, use, "Ask aside", "side-question");
+			menu_add(self, copy, _("Copy the code"), "copy-code");
+		menu_add(self, use, _("Quote"), "quote-block");
+		menu_add(self, use, _("Ask aside"), "side-question");
 		if (ai_gui_voice_can_speak())
-			menu_add(self, use, "Read aloud", "read-aloud");
+			menu_add(self, use, _("Read aloud"), "read-aloud");
 	}
 	if (AI_IS_VIEW_TURN_BLOCK(block))
 	{
-		menu_add(self, turn, "Send again", "retry");
-		menu_add(self, turn, "Edit from here", "edit-from-here");
+		menu_add(self, turn, _("Send again"), "retry");
+		menu_add(self, turn, _("Edit from here"), "edit-from-here");
 	}
 	{
 		/* Turns as the checkpoints count them: from one, by what was sent. */
@@ -1152,7 +1152,7 @@ chat_popup_menu(
 			menu_add(self, turn, _("Put the files back as before this turn…"), back);
 		}
 	}
-	menu_add(self, turn, "Branch after this turn", "fork-from-here");
+	menu_add(self, turn, _("Branch after this turn"), "fork-from-here");
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(copy));
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(use));
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(turn));
@@ -1368,8 +1368,8 @@ ai_gui_chat_view_dup_search_note(AiGuiChatView *self)
 	if (self->needle == NULL)
 		return NULL;
 	if (self->hits->len == 0)
-		return g_strdup(self->search_source != NULL ? "Looking" : "Nothing");
-	return g_strdup_printf("%d of %u%s", self->hit + 1, self->hits->len, self->search_source != NULL ? "+" : "");
+		return g_strdup(self->search_source != NULL ? _("Looking") : _("Nothing"));
+	return g_strdup_printf(_("%d of %u%s"), self->hit + 1, self->hits->len, self->search_source != NULL ? "+" : "");
 }
 
 /* ================================================================
@@ -1389,7 +1389,7 @@ chat_sync_status(AiGuiChatView *self)
 		gint64 elapsed = ai_conversation_get_activity_elapsed(ai_gui_session_get_conversation(self->session));
 		g_autofree gchar *took = ai_view_format_duration(elapsed);
 		g_autofree gchar *text = g_strdup_printf("%s \xc2\xb7 %s",
-			activity != NULL && *activity != '\0' ? activity : "Working", took);
+			activity != NULL && *activity != '\0' ? activity : _("Working"), took);
 
 		gtk_label_set_text(GTK_LABEL(self->activity_label), text);
 	}
@@ -1742,7 +1742,7 @@ ai_gui_chat_view_init(AiGuiChatView *self)
 	self->hits = g_array_new(FALSE, FALSE, sizeof(guint));
 	self->hit = -1;
 	gtk_widget_set_focusable(GTK_WIDGET(self), TRUE);
-	gtk_accessible_update_property(GTK_ACCESSIBLE(self), GTK_ACCESSIBLE_PROPERTY_LABEL, "Conversation", -1);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(self), GTK_ACCESSIBLE_PROPERTY_LABEL, _("Conversation"), -1);
 
 	self->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_set_parent(self->box, GTK_WIDGET(self));
@@ -1786,10 +1786,10 @@ ai_gui_chat_view_init(AiGuiChatView *self)
 	self->empty = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
 	gtk_widget_set_halign(self->empty, GTK_ALIGN_CENTER);
 	gtk_widget_set_valign(self->empty, GTK_ALIGN_CENTER);
-	label = gtk_label_new("What are we working on?");
+	label = gtk_label_new(_("What are we working on?"));
 	gtk_widget_add_css_class(label, "ai-empty-title");
 	gtk_box_append(GTK_BOX(self->empty), label);
-	label = gtk_label_new("@ names a file, / runs a command, and anything can be dropped here.");
+	label = gtk_label_new(_("@ names a file, / runs a command, and anything can be dropped here."));
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
 	gtk_widget_add_css_class(label, "ai-dim");
@@ -1814,19 +1814,19 @@ ai_gui_chat_view_init(AiGuiChatView *self)
 	gtk_widget_set_margin_bottom(self->jump, 10);
 	button = gtk_button_new_from_icon_name("go-up-symbolic");
 	gtk_widget_add_css_class(button, "flat");
-	gtk_widget_set_tooltip_text(button, "The question before");
+	gtk_widget_set_tooltip_text(button, _("The question before"));
 	g_object_set_data(G_OBJECT(button), "ai-delta", GINT_TO_POINTER(-1));
 	g_signal_connect(button, "clicked", G_CALLBACK(on_jump_turn), self);
 	gtk_box_append(GTK_BOX(self->jump), button);
 	button = gtk_button_new_from_icon_name("go-down-symbolic");
 	gtk_widget_add_css_class(button, "flat");
-	gtk_widget_set_tooltip_text(button, "The next question");
+	gtk_widget_set_tooltip_text(button, _("The next question"));
 	g_object_set_data(G_OBJECT(button), "ai-delta", GINT_TO_POINTER(1));
 	g_signal_connect(button, "clicked", G_CALLBACK(on_jump_turn), self);
 	gtk_box_append(GTK_BOX(self->jump), button);
 	button = gtk_button_new_from_icon_name("go-bottom-symbolic");
 	gtk_widget_add_css_class(button, "flat");
-	gtk_widget_set_tooltip_text(button, "To the newest");
+	gtk_widget_set_tooltip_text(button, _("To the newest"));
 	g_signal_connect_swapped(button, "clicked", G_CALLBACK(ai_gui_chat_view_scroll_to_bottom), self);
 	gtk_box_append(GTK_BOX(self->jump), button);
 	gtk_widget_set_visible(self->jump, FALSE);
@@ -1835,22 +1835,22 @@ ai_gui_chat_view_init(AiGuiChatView *self)
 	/* ---- over the block under the pointer ---- */
 	self->toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_add_css_class(self->toolbar, "ai-message-toolbar");
-	self->toolbar_copy = toolbar_button(self, "edit-copy-symbolic", "copy-block", "Copy");
-	self->toolbar_quote = toolbar_button(self, "mail-reply-sender-symbolic", "quote-block", "Quote in the message");
-	self->toolbar_edit = toolbar_button(self, "document-edit-symbolic", "edit-from-here", "Edit this and continue from here");
-	self->toolbar_read = toolbar_button(self, "audio-volume-high-symbolic", "read-aloud", "Read aloud");
-	self->toolbar_more = toolbar_button(self, "view-more-symbolic", "block-actions", "More");
+	self->toolbar_copy = toolbar_button(self, "edit-copy-symbolic", "copy-block", _("Copy"));
+	self->toolbar_quote = toolbar_button(self, "mail-reply-sender-symbolic", "quote-block", _("Quote in the message"));
+	self->toolbar_edit = toolbar_button(self, "document-edit-symbolic", "edit-from-here", _("Edit this and continue from here"));
+	self->toolbar_read = toolbar_button(self, "audio-volume-high-symbolic", "read-aloud", _("Read aloud"));
+	self->toolbar_more = toolbar_button(self, "view-more-symbolic", "block-actions", _("More"));
 	gtk_widget_set_visible(self->toolbar, FALSE);
 	gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), self->toolbar);
 
 	self->quote_pill = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_add_css_class(self->quote_pill, "ai-quote-pill");
-	button = gtk_button_new_with_label("Quote");
+	button = gtk_button_new_with_label(_("Quote"));
 	gtk_widget_add_css_class(button, "flat");
 	gtk_widget_set_focusable(button, FALSE);
 	g_signal_connect(button, "clicked", G_CALLBACK(on_quote_clicked), self);
 	gtk_box_append(GTK_BOX(self->quote_pill), button);
-	button = gtk_button_new_with_label("Ask aside");
+	button = gtk_button_new_with_label(_("Ask aside"));
 	gtk_widget_add_css_class(button, "flat");
 	gtk_widget_set_focusable(button, FALSE);
 	g_signal_connect(button, "clicked", G_CALLBACK(on_ask_aside_clicked), self);

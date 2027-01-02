@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "ai-gui-annotate.h"
+#include "ai-gui-i18n.h"
 
 /* A blurred block is never smaller than this, in pixels of the picture.
  * A fine mosaic of a line of text can be read back by trying letters; one
@@ -296,7 +297,7 @@ static const GdkRGBA COLOURS[] = {
 	{ 1.0f, 1.0f, 1.0f, 1.0f }
 };
 
-static const gchar *const COLOUR_NAMES[] = { "Red", "Orange", "Green", "Blue", "Black", "White" };
+static const gchar *const COLOUR_NAMES[] = { N_("Red"), N_("Orange"), N_("Green"), N_("Blue"), N_("Black"), N_("White") };
 
 typedef struct
 {
@@ -660,19 +661,19 @@ ai_gui_annotate_present(
 	gpointer           user_data
 ){
 	static const struct { AiGuiMarkKind kind; const gchar *icon; const gchar *words; } TOOLS[] = {
-		{ AI_GUI_MARK_PEN,   "document-edit-symbolic",        "Draw" },
-		{ AI_GUI_MARK_ARROW, "go-next-symbolic",              "Arrow" },
-		{ AI_GUI_MARK_BOX,   "checkbox-symbolic",             "Box" },
-		{ AI_GUI_MARK_TEXT,  "insert-text-symbolic",          "Text" },
-		{ AI_GUI_MARK_BLUR,  "view-conceal-symbolic",         "Make unreadable" },
-		{ AI_GUI_MARK_CROP,  "edit-cut-symbolic",             "Crop" }
+		{ AI_GUI_MARK_PEN,   "document-edit-symbolic",        N_("Draw") },
+		{ AI_GUI_MARK_ARROW, "go-next-symbolic",              N_("Arrow") },
+		{ AI_GUI_MARK_BOX,   "checkbox-symbolic",             N_("Box") },
+		{ AI_GUI_MARK_TEXT,  "insert-text-symbolic",          N_("Text") },
+		{ AI_GUI_MARK_BLUR,  "view-conceal-symbolic",         N_("Make unreadable") },
+		{ AI_GUI_MARK_CROP,  "edit-cut-symbolic",             N_("Crop") }
 	};
 	Annotator *self = g_new0(Annotator, 1);
 	GtkWidget *view = adw_toolbar_view_new();
 	GtkWidget *header = adw_header_bar_new();
 	GtkWidget *bar = adw_wrap_box_new();
 	GtkWidget *first = NULL;
-	GtkWidget *use = gtk_button_new_with_label("Attach");
+	GtkWidget *use = gtk_button_new_with_label(_("Attach"));
 	GtkGesture *drag = gtk_gesture_drag_new();
 	guint i;
 
@@ -686,7 +687,7 @@ ai_gui_annotate_present(
 	self->tool = AI_GUI_MARK_ARROW;
 	self->dialog = adw_dialog_new();
 	g_object_set_data_full(G_OBJECT(self->dialog), "ai-annotator", self, annotator_free);
-	adw_dialog_set_title(self->dialog, "Mark up");
+	adw_dialog_set_title(self->dialog, _("Mark up"));
 	adw_dialog_set_content_width(self->dialog, 1100);
 	adw_dialog_set_content_height(self->dialog, 820);
 
@@ -698,7 +699,7 @@ ai_gui_annotate_present(
 
 		gtk_button_set_icon_name(GTK_BUTTON(button), TOOLS[i].icon);
 		gtk_widget_add_css_class(button, "flat");
-		gtk_widget_set_tooltip_text(button, TOOLS[i].words);
+		gtk_widget_set_tooltip_text(button, _(TOOLS[i].words));
 		g_object_set_data(G_OBJECT(button), "ai-tool", GINT_TO_POINTER(TOOLS[i].kind));
 		if (first == NULL)
 			first = button;
@@ -719,7 +720,7 @@ ai_gui_annotate_present(
 		gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(swatch), on_swatch_draw, (gpointer)&COLOURS[i], NULL);
 		gtk_button_set_child(GTK_BUTTON(button), swatch);
 		gtk_widget_add_css_class(button, "flat");
-		gtk_widget_set_tooltip_text(button, COLOUR_NAMES[i]);
+		gtk_widget_set_tooltip_text(button, _(COLOUR_NAMES[i]));
 		g_object_set_data(G_OBJECT(button), "ai-colour", GUINT_TO_POINTER(i));
 		if (first == NULL)
 			first = button;
@@ -731,7 +732,7 @@ ai_gui_annotate_present(
 	}
 	self->undo = gtk_button_new_from_icon_name("edit-undo-symbolic");
 	gtk_widget_add_css_class(self->undo, "flat");
-	gtk_widget_set_tooltip_text(self->undo, "Take the last mark off");
+	gtk_widget_set_tooltip_text(self->undo, _("Take the last mark off"));
 	g_signal_connect(self->undo, "clicked", G_CALLBACK(on_undo), self);
 	adw_header_bar_pack_start(ADW_HEADER_BAR(header), self->undo);
 	gtk_widget_add_css_class(use, "suggested-action");
@@ -746,7 +747,7 @@ ai_gui_annotate_present(
 	gtk_widget_set_margin_end(self->area, 12);
 	gtk_widget_set_margin_bottom(self->area, 12);
 	gtk_accessible_update_property(GTK_ACCESSIBLE(self->area), GTK_ACCESSIBLE_PROPERTY_LABEL,
-		"The picture to mark up", -1);
+		_("The picture to mark up"), -1);
 	g_signal_connect(drag, "drag-begin", G_CALLBACK(on_drag_begin), self);
 	g_signal_connect(drag, "drag-update", G_CALLBACK(on_drag_update), self);
 	g_signal_connect(drag, "drag-end", G_CALLBACK(on_drag_end), self);
@@ -754,7 +755,7 @@ ai_gui_annotate_present(
 
 	self->popover = gtk_popover_new();
 	self->entry = gtk_entry_new();
-	gtk_entry_set_placeholder_text(GTK_ENTRY(self->entry), "Text, then Enter");
+	gtk_entry_set_placeholder_text(GTK_ENTRY(self->entry), _("Text, then Enter"));
 	g_signal_connect(self->entry, "activate", G_CALLBACK(on_text_entered), self);
 	gtk_popover_set_child(GTK_POPOVER(self->popover), self->entry);
 	gtk_widget_set_parent(self->popover, self->area);

@@ -365,14 +365,14 @@ session_apply_overrides(
 		if (pspec == NULL)
 		{
 			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			            "no property '%s' on this provider", name);
+			            _("no property '%s' on this provider"), name);
 			return FALSE;
 		}
 
 		if ((pspec->flags & G_PARAM_WRITABLE) == 0)
 		{
 			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			            "property '%s' is read-only", name);
+			            _("property '%s' is read-only"), name);
 			return FALSE;
 		}
 
@@ -380,7 +380,7 @@ session_apply_overrides(
 		{
 			g_value_unset(&value);
 			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			            "cannot parse '%s' for property '%s'", text, name);
+			            _("cannot parse '%s' for property '%s'"), text, name);
 			return FALSE;
 		}
 
@@ -1043,7 +1043,7 @@ on_work_ready(
 			ai_work_session_get_id(self->work), &claim_error);
 		if (self->work_lock < 0)
 			g_signal_emit(self, signals[SIGNAL_NOTICE], 0,
-				"This conversation is open in another window or terminal as well.");
+				_("This conversation is open in another window or terminal as well."));
 		session_start_heartbeat(self);
 	}
 
@@ -1269,12 +1269,12 @@ session_open_loops(AiGuiSession *self)
 	{
 		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_BUSY))
 		{
-			notice = g_strdup("That session's loops and goals are running in another window; "
-			                  "this one starts without them.");
+			notice = g_strdup(_("That session's loops and goals are running in another window; "
+			                  "this one starts without them."));
 		}
 		else
 		{
-			notice = g_strdup_printf("Could not restore loops and goals: %s", error->message);
+			notice = g_strdup_printf(_("Could not restore loops and goals: %s"), error->message);
 		}
 
 		g_debug("ai-gui: %s", notice);
@@ -1413,7 +1413,7 @@ on_agents_restored(GObject *source, GAsyncResult *result, gpointer user_data)
 		return;
 	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_BUSY))
 		g_signal_emit(self, signals[SIGNAL_NOTICE], 0,
-			"This conversation's agents belong to another window; new ones are not saved here.");
+			_("This conversation's agents belong to another window; new ones are not saved here."));
 	else if (error != NULL && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, error->message);
 	else if (n > 0)
@@ -1428,8 +1428,8 @@ on_agents_restored(GObject *source, GAsyncResult *result, gpointer user_data)
 		if (interrupted > 0)
 		{
 			g_autofree gchar *text = g_strdup_printf(interrupted == 1
-				? "%u agent was interrupted. The agents panel can resume it."
-				: "%u agents were interrupted. The agents panel can resume them.", interrupted);
+				? _("%u agent was interrupted. The agents panel can resume it.")
+				: _("%u agents were interrupted. The agents panel can resume them."), interrupted);
 
 			session_note(self, AI_VIEW_STATUS_INFO, text, FALSE);
 		}
@@ -1563,7 +1563,7 @@ session_restore_messages(AiGuiSession *self)
 		g_debug("ai-gui: the history was not restored: %s", error->message);
 	if (ai_thread_get_n_blocks(self->thread) > 0)
 		session_note(self, AI_VIEW_STATUS_INFO,
-			"Restored for reading. The model has not been told about it.", FALSE);
+			_("Restored for reading. The model has not been told about it."), FALSE);
 }
 
 /*
@@ -1951,7 +1951,7 @@ on_claimed(GObject *source, GAsyncResult *result, gpointer user_data)
 	if (claim == NULL || g_cancellable_is_cancelled(self->open_cancellable))
 	{
 		if (error == NULL)
-			error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "Closed again");
+			error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, _("Closed again"));
 		session_opened(self, error);
 		return;
 	}
@@ -2536,7 +2536,7 @@ ai_gui_session_take_over(AiGuiSession *self)
 		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, self->read_only);
 		return;
 	}
-	g_signal_emit(self, signals[SIGNAL_NOTICE], 0, "Stopping it…");
+	g_signal_emit(self, signals[SIGNAL_NOTICE], 0, _("Stopping it…"));
 	/* a look that is going on does not stop it: then the next one */
 	session_try_claim(self, TRUE);
 }
@@ -2801,7 +2801,7 @@ on_captured_after(GObject *source, GAsyncResult *result, gpointer user_data)
 
 	if (checkpoint == NULL && self->open && session_capture_failed(self, error))
 	{
-		g_autofree gchar *text = g_strdup_printf("No checkpoint after this turn: %s", error->message);
+		g_autofree gchar *text = g_strdup_printf(_("No checkpoint after this turn: %s"), error->message);
 
 		session_note(self, AI_VIEW_STATUS_INFO, text, FALSE);
 	}
@@ -2862,7 +2862,7 @@ session_send_now(Dispatch *dispatch)
 	if (g_cancellable_is_cancelled(self->cancellable))
 	{
 		/* what was typed is not lost: it goes back where it came from */
-		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, "Stopped before it was sent.");
+		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, _("Stopped before it was sent."));
 		if (ai_thread_get_draft(self->thread, NULL, NULL) == NULL)
 			ai_thread_set_draft(self->thread, dispatch->text, -1, dispatch->images, g_get_real_time());
 		session_turn_done(self, FALSE, NULL, NULL);
@@ -2929,7 +2929,7 @@ on_captured_before(GObject *source, GAsyncResult *result, gpointer user_data)
 		/* said once: it is the same files every turn */
 		if (skipped > 0 && g_object_get_data(G_OBJECT(self), "ai-said-skipped") == NULL)
 		{
-			g_autoptr(GString) text = g_string_new("Not in this turn's checkpoint, so not undone with it: ");
+			g_autoptr(GString) text = g_string_new(_("Not in this turn's checkpoint, so not undone with it: "));
 			guint i;
 
 			for (i = 0; i < MIN(skipped, 5); i++)
@@ -2940,14 +2940,14 @@ on_captured_before(GObject *source, GAsyncResult *result, gpointer user_data)
 				g_string_append_printf(text, "%s%s", i > 0 ? ", " : "", path);
 			}
 			if (skipped > 5)
-				g_string_append_printf(text, " and %u more", skipped - 5);
+				g_string_append_printf(text, _(" and %u more"), skipped - 5);
 			session_note(self, AI_VIEW_STATUS_INFO, text->str, FALSE);
 			g_object_set_data(G_OBJECT(self), "ai-said-skipped", GINT_TO_POINTER(TRUE));
 		}
 	}
 	else if (self->open && session_capture_failed(self, error))
 	{
-		g_autofree gchar *text = g_strdup_printf("No checkpoint before this turn: %s", error->message);
+		g_autofree gchar *text = g_strdup_printf(_("No checkpoint before this turn: %s"), error->message);
 
 		session_note(self, AI_VIEW_STATUS_INFO, text, FALSE);
 	}
@@ -3139,7 +3139,7 @@ ai_gui_session_send(
 	if (!self->open)
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED,
-			"This conversation is still being opened.");
+			_("This conversation is still being opened."));
 		return FALSE;
 	}
 	if (self->read_only != NULL)
@@ -3251,10 +3251,10 @@ session_queue_steered(AiGuiSession *self, const gchar *text, const gchar *why)
 	g_autofree gchar *notice = NULL;
 
 	if (self->open && ai_gui_session_send(self, text, NULL, &error))
-		notice = g_strdup_printf("%s It is queued and goes out after this turn.", why);
+		notice = g_strdup_printf(_("%s It is queued and goes out after this turn."), why);
 	else
-		notice = g_strdup_printf("%s It could not be queued either: %s", why,
-			error != NULL ? error->message : "the conversation is closed");
+		notice = g_strdup_printf(_("%s It could not be queued either: %s"), why,
+			error != NULL ? error->message : _("the conversation is closed"));
 	g_signal_emit(self, signals[SIGNAL_NOTICE], 0, notice);
 }
 
@@ -3273,16 +3273,16 @@ on_steered(GObject *source, GAsyncResult *result, gpointer user_data)
 	 * again would be said twice. */
 	if (outcome == AI_STEER_REFUSED)
 	{
-		g_autofree gchar *why = g_strdup_printf("The running turn did not take it (%s).",
-			error != NULL ? error->message : "no reason given");
+		g_autofree gchar *why = g_strdup_printf(_("The running turn did not take it (%s)."),
+			error != NULL ? error->message : _("no reason given"));
 
 		session_queue_steered(self, text, why);
 		return;
 	}
 	if (!self->open)
 		return;
-	line = g_strdup_printf(outcome == AI_STEER_DELIVERED ? "Added to the running turn: %s"
-		: "Sent into the running turn, which did not confirm it: %s", text);
+	line = g_strdup_printf(outcome == AI_STEER_DELIVERED ? _("Added to the running turn: %s")
+		: _("Sent into the running turn, which did not confirm it: %s"), text);
 	session_note(self, AI_VIEW_STATUS_INFO, line, TRUE);
 }
 
@@ -3298,7 +3298,7 @@ ai_gui_session_steer(AiGuiSession *self, const gchar *text)
 	target = session_steerable(self);
 	if (target == NULL)
 	{
-		session_queue_steered(self, text, "This provider takes nothing in the middle of a turn.");
+		session_queue_steered(self, text, _("This provider takes nothing in the middle of a turn."));
 		return;
 	}
 	steer = g_new0(Steer, 1);
@@ -3460,7 +3460,7 @@ ai_gui_session_supports_access_mode(AiGuiSession *self, AiPermissionMode mode, g
 		g_object_get(record, "permission-note", &note, NULL);
 		if (reason != NULL)
 			*reason = note != NULL ? g_steal_pointer(&note)
-				: g_strdup("Text from outside has reached it, so commands and the network are asked about.");
+				: g_strdup(_("Text from outside has reached it, so commands and the network are asked about."));
 		return FALSE;
 	}
 	return !self->open || ai_conversation_supports_access_mode(self->conversation, mode, reason);
@@ -3906,9 +3906,9 @@ ai_gui_session_state_label(AiGuiSessionState state)
 {
 	switch (state)
 	{
-		case AI_GUI_SESSION_WORKING: return "Working";
-		case AI_GUI_SESSION_WAITING: return "Needs you";
-		case AI_GUI_SESSION_FAILED:  return "Failed";
+		case AI_GUI_SESSION_WORKING: return _("Working");
+		case AI_GUI_SESSION_WAITING: return _("Needs you");
+		case AI_GUI_SESSION_FAILED:  return _("Failed");
 		case AI_GUI_SESSION_IDLE:
 		default:                     return NULL;
 	}
@@ -3927,7 +3927,7 @@ ai_gui_session_get_activity(AiGuiSession *self)
 	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
 	if (!self->open)
 		return "";
-	return self->capture_timer != NULL ? "Saving a checkpoint"
+	return self->capture_timer != NULL ? _("Saving a checkpoint")
 		: ai_conversation_get_activity(self->conversation);
 }
 

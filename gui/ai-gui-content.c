@@ -12,6 +12,7 @@
 #include <glib/gstdio.h>
 
 #include "ai-gui-content.h"
+#include "ai-gui-i18n.h"
 
 /* How much of a file is enough to tell an image from a text file from a
  * binary. Every signature below fits inside it. */
@@ -64,14 +65,14 @@ ai_gui_content_image_from_bytes(
 	if (size == 0)
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-		                    "That file is empty.");
+		                    _("That file is empty."));
 		return NULL;
 	}
 
 	if (size > AI_GUI_CONTENT_MAX_IMAGE_BYTES)
 	{
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
-			"That image is %.1f MiB; attachments are limited to %d MiB.",
+			_("That image is %.1f MiB; attachments are limited to %d MiB."),
 			(gdouble)size / (1024.0 * 1024.0),
 			AI_GUI_CONTENT_MAX_IMAGE_BYTES / (1024 * 1024));
 		return NULL;
@@ -82,7 +83,7 @@ ai_gui_content_image_from_bytes(
 	if (mime == NULL)
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-			"Not a PNG, JPEG, GIF or WebP image.");
+			_("Not a PNG, JPEG, GIF or WebP image."));
 		return NULL;
 	}
 
@@ -109,14 +110,14 @@ ai_gui_content_image_from_file(
 	if (g_stat(path, &info) != 0 || !S_ISREG(info.st_mode))
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE,
-		                    "Not a regular file.");
+		                    _("Not a regular file."));
 		return NULL;
 	}
 
 	if (info.st_size > AI_GUI_CONTENT_MAX_IMAGE_BYTES)
 	{
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
-			"That image is %.1f MiB; attachments are limited to %d MiB.",
+			_("That image is %.1f MiB; attachments are limited to %d MiB."),
 			(gdouble)info.st_size / (1024.0 * 1024.0),
 			AI_GUI_CONTENT_MAX_IMAGE_BYTES / (1024 * 1024));
 		return NULL;

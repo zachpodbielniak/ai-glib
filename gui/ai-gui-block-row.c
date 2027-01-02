@@ -19,6 +19,7 @@
 #include "ai-gui-block-row.h"
 #include "ai-gui-content.h"
 #include "ai-gui-draft.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-preview.h"
 #include "ai-gui-style.h"
@@ -259,7 +260,7 @@ turn_fill(AiGuiBlockRow *self)
 		gtk_widget_set_margin_start(self->bubble, 48);
 		self->bubble_label = ai_gui_text_label_new(FALSE);
 		gtk_box_append(GTK_BOX(self->bubble), self->bubble_label);
-		self->bubble_more = gtk_button_new_with_label("Show all of it");
+		self->bubble_more = gtk_button_new_with_label(_("Show all of it"));
 		gtk_widget_add_css_class(self->bubble_more, "flat");
 		gtk_widget_add_css_class(self->bubble_more, "ai-more");
 		gtk_widget_set_halign(self->bubble_more, GTK_ALIGN_START);
@@ -294,7 +295,7 @@ turn_fill(AiGuiBlockRow *self)
 	if (chars > TURN_LINES_MAX || strlen(text) > 4000)
 	{
 		gtk_widget_set_visible(self->bubble_more, TRUE);
-		gtk_button_set_label(GTK_BUTTON(self->bubble_more), self->bubble_whole ? "Show less" : "Show all of it");
+		gtk_button_set_label(GTK_BUTTON(self->bubble_more), self->bubble_whole ? _("Show less") : _("Show all of it"));
 		gtk_label_set_lines(GTK_LABEL(self->bubble_label), self->bubble_whole ? -1 : TURN_LINES_MAX);
 		gtk_label_set_ellipsize(GTK_LABEL(self->bubble_label),
 			self->bubble_whole ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
@@ -361,17 +362,17 @@ thinking_fill(AiGuiBlockRow *self)
 	}
 	if (!done)
 	{
-		words = g_strdup("Thinking");
+		words = g_strdup(_("Thinking"));
 	}
 	else if (from > 0 && to - from >= G_USEC_PER_SEC)
 	{
 		g_autofree gchar *took = ai_view_format_duration(to - from);
 
-		words = g_strdup_printf("Thought for %s", took);
+		words = g_strdup_printf(_("Thought for %s"), took);
 	}
 	else
 	{
-		words = g_strdup("Thought");
+		words = g_strdup(_("Thought"));
 	}
 	gtk_label_set_text(GTK_LABEL(self->thinking_label), words);
 	gtk_widget_set_visible(self->thinking_spinner, !done);
@@ -461,7 +462,7 @@ error_fill(AiGuiBlockRow *self)
 		gtk_box_append(GTK_BOX(self->content), self->error);
 	}
 	{
-		g_autofree gchar *folded = ai_gui_fold(text != NULL && *text != '\0' ? text : "Something went wrong");
+		g_autofree gchar *folded = ai_gui_fold(text != NULL && *text != '\0' ? text : _("Something went wrong"));
 
 		gtk_label_set_text(GTK_LABEL(self->error_label), folded);
 	}
@@ -473,26 +474,26 @@ error_fill(AiGuiBlockRow *self)
 	{
 		case AI_GUI_ERROR_LIMIT:
 			gtk_box_append(GTK_BOX(self->error_bar),
-				action_button(self, "Continue when it resets", "resume-at-reset"));
+				action_button(self, _("Continue when it resets"), "resume-at-reset"));
 			gtk_box_append(GTK_BOX(self->error_bar),
-				action_button(self, "Use another provider", "switch-provider"));
+				action_button(self, _("Use another provider"), "switch-provider"));
 			break;
 		case AI_GUI_ERROR_SIGN_IN:
 			gtk_box_append(GTK_BOX(self->error_bar),
-				action_button(self, "How to sign in", "sign-in"));
+				action_button(self, _("How to sign in"), "sign-in"));
 			gtk_box_append(GTK_BOX(self->error_bar),
-				action_button(self, "Use another provider", "switch-provider"));
+				action_button(self, _("Use another provider"), "switch-provider"));
 			break;
 		case AI_GUI_ERROR_CONTEXT:
 			gtk_box_append(GTK_BOX(self->error_bar),
-				action_button(self, "Make room", "compact"));
+				action_button(self, _("Make room"), "compact"));
 			break;
 		case AI_GUI_ERROR_OTHER:
 		case AI_GUI_ERROR_CANCELLED:
 		default:
 			break;
 	}
-	gtk_box_append(GTK_BOX(self->error_bar), action_button(self, "Try again", "retry"));
+	gtk_box_append(GTK_BOX(self->error_bar), action_button(self, _("Try again"), "retry"));
 	gtk_widget_set_visible(self->error, TRUE);
 }
 
@@ -555,13 +556,13 @@ plan_fill(AiGuiBlockRow *self)
 	{
 		switch (ai_view_plan_block_get_state(view))
 		{
-			case AI_VIEW_PLAN_ACCEPTED: state = "Accepted"; break;
-			case AI_VIEW_PLAN_DECLINED: state = "Sent back"; break;
+			case AI_VIEW_PLAN_ACCEPTED: state = _("Accepted"); break;
+			case AI_VIEW_PLAN_DECLINED: state = _("Sent back"); break;
 			case AI_VIEW_PLAN_OPEN:
-			default:                    state = "Waiting for you"; break;
+			default:                    state = _("Waiting for you"); break;
 		}
 	}
-	card_fill(self, "Plan", state, markdown);
+	card_fill(self, _("Plan"), state, markdown);
 	gtk_widget_add_css_class(self->card, "ai-plan-card");
 }
 
@@ -587,7 +588,7 @@ on_document_clicked(
 	g_autofree gchar *text = ai_document_content_dup_text(document);
 
 	ai_gui_preview_present_text(GTK_WIDGET(button), ai_document_content_get_name(document),
-		text != NULL ? text : "This file has no text to show.");
+		text != NULL ? text : _("This file has no text to show."));
 }
 
 static GtkWidget *
@@ -598,7 +599,7 @@ document_chip(AiDocumentContent *document)
 	const gchar *name = ai_document_content_get_name(document);
 
 	adw_button_content_set_icon_name(ADW_BUTTON_CONTENT(content), "text-x-generic-symbolic");
-	adw_button_content_set_label(ADW_BUTTON_CONTENT(content), name != NULL ? name : "document");
+	adw_button_content_set_label(ADW_BUTTON_CONTENT(content), name != NULL ? name : _("document"));
 	gtk_button_set_child(GTK_BUTTON(button), content);
 	gtk_widget_add_css_class(button, "ai-picture-button");
 	gtk_widget_set_valign(button, GTK_ALIGN_END);
@@ -635,7 +636,7 @@ attachments_fill(AiGuiBlockRow *self)
 		gtk_button_set_child(GTK_BUTTON(button), thumbnail);
 		gtk_widget_add_css_class(button, "flat");
 		gtk_widget_add_css_class(button, "ai-thumbnail-button");
-		gtk_widget_set_tooltip_text(button, "Look at this picture");
+		gtk_widget_set_tooltip_text(button, _("Look at this picture"));
 		g_object_set_data_full(G_OBJECT(button), "ai-image", g_object_ref(images->data), g_object_unref);
 		g_object_set_data_full(G_OBJECT(button), "ai-name", g_strdup_printf("attachment-%u.png", index), g_free);
 		g_signal_connect(button, "clicked", G_CALLBACK(on_thumbnail_clicked), NULL);
@@ -724,8 +725,8 @@ ai_gui_block_row_refresh(AiGuiBlockRow *self)
 			plan_fill(self);
 			break;
 		case FACE_CARD:
-			card_fill(self, AI_IS_VIEW_TODO_BLOCK(self->block) ? "To do"
-				: AI_IS_VIEW_AGENT_BLOCK(self->block) ? "Agents" : NULL, NULL, NULL);
+			card_fill(self, AI_IS_VIEW_TODO_BLOCK(self->block) ? _("To do")
+				: AI_IS_VIEW_AGENT_BLOCK(self->block) ? _("Agents") : NULL, NULL, NULL);
 			break;
 		case FACE_USAGE:
 		case FACE_NONE:
@@ -853,7 +854,7 @@ ai_gui_block_row_set_undo(
 
 	if (undo && self->undo == NULL)
 	{
-		self->undo = action_button(self, "Undo", "compact undo");
+		self->undo = action_button(self, _("Undo"), "compact undo");
 		gtk_widget_set_halign(self->undo, GTK_ALIGN_CENTER);
 		gtk_box_append(GTK_BOX(self->column), self->undo);
 	}

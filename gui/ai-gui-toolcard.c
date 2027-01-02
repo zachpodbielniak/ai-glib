@@ -17,6 +17,7 @@
 #include "ai-gui-content.h"
 #include "ai-gui-draft.h"
 #include "ai-gui-html.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-style.h"
 #include "ai-gui-toolcard.h"
@@ -294,12 +295,12 @@ state_words(AiToolCallState state)
 {
 	switch (state)
 	{
-		case AI_TOOL_CALL_OK:      return "Done";
-		case AI_TOOL_CALL_FAILED:  return "Failed";
-		case AI_TOOL_CALL_DENIED:  return "Refused";
-		case AI_TOOL_CALL_RUNNING: return "Running";
+		case AI_TOOL_CALL_OK:      return _("Done");
+		case AI_TOOL_CALL_FAILED:  return _("Failed");
+		case AI_TOOL_CALL_DENIED:  return _("Refused");
+		case AI_TOOL_CALL_RUNNING: return _("Running");
 		case AI_TOOL_CALL_PENDING:
-		default:                   return "Waiting";
+		default:                   return _("Waiting");
 	}
 }
 
@@ -488,7 +489,7 @@ append_output(
 	gtk_widget_add_css_class(card, "ai-output");
 	if (rest > 0)
 	{
-		g_autofree gchar *words = g_strdup_printf(last ? "%u lines before this" : "%u more lines", rest);
+		g_autofree gchar *words = g_strdup_printf(last ? _("%u lines before this") : _("%u more lines"), rest);
 
 		more = gtk_button_new_with_label(words);
 		gtk_widget_add_css_class(more, "flat");
@@ -540,7 +541,7 @@ append_hits(
 	gtk_box_append(GTK_BOX(box), list);
 	if (more > 0)
 	{
-		g_autofree gchar *words = g_strdup_printf("%u more", more);
+		g_autofree gchar *words = g_strdup_printf(_("%u more"), more);
 		GtkWidget *button = gtk_button_new_with_label(words);
 
 		gtk_widget_add_css_class(button, "flat");
@@ -651,7 +652,7 @@ call_new(
 
 		gtk_widget_add_css_class(stop, "flat");
 		gtk_widget_add_css_class(stop, "ai-small-button");
-		gtk_widget_set_tooltip_text(stop, "Stop this turn and its command");
+		gtk_widget_set_tooltip_text(stop, _("Stop this turn and its command"));
 		g_signal_connect(stop, "clicked", G_CALLBACK(on_stop_clicked), self);
 		gtk_box_append(GTK_BOX(line), stop);
 	}
@@ -701,7 +702,7 @@ call_new(
 			}
 			else
 			{
-				g_autofree gchar *words = g_strdup_printf("Show the change (+%u \xe2\x88\x92%u)",
+				g_autofree gchar *words = g_strdup_printf(_("Show the change (+%u \xe2\x88\x92%u)"),
 					ai_diff_get_additions(diff), ai_diff_get_deletions(diff));
 				GtkWidget *button = gtk_button_new_with_label(words);
 
@@ -938,7 +939,7 @@ ai_gui_toolcard_init(AiGuiToolcard *self)
 	gtk_box_append(GTK_BOX(line), self->removed);
 	self->failed = gtk_image_new_from_icon_name("dialog-error-symbolic");
 	gtk_widget_add_css_class(self->failed, "ai-call-failed");
-	gtk_widget_set_tooltip_text(self->failed, "Something in here failed");
+	gtk_widget_set_tooltip_text(self->failed, _("Something in here failed"));
 	gtk_box_append(GTK_BOX(line), self->failed);
 	self->chevron = gtk_image_new();
 	gtk_widget_add_css_class(self->chevron, "ai-dim");

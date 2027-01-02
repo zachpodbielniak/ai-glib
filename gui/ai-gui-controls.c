@@ -215,7 +215,7 @@ on_mode_open(
 GtkWidget *
 ai_gui_mode_button_new(void)
 {
-	Control *self = control_new("What it may do without asking");
+	Control *self = control_new(_("What it may do without asking"));
 	GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 
 	self->sync = mode_sync;
@@ -281,7 +281,7 @@ meter_sync(gpointer data)
 	gtk_widget_set_visible(self->ring, self->share >= 0.0);
 	gtk_accessible_update_property(GTK_ACCESSIBLE(self->button), GTK_ACCESSIBLE_PROPERTY_LABEL,
 		words != NULL ? words : _("Context used"), -1);
-	gtk_widget_set_tooltip_text(self->button, words != NULL && *words != '\0' ? words : "Context used");
+	gtk_widget_set_tooltip_text(self->button, words != NULL && *words != '\0' ? words : _("Context used"));
 	gtk_widget_remove_css_class(self->button, "ai-control-near");
 	gtk_widget_remove_css_class(self->button, "ai-control-loose");
 	if (level == AI_CONTEXT_NEAR)
@@ -322,7 +322,7 @@ on_meter_open(
 	conversation = ai_gui_session_get_conversation(self->session);
 	meter = ai_conversation_get_context_meter(conversation);
 	details = meter != NULL ? ai_context_meter_dup_details(meter) : NULL;
-	label = gtk_label_new(details != NULL ? details : "Not known yet");
+	label = gtk_label_new(details != NULL ? details : _("Not known yet"));
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_label_set_max_width_chars(GTK_LABEL(label), 40);
@@ -330,8 +330,8 @@ on_meter_open(
 	gtk_box_append(GTK_BOX(self->box), label);
 
 	can = ai_conversation_get_compact_method(conversation, &reason) != AI_COMPACT_NONE;
-	button = gtk_button_new_with_label("Make room");
-	gtk_widget_set_tooltip_text(button, can ? "Replace older turns with a summary" : reason);
+	button = gtk_button_new_with_label(_("Make room"));
+	gtk_widget_set_tooltip_text(button, can ? _("Replace older turns with a summary") : reason);
 	gtk_widget_set_sensitive(button, can);
 	gtk_widget_add_css_class(button, "ai-row-button");
 	g_signal_connect(button, "clicked", G_CALLBACK(on_compact_clicked), self);

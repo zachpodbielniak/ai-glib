@@ -215,6 +215,24 @@ def main() -> int:
         check(gui, 'the command can be copied', gui.click('Copy it'))
     time.sleep(0.4)
 
+    # a secret goes in a file: there for the agent, gone with the program
+    secret: str = '16C7e42F292c6912E7710c838347Ae178B4a'
+    agent.script(HELLO + [TEXT % '"Read it."', DONE])
+    gui.type('use ghp_' + secret)
+    gui.keys('RET')
+    gui.wait(lambda: gui.click('Secure'), 4.0, 'the question about the secret')
+    time.sleep(0.6)
+    gui.keys('RET')
+    gui.wait(lambda: '/' in agent.prompt(), 8.0, 'the prompt that names the file')
+    named: str = agent.prompt()[agent.prompt().index('/'):].split()[0].rstrip('"\'`>).,')
+    time.sleep(0.5)
+    check(gui, 'the message has no secret in it', secret not in agent.prompt())
+    try:
+        with open(named, encoding='utf-8') as stream:
+            check(gui, 'the agent can read the file it names', secret in stream.read())
+    except OSError as error:
+        gui.fail(f'the agent cannot read the file: {error}')
+
     # the pointer: a block's toolbar, and the message box again
     hand: Hand = Hand(gui)
     state: dict = gui.state() or {}
@@ -232,7 +250,11 @@ def main() -> int:
     for line in gui.audit():
         if 'outside' not in line and 'GtkWindowControls' not in line:
             gui.fail(line)
-    return 1 if gui.close() > 0 else 0
+    failures: int = gui.close()
+    if os.path.exists(named):
+        print(f'FAILED: {named} is still there')
+        failures += 1
+    return 1 if failures > 0 else 0
 
 
 if __name__ == '__main__':

@@ -1359,6 +1359,49 @@ test_secret(Fixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(draft, "please"));
 }
 
+/* A secret that was put in a file: the message names the file, and it is
+ * there when the agent comes to read it, also in a later turn. */
+static void
+test_secret_file(Fixture *f, gconstpointer data)
+{
+	const gchar *secret = "16C7e42F292c6912E7710c838347Ae178B4a";
+	g_autofree gchar *text = g_strconcat("use ghp_", secret, " please", NULL);
+	guint turn;
+
+	ai_gui_composer_set_text(f->composer, text);
+	ai_gui_composer_send(f->composer, FALSE);
+	spin(150);
+	press(f->window, "Secure");
+	spin(400);
+	for (turn = 0; turn < 2; turn++)
+	{
+		g_autofree gchar *prompt = NULL;
+		g_autofree gchar *path = NULL;
+		g_autofree gchar *kept = NULL;
+		g_autoptr(GError) error = NULL;
+		GList *last;
+
+		if (turn == 0)
+			ai_gui_composer_send(f->composer, FALSE);
+		spin(600);
+		last = g_list_first(ai_mock_provider_get_last_messages(f->mock));
+		g_assert_nonnull(last);
+		prompt = ai_message_get_text(last->data);
+		g_assert_null(strstr(prompt, secret));
+		g_assert_nonnull(strchr(prompt, '/'));
+		path = g_strdup(strchr(prompt, '/'));
+		path[strcspn(path, " )\"'`>\n")] = '\0';
+		g_assert_true(g_file_get_contents(path, &kept, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(strstr(kept, secret));
+		if (turn == 0)
+			continue;
+		/* and it goes with the program */
+		ai_gui_composer_forget_secrets();
+		g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	}
+}
+
 /* ---- what is offered while typing ---- */
 
 static void
@@ -1919,6 +1962,7 @@ main(int argc, char **argv)
 		TEST("compact-and-again", test_compact_and_again);
 		TEST("branch", test_branch);
 		TEST("secret", test_secret);
+		TEST("secret-file", test_secret_file);
 		TEST("completion", test_completion);
 		TEST("long-paste", test_long_paste);
 		TEST("hidden", test_hidden);

@@ -13,6 +13,7 @@
 #include "ai-gui-annotate.h"
 #include "ai-gui-composer.h"
 #include "ai-gui-content.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-preview.h"
 
 #define ZOOM_MIN (0.05)
@@ -267,7 +268,7 @@ on_save_clicked(
 
 	if (bytes == NULL)
 		return;
-	gtk_file_dialog_set_title(dialog, "Save a copy");
+	gtk_file_dialog_set_title(dialog, _("Save a copy"));
 	gtk_file_dialog_set_initial_name(dialog, self->name);
 	gtk_file_dialog_save(dialog, GTK_IS_WINDOW(root) ? GTK_WINDOW(root) : NULL, NULL, on_save_chosen, bytes);
 }
@@ -388,24 +389,24 @@ preview_show_texture(Preview *self)
 	g_signal_connect(pinch, "scale-changed", G_CALLBACK(on_pinch), self);
 	gtk_widget_add_controller(self->scroller, GTK_EVENT_CONTROLLER(pinch));
 
-	gtk_box_append(GTK_BOX(bar), header_button(self, "zoom-out-symbolic", "Smaller", G_CALLBACK(on_zoom_out)));
+	gtk_box_append(GTK_BOX(bar), header_button(self, "zoom-out-symbolic", _("Smaller"), G_CALLBACK(on_zoom_out)));
 	reset = gtk_button_new();
 	self->zoom_label = gtk_label_new("");
 	gtk_label_set_width_chars(GTK_LABEL(self->zoom_label), 6);
 	gtk_button_set_child(GTK_BUTTON(reset), self->zoom_label);
 	gtk_widget_add_css_class(reset, "flat");
-	gtk_widget_set_tooltip_text(reset, "Fit the window, or its own size");
+	gtk_widget_set_tooltip_text(reset, _("Fit the window, or its own size"));
 	g_signal_connect(reset, "clicked", G_CALLBACK(on_zoom_fit), self);
 	gtk_box_append(GTK_BOX(bar), reset);
-	gtk_box_append(GTK_BOX(bar), header_button(self, "zoom-in-symbolic", "Larger", G_CALLBACK(on_zoom_in)));
+	gtk_box_append(GTK_BOX(bar), header_button(self, "zoom-in-symbolic", _("Larger"), G_CALLBACK(on_zoom_in)));
 	adw_header_bar_pack_start(ADW_HEADER_BAR(self->header), bar);
 
 	adw_header_bar_pack_end(ADW_HEADER_BAR(self->header),
-		header_button(self, "document-save-symbolic", "Save a copy", G_CALLBACK(on_save_clicked)));
+		header_button(self, "document-save-symbolic", _("Save a copy"), G_CALLBACK(on_save_clicked)));
 	adw_header_bar_pack_end(ADW_HEADER_BAR(self->header),
-		header_button(self, "edit-copy-symbolic", "Copy the picture", G_CALLBACK(on_copy_clicked)));
+		header_button(self, "edit-copy-symbolic", _("Copy the picture"), G_CALLBACK(on_copy_clicked)));
 	adw_header_bar_pack_end(ADW_HEADER_BAR(self->header),
-		header_button(self, "document-edit-symbolic", "Mark it up and attach that", G_CALLBACK(on_mark_up_clicked)));
+		header_button(self, "document-edit-symbolic", _("Mark it up and attach that"), G_CALLBACK(on_mark_up_clicked)));
 
 	gtk_stack_add_child(GTK_STACK(self->stack), self->scroller);
 	gtk_stack_set_visible_child(GTK_STACK(self->stack), self->scroller);
@@ -435,7 +436,7 @@ preview_show_text(
 
 	if (truncated)
 	{
-		GtkWidget *banner = adw_banner_new("Showing the first megabyte. The file goes on.");
+		GtkWidget *banner = adw_banner_new(_("Showing the first megabyte. The file goes on."));
 
 		adw_banner_set_revealed(ADW_BANNER(banner), TRUE);
 		gtk_box_append(GTK_BOX(box), banner);
@@ -467,10 +468,10 @@ preview_show_text(
 	gtk_box_append(GTK_BOX(box), self->scroller);
 
 	adw_header_bar_pack_end(ADW_HEADER_BAR(self->header),
-		header_button(self, "edit-copy-symbolic", "Copy all of it", G_CALLBACK(on_copy_clicked)));
+		header_button(self, "edit-copy-symbolic", _("Copy all of it"), G_CALLBACK(on_copy_clicked)));
 	if (self->path == NULL)
 		adw_header_bar_pack_end(ADW_HEADER_BAR(self->header),
-			header_button(self, "document-save-symbolic", "Save a copy", G_CALLBACK(on_save_clicked)));
+			header_button(self, "document-save-symbolic", _("Save a copy"), G_CALLBACK(on_save_clicked)));
 	gtk_stack_add_child(GTK_STACK(self->stack), box);
 	gtk_stack_set_visible_child(GTK_STACK(self->stack), box);
 }
@@ -483,7 +484,7 @@ preview_show_nothing(
 	GtkWidget *page = adw_status_page_new();
 
 	adw_status_page_set_icon_name(ADW_STATUS_PAGE(page), "text-x-generic-symbolic");
-	adw_status_page_set_title(ADW_STATUS_PAGE(page), "Nothing to show");
+	adw_status_page_set_title(ADW_STATUS_PAGE(page), _("Nothing to show"));
 	adw_status_page_set_description(ADW_STATUS_PAGE(page), NULL);
 	{
 		/* A plain label: the description is markup, and this has a path. */
@@ -551,7 +552,7 @@ load_thread(
 			break;
 		case AI_GUI_CONTENT_UNKNOWN:
 		default:
-			loaded->words = g_strdup("This is not a picture, and not text this window can read.");
+			loaded->words = g_strdup(_("This is not a picture, and not text this window can read."));
 			break;
 	}
 	if (error != NULL)
@@ -614,7 +615,7 @@ ai_gui_preview_present_file_at(
 	gtk_widget_set_halign(wait, GTK_ALIGN_CENTER);
 	gtk_stack_add_child(GTK_STACK(self->stack), wait);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(self->header),
-		header_button(self, "document-open-symbolic", "Open in the desktop's own program", G_CALLBACK(on_open_elsewhere)));
+		header_button(self, "document-open-symbolic", _("Open in the desktop's own program"), G_CALLBACK(on_open_elsewhere)));
 	task = g_task_new(self->dialog, NULL, on_loaded, NULL);
 	g_task_set_task_data(task, g_strdup(path), g_free);
 	g_task_run_in_thread(task, load_thread);
@@ -677,7 +678,7 @@ ai_gui_preview_present_image(
 
 	texture = image_texture(image, &bytes);
 	if (texture != NULL)
-		subtitle = g_strdup_printf("%d \xc3\x97 %d \xc2\xb7 %.0f KiB", gdk_texture_get_width(texture),
+		subtitle = g_strdup_printf(_("%d \xc3\x97 %d \xc2\xb7 %.0f KiB"), gdk_texture_get_width(texture),
 			gdk_texture_get_height(texture), (gdouble)g_bytes_get_size(bytes) / 1024.0);
 	self = preview_new(name, subtitle);
 	self->texture = texture;
@@ -685,7 +686,7 @@ ai_gui_preview_present_image(
 	if (texture != NULL)
 		preview_show_texture(self);
 	else
-		preview_show_nothing(self, "This picture cannot be read.");
+		preview_show_nothing(self, _("This picture cannot be read."));
 	adw_dialog_present(ADW_DIALOG(self->dialog), parent);
 }
 

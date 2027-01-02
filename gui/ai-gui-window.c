@@ -80,12 +80,12 @@ on_gui_decision_done(
 			text = job->json
 				? ai_decision_response_dup_json(response)
 				: ai_decision_response_format(response);
-			ai_gui_commands_say(job->session, "Decision result:\n%s", text);
+			ai_gui_commands_say(job->session, _("Decision result:\n%s"), text);
 		}
 		else
 		{
-			g_autofree gchar *message = g_strdup_printf("Decision failed: %s",
-				error != NULL ? error->message : "unknown error");
+			g_autofree gchar *message = g_strdup_printf(_("Decision failed: %s"),
+				error != NULL ? error->message : _("unknown error"));
 
 			decision_error(job->session, message);
 		}
@@ -122,7 +122,7 @@ ai_gui_window_run_decision(
 
 	if (self->decision_pending)
 	{
-		ai_gui_commands_say(session, "A decision is running. Stop cancels it.");
+		ai_gui_commands_say(session, _("A decision is running. Stop cancels it."));
 		return;
 	}
 
@@ -131,7 +131,7 @@ ai_gui_window_run_decision(
 		!decide_options_parse(&options, argv, FALSE,
 			ai_gui_session_get_working_directory(session), &error))
 	{
-		decision_error(session, error != NULL ? error->message : "Could not parse /decide");
+		decision_error(session, error != NULL ? error->message : _("Could not parse /decide"));
 		decide_options_clear(&options);
 		return;
 	}
@@ -149,7 +149,7 @@ ai_gui_window_run_decision(
 	job->json = options.json;
 	self->decision_cancel = g_cancellable_new();
 	self->decision_pending = TRUE;
-	ai_gui_commands_say(session, "Requesting decision from %s...", options.provider_label);
+	ai_gui_commands_say(session, _("Requesting decision from %s..."), options.provider_label);
 	ai_decider_decide_async(AI_DECIDER(options.client), options.request,
 		self->decision_cancel, on_gui_decision_done, job);
 	decide_options_clear(&options);
@@ -1137,7 +1137,7 @@ directory_thread(GTask *task, gpointer source, gpointer data, GCancellable *canc
 	if (real != NULL && g_file_test(real, G_FILE_TEST_IS_DIR))
 		g_task_return_pointer(task, g_strdup(real), g_free);
 	else
-		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY, "No such directory: %s", (gchar *)data);
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY, _("No such directory: %s"), (gchar *)data);
 	free(real);
 }
 
@@ -1867,12 +1867,12 @@ ai_gui_window_update_refresh(AiGuiWindow *self)
 
 	action = ai_gui_update_get_action(self->update, window_any_busy(self), &sensitive);
 	gtk_button_set_label(GTK_BUTTON(self->update_button),
-		action == AI_GUI_UPDATE_ACTION_RESTART ? "Restart now" : "Update");
+		action == AI_GUI_UPDATE_ACTION_RESTART ? _("Restart now") : _("Update"));
 	gtk_widget_set_tooltip_text(self->update_button,
 		action == AI_GUI_UPDATE_ACTION_RESTART
-			? "Save every session and start the newly installed ai-gui"
-			: sensitive ? "Pull, rebuild and install the latest ai-glib"
-			            : "Unavailable while a turn or an update is running");
+			? _("Save every session and start the newly installed ai-gui")
+			: sensitive ? _("Pull, rebuild and install the latest ai-glib")
+			            : _("Unavailable while a turn or an update is running"));
 	gtk_widget_set_sensitive(self->update_button, sensitive);
 	gtk_widget_set_visible(self->update_button, action != AI_GUI_UPDATE_ACTION_NONE);
 }
@@ -1911,7 +1911,7 @@ window_restart(AiGuiWindow *self)
 
 	if (path == NULL || !g_file_test(path, G_FILE_TEST_IS_EXECUTABLE))
 	{
-		ai_gui_window_toast(self, "The new ai-gui is not where it was installed; start it by hand.");
+		ai_gui_window_toast(self, _("The new ai-gui is not where it was installed; start it by hand."));
 		return;
 	}
 
@@ -1936,7 +1936,7 @@ on_update_clicked(GtkButton *button, gpointer user_data)
 		window_restart(self);
 	else if (action == AI_GUI_UPDATE_ACTION_RESTART)
 		on_update_message(self->update,
-			"A turn is running. Stop it or let it finish, then restart.", self);
+			_("A turn is running. Stop it or let it finish, then restart."), self);
 	else
 		ai_gui_update_run(self->update, busy);
 	ai_gui_window_update_refresh(self);
@@ -1957,7 +1957,7 @@ ai_gui_window_update(
 	else if (args[0] == '\0')
 		ai_gui_update_run(self->update, window_any_busy(self));
 	else
-		on_update_message(self->update, "Usage: /update [status]", self);
+		on_update_message(self->update, _("Usage: /update [status]"), self);
 }
 
 
