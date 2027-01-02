@@ -1067,15 +1067,13 @@ test_compact_and_again(Fixture *f, gconstpointer data)
 	ai_gui_composer_set_text(f->composer, "");
 
 	ai_mock_provider_push_text(f->mock, "A summary of what was said so far, long enough to be one.");
-	ai_actions_run(actions, "compact");
-	spin(600);
+	ai_conversation_compact_async(conversation, NULL, NULL, NULL, NULL);
 	UNTIL(label_has(GTK_WIDGET(f->chat), "Conversation compacted"));
 	g_assert_true(ai_conversation_can_undo_compaction(conversation));
 	picture(f->window, "compacted");
 	press(GTK_WIDGET(f->chat), "Undo");
-	spin(150);
-	g_assert_false(ai_conversation_can_undo_compaction(conversation));
-	g_assert_null(button(GTK_WIDGET(f->chat), "Undo"));
+	UNTIL(!ai_conversation_can_undo_compaction(conversation));
+	UNTIL(button(GTK_WIDGET(f->chat), "Undo") == NULL);
 }
 
 /* A session of its own after the first turn, with that turn and no more. */

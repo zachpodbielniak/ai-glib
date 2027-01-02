@@ -21,6 +21,9 @@ Gaps 1, 18, 36--39, 41, 43, 44, 46, 47, 49, 50, 56 and 63. What it does is in [[
 | =gui/ai-gui-session.c= | the weak =ai_gui_html_watch_servers()= between =ai_mcp_tools_new()= and =_start_async()= |
 | =config.mk= | =HAVE_WEBKIT=, optional |
 | =Makefile= | two model sources, two test rules, =gui-conversation= |
+| =gui/ai-gui-panel-context.c= | =compact undo= and =compact WHAT TO KEEP= reach the panel; it knew only the bare word, and the rest was lost |
+| =gui/ai-gui-panel-scripts.c= | a project file read after the session went is dropped |
+| =tests/test-ai-gui-panels.c= | a panel that is not made of the kit is opened and closed, and its acts are not looked for |
 
 * Still to be called by others
 - guishell, preferences: =ai_gui_composer_set_prefer_steer()= (Enter during a turn steers), =ai_gui_voice_set_devices()=, and =AiConversation:suggest-prompts=. Until then Enter queues, devices last for one run, and nothing is suggested. Suggestions cost a model call for each turn, so they stay off by default.

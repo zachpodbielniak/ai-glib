@@ -6,7 +6,8 @@
  *
  * This file is part of ai-glib.
  *
- * Arguments: "compact", "resume", "clear".
+ * Arguments: "compact", "compact undo", "compact WHAT TO KEEP", "resume",
+ * "clear".
  */
 
 #include "ai-gui-panel-chart.h"
@@ -347,6 +348,18 @@ on_refresh(AiGuiKit *kit)
 		return;
 	if (strcmp(soon, "compact") == 0)
 		ai_gui_kit_run_act(kit, "c");
+	else if (strcmp(soon, "compact undo") == 0)
+		ai_gui_kit_run_act(kit, "u");
+	else if (g_str_has_prefix(soon, "compact "))
+	{
+		g_autofree gchar *no = why_compact(kit, NULL);
+
+		/* What to keep was said already, so only the yes is missing. */
+		if (no != NULL)
+			ai_gui_kit_say(kit, "%s", no);
+		else
+			on_instructions(kit, soon + strlen("compact "), NULL);
+	}
 	else if (strcmp(soon, "resume") == 0)
 	{
 		g_autofree gchar *no = why_resume(kit, NULL);

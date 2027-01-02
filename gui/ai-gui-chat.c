@@ -79,6 +79,8 @@ struct _AiGuiChatView
 
 	gulong items_id;
 	gulong busy_id;
+	gulong          history_id;
+	AiConversation *conversation;   /* whose history is watched */
 	gulong activity_id;
 	gulong turns_id;
 	gulong turn_changed_id;
@@ -1437,6 +1439,16 @@ on_session_state_changed(
 	chat_queue_sync(self);
 }
 
+/* Compacted, or that undone: what a row offers can be another thing. */
+static void
+on_history_changed(
+	AiConversation  *conversation,
+	AiHistoryChange  change,
+	gpointer         user_data
+){
+	chat_queue_sync(user_data);
+}
+
 /* ================================================================
  * What is shown
  * ================================================================ */
@@ -1447,6 +1459,9 @@ chat_detach(AiGuiChatView *self)
 	if (self->session != NULL)
 	{
 		g_clear_signal_handler(&self->busy_id, self->session);
+		if (self->conversation != NULL)
+			g_clear_signal_handler(&self->history_id, self->conversation);
+		g_clear_object(&self->conversation);
 		g_clear_signal_handler(&self->activity_id, self->session);
 	}
 	if (self->transcript != NULL)
@@ -1506,6 +1521,9 @@ ai_gui_chat_view_set_session(
 	if (session == NULL)
 		return;
 	self->busy_id = g_signal_connect(session, "notify::busy", G_CALLBACK(on_session_state_changed), self);
+	g_set_object(&self->conversation, ai_gui_session_get_conversation(session));
+	if (self->conversation != NULL)
+		self->history_id = g_signal_connect(self->conversation, "history-changed", G_CALLBACK(on_history_changed), self);
 	self->activity_id = g_signal_connect(session, "notify::activity", G_CALLBACK(on_session_state_changed), self);
 	on_session_state_changed(NULL, NULL, self);
 }

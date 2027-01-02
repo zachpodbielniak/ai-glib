@@ -353,6 +353,13 @@ test_every_panel(void)
 		turn(60);
 		stage.klass->set_session(stage.panel, session);
 		turn(200);
+		/* One that is not made of the kit (a side question) has no acts
+		 * to look at, and was opened and closed like the others. */
+		if (!AI_GUI_IS_KIT(stage.panel))
+		{
+			stage_close(&stage);
+			continue;
+		}
 		for (act = ai_gui_kit_get_acts(AI_GUI_KIT(stage.panel)); act != NULL && act->label != NULL; act++)
 		{
 			if (act->icon != NULL && !gtk_icon_theme_has_icon(icons, act->icon))

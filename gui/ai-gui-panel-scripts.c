@@ -359,6 +359,9 @@ on_loaded(AiGuiKit *kit, gpointer result, const GError *error)
 	g_autofree gchar *soon = g_steal_pointer(&self->soon);
 	AiProjectScript *script;
 
+	/* The runs are the session's, and it can go while the file is read. */
+	if (ai_gui_kit_session(kit) == NULL)
+		return;
 	g_set_object(&self->file, result);
 	if (error != NULL)
 	{
