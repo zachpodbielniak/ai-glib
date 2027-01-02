@@ -250,6 +250,7 @@ ai_gui_options_copy(const AiGuiOptions *self)
 	copy->expand = self->expand;
 	copy->agents = self->agents;
 	copy->dashboard = self->dashboard;
+	copy->permission_mode = g_strdup(self->permission_mode);
 
 	return copy;
 }
@@ -286,6 +287,7 @@ ai_gui_options_free(AiGuiOptions *self)
 	g_free(self->effort);
 	g_free(self->working_directory);
 	g_strfreev(self->sets);
+	g_free(self->permission_mode);
 	g_free(self);
 }
 

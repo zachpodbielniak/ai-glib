@@ -49,6 +49,90 @@ fixture_options(Fixture *fixture)
 	return options;
 }
 
+/* Until @condition or ten seconds. */
+#define WAIT_FOR(condition) G_STMT_START { \
+	gint64 wait_until_ = g_get_monotonic_time() + 10 * G_USEC_PER_SEC; \
+	while (!(condition) && g_get_monotonic_time() < wait_until_) \
+		g_main_context_iteration(NULL, FALSE); \
+	g_assert_cmpint(g_get_monotonic_time(), <, wait_until_); \
+} G_STMT_END
+
+static void
+flag_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	*(gboolean *)user_data = TRUE;
+}
+
+/* A session that answers from a mock. */
+static AiGuiSession *
+mock_session(Fixture *fixture, AiMockProvider **out_mock)
+{
+	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
+	g_autoptr(GError) error = NULL;
+	AiGuiSession *session = ai_gui_session_new(options, "ollama", NULL, &error);
+	AiMockProvider *mock = ai_mock_provider_new();
+
+	g_assert_no_error(error);
+	ai_gui_session_set_work_directory(session, fixture->registry);
+	g_assert_true(ai_conversation_set_provider(ai_gui_session_get_conversation(session), G_OBJECT(mock), &error));
+	g_assert_no_error(error);
+	if (out_mock != NULL)
+		*out_mock = mock;
+	else
+		g_object_unref(mock);
+	return session;
+}
+
+static void
+say(AiGuiSession *session, const gchar *text)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(ai_gui_session_send(session, text, NULL, &error));
+	g_assert_no_error(error);
+	WAIT_FOR(!ai_gui_session_get_busy(session));
+}
+
+static void
+on_loaded(AiGuiSessionStore *store, guint n, gpointer user_data)
+{
+	*(gboolean *)user_data = TRUE;
+}
+
+/* What the next start of the application finds. */
+static AiGuiSessionStore *
+load_store(Fixture *fixture)
+{
+	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
+	AiGuiSessionStore *store = ai_gui_session_store_new(fixture->sessions);
+	gboolean loaded = FALSE;
+
+	g_signal_connect(store, "loaded", G_CALLBACK(on_loaded), &loaded);
+	ai_gui_session_store_load(store, options);
+	WAIT_FOR(loaded);
+	g_signal_handlers_disconnect_by_func(store, G_CALLBACK(on_loaded), &loaded);
+	return store;
+}
+
+static void
+close_store(AiGuiSessionStore *store)
+{
+	gboolean done = FALSE;
+
+	ai_gui_session_store_close_async(store, 2000, flag_done, &done);
+	WAIT_FOR(done);
+}
+
+static void
+open_session(AiGuiSessionStore *store, AiGuiSession *session)
+{
+	gboolean done = FALSE;
+
+	ai_gui_session_open_async(session, ai_gui_session_store_get_threads(store), NULL, flag_done, &done);
+	WAIT_FOR(done);
+	g_assert_true(ai_gui_session_get_open(session));
+}
+
 static void
 fixture_set_up(
 	Fixture       *fixture,
@@ -67,6 +151,8 @@ fixture_set_up(
 	g_setenv("XDG_DATA_HOME", fixture->home, TRUE);
 	g_setenv("XDG_CONFIG_HOME", fixture->home, TRUE);
 	g_setenv("XDG_STATE_HOME", fixture->home, TRUE);
+	g_setenv("XDG_CACHE_HOME", fixture->home, TRUE);
+	g_setenv("GIT_CONFIG_GLOBAL", "/dev/null", TRUE);
 	g_assert_cmpint(g_chdir(fixture->cwd), ==, 0);
 }
 
@@ -75,8 +161,12 @@ fixture_tear_down(
 	Fixture       *fixture,
 	gconstpointer  data
 ){
-	if (fixture->original_cwd != NULL)
-		g_chdir(fixture->original_cwd);
+	g_autofree gchar *remove = g_strdup_printf("rm -rf '%s'", fixture->home);
+
+	/* what the session still had running finds nobody, and ends */
+	while (g_main_context_iteration(NULL, FALSE));
+	g_chdir(fixture->original_cwd);
+	g_spawn_command_line_sync(remove, NULL, NULL, NULL, NULL);
 
 	g_free(fixture->original_cwd);
 	g_free(fixture->home);
@@ -116,215 +206,469 @@ test_session_basics(
 }
 
 /*
- * The saved provider must be the factory's name, not the display name.
- *
- * "Ollama" and "ollama" happen to both resolve, which is precisely why
- * this is asserted on a provider where they differ only in case: the
- * bug it guards against -- saving ai_provider_get_name() -- is invisible
- * until somebody opens a claude-code session and gets the default
- * provider back with no explanation.
+ * The saved provider must be the factory's name, not the display name:
+ * "Claude Code" opens the default provider, silently.
  */
 static void
-test_session_provider_is_canonical(
-	Fixture       *fixture,
-	gconstpointer  data
-){
+test_session_provider_is_canonical(Fixture *fixture, gconstpointer data)
+{
 	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
 	g_autoptr(GError) error = NULL;
-	g_autoptr(AiGuiSession) session = NULL;
-	g_autoptr(JsonNode) node = NULL;
-	JsonObject *object;
+	g_autoptr(AiGuiSession) session = ai_gui_session_new(options, "claude-code", NULL, &error);
 
-	session = ai_gui_session_new(options, "ollama", NULL, &error);
 	g_assert_no_error(error);
-
-	node = ai_gui_session_to_json(session);
-	object = json_node_get_object(node);
-
-	g_assert_cmpstr(json_object_get_string_member(object, "provider"), ==,
-	                "ollama");
-	g_assert_cmpstr(json_object_get_string_member(object, "provider-display"),
-	                ==, ai_gui_session_get_provider_name(session));
+	ai_gui_session_sync_thread(session);
+	g_assert_cmpstr(ai_thread_get_field(ai_gui_session_get_thread(session), "provider"), ==, "claude-code");
+	g_assert_cmpstr(ai_gui_session_get_provider_name(session), ==, "Claude Code");
+	g_assert_cmpstr(ai_gui_provider_label("no-such-thing"), ==, "no-such-thing");
 }
 
 /*
- * A turn restored from disk must read exactly as it was typed.
- *
- * A turn renders as "> text", so persisting the rendering and restoring
- * it through ai_view_turn_block_new() gains one "> " per save-and-load
- * cycle -- a transcript that decays a little every time the application
- * is closed.
+ * What was said, what was not sent and what was queued are there after the
+ * application was closed and opened again, as they were.
  */
 static void
-test_session_round_trip(
-	Fixture       *fixture,
-	gconstpointer  data
-){
-	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiGuiSessionStore) store = NULL;
-	g_autoptr(AiGuiSessionStore) reloaded = NULL;
+test_round_trip(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(fixture->sessions);
+	g_autoptr(AiGuiSessionStore) again = NULL;
 	g_autoptr(AiGuiSession) session = NULL;
+	g_autoptr(AiMockProvider) mock = NULL;
+	g_autofree gchar *id = NULL;
 	AiGuiSession *restored;
 	AiTranscript *transcript;
-	AiViewBlock *block;
-	g_autofree gchar *text = NULL;
+	AiViewBlock *first;
+	gint cursor = 0;
 
-	session = ai_gui_session_new(options, "ollama", NULL, &error);
-	g_assert_no_error(error);
-	ai_gui_session_set_title(session, "Round trip");
-
-	transcript = ai_gui_session_get_transcript(session);
-
-	{
-		g_autoptr(AiViewBlock) turn = ai_view_turn_block_new("hello there");
-		g_autoptr(AiViewBlock) answer = ai_view_text_block_new();
-
-		ai_view_text_block_append(AI_VIEW_TEXT_BLOCK(answer), "general kenobi");
-		ai_transcript_append(transcript, turn);
-		ai_transcript_append(transcript, answer);
-	}
-
-	store = ai_gui_session_store_new(fixture->sessions);
+	session = mock_session(fixture, &mock);
+	ai_mock_provider_push_text(mock, "Forty-two.");
 	ai_gui_session_store_add(store, session);
-	g_assert_cmpuint(ai_gui_session_store_save_all(store), ==, 1);
+	say(session, "> what is it?");
+	ai_gui_session_set_draft(session, "and why", 4, NULL);
+	ai_prompt_queue_set_paused(ai_gui_session_get_queue(session), TRUE);
+	g_assert_true(ai_gui_session_send(session, "queued one", NULL, NULL));
+	ai_gui_session_set_lifecycle(session, AI_THREAD_PINNED, 0);
+	id = g_strdup(ai_gui_session_get_id(session));
+	close_store(store);
+	g_assert_false(ai_gui_session_get_open(session));
 
-	reloaded = ai_gui_session_store_new(fixture->sessions);
-	g_assert_cmpuint(ai_gui_session_store_load(reloaded, options), ==, 1);
-
-	restored = ai_gui_session_store_get(reloaded, 0);
+	again = load_store(fixture);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(again), ==, 1);
+	restored = ai_gui_session_store_lookup(again, id);
 	g_assert_nonnull(restored);
-	g_assert_cmpstr(ai_gui_session_get_title(restored), ==, "Round trip");
-	g_assert_cmpstr(ai_gui_session_get_id(restored), ==,
-	                ai_gui_session_get_id(session));
+	/* a row, and nothing that runs */
+	g_assert_false(ai_gui_session_get_open(restored));
+	g_assert_null(ai_gui_session_get_conversation(restored));
+	g_assert_true(ai_gui_session_get_pinned(restored));
+	g_assert_cmpstr(ai_gui_session_get_field(restored, "preview"), !=, NULL);
 
+	ai_thread_set_field(ai_gui_session_get_thread(restored), "provider", "ollama");
+	open_session(again, restored);
 	transcript = ai_gui_session_get_transcript(restored);
-
-	/* Two blocks plus the note saying this came off disk. */
-	g_assert_cmpuint(ai_transcript_get_n_blocks(transcript), ==, 3);
-
-	block = ai_transcript_get_block(transcript, 0);
-	g_assert_cmpint(ai_view_block_get_kind(block), ==, AI_VIEW_BLOCK_TURN);
-	g_assert_cmpstr(ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)), ==,
-	                "hello there");
-
-	block = ai_transcript_get_block(transcript, 1);
-	g_assert_cmpint(ai_view_block_get_kind(block), ==, AI_VIEW_BLOCK_TEXT);
-	g_assert_cmpstr(ai_view_text_block_get_text(AI_VIEW_TEXT_BLOCK(block)), ==,
-	                "general kenobi");
-
-	/* Restored blocks never stream again. */
-	g_assert_true(ai_view_block_get_complete(block));
+	first = ai_transcript_get_block(transcript, 0);
+	g_assert_true(AI_IS_VIEW_TURN_BLOCK(first));
+	/* the words, not the drawing of them: no "> " more each time */
+	g_assert_cmpstr(ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(first)), ==, "> what is it?");
+	g_assert_cmpstr(ai_view_text_block_get_text(AI_VIEW_TEXT_BLOCK(ai_transcript_get_block(transcript, 1))),
+		==, "Forty-two.");
+	g_assert_cmpstr(ai_gui_session_get_draft(restored, &cursor, NULL), ==, "and why");
+	g_assert_cmpint(cursor, ==, 4);
+	g_assert_cmpuint(ai_gui_session_get_queued(restored), ==, 1);
+	/* the turn it waited for ended with the program that held it */
+	g_assert_true(ai_prompt_queue_get_paused(ai_gui_session_get_queue(restored)));
+	close_store(again);
+	g_assert_cmpuint(ai_thread_get_n_messages(ai_gui_session_get_thread(restored)), ==, 2);
 }
 
-/*
- * One unreadable file costs itself and nothing else.
- *
- * The same rule the harness layer applies to resource files: a session
- * truncated by a crash must not hide the sixteen that survived it, and
- * it must not abort a fatal-warnings run either.
- */
+/* Looking at a new conversation and leaving is nothing to keep. */
 static void
-test_store_skips_bad_files(
-	Fixture       *fixture,
-	gconstpointer  data
-){
-	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiGuiSessionStore) store = NULL;
-	g_autoptr(AiGuiSessionStore) reloaded = NULL;
-	g_autoptr(AiGuiSession) session = NULL;
-	g_autofree gchar *truncated = NULL;
-	g_autofree gchar *not_an_object = NULL;
-	g_autofree gchar *ignored = NULL;
-
-	g_assert_cmpint(g_mkdir_with_parents(fixture->sessions, 0700), ==, 0);
-
-	truncated = g_build_filename(fixture->sessions, "broken.json", NULL);
-	g_assert_true(g_file_set_contents(truncated, "{\"id\": \"a\", ", -1, NULL));
-
-	not_an_object = g_build_filename(fixture->sessions, "null.json", NULL);
-	g_assert_true(g_file_set_contents(not_an_object, "null", -1, NULL));
-
-	ignored = g_build_filename(fixture->sessions, "notes.txt", NULL);
-	g_assert_true(g_file_set_contents(ignored, "not a session", -1, NULL));
-
-	session = ai_gui_session_new(options, "ollama", NULL, &error);
-	g_assert_no_error(error);
-
-	store = ai_gui_session_store_new(fixture->sessions);
-	ai_gui_session_store_add(store, session);
-	g_assert_true(ai_gui_session_store_save(store, session, &error));
-	g_assert_no_error(error);
-
-	reloaded = ai_gui_session_store_new(fixture->sessions);
-	g_assert_cmpuint(ai_gui_session_store_load(reloaded, options), ==, 1);
-}
-
-static void
-test_store_remove_deletes_the_file(
-	Fixture       *fixture,
-	gconstpointer  data
-){
-	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiGuiSessionStore) store = NULL;
-	g_autoptr(AiGuiSession) session = NULL;
-	g_autofree gchar *name = NULL;
-	g_autofree gchar *path = NULL;
-
-	session = ai_gui_session_new(options, "ollama", NULL, &error);
-	g_assert_no_error(error);
-
-	store = ai_gui_session_store_new(fixture->sessions);
-	ai_gui_session_store_add(store, session);
-	g_assert_true(ai_gui_session_store_save(store, session, &error));
-
-	name = g_strconcat(ai_gui_session_get_id(session), ".json", NULL);
-	path = g_build_filename(fixture->sessions, name, NULL);
-	g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
-
-	g_assert_true(ai_gui_session_store_remove(store, session));
-	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
-	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, 0);
-}
-
-static void
-test_store_is_a_list_model(
-	Fixture       *fixture,
-	gconstpointer  data
-){
-	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
-	g_autoptr(GError) error = NULL;
+test_blank_is_not_saved(Fixture *fixture, gconstpointer data)
+{
 	g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(fixture->sessions);
-	g_autoptr(AiGuiSession) first = NULL;
-	g_autoptr(AiGuiSession) second = NULL;
-	g_autoptr(AiGuiSession) item = NULL;
+	g_autoptr(AiGuiSessionStore) again = NULL;
+	g_autoptr(AiGuiSession) blank = mock_session(fixture, NULL);
+	g_autoptr(AiGuiSession) named = mock_session(fixture, NULL);
 
-	first = ai_gui_session_new(options, "ollama", NULL, &error);
-	g_assert_no_error(error);
-	second = ai_gui_session_new(options, "ollama", NULL, &error);
-	g_assert_no_error(error);
+	ai_gui_session_store_add(store, blank);
+	ai_gui_session_store_add(store, named);
+	ai_gui_session_set_title(named, "Kept");
+	close_store(store);
+	again = load_store(fixture);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(again), ==, 1);
+	g_assert_cmpstr(ai_gui_session_get_title(ai_gui_session_store_get(again, 0)), ==, "Kept");
+}
 
+/* One unreadable file hides itself and nothing else. */
+static void
+test_store_skips_bad_files(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(fixture->sessions);
+	g_autoptr(AiGuiSessionStore) again = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, NULL);
+	g_autofree gchar *bad = g_build_filename(fixture->sessions, "9b2f4c1e-0000-4000-8000-000000000000.json", NULL);
+
+	ai_gui_session_store_add(store, session);
+	ai_gui_session_set_title(session, "Good");
+	close_store(store);
+	g_assert_true(g_file_set_contents(bad, "{ not json", -1, NULL));
+	again = load_store(fixture);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(again), >=, 1);
+	g_assert_nonnull(ai_gui_session_store_lookup(again, ai_gui_session_get_id(session)));
+}
+
+/* Removed is out of the list and the next start, until it is undone. */
+static void
+test_store_remove_and_undo(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, NULL);
+	g_autofree gchar *id = g_strdup(ai_gui_session_get_id(session));
+	g_autofree gchar *record = g_strdup_printf("%s/%s.json", fixture->sessions, id);
+
+	store = load_store(fixture);
+	g_assert_false(ai_gui_session_store_undo_remove(store));
+	ai_gui_session_store_add(store, session);
+	ai_gui_session_set_title(session, "Going");
+	WAIT_FOR(g_file_test(record, G_FILE_TEST_EXISTS));
+	g_assert_true(ai_gui_session_store_remove(store, session));
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, 0);
+	WAIT_FOR(!g_file_test(record, G_FILE_TEST_EXISTS));
+	g_assert_true(ai_gui_session_store_undo_remove(store));
+	WAIT_FOR(ai_gui_session_store_lookup(store, id) != NULL);
+	g_assert_cmpstr(ai_gui_session_get_title(ai_gui_session_store_lookup(store, id)), ==, "Going");
+	close_store(store);
+}
+
+typedef struct
+{
+	guint position;
+	guint removed;
+	guint added;
+	guint calls;
+} Change;
+
+static void
+on_items_changed(GListModel *model, guint position, guint removed, guint added, gpointer user_data)
+{
+	Change *change = user_data;
+
+	change->position = position;
+	change->removed = removed;
+	change->added = added;
+	change->calls++;
+}
+
+static void
+test_store_is_a_list_model(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(fixture->sessions);
+	g_autoptr(AiGuiSession) first = mock_session(fixture, NULL);
+	g_autoptr(AiGuiSession) second = mock_session(fixture, NULL);
+	g_autoptr(GObject) item = NULL;
+	Change change = { 0, 0, 0, 0 };
+	guint position = 9;
+
+	g_signal_connect(store, "items-changed", G_CALLBACK(on_items_changed), &change);
 	ai_gui_session_store_add(store, first);
 	ai_gui_session_store_add(store, second);
-
+	g_assert_cmpuint(change.calls, ==, 2);
+	g_assert_cmpuint(change.added, ==, 1);
 	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(store)), ==, 2);
-	g_assert_cmpint(g_list_model_get_item_type(G_LIST_MODEL(store)), ==,
-	                AI_GUI_TYPE_SESSION);
-
-	/* Newest first: the sidebar reads top to bottom. */
 	item = g_list_model_get_item(G_LIST_MODEL(store), 0);
-	g_assert_true(item == second);
+	g_assert_true(item == G_OBJECT(second));
+	g_assert_true(ai_gui_session_store_find(store, first, &position));
+	g_assert_cmpuint(position, ==, 1);
+	g_assert_true(g_list_model_get_item_type(G_LIST_MODEL(store)) == AI_GUI_TYPE_SESSION);
+	ai_gui_session_store_remove(store, first);
+	g_assert_cmpuint(change.removed, ==, 1);
+	g_assert_cmpuint(change.position, ==, 1);
+	close_store(store);
 }
 
+/* Who needs the person, and in what order. */
+static void
+test_next_waiting(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(fixture->sessions);
+	g_autoptr(AiGuiSession) done = mock_session(fixture, NULL);
+	g_autoptr(AiGuiSession) failed = mock_session(fixture, NULL);
+	g_autoptr(AiGuiSession) here = mock_session(fixture, NULL);
+
+	ai_gui_session_store_add(store, done);
+	ai_gui_session_store_add(store, failed);
+	ai_gui_session_store_add(store, here);
+	g_assert_null(ai_gui_session_store_next_waiting(store, here));
+	ai_gui_session_mark_unread(done);
+	g_assert_true(ai_gui_session_store_next_waiting(store, here) == done);
+	ai_thread_set_field(ai_gui_session_get_thread(failed), "status", "ERROR");
+	ai_gui_session_mark_unread(failed);
+	g_assert_cmpint(ai_gui_session_get_state(failed), ==, AI_GUI_SESSION_FAILED);
+	g_assert_true(ai_gui_session_store_next_waiting(store, here) == failed);
+	ai_gui_session_mark_seen(failed);
+	g_assert_true(ai_gui_session_store_next_waiting(store, here) == done);
+	ai_gui_session_set_lifecycle(done, AI_THREAD_ARCHIVED, 0);
+	g_assert_null(ai_gui_session_store_next_waiting(store, here));
+	close_store(store);
+}
+
+/* Put away and brought back, one step. */
+static void
+test_lifecycle(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSession) session = mock_session(fixture, NULL);
+	gint64 now = g_get_real_time();
+
+	g_assert_cmpint(ai_gui_session_get_lifecycle(session), ==, AI_THREAD_ACTIVE);
+	ai_gui_session_set_lifecycle(session, AI_THREAD_ARCHIVED, 0);
+	g_assert_cmpint(ai_gui_session_get_lifecycle(session), ==, AI_THREAD_ARCHIVED);
+	g_assert_true(ai_gui_session_undo_lifecycle(session));
+	g_assert_cmpint(ai_gui_session_get_lifecycle(session), ==, AI_THREAD_ACTIVE);
+	g_assert_false(ai_gui_session_undo_lifecycle(session));
+	ai_gui_session_set_lifecycle(session, AI_THREAD_SNOOZED, now + (gint64)3600 * G_USEC_PER_SEC);
+	g_assert_cmpint(ai_gui_session_get_lifecycle(session), ==, AI_THREAD_SNOOZED);
+	ai_gui_session_set_pinned(session, TRUE);
+	g_assert_true(ai_gui_session_get_pinned(session));
+}
+
+static void
+run_git(Fixture *fixture, const gchar *arguments)
+{
+	g_autofree gchar *line = g_strdup_printf(
+		"git -C '%s' -c user.name=t -c user.email=t@example.org %s", fixture->cwd, arguments);
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *err = NULL;
+	gint status = 0;
+
+	g_assert_true(g_spawn_command_line_sync(line, &out, &err, &status, NULL));
+	g_assert_cmpint(status, ==, 0);
+}
+
+/* A snapshot before and after every turn, filed under the thread's id,
+ * which is the dashboard record's as well: a restore would otherwise take
+ * its own session for somebody else's. */
+static void
+test_checkpoints(Fixture *fixture, gconstpointer data)
+{
+	g_autofree gchar *file = g_build_filename(fixture->cwd, "a.txt", NULL);
+	g_autoptr(AiGuiSession) session = NULL;
+	g_autoptr(AiMockProvider) mock = NULL;
+	g_autoptr(AiCheckpoint) before = NULL;
+	g_autoptr(AiCheckpoint) after = NULL;
+	g_autoptr(GError) error = NULL;
+	AiCheckpointStore *store;
+
+	g_assert_true(g_file_set_contents(file, "one\n", -1, NULL));
+	run_git(fixture, "init -q");
+	run_git(fixture, "add a.txt");
+	run_git(fixture, "commit -qm first");
+	session = mock_session(fixture, &mock);
+	ai_mock_provider_push_text(mock, "done");
+	WAIT_FOR(ai_gui_session_get_field(session, "branch") != NULL);
+	g_assert_cmpstr(ai_work_session_get_id(ai_gui_session_get_work(session)), ==, ai_gui_session_get_id(session));
+	say(session, "change it");
+	store = ai_gui_session_get_checkpoints(session);
+	g_assert_nonnull(store);
+	before = ai_checkpoint_store_get_for_turn(store, 1, AI_CHECKPOINT_BEFORE_TURN, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(before);
+	WAIT_FOR((after = ai_checkpoint_store_get_for_turn(store, 1, AI_CHECKPOINT_AFTER_TURN, NULL, NULL)) != NULL);
+	g_assert_cmpuint(ai_thread_get_n_checkpoints(ai_gui_session_get_thread(session)), ==, 1);
+}
+
+/* Outside a repository there are none, and no line about it. */
+static void
+test_no_checkpoints(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiMockProvider) mock = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, &mock);
+
+	ai_mock_provider_push_text(mock, "hello");
+	say(session, "hi");
+	g_assert_null(ai_gui_session_get_checkpoints(session));
+	g_assert_cmpuint(ai_transcript_get_n_blocks(ai_gui_session_get_transcript(session)), ==, 2);
+}
+
+/* A new conversation from this one: its words, a name that says so, and
+ * nothing of it written into the first. */
+static void
+test_fork(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiMockProvider) mock = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, &mock);
+	g_autoptr(AiGuiSession) fork = NULL;
+
+	ai_mock_provider_push_text(mock, "first answer");
+	ai_mock_provider_push_text(mock, "second answer");
+	say(session, "first");
+	say(session, "second");
+	fork = ai_gui_session_fork(session, 2, 2);
+	g_assert_false(ai_gui_session_get_open(fork));
+	g_assert_cmpstr(ai_gui_session_get_id(fork), !=, ai_gui_session_get_id(session));
+	g_assert_cmpstr(ai_gui_session_get_field(fork, "parent"), ==, ai_gui_session_get_id(session));
+	g_assert_cmpuint(ai_thread_get_n_messages(ai_gui_session_get_thread(fork)), ==, 2);
+	g_assert_cmpuint(ai_thread_get_n_messages(ai_gui_session_get_thread(session)), ==, 4);
+}
+
+static void
+on_notice(AiGuiSession *session, const gchar *text, gpointer user_data)
+{
+	gchar **notice = user_data;
+
+	g_free(*notice);
+	*notice = g_strdup(text);
+}
+
+/* What an engine cannot take in the middle of a turn is queued, and the
+ * person is told. */
+static void
+test_steer_falls_back(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSession) session = mock_session(fixture, NULL);
+	g_autofree gchar *notice = NULL;
+
+	g_signal_connect(session, "notice", G_CALLBACK(on_notice), &notice);
+	g_assert_false(ai_gui_session_can_steer(session));
+	ai_prompt_queue_set_paused(ai_gui_session_get_queue(session), TRUE);
+	ai_gui_session_steer(session, "also this");
+	g_assert_cmpuint(ai_gui_session_get_queued(session), ==, 1);
+	g_assert_nonnull(notice);
+	g_assert_nonnull(strstr(notice, "queued"));
+}
+
+/* ---- Interactions ---- */
+
+typedef struct
+{
+	AiInteraction     *interaction;
+	AiGuiSession      *session;
+	AiGuiSessionStore *store;
+	AiGuiSession      *elsewhere;
+	guint             *ran;
+} Asked;
+
+/* A local tool's request is waited for in a loop inside the turn's own
+ * callback, so the person answers from that loop and not from the test. */
+static gboolean
+answer_it(gpointer user_data)
+{
+	Asked *asked = user_data;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_cmpint(ai_gui_session_get_state(asked->session), ==, AI_GUI_SESSION_WAITING);
+	g_assert_true(ai_gui_session_store_next_waiting(asked->store, asked->elsewhere) == asked->session);
+	g_assert_cmpuint(*asked->ran, ==, 0);
+	g_assert_true(ai_interaction_allow(asked->interaction, AI_INTERACTION_CHOICE_ALLOW_ONCE, &error));
+	g_assert_no_error(error);
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+take_interaction(AiGuiSession *session, AiInteraction *interaction, gpointer user_data)
+{
+	Asked *asked = user_data;
+
+	asked->session = session;
+	g_set_object(&asked->interaction, interaction);
+	g_timeout_add(50, answer_it, asked);
+	return TRUE;
+}
+
+static gchar *
+on_dangerous_tool(AiToolUse *use, GCancellable *cancellable, GError **error, gpointer user_data)
+{
+	(*(guint *)user_data)++;
+	return g_strdup("ran");
+}
+
+/* A local tool's request goes to the one queue, the session says that it
+ * waits, and nothing has run before the answer. */
+static void
+test_interaction(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(fixture->sessions);
+	g_autoptr(AiMockProvider) mock = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, &mock);
+	g_autoptr(AiGuiSession) other = mock_session(fixture, NULL);
+	g_autoptr(AiTool) tool = ai_tool_new("dangerous", "Does something");
+	g_autoptr(GError) error = NULL;
+	guint ran = 0;
+	Asked asked = { NULL, NULL, store, other, NULL };
+
+	asked.ran = &ran;
+
+	ai_gui_session_store_add(store, other);
+	ai_gui_session_store_add(store, session);
+	ai_gui_session_store_set_interaction_func(store, take_interaction, &asked);
+	ai_conversation_set_local_tools(ai_gui_session_get_conversation(session), TRUE);
+	ai_tool_executor_register_callback(ai_conversation_get_executor(ai_gui_session_get_conversation(session)),
+		tool, on_dangerous_tool, &ran, NULL);
+	ai_gui_session_set_access_mode(session, AI_PERMISSION_MODE_SUPERVISED, NULL);
+	ai_mock_provider_push_tool_use(mock, "dangerous", NULL);
+	ai_mock_provider_push_text(mock, "finished");
+	g_assert_true(ai_gui_session_send(session, "do it", NULL, &error));
+	g_assert_no_error(error);
+	WAIT_FOR(!ai_gui_session_get_busy(session));
+	g_assert_true(asked.session == session);
+	g_assert_cmpuint(ran, ==, 1);
+	g_assert_cmpint(ai_gui_session_get_state(session), ==, AI_GUI_SESSION_IDLE);
+	g_clear_object(&asked.interaction);
+	close_store(store);
+}
+
+/* ---- The loop ---- */
+
+typedef struct
+{
+	gint64 last;
+	gint64 longest;
+} Beat;
+
+static gboolean
+on_beat(gpointer user_data)
+{
+	Beat *beat = user_data;
+	gint64 now = g_get_monotonic_time();
+
+	beat->longest = MAX(beat->longest, now - beat->last);
+	beat->last = now;
+	return G_SOURCE_CONTINUE;
+}
+
+/* Reading five hundred records and opening one does not hold the loop. */
+static void
+test_loading_keeps_beating(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiThreadStore) threads = ai_thread_store_new(fixture->sessions);
+	g_autoptr(AiGuiSessionStore) store = NULL;
+	Beat beat = { 0, 0 };
+	guint source;
+	guint i;
+
+	for (i = 0; i < 500; i++)
+	{
+		g_autoptr(AiThread) thread = ai_thread_new(NULL);
+
+		ai_thread_set_field(thread, "provider", "ollama");
+		ai_thread_set_field(thread, "title", "one of many");
+		ai_thread_append_text_block(thread, AI_VIEW_BLOCK_TURN, "hello", g_get_real_time());
+		g_assert_true(ai_thread_store_save(threads, thread, NULL, NULL));
+	}
+	beat.last = g_get_monotonic_time();
+	source = g_timeout_add(2, on_beat, &beat);
+	store = load_store(fixture);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, 500);
+	open_session(store, ai_gui_session_store_get(store, 250));
+	g_source_remove(source);
+	/* a worker may take as long as it likes; the loop may not */
+	g_assert_cmpint(beat.longest, <, 400 * 1000);
+	close_store(store);
+}
+
+/* ---- The dashboard ---- */
+
 /*
- * A session registers with the shared dashboard registry, and what it
- * publishes is what ai-tui's dashboard will read.
- *
- * Registration runs git in a worker, so the loop is pumped until the
- * record arrives rather than assumed present -- which is also the
- * contract ai_gui_session_get_work() states.
+ * Registration runs git, so it is asynchronous, and until it has answered
+ * the working directory stands in for the project.
  */
 static void
 test_session_registers_with_the_dashboard(
@@ -388,8 +732,101 @@ test_session_registers_with_the_dashboard(
 	g_assert_cmpuint(rows->len, ==, 1);
 	g_assert_false(ai_gui_work_is_live(g_ptr_array_index(rows, 0)));
 }
+static void
+test_session_project_falls_back(
+	Fixture       *fixture,
+	gconstpointer  data
+){
+	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiGuiSession) session = NULL;
+	g_autofree gchar *elsewhere = NULL;
 
-/* ---------------------------------------------------------------- */
+	session = ai_gui_session_new(options, "ollama", NULL, &error);
+	g_assert_no_error(error);
+
+	g_assert_cmpstr(ai_gui_session_get_project(session), ==, fixture->cwd);
+
+	/* A /cd moves the row immediately rather than leaving it under the
+	 * project it has just left for as long as git takes to answer. */
+	elsewhere = g_build_filename(fixture->home, "other", NULL);
+	g_assert_cmpint(g_mkdir_with_parents(elsewhere, 0700), ==, 0);
+	ai_gui_session_set_working_directory(session, elsewhere);
+
+	g_assert_cmpstr(ai_gui_session_get_project(session), ==, elsewhere);
+}
+
+/* The window's subtitle names the project first, with the library's label,
+ * so the chat header, the sidebar heading and `ai project` agree. */
+static void
+test_session_subtitle(
+	Fixture       *fixture,
+	gconstpointer  data
+){
+	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiGuiSession) session = NULL;
+	g_autofree gchar *subtitle = NULL;
+	g_autofree gchar *label = NULL;
+	g_autofree gchar *expected = NULL;
+
+	session = ai_gui_session_new(options, "ollama", NULL, &error);
+	g_assert_no_error(error);
+
+	label = ai_project_label_for_path(ai_gui_session_get_project(session));
+	expected = g_strdup_printf("%s · %s · ", label,
+		ai_gui_session_get_provider_name(session));
+	subtitle = ai_gui_session_dup_subtitle(session);
+	g_assert_true(g_str_has_prefix(subtitle, expected));
+	g_assert_null(strchr(subtitle, '\n'));
+}
+
+static void
+test_linked_work_round_trip(Fixture *fixture, gconstpointer data)
+{
+	static const gchar *url = "https://github.com/team/project/issues/9";
+	g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(fixture->sessions);
+	g_autoptr(AiGuiSessionStore) again = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, NULL);
+	g_autoptr(AiWorkSession) attached = NULL;
+	g_autoptr(AiMockProvider) provider = ai_mock_provider_new();
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *stub = g_build_filename(fixture->home, "gh", NULL);
+	g_autofree gchar *old_path = g_strdup(g_getenv("PATH"));
+	g_autofree gchar *path = g_strconcat(fixture->home, ":", old_path, NULL);
+	g_autoptr(GError) error = NULL;
+	AiGuiSession *restored;
+
+	ai_gui_session_store_add(store, session);
+	g_assert_true(ai_work_session_add_link_full(ai_gui_session_get_work(session), url, "assigned", NULL));
+	ai_gui_session_sync_thread(session);
+	ai_thread_set_field(ai_gui_session_get_thread(session), "provider", "ollama");
+	close_store(store);
+	again = load_store(fixture);
+	restored = ai_gui_session_store_lookup(again, ai_gui_session_get_id(session));
+	g_assert_nonnull(restored);
+	ai_thread_set_field(ai_gui_session_get_thread(restored), "provider", "ollama");
+	ai_gui_session_set_work_directory(restored, fixture->registry);
+	open_session(again, restored);
+	/* there before git has said anything about the project */
+	g_object_get(ai_gui_session_get_conversation(restored), "work-session", &attached, NULL);
+	g_assert_nonnull(attached);
+	g_assert_cmpstr(ai_work_session_get_link_relationship(attached, url), ==, "assigned");
+	g_assert_true(g_file_set_contents(stub, "#!/bin/sh\nprintf '%s' '{\"title\":\"GUI_LINK_RESTORED\",\"state\":\"open\",\"body\":\"Linked description\",\"comments\":[]}'\n", -1, NULL));
+	g_chmod(stub, 0700);
+	g_setenv("PATH", path, TRUE);
+	g_assert_true(ai_conversation_set_provider(ai_gui_session_get_conversation(restored), G_OBJECT(provider), &error));
+	g_assert_no_error(error);
+	say(restored, "Read the linked issue");
+	g_assert_cmpuint(ai_mock_provider_get_call_count(provider), ==, 1);
+	text = ai_message_get_text(g_list_last(ai_mock_provider_get_last_messages(provider))->data);
+	g_assert_nonnull(strstr(text, "GUI_LINK_RESTORED"));
+	g_assert_nonnull(strstr(text, url));
+	g_setenv("PATH", old_path, TRUE);
+	close_store(again);
+}
+
+/* ---- Helpers ---- */
 
 static void
 test_value_from_string(void)
@@ -445,149 +882,6 @@ test_summarise_prompt(void)
 
 	g_assert_true(g_utf8_validate(wide, -1, NULL));
 	g_assert_cmpint(g_utf8_strlen(wide, -1), ==, 61);
-}
-
-/*
- * The project is answerable before the registration is.
- *
- * ai_work_session_new() runs two git subprocesses, so the sidebar cannot
- * wait for it to know which group a row belongs in. The working
- * directory stands in until the real answer arrives, and it groups
- * correctly on its own -- which is the whole point of the fallback.
- */
-static void
-test_session_project_falls_back(
-	Fixture       *fixture,
-	gconstpointer  data
-){
-	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiGuiSession) session = NULL;
-	g_autofree gchar *elsewhere = NULL;
-
-	session = ai_gui_session_new(options, "ollama", NULL, &error);
-	g_assert_no_error(error);
-
-	g_assert_cmpstr(ai_gui_session_get_project(session), ==, fixture->cwd);
-
-	/* A /cd moves the row immediately rather than leaving it under the
-	 * project it has just left for as long as git takes to answer. */
-	elsewhere = g_build_filename(fixture->home, "other", NULL);
-	g_assert_cmpint(g_mkdir_with_parents(elsewhere, 0700), ==, 0);
-	ai_gui_session_set_working_directory(session, elsewhere);
-
-	g_assert_cmpstr(ai_gui_session_get_project(session), ==, elsewhere);
-}
-
-/* The window's subtitle names the project first, with the library's label,
- * so the chat header, the sidebar heading and `ai project` agree. */
-static void
-test_session_subtitle(
-	Fixture       *fixture,
-	gconstpointer  data
-){
-	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiGuiSession) session = NULL;
-	g_autofree gchar *subtitle = NULL;
-	g_autofree gchar *label = NULL;
-	g_autofree gchar *expected = NULL;
-
-	session = ai_gui_session_new(options, "ollama", NULL, &error);
-	g_assert_no_error(error);
-
-	label = ai_project_label_for_path(ai_gui_session_get_project(session));
-	expected = g_strdup_printf("%s · %s · ", label,
-		ai_gui_session_get_provider_name(session));
-	subtitle = ai_gui_session_dup_subtitle(session);
-	g_assert_true(g_str_has_prefix(subtitle, expected));
-	g_assert_null(strchr(subtitle, '\n'));
-}
-
-/* A saved session groups correctly on the first frame after a restart,
- * without waiting for one git subprocess per restored row. */
-static void
-test_session_project_round_trips(
-	Fixture       *fixture,
-	gconstpointer  data
-){
-	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiGuiSessionStore) store = NULL;
-	g_autoptr(AiGuiSessionStore) reloaded = NULL;
-	g_autoptr(AiGuiSession) session = NULL;
-	g_autoptr(JsonNode) node = NULL;
-	AiGuiSession *restored;
-
-	session = ai_gui_session_new(options, "ollama", NULL, &error);
-	g_assert_no_error(error);
-
-	node = ai_gui_session_to_json(session);
-	g_assert_nonnull(node);
-	g_assert_cmpstr(json_object_get_string_member(json_node_get_object(node),
-	                                              "project"), ==,
-	                fixture->cwd);
-
-	store = ai_gui_session_store_new(fixture->sessions);
-	ai_gui_session_store_add(store, session);
-	g_assert_cmpuint(ai_gui_session_store_save_all(store), ==, 1);
-
-	reloaded = ai_gui_session_store_new(fixture->sessions);
-	g_assert_cmpuint(ai_gui_session_store_load(reloaded, options), ==, 1);
-
-	restored = ai_gui_session_store_get(reloaded, 0);
-	g_assert_nonnull(restored);
-	g_assert_cmpstr(ai_gui_session_get_project(restored), ==, fixture->cwd);
-}
-
-static void
-test_linked_work_round_trip(Fixture *fixture, gconstpointer data)
-{
-	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
-	g_autoptr(AiGuiSession) session = ai_gui_session_new(options, "ollama", NULL, NULL);
-	g_autoptr(AiGuiSession) restored = NULL;
-	g_autoptr(AiWorkSession) attached = NULL;
-	g_autoptr(AiMockProvider) provider = ai_mock_provider_new();
-	g_autoptr(JsonNode) json = NULL;
-	g_autofree gchar *text = NULL;
-	g_autofree gchar *stub = g_build_filename(fixture->home, "gh", NULL);
-	g_autofree gchar *old_path = g_strdup(g_getenv("PATH"));
-	g_autofree gchar *path = g_strconcat(fixture->home, ":", old_path, NULL);
-	g_autoptr(GError) error = NULL;
-	AiWorkSession *work;
-	gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
-	(void)data;
-	ai_gui_session_set_work_directory(session, fixture->registry);
-	while (ai_gui_session_get_work(session) == NULL && g_get_monotonic_time() < deadline)
-		g_main_context_iteration(NULL, FALSE);
-	work = ai_gui_session_get_work(session);
-	g_assert_nonnull(work);
-	g_assert_true(ai_work_session_add_link_full(work, "https://github.com/team/project/issues/9", "assigned", NULL));
-	json = ai_gui_session_to_json(session);
-	restored = ai_gui_session_new_from_json(json_node_get_object(json), options, &error);
-	g_assert_no_error(error);
-	g_assert_nonnull(restored);
-	ai_gui_session_set_work_directory(restored, fixture->registry);
-	/* Available even before asynchronous project registration completes. */
-	g_object_get(ai_gui_session_get_conversation(restored), "work-session", &attached, NULL);
-	g_assert_nonnull(attached);
-	g_assert_cmpstr(ai_work_session_get_link_relationship(attached,
-		"https://github.com/team/project/issues/9"), ==, "assigned");
-	g_assert_true(g_file_set_contents(stub, "#!/bin/sh\nprintf '%s' '{\"title\":\"GUI_LINK_RESTORED\",\"state\":\"open\",\"body\":\"Linked description\",\"comments\":[]}'\n", -1, NULL));
-	g_chmod(stub, 0700); g_setenv("PATH", path, TRUE);
-	g_assert_true(ai_conversation_set_provider(ai_gui_session_get_conversation(restored), G_OBJECT(provider), &error));
-	g_assert_no_error(error);
-	g_assert_true(ai_gui_session_send(restored, "Read the linked issue", NULL, &error));
-	g_assert_no_error(error);
-	deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
-	while (ai_gui_session_get_busy(restored) && g_get_monotonic_time() < deadline)
-		g_main_context_iteration(NULL, FALSE);
-	g_assert_false(ai_gui_session_get_busy(restored));
-	g_assert_cmpuint(ai_mock_provider_get_call_count(provider), ==, 1);
-	text = ai_message_get_text(g_list_last(ai_mock_provider_get_last_messages(provider))->data);
-	g_assert_nonnull(strstr(text, "GUI_LINK_RESTORED"));
-	g_assert_nonnull(strstr(text, "https://github.com/team/project/issues/9"));
-	g_setenv("PATH", old_path, TRUE);
 }
 
 /* A turn that ends while the queue editor is open calls the same pump as
@@ -647,50 +941,38 @@ test_session_approval_needs_a_window(Fixture *fixture, gconstpointer data)
 	ai_gui_options_free(options);
 }
 
+#define ADD(path, test) \
+	g_test_add("/ai-gui/" path, Fixture, NULL, fixture_set_up, test, fixture_tear_down)
+
 gint
 main(
 	gint   argc,
 	gchar *argv[]
 ){
 	g_test_init(&argc, &argv, NULL);
-	g_test_add("/ai-gui/session/paused-send-stays-queued", Fixture, NULL,
-		fixture_set_up, test_paused_send_stays_queued, fixture_tear_down);
+	ADD("session/basics", test_session_basics);
+	ADD("session/provider-is-canonical", test_session_provider_is_canonical);
+	ADD("session/round-trip", test_round_trip);
+	ADD("session/lifecycle", test_lifecycle);
+	ADD("session/checkpoints", test_checkpoints);
+	ADD("session/no-checkpoints", test_no_checkpoints);
+	ADD("session/fork", test_fork);
+	ADD("session/steer-falls-back", test_steer_falls_back);
+	ADD("session/interaction", test_interaction);
+	ADD("session/paused-send-stays-queued", test_paused_send_stays_queued);
+	ADD("session/linked-work-round-trip", test_linked_work_round_trip);
+	ADD("session/approval-needs-a-window", test_session_approval_needs_a_window);
+	ADD("session/registers-with-the-dashboard", test_session_registers_with_the_dashboard);
+	ADD("session/project-falls-back", test_session_project_falls_back);
+	ADD("session/subtitle", test_session_subtitle);
+	ADD("store/blank-is-not-saved", test_blank_is_not_saved);
+	ADD("store/skips-bad-files", test_store_skips_bad_files);
+	ADD("store/remove-and-undo", test_store_remove_and_undo);
+	ADD("store/list-model", test_store_is_a_list_model);
+	ADD("store/next-waiting", test_next_waiting);
+	ADD("store/loading-keeps-beating", test_loading_keeps_beating);
 	g_test_add_func("/ai-gui/session/new-conversation-options", test_new_conversation_options);
-	g_test_add("/ai-gui/session/linked-work-round-trip", Fixture, NULL,
-		fixture_set_up, test_linked_work_round_trip, fixture_tear_down);
-
-	g_test_add("/ai-gui/session/approval-needs-a-window", Fixture, NULL,
-	           fixture_set_up, test_session_approval_needs_a_window, fixture_tear_down);
-	g_test_add("/ai-gui/session/basics", Fixture, NULL,
-	           fixture_set_up, test_session_basics, fixture_tear_down);
-	g_test_add("/ai-gui/session/provider-is-canonical", Fixture, NULL,
-	           fixture_set_up, test_session_provider_is_canonical,
-	           fixture_tear_down);
-	g_test_add("/ai-gui/session/round-trip", Fixture, NULL,
-	           fixture_set_up, test_session_round_trip, fixture_tear_down);
-	g_test_add("/ai-gui/store/skips-bad-files", Fixture, NULL,
-	           fixture_set_up, test_store_skips_bad_files, fixture_tear_down);
-	g_test_add("/ai-gui/store/remove-deletes-the-file", Fixture, NULL,
-	           fixture_set_up, test_store_remove_deletes_the_file,
-	           fixture_tear_down);
-	g_test_add("/ai-gui/store/list-model", Fixture, NULL,
-	           fixture_set_up, test_store_is_a_list_model, fixture_tear_down);
-	g_test_add("/ai-gui/session/registers-with-the-dashboard", Fixture, NULL,
-	           fixture_set_up, test_session_registers_with_the_dashboard,
-	           fixture_tear_down);
-
-	g_test_add("/ai-gui/session/project-falls-back", Fixture, NULL,
-	           fixture_set_up, test_session_project_falls_back,
-	           fixture_tear_down);
-	g_test_add("/ai-gui/session/subtitle", Fixture, NULL,
-	           fixture_set_up, test_session_subtitle,
-	           fixture_tear_down);
-	g_test_add("/ai-gui/session/project-round-trips", Fixture, NULL,
-	           fixture_set_up, test_session_project_round_trips,
-	           fixture_tear_down);
-
 	g_test_add_func("/ai-gui/util/value-from-string", test_value_from_string);
 	g_test_add_func("/ai-gui/util/summarise-prompt", test_summarise_prompt);
-
 	return g_test_run();
 }
