@@ -2913,8 +2913,11 @@ model_button_new(AiGuiComposer *self)
 
 	gtk_box_append(GTK_BOX(box), caption_new("Provider of the next message"));
 	self->provider_drop = gtk_drop_down_new(G_LIST_MODEL(g_object_ref(self->providers)), NULL);
-	gtk_drop_down_set_expression(GTK_DROP_DOWN(self->provider_drop),
-		gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string"));
+	{
+		g_autoptr(GtkExpression) words = gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string");
+
+		gtk_drop_down_set_expression(GTK_DROP_DOWN(self->provider_drop), words);
+	}
 	gtk_drop_down_set_enable_search(GTK_DROP_DOWN(self->provider_drop), TRUE);
 	g_signal_connect(self->provider_drop, "notify::selected", G_CALLBACK(on_provider_selected), self);
 	g_signal_connect(self->provider_drop, "notify::selected", G_CALLBACK(on_model_selected), self);
@@ -2922,8 +2925,11 @@ model_button_new(AiGuiComposer *self)
 
 	gtk_box_append(GTK_BOX(box), caption_new("Model"));
 	self->model_drop = gtk_drop_down_new(G_LIST_MODEL(g_object_ref(self->models)), NULL);
-	gtk_drop_down_set_expression(GTK_DROP_DOWN(self->model_drop),
-		gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string"));
+	{
+		g_autoptr(GtkExpression) words = gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string");
+
+		gtk_drop_down_set_expression(GTK_DROP_DOWN(self->model_drop), words);
+	}
 	gtk_drop_down_set_enable_search(GTK_DROP_DOWN(self->model_drop), TRUE);
 	gtk_widget_set_sensitive(self->model_drop, FALSE);
 	g_signal_connect(self->model_drop, "notify::selected", G_CALLBACK(on_model_selected), self);

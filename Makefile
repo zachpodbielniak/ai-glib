@@ -957,6 +957,14 @@ gui-smoke: $(GUI_BINARY) $(GUI_SEED)
 	tools/ai-gui-headless.sh python3 -I $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
 	if [ $$status -eq 77 ]; then echo "gui-smoke: skipped"; else exit $$status; fi
 
+# The conversation with real keys and a real pointer, against the scripted
+# ACP agent of tests/fixtures: no model and no network.
+.PHONY: gui-conversation
+gui-conversation: $(GUI_BINARY)
+	@status=0; \
+	tools/ai-gui-headless.sh python3 -I $(TESTDIR)/gui/conversation.py $(abspath $(OUTDIR)) || status=$$?; \
+	if [ $$status -eq 77 ]; then echo "gui-conversation: skipped"; else exit $$status; fi
+
 .PHONY: gui-shots
 gui-shots: $(GUI_BINARY) $(GUI_SEED)
 	@AI_GUI_TIMEOUT=900 tools/ai-gui-headless.sh --size 2560x1440 \

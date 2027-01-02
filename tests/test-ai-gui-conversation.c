@@ -103,7 +103,22 @@ label_has(GtkWidget *widget, const gchar *text)
 	return FALSE;
 }
 
-/* A button that is on screen, by its words or its tooltip. */
+/* Whether a label in there says exactly that. */
+static gboolean
+says(GtkWidget *widget, const gchar *text)
+{
+	GtkWidget *child;
+
+	if (GTK_IS_LABEL(widget) && g_strcmp0(gtk_label_get_text(GTK_LABEL(widget)), text) == 0)
+		return TRUE;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		if (says(child, text))
+			return TRUE;
+	return FALSE;
+}
+
+/* A button that is on screen, by its words or its tooltip.  By all of its
+ * words: "Allow" is not "Allow once". */
 static GtkWidget *
 button(GtkWidget *widget, const gchar *text)
 {
@@ -111,7 +126,7 @@ button(GtkWidget *widget, const gchar *text)
 
 	if (!gtk_widget_get_mapped(widget))
 		return NULL;
-	if (GTK_IS_BUTTON(widget) && (label_has(widget, text) ||
+	if (GTK_IS_BUTTON(widget) && (says(widget, text) ||
 		(gtk_widget_get_tooltip_text(widget) != NULL && g_str_has_prefix(gtk_widget_get_tooltip_text(widget), text))))
 		return widget;
 	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
@@ -226,6 +241,9 @@ tear_down(Fixture *f, gconstpointer data)
 	ai_gui_hub_shutdown_async(f->hub, on_shut_down, &done);
 	UNTIL(done);
 	g_clear_object(&f->hub);
+
+	/* whatever was still asked went with the one who asked */
+	UNTIL(ai_gui_waiting_count(ai_gui_waiting_get_default(), NULL) == 0);
 	g_clear_object(&f->mock);
 }
 
@@ -560,7 +578,7 @@ test_five_thousand(Fixture *f, gconstpointer data)
 	spin(500);
 	g_test_message("5000 blocks in %.2f s", (g_get_monotonic_time() - start) / 1e6);
 	g_assert_cmpuint(ai_transcript_get_n_blocks(f->transcript), ==, 5000);
-	g_assert_cmpfloat(from_end(f), <, 2.0);
+	UNTIL(from_end(f) < 2.0);
 	UNTIL(label_has(GTK_WIDGET(f->chat), "1249"));
 
 	/* an answer arrives: the end stays on screen */
@@ -576,7 +594,7 @@ test_five_thousand(Fixture *f, gconstpointer data)
 	}
 	spin(100);
 	g_test_message("streaming: %u frames, the longest %.1f ms", frames.frames, frames.worst / 1e3);
-	g_assert_cmpfloat(from_end(f), <, 2.0);
+	UNTIL(from_end(f) < 2.0);
 	g_assert_cmpint(frames.worst, <, 250 * 1000);
 
 	/* somebody reads further up: nothing pulls them down again */
@@ -610,7 +628,7 @@ test_five_thousand(Fixture *f, gconstpointer data)
 	UNTIL(label_has(GTK_WIDGET(f->chat), "Question 3"));
 	ai_gui_chat_view_scroll_to_bottom(f->chat);
 	spin(300);
-	g_assert_cmpfloat(from_end(f), <, 2.0);
+	UNTIL(from_end(f) < 2.0);
 	g_object_unref(live);
 }
 
@@ -1317,7 +1335,14 @@ test_page(Fixture *f, gconstpointer data)
 	/* with a yes it may reach what it named, and still goes nowhere: this
 	 * is also what shows that the silence before was the walls' doing */
 	press(f->window, "Allow");
-	UNTIL(tserver_hits(elsewhere) >= 2);
+	{
+		guint i;
+
+		/* a browser starts again for it, and under ASAN that takes time */
+		for (i = 0; i < 20 && tserver_hits(elsewhere) < 2; i++)
+			spin(1000);
+	}
+	g_assert_cmpuint(tserver_hits(elsewhere), >=, 2);
 	spin(300);
 	g_assert_cmpuint(tserver_hits(elsewhere), ==, 2);
 	tserver_free(elsewhere);

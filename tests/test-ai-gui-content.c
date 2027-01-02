@@ -538,7 +538,7 @@ call_of(const gchar *name, const gchar *json)
 	g_autoptr(AiToolUse) use = NULL;
 
 	g_assert_true(json_parser_load_from_data(parser, json, -1, NULL));
-	use = ai_tool_use_new("t1", name, json_node_copy(json_parser_get_root(parser)));
+	use = ai_tool_use_new("t1", name, json_parser_get_root(parser));
 	return ai_tool_call_new(use);
 }
 

@@ -15,6 +15,8 @@ typedef struct
 	gpointer       owner;        /* weak */
 	gint64         shown_us;     /* 0: nobody has seen it yet */
 	gulong         resolved_id;
+	GObject       *source;       /* who asked: watched, not held */
+	AiGuiWaiting  *queue;
 } WaitingEntry;
 
 struct _AiGuiWaiting
@@ -39,10 +41,18 @@ enum
 static guint signals[N_SIGNALS];
 
 static void
+on_source_gone(
+	gpointer  user_data,
+	GObject  *where_it_was
+);
+
+static void
 waiting_entry_free(gpointer data)
 {
 	WaitingEntry *entry = data;
 
+	if (entry->source != NULL)
+		g_object_weak_unref(entry->source, on_source_gone, entry);
 	g_clear_signal_handler(&entry->resolved_id, entry->interaction);
 	g_clear_weak_pointer(&entry->owner);
 	g_clear_object(&entry->interaction);
@@ -87,6 +97,27 @@ on_resolved(
 	g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
 }
 
+/* Whoever asked is gone, and nobody would read the answer: it must not stay
+ * in front of a person, least of all in another conversation. */
+static void
+on_source_gone(
+	gpointer  user_data,
+	GObject  *where_it_was
+){
+	WaitingEntry *entry = user_data;
+	AiGuiWaiting *self = entry->queue;
+	g_autoptr(AiInteraction) interaction = g_object_ref(entry->interaction);
+	guint position = 0;
+
+	entry->source = NULL;
+	if (waiting_find(self, interaction, &position) == NULL)
+		return;
+	g_ptr_array_remove_index(self->entries, position);
+	g_list_model_items_changed(G_LIST_MODEL(self), position, 1, 0);
+	g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+	ai_interaction_dismiss(interaction);
+}
+
 typedef struct
 {
 	AiGuiWaiting *self;          /* weak */
@@ -125,6 +156,9 @@ on_interaction(
 	g_set_weak_pointer(&entry->owner, watch->owner);
 	entry->resolved_id = g_signal_connect(interaction, "resolved",
 	                                      G_CALLBACK(on_resolved), self);
+	entry->queue = self;
+	entry->source = G_OBJECT(source);
+	g_object_weak_ref(entry->source, on_source_gone, entry);
 	g_ptr_array_add(self->entries, entry);
 	g_list_model_items_changed(G_LIST_MODEL(self), self->entries->len - 1, 0, 1);
 	g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
