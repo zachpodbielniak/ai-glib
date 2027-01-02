@@ -492,6 +492,12 @@ $(OUTDIR)/bin/ai-tui: $(TUI_OBJECTS)
 $(OUTDIR)/bin/ai-tui: EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
 $(OUTDIR)/bin/ai-tui: CFLAGS += -Itui
 
+# The parts of ai-tui that need no terminal, tested without one.
+TUI_CORE_TESTS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(wildcard $(TESTDIR)/test-tui-core-*.c))
+$(TUI_CORE_TESTS): $(TUI_OBJECTS)
+$(TUI_CORE_TESTS): EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
+$(TUI_CORE_TESTS): CFLAGS += -Itui
+
 # Target-specific, so only the one binary that needs a terminal library
 # links against one.
 $(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS)
