@@ -35,13 +35,14 @@ Docs: [[file:../../threads.org][threads]], [[file:../../automation.org][automati
 - Usage of headless turns is in the ledger under the thread's id. A frontend files its own (=ai_conversation_set_usage_ledger()=).
 
 ** Schedules
-=allow-network= (a checkbox with the reason beside it, never on by itself) and =hook-tolerance= are new properties of =AiSchedule=. =ai_schedule_dup_details()= says both.
+=allow-network= (a checkbox with the reason beside it, never on by itself), =hook-tolerance= and =resume-at-reset= are new properties of =AiSchedule=. =ai_schedule_dup_details()= says both.
 
 * Changelog lines
 - Headless threads are the threads of ai-tui and ai-gui: one list, one search, one history. =ai thread= can continue what a window started, and the other way round.
 - A headless turn asks inside the turn, with everything the agent asks for: permissions, questions, plans, forms. It waits for =--max-wait=, then ends without allowing anything; the thread still needs you, and an answer goes on from there.
 - =ai thread answer= takes allow, allow-session, always, deny =--because=, one answer for each question and NAME=VALUE for a form, and answers exactly the question it read (=--question=).
 - =ai thread search=, =export=, =restore=, =--attach=, =--external=. =ai checkpoint=, =ai worktree=, =ai usage=.
+- =--resume-at-reset= for threads and schedules: go on by itself, once for a message, when a usage limit is over, also after a restart.
 - Threads started by a webhook or a pull request ask before they run a command, use the network or read outside their directory, in every permission mode; =ai schedule add --allow-network= is how their owner says otherwise.
 - Webhooks: signed times (=Stripe-Signature=, =X-Slack-Signature=) with a tolerance, and a delivery is known for 7 days.
 - HTTP providers go on with the real messages, tool calls included, instead of a text about them.
@@ -55,13 +56,14 @@ Docs: [[file:../../threads.org][threads]], [[file:../../automation.org][automati
 - *Ended while waiting is not answered.* =close_turn()= keeps what was asked in =self->left= before it cancels; =self->granted= is a yes for one request, compared word for word (=ai_thread_request_same()=) and for one turn. A new text of =AiInteraction= needs a row in =ai-thread-answer.c='s =TEXTS= with =decides= set, or a changed request passes for the old one.
 - *A provider that cannot keep the mode is not run* (=apply_access()=, =looseness()=). =/automation/thread/never-looser=.
 - *Outside text is a property of the thread, not of the message*, and it is never unset. What is not known to be the schedule's own trigger is external (=is_external()=). A new tool that can reach the network or read a path needs a branch in =on_approval()=, and a new provider one in =confine_provider()=: it is refused until somebody has looked. =/automation/thread/outside-*=.
+- *Going on after a limit is =AiLimitRecovery='s decision*, under the thread's id, and accepted once for a message (=waits_for_limit()=). =resume-us= in the record only says that there is one, for whoever starts the process again. =/automation/thread/limit-resumes=.
 - *Signed times are keyed by the signing*, other deliveries as before. A new scheme is a header name in =signature_is_good()=, never the sender's choice.
 
 * Decisions
 - *=AiWatch= keeps its own reader.* =AiForge= offers none of what makes a watch: no id for a comment or a review (so nothing says what is new), no verdict, no mergeability, no conditional request, no =allow_failure= on GitLab jobs; and it needs a checkout whose remote is that forge, where a watch has a URL. What the two share (title, state, head, checks) comes in the same call as the rest on GitHub, so using both would double the processes. If =AiForge= gains ids, verdicts, mergeability and ETags, =ai_watch_forge_read()= is the one function to change.
 - *Commands are capped too in a thread with outside text*, which the request did not name: in =auto= and =full-access= =curl= runs unasked, and then asking about =web_fetch= protects nothing.
 - *Fetching there ignores a remembered "always"*; commands do not, as the rule is the exact command.
-- *=ai_conversation_set_usage_ledger()= is not used here*: it files no cost for claude-code, which states its session's total only. The runner files the difference.
+- *The conversation files the usage*, as in a window. For claude-code it files no cost, since that states its session's total only, so the ledger works it out from the prices. The thread itself has the difference the provider stated. If =record_usage()= took =ai_response_get_session_cost_micros()= and kept the last one, the ledger could have it too.
 - Claude's refusal texts are read only for a CLI with no interactions (today that is grok-build, whose words may differ).
 
 * Left open

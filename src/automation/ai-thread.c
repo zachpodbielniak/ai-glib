@@ -856,6 +856,7 @@ ai_thread_peek(const gchar *store, const gchar *id, gint64 now_us, GError **erro
 	gboolean                  running;
 	gboolean                  empty;
 	gint64                    updated_us;
+	gint64                    resume_us;
 	guint                     attempt;
 
 	if (!check_id(id, error))
@@ -893,8 +894,20 @@ ai_thread_peek(const gchar *store, const gchar *id, gint64 now_us, GError **erro
 			return g_steal_pointer(&record);
 	}
 
+	g_object_get(record, "updated-us", &updated_us, "resume-us", &resume_us, NULL);
+
+	/* It was waiting for a usage limit, and its process is gone. The
+	 * decision is still on disk: whoever starts it again keeps to it. */
+	if (ai_thread_record_get_state(record) == AI_THREAD_STATE_QUEUED && resume_us > 0)
+	{
+		ai_thread_record_set_state(record, AI_THREAD_STATE_FAILED,
+		                           "its process ended while it waited for a usage limit; `ai schedule run` or a message starts "
+		                           "it again", now_us);
+		g_object_set(record, "resume-us", resume_us, NULL);
+		return g_steal_pointer(&record);
+	}
+
 	/* Saved and about to be posted to, by ai_thread_start(). */
-	g_object_get(record, "updated-us", &updated_us, NULL);
 
 	if (ai_thread_record_get_state(record) == AI_THREAD_STATE_QUEUED &&
 	    now_us - updated_us < (gint64)PICKUP_MS * 1000)

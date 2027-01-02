@@ -40,7 +40,9 @@ static const gchar WORKTREE_CLI_SUMMARY[] =
 	"  clean [DIR]    which can be removed; with --yes, remove them\n"
 	"\n"
 	"Only worktrees that ai-glib made are ever removed, and none with uncommitted\n"
-	"files, commits that are nowhere else, or a session working in it. Without\n"
+	"files, changes git was told to hide, ignored files people write such as .env,\n"
+	"commits that are nowhere else, or a session working in it. Each is listed with\n"
+	"the reason it is kept. Without\n"
 	"--merged, --idle or --settled, clean uses worktrees.cleanup from the\n"
 	"configuration, and merged and settled when that is not set.";
 
@@ -203,12 +205,19 @@ worktree_cli_clean(const gchar *directory)
 			automation_cli_add_flag(builder, "can_remove", can_go);
 			automation_cli_add_flag(builder, "removed", removed);
 			automation_cli_add_text(builder, "reason", ai_worktree_check_get_reason(check));
+			automation_cli_add_flag(builder, "has_changes", ai_worktree_check_get_has_changes(check));
+			automation_cli_add_number(builder, "ignored_files", ai_worktree_check_get_n_ignored(check));
 			json_builder_end_object(builder);
 			continue;
 		}
 
 		g_print("%-11s %s%s%s%s\n", removed ? "removed" : can_go ? "can go" : "kept", path, reason[0] != '\0' ? "  (" : "",
 		        reason, reason[0] != '\0' ? ")" : "");
+
+		/* Build output mostly: nothing keeps these, so it is said. */
+		if ((removed || can_go) && ai_worktree_check_get_n_ignored(check) > 0)
+			g_print("            %u ignored file%s %s with it\n", ai_worktree_check_get_n_ignored(check),
+			        ai_worktree_check_get_n_ignored(check) == 1 ? "" : "s", removed ? "went" : can_go ? "go" : "");
 	}
 
 	if (builder != NULL)

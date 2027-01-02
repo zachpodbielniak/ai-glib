@@ -103,6 +103,7 @@ enum
 	INT_COST_MICROS,
 	INT_SESSION_COST_MICROS,
 	INT_ASKED_US,
+	INT_RESUME_US,
 	INT_PID,
 	N_INT
 };
@@ -124,6 +125,7 @@ static const struct
 	{ "cost-micros", "cost_micros", "Cost so far, as the provider reported it", 0 },
 	{ "session-cost-micros", "session_cost_micros", "What the provider's session has cost in all", 0 },
 	{ "asked-us", "asked_us", "When it last asked something", 0 },
+	{ "resume-us", "resume_us", "When it goes on by itself after a usage limit, or 0", 0 },
 	{ "pid", "pid", "The process running it", 0 }
 };
 
@@ -132,6 +134,7 @@ enum
 	PROP_SETTLED = N_TEXT + N_INT + 1,
 	PROP_EXTERNAL_INPUT,
 	PROP_ALLOW_NETWORK,
+	PROP_RESUME_AT_RESET,
 	PROP_CREATED_US,
 	PROP_UPDATED_US,
 	N_PROPS
@@ -290,6 +293,8 @@ ai_thread_record_get_property(GObject *object, guint id, GValue *value, GParamSp
 		g_value_set_boolean(value, ai_json_get_boolean(own(self), "external_input", FALSE));
 	else if (id == PROP_ALLOW_NETWORK)
 		g_value_set_boolean(value, ai_json_get_boolean(own(self), "allow_network", FALSE));
+	else if (id == PROP_RESUME_AT_RESET)
+		g_value_set_boolean(value, ai_json_get_boolean(own(self), "resume_at_reset", FALSE));
 	else if (id == PROP_CREATED_US)
 		g_value_set_int64(value, ai_thread_get_created(self->thread));
 	else if (id == PROP_UPDATED_US)
@@ -317,6 +322,8 @@ ai_thread_record_set_property(GObject *object, guint id, const GValue *value, GP
 	}
 	else if (id == PROP_ALLOW_NETWORK)
 		json_object_set_boolean_member(need_own(self), "allow_network", g_value_get_boolean(value));
+	else if (id == PROP_RESUME_AT_RESET)
+		json_object_set_boolean_member(need_own(self), "resume_at_reset", g_value_get_boolean(value));
 	else
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 }
@@ -374,6 +381,18 @@ ai_thread_record_class_init(AiThreadRecordClass *klass)
 	 */
 	properties[PROP_ALLOW_NETWORK] = g_param_spec_boolean("allow-network", "Allow network",
 		"Whether external input does not make it ask more", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiThreadRecord:resume-at-reset:
+	 *
+	 * Whether a message that stopped at the account's usage limit goes on
+	 * by itself, once, when the limit is over (#AiLimitRecovery). Nothing
+	 * does unless somebody said so.
+	 *
+	 * Since: 0.32.0
+	 */
+	properties[PROP_RESUME_AT_RESET] = g_param_spec_boolean("resume-at-reset", "Resume at reset",
+		"Whether it goes on by itself when a usage limit is over", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * AiThreadRecord:created-us:
@@ -563,6 +582,9 @@ ai_thread_record_set_state(AiThreadRecord *self, AiThreadState state, const gcha
 	ai_thread_set_field(self->thread, "status", status_word(state));
 	ai_thread_record_activity(self->thread, now_us);
 	set_text(self, TEXT_DETAIL, detail);
+
+	if (state != AI_THREAD_STATE_QUEUED)
+		set_number(self, INT_RESUME_US, 0);
 
 	if (state != AI_THREAD_STATE_WAITING)
 	{
@@ -894,7 +916,7 @@ whole_number(const gchar *value, gint64 low, gint64 high, gint64 *out)
  * @self: a record
  * @name: `title`, `provider`, `model`, `permission`, `max-turns`,
  *   `max-duration-us`, `max-cost-micros`, `max-wait-us`, `settled`,
- *   `external-input` (only `true`) or `allow-network`
+ *   `external-input` (only `true`), `allow-network` or `resume-at-reset`
  * @value: (nullable): the new value as text, or %NULL for the default
  * @error: (nullable): return location for a #GError
  *
@@ -940,7 +962,8 @@ ai_thread_record_configure(AiThreadRecord *self, const gchar *name, const gchar 
 		return TRUE;
 	}
 
-	if ((g_str_equal(name, "external-input") && g_strcmp0(value, "true") == 0) || g_str_equal(name, "allow-network"))
+	if ((g_str_equal(name, "external-input") && g_strcmp0(value, "true") == 0) || g_str_equal(name, "allow-network") ||
+	    g_str_equal(name, "resume-at-reset"))
 	{
 		g_object_set(self, name, g_strcmp0(value, "true") == 0, NULL);
 		return TRUE;
@@ -1135,6 +1158,9 @@ ai_thread_record_dup_details(AiThreadRecord *self)
 	if (number_of(self, INT_MAX_COST_MICROS) > 0)
 		g_string_append_printf(out, ", $%.2f", (gdouble)number_of(self, INT_MAX_COST_MICROS) / 1e6);
 
+	if (ai_json_get_boolean(own(self), "resume_at_reset", FALSE))
+		g_string_append(out, "; goes on once after a usage limit");
+
 	g_string_append_printf(out, "\n  Used        %" G_GINT64_FORMAT " turn%s, %s", number_of(self, INT_STEPS),
 	                       number_of(self, INT_STEPS) == 1 ? "" : "s", worked);
 
@@ -1162,6 +1188,7 @@ serialize(AiThreadRecord *self, JsonBuilder *builder, gboolean messages)
 	ai_automation_add_boolean(builder, "settled", is_settled(self));
 	ai_automation_add_boolean(builder, "external_input", ai_json_get_boolean(own(self), "external_input", FALSE));
 	ai_automation_add_boolean(builder, "allow_network", ai_json_get_boolean(own(self), "allow_network", FALSE));
+	ai_automation_add_boolean(builder, "resume_at_reset", ai_json_get_boolean(own(self), "resume_at_reset", FALSE));
 	ai_automation_add_boolean(builder, "unread", ai_thread_get_unread(self->thread));
 	ai_automation_add_int(builder, "created_us", ai_thread_get_created(self->thread));
 	ai_automation_add_int(builder, "updated_us", ai_thread_get_updated(self->thread));

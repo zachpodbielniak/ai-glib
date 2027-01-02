@@ -106,6 +106,13 @@ The mode is set on the provider for every turn. A saved default that skips permi
 * Bounds
 Every message has a step bound (=--max-turns=, 50) and a working-time bound (=--max-time=, 1h), and a cost bound when you set =--max-cost=. Reaching one ends the turn as *failed* with the bound in words. Steps are counted as the model speaking again after a tool result. Cost is what the provider reports: with one that reports none the cost bound cannot be kept, and the other two are what holds. Claude Code is also given =--max-budget-usd=, because it states its cost only at the end.
 
+* A usage limit
+A turn that stops at the account's usage limit fails, and says when the limit resets. With =--resume-at-reset= the thread goes on by itself instead, one to three minutes after that: =ai thread list= shows it as =queued= with the time. Nothing does this unless you said so, for the thread or for its schedule.
+
+- *Once for a message.* A turn that went on by itself and meets a limit again fails, so a thread does not live from limit to limit.
+- The process sleeps until then. The decision is on disk ([[file:context.org][AiLimitRecovery]]): when the process or the machine goes down, =ai schedule run= starts the thread again when it starts itself. Without it the thread is =failed= with that reason, and a message goes on.
+- A message or =stop= in between takes its place. When the provider does not say when the limit resets, there is nothing to wait for.
+
 * Commands
 | Command | Does |
 |---------+------|
@@ -143,7 +150,7 @@ $XDG_STATE_HOME/ai-glib/threads/
 - The process holding the claim runs the turns. Everybody else uses the inbox. Pinning, renaming and settling merge and need no claim.
 - A message's file is removed only after the thread says it is being worked on. A process that dies in a turn leaves the thread *failed*; the turn is never run twice.
 - A thread that says =working= whose claim is free belongs to a process that is gone. =ai_thread_peek()= knows; the file alone does not.
-- What a turn used and cost is in the thread and in the usage ledger (=ai usage=), under the thread's id.
+- What a turn used and cost is in the thread and in the usage ledger (=ai usage=), under the thread's id. Claude Code states what its session has cost, not the turn: the thread has the difference, and the ledger works the turn out from the prices.
 - Programs a thread starts have =AI_GLIB_SESSION= set to its dashboard row's id, which is how =AiDevServers= finds a server it left running.
 
 * In the library

@@ -40,6 +40,7 @@ struct _TestModel
 	gchar       *system_prompt;
 	GList       *messages;
 	GList       *tools;     /* what it was offered last */
+	gint64       limit_us;  /* the next answer is a usage limit until then */
 };
 
 static void
@@ -107,6 +108,16 @@ model_answer(gpointer data)
 
 	if (g_task_return_error_if_cancelled(task))
 		return G_SOURCE_REMOVE;
+
+	if (self->limit_us != 0)
+	{
+		g_autofree gchar *sentence = ai_session_limit_format(self->limit_us / G_USEC_PER_SEC);
+		g_autofree gchar *notice = ai_session_limit_notice_new(self->limit_us / G_USEC_PER_SEC);
+
+		self->limit_us = 0;
+		g_task_return_new_error(task, AI_ERROR, AI_ERROR_SESSION_LIMIT, "%s %s", sentence, notice);
+		return G_SOURCE_REMOVE;
+	}
 
 	response = g_async_queue_try_pop(self->script);
 
@@ -900,6 +911,103 @@ test_outside_allowed(Fixture *f, gconstpointer data)
 	outside_asks(f, "full-access", TRUE);
 }
 
+/* ----------------------------------------------------------------
+ * A usage limit
+ * ---------------------------------------------------------------- */
+
+static void
+model_push_limit(TestModel *self)
+{
+	self->limit_us = g_get_real_time() + 2 * 3600 * (gint64)G_USEC_PER_SEC;
+}
+
+static gchar *
+limit_path(Fixture *f)
+{
+	g_autofree gchar *name = g_strconcat(f->id, ".json", NULL);
+
+	return g_build_filename(sandbox, "ai-glib", "sessions", "limits", name, NULL);
+}
+
+/* Without a word from anybody it is a failure like another. */
+static void
+test_limit(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiThreadRecord) record = NULL;
+
+	(void)data;
+	model_push_limit(f->mock);
+	post(f, AI_THREAD_POST_SEND, "go");
+	run(f);
+	join(f);
+	record = record_of(f);
+	g_assert_cmpint(ai_thread_record_get_state(record), ==, AI_THREAD_STATE_FAILED);
+}
+
+/* Told to, it waits; the decision outlives its process; it goes on once. */
+static void
+test_limit_resumes(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiThreadRecord) record = NULL;
+	g_autoptr(AiThreadRecord) gone = NULL;
+	g_autoptr(JsonParser)     parser = json_parser_new();
+	g_autoptr(GError)         error = NULL;
+	g_autofree gchar         *path = limit_path(f);
+	g_autofree gchar         *text = NULL;
+	gint64                    resume_us = 0;
+	gint64                    deadline = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+
+	(void)data;
+	g_assert_true(ai_thread_configure(f->store, f->id, "resume-at-reset", "true", 0, NULL));
+	model_push_limit(f->mock);
+	post(f, AI_THREAD_POST_SEND, "go");
+	run(f);
+
+	while (resume_us == 0 && g_get_monotonic_time() < deadline)
+	{
+		g_clear_object(&record);
+		record = record_of(f);
+		g_object_get(record, "resume-us", &resume_us, NULL);
+		g_usleep(20 * 1000);
+	}
+
+	g_assert_cmpint(resume_us, >, g_get_real_time());
+	g_assert_cmpint(ai_thread_record_get_state(record), ==, AI_THREAD_STATE_QUEUED);
+	g_usleep(800 * 1000);
+	g_assert_true(ai_thread_is_running(f->store, f->id));
+
+	/* The machine goes down. */
+	g_cancellable_cancel(f->cancellable);
+	join(f);
+	g_cancellable_reset(f->cancellable);
+	g_assert_cmpint(f->mock->calls, ==, 1);
+	gone = ai_thread_peek(f->store, f->id, g_get_real_time(), NULL);
+	g_assert_cmpint(ai_thread_record_get_state(gone), ==, AI_THREAD_STATE_FAILED);
+
+	/* And is up again when the limit is over. */
+	g_assert_true(json_parser_load_from_file(parser, path, &error));
+	g_assert_no_error(error);
+	json_object_set_int_member(json_node_get_object(json_parser_get_root(parser)), "resume_us", g_get_real_time() - 1000);
+	text = json_to_string(json_parser_get_root(parser), FALSE);
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+
+	/* It meets the limit again, and once is once. */
+	model_push_limit(f->mock);
+	run(f);
+	join(f);
+	g_assert_cmpint(f->mock->calls, ==, 2);
+	g_clear_object(&record);
+	record = record_of(f);
+	g_assert_cmpint(ai_thread_record_get_state(record), ==, AI_THREAD_STATE_FAILED);
+	g_object_get(record, "resume-us", &resume_us, NULL);
+	g_assert_cmpint(resume_us, ==, 0);
+
+	/* Nor does it come back. */
+	run(f);
+	join(f);
+	g_assert_cmpint(f->mock->calls, ==, 2);
+}
+
 /* Inside its directory it reads as ever, and the next message is under
  * the same rule as the one that brought the text. */
 static void
@@ -1458,7 +1566,7 @@ test_cli_asks(Fixture *f, gconstpointer data)
 	sums = ai_usage_ledger_summarise(ledger, NULL, AI_USAGE_GROUP_THREAD, 0, 0, NULL, NULL);
 	g_assert_cmpuint(g_list_length(sums), ==, 1);
 	g_assert_cmpstr(ai_usage_summary_get_label(sums->data, AI_USAGE_GROUP_THREAD), ==, f->id);
-	g_assert_cmpint(ai_usage_summary_get_cost_micros(sums->data), ==, 250000);
+	g_assert_cmpint(ai_usage_summary_get_tokens(sums->data, "input"), ==, 7);
 }
 
 static void
@@ -1694,6 +1802,8 @@ main(int argc, char **argv)
 	ADD("outside-follows", test_outside_follows);
 	ADD("outside-plan", test_outside_plan);
 	ADD("ordinary-fetches", test_ordinary_fetches);
+	ADD("limit", test_limit);
+	ADD("limit-resumes", test_limit_resumes);
 	ADD("question", test_question);
 	ADD("stop", test_stop);
 	ADD("bounds", test_bounds);

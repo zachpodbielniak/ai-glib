@@ -43,6 +43,8 @@ static gchar   *thread_opt_max_wait = NULL;
 static gchar   *thread_opt_timeout = NULL;
 static gchar  **thread_opt_attach = NULL;
 static gchar   *thread_opt_because = NULL;
+static gboolean thread_opt_resume = FALSE;
+static gboolean thread_opt_no_resume = FALSE;
 static gchar   *thread_opt_question = NULL;
 static gboolean thread_opt_external = FALSE;
 static gchar   *thread_opt_format = NULL;
@@ -72,6 +74,9 @@ static GOptionEntry thread_cli_entries[] = {
 	  "How long its process stays while it waits for you (default 1h); after that an answer starts a new one", "SPAN" },
 	{ "attach", 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &thread_opt_attach,
 	  "start, send: a file that goes with the message; repeatable", "FILE" },
+	{ "resume-at-reset", 0, 0, G_OPTION_ARG_NONE, &thread_opt_resume,
+	  "start, configure: after a usage limit go on by itself, once for each message, when it is over", NULL },
+	{ "no-resume-at-reset", 0, 0, G_OPTION_ARG_NONE, &thread_opt_no_resume, "configure: no longer", NULL },
 	{ "external", 0, 0, G_OPTION_ARG_NONE, &thread_opt_external,
 	  "start, send: the text has somebody else's in it, such as an issue: ask before commands, the network and other "
 	  "directories, from now on", NULL },
@@ -261,6 +266,12 @@ thread_cli_settings(GPtrArray *pairs)
 	{
 		g_ptr_array_add(pairs, g_strdup("permission"));
 		g_ptr_array_add(pairs, g_strdup(thread_opt_permission));
+	}
+
+	if (thread_opt_resume || thread_opt_no_resume)
+	{
+		g_ptr_array_add(pairs, g_strdup("resume-at-reset"));
+		g_ptr_array_add(pairs, g_strdup(thread_opt_resume ? "true" : "false"));
 	}
 
 	if (thread_opt_title != NULL)
@@ -724,7 +735,7 @@ thread_cli_configure(const gchar *id)
 
 	if (pairs->len == 0)
 		return automation_cli_usage("configure needs one of --provider, --model, --permission, --title, --max-turns, "
-		                            "--max-time, --max-wait or --max-cost");
+		                            "--max-time, --max-wait, --max-cost or --resume-at-reset");
 
 	for (i = 0; i + 1 < pairs->len; i += 2)
 	{

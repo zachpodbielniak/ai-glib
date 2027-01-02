@@ -412,6 +412,32 @@ checkpoint_cli_is_live(const gchar *session)
 	return FALSE;
 }
 
+/* What the checkpoint does not have, and so leaves as it is. */
+static void
+checkpoint_cli_print_skipped(AiCheckpoint *target)
+{
+	guint        n = ai_checkpoint_get_n_skipped(target);
+	const gchar *path;
+	const gchar *reason;
+	guint        i;
+
+	if (n == 0)
+		return;
+
+	g_print("Not stored in checkpoint %u, so left as they are and never deleted:\n", ai_checkpoint_get_number(target));
+
+	for (i = 0; i < n && i < 20 && ai_checkpoint_get_skipped(target, i, &path, &reason, NULL); i++)
+	{
+		g_autofree gchar *shown = automation_cli_shown(path);
+		g_autofree gchar *why = automation_cli_shown(reason);
+
+		g_print("  %s  (%s)\n", shown, why);
+	}
+
+	if (n > i)
+		g_print("  and %u more\n", n - i);
+}
+
 static void
 checkpoint_cli_print_plan(AiCheckpointPlan *plan, gboolean done)
 {
@@ -453,6 +479,9 @@ checkpoint_cli_print_plan(AiCheckpointPlan *plan, gboolean done)
 	}
 
 	g_print("%s\n", summary);
+
+	if (!done)
+		checkpoint_cli_print_skipped(ai_checkpoint_plan_get_target(plan));
 }
 
 static gint

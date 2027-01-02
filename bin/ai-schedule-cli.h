@@ -49,6 +49,8 @@ static gchar   *schedule_opt_signature_header = NULL;
 static gint     schedule_opt_tolerance = 0;
 static gchar   *schedule_opt_secret_file = NULL;
 static gboolean schedule_opt_allow_network = FALSE;
+static gboolean schedule_opt_resume = FALSE;
+static gboolean schedule_opt_no_resume = FALSE;
 static gboolean schedule_opt_no_allow_network = FALSE;
 static gboolean schedule_opt_unsigned = FALSE;
 static gchar   *schedule_opt_webhooks = NULL;
@@ -83,6 +85,9 @@ static GOptionEntry schedule_cli_entries[] = {
 	{ "max-time", 0, 0, G_OPTION_ARG_STRING, &schedule_opt_max_time, "Working time per run (default 1h)", "SPAN" },
 	{ "max-cost", 0, 0, G_OPTION_ARG_STRING, &schedule_opt_max_cost,
 	  "US dollars per run, where the provider reports its cost (default: no bound)", "USD" },
+	{ "resume-at-reset", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_resume,
+	  "A run that stops at a usage limit goes on by itself, once, when it is over", NULL },
+	{ "no-resume-at-reset", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_no_resume, "edit: no longer", NULL },
 	{ "allow-network", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_allow_network,
 	  "A run started by a webhook or a pull request keeps --permission; without this it asks before commands, the "
 	  "network and other directories", NULL },
@@ -235,6 +240,9 @@ schedule_cli_apply(AiSchedule *schedule, gint64 now, GError **error)
 
 	if (schedule_opt_allow_network || schedule_opt_no_allow_network)
 		g_object_set(schedule, "allow-network", schedule_opt_allow_network, NULL);
+
+	if (schedule_opt_resume || schedule_opt_no_resume)
+		g_object_set(schedule, "resume-at-reset", schedule_opt_resume, NULL);
 
 	if (schedule_opt_tolerance != 0)
 	{

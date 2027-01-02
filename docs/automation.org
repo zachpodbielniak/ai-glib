@@ -59,6 +59,7 @@ A schedule has an IANA zone, the machine's when you wrote it or =--time-zone=, a
 | =--provider=, =--model= | the saved defaults |
 | =--permission= | =supervised= |
 | =--allow-network= | no |
+| =--resume-at-reset=: go on once when a usage limit is over | no |
 | =--max-turns=, =--max-time=, =--max-cost= | 50, 1h, none |
 
 *Supervised unless you wrote otherwise.* Nothing else loosens it: not the provider's saved settings, not a word in the file it does not know, not what the thread of a =same= schedule was last left with. A run that needs an approval or asks something is parked as *needs you*, and =ai thread answer= is how you answer.

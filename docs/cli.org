@@ -190,7 +190,7 @@ registry cannot be read, 2 for a usage error. A prompt that is literally
 Conversations without a window: start one, send to it, wait for it, answer it. The full account is [[file:threads.org][Headless threads]].
 
 #+begin_example
-ai thread start [DIR] PROMPT [-p NAME] [-m ID] [--permission MODE] [--worktree] [--attach FILE] [--external] [--wait]
+ai thread start [DIR] PROMPT [-p NAME] [-m ID] [--permission MODE] [--worktree] [--attach FILE] [--external] [--resume-at-reset] [--wait]
 ai thread send ID TEXT [--attach FILE] [--external] [--wait] [--fresh|--steer]
 ai thread wait|show|settle|reopen|stop|rm|restore ID
 ai thread answer ID ANSWER... [--question QID] [--because TEXT]
@@ -227,7 +227,7 @@ ai checkpoint diff N [M] [--stat] [--json]
 ai checkpoint restore N [--yes] [--shared] [--json]
 #+end_example
 
-=restore= prints what it would create, overwrite, delete and keep, and exits 2 until you add =--yes=. It saves what is there first and prints the command that undoes it. When a session is working in the worktree it wants =--shared= too. Numbers are a session's own; without =--session= they are the newest session's.
+=restore= prints what it would create, overwrite, delete and keep, with the reason for each it keeps, and what the checkpoint does not have and so will not delete. It exits 2 until you add =--yes=. It saves what is there first and prints the command that undoes it. When a session is working in the worktree it wants =--shared= too. Numbers are a session's own; without =--session= they are the newest session's.
 
 ** Worktrees (=ai worktree=)
 #+begin_example
@@ -235,7 +235,7 @@ ai worktree list [DIR] [--json]
 ai worktree clean [DIR] [--merged] [--idle] [--settled] [--yes] [--json]
 #+end_example
 
-=clean= says for every worktree ai-glib made whether it can go and why not, and exits 2 until you add =--yes=. One with uncommitted files, commits that are nowhere else or a session in it is never removed. Without a rule it uses =worktrees.cleanup=, and merged and settled when that is not set.
+=clean= says for every worktree ai-glib made whether it can go and why not, and exits 2 until you add =--yes=. One with uncommitted files, changes git was told to hide (=assume-unchanged=, =skip-worktree=), ignored files people write (=.env=, =*.key=), commits that are nowhere else or a session in it is never removed. Other ignored files go with it, and how many is printed. Without a rule it uses =worktrees.cleanup=, and merged and settled when that is not set.
 
 ** Usage (=ai usage=)
 #+begin_example

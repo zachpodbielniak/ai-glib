@@ -27,6 +27,7 @@ typedef struct
 	gchar       *text;
 	GList       *files;   /* AiAttachment */
 	gchar       *problem; /* why a file could not be read */
+	gboolean     resumes; /* our own, after a usage limit */
 } AiThreadItem;
 
 void

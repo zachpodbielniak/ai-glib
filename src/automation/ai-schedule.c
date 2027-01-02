@@ -117,6 +117,7 @@ enum
 	PROP_HOOK_RATE,
 	PROP_HOOK_TOLERANCE,
 	PROP_ALLOW_NETWORK,
+	PROP_RESUME_AT_RESET,
 	N_PROPS
 };
 
@@ -151,6 +152,7 @@ struct _AiSchedule
 	guint            hook_rate;
 	guint            hook_tolerance;
 	gboolean         allow_network;
+	gboolean         resume_at_reset;
 
 	gchar           *running_id;
 	GPtrArray       *runs;      /* Run, newest first */
@@ -406,6 +408,9 @@ ai_schedule_get_property(GObject *object, guint id, GValue *value, GParamSpec *p
 	case PROP_ALLOW_NETWORK:
 		g_value_set_boolean(value, self->allow_network);
 		break;
+	case PROP_RESUME_AT_RESET:
+		g_value_set_boolean(value, self->resume_at_reset);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 		break;
@@ -482,6 +487,9 @@ ai_schedule_set_property(GObject *object, guint id, const GValue *value, GParamS
 		break;
 	case PROP_ALLOW_NETWORK:
 		self->allow_network = g_value_get_boolean(value);
+		break;
+	case PROP_RESUME_AT_RESET:
+		self->resume_at_reset = g_value_get_boolean(value);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
@@ -590,6 +598,17 @@ ai_schedule_class_init(AiScheduleClass *klass)
 	properties[PROP_ALLOW_NETWORK] = g_param_spec_boolean("allow-network", "Allow network",
 		"Whether runs started by text from outside keep the permission mode", FALSE,
 		G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiSchedule:resume-at-reset:
+	 *
+	 * Whether a run that stops at the account's usage limit goes on by
+	 * itself, once, when it is over; see #AiThreadRecord:resume-at-reset.
+	 *
+	 * Since: 0.32.0
+	 */
+	properties[PROP_RESUME_AT_RESET] = g_param_spec_boolean("resume-at-reset", "Resume at reset",
+		"Whether a run goes on by itself when a usage limit is over", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * AiSchedule:hook-rate:
@@ -2002,6 +2021,9 @@ ai_schedule_dup_details(AiSchedule *self, gint64 now_us)
 	if (self->max_cost_micros > 0)
 		g_string_append_printf(out, ", $%.2f", (gdouble)self->max_cost_micros / 1e6);
 
+	if (self->resume_at_reset)
+		g_string_append(out, "; goes on once after a usage limit");
+
 	g_string_append_c(out, '\n');
 
 	if (self->allow_network)
@@ -2079,6 +2101,7 @@ serialize_common(AiSchedule *self, JsonBuilder *builder)
 	ai_automation_add_string(builder, "directory", self->text[TEXT_DIRECTORY]);
 	ai_automation_add_boolean(builder, "worktree", self->worktree);
 	ai_automation_add_boolean(builder, "allow_network", self->allow_network);
+	ai_automation_add_boolean(builder, "resume_at_reset", self->resume_at_reset);
 	ai_automation_add_string(builder, "provider", self->text[TEXT_PROVIDER]);
 	ai_automation_add_string(builder, "model", self->text[TEXT_MODEL]);
 	ai_automation_add_string(builder, "permission", self->text[TEXT_PERMISSION]);
@@ -2267,6 +2290,7 @@ ai_schedule_deserialize(JsonObject *object, const gchar *id, GError **error)
 	self->max_duration_us = CLAMP(ai_json_get_int(object, "max_duration_us", DEFAULT_TIME_US), MIN_EVERY_US, MAX_TIME_US);
 	self->max_cost_micros = MAX(ai_json_get_int(object, "max_cost_micros", 0), 0);
 	self->allow_network = ai_json_get_boolean(object, "allow_network", FALSE);
+	self->resume_at_reset = ai_json_get_boolean(object, "resume_at_reset", FALSE);
 	self->hook_tolerance = (guint)CLAMP(ai_json_get_int(object, "hook_tolerance", 300), 10, 86400);
 	self->hook_rate = (guint)CLAMP(ai_json_get_int(object, "hook_rate", 30), 1, 600);
 	self->revision = g_strdup(ai_json_get_string(object, "revision", NULL));

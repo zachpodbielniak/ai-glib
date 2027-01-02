@@ -689,6 +689,55 @@ test_outside_text(Fixture *f, gconstpointer data)
 	}
 }
 
+/* After a reboot: a thread that was waiting for a usage limit is started
+ * again, and one that was not is left alone. */
+static void
+test_wakes_from_limit(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *called = g_build_filename(f->directory, "called", NULL);
+	g_autofree gchar *program = g_build_filename(f->directory, "program", NULL);
+	g_autofree gchar *body = g_strdup_printf("#!/bin/bash\necho \"$3\" >> '%s'\n", called);
+	g_autofree gchar *waits = NULL;
+	g_autofree gchar *text = NULL;
+	gint64            deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	guint             i;
+
+	(void)data;
+	g_assert_cmpint(g_mkdir_with_parents(f->directory, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(program, body, -1, NULL));
+	g_assert_cmpint(g_chmod(program, 0755), ==, 0);
+	g_object_set(f->scheduler, "program", program, NULL);
+
+	for (i = 0; i < 2; i++)
+	{
+		g_autoptr(AiThreadRecord) record = ai_thread_record_new("/", g_get_real_time());
+
+		ai_thread_record_set_state(record, AI_THREAD_STATE_QUEUED, "limit", g_get_real_time());
+
+		if (i == 0)
+		{
+			g_object_set(record, "resume-us", g_get_real_time() + HOUR, NULL);
+			waits = g_strdup(ai_thread_record_get_id(record));
+		}
+
+		g_assert_true(ai_thread_record_save(record, f->threads, NULL));
+	}
+
+	ai_scheduler_start(f->scheduler);
+
+	while (!g_file_test(called, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+
+	g_usleep(200 * 1000);
+	ai_scheduler_stop(f->scheduler);
+
+	while (ai_scheduler_is_polling(f->scheduler))
+		g_main_context_iteration(NULL, TRUE);
+
+	g_assert_true(g_file_get_contents(called, &text, NULL, NULL));
+	g_assert_cmpstr(g_strchomp(text), ==, waits);
+}
+
 static void
 test_store(Fixture *f, gconstpointer data)
 {
@@ -910,6 +959,7 @@ main(int argc, char **argv)
 	ADD("crash-between", test_crash_between);
 	ADD("launch-fails", test_launch_fails);
 	ADD("outside-text", test_outside_text);
+	ADD("wakes-from-limit", test_wakes_from_limit);
 	ADD("store", test_store);
 	ADD("disabled", test_disabled);
 	ADD("loop-keeps-running", test_loop_keeps_running);

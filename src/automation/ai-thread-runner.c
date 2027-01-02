@@ -61,6 +61,7 @@
 #include "core/ai-steerable.h"
 #include "core/ai-streamable.h"
 #include "core/ai-visible-text-private.h"
+#include "harness/ai-limit-recovery.h"
 #include "harness/ai-work-session.h"
 #include "model/ai-attachment.h"
 #include "model/ai-message.h"
@@ -105,7 +106,9 @@ struct _AiThreadRunner
 	AiApprovalStore *approvals;
 	AiAttachmentStore *files;
 	AiUsageLedger  *ledger;
-	guint           filing;
+	AiLimitRecovery *recovery;
+	gboolean        recovery_read;   /* what was decided before is known */
+	gboolean        resumed;         /* this turn went on by itself */
 	GError         *error;
 	GCancellable   *outer;
 	gulong          outer_id;
@@ -188,6 +191,7 @@ ai_thread_runner_finalize(GObject *object)
 	g_clear_object(&self->approvals);
 	g_clear_object(&self->files);
 	g_clear_object(&self->ledger);
+	g_clear_object(&self->recovery);
 	g_clear_object(&self->config);
 	g_clear_object(&self->turn);
 	g_clear_error(&self->error);
@@ -1236,6 +1240,11 @@ prepare_conversation(AiThreadRunner *self, GError **error)
 
 	ai_conversation_set_approval_store(self->conversation, self->approvals, project);
 
+	if (self->ledger == NULL)
+		self->ledger = ai_usage_ledger_new(NULL);
+
+	ai_conversation_set_usage_ledger(self->conversation, self->ledger, self->id, project);
+
 	if (AI_IS_CLI_CLIENT(provider))
 	{
 		ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(provider), 0);
@@ -1351,47 +1360,6 @@ note_session_cost(AiThreadRunner *self, GObject *provider)
 	g_object_set(self->record, "session-cost-micros", total, NULL);
 }
 
-static void
-on_usage_filed(GObject *source, GAsyncResult *result, gpointer user_data)
-{
-	g_autoptr(AiThreadRunner) self = user_data;
-	g_autoptr(GError)         error = NULL;
-
-	self->filing--;
-
-	if (!ai_usage_ledger_add_finish(AI_USAGE_LEDGER(source), result, &error))
-		g_message("thread %s: its usage is not in the ledger: %s", self->id, error->message);
-}
-
-/*
- * The turn in the ledger every program adds up. Not the conversation's
- * own entry: that has no cost for a CLI that only states its session's,
- * and ours is the difference (note_session_cost()).
- */
-static void
-file_usage(AiThreadRunner *self, GObject *provider, AiUsage *usage)
-{
-	g_autoptr(AiUsageRecord) entry = ai_usage_record_new_for_turn(AI_PROVIDER(provider), usage, self->turn_cost,
-	                                                              g_get_real_time());
-	g_autofree gchar        *project = NULL;
-	g_autofree gchar        *name = NULL;
-
-	if (self->ledger == NULL)
-		self->ledger = ai_usage_ledger_new(NULL);
-
-	g_object_get(self->record, "project", &project, "provider", &name, NULL);
-	g_object_set(entry, "thread", self->id, "project", project, NULL);
-
-	if (name != NULL)
-		g_object_set(entry, "provider", name, NULL);
-
-	if (!AI_IS_CLI_CLIENT(provider))
-		g_object_set(entry, "requests", self->turn_usages, NULL);
-
-	self->filing++;
-	ai_usage_ledger_add_async(self->ledger, entry, NULL, on_usage_filed, g_object_ref(self));
-}
-
 /* An accepted plan leaves plan mode; the next turn is not to go back. */
 static void
 note_plan_accepted(AiThreadRunner *self)
@@ -1403,6 +1371,29 @@ note_plan_accepted(AiThreadRunner *self)
 
 	if (g_str_equal(mode, "plan") && now != AI_PERMISSION_MODE_PLAN && now != AI_PERMISSION_MODE_DEFAULT)
 		g_object_set(self->record, "permission", ai_permission_mode_to_string(now), NULL);
+}
+
+/*
+ * A usage limit: whether the thread goes on by itself when it is over.
+ * Once for a message, so a thread never lives from limit to limit.
+ */
+static gboolean
+waits_for_limit(AiThreadRunner *self, const GError *error, gint64 now)
+{
+	g_autofree gchar *provider = NULL;
+	g_autofree gchar *text = NULL;
+	gboolean          wanted = FALSE;
+
+	g_object_get(self->record, "provider", &provider, "resume-at-reset", &wanted, NULL);
+
+	if (!ai_limit_recovery_note_error(self->recovery, error, provider, now) || !wanted || self->resumed ||
+	    !ai_limit_recovery_accept(self->recovery, now, NULL))
+		return FALSE;
+
+	text = ai_limit_format(ai_limit_recovery_get_reset_us(self->recovery), now);
+	ai_thread_record_set_state(self->record, AI_THREAD_STATE_QUEUED, text, now);
+	g_object_set(self->record, "resume-us", ai_limit_recovery_get_resume_us(self->recovery), NULL);
+	return TRUE;
 }
 
 static void
@@ -1432,7 +1423,6 @@ finish_turn(AiThreadRunner *self, const GError *error)
 		                          (gint)MIN(self->turn_tokens[3], G_MAXINT));
 		ai_thread_add_usage(ai_thread_record_get_thread(self->record), self->turn_usages > 0 ? usage : NULL,
 		                    self->turn_cost);
-		file_usage(self, provider, self->turn_usages > 0 ? usage : NULL);
 	}
 
 	if (AI_IS_CLI_CLIENT(provider))
@@ -1500,7 +1490,7 @@ finish_turn(AiThreadRunner *self, const GError *error)
 
 		ai_thread_record_set_waiting(self->record, "approval", text, self->denied_tool, self->denied_input, now);
 	}
-	else
+	else if (self->end != END_NONE || !waits_for_limit(self, error, now))
 		ai_thread_record_set_state(self->record, state, detail, now);
 
 	g_clear_pointer(&self->left, json_node_unref);
@@ -1608,6 +1598,12 @@ start_turn(AiThreadRunner *self)
 	self->after_result = FALSE;
 	self->tick_us = g_get_monotonic_time();
 	g_hash_table_remove_all(self->calls);
+
+	/* Somebody has something to say: that is what goes on. */
+	self->resumed = item->resumes;
+
+	if (!self->resumed)
+		ai_limit_recovery_cancel(self->recovery);
 
 	if (item->kind == AI_THREAD_POST_FRESH)
 	{
@@ -1954,6 +1950,8 @@ take_stop(AiThreadRunner *self)
 {
 	AiThreadItem *item;
 
+	ai_limit_recovery_cancel(self->recovery);
+
 	while ((item = g_queue_pop_head(&self->prompts)) != NULL)
 		take_item(self, item);
 
@@ -1977,6 +1975,13 @@ take_stop(AiThreadRunner *self)
 static gboolean
 has_nothing_to_do(AiThreadRunner *self)
 {
+	AiLimitRecoveryState limit = ai_limit_recovery_get_state(self->recovery);
+
+	/* A process that sleeps until a usage limit is over costs little, and
+	 * is there when it is. */
+	if (!self->recovery_read || limit == AI_LIMIT_RECOVERY_WAITING || limit == AI_LIMIT_RECOVERY_CHECKING)
+		return FALSE;
+
 	return self->turn == NULL && self->open->len == 0 &&
 	       (g_queue_is_empty(&self->prompts) || ai_thread_record_get_state(self->record) == AI_THREAD_STATE_WAITING);
 }
@@ -2273,6 +2278,112 @@ source_end(gpointer source)
 	g_source_unref(source);
 }
 
+static gboolean
+on_limit_should_wait(AiLimitRecovery *recovery, gpointer user_data)
+{
+	AiThreadRunner *self = user_data;
+
+	(void)recovery;
+	return self->turn != NULL || !g_queue_is_empty(&self->prompts) || self->end == END_SIGNAL ||
+	       (self->config == NULL && self->given_provider == NULL);
+}
+
+static gboolean
+on_limit_over(AiLimitRecovery *recovery, const gchar *prompt, gpointer user_data)
+{
+	AiThreadRunner *self = user_data;
+	AiThreadItem   *item;
+
+	(void)recovery;
+
+	if (on_limit_should_wait(recovery, self))
+		return FALSE;
+
+	queue_own_prompt(self, prompt);
+	item = g_queue_peek_head(&self->prompts);
+	item->resumes = TRUE;
+	g_object_set(self->record, "resume-us", (gint64)0, NULL);
+	touch(self);
+	advance(self);
+	return TRUE;
+}
+
+/* What the last process had decided. */
+static void
+on_limit_read(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiThreadRunner) self = user_data;
+	g_autoptr(GError)         error = NULL;
+	AiLimitRecoveryState      limit;
+	gint64                    resume_us;
+
+	if (!ai_limit_recovery_load_finish(AI_LIMIT_RECOVERY(source), result, &error))
+		g_debug("thread %s: cannot read what was decided about its usage limit: %s", self->id, error->message);
+
+	self->recovery_read = TRUE;
+	limit = ai_limit_recovery_get_state(self->recovery);
+	g_object_get(self->record, "resume-us", &resume_us, NULL);
+
+	/* Too long ago, or taken back in a window. */
+	if (resume_us > 0 && self->turn == NULL && g_queue_is_empty(&self->prompts) &&
+	    limit != AI_LIMIT_RECOVERY_WAITING && limit != AI_LIMIT_RECOVERY_CHECKING)
+	{
+		g_autofree gchar *text = ai_limit_recovery_dup_text(self->recovery, g_get_real_time());
+
+		ai_thread_record_set_state(self->record, AI_THREAD_STATE_FAILED,
+		                           text != NULL ? text : "it did not go on after its usage limit", g_get_real_time());
+		touch(self);
+	}
+
+	advance(self);
+}
+
+static void
+on_limit_flushed(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(GError) error = NULL;
+
+	if (!ai_limit_recovery_flush_finish(AI_LIMIT_RECOVERY(source), result, &error))
+		g_message("what was decided about a usage limit is not saved: %s", error->message);
+
+	*(gboolean *)user_data = TRUE;
+}
+
+static gboolean
+on_enough(gpointer user_data)
+{
+	*(gboolean *)user_data = TRUE;
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * The conversation files its last turn's usage by itself, and the process
+ * is about to end. Each entry being written holds the ledger.
+ */
+static void
+let_ledger_finish(AiThreadRunner *self)
+{
+	g_autoptr(GSource) deadline = g_timeout_source_new_seconds(5);
+	gpointer           alive = self->ledger;
+	gboolean           enough = FALSE;
+
+	if (self->ledger == NULL)
+		return;
+
+	g_object_add_weak_pointer(G_OBJECT(self->ledger), &alive);
+	g_source_set_callback(deadline, on_enough, &enough, NULL);
+	g_source_attach(deadline, self->context);
+	g_clear_object(&self->ledger);
+
+	while (alive != NULL && !enough)
+		g_main_context_iteration(self->context, TRUE);
+
+	if (alive != NULL)
+		g_object_remove_weak_pointer(alive, &alive);
+
+	g_source_destroy(deadline);
+}
+
 /* One life of the process: from the claim to an empty inbox. */
 static void
 run_loop(AiThreadRunner *self, GCancellable *cancellable)
@@ -2280,9 +2391,17 @@ run_loop(AiThreadRunner *self, GCancellable *cancellable)
 	static const gint    SIGNALS[] = { SIGTERM, SIGINT, SIGHUP };
 	g_autoptr(GPtrArray) sources = g_ptr_array_new_with_free_func(source_end);
 	gulong               cancelled = 0;
+	gboolean             flushed = FALSE;
 	guint                i;
 
 	self->loop = g_main_loop_new(self->context, FALSE);
+	self->recovery = ai_limit_recovery_new(NULL, self->id);
+	self->recovery_read = FALSE;
+	self->resumed = FALSE;
+	g_signal_connect(self->recovery, "should-wait", G_CALLBACK(on_limit_should_wait), self);
+	g_signal_connect(self->recovery, "resume", G_CALLBACK(on_limit_over), self);
+	ai_limit_recovery_load_async(self->recovery, NULL, on_limit_read, g_object_ref(self));
+	ai_limit_recovery_start(self->recovery);
 	attach(self, sources, g_timeout_source_new(PULSE_MS), on_tick);
 	attach(self, sources, g_idle_source_new(), on_first);
 
@@ -2299,12 +2418,20 @@ run_loop(AiThreadRunner *self, GCancellable *cancellable)
 
 	g_ptr_array_set_size(sources, 0);
 
-	/* A pulse that was still out has the record, and the ledger may be
-	 * waiting for another program; let them land. */
-	while (self->pulsing || self->filing > 0)
+	/* A pulse that was still out has the record; let it land. */
+	while (self->pulsing)
 		g_main_context_iteration(self->context, TRUE);
 
 	g_clear_object(&self->conversation);
+	let_ledger_finish(self);
+	ai_limit_recovery_stop(self->recovery);
+	ai_limit_recovery_flush_async(self->recovery, NULL, on_limit_flushed, &flushed);
+
+	while (!flushed)
+		g_main_context_iteration(self->context, TRUE);
+
+	g_signal_handlers_disconnect_by_data(self->recovery, self);
+	g_clear_object(&self->recovery);
 
 	while (g_main_context_iteration(self->context, FALSE))
 		;
