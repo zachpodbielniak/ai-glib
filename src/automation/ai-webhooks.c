@@ -39,6 +39,9 @@
 #define ROUTE          "/hook"
 #define MAX_IN_FLIGHT  16
 #define MAX_LOG        100
+/* A request is this long, or it is over; and so many wait at a time. */
+#define READ_SECONDS   30
+#define MAX_READING    64
 #define MAX_KEYS       500
 #define KEY_LIFE_US    (86400 * (gint64)G_USEC_PER_SEC)
 #define VALUE_MAX      4000
@@ -55,6 +58,8 @@ struct _AiWebhooks
 	SoupServer  *server;
 	gboolean     local;
 	guint        in_flight;
+	GHashTable  *reading;     /* SoupServerMessage -> GSource, its deadline */
+	guint        read_ms;
 
 	/* The workers'. */
 	GMutex       lock;
@@ -104,6 +109,7 @@ ai_webhooks_finalize(GObject *object)
 	AiWebhooks *self = AI_WEBHOOKS(object);
 
 	g_free(self->address);
+	g_hash_table_unref(self->reading);
 	g_hash_table_unref(self->buckets);
 	g_mutex_clear(&self->lock);
 	G_OBJECT_CLASS(ai_webhooks_parent_class)->finalize(object);
@@ -220,9 +226,18 @@ ai_webhooks_class_init(AiWebhooksClass *klass)
 }
 
 static void
+deadline_free(gpointer data)
+{
+	g_source_destroy(data);
+	g_source_unref(data);
+}
+
+static void
 ai_webhooks_init(AiWebhooks *self)
 {
 	self->max_body_bytes = 1024 * 1024;
+	self->read_ms = READ_SECONDS * 1000;
+	self->reading = g_hash_table_new_full(NULL, NULL, g_object_unref, deadline_free);
 	self->buckets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	g_mutex_init(&self->lock);
 }
@@ -523,9 +538,14 @@ filter_holds(Delivery *delivery, JsonNode *root, const gchar *filter)
 	return matches != not;
 }
 
-/* The sender's own name for this delivery, so a retry is recognised. */
+/*
+ * The sender's own name for this delivery, so a retry is recognised.  The
+ * signature is of the body only, so with @is_signed the name of a forge's
+ * delivery is not proof: whoever saw one could send it again under
+ * another.  What they sign is different each time and the same in a retry.
+ */
 static gchar *
-delivery_key(Delivery *delivery, JsonNode *root, const gchar *where)
+delivery_key(Delivery *delivery, JsonNode *root, const gchar *where, gboolean is_signed)
 {
 	static const gchar *const HEADERS[] = {
 		"x-github-delivery", "x-gitea-delivery", "x-forgejo-delivery", "x-gitlab-event-uuid", "idempotency-key", NULL
@@ -534,7 +554,12 @@ delivery_key(Delivery *delivery, JsonNode *root, const gchar *where)
 	guint             i;
 
 	for (i = 0; where == NULL && value == NULL && HEADERS[i] != NULL; i++)
+	{
 		value = g_strdup(g_hash_table_lookup(delivery->headers, HEADERS[i]));
+
+		if (value != NULL && is_signed && g_str_has_suffix(HEADERS[i], "-delivery"))
+			return g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, delivery->body);
+	}
 
 	/* Hashed: it is the sender's text, of any length. */
 	return value != NULL && value[0] != '\0' ? g_compute_checksum_for_string(G_CHECKSUM_SHA256, value, -1) : NULL;
@@ -691,7 +716,8 @@ process(AiWebhooks *self, Delivery *delivery)
 	if (json_parser_load_from_data(parser, body, -1, NULL))
 		root = json_parser_get_root(parser);
 
-	key = delivery_key(delivery, root, dedupe);
+	key = delivery_key(delivery, root, dedupe,
+	                   secret != NULL && g_ascii_strcasecmp(signature_header, "X-Gitlab-Token") != 0);
 
 	if (key_is_known(old, key, delivery->now_us))
 	{
@@ -860,6 +886,66 @@ on_request(SoupServer *server, SoupServerMessage *message, const char *path, GHa
 	g_task_run_in_thread(task, delivery_thread);
 }
 
+/* Still not here: whoever it is holds a connection and sends nothing. */
+static gboolean
+on_too_slow(gpointer user_data)
+{
+	AiWebhooks                  *self = user_data;
+	GSource                     *deadline = g_main_current_source();
+	g_autoptr(SoupServerMessage) message = NULL;
+	GHashTableIter               iter;
+	gpointer                     key;
+	gpointer                     value;
+	GSocket                     *socket;
+
+	g_hash_table_iter_init(&iter, self->reading);
+
+	while (message == NULL && g_hash_table_iter_next(&iter, &key, &value))
+	{
+		if (value != deadline)
+			continue;
+
+		message = g_object_ref(key);
+		g_hash_table_iter_remove(&iter);
+	}
+
+	/* The read ends, and the connection with it. */
+	socket = message != NULL ? soup_server_message_get_socket(message) : NULL;
+
+	if (socket != NULL)
+		g_socket_shutdown(socket, TRUE, TRUE, NULL);
+
+	return G_SOURCE_REMOVE;
+}
+
+/* A connection is open for its first request, or for the next one. */
+static void
+on_started(SoupServer *server, SoupServerMessage *message, gpointer user_data)
+{
+	AiWebhooks *self = user_data;
+	GSource    *deadline = g_timeout_source_new(
+		g_hash_table_size(self->reading) < MAX_READING ? self->read_ms : 0);
+
+	(void)server;
+	g_source_set_callback(deadline, on_too_slow, self, NULL);
+	g_source_attach(deadline, g_main_context_get_thread_default());
+	g_hash_table_replace(self->reading, g_object_ref(message), deadline);
+}
+
+/* All of it is here, or it never will be. */
+static void
+on_read(SoupServer *server, SoupServerMessage *message, gpointer user_data)
+{
+	(void)server;
+	g_hash_table_remove(((AiWebhooks *)user_data)->reading, message);
+}
+
+void
+ai_webhooks_set_read_ms(AiWebhooks *self, guint read_ms)
+{
+	self->read_ms = read_ms;
+}
+
 void
 ai_webhooks_set_local(AiWebhooks *self, gboolean local)
 {
@@ -903,6 +989,10 @@ ai_webhooks_start(AiWebhooks *self, GError **error)
 	self->server = soup_server_new("server-header", "ai-glib", NULL);
 	soup_server_add_early_handler(self->server, NULL, on_headers, self, NULL);
 	soup_server_add_handler(self->server, NULL, on_request, self, NULL);
+	g_signal_connect(self->server, "request-started", G_CALLBACK(on_started), self);
+	g_signal_connect(self->server, "request-read", G_CALLBACK(on_read), self);
+	g_signal_connect(self->server, "request-finished", G_CALLBACK(on_read), self);
+	g_signal_connect(self->server, "request-aborted", G_CALLBACK(on_read), self);
 	ok = address != NULL ? soup_server_listen(self->server, address, 0, error)
 		: soup_server_listen_local(self->server, self->port, SOUP_SERVER_LISTEN_IPV4_ONLY, error);
 
@@ -936,6 +1026,8 @@ ai_webhooks_stop(AiWebhooks *self)
 		return;
 
 	soup_server_disconnect(self->server);
+	g_signal_handlers_disconnect_by_data(self->server, self);
+	g_hash_table_remove_all(self->reading);
 	g_clear_object(&self->server);
 }
 
