@@ -235,13 +235,24 @@ run_command(gpointer page, const gchar *command)
 	ai_tui_confirm(page, question, "Yes, run it", &job, on_run);
 }
 
+/* The whole command stands on the page while the question is open. */
+static void
+show_details(gpointer page)
+{
+	g_autofree gchar *key = g_strdup(ai_tui_current(page)->key);
+
+	ai_tui_set_open(page, key, TRUE);
+}
+
 static void
 do_fix(gpointer page)
 {
 	AiProviderHealth *health = ai_tui_current_item(page, ROW_PROVIDER, "a provider");
 
-	if (health != NULL)
-		run_command(page, ai_provider_health_get_fix_command(health));
+	if (health == NULL)
+		return;
+	show_details(page);
+	run_command(page, ai_provider_health_get_fix_command(health));
 }
 
 static void
@@ -249,8 +260,10 @@ do_update(gpointer page)
 {
 	AiProviderHealth *health = ai_tui_current_item(page, ROW_PROVIDER, "a provider");
 
-	if (health != NULL)
-		run_command(page, ai_provider_health_get_update_command(health));
+	if (health == NULL)
+		return;
+	show_details(page);
+	run_command(page, ai_provider_health_get_update_command(health));
 }
 
 static void
