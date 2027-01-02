@@ -1252,7 +1252,8 @@ people's uncommitted files. `docs/vcs.org`; tests `tests/test-vcs-*.c`.
   journal in any worktree of the repository names, or the newest safety checkpoint.
   A new thing that will want a checkpoint later adds its number to `needed`. Refs of
   one session under `refs/ai-glib/` only. `/vcs/checkpoint/tidy`,
-  `/vcs/checkpoint/prune-elsewhere`. A thread's go in `ai_thread_store_remove()`,
+  `/vcs/checkpoint/prune-elsewhere`. A removed thread's wait in the trash
+  with it for `checkpoints.keep-days` (`sweep_checkpoints()`), so a restore is whole;
   `/vcs/checkpoint/deleted-thread`.
 - **Files are reached one directory at a time with O_NOFOLLOW**
   (`ai_vcs_open_parent()`), never by joined path.

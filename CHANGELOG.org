@@ -19,7 +19,7 @@ A conversation with any provider can now ask, be gone back on, be kept and found
 - *One program at a time runs a conversation.*  A second one shows it read-only and says who has it.
 - *ai-gui is one process.*  A second start hands its directory or link to the first and ends.  Closing the window waits, for a bounded time, until turns, MCP servers and agents have ended.
 - *ai-gui: the provider and model menus for a single question are gone*; the model of the conversation is under the message, and =side-question= asks aside.
-- *Both take a snapshot of the files around every turn* in a git worktree, under =refs/ai-glib/= of that repository.  =ai checkpoint= lists them.  Each session keeps 200 of them for 30 days (=checkpoints.keep=, =checkpoints.keep-days=); older ones are deleted when it is opened, and all of them with the conversation.
+- *Both take a snapshot of the files around every turn* in a git worktree, under =refs/ai-glib/= of that repository.  =ai checkpoint= lists them.  Each session keeps 200 of them for 30 days (=checkpoints.keep=, =checkpoints.keep-days=); older ones are deleted when it is opened.  Those of a deleted conversation wait in the trash with it for as long.
 - *=ai-gui.desktop= registers the scheme =ai-glib:=.*
 - *A =doom= or =emacs= keymap makes =C-c= a prefix*: =C-g= and =C-c C-k= stop a turn there.  Without a profile =C-c= is as it was.
 
