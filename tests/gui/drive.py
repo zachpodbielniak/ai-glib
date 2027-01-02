@@ -126,9 +126,12 @@ class Gui(object):
                 return
 
     def screenshot(self, path: str) -> None:
-        time.sleep(0.35)
-        if not self._smoke('Screenshot', GLib.Variant('(s)', (path,)))[0]:
-            self.fail(f'no picture at {path}')
+        # a window that is being laid out has nothing to show for a moment
+        for _ in range(6):
+            time.sleep(0.35)
+            if self._smoke('Screenshot', GLib.Variant('(s)', (path,)))[0]:
+                return
+        self.fail(f'no picture at {path}')
 
     def audit(self) -> list[str]:
         return list(self._smoke('Audit')[0])

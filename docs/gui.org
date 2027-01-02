@@ -70,7 +70,7 @@ Whoever runs a conversation's turns holds its claim (=ai_thread_claim()=): this 
 A conversation that text from outside started, such as a pull request or a webhook, is marked, and has no mode in which commands or the network are not asked about; see [[file:threads.org][threads]].
 
 *** Turns
-Before and after every turn in a git worktree the files are kept as a checkpoint, so that a turn can be looked at and undone; see [[file:checkpoints.org][checkpoints]]. =fork-session= goes on from here in a second session, =new-session-worktree= makes a branch and a worktree for a new one, and =steer= puts words into a turn that runs, or behind it when the provider cannot.
+Before and after every turn in a git worktree the files are kept as a checkpoint, so that a turn can be looked at and undone; see [[file:vcs.org][checkpoints]]. =fork-session= goes on from here in a second session, =new-session-worktree= makes a branch and a worktree for a new one, and =steer= puts words into a turn that runs, or behind it when the provider cannot.
 
 What runs without asking is one of five modes, next to the model: plan, supervised, accept edits, auto, full access. =S-TAB= goes through the first four; full access is only chosen from the list. A looser mode says what it means.
 
@@ -87,7 +87,7 @@ Closing the window ends the turns that run, waits for MCP servers and agents to 
 
 [[file:screenshots/gui-dashboard.png]]
 
-The other windows are in the registry ai-tui writes as well, =$XDG_STATE_HOME/ai-glib/sessions=; see [[file:workspace.org][the workspace]] and [[file:projects.org][projects]] for what a project is.
+The other windows are in the registry ai-tui writes as well, =$XDG_STATE_HOME/ai-glib/sessions=; see [[file:linked-work.org][linked work]] and [[file:projects.org][projects]] for what a project is.
 
 ** Links
 =ai-glib://new?prompt=TEXT&provider=NAME&model=ID&dir=/PATH= opens a draft. It is never sent, no permission mode is taken from it, and a line above the conversation says that it came from a link, which directory it starts in, and how many invisible characters were taken out. A directory that is not there is not used. =copy-prompt-link= makes one from the draft or the last prompt, without the directory. The desktop file registers the scheme; after =make install=, =update-desktop-database= in the applications directory makes browsers find it.
