@@ -564,17 +564,20 @@ on_follow_tick(
 	gdouble end = gtk_adjustment_get_upper(a) - gtk_adjustment_get_page_size(a);
 	guint *left = user_data;
 
+	/* Where it is first, and only then whether it is done: the list can
+	 * have grown after the last look. */
+	if (self->follow && gtk_adjustment_get_value(a) < end - 0.5)
+	{
+		chat_jump_to_end(self);
+		*left = MAX(*left, 3);
+		return G_SOURCE_CONTINUE;
+	}
 	if (!self->follow || *left == 0)
 	{
 		self->follow_tick = 0;
 		return G_SOURCE_REMOVE;
 	}
 	(*left)--;
-	if (gtk_adjustment_get_value(a) < end - 0.5)
-	{
-		chat_jump_to_end(self);
-		*left = MAX(*left, 3);
-	}
 	return G_SOURCE_CONTINUE;
 }
 

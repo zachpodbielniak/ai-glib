@@ -332,6 +332,7 @@ test_look(Fixture *f, gconstpointer data)
 
 	fill_demo(f);
 	spin(300);
+	picture(f->window, "first");
 	UNTIL(label_has(f->window, "What changed"));
 	UNTIL(label_has(f->window, "Edited ai-quota.h"));
 	{
