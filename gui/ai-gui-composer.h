@@ -156,6 +156,10 @@ ai_gui_composer_get_dock(AiGuiComposer *self);
 GtkWidget *
 ai_gui_composer_get_dictation(AiGuiComposer *self);
 
+/* The files that secrets were put in go with the program: at quitting. */
+void
+ai_gui_composer_forget_secrets(void);
+
 const gchar *
 ai_gui_composer_css(void);
 

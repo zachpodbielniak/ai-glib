@@ -232,7 +232,7 @@ limits_make(Usage *self)
 
 			if (!ai_quota_pool_get_window(self->pool, i, g_get_real_time(), &provider, &label, &remaining, &accounts, &unknown, &reset))
 				continue;
-			name = accounts > 1 ? g_strdup_printf("%s \xc2\xb7 %s \xc2\xb7 %u accounts", provider, label, accounts) : g_strdup_printf("%s \xc2\xb7 %s", provider, label);
+			name = accounts > 1 ? g_strdup_printf(_("%s \xc2\xb7 %s \xc2\xb7 %u accounts"), provider, label, accounts) : g_strdup_printf("%s \xc2\xb7 %s", provider, label);
 			if (reset > 0)
 			{
 				g_autoptr(GDateTime) at = g_date_time_new_from_unix_local(reset / G_USEC_PER_SEC);
@@ -280,7 +280,7 @@ do_pool(gpointer input, GCancellable *cancellable, GError **error)
 		g_autofree gchar *identity = NULL;
 
 		if (client != NULL && AI_IS_CLI_CLIENT(client))
-			report = ai_cli_client_query_report(AI_CLI_CLIENT(client), AI_CLI_REPORT_USAGE, 0, cancellable, &problem);
+			report = ai_cli_client_query_report(AI_CLI_CLIENT(client), AI_CLI_REPORT_USAGE, 20, cancellable, &problem);
 		if (report == NULL)
 		{
 			g_string_append_printf(why, "%s%s: %s", why->len > 0 ? "; " : "", names[i], problem != NULL ? problem->message : "");

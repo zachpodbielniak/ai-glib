@@ -745,18 +745,31 @@ on_secured(
 	gtk_widget_grab_focus(self->view);
 }
 
+/* One for the program, made when something is put in it.  A vault takes its
+ * files along when it is freed, and a message names one that an agent reads
+ * turns later: not the composer's, whose conversation can be closed and
+ * opened again. */
+static AiSecretVault *secret_files = NULL;
+
+void
+ai_gui_composer_forget_secrets(void)
+{
+	g_clear_object(&secret_files);
+}
+
 static void
 on_secret_secure(
 	GtkButton *button,
 	gpointer   user_data
 ){
 	AiGuiComposer *self = user_data;
-	g_autoptr(AiSecretVault) vault = ai_secret_vault_new(NULL);
 	g_autofree gchar *text = self->long_paste != NULL
 		? g_strdup(self->long_paste) : ai_gui_composer_get_text(self);
 
+	if (secret_files == NULL)
+		secret_files = ai_secret_vault_new(NULL);
 	gtk_widget_set_sensitive(self->secret_bar, FALSE);
-	ai_secret_vault_protect_async(vault, text, SECRET_TTL, self->cancellable, on_secured, g_object_ref(self));
+	ai_secret_vault_protect_async(secret_files, text, SECRET_TTL, self->cancellable, on_secured, g_object_ref(self));
 }
 
 static void

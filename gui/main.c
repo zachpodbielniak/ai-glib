@@ -21,6 +21,7 @@
 #include <glib-unix.h>
 
 #include "ai-gui.h"
+#include "ai-gui-composer.h"
 #include "ai-gui-hub.h"
 #include "ai-gui-i18n.h"
 #include "ai-gui-panel.h"
@@ -531,6 +532,8 @@ main(
 	}
 	g_clear_object(&app);
 	g_clear_object(&hub);
+	/* the agents have ended: nobody reads those files any more */
+	ai_gui_composer_forget_secrets();
 
 	g_free(opt_provider);
 	g_free(opt_model);
