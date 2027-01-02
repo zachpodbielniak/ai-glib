@@ -48,6 +48,7 @@ struct _AiTuiAsk
 	gchar         **own_choices;
 	AiTuiAskFunc    func;
 	gpointer        data;
+	GDestroyNotify  destroy;
 
 	GPtrArray      *items;        /* questions, or a form's fields */
 	guint           item;         /* the question on screen */
@@ -276,7 +277,7 @@ ai_tui_ask_new(AiInteraction *interaction, const gchar *owner)
 
 AiTuiAsk *
 ai_tui_ask_new_own(const gchar *title, AiRenderedText *body, const gchar *choices,
-                   AiTuiAskFunc func, gpointer data)
+                   AiTuiAskFunc func, gpointer data, GDestroyNotify destroy)
 {
 	AiTuiAsk *self = g_new0(AiTuiAsk, 1);
 
@@ -286,6 +287,7 @@ ai_tui_ask_new_own(const gchar *title, AiRenderedText *body, const gchar *choice
 	self->items = g_ptr_array_new_with_free_func(item_free);
 	self->func = func;
 	self->data = data;
+	self->destroy = destroy;
 	self->row = -1;
 	return self;
 }
@@ -295,6 +297,8 @@ ai_tui_ask_free(AiTuiAsk *self)
 {
 	if (self == NULL)
 		return;
+	if (self->destroy != NULL)
+		self->destroy(self->data);
 	g_clear_object(&self->interaction);
 	g_clear_pointer(&self->body, ai_rendered_text_unref);
 	g_strfreev(self->own_choices);

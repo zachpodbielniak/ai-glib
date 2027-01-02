@@ -365,7 +365,7 @@ test_every_shape(void)
 		"kept: yes\nlast: >+\n  folded\n\n\n"
 	};
 	static const gchar *const settings[] = {
-		"default_provider=copilot", "default_model=a \"model\": #1", "ui.keymap=emacs", "ui.theme=my theme",
+		"default_provider=copilot", "default_model=a \"model\": #1", "ui.keymap=emacs", "ui.theme=my theme", "ui.while-busy=steer",
 		"ui.permission-mode=plan", "updates.check=false", "updates.interval=900", "notifications.failed=true",
 		"notifications.show-content=true", "text-generation.provider=pi", "worktrees.location=~/trees",
 		"worktrees.branch-prefix=me/", "worktrees.idle-days=3"

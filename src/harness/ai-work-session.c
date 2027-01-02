@@ -158,6 +158,46 @@ ai_work_session_new(const gchar *directory)
 	return g_steal_pointer(&self);
 }
 
+/* Names a file in the registry, so only what g_uuid_string_random() writes
+ * and the plain ids threads are imported under. */
+static gboolean
+id_is_plain(const gchar *id)
+{
+	const gchar *p;
+
+	if (id == NULL || *id == '\0' || strlen(id) > 128) return FALSE;
+	for (p = id; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_') return FALSE;
+	return TRUE;
+}
+
+/**
+ * ai_work_session_new_with_id:
+ * @directory: local working directory
+ * @id: the identity it already has, such as ai_thread_get_id()
+ *
+ * As ai_work_session_new(), for work that is taken up again under the id it
+ * was saved with. An @id that is no plain name (letters, digits, `-`, `_`)
+ * is not taken, and the session gets one of its own.
+ *
+ * Returns: (transfer full): a new session
+ *
+ * Since: 0.32.0
+ */
+AiWorkSession *
+ai_work_session_new_with_id(const gchar *directory, const gchar *id)
+{
+	AiWorkSession *self;
+	g_return_val_if_fail(directory != NULL, NULL);
+	self = ai_work_session_new(directory);
+	if (id_is_plain(id))
+	{
+		g_free(self->id);
+		self->id = g_strdup(id);
+	}
+	return self;
+}
+
 /**
  * ai_work_session_get_id:
  * @self: a session

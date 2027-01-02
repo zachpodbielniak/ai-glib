@@ -286,6 +286,8 @@ static const ConfigSetting CONFIG_SETTINGS[] = {
 	{ "ui.permission-mode", CONFIG_WORD, TRUE, "supervised|accept-edits|auto|full-access|plan", 0, 0, NULL },
 	/* Only the form: a theme can be a file of the person's own. */
 	{ "ui.theme", CONFIG_NAME, TRUE, NULL, 0, 0, NULL },
+	/* What Enter does while a turn runs. */
+	{ "ui.while-busy", CONFIG_WORD, TRUE, "queue|steer|interrupt", 0, 0, "queue" },
 
 	{ "updates.check", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "false" },
 	{ "updates.run-tests", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "false" },
@@ -3084,6 +3086,28 @@ ai_config_get_theme(AiConfig *self, const gchar *app)
 {
 	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
 	return config_get_text(self, app, "ui.theme");
+}
+
+/**
+ * ai_config_get_while_busy:
+ * @self: an #AiConfig
+ * @app: (nullable): `ai`, `ai-tui`, `ai-gui` or `ai-call`, or %NULL for
+ *   the setting every application shares
+ *
+ * What sending does while a turn runs: `queue` sends it as the next turn,
+ * `steer` puts it into the running one where the provider takes words
+ * mid-turn, `interrupt` stops the turn and sends it. `apps.@app.ui.while-busy`,
+ * else `ui.while-busy`.
+ *
+ * Returns: (transfer none): one of the three words, `queue` by default
+ *
+ * Since: 0.32.0
+ */
+const gchar *
+ai_config_get_while_busy(AiConfig *self, const gchar *app)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), "queue");
+	return config_get_text(self, app, "ui.while-busy");
 }
 
 /**

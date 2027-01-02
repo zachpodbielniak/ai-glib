@@ -505,8 +505,8 @@ $(TUI_CORE_TESTS): CFLAGS += -Itui
 
 # Target-specific, so only the one binary that needs a terminal library
 # links against one.
-$(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS)
-$(OUTDIR)/bin/ai-tui: LDFLAGS += $(NCURSES_LIBS) -lsqlite3
+$(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS) $(PIXBUF_CFLAGS)
+$(OUTDIR)/bin/ai-tui: LDFLAGS += $(NCURSES_LIBS) $(PIXBUF_LIBS) -lsqlite3
 $(OUTDIR)/tests/test-ai-defaults: LDFLAGS += -lsqlite3
 ifeq ($(HAVE_NCURSES),1)
 $(OUTDIR)/tests/test-tui-images: CFLAGS += $(NCURSES_CFLAGS)

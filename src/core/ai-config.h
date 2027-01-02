@@ -217,6 +217,9 @@ ai_config_get_permission_mode(AiConfig *self, const gchar *app);
 const gchar *
 ai_config_get_theme(AiConfig *self, const gchar *app);
 
+const gchar *
+ai_config_get_while_busy(AiConfig *self, const gchar *app);
+
 gboolean
 ai_config_get_notify(AiConfig *self, const gchar *kind);
 

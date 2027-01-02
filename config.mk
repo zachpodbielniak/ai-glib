@@ -65,6 +65,16 @@ NCURSES_LIBS := $(shell $(PKG_CONFIG) --libs $(NCURSES_DEPS)) \
                 $(shell $(PKG_CONFIG) --libs gio-unix-2.0)
 endif
 
+# gdk-pixbuf, for the pictures ai-tui shows on terminals that can.
+# Optional: without it a kitty still shows PNG, and everything else is a
+# line of text.
+PIXBUF_DEPS = gdk-pixbuf-2.0
+HAVE_PIXBUF := $(shell $(PKG_CONFIG) --exists $(PIXBUF_DEPS) 2>/dev/null && echo 1 || echo 0)
+ifeq ($(HAVE_PIXBUF),1)
+PIXBUF_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(PIXBUF_DEPS)) -DHAVE_PIXBUF
+PIXBUF_LIBS := $(shell $(PKG_CONFIG) --libs $(PIXBUF_DEPS))
+endif
+
 # gtk4 + libadwaita, for the `ai-gui` desktop client only.
 #
 # Optional for the same reason ncursesw is: the library itself has no

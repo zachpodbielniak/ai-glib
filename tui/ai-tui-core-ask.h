@@ -41,10 +41,11 @@ typedef void (*AiTuiAskFunc)(gchar choice, gpointer data);
 AiTuiAsk *
 ai_tui_ask_new(AiInteraction *interaction, const gchar *owner);
 
-/* @choices: "y=Start it|n=Not now".  @body is taken. */
+/* @choices: "y=Start it|n=Not now".  @body is taken, and @data is freed
+ * with @destroy when the card is. */
 AiTuiAsk *
 ai_tui_ask_new_own(const gchar *title, AiRenderedText *body, const gchar *choices,
-                   AiTuiAskFunc func, gpointer data);
+                   AiTuiAskFunc func, gpointer data, GDestroyNotify destroy);
 
 void
 ai_tui_ask_free(AiTuiAsk *self);

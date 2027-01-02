@@ -325,7 +325,7 @@ test_ask_own(void)
 	g_autoptr(AiTuiAsk) ask = NULL;
 
 	ai_rendered_text_append(body, "npx something", AI_STYLE_CODE);
-	ask = ai_tui_ask_new_own("Start a server?", body, "y=Start it|n=Never", on_own, &chosen);
+	ask = ai_tui_ask_new_own("Start a server?", body, "y=Start it|n=Never", on_own, &chosen, NULL);
 	ai_tui_ask_seen(ask, MS(1));
 	g_assert_cmpint(ai_tui_ask_key(ask, "y", MS(2)), ==, AI_TUI_ASK_EARLY);
 	g_assert_cmpint(ai_tui_ask_key(ask, "q", MS(1000)), ==, AI_TUI_ASK_PASS);

@@ -200,6 +200,7 @@ Every setting with a fixed name is one row of =CONFIG_SETTINGS= in =src/core/ai-
 | =open-dashboard-on-load= | =true=, =false= | =false= | its own, not inherited |
 | =ui.permission-mode= | =supervised=, =accept-edits=, =auto=, =full-access=, =plan= | nobody chose; the provider's own settings decide | replaces the shared one |
 | =ui.theme= | a theme's name; only its form is checked | the frontend's default | replaces the shared one |
+| =ui.while-busy= | =queue= =steer= =interrupt=: what Enter does during a turn | =queue= | replaces the shared one |
 | =ui.keymap= | =none=, =doom=, =emacs=, =vim= | =none= | replaces the shared one |
 | =ui.which-key-delay= | 0 to 60000 | 0 | replaces the shared one |
 | =ui.bindings= | a list of =SEQUENCE = ACTION= | none | added after the shared ones |
