@@ -39,6 +39,22 @@ test_states(void)
 	g_assert_cmpstr(ai_work_session_get_field(session, "status"), ==, "STOPPED");
 }
 
+/* A record can have the id of the conversation it is the running side of,
+ * and nothing that is not one: the id becomes a file name. */
+static void
+test_set_id(void)
+{
+	g_autoptr(AiWorkSession) session = ai_work_session_new("/");
+	g_autofree gchar *before = g_strdup(ai_work_session_get_id(session));
+
+	g_assert_false(ai_work_session_set_id(session, NULL));
+	g_assert_false(ai_work_session_set_id(session, "../../etc/passwd"));
+	g_assert_false(ai_work_session_set_id(session, ""));
+	g_assert_cmpstr(ai_work_session_get_id(session), ==, before);
+	g_assert_true(ai_work_session_set_id(session, "9b2f4c1e-0000-4000-8000-000000000000"));
+	g_assert_cmpstr(ai_work_session_get_id(session), ==, "9b2f4c1e-0000-4000-8000-000000000000");
+}
+
 static void
 test_links(void)
 {
@@ -327,14 +343,28 @@ test_prune(void)
 	remove_tree(dir);
 }
 
+/* Taken up again under its own id; a path is no id. */
+static void
+test_with_id(void)
+{
+	g_autoptr(AiWorkSession) same = ai_work_session_new_with_id("/", "0f7c-thread_1");
+	g_autoptr(AiWorkSession) other = ai_work_session_new_with_id("/", "../escape");
+
+	g_assert_cmpstr(ai_work_session_get_id(same), ==, "0f7c-thread_1");
+	g_assert_cmpstr(ai_work_session_get_id(other), !=, "../escape");
+	g_assert_true(g_uuid_string_is_valid(ai_work_session_get_id(other)));
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/work-session/prune", test_prune);
+	g_test_add_func("/work-session/with-id", test_with_id);
 	g_test_add_func("/work-session/states", test_states);
 	g_test_add_func("/work-session/project-identity", test_project_identity);
 	g_test_add_func("/work-session/failed-write", test_failed_write);
+	g_test_add_func("/work-session/set-id", test_set_id);
 	g_test_add_func("/work-session/links", test_links);
 	g_test_add_func("/work-session/persistence", test_persistence);
 	g_test_add_func("/work-session/list-ownership", test_list_ownership);

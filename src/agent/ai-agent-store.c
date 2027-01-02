@@ -17,6 +17,11 @@ enum
 
 static guint signals[N_SIGNALS];
 
+/**
+ * AiAgentStore:
+ *
+ * Interface of where agent records are kept.
+ */
 G_DEFINE_INTERFACE (AiAgentStore, ai_agent_store, G_TYPE_OBJECT)
 
 static void
@@ -166,4 +171,29 @@ ai_agent_store_unwatch (AiAgentStore *self)
 
     iface = AI_AGENT_STORE_GET_IFACE(self);
     if (iface->unwatch != NULL) iface->unwatch(self);
+}
+
+/**
+ * ai_agent_store_claim:
+ * @self: an #AiAgentStore
+ * @error: (out) (optional): return location for a #GError
+ *
+ * Makes this process the store's only writer until @self is freed.  A run
+ * that is live in another process must not be read here as one that was
+ * interrupted, which is what makes this necessary before restoring.
+ *
+ * Returns: %TRUE when claimed, or when @self has no need to be;
+ *   %FALSE with %G_IO_ERROR_BUSY when another process holds it
+ */
+gboolean
+ai_agent_store_claim (AiAgentStore *self, GError **error)
+{
+    AiAgentStoreInterface *iface;
+
+    g_return_val_if_fail(AI_IS_AGENT_STORE(self), FALSE);
+
+    iface = AI_AGENT_STORE_GET_IFACE(self);
+    if (iface->claim == NULL) return TRUE;
+
+    return iface->claim(self, error);
 }

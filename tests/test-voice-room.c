@@ -153,6 +153,8 @@ test_parse_reply(void)
 		{"**Score**: 7/10\n**Reason**: wrong date", 7, "wrong date"},
 		{"I would give it a score of 6 out of 10.", 6, ""},
 		{"```json\n{\"score\": 9, \"reason\": \"stuck\"}\n```", 9, "stuck"},
+		{"{\"score\": 4, \"reason\": 7}", 4, ""},
+		{"{\"score\": 4, \"reason\": {}}", 4, ""},
 		{"{\"score\": 42}", 10, ""},
 		{"SCORE: 15", 10, ""},
 		{"no idea", 0, ""},

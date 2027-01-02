@@ -58,6 +58,7 @@ typedef struct
 	gboolean  expand;
 	gboolean  agents;
 	gboolean  dashboard;
+	gchar    *permission_mode;   /* a word of AiPermissionMode, or NULL */
 } AiGuiOptions;
 
 AiGuiOptions *
@@ -92,6 +93,14 @@ ai_gui_value_from_string(
 	const gchar *text
 );
 
+/* "NAME='value' program 'a word'", as one would type it, for a person to
+ * read and to copy.  @env may be NULL. */
+gchar *
+ai_gui_command_line(
+	const gchar * const *argv,
+	const gchar * const *env
+);
+
 /**
  * ai_gui_value_to_string:
  * @object: the object holding the property
@@ -114,6 +123,28 @@ ai_gui_value_to_string(
  */
 gchar *
 ai_gui_format_relative_time(gint64 unix_time);
+
+/* "14:05" or "2:05 PM", and "3 Jan" or "Jan 3", as the locale has them. */
+gchar *
+ai_gui_format_clock(GDateTime *then);
+
+gchar *
+ai_gui_format_day(GDateTime *then);
+
+/**
+ * ai_gui_snooze_until:
+ * @word: "30m", "3h", "2d", "1w", "tonight", "tomorrow" or "monday"
+ * @now_us: real time in microseconds
+ *
+ * A day begins at nine and an evening at six.
+ *
+ * Returns: when that is, or 0 when @word is not a time
+ */
+gint64
+ai_gui_snooze_until(
+	const gchar *word,
+	gint64       now_us
+);
 
 /**
  * ai_gui_summarise_prompt:

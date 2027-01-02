@@ -66,3 +66,10 @@ ai_agent_state_is_live (AiAgentState state)
             return FALSE;
     }
 }
+
+gboolean
+ai_agent_state_is_settled (AiAgentState state)
+{
+    return ai_agent_state_is_terminal(state) ||
+           state == AI_AGENT_STATE_INTERRUPTED;
+}

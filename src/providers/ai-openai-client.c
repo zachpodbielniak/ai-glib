@@ -10,6 +10,7 @@
 #include "config.h"
 
 #include "providers/ai-openai-client.h"
+#include "providers/ai-openai-compatible-client.h"
 #include "core/ai-json-util.h"
 #include "providers/ai-openai-shared.h"
 #include "providers/ai-image-shared.h"
@@ -27,6 +28,7 @@
 #include "model/ai-generated-image.h"
 #include "model/ai-image-response.h"
 #include "core/ai-client-private.h"
+#include "core/ai-wire-log-private.h"
 
 #define OPENAI_COMPLETIONS_ENDPOINT "/v1/chat/completions"
 #define OPENAI_IMAGES_ENDPOINT "/v1/images/generations"
@@ -109,7 +111,10 @@ ai_openai_client_build_request(
      * blocks which OpenAI rejects for tool flows). */
     json_builder_set_member_name(builder, "messages");
     json_builder_begin_array(builder);
-    ai_openai_shared_serialize_messages_array(builder, messages, system_prompt, AI_OPENAI_SERIALIZE_DEFAULT);
+    ai_openai_shared_serialize_messages_array(builder, messages, system_prompt,
+        /* A server that only speaks the protocol may refuse a file part. */
+        AI_IS_OPENAI_COMPATIBLE_CLIENT(client) ? AI_OPENAI_SERIALIZE_DEFAULT
+                                               : AI_OPENAI_SERIALIZE_FILES);
     json_builder_end_array(builder);
 
     /* Tools */
@@ -413,6 +418,7 @@ on_openai_chat_response(
     (void)source;
 
     response_bytes = ai_http_read_bounded_finish(result, &error);
+    ai_wire_http_response(data->msg, response_bytes);
 
     if (response_bytes == NULL)
     {
@@ -539,6 +545,7 @@ ai_openai_client_chat_async(
 
         soup_message_set_request_body_from_bytes(msg, "application/json",
                                                  body_bytes);
+        ai_wire_http_request(G_OBJECT(self), msg, body_bytes);
     }
 
     data = g_slice_new0(OpenAIChatAsyncData);
@@ -920,7 +927,8 @@ openai_process_stream_chunk(
                     const gchar *content =
                         ai_json_get_string(delta, "content", NULL);
 
-                    if (content != NULL)
+                    /* The first chunk's "" says only that it began. */
+                    if (content != NULL && content[0] != '\0')
                     {
                         g_string_append(data->current_text, content);
                         g_signal_emit_by_name(data->client, "delta", content);
@@ -1069,6 +1077,7 @@ on_openai_stream_ready(
         ai_client_get_soup_session(AI_CLIENT(data->client)),
         result,
         &error);
+    ai_wire_http_stream(data->msg, &data->input_stream);
 
     if (data->input_stream == NULL)
     {
@@ -1191,6 +1200,7 @@ ai_openai_client_chat_stream_async(
 
         soup_message_set_request_body_from_bytes(msg, "application/json",
                                                  body_bytes);
+        ai_wire_http_request(G_OBJECT(self), msg, body_bytes);
     }
 
     data = g_slice_new0(OpenAIStreamData);

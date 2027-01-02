@@ -1,0 +1,86 @@
+#+title: Forges and issue trackers
+#+description: Commit, push, pull requests through gh, glab and tea; Jira and Linear issues
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* Forges
+=AiForge= does what the person asks, once, and nothing by itself.
+
+| Forge | Program | Told from |
+|-------+---------+-----------|
+| GitHub | =gh= | a host name with =github= in it |
+| GitLab | =glab= | a host name with =gitlab= in it |
+| Forgejo, Gitea | =tea= | =codeberg.org=, or =gitea= or =forgejo= in the host name |
+
+For any other host set =AiForge:kind=. The program holds the login; for =tea= there must be one account for the host. =fj= has no way to pass an API request through and is not used. All requests are the forge's REST API through =gh api=, =glab api= and =tea api=, with the body on stdin.
+
+** Before anything leaves
+=ai_forge_get_status_async()= needs no network: branch, upstream, ahead and behind, counts of staged, changed, untracked and conflicted paths, where a push would go, and *which hooks a commit and a push would run*. Show the hooks first; they run programs of the repository's owner and can take minutes.
+
+** Commit
+=ai_forge_commit_async(forge, message, paths, all, ...)= commits what is staged, or only =paths= whatever else is staged, or everything. Paths are names and never patterns. When a hook refuses nothing is committed, and what was staged stays staged. Everything is refused while files are in conflict: staging one says that it is resolved. The message comes from the caller; the text generator of =src/store= can write one.
+
+** Push
+One branch goes to the branch of the same name, spelled out on both sides, whatever =push.default=, =push.followTags= and =push.recurseSubmodules= say. It goes to the remote git itself would choose: =branch.<name>.pushRemote=, =remote.pushDefault=, the one the branch follows, =origin=. A request for a branch that was pushed to a fork names it as =owner:branch= on GitHub and Gitea. =FORCE_WITH_LEASE= replaces the remote branch only while it is at the commit this repository last fetched, and only when that commit was in the local branch at some time, so a background fetch does not let it replace somebody else's work; =main=, =master= and the remote's default branch, which the remote is asked for, are never replaced.
+
+** Requests
+Create, get, list, diff, comment, review and merge, and list checks and comments.
+- *A review, an approval and a merge are about the commit that was shown.* =ai_forge_review_request_async()= takes the =AiForgeRequest= the person was looking at, and =ai_forge_merge_async()= its =ai_forge_request_get_head_commit()=. When the branch has moved nothing is posted and the error is =WRONG_ETAG=: "The branch has 3 new commits since you looked", or that it was rewritten, which only GitHub tells. Fetch the request again only to show it again, never just to get past this.
+- =ai_forge_diff_request_async()= gives the loaded =AiDiff= of that same commit, to read and to review. The forges give the newest diff only, so it is =WRONG_ETAG= too when the branch has moved. =ai_forge_get_request_diff_async()= gives the newest diff whatever commit that is.
+- =ai_forge_review_async()= has only a number, which does not say what was looked at, so it posts nothing and is always an error.
+- A review on GitHub and Gitea is one review with its comments on their lines. GitLab gets one note that names the lines, and approving is a second step. GitLab's API cannot request changes: that is =NOT_SUPPORTED= before anything is posted. Outdated comments go into the text. GitHub's documentation wants text when a review comments or requests changes, and Gitea and Forgejo want it for the latter; with comments on lines only, it is "See the comments on the lines."
+- Checks are check runs and statuses on GitHub, the jobs of the newest pipeline on GitLab, and statuses on Gitea. A state that is not known is pending and never passed.
+- Lists are one page, a hundred at most.
+
+** Who checks the commit
+The branch is always asked for just before, which gives the message above. What happens in the moment after that is up to the forge:
+
+| Forge | Merge | Approve | Comments and requested changes |
+|-------+-------+---------+--------------------------------|
+| GitHub | =sha=: refused with 409 | =commit_id=: recorded as a review of that commit | =commit_id=: the same |
+| GitLab | =sha=: refused with 409 | =sha=: refused with 409 | nothing |
+| Gitea, Forgejo | =head_commit_id=: refused with 409 | =commit_id=: recorded as a review of that commit | =commit_id=: the same |
+
+- GitHub and Gitea do not say that they refuse a review of an older commit. They keep the commit with it, so it is never an approval of something newer; Gitea marks an approval as stale when the content differs.
+- A GitLab note has no commit. Its API has =merge_request_diff_head_sha=, which is there for the =/merge= quick action in a note. It is not sent, since it would let a =/merge= in somebody's text merge.
+- When a forge refuses, the branch is asked for again, and if it has moved the error says that.
+
+What a program prints when it fails may hold a token, so an error says what kind of failure it was and not the program's words.
+
+** Issues
+=ai_forge_list_issues_async()= and =ai_forge_get_issue_async()= read the issues kept beside the code, as the =AiIssue= the trackers give: a hundred at most, without pull requests, and one with its comments. Writing to them is not here.
+
+* Issue trackers
+=AiIssueTracker= is an interface: get, search, comment, set state.
+
+| Type | Key | Search | Settings |
+|------+-----+--------+----------|
+| =AiJiraTracker= | =PROJ-12= | JQL, a key or words | =JIRA_URL=, =JIRA_EMAIL=, =JIRA_API_TOKEN= |
+| =AiLinearTracker= | =ENG-5= | words | =LINEAR_API_KEY=, =LINEAR_API_URL= |
+
+#+begin_src c
+g_autoptr(AiJiraTracker) jira = ai_jira_tracker_new(NULL, NULL, NULL);   /* from the environment */
+ai_issue_tracker_get_async(AI_ISSUE_TRACKER(jira), "PROJ-12", NULL, on_issue, app);
+#+end_src
+
+- *Bitbucket is not here.* Atlassian [[https://community.atlassian.com/forums/Bitbucket-articles/Announcing-sunset-of-Bitbucket-Issues-and-Wikis/ba-p/3193882][removed Bitbucket Cloud's issues and their API]] on 20 August 2026. A link to one is =NOT_SUPPORTED= with an error that says so, both as a key here and as linked work of a session.
+- *Jira* is asked through version 2 of its REST API, whose texts are strings. Version 3 has the same operations with every text as a document tree. JQL must be bounded: name a project, an assignee or the like, as =order by created= alone is refused. A query without an operator is words, and is asked for as =text ~ "..."=.
+- A search for =NULL= is for the open issues of whoever the credential belongs to.
+- *Linear*'s search is =searchIssues=, by text and meaning, thirty times a minute at most.
+- =ai_issue_dup_context()= is the issue as text for a model, marked as data and not as instructions, in the words linked work uses.
+- =set_state= takes the state's own name. One the issue cannot go to is an error that lists those it can.
+- A credential is given to the constructor or comes from the environment. It cannot be read back, is sent to the configured address only, never follows a redirect, and is in no error, nor is anything the server said.
+
+* What has been tried
+The tests run stand-ins for =gh=, =glab= and =tea= that write down their arguments, and loopback servers for the trackers. No request has been made to a real forge or tracker from here. In January 2027 these were compared with what the services publish:
+
+- GitHub: =docs.github.com/rest=, merging, reviews and comparing commits. Its page speaks of branch names in a comparison; that commit ids work there too is not said. Without them the message has no number, and the refusal is the same.
+- GitLab: =docs.gitlab.com/api=, merging, approvals, notes, discussions and comparing.
+- Gitea and Forgejo: the API's source, for merging and reviews: how each commit is used, and that the merge style is accepted as =Do=.
+- Jira Cloud: Atlassian's OpenAPI description of version 2, which has all five calls and marks none of them deprecated. Its changelog announces no end of version 2.
+- Linear: the GraphQL schema in Linear's own SDK, for the search, =issue=, =commentCreate= and =issueUpdate=. =assignedIssues= and the comparators of a filter are from =linear.app/developers=; the names of the finished states, =completed= and =canceled=, are not in what was read there.
+
+Gitea's commit statuses were not compared.

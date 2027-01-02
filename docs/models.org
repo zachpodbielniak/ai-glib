@@ -1,0 +1,79 @@
+#+title: Models
+#+description: AiModelCatalog: what each model can do, where the facts come from, and how to add your own
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What it is
+=AiModelCatalog= knows, for each provider, which models there are and what each can do: context window, longest answer, what it reads and writes, reasoning efforts, aliases, and whether it is current, a preview, deprecated or retired. Since 0.33.0.
+
+#+begin_src c
+g_autoptr(AiModelCatalog) catalog = ai_model_catalog_new();
+gint64 window = ai_model_catalog_get_context_window(catalog, "claude-code", "opus");   /* 0: not known */
+#+end_src
+
+A fact nobody states is 0, =NULL= or =AI_TRI_UNSET=, never a guess. Prices are not here.
+
+* Where the facts come from
+1. =data/models.yaml=, compiled in. Each entry names its source, and =updated= is the day they were checked. =make install= also puts it in =$(PREFIX)/share/ai-glib/models.yaml=; that copy is used instead when its date is later, so a package can bring newer facts without a new library.
+2. =/etc/ai-glib/models.yaml=, then =~/.config/ai-glib/models.yaml=: your additions and corrections.
+3. What the provider itself lists, kept in =~/.cache/ai-glib/models.json=.
+
+A later file changes only the fields it states. A provider's list adds models and fills in what nothing above stated, and never overrides it.
+
+=ai_model_catalog_new()= reads no file. =ai_model_catalog_load_async()= reads the files and the cache, on a worker.
+
+* Your own models
+#+begin_src yaml
+# ~/.config/ai-glib/models.yaml
+models:
+  - id: "qwen3:14b"
+    providers: [ollama]
+    context-window: 40960
+    input: [text]
+  - id: "gpt-5.5"          # correct one field of a shipped entry
+    providers: [openai]
+    context-window: 400000
+#+end_src
+
+| Key | Meaning |
+|-----+---------|
+| =id=, =providers= | required; =providers= are ai-glib provider names that take exactly this id |
+| =name=, =aliases= | what to show; other names the provider takes |
+| =cli-aliases= | names only command-line agents take (=opus=) |
+| =context-window=, =max-output= | tokens |
+| =input=, =output= | =text=, =image=, =audio=, =video=, =document= |
+| =efforts=, =default-effort= | the provider's own words, lowest first |
+| =status=, =replacement= | =current=, =preview=, =deprecated=, =retired=; what to use instead |
+| =default-for= | the providers that use it when no model is named |
+| =source= | a name from the file's =sources= table, or text |
+
+A bad entry is skipped with a message. A file that is not YAML, or has no =models= list, is an error that names the file; the other files still apply.
+
+* Looking one up
+=ai_model_catalog_lookup()= takes what you would give the provider:
+
+- an id, an alias, or a dated id (=claude-sonnet-4-6-20260217=);
+- =id[1m]=, Claude Code's spelling for a window of a million tokens;
+- =vendor/id=, as OpenCode and Pi write it: for =anthropic/=, =openai/=, =google/=, =xai/= and =ollama/= the vendor's own facts fill in what the provider's list does not state. Not for a reseller: GitHub Copilot gives =claude-opus-4.7= 144K, not 1M.
+
+A name that only resembles a model is not one. The same id can differ by provider: =gpt-6-luna= has 1.05M tokens on the API and 272K in Codex.
+
+* The providers' own lists
+=ai_model_catalog_refresh_async(catalog, provider, max_age, ...)= asks a provider unless the list held is younger than =max_age= seconds. =ai_model_catalog_get_age()= says how old it is. A list belongs to the endpoint or account directory it came from; another one's is not used. Two API keys of one service share it.
+
+| Provider | Asked with |
+|----------+------------|
+| =claude=, =openai=, =gemini=, =grok=, =ollama=, =openai-compatible= | their list endpoint, through =ai_provider_list_models_async()= |
+| =codex-cli= | =model/list= on =codex app-server=, with names, efforts and what each reads |
+| =grok-build= | =grok models= |
+| =opencode= | =opencode models= |
+| =pi= | =pi --list-models=, with sizes |
+| =claude-code=, =claude-tmux=, =cursor=, =antigravity= | the list written into the client |
+
+After a list from the provider, =ai_model_info_get_listed()= is true for what it has and false for a known model it lacks. The last row's lists cannot say that a model is gone, so what they lack stays unset.
+
+* Keeping it current
+Change =data/models.yaml=, its =updated= date and the =source=. =tests/test-model-catalog.c= checks that every entry names a provider there is, a source and a known status, that a default effort is one of the efforts, and that =default-for= is the model the client really starts on.

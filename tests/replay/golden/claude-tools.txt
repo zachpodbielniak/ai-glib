@@ -1,0 +1,35 @@
+# claude, constructed
+
+## events of turn 1
+stream-start
+text-delta "Let me "
+text-delta "look."
+tool-started id=toolu_1 name=get_weather input=-
+tool-input-delta id=toolu_1 "{\"city\":"
+tool-input-delta id=toolu_1 " \"Oslo\"}"
+tool-started id=toolu_1 name=get_weather input={"city":"Oslo"}
+usage in=11 out=21 cost=-1
+stream-end
+
+## response of turn 1
+stop tool_use
+model "claude-sonnet-5"
+id "msg_1"
+usage in=11 out=21
+cost turn=-1 session=-1
+block AiTextContent
+block AiToolUse
+tool toolu_1 get_weather {"city":"Oslo"}
+text "Let me look."
+
+## sent
+POST /v1/messages {"model":"claude-sonnet-5","max_tokens":1024,"system":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":[{"type":"text","text":"What is the weather in Oslo?","cache_control":{"type":"ephemeral"}}]}],"stream":true}
+
+## transcript
+> What is the weather in Oslo?
+
+Let me look.
+
+Used 1 tool ›
+
+11 in / 21 out

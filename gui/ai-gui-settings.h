@@ -26,14 +26,76 @@ G_BEGIN_DECLS
  * AiGuiSettings:
  * @theme: the palette name, as `--theme` spells it
  * @color_scheme: `system`, `light` or `dark`
+ * @follow_scheme: use @light_theme and @dark_theme as the desktop (or
+ *   @color_scheme) is light or dark, instead of @theme
+ * @font: a Pango description without a size, or %NULL for the desktop's
+ * @mono_font: the same for code
+ * @font_size: in points, 0 for the desktop's
+ * @zoom: percent of everything, 50 to 300
+ * @compact: less room around rows and blocks
+ * @motion: `system`, `reduced` or `full`
+ * @opaque: no translucent surfaces and shadows
+ * @width: the window's size, and the columns' (0: not yet known)
+ * @panels: the panels that were open (ai_gui_side_dup_state())
+ * @panes: the sessions side by side, the one in front marked with "*"
+ * @collapsed: projects whose sessions are folded away
+ * @project_order: projects as they were dragged
+ * @recent_actions: for M-x
+ * @histories: what was typed at prompts, by the prompt's name
  *
  * What the window remembers between runs.
  */
 typedef struct
 {
-	gchar *theme;
-	gchar *color_scheme;
+	gchar    *theme;
+	gchar    *color_scheme;
+	gboolean  theme_chosen;     /* not just the default */
+	gboolean  follow_scheme;
+	gchar    *light_theme;
+	gchar    *dark_theme;
+	gchar    *font;
+	gchar    *mono_font;
+	gint      font_size;
+	gint      zoom;
+	gboolean  compact;
+	gchar    *motion;
+	gboolean  opaque;
+
+	gint      width;
+	gint      height;
+	gboolean  maximized;
+	gint      sidebar_width;
+	gint      side_width;
+	gboolean  sidebar_hidden;
+	gboolean  side_shown;
+	gboolean  show_archived;
+	gboolean  keep_process;     /* a wrapped CLI stays between turns */
+	gboolean  semantic_colours; /* code in an answer, by a language server */
+	gchar    *voice_input;      /* a device's name, or NULL for the usual one */
+	gchar    *voice_output;
+	gboolean  set_up;           /* the welcome page was finished or skipped */
+	gchar   **panels;
+	gchar   **panes;
+	gchar   **collapsed;
+	gchar   **project_order;
+	gchar   **recent_actions;
+	GHashTable *histories;      /* gchar* to GList of gchar* */
 } AiGuiSettings;
+
+/* The theme for a light or a dark desktop. */
+const gchar *
+ai_gui_settings_get_theme_for(
+	const AiGuiSettings *self,
+	gboolean             dark
+);
+
+/* The next of 50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300;
+ * @direction 0 is 100. */
+gint
+ai_gui_settings_step_zoom(
+	gint zoom,
+	gint direction
+);
 
 /**
  * ai_gui_settings_default_directory:
@@ -86,6 +148,13 @@ ai_gui_settings_set_color_scheme(
 	AiGuiSettings *self,
 	const gchar   *color_scheme
 );
+
+/* The JSON ai_gui_settings_save() writes, for a worker to write. */
+gchar *
+ai_gui_settings_to_data(AiGuiSettings *self);
+
+gchar *
+ai_gui_settings_dup_path(const gchar *directory);
 
 void
 ai_gui_settings_free(AiGuiSettings *self);

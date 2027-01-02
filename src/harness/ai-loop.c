@@ -37,6 +37,8 @@
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
 #include "harness/ai-command.h"
+#include "harness/ai-cron-private.h"
+#include "harness/ai-limit-recovery.h"
 #include "harness/ai-loop.h"
 
 #define LOOP_MAX_TASKS           50
@@ -59,6 +61,12 @@
 #define GOAL_MAX_ERRORS          3
 #define GOAL_RETRY_US            (60 * G_USEC_PER_SEC)
 #define LOOP_FILE_VERSION        2
+/* A weekly or monthly limit is the longest there is; past that a time in
+ * the file is not one this wrote. */
+#define HOLD_MAX_US              ((gint64)32 * 24 * 60 * 60 * G_USEC_PER_SEC)
+/* After the minute the limit is said to end at: a clock that is ahead
+ * would meet it again, and "resets 6:50pm" then means tomorrow's. */
+#define HOLD_MARGIN_US           (60 * G_USEC_PER_SEC)
 
 static const gint MINUTE_STEPS[] = { 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60 };
 static const gint HOUR_STEPS[] = { 1, 2, 3, 4, 6, 8, 12, 24 };
@@ -79,12 +87,6 @@ static const gchar DYNAMIC_INSTRUCTION[] =
 	"LOOP_STOP: <why the loop is finished>\n"
 	"Use a delay from 1 to 60 minutes. Short while something is still in progress, longer when it is quiet.\n";
 
-typedef struct
-{
-	gboolean any;
-	gboolean on[64];
-} CronField;
-
 static const gchar GOAL_INSTRUCTION[] =
 	"\n\nWhen you stop for this turn, end your reply with exactly one final line and nothing after it:\n"
 	"GOAL_MET: <the evidence that the condition holds now>\n"
@@ -96,19 +98,10 @@ static const gchar GOAL_INSTRUCTION[] =
 
 typedef struct
 {
-	CronField minute;
-	CronField hour;
-	CronField dom;
-	CronField month;
-	CronField dow;
-} Cron;
-
-typedef struct
-{
 	gchar   *id;
 	gboolean dynamic;
 	gchar   *cron_text;
-	Cron     cron;
+	AiCron     cron;
 	gboolean cron_ok;
 	gchar   *prompt;
 	gchar   *cadence;
@@ -130,6 +123,7 @@ typedef struct
 	gint64      max_duration_us;
 	gint64      deadline_us;
 	gint64      ended_us;
+	gint64      held_us;	/* time lost to usage limits, given back */
 	guint       errors;
 } Task;
 
@@ -139,6 +133,10 @@ struct _AiLoopSchedule
 	GPtrArray *tasks;
 	AiCommandSet *commands;
 	guint64    revision;
+	/* The account's usage limit, which stops every entry at once. */
+	gboolean   held;
+	gint64     hold_until_us;	/* 0: nobody said when it is over */
+	gint64     hold_since_us;
 	/* What ai_loop_schedule_sync() last saw on disk, so an unchanged
 	 * file is not parsed once a second. */
 	gint64     seen_mtime;
@@ -558,6 +556,7 @@ ai_loop_schedule_clear(AiLoopSchedule *self)
 {
 	g_return_if_fail(AI_IS_LOOP_SCHEDULE(self));
 	g_ptr_array_set_size(self->tasks, 0);
+	self->held = FALSE;
 }
 
 void
@@ -584,261 +583,8 @@ ai_loop_schedule_clear_inflight(AiLoopSchedule *self, const gchar *id)
  * Cron
  * ---------------------------------------------------------------- */
 
-static gboolean
-parse_number(const gchar *text, const gchar **end, gint64 *out)
-{
-	gchar *stopped = NULL;
-	gint64 value;
-
-	errno = 0;
-	value = g_ascii_strtoll(text, &stopped, 10);
-
-	if (stopped == text || errno == ERANGE || value < 0)
-	{
-		return FALSE;
-	}
-
-	*end = stopped;
-	*out = value;
-	return TRUE;
-}
-
-static void
-field_set(CronField *field, gint value)
-{
-	if (value >= 0 && value < (gint)G_N_ELEMENTS(field->on))
-	{
-		field->on[value] = TRUE;
-	}
-}
-
-static gboolean
-field_fill(CronField *field, gint lo, gint hi, gint start, gint end, gint step, GError **error)
-{
-	gint value;
-
-	if (step < 1 || start < lo || end > hi || start > end)
-	{
-		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-		                    "Interval does not fit a cron field.");
-		return FALSE;
-	}
-
-	for (value = start; value <= end; value += step)
-	{
-		field_set(field, value);
-	}
-
-	return TRUE;
-}
-
-static gboolean
-parse_part(CronField *field, gint lo, gint hi, const gchar *text, GError **error)
-{
-	const gchar *end = NULL;
-	gint64       start;
-	gint64       stop;
-	gint64       step = 1;
-
-	if (g_strcmp0(text, "*") == 0)
-	{
-		field->any = TRUE;
-		return TRUE;
-	}
-
-	if (g_str_has_prefix(text, "*/"))
-	{
-		if (!parse_number(text + 2, &end, &step) || *end != '\0')
-		{
-			g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			                    "Invalid cron step.");
-			return FALSE;
-		}
-
-		return field_fill(field, lo, hi, lo, hi, (gint)step, error);
-	}
-
-	if (!parse_number(text, &end, &start))
-	{
-		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-		                    "Invalid cron field.");
-		return FALSE;
-	}
-
-	stop = start;
-
-	if (*end == '-')
-	{
-		if (!parse_number(end + 1, &end, &stop))
-		{
-			g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			                    "Invalid cron range.");
-			return FALSE;
-		}
-	}
-
-	if (*end == '/')
-	{
-		if (!parse_number(end + 1, &end, &step))
-		{
-			g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			                    "Invalid cron step.");
-			return FALSE;
-		}
-	}
-
-	if (*end != '\0')
-	{
-		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-		                    "Invalid cron field.");
-		return FALSE;
-	}
-
-	/* 7 is Sunday, the same day as 0. */
-	if (lo == 0 && hi == 7)
-	{
-		if (start == 7)
-		{
-			start = 0;
-		}
-
-		if (stop == 7)
-		{
-			stop = 0;
-		}
-
-		if (start == 0 && stop == 0)
-		{
-			field_set(field, 0);
-			return TRUE;
-		}
-	}
-
-	return field_fill(field, lo, hi, (gint)start, (gint)stop, (gint)step, error);
-}
-
-static gboolean
-parse_field(CronField *field, gint lo, gint hi, const gchar *text, GError **error)
-{
-	g_auto(GStrv) parts = NULL;
-	guint         i;
-
-	memset(field, 0, sizeof *field);
-	parts = g_strsplit(text, ",", -1);
-
-	for (i = 0; parts[i] != NULL; i++)
-	{
-		if (parts[i][0] == '\0' ||
-		    !parse_part(field, lo, hi, parts[i], error))
-		{
-			if (error != NULL && *error == NULL)
-			{
-				g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-				                    "Invalid cron field.");
-			}
-
-			return FALSE;
-		}
-	}
-
-	return TRUE;
-}
-
-static gboolean
-cron_parse(Cron *cron, const gchar *text, GError **error)
-{
-	g_autofree gchar *copy = NULL;
-	g_auto(GStrv)     fields = NULL;
-	g_autoptr(GPtrArray) kept = NULL;
-	guint             n;
-
-	memset(cron, 0, sizeof *cron);
-	copy = g_strstrip(g_strdup(text != NULL ? text : ""));
-	fields = g_strsplit_set(copy, " \t", -1);
-	/* g_strsplit_set keeps empty tokens around repeated spaces. Drop them. */
-	kept = g_ptr_array_new_with_free_func(g_free);
-
-	for (n = 0; fields[n] != NULL; n++)
-	{
-		if (fields[n][0] != '\0')
-		{
-			g_ptr_array_add(kept, g_strdup(fields[n]));
-		}
-	}
-
-	g_ptr_array_add(kept, NULL);
-	g_strfreev(fields);
-	fields = (GStrv)g_ptr_array_free(g_steal_pointer(&kept), FALSE);
-
-	n = g_strv_length(fields);
-
-	if (n != 5 ||
-	    !parse_field(&cron->minute, 0, 59, fields[0], error) ||
-	    !parse_field(&cron->hour, 0, 23, fields[1], error) ||
-	    !parse_field(&cron->dom, 1, 31, fields[2], error) ||
-	    !parse_field(&cron->month, 1, 12, fields[3], error) ||
-	    !parse_field(&cron->dow, 0, 7, fields[4], error))
-	{
-		if (error != NULL && *error == NULL)
-		{
-			g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
-			                    "A cron expression needs five fields.");
-		}
-
-		return FALSE;
-	}
-
-	return TRUE;
-}
-
-static gboolean
-field_hit(const CronField *field, gint value)
-{
-	if (field->any)
-	{
-		return TRUE;
-	}
-
-	if (value < 0 || value >= (gint)G_N_ELEMENTS(field->on))
-	{
-		return FALSE;
-	}
-
-	return field->on[value];
-}
-
-static gboolean
-cron_matches(const Cron *cron, const struct tm *when)
-{
-	gboolean dom_ok;
-	gboolean dow_ok;
-	gboolean day_ok;
-
-	if (!field_hit(&cron->minute, when->tm_min) ||
-	    !field_hit(&cron->hour, when->tm_hour) ||
-	    !field_hit(&cron->month, when->tm_mon + 1))
-	{
-		return FALSE;
-	}
-
-	dom_ok = field_hit(&cron->dom, when->tm_mday);
-	dow_ok = field_hit(&cron->dow, when->tm_wday);
-
-	/* Both day fields constrained: either one is enough (vixie cron). */
-	if (!cron->dom.any && !cron->dow.any)
-	{
-		day_ok = dom_ok || dow_ok;
-	}
-	else
-	{
-		day_ok = dom_ok && dow_ok;
-	}
-
-	return day_ok;
-}
-
 static gint64
-cron_next_us(const Cron *cron, gint64 after_us)
+cron_next_us(const AiCron *cron, gint64 after_us)
 {
 	time_t start;
 	time_t limit;
@@ -852,7 +598,7 @@ cron_next_us(const Cron *cron, gint64 after_us)
 	{
 		struct tm when;
 
-		if (localtime_r(&cursor, &when) != NULL && cron_matches(cron, &when))
+		if (localtime_r(&cursor, &when) != NULL && ai_cron_matches(cron, &when))
 		{
 			return (gint64)cursor * G_USEC_PER_SEC;
 		}
@@ -888,50 +634,6 @@ jitter_us(const gchar *id, gint64 interval_us)
 /* ----------------------------------------------------------------
  * Intervals
  * ---------------------------------------------------------------- */
-
-static gboolean
-unit_seconds(const gchar *token, gint64 *factor)
-{
-	if (g_ascii_strcasecmp(token, "s") == 0 ||
-	    g_ascii_strcasecmp(token, "sec") == 0 ||
-	    g_ascii_strcasecmp(token, "secs") == 0 ||
-	    g_ascii_strcasecmp(token, "second") == 0 ||
-	    g_ascii_strcasecmp(token, "seconds") == 0)
-	{
-		*factor = 1;
-		return TRUE;
-	}
-
-	if (g_ascii_strcasecmp(token, "m") == 0 ||
-	    g_ascii_strcasecmp(token, "min") == 0 ||
-	    g_ascii_strcasecmp(token, "mins") == 0 ||
-	    g_ascii_strcasecmp(token, "minute") == 0 ||
-	    g_ascii_strcasecmp(token, "minutes") == 0)
-	{
-		*factor = 60;
-		return TRUE;
-	}
-
-	if (g_ascii_strcasecmp(token, "h") == 0 ||
-	    g_ascii_strcasecmp(token, "hr") == 0 ||
-	    g_ascii_strcasecmp(token, "hrs") == 0 ||
-	    g_ascii_strcasecmp(token, "hour") == 0 ||
-	    g_ascii_strcasecmp(token, "hours") == 0)
-	{
-		*factor = 3600;
-		return TRUE;
-	}
-
-	if (g_ascii_strcasecmp(token, "d") == 0 ||
-	    g_ascii_strcasecmp(token, "day") == 0 ||
-	    g_ascii_strcasecmp(token, "days") == 0)
-	{
-		*factor = 86400;
-		return TRUE;
-	}
-
-	return FALSE;
-}
 
 static gint
 nearest_step(gint value, const gint *steps, guint n)
@@ -1027,7 +729,7 @@ parse_leading_interval(const gchar *text, gint64 *seconds, const gchar **rest)
 		text++;
 	}
 
-	if (!parse_number(text, &end, &value) || value <= 0 || value > 1000000)
+	if (!ai_cron_parse_number(text, &end, &value) || value <= 0 || value > 1000000)
 	{
 		return FALSE;
 	}
@@ -1040,7 +742,7 @@ parse_leading_interval(const gchar *text, gint64 *seconds, const gchar **rest)
 	unit[0] = *end;
 	unit[1] = '\0';
 
-	if (!unit_seconds(unit, &factor))
+	if (!ai_cron_unit_seconds(unit, &factor))
 	{
 		return FALSE;
 	}
@@ -1103,7 +805,7 @@ parse_suffix_interval(const gchar *text, gint64 *seconds, gchar **label, const g
 		cursor++;
 	}
 
-	if (!parse_number(cursor, &number_end, &value) || value <= 0 || value > 1000000)
+	if (!ai_cron_parse_number(cursor, &number_end, &value) || value <= 0 || value > 1000000)
 	{
 		return FALSE;
 	}
@@ -1124,7 +826,7 @@ parse_suffix_interval(const gchar *text, gint64 *seconds, gchar **label, const g
 
 	token = g_strndup(cursor, (gsize)(token_end - cursor));
 
-	if (!unit_seconds(token, &factor))
+	if (!ai_cron_unit_seconds(token, &factor))
 	{
 		g_free(token);
 		return FALSE;
@@ -1534,7 +1236,7 @@ schedule_fixed(
 	task->expires_us = now_us + LOOP_EXPIRY_US;
 	task->interval_us = (gint64)snapped * 60 * G_USEC_PER_SEC;
 
-	if (!cron_parse(&task->cron, task->cron_text, &local_error))
+	if (!ai_cron_parse(&task->cron, task->cron_text, &local_error))
 	{
 		task_free(task);
 		g_propagate_error(error, g_steal_pointer(&local_error));
@@ -1917,33 +1619,12 @@ tokens_free(GArray *tokens)
 }
 
 static gboolean
-parse_duration(const gchar *text, gint64 *seconds)
-{
-	const gchar *end = NULL;
-	gint64       value;
-	gint64       factor = 0;
-
-	if (text == NULL || !parse_number(text, &end, &value) || value <= 0 || value > 1000000)
-	{
-		return FALSE;
-	}
-
-	if (*end == '\0' || !unit_seconds(end, &factor))
-	{
-		return FALSE;
-	}
-
-	*seconds = value * factor;
-	return TRUE;
-}
-
-static gboolean
 parse_count(const gchar *text, guint *out)
 {
 	const gchar *end = NULL;
 	gint64       value;
 
-	if (text == NULL || !parse_number(text, &end, &value) || *end != '\0' ||
+	if (text == NULL || !ai_cron_parse_number(text, &end, &value) || *end != '\0' ||
 	    value < 1 || value > G_MAXUINT)
 	{
 		return FALSE;
@@ -2050,7 +1731,8 @@ each_resume(AiLoopSchedule *self, const gchar *id, gint64 now_us, GError **error
 {
 	Task *task = task_by_id(self, id);
 
-	if (task != NULL && task->state != AI_LOOP_STATE_PAUSED)
+	/* Held by a usage limit, an entry is active and waits all the same. */
+	if (task != NULL && task->state != AI_LOOP_STATE_PAUSED && !self->held)
 	{
 		return TRUE;
 	}
@@ -2141,7 +1823,7 @@ edit_loop(AiLoopSchedule *self, GArray *tokens, gint64 now_us, GError **error)
 			gint64 seconds = 0;
 
 			if (i + 1 >= tokens->len ||
-			    !parse_duration(g_array_index(tokens, Token, i + 1).word, &seconds))
+			    !ai_cron_parse_duration(g_array_index(tokens, Token, i + 1).word, &seconds))
 			{
 				g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 				                    "--every needs an interval such as 10m, 2h or 1d.");
@@ -2414,6 +2096,12 @@ ai_loop_schedule_due(AiLoopSchedule *self, gint64 now_us)
 		return NULL;
 	}
 
+	/* Every turn would meet the same limit; "run now" included. */
+	if (self->held && (self->hold_until_us == 0 || now_us < self->hold_until_us))
+	{
+		return NULL;
+	}
+
 	for (i = 0; i < self->tasks->len; i++)
 	{
 		Task *task = g_ptr_array_index(self->tasks, i);
@@ -2638,7 +2326,7 @@ parse_model_delay(const gchar *text, gint64 *seconds, gchar **reason)
 
 	cursor = text;
 
-	if (!parse_number(cursor, &end, &value) || value <= 0 || value > 1000000)
+	if (!ai_cron_parse_number(cursor, &end, &value) || value <= 0 || value > 1000000)
 	{
 		return FALSE;
 	}
@@ -2649,7 +2337,7 @@ parse_model_delay(const gchar *text, gint64 *seconds, gchar **reason)
 	{
 		gchar unit[2] = { *cursor, '\0' };
 
-		if (!unit_seconds(unit, &factor) ||
+		if (!ai_cron_unit_seconds(unit, &factor) ||
 		    (cursor[1] != '\0' && !g_ascii_isspace(cursor[1])))
 		{
 			return FALSE;
@@ -2675,7 +2363,7 @@ parse_model_delay(const gchar *text, gint64 *seconds, gchar **reason)
 
 		token = g_strndup(cursor, (gsize)(token_end - cursor));
 
-		if (unit_seconds(token, &factor))
+		if (ai_cron_unit_seconds(token, &factor))
 		{
 			cursor = token_end;
 		}
@@ -3300,7 +2988,8 @@ ai_loop_schedule_pause(AiLoopSchedule *self, const gchar *id, GError **error)
  *
  * A fixed loop resumes at its next slot; the ones it missed while paused
  * are skipped, not replayed. A self-paced loop or a goal runs as soon as
- * the session is idle.
+ * the session is idle. A usage limit that was holding the schedule is taken
+ * to be over.
  *
  * Returns: %TRUE on success
  */
@@ -3316,6 +3005,9 @@ ai_loop_schedule_resume(AiLoopSchedule *self, const gchar *id, gint64 now_us, GE
 	{
 		return FALSE;
 	}
+
+	/* Somebody says it can go on, and knows better than a notice did. */
+	g_free(ai_loop_schedule_release_hold(self, now_us));
 
 	if (task->state != AI_LOOP_STATE_PAUSED)
 	{
@@ -3463,7 +3155,7 @@ ai_loop_schedule_set_interval(
 	time_t    sec = (time_t)(now_us / G_USEC_PER_SEC);
 	struct tm local;
 	gint      snapped;
-	Cron      cron;
+	AiCron      cron;
 	g_autofree gchar *cron_text = NULL;
 
 	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), FALSE);
@@ -3509,7 +3201,7 @@ ai_loop_schedule_set_interval(
 	snapped = snap_minutes(MAX((interval_us + G_USEC_PER_SEC - 1) / G_USEC_PER_SEC, 1));
 	cron_text = cron_for(snapped, &local);
 
-	if (!cron_parse(&cron, cron_text, error))
+	if (!ai_cron_parse(&cron, cron_text, error))
 	{
 		return FALSE;
 	}
@@ -3922,6 +3614,17 @@ ai_loop_schedule_reap(AiLoopSchedule *self, gint64 now_us)
 
 	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), NULL);
 
+	if (self->held && self->hold_until_us > 0)
+	{
+		g_autofree gchar *over = NULL;
+
+		/* Nothing runs out of time while it may not run. */
+		if (now_us < self->hold_until_us)
+			return NULL;
+		over = ai_loop_schedule_release_hold(self, now_us);
+		g_string_append(text, over);
+	}
+
 	while (i < self->tasks->len)
 	{
 		Task *task = g_ptr_array_index(self->tasks, i);
@@ -3954,6 +3657,156 @@ ai_loop_schedule_reap(AiLoopSchedule *self, gint64 now_us)
 
 	prune_finished(self, GOAL_MAX_FINISHED);
 	return text->len > 0 ? g_strdup(text->str) : NULL;
+}
+
+/* ----------------------------------------------------------------
+ * A usage limit
+ * ---------------------------------------------------------------- */
+
+/**
+ * ai_loop_schedule_hold:
+ * @self: a schedule
+ * @id: (nullable): the entry whose turn met the limit
+ * @reset_us: when the limit is over, in real time microseconds, or 0 when
+ *   nobody said
+ * @now_us: real time in microseconds
+ *
+ * Holds every entry until the account's usage limit is over.
+ *
+ * The turn that met it did no work, so it counts neither as one of a
+ * goal's turns nor as a failure, and @id runs again first. What a goal
+ * waits is added to its time bound. Without a reset time the schedule
+ * waits for ai_loop_schedule_resume() or
+ * ai_loop_schedule_release_hold(), and a goal's time bound still ends it.
+ *
+ * Returns: (transfer full): a line to show
+ *
+ * Since: 0.33.0
+ */
+gchar *
+ai_loop_schedule_hold(
+	AiLoopSchedule *self,
+	const gchar    *id,
+	gint64          reset_us,
+	gint64          now_us
+){
+	g_autofree gchar *limit = NULL;
+	gint64            until_us;
+	Task             *task;
+
+	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), NULL);
+
+	if (reset_us <= now_us || reset_us > now_us + HOLD_MAX_US - HOLD_MARGIN_US)
+	{
+		reset_us = 0;
+	}
+
+	until_us = reset_us > 0 ? reset_us + HOLD_MARGIN_US : 0;
+	task = task_by_id(self, id);
+
+	if (task != NULL)
+	{
+		ai_loop_schedule_clear_inflight(self, id);
+
+		/* A fixed loop is at its next slot already. */
+		if ((task->kind == AI_LOOP_KIND_GOAL || task->dynamic) &&
+		    !ai_loop_state_is_final(task->state))
+		{
+			task->fire_us = MAX(until_us, now_us);
+		}
+	}
+
+	if (!self->held)
+	{
+		self->hold_since_us = now_us;
+	}
+
+	self->held = TRUE;
+	self->hold_until_us = until_us;
+	limit = ai_limit_format(reset_us, now_us);
+
+	return reset_us > 0
+		? g_strdup_printf("%s Loops and goals go on then.", limit)
+		: g_strdup_printf("%s Loops and goals are paused; /loop resume all or "
+		                  "/goal resume all goes on.", limit);
+}
+
+/**
+ * ai_loop_schedule_get_hold:
+ * @self: a schedule
+ * @out_until_us: (out) (optional): when it ends, or 0 when nobody knows
+ *
+ * Returns: %TRUE while a usage limit holds the schedule
+ *
+ * Since: 0.33.0
+ */
+gboolean
+ai_loop_schedule_get_hold(AiLoopSchedule *self, gint64 *out_until_us)
+{
+	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), FALSE);
+
+	if (out_until_us != NULL)
+	{
+		*out_until_us = self->held ? self->hold_until_us : 0;
+	}
+
+	return self->held;
+}
+
+/**
+ * ai_loop_schedule_release_hold:
+ * @self: a schedule
+ * @now_us: real time in microseconds
+ *
+ * Takes the usage limit to be over, whatever time it gave.
+ *
+ * Returns: (transfer full) (nullable): a line to show, or %NULL when
+ *   nothing held the schedule
+ *
+ * Since: 0.33.0
+ */
+gchar *
+ai_loop_schedule_release_hold(AiLoopSchedule *self, gint64 now_us)
+{
+	gint64 lost;
+	guint  i;
+
+	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), NULL);
+
+	if (!self->held)
+	{
+		return NULL;
+	}
+
+	lost = CLAMP(now_us - self->hold_since_us, 0, HOLD_MAX_US);
+
+	for (i = 0; i < self->tasks->len; i++)
+	{
+		Task *task = g_ptr_array_index(self->tasks, i);
+
+		if (ai_loop_state_is_final(task->state))
+		{
+			continue;
+		}
+
+		/* Unknown is a pause, and a pause costs a goal its time. */
+		if (task->kind == AI_LOOP_KIND_GOAL && self->hold_until_us > 0)
+		{
+			task->held_us = MIN(task->held_us + lost, HOLD_MAX_US);
+			task->deadline_us = task->created_us + task->max_duration_us + task->held_us;
+			task->expires_us = task->deadline_us;
+		}
+
+		if (task->fire_us > now_us && task->fire_us == self->hold_until_us)
+		{
+			task->fire_us = now_us;
+		}
+	}
+
+	self->held = FALSE;
+	self->hold_until_us = 0;
+	self->hold_since_us = 0;
+	return g_strdup("The usage limit is over; loops and goals go on.");
 }
 
 /* ----------------------------------------------------------------
@@ -3997,7 +3850,7 @@ edit_goal(AiLoopSchedule *self, GArray *tokens, gint64 now_us, GError **error)
 		}
 		else if (word_is(word, "--time", NULL))
 		{
-			if (!parse_duration(value, &seconds))
+			if (!ai_cron_parse_duration(value, &seconds))
 			{
 				g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 				                    "--time needs a span such as 30m, 2h or 1d.");
@@ -4073,7 +3926,7 @@ goal_options(GArray *tokens, guint *count, guint *turns, gint64 *seconds, GError
 		}
 		else if (g_strcmp0(word, "--time") == 0)
 		{
-			if (!parse_duration(value, seconds))
+			if (!ai_cron_parse_duration(value, seconds))
 			{
 				g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 				                    "--time needs a span such as 30m, 2h or 1d.");
@@ -4417,6 +4270,15 @@ ai_loop_schedule_dup_status(AiLoopSchedule *self, guint index, gint64 now_us)
 		return NULL;
 	}
 
+	if (self->held && task->state == AI_LOOP_STATE_ACTIVE && !task->inflight)
+	{
+		g_autofree gchar *rel = self->hold_until_us > 0
+			? ai_loop_format_relative(self->hold_until_us - now_us) : NULL;
+
+		return rel != NULL ? g_strdup_printf("usage limit, goes on %s", rel)
+		                   : g_strdup("paused: usage limit");
+	}
+
 	if (task->kind == AI_LOOP_KIND_GOAL)
 	{
 		g_autofree gchar *progress = goal_progress(task, now_us);
@@ -4653,6 +4515,14 @@ ai_loop_schedule_dup_summary(AiLoopSchedule *self, gint64 now_us)
 	{
 		g_string_append(text, ", running");
 	}
+	else if (self->held)
+	{
+		g_autofree gchar *rel = self->hold_until_us > 0
+			? ai_loop_format_relative(self->hold_until_us - now_us) : NULL;
+
+		g_string_append_printf(text, ", usage limit%s%s", rel != NULL ? " ends " : "",
+		                       rel != NULL ? rel : "");
+	}
 	else if (next != 0)
 	{
 		g_autofree gchar *rel = ai_loop_format_relative(next - now_us);
@@ -4700,6 +4570,8 @@ ai_loop_schedule_dup_json(AiLoopSchedule *self, gint64 now_us)
 		    (task->state == AI_LOOP_STATE_ACTIVE || task->run_requested))
 		{
 			next = task->run_requested ? now_us : task->fire_us;
+			if (self->held)
+				next = self->hold_until_us > 0 ? MAX(next, self->hold_until_us) : 0;
 		}
 
 		json_builder_begin_object(builder);
@@ -4877,6 +4749,14 @@ ai_loop_schedule_save(AiLoopSchedule *self, const gchar *path, GError **error)
 	json_builder_begin_object(builder);
 	add_int(builder, "version", LOOP_FILE_VERSION);
 	add_string(builder, "revision", revision);
+	if (self->held)
+	{
+		json_builder_set_member_name(builder, "hold");
+		json_builder_begin_object(builder);
+		add_int(builder, "since_us", self->hold_since_us);
+		add_int(builder, "until_us", self->hold_until_us);
+		json_builder_end_object(builder);
+	}
 	json_builder_set_member_name(builder, "tasks");
 	json_builder_begin_array(builder);
 
@@ -4909,6 +4789,7 @@ ai_loop_schedule_save(AiLoopSchedule *self, const gchar *path, GError **error)
 		add_int(builder, "max_duration_us", task->max_duration_us);
 		add_int(builder, "deadline_us", task->deadline_us);
 		add_int(builder, "ended_us", task->ended_us);
+		add_int(builder, "held_us", task->held_us);
 		add_int(builder, "errors", task->errors);
 		json_builder_end_object(builder);
 	}
@@ -4972,7 +4853,7 @@ load_task_v1(JsonObject *object, gint64 now_us, Task **out)
 	task->interval_us = ai_json_get_int(object, "interval_us", 0);
 
 	if (task->expires_us <= now_us || task->interval_us < LOOP_MIN_US ||
-	    task->fire_us <= 0 || !cron_parse(&task->cron, task->cron_text, &error) ||
+	    task->fire_us <= 0 || !ai_cron_parse(&task->cron, task->cron_text, &error) ||
 	    (task->prompt != NULL && strlen(task->prompt) > LOOP_PROMPT_MAX))
 	{
 		g_debug("skipping loop %s: expired or unreadable", id);
@@ -5024,7 +4905,8 @@ load_task_v2(JsonObject *object, gint64 now_us, Task **out)
 		task->max_turns = (guint)max_turns;
 		task->max_duration_us = duration;
 		task->created_us = ai_json_get_int(object, "created_us", 0);
-		task->deadline_us = task->created_us + duration;
+		task->held_us = CLAMP(ai_json_get_int(object, "held_us", 0), 0, HOLD_MAX_US);
+		task->deadline_us = task->created_us + duration + task->held_us;
 		task->expires_us = task->deadline_us;
 		task->ended_us = ai_json_get_int(object, "ended_us", 0);
 		task->errors = (guint)CLAMP(ai_json_get_int(object, "errors", 0), 0, GOAL_MAX_ERRORS);
@@ -5097,6 +4979,7 @@ load_into(AiLoopSchedule *self, const gchar *path, gint64 now_us, GError **error
 
 	g_ptr_array_set_size(self->tasks, 0);
 	self->revision = 0;
+	self->held = FALSE;
 
 	if (!g_file_test(path, G_FILE_TEST_EXISTS) && !path_is_link(path))
 	{
@@ -5154,6 +5037,15 @@ load_into(AiLoopSchedule *self, const gchar *path, gint64 now_us, GError **error
 		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 		                    "Loop file has no task list.");
 		return -1;
+	}
+
+	{
+		JsonObject *hold = ai_json_get_object(root, "hold");
+		gint64      until = ai_json_get_int(hold, "until_us", 0);
+
+		self->held = hold != NULL;
+		self->hold_since_us = CLAMP(ai_json_get_int(hold, "since_us", now_us), 0, now_us);
+		self->hold_until_us = until > 0 && until < now_us + HOLD_MAX_US ? until : 0;
 	}
 
 	revision = ai_json_get_string(root, "revision", NULL);
@@ -5330,6 +5222,9 @@ ai_loop_schedule_sync(AiLoopSchedule *self, const gchar *path, gint64 now_us, GE
 	self->tasks = g_steal_pointer(&fresh->tasks);
 	fresh->tasks = g_ptr_array_new_with_free_func(task_free);
 	self->revision = fresh->revision;
+	self->held = fresh->held;
+	self->hold_until_us = fresh->hold_until_us;
+	self->hold_since_us = fresh->hold_since_us;
 	self->seen_mtime = fresh->seen_mtime;
 	self->seen_size = fresh->seen_size;
 	self->seen_inode = fresh->seen_inode;

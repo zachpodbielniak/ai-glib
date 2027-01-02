@@ -313,6 +313,89 @@ edit_paused_queue(void)
 	g_assert_cmpstr(ai_prompt_queue_peek(queue, NULL), ==, "after");
 }
 
+/* What waits survives the process that held it: same order, same pictures,
+ * paused, and one bad entry costs itself. */
+static void
+serialise(void)
+{
+	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
+	g_autoptr(AiPromptQueue) back = ai_prompt_queue_new();
+	g_autoptr(AiPromptQueue) bad = ai_prompt_queue_new();
+	g_autoptr(GBytes) bytes = g_bytes_new_static("image", 5);
+	g_autoptr(AiImageContent) image = ai_image_content_new_from_bytes(bytes, "image/png");
+	g_autoptr(GHashTable) files = NULL;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(JsonNode) again = NULL;
+	g_autoptr(JsonNode) broken = NULL;
+	g_autofree gchar *text = NULL;
+	GList *images = g_list_append(NULL, image), *actual = NULL;
+
+	ai_prompt_queue_push(queue, "/compact", NULL, TRUE, NULL);
+	ai_prompt_queue_push(queue, "", images, FALSE, NULL);
+	g_list_free(images);
+	node = ai_prompt_queue_to_json(queue, &files);
+	g_assert_cmpuint(g_hash_table_size(files), ==, 1);
+	again = ai_prompt_queue_to_json(queue, NULL);
+	g_assert_true(json_node_equal(node, again));
+
+	g_assert_cmpuint(ai_prompt_queue_load_json(back, node, files), ==, 2);
+	g_assert_true(ai_prompt_queue_get_paused(back));
+	g_assert_null(ai_prompt_queue_pop(back, NULL));
+	ai_prompt_queue_set_paused(back, FALSE);
+	text = ai_prompt_queue_pop(back, NULL);
+	g_assert_cmpstr(text, ==, "/compact");
+	g_clear_pointer(&text, g_free);
+	text = ai_prompt_queue_pop(back, &actual);
+	g_assert_cmpstr(text, ==, "");
+	g_assert_true(g_bytes_equal(bytes, ai_image_get_bytes(
+		ai_image_content_get_image(actual->data))));
+	g_list_free_full(actual, g_object_unref);
+
+	broken = json_from_string("{\"entries\":[7,{\"text\":8},{\"text\":\"ok\"},"
+		"{\"text\":\"\",\"images\":[{\"type\":\"image\",\"file\":\"gone.png\"}]}]}", NULL);
+	g_assert_cmpuint(ai_prompt_queue_load_json(bad, broken, NULL), ==, 1);
+	g_assert_cmpuint(ai_prompt_queue_load_json(bad, NULL, NULL), ==, 0);
+}
+
+/* Documents and text go where images go, to disk and back. */
+static void
+any_blocks(void)
+{
+	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
+	g_autoptr(AiPromptQueue) restored = ai_prompt_queue_new();
+	g_autoptr(GBytes) bytes = g_bytes_new_static("%PDF-1.7", 8);
+	g_autoptr(GBytes) pixels = g_bytes_new_static("image", 5);
+	g_autoptr(AiDocumentContent) document = ai_document_content_new(bytes, "application/pdf", "plan.pdf");
+	g_autoptr(AiImageContent) image = ai_image_content_new_from_bytes(pixels, "image/png");
+	g_autoptr(AiTextContent) words = ai_text_content_new("pasted");
+	g_autoptr(AiToolUse) call = ai_tool_use_new_from_json_string("1", "bash", "{}");
+	GList *blocks = g_list_append(g_list_append(g_list_append(NULL, document), image), words);
+	GList *bad = g_list_append(NULL, call);
+	GList *out = NULL;
+	g_autoptr(GHashTable) files = NULL;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(ai_prompt_queue_push(queue, "read it", blocks, FALSE, &error));
+	g_assert_no_error(error);
+	g_assert_false(ai_prompt_queue_push(queue, "run it", bad, FALSE, &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+
+	node = ai_prompt_queue_to_json(queue, &files);
+	g_assert_cmpuint(g_hash_table_size(files), ==, 2);
+	g_assert_cmpuint(ai_prompt_queue_load_json(restored, node, files), ==, 1);
+	g_assert_cmpstr(ai_prompt_queue_peek(restored, &out), ==, "read it");
+	g_assert_cmpuint(g_list_length(out), ==, 3);
+	g_assert_true(AI_IS_DOCUMENT_CONTENT(out->data));
+	g_assert_cmpstr(ai_document_content_get_name(out->data), ==, "plan.pdf");
+	g_assert_cmpstr(ai_document_content_get_media_type(out->data), ==, "application/pdf");
+	g_assert_true(g_bytes_equal(ai_document_content_get_bytes(out->data), bytes));
+	g_assert_true(AI_IS_IMAGE_CONTENT(out->next->data));
+	g_assert_cmpstr(ai_text_content_get_text(out->next->next->data), ==, "pasted");
+	g_list_free(blocks);
+	g_list_free(bad);
+}
+
 int main(int argc, char **argv)
 {
 	sandbox = g_dir_make_tmp("ai-prompt-queue-XXXXXX", NULL);
@@ -321,8 +404,10 @@ int main(int argc, char **argv)
 	g_setenv("XDG_STATE_HOME", sandbox, TRUE);
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/queue/edit-paused", edit_paused_queue);
+	g_test_add_func("/queue/serialise", serialise);
 	g_test_add_func("/queue/batch", batch);
 	g_test_add_func("/queue/images", images);
+	g_test_add_func("/queue/any-blocks", any_blocks);
 	g_test_add_func("/queue/validation", validation);
 	g_test_add_func("/queue/fork-cli-session", fork_cli_session);
 	g_test_add_func("/queue/fork-cancel-side", fork_cancel_side);

@@ -26,6 +26,10 @@
 
 #include "ai-glib.h"
 
+#ifdef AI_HAVE_SQLITE
+#include <sqlite3.h>
+#endif
+
 typedef struct
 {
 	gchar *root;    /* the sandboxed HOME */
@@ -450,7 +454,8 @@ test_malformed(Fixture *fixture, gconstpointer data)
 		"\"content\":[{\"type\":\"text\",\"text\":\"tail\"}]}}"
 	};
 	static const gchar *providers[] = {
-		"claude-code", "claude-tmux", "codex", "codex-cli", "grok-build"
+		"claude-code", "claude-tmux", "codex", "codex-cli", "grok-build",
+		"cursor", "antigravity", "agy"
 	};
 	gsize i;
 	gsize p;
@@ -533,18 +538,18 @@ test_missing_file(Fixture *fixture, gconstpointer data)
 }
 
 /*
- * The three SQLite-backed harnesses report unsupported rather than
- * half-read.  A partial import is worse than none: the gap is invisible
- * to the model that receives it.
+ * A provider with no store this library can read says so, rather than
+ * being half-read.
  */
 static void
 test_unsupported_providers(Fixture *fixture, gconstpointer data)
 {
 	static const gchar *unsupported[] = {
-		"opencode", "cursor", "antigravity", "claude", "openai", "gemini"
+		"claude", "openai", "gemini", "acp"
 	};
 	static const gchar *supported[] = {
-		"claude-code", "claude-tmux", "codex", "codex-cli", "grok-build"
+		"claude-code", "claude-tmux", "codex", "codex-cli", "grok-build",
+		"cursor", "antigravity", "agy"
 	};
 	g_autofree gchar *path = write_file(fixture->cwd, "s.jsonl",
 	                                    CLAUDE_USER("hi"));
@@ -823,7 +828,7 @@ test_locate_nothing(Fixture *fixture, gconstpointer data)
 static void
 test_locate_unsupported(Fixture *fixture, gconstpointer data)
 {
-	g_autoptr(AiCursorClient) client = ai_cursor_client_new();
+	g_autoptr(AiAcpClient) client = ai_acp_client_new();
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AiNativeSession) session = NULL;
 
@@ -921,6 +926,378 @@ test_locate_codex(Fixture *fixture, gconstpointer data)
 	g_assert_nonnull(g_strstr_len(text, -1, "DEEPLYFILED"));
 }
 
+/* ================================================================
+ * cursor, antigravity, opencode, and listing
+ * ================================================================ */
+
+static void
+sandbox(Fixture *fixture, AiCliClient *client)
+{
+	ai_cli_client_set_env(client, "HOME", fixture->root);
+	ai_cli_client_set_env(client, "XDG_DATA_HOME", fixture->root);
+	ai_cli_client_set_working_directory(client, fixture->cwd);
+}
+
+static void
+age_file(const gchar *path, gint64 seconds)
+{
+	struct utimbuf times;
+
+	times.actime = times.modtime = (time_t)seconds;
+	g_assert_cmpint(g_utime(path, &times), ==, 0);
+}
+
+static gchar *
+cursor_transcript(Fixture *fixture, const gchar *directory, const gchar *id,
+                  const gchar *text)
+{
+	g_autofree gchar *encoded = g_strdelimit(g_strdup(directory + 1), "/", '-');
+	g_autofree gchar *parent = g_build_filename(fixture->root, ".cursor",
+		"projects", encoded, "agent-transcripts", id, NULL);
+	g_autofree gchar *name = g_strconcat(id, ".jsonl", NULL);
+
+	return write_file(parent, name, text);
+}
+
+#define CURSOR_TURN(question, answer) \
+	"{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\"," \
+	"\"text\":\"<context>noise</context><user_query>\\n" question \
+	"\\n</user_query>\"}]}}\n" \
+	"{\"role\":\"assistant\",\"message\":{\"content\":[" \
+	"{\"type\":\"text\",\"text\":\"" answer "\"}," \
+	"{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"Shell\"," \
+	"\"input\":{\"command\":\"make\"}}]}}\n"
+
+static void
+test_cursor(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiCursorClient) client = ai_cursor_client_new();
+	g_autoptr(AiNativeSession) session = NULL;
+	g_autoptr(AiNativeSession) pinned = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *older = cursor_transcript(fixture, fixture->cwd, "older",
+		"not json\n" CURSOR_TURN("first question", "first answer"));
+	g_autofree gchar *newer = cursor_transcript(fixture, fixture->cwd, "newer",
+		CURSOR_TURN("second question", "second answer"));
+	g_autofree gchar *other = cursor_transcript(fixture, "/somewhere/else",
+		"other", CURSOR_TURN("unrelated", "unrelated"));
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *digest = NULL;
+	AiNativeItemKind kind;
+	const gchar *name;
+	const gchar *arguments;
+
+	age_file(older, 1000);
+	age_file(newer, 2000);
+	age_file(other, 3000);
+	sandbox(fixture, AI_CLI_CLIENT(client));
+
+	session = ai_cli_client_read_native_session(AI_CLI_CLIENT(client), &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_native_session_get_session_id(session), ==, "newer");
+	text = flatten(session);
+	g_assert_cmpstr(text, ==, "<0>second question\n"
+		"<1>second answer\n[Tool call: Shell; id=c1; arguments={\"command\":\"make\"}]\n");
+
+	/* The digest owns up to what this transcript does not hold. */
+	digest = ai_native_session_to_context_text(session, 0);
+	g_assert_nonnull(strstr(digest, "not their results"));
+
+	g_assert_cmpuint(ai_native_session_get_n_items(session), ==, 3);
+	g_assert_true(ai_native_session_get_item(session, 2, &kind, &arguments,
+	                                         &name, NULL, NULL, NULL));
+	g_assert_cmpint(kind, ==, AI_NATIVE_ITEM_TOOL_CALL);
+	g_assert_cmpstr(name, ==, "Shell");
+	g_assert_cmpstr(arguments, ==, "{\"command\":\"make\"}");
+	g_assert_false(ai_native_session_get_item(session, 3, &kind, NULL, NULL,
+	                                          NULL, NULL, NULL));
+
+	ai_cli_client_set_session_id(AI_CLI_CLIENT(client), "older");
+	pinned = ai_cli_client_read_native_session(AI_CLI_CLIENT(client), &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_native_session_get_session_id(pinned), ==, "older");
+}
+
+static void
+test_antigravity(Fixture *fixture, gconstpointer data)
+{
+	static const gchar *log =
+		"{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>\\nlook at it\\n"
+		"</USER_REQUEST>\\n<META>x</META>\"}\n"
+		"{\"type\":\"SOMETHING_ELSE\",\"content\":\"ignored\"}\n"
+		"{\"type\":\"PLANNER_RESPONSE\",\"content\":\"looking\",\"tool_calls\":"
+		"[{\"name\":\"view_file\",\"args\":{\"AbsolutePath\":\"file.c\"}},7]}\n";
+	g_autoptr(AiAntigravityClient) client = ai_antigravity_client_new();
+	g_autoptr(AiNativeSession) session = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *root = g_build_filename(fixture->root, ".gemini",
+		"antigravity-cli", NULL);
+	g_autofree gchar *cache = g_build_filename(root, "cache", NULL);
+	g_autofree gchar *index = g_strdup_printf("{\"%s\":\"mine\"}", fixture->cwd);
+	g_autofree gchar *index_path =
+		write_file(cache, "last_conversations.json", index);
+	g_autofree gchar *mine = g_build_filename(root, "brain", "mine",
+		".system_generated", "logs", NULL);
+	g_autofree gchar *stray = g_build_filename(root, "brain", "stray",
+		".system_generated", "logs", NULL);
+	g_autofree gchar *a = write_file(mine, "transcript.jsonl", log);
+	g_autofree gchar *b = write_file(stray, "transcript.jsonl", log);
+	g_autofree gchar *text = NULL;
+	GList *all;
+
+	sandbox(fixture, AI_CLI_CLIENT(client));
+	age_file(a, 1000);
+	age_file(b, 2000);
+
+	/* The newer conversation is nobody's as far as the index says, so it
+	 * is not taken for this project's. */
+	session = ai_cli_client_read_native_session(AI_CLI_CLIENT(client), &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_native_session_get_session_id(session), ==, "mine");
+	text = flatten(session);
+	g_assert_nonnull(strstr(text, "<0>look at it\n"));
+	g_assert_nonnull(strstr(text, "view_file"));
+	g_assert_null(strstr(text, "ignored"));
+	g_assert_null(strstr(text, "META"));
+
+	all = ai_native_session_list("agy", root, NULL, 0, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_list_length(all), ==, 2);
+	g_assert_null(ai_native_session_info_get_directory(all->data));
+	g_assert_cmpstr(ai_native_session_info_get_directory(all->next->data), ==,
+	                fixture->cwd);
+	g_assert_cmpstr(ai_native_session_info_get_title(all->data), ==,
+	                "look at it");
+	g_list_free_full(all, g_object_unref);
+}
+
+#ifdef AI_HAVE_SQLITE
+
+static gchar *
+opencode_database(Fixture *fixture)
+{
+	g_autofree gchar *parent =
+		g_build_filename(fixture->root, "opencode", NULL);
+	gchar *path = g_build_filename(parent, "opencode.db", NULL);
+	g_autofree gchar *sql = NULL;
+	sqlite3 *db = NULL;
+
+	g_assert_cmpint(g_mkdir_with_parents(parent, 0700), ==, 0);
+	g_assert_cmpint(sqlite3_open(path, &db), ==, SQLITE_OK);
+	sql = g_strdup_printf(
+		"CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT,"
+		" time_updated INTEGER, parent_id TEXT);"
+		"CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT,"
+		" time_created INTEGER, data TEXT);"
+		"CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT,"
+		" session_id TEXT, time_created INTEGER, data TEXT);"
+		"INSERT INTO session VALUES ('mine','%s','My title',5000,NULL);"
+		"INSERT INTO session VALUES ('child','%s','sub',9000,'mine');"
+		"INSERT INTO session VALUES ('else','/elsewhere','x',8000,NULL);"
+		"INSERT INTO message VALUES ('m1','mine',1,'{\"role\":\"user\"}');"
+		"INSERT INTO message VALUES ('m2','mine',2,'{\"role\":\"assistant\"}');"
+		"INSERT INTO part VALUES ('p1','m1','mine',1,"
+		"'{\"type\":\"text\",\"text\":\"the question\"}');"
+		"INSERT INTO part VALUES ('p2','m2','mine',2,'not json');"
+		"INSERT INTO part VALUES ('p3','m2','mine',3,"
+		"'{\"type\":\"reasoning\",\"text\":\"secret\"}');"
+		"INSERT INTO part VALUES ('p4','m2','mine',4,"
+		"'{\"type\":\"tool\",\"tool\":\"bash\",\"callID\":\"c1\",\"state\":"
+		"{\"status\":\"completed\",\"input\":{\"command\":\"make\"},"
+		"\"output\":\"ok\"}}');"
+		"INSERT INTO part VALUES ('p5','m2','mine',5,'7');",
+		fixture->cwd, fixture->cwd);
+	g_assert_cmpint(sqlite3_exec(db, sql, NULL, NULL, NULL), ==, SQLITE_OK);
+	sqlite3_close(db);
+
+	return path;
+}
+
+static void
+test_opencode(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiOpenCodeClient) client = ai_opencode_client_new();
+	g_autoptr(AiNativeSession) session = NULL;
+	g_autoptr(AiNativeSession) unnamed = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = opencode_database(fixture);
+	g_autofree gchar *text = NULL;
+	const gchar *output;
+	gint64 when;
+
+	g_assert_cmpint(ai_native_session_kind_for_provider("opencode"), ==,
+	                AI_NATIVE_SESSION_SQLITE);
+	sandbox(fixture, AI_CLI_CLIENT(client));
+
+	/* Neither the newer child session nor another project's. */
+	session = ai_cli_client_read_native_session(AI_CLI_CLIENT(client), &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_native_session_get_session_id(session), ==, "mine");
+	text = flatten(session);
+	g_assert_nonnull(strstr(text, "the question"));
+	g_assert_nonnull(strstr(text, "[Tool result: bash; id=c1; error=false]\nok"));
+	g_assert_null(strstr(text, "secret"));
+	g_assert_cmpuint(ai_native_session_get_n_items(session), ==, 3);
+	g_assert_true(ai_native_session_get_item(session, 2, NULL, &output, NULL,
+	                                         NULL, &when, NULL));
+	g_assert_cmpstr(output, ==, "ok");
+	g_assert_cmpint(when, ==, 4000);
+
+	/* One file, every session: which one has to be said. */
+	unnamed = ai_native_session_read_file("opencode", path, NULL, &error);
+	g_assert_null(unnamed);
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+}
+
+static void
+test_opencode_malformed(Fixture *fixture, gconstpointer data)
+{
+	g_autofree gchar *parent =
+		g_build_filename(fixture->root, "opencode", NULL);
+	g_autofree gchar *path = write_file(parent, "opencode.db",
+		"SQLite format 3 but really not a database at all, only text");
+	g_autofree gchar *good = NULL;
+	g_autofree gchar *contents = NULL;
+	gsize length;
+	gsize cut;
+
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(AiNativeSession) session =
+			ai_native_session_read_file("opencode", path, "mine", &error);
+
+		g_assert_null(session);
+		g_assert_nonnull(error);
+		g_clear_error(&error);
+		g_assert_null(ai_native_session_list("opencode", parent, NULL, 0,
+		                                     NULL, &error));
+		g_assert_nonnull(error);
+	}
+
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	good = opencode_database(fixture);
+	g_assert_true(g_file_get_contents(good, &contents, &length, NULL));
+
+	/* Cut short anywhere: an error or a whole answer, never a crash. */
+	for (cut = 0; cut < length; cut += 1111)
+	{
+		g_autoptr(AiNativeSession) session = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(g_file_set_contents(good, contents, (gssize)cut, NULL));
+		session = ai_native_session_read_file("opencode", good, "mine", &error);
+		g_assert_true(session != NULL || error != NULL);
+	}
+}
+
+#endif
+
+static void
+on_listed(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	GList **out = user_data;
+	g_autoptr(GError) error = NULL;
+
+	*out = ai_cli_client_list_native_sessions_finish(AI_CLI_CLIENT(source),
+	                                                 result, &error);
+	g_assert_no_error(error);
+}
+
+/* Newest first, titled by the first thing a person typed, and never a
+ * subagent's file or another project that encodes to the same name. */
+static void
+test_list_claude(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	g_autofree gchar *encoded = g_strcanon(g_strdup(fixture->cwd),
+		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", '-');
+	g_autofree gchar *root = g_build_filename(fixture->root, ".claude", NULL);
+	g_autofree gchar *bucket = g_build_filename(root, "projects", encoded, NULL);
+	g_autofree gchar *head = g_strdup_printf(
+		"{\"type\":\"user\",\"cwd\":\"%s\",\"isMeta\":true,\"message\":"
+		"{\"content\":\"caveat\"}}\n"
+		"{\"type\":\"user\",\"message\":{\"content\":\"<command-name>x\"}}\n"
+		"{\"type\":\"user\",\"message\":{\"content\":"
+		"[{\"type\":\"text\",\"text\":\"\\n  fix the parser  \\nplease\"}]}}\n",
+		fixture->cwd);
+	g_autofree gchar *one = write_file(bucket, "one.jsonl", head);
+	g_autofree gchar *two = write_file(bucket, "two.jsonl", CLAUDE_USER("newer"));
+	g_autofree gchar *side = write_file(bucket, "agent-1.jsonl",
+		"{\"type\":\"user\",\"isSidechain\":true,\"message\":{\"content\":\"s\"}}\n");
+	g_autofree gchar *wrong = write_file(bucket, "wrong.jsonl",
+		"{\"type\":\"user\",\"cwd\":\"/not/this\",\"message\":{\"content\":\"w\"}}\n");
+	GList *list = (GList *)&list;
+	GList *missing;
+	g_autoptr(GError) error = NULL;
+
+	age_file(one, 1000);
+	age_file(two, 2000);
+	age_file(side, 3000);
+	age_file(wrong, 4000);
+	sandbox(fixture, AI_CLI_CLIENT(client));
+
+	ai_cli_client_list_native_sessions_async(AI_CLI_CLIENT(client),
+		fixture->cwd, 0, NULL, on_listed, &list);
+	while (list == (GList *)&list)
+		g_main_context_iteration(NULL, TRUE);
+
+	g_assert_cmpuint(g_list_length(list), ==, 2);
+	g_assert_cmpstr(ai_native_session_info_get_session_id(list->data), ==, "two");
+	g_assert_cmpint(ai_native_session_info_get_updated(list->data), ==,
+	                2000 * G_USEC_PER_SEC);
+	g_assert_cmpstr(ai_native_session_info_get_title(list->next->data), ==,
+	                "fix the parser");
+	g_assert_cmpstr(ai_native_session_info_get_directory(list->next->data), ==,
+	                fixture->cwd);
+	{
+		g_autoptr(AiNativeSession) session =
+			ai_native_session_info_read(list->data, &error);
+
+		g_assert_no_error(error);
+		g_assert_cmpuint(ai_native_session_get_n_items(session), ==, 1);
+	}
+	g_list_free_full(list, g_object_unref);
+
+	missing = ai_native_session_list("claude-code", "/nonexistent/here", NULL,
+	                                 0, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_null(missing);
+}
+
+/* codex's newest rollout is usually another project's: the one imported is
+ * this directory's. */
+static void
+test_codex_this_project(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiCodexCliClient) client = ai_codex_cli_client_new();
+	g_autoptr(AiNativeSession) session = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *day = g_build_filename(fixture->root, ".codex",
+		"sessions", "2026", "09", "08", NULL);
+	g_autofree gchar *mine_text = g_strdup_printf(
+		"{\"timestamp\":\"2026-09-08T10:00:00Z\",\"type\":\"session_meta\","
+		"\"payload\":{\"id\":\"id-mine\",\"cwd\":\"%s\"}}\n"
+		"{\"timestamp\":\"2026-09-08T10:00:01Z\",\"type\":\"response_item\","
+		"\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":"
+		"[{\"type\":\"input_text\",\"text\":\"MINE\"}]}}\n", fixture->cwd);
+	g_autofree gchar *mine = write_file(day, "rollout-1-mine.jsonl", mine_text);
+	g_autofree gchar *other = write_file(day, "rollout-2-other.jsonl",
+		"{\"type\":\"session_meta\",\"payload\":{\"id\":\"id-other\","
+		"\"cwd\":\"/not/this\"}}\n");
+	gint64 when;
+
+	age_file(mine, 1000);
+	age_file(other, 2000);
+	sandbox(fixture, AI_CLI_CLIENT(client));
+
+	session = ai_cli_client_read_native_session(AI_CLI_CLIENT(client), &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_native_session_get_session_id(session), ==, "id-mine");
+	g_assert_true(ai_native_session_get_item(session, 0, NULL, NULL, NULL, NULL,
+	                                         &when, NULL));
+	g_assert_cmpint(when, ==, G_GINT64_CONSTANT(1788861601) * G_USEC_PER_SEC);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -965,6 +1342,16 @@ main(int argc, char *argv[])
 	     test_locate_unsupported);
 	CASE("/ai-glib/native-session/locate/grok", test_locate_grok);
 	CASE("/ai-glib/native-session/locate/codex", test_locate_codex);
+	CASE("/ai-glib/native-session/locate/codex-this-project",
+	     test_codex_this_project);
+	CASE("/ai-glib/native-session/cursor", test_cursor);
+	CASE("/ai-glib/native-session/antigravity", test_antigravity);
+#ifdef AI_HAVE_SQLITE
+	CASE("/ai-glib/native-session/opencode", test_opencode);
+	CASE("/ai-glib/native-session/opencode/malformed",
+	     test_opencode_malformed);
+#endif
+	CASE("/ai-glib/native-session/list/claude", test_list_claude);
 
 #undef CASE
 

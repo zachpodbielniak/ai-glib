@@ -488,7 +488,8 @@ test_filesystem_providers(void)
 		g_autoptr(GError) error = NULL;
 		g_autoptr(GObject) provider = ai_provider_factory_new(type, config, &error);
 		const gchar *kind = NULL;
-		gboolean unsupported = type == AI_PROVIDER_CURSOR || type == AI_PROVIDER_ANTIGRAVITY;
+		gboolean unsupported = type == AI_PROVIDER_CURSOR || type == AI_PROVIDER_ANTIGRAVITY ||
+			type == AI_PROVIDER_PI;
 
 		g_test_message("Filesystem provider: %s", ai_provider_type_to_string(type));
 		g_assert_no_error(error);
@@ -566,12 +567,53 @@ test_plan_mode(Fixture *fixture, gconstpointer data)
 	g_assert_cmpint(g_rmdir(directory), ==, 0);
 }
 
+/* A controller sees the agents as data, can tell one more, and sees that
+ * one whose answer it collected is still there to be told. */
+static void
+test_agents(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	g_autoptr(AiAgent) agent = ai_agent_new("helper", AI_PROVIDER(mock));
+	g_autoptr(McpToolResult) before = NULL;
+	g_autoptr(McpToolResult) listed = NULL;
+	g_autoptr(McpToolResult) sent = NULL;
+	g_autoptr(McpToolResult) unknown = NULL;
+	AiBrigade *brigade = ai_conversation_get_brigade(fixture->conversation);
+	g_autofree gchar *answer = NULL;
+	(void)data;
+
+	before = call(fixture, "agent_list", "{}");
+	g_assert_cmpstr(result_text(before), ==, "{\"agents\":[]}");
+
+	ai_mock_provider_push_text(mock, "first");
+	ai_mock_provider_push_text(mock, "second");
+	g_assert_true(ai_brigade_start(brigade, agent, "go", NULL));
+	while (!ai_brigade_is_settled(brigade, "helper")) g_main_context_iteration(NULL, TRUE);
+	answer = ai_brigade_reap(brigade, "helper", NULL);
+	g_assert_cmpstr(answer, ==, "first");
+
+	listed = call(fixture, "agent_list", "{}");
+	g_assert_false(mcp_tool_result_get_is_error(listed));
+	g_assert_nonnull(strstr(result_text(listed), "\"state\":\"done\""));
+	g_assert_nonnull(strstr(result_text(listed), "\"collected\":true"));
+	g_assert_null(strstr(result_text(listed), "cost_micros"));
+
+	sent = call(fixture, "agent_send", "{\"agent_id\":\"helper\",\"message\":\"and then\"}");
+	g_assert_false(mcp_tool_result_get_is_error(sent));
+	while (!ai_brigade_is_settled(brigade, "helper")) g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpstr(ai_agent_get_result(agent), ==, "second");
+
+	unknown = call(fixture, "agent_send", "{\"agent_id\":\"nobody\",\"message\":\"x\"}");
+	g_assert_true(mcp_tool_result_get_is_error(unknown));
+}
+
 int
 main(int argc, char **argv)
 {
 	static const gchar * const status_only[] = { "conversation_status", NULL };
 	g_test_init(&argc, &argv, NULL);
 	g_test_add("/mcp/host/plan-mode", Fixture, NULL, setup, test_plan_mode, teardown);
+	g_test_add("/mcp/host/agents", Fixture, NULL, setup, test_agents, teardown);
 	g_test_add("/mcp/host/filesystem", Fixture, NULL, setup, test_filesystem, teardown);
 	g_test_add_func("/mcp/host/filesystem-providers", test_filesystem_providers);
 	g_test_add_func("/mcp/host/server-outlives-host", test_server_outlives_host);

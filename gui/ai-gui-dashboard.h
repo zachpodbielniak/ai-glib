@@ -20,7 +20,7 @@ G_DECLARE_FINAL_TYPE(AiGuiDashboard, ai_gui_dashboard, AI_GUI, DASHBOARD,
                      GtkWidget)
 
 GtkWidget *
-ai_gui_dashboard_new(void);
+ai_gui_dashboard_new(AiGuiWindow *window);
 
 /**
  * ai_gui_dashboard_set_store:

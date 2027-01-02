@@ -132,8 +132,19 @@ rpc_line(ReportRpc *rpc, GError **error)
 static gboolean
 rpc_send(ReportRpc *rpc, const gchar *wire, GError **error)
 {
-	return g_output_stream_write_all(g_subprocess_get_stdin_pipe(rpc->process),
-		wire, strlen(wire), NULL, rpc->cancel, error);
+	g_autoptr(GError) local = NULL;
+
+	if (g_output_stream_write_all(g_subprocess_get_stdin_pipe(rpc->process),
+		wire, strlen(wire), NULL, rpc->cancel, &local))
+		return TRUE;
+	/* A CLI that exits without reading has closed this pipe. That is not
+	 * the failure a person needs to hear about: the read that follows finds
+	 * the end of its output and says the CLI stopped. */
+	if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_BROKEN_PIPE) ||
+	    g_error_matches(local, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED))
+		return TRUE;
+	g_propagate_error(error, g_steal_pointer(&local));
+	return FALSE;
 }
 
 static JsonNode *

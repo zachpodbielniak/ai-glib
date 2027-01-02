@@ -1,11 +1,37 @@
 * ai-glib
-A GLib/GObject-based C library for interacting with AI providers.
+A GLib/GObject-based C library for interacting with AI providers, and four programs on it: =ai= for the command line and scripts, =ai-tui= for the terminal, =ai-gui= for the desktop and =ai-call= for voice.
+
+[[file:docs/screenshots/gui-window.png]]
+
+/ai-gui: what each session needs, and a conversation./
+
+[[file:docs/screenshots/gui-chat-requests-dark.png]]
+
+/An agent asks; nothing is allowed by default./
+
+[[file:docs/screenshots/gui-panel-diff-branch-mocha-wide.png]]
+
+/What a branch changed, to be commented on./
+
+The same sessions, keys and actions are in the terminal: [[file:docs/screenshots/tui-sessions.txt][the session list]], [[file:docs/screenshots/tui-approval-diff.txt][a request with its difference]], [[file:docs/screenshots/tui-plan.txt][a plan]].
 
 ** Features
-- *Media jobs*: =AiMediaGenerator= submits, polls, prices, cancels and downloads queued image and video jobs; =AiHiggsfieldClient= implements it for Higgsfield's hosted API (see [[file:docs/providers/higgsfield.org][guide]]) =AiComfyuiClient= for a self-hosted ComfyUI running your own workflow (see [[file:docs/providers/comfyui.org][guide]]), =AiMeshyClient= for Meshy's 3D models, rigging and animation (see [[file:docs/providers/meshy.org][guide]]) and =AiPixellabClient= for PixelLab's pixel-art sprites, characters and tilesets (see [[file:docs/providers/pixellab.org][guide]])
+- *Media jobs*: =AiMediaGenerator= submits, polls, prices, cancels and downloads queued image and video jobs; =AiHiggsfieldClient= implements it for Higgsfield's hosted API (see [[file:docs/providers/higgsfield.org][guide]]), =AiComfyuiClient= for a self-hosted ComfyUI running your own workflow (see [[file:docs/providers/comfyui.org][guide]]), =AiMeshyClient= for Meshy's 3D models, rigging and animation (see [[file:docs/providers/meshy.org][guide]]) and =AiPixellabClient= for PixelLab's pixel-art sprites, characters and tilesets (see [[file:docs/providers/pixellab.org][guide]])
 - *Typed decisions*: TypeSafe Jev, Ollama decision models and Laya through =AiDecider=, =ai decide= and =/decide= in ai-tui and ai-gui; no bundled weights (see [[file:docs/decisions.org][guide]])
 - *Benchmarks*: =ai benchmark= and =AiBenchmark= compare providers, models and decision models (Jev against local Ollama) on latency, accuracy, calibration and tokens, from a YAML suite or one command (see [[file:docs/benchmark.org][guide]])
-- *Multiple Providers*: Claude, OpenAI, Gemini, Grok, Ollama, Claude Code (CLI + tmux), OpenCode, Grok Build, Antigravity (=agy=), Cursor (=cursor-agent=), [[file:docs/providers/codex-cli.org][Codex CLI]] (=codex exec=), [[file:docs/providers/acp.org][any ACP agent]] (Agent Client Protocol over stdio)
+- *Multiple Providers*: Claude, OpenAI, Gemini, Grok, Ollama, Claude Code (CLI + tmux), OpenCode, Grok Build, Antigravity (=agy=), Cursor (=cursor-agent=), [[file:docs/providers/codex-cli.org][Codex CLI]] (=codex exec=), [[file:docs/providers/pi.org][Pi]] (=pi=), [[file:docs/providers/acp.org][any ACP agent]] (Agent Client Protocol over stdio), with [[file:docs/providers/acp-presets.org][presets]] for GitHub Copilot, Kiro, Muse Code and fx
+- *Provider health*: what is installed, signed in and reachable, and the command that fixes it, without a login or a model call (see [[file:docs/provider-health.org][docs/provider-health.org]])
+- *Model catalog*: context windows, output limits, efforts and status of each provider's models, from a dated table, your own file and the provider's list (see [[file:docs/models.org][docs/models.org]])
+- *MCP servers for every provider*: the servers of =ai-glib/mcp.json= and a project's =.mcp.json= become tools of the HTTP providers too, with approval per project, =tool_search=, and MCP Apps (see [[file:docs/mcp.org][docs/mcp.org]])
+- *Keys*: Emacs-style key sequences, =doom=, =emacs= and =vim= profiles, which-key and a fuzzy minibuffer, as a toolkit-free library (see [[file:docs/keys.org][docs/keys.org]])
+- *Record, replay and time*: =ai trace= records what a provider exchanges, redacted, plays it back through the real provider, and shows where a turn's time went (see [[file:docs/tracing.org][docs/tracing.org]])
+- *A configuration you can comment*: saving a setting changes that key and no other byte of =config.yaml= (see [[file:docs/configuration.org::*Saving][docs/configuration.org]])
+- *Asking in the middle of a turn*: permissions, questions, plans and forms of Claude Code, Codex and ACP agents reach a person through one signal, with five access modes that mean the same for every provider, and approvals that are exact and can be taken back (see [[file:docs/interactions.org][docs/interactions.org]])
+- *Version control*: a checkpoint around every turn with a previewed way back, diffs with review comments, worktrees for sessions and agents, and pull requests on GitHub, GitLab, Forgejo and Gitea (see [[file:docs/vcs.org][docs/vcs.org]])
+- *Conversations that stay*: one store for every client, with search, drafts, usage and cost, and quota across accounts (see [[file:docs/store.org][docs/store.org]])
+- *Runs without a window*: =ai thread= starts, asks, answers and continues conversations from scripts; =ai schedule= runs prompts at a time, when a pull request changes or from a signed webhook (see [[file:docs/threads.org][threads]] and [[file:docs/automation.org][automation]])
+- *The context window*: how full it is, compaction with undo, going back to a turn, and going on by itself after a usage limit (see [[file:docs/context.org][docs/context.org]])
+- *Attachments, secrets and themes*: any file beside a message, credentials kept out of a conversation, and palettes from files (see [[file:docs/attachments.org][attachments]], [[file:docs/secrets.org][secrets]] and [[file:docs/themes.org][themes]])
 - *Ollama transport*: route the Claude Code providers through =ollama launch claude= with an =ollama/<model>= model id
 - *GObject-based*: Full GObject type system integration
 - *Async Support*: Non-blocking operations via GAsyncResult/GTask
@@ -32,7 +58,9 @@ A GLib/GObject-based C library for interacting with AI providers.
 - *Background agents*: a turn can start work that outlives it, on *any*
   provider and model --- a conversation held with Grok over HTTP can spawn a
   =claude-code= agent --- then check on it, kill it and collect its answer.
-  The model is told when one finishes. Off unless the embedding application
+  The model is told when one finishes. They take more messages, survive a
+  restart, answer in JSON that fits a schema, run side by side in sandboxes,
+  and work on other machines over ssh. Off unless the embedding application
   asks for it (see [[file:docs/agents.org][docs/agents.org]])
 - *Projects*: the repositories you work in, worktrees included, named and
   ranked by what needs you once for =ai project=, the ai-tui dashboard (one
@@ -44,37 +72,50 @@ A GLib/GObject-based C library for interacting with AI providers.
   and Antigravity in =ai --usage= and both front-ends (see [[file:docs/cli-reporting.org][docs/cli-reporting.org]])
 - *GObject Introspection*: Use from Python, JavaScript, etc.
 - *CLI*: an =ai= command-line front-end for every provider (see [[file:docs/cli.org][docs/cli.org]])
-- *TUI*: =ai-tui=, a terminal agent harness over any provider (see [[file:docs/tui.org][docs/tui.org]])
+- *TUI*: =ai-tui=, a terminal client for any provider: several sessions at once, key profiles and a minibuffer, 23 pages for changes, pull requests, agents, usage and the rest (see [[file:docs/tui.org][docs/tui.org]] and [[file:docs/tui-pages.org][its pages]])
+- *GUI*: =ai-gui=, the same for the desktop with GTK 4: splits, panels, an editor and a terminal, your own themes (see [[file:docs/gui.org][docs/gui.org]], [[file:docs/gui-conversation.org][the conversation]] and [[file:docs/gui-panels.org][the panels]])
 - *Herdr*: automatic native pane lifecycle reporting in =ai-tui=, including tool approval waits (see [[file:docs/herdr.org][integration guide]])
 - *Environment Variables*: Standard env var configuration
 - *AGPLv3 Licensed*: Free and open source
 
+** What has not been tried
+Everything is tested with stand-ins: scripted programs, loopback servers and mocks. What came with 0.33.0 has not run against a real provider account, model, forge (GitHub, GitLab, Forgejo, Gitea), tracker (Jira, Linear), webhook sender or ssh host, and the agents behind =copilot=, =kiro=, =muse-code= and =fx= have never been started from here. No screen reader, no microphone and no picture-drawing terminal was used either. [[file:docs/specs/t3-parity/outcome.org::*To try by hand][What to try by hand]] and [[file:docs/specs/t3-parity/outcome.org::*Known limits][the known limits]] are lists.
+
 ** Requirements
-- GLib >= 2.56
-- GObject >= 2.56
-- GIO >= 2.56
-- libsoup >= 3.0
-- json-glib >= 1.6
+- GLib, GObject and GIO >= 2.56
+- libsoup >= 3.0, json-glib >= 1.6, libxml2, libdex, libyaml
+- GStreamer 1.0 with its app library (voice)
 - GCC with gnu89 support
+- Optional: GObject introspection (=make GIR=1=), ncursesw (ai-tui), gdk-pixbuf (its pictures), GTK 4 and libadwaita (ai-gui), VTE, GtkSourceView 5 and WebKitGTK 6 (its terminal, editor colours and pages), sqlite3 (full-text search, opencode's sessions), onnxruntime (voiceprints). Without one, what needs it is left out with a notice; the library's API stays the same
 
 *** Fedora
 #+begin_src sh
-dnf install glib2-devel libsoup3-devel json-glib-devel \
-            gobject-introspection-devel ncurses-devel \
+dnf install gcc make pkgconf-pkg-config glib2-devel libsoup3-devel \
+            json-glib-devel libxml2-devel libdex-devel libyaml-devel \
             gstreamer1-devel gstreamer1-plugins-base-devel
+# optional: bindings, ai-tui, ai-gui, search and opencode's sessions, voiceprints
+dnf install gobject-introspection-devel ncurses-devel gtk4-devel \
+            libadwaita-devel sqlite-devel onnxruntime-devel
+# optional: pictures in ai-tui; a terminal, editor colours and pages in ai-gui
+dnf install gdk-pixbuf2-devel vte291-gtk4-devel gtksourceview5-devel \
+            webkitgtk6.0-devel
 #+end_src
 
 *** Ubuntu/Debian
 #+begin_src sh
-apt install libglib2.0-dev libsoup-3.0-dev libjson-glib-dev libncursesw5-dev \
-            gobject-introspection libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev
+apt install build-essential pkg-config libglib2.0-dev libsoup-3.0-dev \
+            libjson-glib-dev libxml2-dev libdex-dev libyaml-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+# optional, as above
+apt install gobject-introspection libgirepository1.0-dev libncurses-dev \
+            libgtk-4-dev libadwaita-1-dev libsqlite3-dev libgdk-pixbuf-2.0-dev \
+            libvte-2.91-gtk4-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev
 #+end_src
 
 ** Building
 #+begin_src sh
 make
-make test
+make test-parallel
 sudo make install
 #+end_src
 
@@ -134,10 +175,15 @@ int main(void)
 | =OLLAMA_PATH=       | Claude Code | Override path to the =ollama= launcher (=ollama/= models) |
 | =CODEX_PATH=        | Codex CLI   | Override path to the =codex= executable             |
 | =GROK_PATH=         | Grok Build  | Override path to the =grok= executable              |
+| =PI_PATH=           | Pi          | Override path to the =pi= executable                |
+| =AI_ACP_COMMAND=    | ACP agent   | The agent's command line                            |
+
+Every other variable is in [[file:docs/configuration.org::*Other environment variables][docs/configuration.org]].
 
 ** Documentation
 See the [[file:docs/]] directory for full documentation:
 
+- [[file:docs/index.org][Everything, by subject]]
 - [[file:docs/getting-started.org][Getting Started]]
 - [[file:docs/architecture.org][Architecture]]
 - [[file:docs/configuration.org][Configuration]]
@@ -145,6 +191,16 @@ See the [[file:docs/]] directory for full documentation:
 - [[file:docs/commands.org][Authoring commands, skills and agents]]
 - [[file:docs/tools.org][The built-in tools]]
 - [[file:docs/projects.org][Projects]]
+- [[file:docs/tui.org][ai-tui]] and [[file:docs/tui-pages.org][its pages]]
+- [[file:docs/gui.org][ai-gui]], [[file:docs/gui-conversation.org][its conversation]] and [[file:docs/gui-panels.org][its panels]]
+- [[file:docs/keys.org][Keys and the minibuffer]]
+- [[file:docs/mcp.org][MCP]]
+- [[file:docs/models.org][Models]] and [[file:docs/provider-health.org][provider health]]
+- [[file:docs/interactions.org][Interactions]], [[file:docs/context.org][the context window]] and [[file:docs/events.org][events]]
+- [[file:docs/vcs.org][Version control]], [[file:docs/vcs-project-file.org][the project file]] and [[file:docs/vcs-forge.org][forges]]
+- [[file:docs/store.org][The store]], [[file:docs/threads.org][headless threads]] and [[file:docs/automation.org][automation]]
+- [[file:docs/agents.org][Agents]]
+- [[file:docs/testing.org][Testing]] and [[file:docs/tracing.org][tracing]]
 - [[file:docs/herdr.org][Native herdr integration]]
 - [[file:docs/api-reference/][API Reference]]
 - [[file:docs/examples/][Examples]]

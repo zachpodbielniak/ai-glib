@@ -1136,7 +1136,7 @@ test_registry_adds_exactly_two_tools (void)
  * unless the application deliberately arranged for it to be able to.
  */
 static void
-test_brigade_adds_exactly_five_tools (void)
+test_brigade_adds_exactly_six_tools (void)
 {
     g_autoptr(AiToolExecutor) executor = ai_tool_executor_new ();
     g_autoptr(AiBrigade)      brigade = ai_brigade_new ();
@@ -1151,12 +1151,13 @@ test_brigade_adds_exactly_five_tools (void)
     ai_tool_executor_set_brigade (executor, brigade);
     after = g_list_length (ai_tool_executor_get_tools (executor));
 
-    g_assert_cmpuint (after, ==, before + 5);
+    g_assert_cmpuint (after, ==, before + 6);
     g_assert_true (tool_list_contains (executor, "agent_spawn"));
     g_assert_true (tool_list_contains (executor, "agent_status"));
     g_assert_true (tool_list_contains (executor, "agent_result"));
     g_assert_true (tool_list_contains (executor, "agent_wait"));
     g_assert_true (tool_list_contains (executor, "agent_cancel"));
+    g_assert_true (tool_list_contains (executor, "agent_send"));
     g_assert_true (ai_tool_executor_get_brigade (executor) == brigade);
 
     ai_tool_executor_set_brigade (executor, NULL);
@@ -1183,6 +1184,7 @@ test_a_plain_executor_gains_nothing (void)
     g_assert_false (tool_list_contains (executor, "agent_result"));
     g_assert_false (tool_list_contains (executor, "agent_wait"));
     g_assert_false (tool_list_contains (executor, "agent_cancel"));
+    g_assert_false (tool_list_contains (executor, "agent_send"));
 }
 
 static gchar *
@@ -1560,8 +1562,8 @@ main (
                      test_unadvertised_builtin_does_not_run);
     g_test_add_func ("/ai-glib/tool-executor/registry-adds-tools",
                      test_registry_adds_exactly_two_tools);
-    g_test_add_func ("/ai-glib/tool-executor/brigade-adds-five",
-                     test_brigade_adds_exactly_five_tools);
+    g_test_add_func ("/ai-glib/tool-executor/brigade-adds-six",
+                     test_brigade_adds_exactly_six_tools);
     g_test_add_func ("/ai-glib/tool-executor/plain-gains-nothing",
                      test_a_plain_executor_gains_nothing);
     g_test_add_func ("/ai-glib/tool-executor/run-full/new-messages",

@@ -37,6 +37,7 @@ endif
 ifndef __MIXED
 
 include config.mk
+include src/store/sqlite.mk
 
 # Make `make` (no args) build everything. Without this, the first target
 # defined by include rules.mk ($(OUTDIR):) would become the default goal.
@@ -46,6 +47,8 @@ include config.mk
 PUBLIC_HEADERS = \
 	$(SRCDIR)/ai-glib.h \
 	$(SRCDIR)/core/ai-decider.h \
+	$(SRCDIR)/core/ai-wire-log.h \
+	$(SRCDIR)/core/ai-trace.h \
 	$(SRCDIR)/model/ai-decision.h \
 	$(SRCDIR)/providers/ai-laya-client.h \
 	$(SRCDIR)/providers/ai-higgsfield-client.h \
@@ -66,6 +69,11 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/core/ai-provider.h \
 	$(SRCDIR)/core/ai-streamable.h \
 	$(SRCDIR)/core/ai-steerable.h \
+	$(SRCDIR)/core/ai-plan.h \
+	$(SRCDIR)/core/ai-permission-mode.h \
+	$(SRCDIR)/core/ai-interaction.h \
+	$(SRCDIR)/core/ai-interactive.h \
+	$(SRCDIR)/core/ai-approval-store.h \
 	$(SRCDIR)/core/ai-event.h \
 	$(SRCDIR)/core/ai-event-source.h \
 	$(SRCDIR)/core/ai-image-capabilities.h \
@@ -80,14 +88,28 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/core/ai-tool-endpoint.h \
 	$(SRCDIR)/core/ai-tool-endpoint-consumer.h \
 	$(SRCDIR)/core/ai-mcp-config.h \
+	$(SRCDIR)/mcp/ai-mcp-types.h \
+	$(SRCDIR)/mcp/ai-mcp-app.h \
+	$(SRCDIR)/mcp/ai-mcp-tools.h \
+	$(SRCDIR)/mcp/ai-html-render.h \
 	$(SRCDIR)/core/ai-prompt-scorer.h \
+	$(SRCDIR)/core/ai-user-theme.h \
+	$(SRCDIR)/model/ai-document-content.h \
+	$(SRCDIR)/model/ai-attachment.h \
+	$(SRCDIR)/core/ai-secret-scan.h \
+	$(SRCDIR)/core/ai-secret-vault.h \
 	$(SRCDIR)/view/ai-style.h \
+	$(SRCDIR)/view/ai-markup-doc.h \
 	$(SRCDIR)/view/ai-tool-call.h \
 	$(SRCDIR)/view/ai-tool-style.h \
 	$(SRCDIR)/view/ai-view-block.h \
 	$(SRCDIR)/view/ai-view-blocks.h \
 	$(SRCDIR)/view/ai-view-tool-block.h \
+	$(SRCDIR)/view/ai-view-plan-block.h \
 	$(SRCDIR)/view/ai-transcript.h \
+	$(SRCDIR)/view/ai-turn-index.h \
+	$(SRCDIR)/view/ai-quote.h \
+	$(SRCDIR)/view/ai-context-meter.h \
 	$(SRCDIR)/view/ai-conversation.h \
 	$(SRCDIR)/view/ai-prompt-queue.h \
 	$(SRCDIR)/model/ai-usage.h \
@@ -122,6 +144,12 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/providers/ai-antigravity-client.h \
 	$(SRCDIR)/providers/ai-cursor-client.h \
 	$(SRCDIR)/providers/ai-acp-client.h \
+	$(SRCDIR)/providers/ai-acp-preset.h \
+	$(SRCDIR)/providers/ai-pi-client.h \
+	$(SRCDIR)/core/ai-model-info.h \
+	$(SRCDIR)/core/ai-model-catalog.h \
+	$(SRCDIR)/core/ai-provider-health.h \
+	$(SRCDIR)/core/ai-setup-plan.h \
 	$(SRCDIR)/providers/ai-codex-cli-client.h \
 	$(SRCDIR)/convenience/ai-simple.h \
 	$(SRCDIR)/convenience/ai-search-provider.h \
@@ -143,14 +171,33 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/agent/ai-agent.h \
 	$(SRCDIR)/agent/ai-brigade.h \
 	$(SRCDIR)/agent/ai-local-worker.h \
+	$(SRCDIR)/agent/ai-json-schema.h \
+	$(SRCDIR)/agent/ai-file-agent-store.h \
+	$(SRCDIR)/agent/ai-agent-group.h \
+	$(SRCDIR)/agent/ai-ssh-worker.h \
+	$(SRCDIR)/agent/ai-ssh-machines.h \
 	$(SRCDIR)/agent/ai-mock-provider.h \
 	$(SRCDIR)/harness/ai-resource.h \
 	$(SRCDIR)/harness/ai-resource-registry.h \
 	$(SRCDIR)/harness/ai-mention.h \
 	$(SRCDIR)/harness/ai-command.h \
 	$(SRCDIR)/harness/ai-completion.h \
+	$(SRCDIR)/harness/ai-limit-recovery.h \
 	$(SRCDIR)/harness/ai-loop.h \
 	$(SRCDIR)/harness/ai-loop-runner.h \
+	$(SRCDIR)/keys/ai-action-table.h \
+	$(SRCDIR)/keys/ai-key.h \
+	$(SRCDIR)/keys/ai-keymap.h \
+	$(SRCDIR)/keys/ai-minibuffer.h \
+	$(SRCDIR)/keys/ai-actions.h \
+	$(SRCDIR)/automation/ai-schedule.h \
+	$(SRCDIR)/automation/ai-scheduler.h \
+	$(SRCDIR)/automation/ai-thread-record.h \
+	$(SRCDIR)/automation/ai-thread.h \
+	$(SRCDIR)/automation/ai-thread-runner.h \
+	$(SRCDIR)/automation/ai-watch.h \
+	$(SRCDIR)/automation/ai-webhooks.h \
+	$(SRCDIR)/automation/ai-notifier.h \
 	$(SRCDIR)/bench/ai-benchmark-enums.h \
 	$(SRCDIR)/bench/ai-benchmark-sample.h \
 	$(SRCDIR)/bench/ai-benchmark-summary.h \
@@ -158,8 +205,13 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/bench/ai-benchmark-case.h \
 	$(SRCDIR)/bench/ai-benchmark.h
 
+PUBLIC_HEADERS += $(filter-out %-private.h,$(wildcard $(SRCDIR)/vcs/*.h))
+
 # Library source files
 LIB_SOURCES = \
+	$(SRCDIR)/core/ai-log-sink.c \
+	$(SRCDIR)/core/ai-wire-log.c \
+	$(SRCDIR)/core/ai-trace.c \
 	$(SRCDIR)/core/ai-decider.c \
 	$(SRCDIR)/model/ai-decision.c \
 	$(SRCDIR)/providers/ai-laya-client.c \
@@ -176,6 +228,14 @@ LIB_SOURCES = \
 	$(SRCDIR)/harness/ai-project.c \
 	$(SRCDIR)/harness/ai-work-context.c \
 	$(SRCDIR)/mcp/ai-mcp-host.c \
+	$(SRCDIR)/mcp/ai-mcp-types.c \
+	$(SRCDIR)/mcp/ai-mcp-link.c \
+	$(SRCDIR)/mcp/ai-mcp-http.c \
+	$(SRCDIR)/mcp/ai-mcp-result.c \
+	$(SRCDIR)/mcp/ai-mcp-servers.c \
+	$(SRCDIR)/mcp/ai-mcp-app.c \
+	$(SRCDIR)/mcp/ai-mcp-tools.c \
+	$(SRCDIR)/mcp/ai-html-render.c \
 	$(SRCDIR)/core/ai-build-info.c \
 	$(SRCDIR)/core/ai-updater.c \
 	$(SRCDIR)/core/ai-error.c \
@@ -187,9 +247,15 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-http-body.c \
 	$(SRCDIR)/core/ai-enums.c \
 	$(SRCDIR)/core/ai-config.c \
+	$(SRCDIR)/core/ai-yaml-edit.c \
 	$(SRCDIR)/core/ai-provider.c \
 	$(SRCDIR)/core/ai-streamable.c \
 	$(SRCDIR)/core/ai-steerable.c \
+	$(SRCDIR)/core/ai-plan.c \
+	$(SRCDIR)/core/ai-permission-mode.c \
+	$(SRCDIR)/core/ai-interaction.c \
+	$(SRCDIR)/core/ai-interactive.c \
+	$(SRCDIR)/core/ai-approval-store.c \
 	$(SRCDIR)/core/ai-event.c \
 	$(SRCDIR)/core/ai-event-source.c \
 	$(SRCDIR)/core/ai-image-capabilities.c \
@@ -210,17 +276,32 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-mcp-config.c \
 	$(SRCDIR)/core/ai-config-text.c \
 	$(SRCDIR)/core/ai-prompt-scorer.c \
+	$(SRCDIR)/core/ai-user-theme.c \
+	$(SRCDIR)/model/ai-document-content.c \
+	$(SRCDIR)/model/ai-attachment.c \
+	$(SRCDIR)/core/ai-secret-scan.c \
+	$(SRCDIR)/core/ai-secret-vault.c \
 	$(SRCDIR)/view/ai-style.c \
 	$(SRCDIR)/view/ai-tool-call.c \
 	$(SRCDIR)/view/ai-tool-style.c \
 	$(SRCDIR)/view/ai-view-block.c \
 	$(SRCDIR)/view/ai-view-blocks.c \
 	$(SRCDIR)/view/ai-markup.c \
+	$(SRCDIR)/view/ai-markup-code.c \
+	$(SRCDIR)/view/ai-markup-doc.c \
+	$(SRCDIR)/view/ai-markup-math.c \
+	$(SRCDIR)/view/ai-markup-mermaid.c \
 	$(SRCDIR)/view/ai-lsp.c \
 	$(SRCDIR)/view/ai-view-tool-block.c \
+	$(SRCDIR)/view/ai-view-plan-block.c \
+	$(SRCDIR)/view/ai-interaction-desk.c \
 	$(SRCDIR)/view/ai-tool-preview.c \
 	$(SRCDIR)/view/ai-transcript.c \
+	$(SRCDIR)/view/ai-turn-index.c \
+	$(SRCDIR)/view/ai-quote.c \
+	$(SRCDIR)/view/ai-context-meter.c \
 	$(SRCDIR)/view/ai-conversation.c \
+	$(SRCDIR)/view/ai-conversation-history.c \
 	$(SRCDIR)/view/ai-prompt-queue.c \
 	$(SRCDIR)/model/ai-usage.c \
 	$(SRCDIR)/model/ai-todo.c \
@@ -254,12 +335,21 @@ LIB_SOURCES = \
 	$(SRCDIR)/providers/ai-gemini-client.c \
 	$(SRCDIR)/providers/ai-ollama-client.c \
 	$(SRCDIR)/providers/ai-claude-code-client.c \
+	$(SRCDIR)/providers/ai-claude-interact.c \
 	$(SRCDIR)/providers/ai-claude-tmux-client.c \
 	$(SRCDIR)/providers/ai-opencode-client.c \
 	$(SRCDIR)/providers/ai-grok-build-client.c \
 	$(SRCDIR)/providers/ai-antigravity-client.c \
 	$(SRCDIR)/providers/ai-cursor-client.c \
 	$(SRCDIR)/providers/ai-acp-client.c \
+	$(SRCDIR)/providers/ai-acp-preset.c \
+	$(SRCDIR)/providers/ai-pi-client.c \
+	$(SRCDIR)/core/ai-probe.c \
+	$(SRCDIR)/core/ai-model-info.c \
+	$(SRCDIR)/core/ai-model-live.c \
+	$(SRCDIR)/core/ai-model-catalog.c \
+	$(SRCDIR)/core/ai-provider-health.c \
+	$(SRCDIR)/core/ai-setup-plan.c \
 	$(SRCDIR)/providers/ai-codex-cli-client.c \
 	$(SRCDIR)/providers/ai-grok-home-overlay.c \
 	$(SRCDIR)/convenience/ai-simple.c \
@@ -283,14 +373,40 @@ LIB_SOURCES = \
 	$(SRCDIR)/agent/ai-agent.c \
 	$(SRCDIR)/agent/ai-brigade.c \
 	$(SRCDIR)/agent/ai-local-worker.c \
+	$(SRCDIR)/agent/ai-json-schema.c \
+	$(SRCDIR)/agent/ai-file-agent-store.c \
+	$(SRCDIR)/agent/ai-agent-record.c \
+	$(SRCDIR)/agent/ai-agent-store-writer.c \
+	$(SRCDIR)/agent/ai-transcript-folder.c \
+	$(SRCDIR)/agent/ai-agent-group.c \
+	$(SRCDIR)/agent/ai-ssh-worker.c \
+	$(SRCDIR)/agent/ai-ssh-machines.c \
 	$(SRCDIR)/agent/ai-mock-provider.c \
 	$(SRCDIR)/harness/ai-resource.c \
 	$(SRCDIR)/harness/ai-resource-registry.c \
 	$(SRCDIR)/harness/ai-mention.c \
 	$(SRCDIR)/harness/ai-command.c \
 	$(SRCDIR)/harness/ai-completion.c \
+	$(SRCDIR)/harness/ai-limit-recovery.c \
 	$(SRCDIR)/harness/ai-loop.c \
 	$(SRCDIR)/harness/ai-loop-runner.c \
+	$(SRCDIR)/keys/ai-action-table.c \
+	$(SRCDIR)/keys/ai-key.c \
+	$(SRCDIR)/keys/ai-keymap.c \
+	$(SRCDIR)/keys/ai-minibuffer.c \
+	$(SRCDIR)/keys/ai-actions.c \
+	$(SRCDIR)/automation/ai-automation.c \
+	$(SRCDIR)/automation/ai-schedule.c \
+	$(SRCDIR)/automation/ai-scheduler.c \
+	$(SRCDIR)/automation/ai-schedule-units.c \
+	$(SRCDIR)/automation/ai-thread-record.c \
+	$(SRCDIR)/automation/ai-thread.c \
+	$(SRCDIR)/automation/ai-thread-answer.c \
+	$(SRCDIR)/automation/ai-thread-runner.c \
+	$(SRCDIR)/automation/ai-watch.c \
+	$(SRCDIR)/automation/ai-watch-forge.c \
+	$(SRCDIR)/automation/ai-webhooks.c \
+	$(SRCDIR)/automation/ai-notifier.c \
 	$(SRCDIR)/bench/ai-benchmark-enums.c \
 	$(SRCDIR)/bench/ai-benchmark-sample.c \
 	$(SRCDIR)/bench/ai-benchmark-summary.c \
@@ -300,8 +416,11 @@ LIB_SOURCES = \
 	$(SRCDIR)/bench/ai-benchmark-suite.c \
 	$(SRCDIR)/bench/ai-benchmark-output.c
 
+PUBLIC_HEADERS += $(filter-out %-private.h,$(wildcard $(SRCDIR)/store/*.h))
+LIB_SOURCES += $(wildcard $(SRCDIR)/store/*.c)
 PUBLIC_HEADERS += $(filter-out %-private.h,$(wildcard $(SRCDIR)/voice/*.h))
 LIB_SOURCES += $(wildcard $(SRCDIR)/voice/*.c)
+LIB_SOURCES += $(wildcard $(SRCDIR)/vcs/*.c)
 
 VAD_SOURCES = $(wildcard deps/webrtc-vad/src/*.c deps/webrtc-vad/src/vad/*.c deps/webrtc-vad/src/signal_processing/*.c)
 VAD_OBJECTS = $(patsubst deps/webrtc-vad/%.c,$(OBJDIR)/webrtc-vad/%.o,$(VAD_SOURCES))
@@ -351,17 +470,40 @@ GUI_OBJECTS = $(patsubst $(GUIDIR)/%.c,$(OBJDIR)/gui/%.o,$(GUI_SOURCES))
 GUI_DEPS    = $(GUI_OBJECTS:.o=.d)
 GUI_BINARY  = $(OUTDIR)/bin/ai-gui
 
+# VTE for GTK 4 (a terminal panel) and GtkSourceView 5 (the editor's
+# colours).  Optional each: without one the panel says what is missing, or
+# edits in a plain text view.  HAVE_VTE=0 and HAVE_GTKSOURCE=0 build
+# without them even where they are installed.
+HAVE_VTE ?= $(shell $(PKG_CONFIG) --exists vte-2.91-gtk4 && echo 1 || echo 0)
+HAVE_GTKSOURCE ?= $(shell $(PKG_CONFIG) --exists gtksourceview-5 && echo 1 || echo 0)
+ifeq ($(HAVE_GTK),1)
+ifeq ($(HAVE_VTE),1)
+GTK_CFLAGS += $(shell $(PKG_CONFIG) --cflags vte-2.91-gtk4) -DAI_HAVE_VTE
+GTK_LIBS   += $(shell $(PKG_CONFIG) --libs vte-2.91-gtk4)
+endif
+ifeq ($(HAVE_GTKSOURCE),1)
+GTK_CFLAGS += $(shell $(PKG_CONFIG) --cflags gtksourceview-5) -DAI_HAVE_GTKSOURCE
+GTK_LIBS   += $(shell $(PKG_CONFIG) --libs gtksourceview-5)
+endif
+endif
+
 # The GTK-free half of gui/: the session model, its store and the
 # helpers. tests/test-ai-gui-session.c links these directly, which is
 # only possible because none of them includes a toolkit header -- and is
 # the reason none of them does. A test that needed a display would pass
 # or fail by whose machine ran it.
 GUI_MODEL_SOURCES = \
+	$(GUIDIR)/ai-gui-claim.c \
 	$(GUIDIR)/ai-gui-content.c \
+	$(GUIDIR)/ai-gui-draft.c \
+	$(GUIDIR)/ai-gui-waiting.c \
 	$(GUIDIR)/ai-gui-settings.c \
 	$(GUIDIR)/ai-gui-session.c \
 	$(GUIDIR)/ai-gui-session-store.c \
 	$(GUIDIR)/ai-gui-work.c \
+	$(GUIDIR)/ai-gui-hub.c \
+	$(GUIDIR)/ai-gui-sidebar-model.c \
+	$(GUIDIR)/ai-gui-uri.c \
 	$(GUIDIR)/ai-gui-util.c
 
 ifneq ($(HAVE_GTK),1)
@@ -369,14 +511,42 @@ GUI_BINARY :=
 $(info Note: gtk4/libadwaita not found, skipping ai-gui. Fedora: layer gtk4-devel and libadwaita-devel into the image.)
 endif
 
+# The pages of ai-tui (tui/*.c): no ncurses in them, so tests link them
+# without a terminal.
+TUI_SOURCES = $(wildcard tui/*.c)
+TUI_HEADERS = $(wildcard tui/*.h)
+TUI_OBJECTS = $(patsubst tui/%.c,$(OBJDIR)/tui/%.o,$(TUI_SOURCES))
+-include $(TUI_OBJECTS:.o=.d)
+$(OBJDIR)/tui/%.o: tui/%.c $(BUILD_FLAGS_STAMP) | $(OUTDIR)/config.h $(OUTDIR)/ai-version.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -I$(SRCDIR) -Itui $(DEPFLAGS) -c $< -o $@
+$(OUTDIR)/bin/ai-tui: $(TUI_OBJECTS)
+$(OUTDIR)/bin/ai-tui: EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
+$(OUTDIR)/bin/ai-tui: CFLAGS += -Itui
+TUI_PAGE_TESTS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(wildcard $(TESTDIR)/test-tui-page-*.c))
+$(TUI_PAGE_TESTS): $(TUI_OBJECTS) $(wildcard $(TESTDIR)/tui-page-test.h)
+$(TUI_PAGE_TESTS): EXTRA_LINK_OBJECTS = $(TUI_OBJECTS)
+$(TUI_PAGE_TESTS): CFLAGS += -Itui
+$(OUTDIR)/examples/tui-page-viewer: $(TUI_OBJECTS)
+$(OUTDIR)/examples/tui-page-viewer: CFLAGS += -Itui
+$(OUTDIR)/examples/tui-page-viewer: EXTRA_LINK_OBJECTS = $(TUI_OBJECTS)
+
+# The parts of ai-tui that need no terminal, tested without one.
+TUI_CORE_TESTS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(wildcard $(TESTDIR)/test-tui-core-*.c) $(TESTDIR)/test-tui-host.c)
+$(TUI_CORE_TESTS): $(TUI_OBJECTS)
+$(TUI_CORE_TESTS): EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
+$(TUI_CORE_TESTS): CFLAGS += -Itui
+
 # Target-specific, so only the one binary that needs a terminal library
 # links against one.
-$(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS)
-$(OUTDIR)/bin/ai-tui: LDFLAGS += $(NCURSES_LIBS) -lsqlite3
+$(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS) $(PIXBUF_CFLAGS)
+$(OUTDIR)/bin/ai-tui: LDFLAGS += $(NCURSES_LIBS) $(PIXBUF_LIBS) -lsqlite3
 $(OUTDIR)/tests/test-ai-defaults: LDFLAGS += -lsqlite3
 ifeq ($(HAVE_NCURSES),1)
-$(OUTDIR)/tests/test-tui-images: CFLAGS += $(NCURSES_CFLAGS)
-$(OUTDIR)/tests/test-tui-images: LDFLAGS += $(NCURSES_LIBS) -lsqlite3
+$(OUTDIR)/tests/test-tui-images: CFLAGS += $(NCURSES_CFLAGS) $(PIXBUF_CFLAGS) -Itui
+$(OUTDIR)/tests/test-tui-images: LDFLAGS += $(NCURSES_LIBS) $(PIXBUF_LIBS) -lsqlite3
+$(OUTDIR)/tests/test-tui-images: EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
+$(OUTDIR)/tests/test-tui-images: $(TUI_OBJECTS)
 $(OUTDIR)/tests/test-ai-tui-panel: CFLAGS += $(NCURSES_CFLAGS)
 $(OUTDIR)/tests/test-ai-tui-panel: LDFLAGS += $(NCURSES_LIBS)
 $(OUTDIR)/tests/test-ai-tui-panel: bin/ai-tui-panel.h
@@ -445,6 +615,18 @@ $(OUTDIR)/ai-build-stamp.h: FORCE | $(OUTDIR)
 
 $(OBJDIR)/core/ai-build-info.o: $(OUTDIR)/ai-build-stamp.h
 
+# data/models.yaml as a C string, so the model table is there without an
+# installed file.  gnu89 promises literals of 509 bytes only, but gcc has
+# no such limit and -pedantic is not used.
+$(OUTDIR)/ai-models-data.h: $(DATADIR)/models.yaml | $(OUTDIR)
+	@echo "Generating ai-models-data.h..."
+	@{ echo '/* Generated from data/models.yaml. */'; \
+	   echo 'static const gchar ai_models_yaml[] ='; \
+	   sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $<; \
+	   echo ';'; } > $@.tmp && mv -f $@.tmp $@
+
+$(OBJDIR)/core/ai-model-catalog.o: $(OUTDIR)/ai-models-data.h
+
 # Shared library
 .PHONY: shared
 shared: $(LIB_SHARED)
@@ -480,7 +662,7 @@ $(PROJECT_NAME)-1.0.pc: $(PROJECT_NAME)-1.0.pc.in config.mk
 	     -e 's|@LIBDIR@|$(LIBDIR)|g' \
 	     -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|g' \
 	     -e 's|@VERSION@|$(VERSION)|g' \
-	     -e 's|@REQUIRES_PRIVATE@|$(if $(filter 1,$(HAVE_ONNXRUNTIME)),$(ONNXRUNTIME_DEPS))|g' \
+	     -e 's|@REQUIRES_PRIVATE@|$(if $(filter 1,$(HAVE_ONNXRUNTIME)),$(ONNXRUNTIME_DEPS)) $(if $(filter 1,$(HAVE_SQLITE)),$(SQLITE_DEPS))|g' \
 	     $< > $@
 
 # Tests
@@ -551,9 +733,19 @@ $(OUTDIR)/tests/test-ai-gui-session: $(TESTDIR)/test-ai-gui-session.c $(GUI_MODE
 		$(TESTDIR)/test-ai-gui-session.c $(GUI_MODEL_SOURCES) -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
+$(OUTDIR)/tests/test-ai-gui-shell: $(TESTDIR)/test-ai-gui-shell.c $(GUI_MODEL_SOURCES) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-shell.c $(GUI_MODEL_SOURCES) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 $(OUTDIR)/tests/test-ai-gui-loops: $(TESTDIR)/test-ai-gui-loops.c $(GUI_MODEL_SOURCES) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-loops.c $(GUI_MODEL_SOURCES) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
+$(OUTDIR)/tests/test-ai-gui-panel-model: $(TESTDIR)/test-ai-gui-panel-model.c $(GUIDIR)/ai-gui-panel-model.c $(GUIDIR)/ai-gui-content.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-panel-model.c $(GUIDIR)/ai-gui-panel-model.c $(GUIDIR)/ai-gui-content.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 $(OUTDIR)/tests/test-ai-gui-content: $(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/ai-gui-content.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
@@ -561,9 +753,9 @@ $(OUTDIR)/tests/test-ai-gui-content: $(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/
 		$(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/ai-gui-content.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
-$(OUTDIR)/tests/test-ai-gui-theme: $(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUI_HEADERS) $(SRCDIR)/core/ai-theme.h $(LIB_SHARED) | $(OUTDIR)/tests
+$(OUTDIR)/tests/test-ai-gui-theme: $(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUIDIR)/ai-gui-palette.c $(GUI_HEADERS) $(SRCDIR)/core/ai-theme.h $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
-		$(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c -o $@ \
+		$(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUIDIR)/ai-gui-palette.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 $(OUTDIR)/tests/test-ai-gui-work: $(TESTDIR)/test-ai-gui-work.c $(GUIDIR)/ai-gui-work.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
@@ -576,10 +768,26 @@ $(OUTDIR)/tests/test-ai-gui-update: $(TESTDIR)/test-ai-gui-update.c $(GUIDIR)/ai
 		$(TESTDIR)/test-ai-gui-update.c $(GUIDIR)/ai-gui-update.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
+# The conversation's halves that decide without drawing.
+$(OUTDIR)/tests/test-ai-gui-draft: $(TESTDIR)/test-ai-gui-draft.c $(GUIDIR)/ai-gui-draft.c $(GUIDIR)/ai-gui-waiting.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-draft.c $(GUIDIR)/ai-gui-draft.c $(GUIDIR)/ai-gui-waiting.c -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 ifeq ($(HAVE_GTK),1)
+$(OUTDIR)/tests/test-ai-gui-panels: $(TESTDIR)/test-ai-gui-panels.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-panels.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(GTK_LIBS) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 $(OUTDIR)/tests/test-ai-gui-workspace-ui: $(TESTDIR)/test-ai-gui-workspace-ui.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-workspace-ui.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(GTK_LIBS) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
+$(OUTDIR)/tests/test-ai-gui-conversation: $(TESTDIR)/test-ai-gui-conversation.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-conversation.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(GTK_LIBS) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 endif
 
@@ -590,10 +798,12 @@ $(OUTDIR)/tests/test-ai-tui-herdr: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-mcp-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-decision-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-benchmark-cli: $(BIN_BINARIES)
+$(OUTDIR)/tests/test-trace-cli: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-linked-work-tui: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-cli-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-tui-update: $(BIN_BINARIES)
 $(OUTDIR)/tests/test-ai-loop-cli: $(BIN_BINARIES)
+$(OUTDIR)/tests/test-thread-cli: $(BIN_BINARIES)
 
 #
 # Every SoupMessage is built by ai_http_message_new*() and every
@@ -603,6 +813,40 @@ $(OUTDIR)/tests/test-ai-loop-cli: $(BIN_BINARIES)
 # self-test proves the check still catches a bare one before it is
 # trusted to pass the tree.
 #
+# The same checks as `test`, with the binaries side by side.  The GIR check
+# comes after them: it relinks the library they load.
+.PHONY: test-parallel
+test-parallel: check-headers check-http-constructors check-gui-strings check-docs $(TEST_BINARIES) $(BIN_BINARIES)
+	@build-aux/run-tests.bash $(TEST_BINARIES)
+	@$(MAKE) --no-print-directory test-gir-clean
+	@$(MAKE) --no-print-directory check-install
+	@$(MAKE) --no-print-directory test-version
+	@echo "All tests passed!"
+
+# The links, names, commands and environment variables in the documents,
+# against the tree and the --help of what was built.
+# `make install` and `make uninstall` in a temporary directory.  After the
+# tests, never beside them: install depends on all, which may relink the
+# library they have loaded.
+.PHONY: check-install
+check-install:
+	@tests/check-install.bash
+
+.PHONY: check-docs
+check-docs: $(BIN_BINARIES)
+	@tests/check-docs.bash --self-test $(OUTDIR)/bin
+	@tests/check-docs.bash $(OUTDIR)/bin
+
+# Words that ai-gui draws and no translation can find.  Without python3 it is
+# left out.
+.PHONY: check-gui-strings
+check-gui-strings:
+	@if command -v python3 >/dev/null 2>&1; then \
+		python3 -I $(TESTDIR)/check-gui-strings.py --self-test; \
+	else \
+		echo "SKIP: check-gui-strings needs python3"; \
+	fi
+
 .PHONY: check-http-constructors
 check-http-constructors:
 	@bash tests/check-http-constructors.sh --self-test
@@ -611,15 +855,22 @@ check-http-constructors:
 # G_MESSAGES_DEBUG=all makes GLib write debug lines to a child's stdout
 # (info and debug go to stdout, not stderr). Tests that read JSON from
 # that pipe then fail. Drop it for every binary, with CLAUDE_CONFIG_DIR.
-test: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
+test: check-headers check-http-constructors check-gui-strings check-docs $(TEST_BINARIES) $(BIN_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
 		env -u CLAUDE_CONFIG_DIR -u G_MESSAGES_DEBUG $$test || exit 1; \
 	done
 	@$(MAKE) --no-print-directory test-gir-clean
+	@$(MAKE) --no-print-directory check-install
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
+
+# Write tests/replay/golden/ again from what the providers do now.  Never
+# part of a test run: read the diff before committing it.
+.PHONY: replay-update
+replay-update: $(OUTDIR)/tests/test-replay
+	AI_REPLAY_UPDATE=1 $(OUTDIR)/tests/test-replay -p /replay/golden
 
 # The newest heading in CHANGELOG.org must name the version in config.mk.
 # Catches a bump without its entry, and an entry without its bump.
@@ -767,6 +1018,60 @@ gir install-gir:
 
 endif
 
+# ai-gui on a headless compositor with real keys (tests/gui/): needs
+# mutter, dbus-run-session and PyGObject, and says so when they are not
+# there.  Not part of `test`, like `soak`: it takes a few minutes.
+GUI_SEED = $(OUTDIR)/tests/gui/ai-gui-seed
+
+$(GUI_SEED): $(TESTDIR)/gui/seed.c $(LIB_SHARED)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/../..'
+
+.PHONY: gui-smoke
+gui-smoke: $(GUI_BINARY) $(GUI_SEED)
+	@status=0; \
+	tools/ai-gui-headless.sh --size 1600x1000 python3 -I -B $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
+	if [ $$status -eq 77 ]; then echo "gui-smoke: skipped"; else exit $$status; fi
+
+# The conversation with real keys and a real pointer, against the scripted
+# ACP agent of tests/fixtures: no model and no network.
+.PHONY: gui-conversation
+gui-conversation: $(GUI_BINARY)
+	@status=0; \
+	tools/ai-gui-headless.sh python3 -I $(TESTDIR)/gui/conversation.py $(abspath $(OUTDIR)) || status=$$?; \
+	if [ $$status -eq 77 ]; then echo "gui-conversation: skipped"; else exit $$status; fi
+
+.PHONY: gui-shots
+gui-shots: $(GUI_BINARY) $(GUI_SEED)
+	@AI_GUI_TIMEOUT=900 tools/ai-gui-headless.sh --size 2560x1440 \
+		python3 -I -B $(TESTDIR)/gui/shots.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) $(abspath $(OUTDIR)/shots)
+
+# The strings of ai-gui: po/ai-gui.pot, and a catalogue for each po/*.po.
+# Nothing else needs them; without gettext's tools ai-gui is in English.
+PO_FILES = $(wildcard po/*.po)
+
+.PHONY: pot translations install-translations
+pot:
+	xgettext --from-code=UTF-8 --language=C --keyword=_ --keyword=N_ --keyword=ngettext_gui:1,2 \
+		--package-name=ai-gui --copyright-holder='ai-glib contributors' --sort-by-file \
+		--flag=g_strdup_printf:1:c-format -o po/ai-gui.pot $(sort $(GUI_SOURCES) $(wildcard $(GUIDIR)/*.h))
+
+translations:
+	@for po in $(PO_FILES); do \
+		lang=$$(basename "$$po" .po); \
+		mkdir -p $(OUTDIR)/locale/$$lang/LC_MESSAGES; \
+		msgfmt --check -o $(OUTDIR)/locale/$$lang/LC_MESSAGES/ai-gui.mo "$$po" || exit 1; \
+	done
+
+install-translations: translations
+	@for po in $(PO_FILES); do \
+		lang=$$(basename "$$po" .po); \
+		install -d $(DESTDIR)$(PREFIX)/share/locale/$$lang/LC_MESSAGES; \
+		install -m 644 $(OUTDIR)/locale/$$lang/LC_MESSAGES/ai-gui.mo \
+			$(DESTDIR)$(PREFIX)/share/locale/$$lang/LC_MESSAGES/; \
+	done
+
 # Installation
 .PHONY: install
 # Forces the .pc to be regenerated for this PREFIX before it is copied.
@@ -798,6 +1103,10 @@ ifneq ($(wildcard $(OUTDIR)/bin/ai-gui),)
 	install -m 644 $(DATADIR)/org.copyleft.AiGlib.Gui.desktop \
 		$(DESTDIR)$(PREFIX)/share/applications/
 endif
+	install -d $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)
+	install -m 644 $(DATADIR)/prices.yaml $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/
+	install -d $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes
+	install -m 644 $(wildcard $(DATADIR)/themes/*.yaml) $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes/
 	install -d $(DESTDIR)$(LIBDIR)
 	install -d $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	install -d $(DESTDIR)$(PKGCONFIGDIR)
@@ -805,6 +1114,8 @@ endif
 	install -m 644 $(LIB_STATIC) $(DESTDIR)$(LIBDIR)/
 	cd $(DESTDIR)$(LIBDIR) && ln -sf $(notdir $(LIB_SHARED)) $(LIB_SONAME)
 	cd $(DESTDIR)$(LIBDIR) && ln -sf $(LIB_SONAME) $(LIB_NAME).so
+	install -d $(DESTDIR)$(PREFIX)/share/ai-glib
+	install -m 644 $(DATADIR)/models.yaml $(DESTDIR)$(PREFIX)/share/ai-glib/
 	install -m 644 $(OUTDIR)/ai-version.h $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0/
 #
 # Every header in PUBLIC_HEADERS, in the subdirectory it already names,
@@ -827,14 +1138,25 @@ endif
 	install -m 644 $(PROJECT_NAME)-1.0.pc $(DESTDIR)$(PKGCONFIGDIR)/
 	@echo "Installation complete!"
 
+# Only what `install` put there.  The directories are shared: a distribution
+# keeps its config.yaml in share/ai-glib and anybody may add a theme, so a
+# directory goes only once it is empty.  Every program this tree can build is
+# named, whether or not this machine could build it.
+#
+INSTALLED_PROGRAMS = $(notdir $(basename $(wildcard $(BINDIR)/*.c))) ai-gui
+
 .PHONY: uninstall
 uninstall:
 	@echo "Uninstalling from $(PREFIX)..."
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/bin/,$(INSTALLED_PROGRAMS))
 	rm -f $(DESTDIR)$(LIBDIR)/$(LIB_NAME).so*
 	rm -f $(DESTDIR)$(LIBDIR)/$(LIB_NAME).a
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
-	rm -f $(DESTDIR)$(PREFIX)/bin/ai-gui
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes/,$(notdir $(wildcard $(DATADIR)/themes/*.yaml)))
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/,prices.yaml models.yaml)
+	@rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes 2>/dev/null || true
+	@rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME) 2>/dev/null || true
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/org.copyleft.AiGlib.Gui.desktop
 	rm -f $(DESTDIR)$(LIBDIR)/girepository-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).typelib
 	rm -f $(DESTDIR)$(PREFIX)/share/gir-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).gir

@@ -1,0 +1,575 @@
+# prices.yaml - what providers charge per token, for AiPriceBook
+#
+# US dollars per million tokens, at each provider's standard tier. Every
+# figure was read from the page named in `sources` on the date beside it. A
+# model that page did not list is not here, and is then reported as having no
+# known price: leave it out rather than carry a figure over from somewhere
+# else, and never write 0 for "unknown".
+#
+# To correct a price or add a model on one machine, write the same format to
+# $XDG_CONFIG_HOME/ai-glib/prices.yaml, which is read after this file:
+#
+#   models:
+#     - model: my-finetune
+#       input: 3.0
+#       output: 15.0
+#   map:
+#     some-preview-id: claude-opus-5-6
+#
+# Members of a model:
+#   model         the id, lower case; a trailing date (-20251101) is ignored
+#   input         fresh input
+#   output        output, reasoning included
+#   cache-read    input read from a cache
+#   cache-write   input written to a cache at its usual lifetime
+#   cache-write-long  the same at the longer lifetime, where there are two
+#   above, long   above this many input tokens in one request, cached ones
+#                 included, the whole request is billed at `long`
+#   from          the first day (UTC) a price applies; a model may be listed
+#                 once per price
+version: 1
+updated: 2027-01-01
+
+sources:
+  anthropic:
+    url: https://platform.claude.com/docs/en/about-claude/pricing
+    checked: 2027-01-01
+  openai:
+    url: https://developers.openai.com/api/docs/pricing
+    checked: 2027-01-01
+  google:
+    url: https://aistudio.google.com/docs/pricing
+    checked: 2027-01-01
+  xai:
+    url: https://docs.grok.com/docs/models
+    checked: 2027-01-01
+
+models:
+  - model: claude-fable-5-2
+    source: anthropic
+    input: 8
+    output: 40
+    cache-read: 0.2
+    cache-write: 10
+    cache-write-long: 16
+  - model: claude-fable-5-1
+    source: anthropic
+    input: 10
+    output: 50
+    cache-read: 0.25
+    cache-write: 12.5
+    cache-write-long: 20
+  - model: claude-fable-5
+    source: anthropic
+    input: 10
+    output: 50
+    cache-read: 1
+    cache-write: 12.5
+    cache-write-long: 20
+  - model: claude-opus-5-6
+    source: anthropic
+    input: 4
+    output: 20
+    cache-read: 0.2
+    cache-write: 5
+    cache-write-long: 8
+  - model: claude-opus-5-5
+    source: anthropic
+    input: 4
+    output: 20
+    cache-read: 0.2
+    cache-write: 5
+    cache-write-long: 8
+  - model: claude-opus-5
+    source: anthropic
+    input: 5
+    output: 25
+    cache-read: 0.5
+    cache-write: 6.25
+    cache-write-long: 10
+  - model: claude-opus-4-8
+    source: anthropic
+    input: 5
+    output: 25
+    cache-read: 0.5
+    cache-write: 6.25
+    cache-write-long: 10
+  - model: claude-opus-4-7
+    source: anthropic
+    input: 5
+    output: 25
+    cache-read: 0.5
+    cache-write: 6.25
+    cache-write-long: 10
+  - model: claude-opus-4-6
+    source: anthropic
+    input: 5
+    output: 25
+    cache-read: 0.5
+    cache-write: 6.25
+    cache-write-long: 10
+  - model: claude-opus-4-5
+    source: anthropic
+    input: 5
+    output: 25
+    cache-read: 0.5
+    cache-write: 6.25
+    cache-write-long: 10
+  - model: claude-opus-4-1
+    source: anthropic
+    input: 15
+    output: 75
+    cache-read: 1.5
+    cache-write: 18.75
+    cache-write-long: 30
+  - model: claude-opus-4
+    source: anthropic
+    input: 15
+    output: 75
+    cache-read: 1.5
+    cache-write: 18.75
+    cache-write-long: 30
+  - model: claude-sonnet-5-6
+    source: anthropic
+    input: 2
+    output: 10
+    cache-read: 0.1
+    cache-write: 2.5
+    cache-write-long: 4
+  - model: claude-sonnet-5-5
+    source: anthropic
+    input: 2
+    output: 10
+    cache-read: 0.1
+    cache-write: 2.5
+    cache-write-long: 4
+  - model: claude-sonnet-5
+    source: anthropic
+    input: 2
+    output: 10
+    cache-read: 0.2
+    cache-write: 2.5
+    cache-write-long: 4
+  - model: claude-sonnet-4-6
+    source: anthropic
+    input: 3
+    output: 15
+    cache-read: 0.3
+    cache-write: 3.75
+    cache-write-long: 6
+  - model: claude-sonnet-4-5
+    source: anthropic
+    input: 3
+    output: 15
+    cache-read: 0.3
+    cache-write: 3.75
+    cache-write-long: 6
+  - model: claude-sonnet-4
+    source: anthropic
+    input: 3
+    output: 15
+    cache-read: 0.3
+    cache-write: 3.75
+    cache-write-long: 6
+  - model: claude-haiku-4-5
+    source: anthropic
+    input: 1
+    output: 5
+    cache-read: 0.1
+    cache-write: 1.25
+    cache-write-long: 2
+  - model: claude-haiku-5-5
+    source: anthropic
+    input: 0.1
+    output: 0.5
+    cache-read: 0.01
+    cache-write: 0.125
+    cache-write-long: 0.2
+    above: 100000
+    long:
+      input: 0.5
+      output: 2.5
+      cache-read: 0.05
+      cache-write: 0.625
+      cache-write-long: 1
+  - model: gpt-6.3-astra
+    source: openai
+    input: 8
+    output: 40
+    cache-read: 0.4
+    cache-write: 10
+    cache-write-long: 20
+    above: 272000
+    long:
+      input: 16
+      output: 60.0
+      cache-read: 0.8
+      cache-write: 20
+      cache-write-long: 40
+  - model: gpt-6.2-astra
+    source: openai
+    input: 8
+    output: 40
+    cache-read: 0.4
+    cache-write: 10
+    cache-write-long: 20
+    above: 272000
+    long:
+      input: 16
+      output: 60.0
+      cache-read: 0.8
+      cache-write: 20
+      cache-write-long: 40
+  - model: gpt-6-astra
+    source: openai
+    input: 10
+    output: 50
+    cache-read: 1
+    cache-write: 12.5
+    cache-write-long: 25
+    above: 272000
+    long:
+      input: 20
+      output: 75.0
+      cache-read: 2
+      cache-write: 25.0
+      cache-write-long: 50
+  - model: gpt-6.2-sol
+    source: openai
+    input: 2
+    output: 10
+    cache-read: 0.1
+    cache-write: 2.5
+    cache-write-long: 5
+    above: 272000
+    long:
+      input: 4
+      output: 15.0
+      cache-read: 0.2
+      cache-write: 5.0
+      cache-write-long: 10
+  - model: gpt-6.1-sol
+    source: openai
+    input: 2
+    output: 10
+    cache-read: 0.1
+    cache-write: 2.5
+    cache-write-long: 5
+    above: 272000
+    long:
+      input: 4
+      output: 15.0
+      cache-read: 0.2
+      cache-write: 5.0
+      cache-write-long: 10
+  - model: gpt-6-sol
+    source: openai
+    input: 2
+    output: 10
+    cache-read: 0.2
+    cache-write: 2.5
+    cache-write-long: 5
+    above: 272000
+    long:
+      input: 4
+      output: 15.0
+      cache-read: 0.4
+      cache-write: 5.0
+      cache-write-long: 10
+  - model: gpt-6.1-terra
+    source: openai
+    input: 1
+    output: 5
+    cache-read: 0.05
+    cache-write: 1.25
+    cache-write-long: 2.5
+    above: 272000
+    long:
+      input: 2
+      output: 7.5
+      cache-read: 0.1
+      cache-write: 2.5
+      cache-write-long: 5.0
+  - model: gpt-6-luna
+    source: openai
+    input: 0.1
+    output: 0.5
+    cache-read: 0.01
+    cache-write: 0.125
+    cache-write-long: 0.25
+    above: 272000
+    long:
+      input: 0.2
+      output: 0.75
+      cache-read: 0.02
+      cache-write: 0.25
+      cache-write-long: 0.5
+  - model: gpt-5.6-sol
+    source: openai
+    input: 5
+    output: 30
+    cache-read: 0.5
+    cache-write: 6.25
+    cache-write-long: 12.5
+    above: 272000
+    long:
+      input: 10
+      output: 45.0
+      cache-read: 1.0
+      cache-write: 12.5
+      cache-write-long: 25.0
+  - model: gpt-5.6-terra
+    source: openai
+    input: 2
+    output: 12
+    cache-read: 0.2
+    cache-write: 2.5
+    cache-write-long: 5
+    above: 272000
+    long:
+      input: 4
+      output: 18.0
+      cache-read: 0.4
+      cache-write: 5.0
+      cache-write-long: 10
+  - model: gpt-5.6-luna
+    source: openai
+    input: 0.2
+    output: 1.2
+    cache-read: 0.02
+    cache-write: 0.25
+    cache-write-long: 0.5
+    above: 272000
+    long:
+      input: 0.4
+      output: 1.8
+      cache-read: 0.04
+      cache-write: 0.5
+      cache-write-long: 1.0
+  - model: gpt-5.5
+    source: openai
+    input: 5
+    output: 30
+    cache-read: 0.5
+    above: 272000
+    long:
+      input: 10
+      output: 45.0
+      cache-read: 1.0
+  - model: gpt-5.5-pro
+    source: openai
+    input: 30
+    output: 180
+    above: 272000
+    long:
+      input: 60
+      output: 270.0
+  - model: gpt-5.4
+    source: openai
+    input: 2.5
+    output: 15
+    cache-read: 0.25
+    above: 272000
+    long:
+      input: 5.0
+      output: 22.5
+      cache-read: 0.5
+  - model: gpt-5.4-pro
+    source: openai
+    input: 30
+    output: 180
+    above: 272000
+    long:
+      input: 60
+      output: 270.0
+  - model: gpt-5.4-mini
+    source: openai
+    input: 0.75
+    output: 4.5
+    cache-read: 0.075
+  - model: gpt-5.4-nano
+    source: openai
+    input: 0.2
+    output: 1.25
+    cache-read: 0.02
+  - model: gpt-5.3-codex
+    source: openai
+    input: 1.75
+    output: 14
+    cache-read: 0.175
+  - model: gpt-5.2
+    source: openai
+    input: 1.75
+    output: 14
+    cache-read: 0.175
+  - model: gpt-5.2-pro
+    source: openai
+    input: 21
+    output: 168
+  - model: gpt-5.1
+    source: openai
+    input: 1.25
+    output: 10
+    cache-read: 0.125
+  - model: gpt-4.1
+    source: openai
+    input: 2
+    output: 8
+    cache-read: 0.5
+  - model: gpt-4.1-mini
+    source: openai
+    input: 0.4
+    output: 1.6
+    cache-read: 0.1
+  - model: gpt-4o
+    source: openai
+    input: 2.5
+    output: 10
+    cache-read: 1.25
+  - model: gpt-4o-mini
+    source: openai
+    input: 0.15
+    output: 0.6
+    cache-read: 0.075
+  - model: gemini-4-carbon
+    source: google
+    input: 4
+    output: 20
+    cache-read: 0.2
+  - model: gemini-4-neon
+    source: google
+    input: 3
+    output: 15
+    cache-read: 0.15
+  - model: gemini-4-hydrogen
+    source: google
+    input: 1.5
+    output: 7.5
+    cache-read: 0.075
+  - model: gemini-helium
+    source: google
+    input: 1.5
+    output: 7.5
+    cache-read: 0.075
+  - model: gemini-3.8-flash
+    source: google
+    input: 0.75
+    output: 3.75
+    cache-read: 0.075
+  - model: gemini-3.8-flash
+    source: google
+    from: 2027-01-01
+    input: 1.5
+    output: 7.5
+    cache-read: 0.15
+  - model: gemini-3.6-flash
+    source: google
+    input: 0.75
+    output: 3.75
+    cache-read: 0.075
+  - model: gemini-3.6-flash
+    source: google
+    from: 2027-01-01
+    input: 1.5
+    output: 7.5
+    cache-read: 0.15
+  - model: gemini-3.5-flash-lite
+    source: google
+    input: 0.3
+    output: 2.5
+    cache-read: 0.03
+  - model: gemini-3.1-pro-preview
+    source: google
+    input: 2
+    output: 12
+    cache-read: 0.2
+    above: 200000
+    long:
+      input: 4
+      output: 18
+      cache-read: 0.4
+  - model: gemini-3.1-flash-lite
+    source: google
+    input: 0.25
+    output: 1.5
+    cache-read: 0.025
+  - model: gemini-3-flash-preview
+    source: google
+    input: 0.5
+    output: 3
+    cache-read: 0.05
+  - model: gemini-2.5-flash-lite
+    source: google
+    input: 0.1
+    output: 0.4
+    cache-read: 0.01
+  - model: grok-4.7
+    source: xai
+    input: 2
+    output: 6
+    cache-read: 0.5
+    above: 199999
+    long:
+      input: 4
+      output: 12
+      cache-read: 1.0
+  - model: grok-4.6
+    source: xai
+    input: 2
+    output: 6
+    cache-read: 0.5
+    above: 199999
+    long:
+      input: 4
+      output: 12
+      cache-read: 1.0
+  - model: grok-4.5
+    source: xai
+    input: 2
+    output: 6
+    cache-read: 0.3
+    above: 199999
+    long:
+      input: 4
+      output: 12
+      cache-read: 0.6
+  - model: grok-4.3
+    source: xai
+    input: 1.25
+    output: 2.5
+    cache-read: 0.2
+    above: 199999
+    long:
+      input: 2.5
+      output: 5.0
+      cache-read: 0.4
+  - model: grok-4.20-multi-agent-0309
+    source: xai
+    input: 1.25
+    output: 2.5
+    cache-read: 0.2
+    above: 199999
+    long:
+      input: 2.5
+      output: 5.0
+      cache-read: 0.4
+  - model: grok-4.20-0309-reasoning
+    source: xai
+    input: 1.25
+    output: 2.5
+    cache-read: 0.2
+    above: 199999
+    long:
+      input: 2.5
+      output: 5.0
+      cache-read: 0.4
+  - model: grok-4.20-0309-non-reasoning
+    source: xai
+    input: 1.25
+    output: 2.5
+    cache-read: 0.2
+    above: 199999
+    long:
+      input: 2.5
+      output: 5.0
+      cache-read: 0.4

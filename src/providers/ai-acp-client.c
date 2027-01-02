@@ -60,6 +60,8 @@
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-error.h"
 #include "core/ai-event.h"
+#include "core/ai-interactive.h"
+#include "core/ai-utf8-chunks-private.h"
 #include "core/ai-json-util.h"
 #include "core/ai-mcp-config.h"
 #include "model/ai-image-content.h"
@@ -73,11 +75,15 @@
 #define ACP_RPC_SESSION      (2)
 #define ACP_RPC_PROMPT       (3)
 #define ACP_RPC_SESSION_NEW  (4)   /* session/new after a refused session/load */
+#define ACP_RPC_WARM         (0)   /* is a kept agent still there */
+#define ACP_RPC_AUTH         (5)   /* authenticate, then session/new again */
+#define ACP_RPC_SETTING      (10)  /* set_mode / set_config_option, and on */
 
 /* JSON-RPC and ACP error codes (ACP schema, ErrorCode). */
 #define ACP_ERROR_METHOD_NOT_FOUND (-32601)
 #define ACP_ERROR_INVALID_PARAMS   (-32602)
 #define ACP_ERROR_AUTH_REQUIRED    (-32000)
+#define ACP_ERROR_CANCELLED        (-32800)
 
 /* Largest file the client side of fs/ will read or write. */
 #define ACP_FILE_MAX (8 * 1024 * 1024)
@@ -87,6 +93,12 @@
 
 /* How long the agent has to exit after its answer or a session/cancel. */
 #define ACP_SHUTDOWN_TIMEOUT_MS_DEFAULT (5000)
+
+/* How long a kept agent waits for another turn: claude-code's figure. */
+#define ACP_KEEP_PROCESS_IDLE_MS (300000)
+
+/* The most of one tool's or terminal's output kept for showing. */
+#define ACP_LIVE_MAX (65536)
 
 /* Overrides the agent command when the command property is unset. */
 #define ACP_COMMAND_ENV "AI_ACP_COMMAND"
@@ -105,14 +117,31 @@ struct _AiAcpClient
 	gchar       *turn_system_prompt;
 
 	gpointer     pending_run;        /* AcpRun of the run being started */
+
+	guint        protocol_version;   /* what initialize asks for: 1 or 2 */
+	gchar       *session_mode;       /* the agent's own mode to run in */
+	gchar       *config_options;     /* "id=value,..." for the session */
+	gchar       *auth_method;        /* how to sign in when told to */
+	gboolean     terminal_auth;      /* a person can be given a terminal for it */
+	gboolean     keep_process;
+	guint        keep_process_idle_ms;
+
+	/* What was agreed with the agent a kept process is. */
+	guint        kept_version;
+	gboolean     kept_image_ok;
+
+	/* What the agent last said it offers; see dup_session_settings. */
+	JsonNode    *offered;
 };
 
 static void provider_init(AiProviderInterface *iface);
 static void streamable_init(AiStreamableInterface *iface);
+static void interactive_init(AiInteractiveInterface *iface);
 
 G_DEFINE_TYPE_WITH_CODE(AiAcpClient, ai_acp_client, AI_TYPE_CLI_CLIENT,
 	G_IMPLEMENT_INTERFACE(AI_TYPE_PROVIDER, provider_init)
-	G_IMPLEMENT_INTERFACE(AI_TYPE_STREAMABLE, streamable_init))
+	G_IMPLEMENT_INTERFACE(AI_TYPE_STREAMABLE, streamable_init)
+	G_IMPLEMENT_INTERFACE(AI_TYPE_INTERACTIVE, interactive_init))
 
 enum
 {
@@ -121,6 +150,13 @@ enum
 	PROP_SKIP_PERMISSIONS,
 	PROP_CLIENT_FS,
 	PROP_SHUTDOWN_TIMEOUT_MS,
+	PROP_PROTOCOL_VERSION,
+	PROP_SESSION_MODE,
+	PROP_CONFIG_OPTIONS,
+	PROP_AUTH_METHOD,
+	PROP_TERMINAL_AUTH,
+	PROP_KEEP_PROCESS,
+	PROP_KEEP_PROCESS_IDLE_MS,
 	N_PROPS
 };
 
@@ -136,7 +172,15 @@ typedef struct
 	JsonObject *state;     /* every non-null field the agent sent */
 	gboolean    started;
 	gboolean    finished;
+	gchar      *shown;     /* the output already sent as deltas */
 } AcpTool;
+
+/* A terminal the agent owns and only shows (v2). */
+typedef struct
+{
+	AiUtf8Chunks  chunks;
+	GString      *text;    /* its end, at most ACP_LIVE_MAX */
+} AcpTerminal;
 
 /*
  * AcpRun:
@@ -197,8 +241,33 @@ typedef struct
 	guint              unkeyed;     /* counter for tool calls without an id */
 	gint64             input_tokens;
 	gint64             output_tokens;
+	gint64             context_used;     /* -1: not said */
+	gint64             context_size;     /* -1: not said */
 	gboolean           have_usage;
 	gint64             session_cost_micros; /* the session's running total; -1 while unknown */
+
+	guint              version;     /* asked for, then the one agreed */
+	gboolean           asks;        /* put requests to a person */
+	gboolean           terminal_auth;
+	gchar             *session_mode;
+	gchar            **config_options;
+	guint              next_option; /* the next of them to send */
+	gint64             setting_id;  /* the setting being waited for */
+	gchar             *auth_method;
+	gchar            **config_auth_ids;  /* of the choices put to somebody */
+	gboolean           model_done;
+	gboolean           auth_tried;
+	gboolean           auth_declined;
+	guint              fs_pending;  /* file requests on a worker */
+
+	/* v2: the turn's progress is in state_update, not in the response. */
+	gboolean           inserted;    /* session/prompt was answered */
+	gboolean           active;      /* running was seen since the prompt */
+	JsonNode          *idle;        /* an idle that came before that answer */
+	gboolean           background;  /* work goes on after the turn */
+	GHashTable        *messages;    /* messageId -> GString: what was sent */
+	GHashTable        *terminals;   /* terminalId -> AcpTerminal */
+	GHashTable        *children;    /* sessionId -> title, of subagents */
 } AcpRun;
 
 static void
@@ -210,7 +279,24 @@ acp_tool_free(gpointer data)
 		return;
 	if (tool->state != NULL)
 		json_object_unref(tool->state);
+	g_free(tool->shown);
 	g_free(tool);
+}
+
+static void
+acp_terminal_free(gpointer data)
+{
+	AcpTerminal *terminal = data;
+
+	ai_utf8_chunks_clear(&terminal->chunks);
+	g_string_free(terminal->text, TRUE);
+	g_free(terminal);
+}
+
+static void
+acp_string_free(gpointer data)
+{
+	g_string_free(data, TRUE);
 }
 
 static void
@@ -232,6 +318,13 @@ acp_run_new(void)
 	run->text = g_string_new(NULL);
 	run->tools = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_tool_free);
 	run->session_cost_micros = -1;
+	run->context_used = -1;
+	run->context_size = -1;
+	run->version = AI_ACP_PROTOCOL_VERSION;
+	run->setting_id = ACP_RPC_SETTING - 1;
+	run->messages = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_string_free);
+	run->terminals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_terminal_free);
+	run->children = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	return run;
 }
 
@@ -267,6 +360,14 @@ acp_run_unref(gpointer data)
 	g_clear_error(&run->outcome);
 	g_string_free(run->text, TRUE);
 	g_hash_table_unref(run->tools);
+	g_free(run->session_mode);
+	g_strfreev(run->config_options);
+	g_free(run->auth_method);
+	g_strfreev(run->config_auth_ids);
+	g_clear_pointer(&run->idle, json_node_unref);
+	g_hash_table_unref(run->messages);
+	g_hash_table_unref(run->terminals);
+	g_hash_table_unref(run->children);
 	g_free(run);
 }
 
@@ -688,6 +789,64 @@ acp_collect_images(AcpRun *run, GList *messages)
 	}
 }
 
+/* "elicitation": {"form": {}, "url": {}}: both are shown to a person. */
+static void
+acp_add_elicitation(JsonBuilder *builder)
+{
+	json_builder_set_member_name(builder, "elicitation");
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "form");
+	json_builder_begin_object(builder);
+	json_builder_end_object(builder);
+	json_builder_set_member_name(builder, "url");
+	json_builder_begin_object(builder);
+	json_builder_end_object(builder);
+	json_builder_end_object(builder);
+}
+
+/*
+ * initialize as v2 spells it: one `capabilities` and a required `info` on
+ * both sides.  fs/ and terminal/ are gone from v2, so nothing is offered
+ * but elicitation, and that only when somebody is there.
+ */
+static gchar *
+acp_initialize_line_v2(AcpRun *run, const gchar *version)
+{
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	g_autoptr(JsonNode) params = NULL;
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "protocolVersion");
+	json_builder_add_int_value(builder, 2);
+	json_builder_set_member_name(builder, "info");
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "name");
+	json_builder_add_string_value(builder, "ai-glib");
+	json_builder_set_member_name(builder, "title");
+	json_builder_add_string_value(builder, "ai-glib");
+	json_builder_set_member_name(builder, "version");
+	json_builder_add_string_value(builder, version);
+	json_builder_end_object(builder);
+	json_builder_set_member_name(builder, "capabilities");
+	json_builder_begin_object(builder);
+	if (run->asks)
+		acp_add_elicitation(builder);
+	if (run->terminal_auth)
+	{
+		json_builder_set_member_name(builder, "auth");
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "terminal");
+		json_builder_begin_object(builder);
+		json_builder_end_object(builder);
+		json_builder_end_object(builder);
+	}
+	json_builder_end_object(builder);
+	json_builder_end_object(builder);
+	params = json_builder_get_root(builder);
+
+	return acp_request_line(ACP_RPC_INITIALIZE, "initialize", params);
+}
+
 /*
  * acp_initialize_line:
  * @run: the planned run
@@ -710,11 +869,41 @@ acp_initialize_line(AcpRun *run)
 	g_autofree gchar *version = g_strdup_printf("%d.%d.%d", AI_VERSION_MAJOR,
 	                                            AI_VERSION_MINOR, AI_VERSION_MICRO);
 
+	if (run->version == 2)
+		return acp_initialize_line_v2(run, version);
+
 	json_builder_begin_object(builder);
 	json_builder_set_member_name(builder, "protocolVersion");
 	json_builder_add_int_value(builder, AI_ACP_PROTOCOL_VERSION);
 	json_builder_set_member_name(builder, "clientCapabilities");
 	json_builder_begin_object(builder);
+	if (run->asks)
+	{
+		acp_add_elicitation(builder);
+		json_builder_set_member_name(builder, "plan");
+		json_builder_begin_object(builder);
+		json_builder_end_object(builder);
+	}
+	if (run->terminal_auth)
+	{
+		json_builder_set_member_name(builder, "auth");
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "terminal");
+		json_builder_add_boolean_value(builder, TRUE);
+		json_builder_end_object(builder);
+	}
+	if (run->asks || run->config_options != NULL)
+	{
+		json_builder_set_member_name(builder, "session");
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "configOptions");
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "boolean");
+		json_builder_begin_object(builder);
+		json_builder_end_object(builder);
+		json_builder_end_object(builder);
+		json_builder_end_object(builder);
+	}
 	json_builder_set_member_name(builder, "fs");
 	json_builder_begin_object(builder);
 	json_builder_set_member_name(builder, "readTextFile");
@@ -738,6 +927,62 @@ acp_initialize_line(AcpRun *run)
 	params = json_builder_get_root(builder);
 
 	return acp_request_line(ACP_RPC_INITIALIZE, "initialize", params);
+}
+
+/* The command line never names the conversation: session/load does. */
+static guint
+acp_kept_skip(const gchar *word)
+{
+	(void)word;
+	return 0;
+}
+
+/*
+ * The first line for an agent kept from the last turn.  Nothing in ACP
+ * asks "are you there", but an agent must answer a method it does not
+ * know, and a name that begins with "_" is ours to invent (extensibility).
+ * So the answer expected is "method not found", and any answer will do.
+ */
+static gchar *
+acp_warm_input(AiCliClient *client)
+{
+	g_autoptr(JsonNode) params = json_node_new(JSON_NODE_OBJECT);
+
+	(void)client;
+	json_node_take_object(params, json_object_new());
+	return acp_request_line(ACP_RPC_WARM, "_ai-glib/ping", params);
+}
+
+/* The run is still in pending_run, where a fresh start looks for it. */
+static void
+acp_cold_input(AiCliClient *client)
+{
+	(void)client;
+}
+
+/* Whether this run's agent is kept, and what has to be the same to use it. */
+static void
+acp_plan_keep(AiAcpClient *self, AcpRun *run)
+{
+	AiCliClient *client = AI_CLI_CLIENT(self);
+	g_autofree gchar *servers = NULL;
+	g_autofree gchar *detail = NULL;
+
+	if (!self->keep_process)
+	{
+		ai_cli_client_keep_process(client, NULL, 0);
+		return;
+	}
+	if (run->mcp_servers != NULL)
+		servers = json_to_string(run->mcp_servers, FALSE);
+	detail = g_strdup_printf("%u|%d|%d|%d|%d|%s|%s|%s|%s|%s", run->version, run->asks, run->terminal_auth,
+		run->client_fs, run->fs_write,
+		self->session_mode != NULL ? self->session_mode : "",
+		self->config_options != NULL ? self->config_options : "",
+		self->auth_method != NULL ? self->auth_method : "",
+		ai_cli_client_get_model(client), servers != NULL ? servers : "");
+	ai_cli_client_set_warm_start(client, acp_warm_input, acp_cold_input, detail);
+	ai_cli_client_keep_process(client, acp_kept_skip, self->keep_process_idle_ms);
 }
 
 /*
@@ -783,6 +1028,15 @@ build_stdin(AiCliClient *client, GList *messages)
 	run->client_fs = self->client_fs;
 	run->fs_write = self->client_fs && self->skip_permissions;
 	run->shutdown_timeout_ms = self->shutdown_timeout_ms;
+	run->version = self->protocol_version;
+	run->asks = ai_cli_client_asks_internal(client, self->skip_permissions);
+	run->terminal_auth = self->terminal_auth;
+	if (self->session_mode != NULL && *self->session_mode != '\0')
+		run->session_mode = g_strdup(self->session_mode);
+	if (self->config_options != NULL && *self->config_options != '\0')
+		run->config_options = g_strsplit(self->config_options, ",", -1);
+	if (self->auth_method != NULL && *self->auth_method != '\0')
+		run->auth_method = g_strdup(self->auth_method);
 	run->prompt_full = acp_prompt_text(self, messages, FALSE);
 	run->prompt_last = acp_prompt_text(self, messages, TRUE);
 	acp_collect_images(run, messages);
@@ -790,6 +1044,7 @@ build_stdin(AiCliClient *client, GList *messages)
 		run->mcp_servers = json_node_copy(self->mcp_servers);
 	for (i = 0; self->mcp_skipped != NULL && i < self->mcp_skipped->len; i++)
 		g_ptr_array_add(run->mcp_skipped, g_strdup(g_ptr_array_index(self->mcp_skipped, i)));
+	acp_plan_keep(self, run);
 
 	return acp_initialize_line(run);
 }
@@ -797,6 +1052,22 @@ build_stdin(AiCliClient *client, GList *messages)
 /* ================================================================
  * The handshake
  * ================================================================ */
+
+/* A new object with @object's members, since json_node_copy() shares one. */
+static JsonNode *
+acp_copy_object(JsonObject *object)
+{
+	JsonNode *node = json_node_new(JSON_NODE_OBJECT);
+	JsonObject *copy = json_object_new();
+	g_autoptr(GList) members = json_object_get_members(object);
+	GList *l;
+
+	for (l = members; l != NULL; l = l->next)
+		json_object_set_member(copy, l->data,
+			json_node_copy(json_object_get_member(object, l->data)));
+	json_node_take_object(node, copy);
+	return node;
+}
 
 /*
  * acp_session_line:
@@ -845,13 +1116,23 @@ acp_session_line(AcpRun *run, gboolean load, gint64 id, GPtrArray *events)
 			g_ptr_array_add(events, ai_event_new_status(notice));
 			continue;
 		}
+		if (run->version == 2 && type == NULL)
+		{
+			/* v2 wants stdio said; v1 has no word for it. */
+			JsonNode *typed = acp_copy_object(server);
+
+			json_object_set_string_member(json_node_get_object(typed), "type", "stdio");
+			json_builder_add_value(builder, typed);
+			continue;
+		}
 		json_builder_add_value(builder, json_node_copy(json_array_get_element(servers, i)));
 	}
 	json_builder_end_array(builder);
 	json_builder_end_object(builder);
 	params = json_builder_get_root(builder);
 
-	return acp_request_line(id, load ? "session/load" : "session/new", params);
+	return acp_request_line(id, !load ? "session/new"
+		: run->version == 2 ? "session/resume" : "session/load", params);
 }
 
 /*
@@ -863,7 +1144,7 @@ acp_session_line(AcpRun *run, gboolean load, gint64 id, GPtrArray *events)
  * must stay within what initialize agreed (prompt-turn).
  */
 static void
-acp_send_prompt(AcpRun *run, AiResponse *response, GPtrArray *events)
+acp_send_prompt(AiAcpClient *self, AcpRun *run, AiResponse *response, GPtrArray *events)
 {
 	g_autoptr(JsonBuilder) builder = json_builder_new();
 	g_autoptr(JsonNode) params = NULL;
@@ -897,15 +1178,397 @@ acp_send_prompt(AcpRun *run, AiResponse *response, GPtrArray *events)
 	}
 
 	line = acp_request_line(ACP_RPC_PROMPT, "session/prompt", params);
+	self->kept_version = run->version;
+	self->kept_image_ok = run->image_ok;
+	/* From here on what the agent says is this turn's. */
+	ai_cli_stream_prompt_taken();
 	ai_cli_steer_channel_write(run->channel, line);
 	run->prompt_sent = TRUE;
 	ai_response_set_stop_reason(response, AI_STOP_REASON_NONE);
 	g_ptr_array_add(events, ai_event_new(AI_EVENT_STREAM_START));
 }
 
+/*
+ * Keeps one member of what the agent offers -- "modes", "configOptions",
+ * "authMethods" -- for the host to show.  NULL forgets it.
+ */
+static void
+acp_note_offered(AiAcpClient *self, const gchar *member, JsonNode *value)
+{
+	JsonObject *offered;
+
+	if (self->offered == NULL)
+	{
+		self->offered = json_node_new(JSON_NODE_OBJECT);
+		json_node_take_object(self->offered, json_object_new());
+	}
+	offered = json_node_get_object(self->offered);
+	if (value != NULL)
+		json_object_set_member(offered, member, json_node_copy(value));
+	else
+		json_object_remove_member(offered, member);
+}
+
+static JsonArray *
+acp_offered_array(AiAcpClient *self, const gchar *member)
+{
+	return self->offered != NULL
+		? ai_json_get_array(json_node_get_object(self->offered), member) : NULL;
+}
+
+/*
+ * v2's initialize answer.  Support is an object where v1 had a boolean,
+ * and an agent with `session` can always resume one.
+ */
+static gboolean
+acp_initialized_v2(AiAcpClient *self, AcpRun *run, JsonObject *result, GPtrArray *events)
+{
+	JsonObject *session = ai_json_get_object(ai_json_get_object(result, "capabilities"), "session");
+	JsonObject *prompt = ai_json_get_object(session, "prompt");
+	JsonObject *mcp = ai_json_get_object(session, "mcp");
+	g_autofree gchar *line = NULL;
+	guint i;
+
+	run->load_session = session != NULL;
+	run->image_ok = ai_json_get_object(prompt, "image") != NULL;
+	run->mcp_http = ai_json_get_object(mcp, "http") != NULL;
+	run->mcp_sse = FALSE;
+	/* fs/ is not in v2, whatever this client would have served. */
+	run->client_fs = FALSE;
+	run->fs_write = FALSE;
+	acp_note_offered(self, "authMethods", ai_json_get_node(result, "authMethods"));
+
+	for (i = 0; i < run->mcp_skipped->len; i++)
+	{
+		g_autofree gchar *notice = g_strdup_printf("MCP server %s",
+			(gchar *)g_ptr_array_index(run->mcp_skipped, i));
+
+		g_ptr_array_add(events, ai_event_new_status(notice));
+	}
+	run->resumed = run->resume_id != NULL && run->load_session;
+	line = acp_session_line(run, run->resumed, ACP_RPC_SESSION, events);
+	ai_cli_steer_channel_write(run->channel, line);
+	return TRUE;
+}
+
+/* ================================================================
+ * Signing in
+ * ================================================================ */
+
+/* How this agent names a method: "id" in v1, "methodId" in v2. */
+static const gchar *
+acp_auth_id(JsonObject *method)
+{
+	return ai_json_get_string(method, "methodId", ai_json_get_string(method, "id", NULL));
+}
+
+/* A method the protocol itself drives; "terminal" ones are not. */
+static gboolean
+acp_auth_is_driven(JsonObject *method)
+{
+	const gchar *type = ai_json_get_string(method, "type", "agent");
+
+	return acp_auth_id(method) != NULL && g_str_equal(type, "agent");
+}
+
+static void
+acp_send_auth(AcpRun *run, const gchar *method_id)
+{
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	g_autoptr(JsonNode) params = NULL;
+	g_autofree gchar *line = NULL;
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "methodId");
+	json_builder_add_string_value(builder, method_id);
+	json_builder_end_object(builder);
+	params = json_builder_get_root(builder);
+	line = acp_request_line(ACP_RPC_AUTH,
+		run->version == 2 ? "auth/login" : "authenticate", params);
+	ai_cli_steer_channel_write(run->channel, line);
+}
+
+/* The person picked a way to sign in, or did not. */
+static gchar *
+acp_auth_reply(AiCliSteerChannel *channel, AiInteraction *interaction, gpointer data)
+{
+	AcpRun *run = data;
+	const gchar * const *values = ai_interaction_answer_internal(interaction, 0);
+	guint i;
+
+	(void)channel;
+	if (ai_interaction_get_state(interaction) == AI_INTERACTION_ANSWERED &&
+	    ai_interaction_get_choice(interaction) == AI_INTERACTION_CHOICE_ALLOW_ONCE &&
+	    values != NULL && values[0] != NULL)
+	{
+		for (i = 0; i < ai_interaction_get_n_question_choices(interaction, 0); i++)
+		{
+			const gchar *label = NULL;
+
+			ai_interaction_get_question_choice(interaction, 0, i, &label, NULL);
+			if (g_strcmp0(label, values[0]) == 0 && run->config_auth_ids != NULL)
+			{
+				acp_send_auth(run, run->config_auth_ids[i]);
+				return NULL;
+			}
+		}
+	}
+	/* Not signed in, so there is no session and no turn. */
+	run->auth_declined = TRUE;
+	acp_run_arm(run, 0);
+	return NULL;
+}
+
+/*
+ * acp_sign_in:
+ *
+ * The agent wants a sign-in before it opens a session.  The method the
+ * host chose (#AiAcpClient:auth-method) is used; failing that a person is
+ * asked which, if one is listening.  Only methods the agent advertised
+ * and drives itself: a "terminal" one is a program for a person to run.
+ *
+ * Returns: %FALSE when there is nothing to try, and the turn fails
+ */
+static gboolean
+acp_sign_in(AiAcpClient *self, AcpRun *run)
+{
+	JsonArray *methods = acp_offered_array(self, "authMethods");
+	guint count = methods != NULL ? json_array_get_length(methods) : 0;
+	g_autoptr(GPtrArray) ids = NULL;
+	AiInteraction *interaction;
+	guint question;
+	guint i;
+
+	if (run->auth_tried || run->user_cancelled)
+		return FALSE;
+	run->auth_tried = TRUE;
+
+	for (i = 0; run->auth_method != NULL && i < count; i++)
+	{
+		JsonObject *method = ai_json_array_get_object(methods, i);
+
+		if (g_strcmp0(acp_auth_id(method), run->auth_method) == 0 &&
+		    acp_auth_is_driven(method))
+		{
+			acp_send_auth(run, run->auth_method);
+			return TRUE;
+		}
+	}
+	if (run->auth_method != NULL || !run->asks ||
+	    !ai_cli_steer_channel_can_ask(run->channel))
+		return FALSE;
+
+	ids = g_ptr_array_new_with_free_func(g_free);
+	interaction = ai_interaction_new_internal(AI_INTERACTION_QUESTION);
+	question = ai_interaction_add_question_internal(interaction, "method", "Sign in",
+		"The agent wants you to sign in. How?", FALSE, FALSE, FALSE);
+	for (i = 0; i < count && ids->len < 32; i++)
+	{
+		JsonObject *method = ai_json_array_get_object(methods, i);
+
+		if (!acp_auth_is_driven(method))
+			continue;
+		ai_interaction_add_question_choice_internal(interaction, question,
+			ai_json_get_string(method, "name", acp_auth_id(method)),
+			ai_json_get_string(method, "description", NULL));
+		g_ptr_array_add(ids, g_strdup(acp_auth_id(method)));
+	}
+	if (ids->len == 0)
+	{
+		g_object_unref(interaction);
+		return FALSE;
+	}
+	g_ptr_array_add(ids, NULL);
+	g_strfreev(run->config_auth_ids);
+	run->config_auth_ids = (gchar **)g_ptr_array_free(g_steal_pointer(&ids), FALSE);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE,
+		"The agent wants you to sign in");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_SOURCE, "acp");
+	ai_cli_steer_channel_ask(run->channel, interaction, "sign-in", acp_auth_reply,
+	                         acp_run_ref(run), acp_run_unref);
+	return TRUE;
+}
+
+/* ================================================================
+ * The session's settings
+ * ================================================================ */
+
+/* The config option called @name, or the one of category @name. */
+static JsonObject *
+acp_find_option(AiAcpClient *self, const gchar *name)
+{
+	JsonArray *options = acp_offered_array(self, "configOptions");
+	guint i;
+	guint pass;
+
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; options != NULL && i < json_array_get_length(options); i++)
+		{
+			JsonObject *option = ai_json_array_get_object(options, i);
+			const gchar *id = ai_json_get_string(option, "configId",
+				ai_json_get_string(option, "id", NULL));
+
+			if (id != NULL && g_strcmp0(pass == 0 ? id
+			    : ai_json_get_string(option, "category", NULL), name) == 0)
+				return option;
+		}
+	return NULL;
+}
+
+/* Whether a select option lists @value; groups are looked into. */
+static gboolean
+acp_option_has(JsonArray *values, const gchar *value)
+{
+	guint i;
+
+	for (i = 0; values != NULL && i < json_array_get_length(values); i++)
+	{
+		JsonObject *entry = ai_json_array_get_object(values, i);
+
+		if (g_strcmp0(ai_json_get_string(entry, "value", NULL), value) == 0 ||
+		    acp_option_has(ai_json_get_array(entry, "options"), value))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* session/set_config_option for @option, or FALSE when it cannot be @value. */
+static gboolean
+acp_send_option(AcpRun *run, JsonObject *option, const gchar *value)
+{
+	gboolean toggle = g_strcmp0(ai_json_get_string(option, "type", "select"), "boolean") == 0;
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	g_autoptr(JsonNode) params = NULL;
+	g_autofree gchar *line = NULL;
+
+	if (toggle && !g_str_equal(value, "true") && !g_str_equal(value, "false"))
+		return FALSE;
+	if (!toggle && !acp_option_has(ai_json_get_array(option, "options"), value))
+		return FALSE;
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "sessionId");
+	json_builder_add_string_value(builder, run->session_id);
+	json_builder_set_member_name(builder, "configId");
+	json_builder_add_string_value(builder, ai_json_get_string(option, "configId",
+		ai_json_get_string(option, "id", "")));
+	if (toggle || run->version == 2)
+	{
+		json_builder_set_member_name(builder, "type");
+		json_builder_add_string_value(builder, toggle ? "boolean" : "id");
+	}
+	json_builder_set_member_name(builder, "value");
+	if (toggle)
+		json_builder_add_boolean_value(builder, g_str_equal(value, "true"));
+	else
+		json_builder_add_string_value(builder, value);
+	json_builder_end_object(builder);
+	params = json_builder_get_root(builder);
+	line = acp_request_line(++run->setting_id, "session/set_config_option", params);
+	ai_cli_steer_channel_write(run->channel, line);
+	return TRUE;
+}
+
+/*
+ * acp_next_setting:
+ *
+ * Sends the next of what the host set for the session -- its mode, its
+ * model, then config-options in order -- or, when there is none left, the
+ * prompt.  One at a time: a setting can change what the next one may be.
+ *
+ * A mode or an option the agent does not have fails the turn.  Somebody
+ * chose it, perhaps to hold the agent back, and running without it is not
+ * what they asked for.  A model it cannot select is said and passed over,
+ * as it was before there was a way to select one.
+ *
+ * Returns: %FALSE when the run has failed
+ */
+static gboolean
+acp_next_setting(AiAcpClient *self, AcpRun *run, AiResponse *response, GPtrArray *events,
+                 GError **error)
+{
+	const gchar *model = ai_cli_client_get_model(AI_CLI_CLIENT(self));
+	JsonObject *option;
+
+	if (run->session_mode != NULL)
+	{
+		g_autofree gchar *mode = g_steal_pointer(&run->session_mode);
+		JsonObject *modes = self->offered != NULL
+			? ai_json_get_object(json_node_get_object(self->offered), "modes") : NULL;
+		JsonArray *available = ai_json_get_array(modes, "availableModes");
+		guint i;
+
+		/* Config options first: they supersede modes where both exist. */
+		option = acp_find_option(self, "mode");
+		if (option != NULL && acp_send_option(run, option, mode))
+			return TRUE;
+		for (i = 0; available != NULL && i < json_array_get_length(available); i++)
+		{
+			g_autoptr(JsonNode) params = NULL;
+			g_autofree gchar *line = NULL;
+
+			if (g_strcmp0(ai_json_get_string(ai_json_array_get_object(available, i), "id", NULL),
+			              mode) != 0)
+				continue;
+			params = acp_session_params(run->session_id);
+			json_object_set_string_member(json_node_get_object(params), "modeId", mode);
+			line = acp_request_line(++run->setting_id, "session/set_mode", params);
+			ai_cli_steer_channel_write(run->channel, line);
+			return TRUE;
+		}
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "the ACP agent has no mode \"%s\", so the turn was not started", mode);
+		return FALSE;
+	}
+
+	if (!run->model_done)
+	{
+		run->model_done = TRUE;
+		if (model != NULL && g_strcmp0(model, AI_ACP_MODEL_DEFAULT) != 0)
+		{
+			option = acp_find_option(self, "model");
+			if (option != NULL && acp_send_option(run, option, model))
+				return TRUE;
+			if (option != NULL)
+			{
+				g_autofree gchar *notice = g_strdup_printf(
+					"the ACP agent does not offer the model %s; it uses its own", model);
+
+				g_ptr_array_add(events, ai_event_new_status(notice));
+			}
+		}
+	}
+
+	while (run->config_options != NULL && run->config_options[run->next_option] != NULL)
+	{
+		gchar *pair = run->config_options[run->next_option++];
+		gchar *value = strchr(pair, '=');
+		g_autofree gchar *name = NULL;
+
+		if (*g_strstrip(pair) == '\0')
+			continue;
+		if (value != NULL)
+		{
+			name = g_strstrip(g_strndup(pair, value - pair));
+			value = g_strstrip(value + 1);
+			option = acp_find_option(self, name);
+			if (option != NULL && acp_send_option(run, option, value))
+				return TRUE;
+		}
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "the ACP agent does not take the option \"%s\", so the turn was "
+		            "not started", value != NULL ? name : pair);
+		return FALSE;
+	}
+
+	acp_send_prompt(self, run, response, events);
+	return TRUE;
+}
+
 /* initialize answered: check the version, note the capabilities, open a session. */
 static gboolean
-acp_initialized(AcpRun *run, JsonObject *result, GPtrArray *events, GError **error)
+acp_initialized(AiAcpClient *self, AcpRun *run, JsonObject *result, GPtrArray *events,
+                GError **error)
 {
 	JsonObject *caps = ai_json_get_object(result, "agentCapabilities");
 	JsonObject *prompt_caps = ai_json_get_object(caps, "promptCapabilities");
@@ -916,6 +1579,10 @@ acp_initialized(AcpRun *run, JsonObject *result, GPtrArray *events, GError **err
 	guint i;
 
 	/* Negotiation: an agent that cannot speak ours answers its own. */
+	if (run->version == 2 && version == 2)
+		return acp_initialized_v2(self, run, result, events);
+	/* Asked for v2 by an agent that only has v1: then v1 it is. */
+	run->version = AI_ACP_PROTOCOL_VERSION;
 	if (version != AI_ACP_PROTOCOL_VERSION)
 	{
 		g_set_error(error, AI_ERROR, AI_ERROR_CLI_EXECUTION,
@@ -927,6 +1594,7 @@ acp_initialized(AcpRun *run, JsonObject *result, GPtrArray *events, GError **err
 	run->image_ok = ai_json_get_boolean(prompt_caps, "image", FALSE);
 	run->mcp_http = ai_json_get_boolean(mcp_caps, "http", FALSE);
 	run->mcp_sse = ai_json_get_boolean(mcp_caps, "sse", FALSE);
+	acp_note_offered(self, "authMethods", ai_json_get_node(result, "authMethods"));
 
 	for (i = 0; i < run->mcp_skipped->len; i++)
 	{
@@ -957,6 +1625,10 @@ acp_session_opened(AiAcpClient *self, AcpRun *run, gint64 id, JsonObject *obj,
 
 	if (failure != NULL)
 	{
+		if (ai_json_get_int(failure, "code", 0) == ACP_ERROR_AUTH_REQUIRED &&
+		    acp_sign_in(self, run))
+			return TRUE;
+
 		/*
 		 * A session the agent no longer has is not a failed turn: start a
 		 * new one with the whole conversation.  A sign-in failure is, and
@@ -976,7 +1648,8 @@ acp_session_opened(AiAcpClient *self, AcpRun *run, gint64 id, JsonObject *obj,
 			ai_cli_steer_channel_write(run->channel, line);
 			return TRUE;
 		}
-		acp_failure(failure, loading ? "session/load" : "session/new", error);
+		acp_failure(failure, !loading ? "session/new"
+			: run->version == 2 ? "session/resume" : "session/load", error);
 		return FALSE;
 	}
 
@@ -1005,8 +1678,33 @@ acp_session_opened(AiAcpClient *self, AcpRun *run, gint64 id, JsonObject *obj,
 		acp_run_arm(run, 0);
 		return TRUE;
 	}
-	acp_send_prompt(run, response, events);
-	return TRUE;
+	acp_note_offered(self, "modes", ai_json_get_node(result, "modes"));
+	acp_note_offered(self, "configOptions", ai_json_get_node(result, "configOptions"));
+	return acp_next_setting(self, run, response, events, error);
+}
+
+/* A mode, a model or an option was answered: on to the next, or the prompt. */
+static gboolean
+acp_setting_answered(AiAcpClient *self, AcpRun *run, JsonObject *obj,
+                     AiResponse *response, GPtrArray *events, GError **error)
+{
+	JsonObject *failure = ai_json_get_object(obj, "error");
+	JsonNode *options = ai_json_get_node(ai_json_get_object(obj, "result"), "configOptions");
+
+	if (failure != NULL)
+	{
+		acp_failure(failure, "a session setting", error);
+		return FALSE;
+	}
+	/* The whole list again: one change can alter what the others offer. */
+	if (options != NULL)
+		acp_note_offered(self, "configOptions", options);
+	if (run->user_cancelled)
+	{
+		acp_run_arm(run, 0);
+		return TRUE;
+	}
+	return acp_next_setting(self, run, response, events, error);
 }
 
 /* ================================================================
@@ -1076,7 +1774,7 @@ acp_tool_name(AcpTool *tool)
  * Returns: (transfer full): the text
  */
 static gchar *
-acp_tool_output(AcpTool *tool)
+acp_tool_output(AcpRun *run, AcpTool *tool, gboolean live)
 {
 	JsonArray *content = ai_json_get_array(tool->state, "content");
 	JsonNode *raw = ai_json_get_node(tool->state, "rawOutput");
@@ -1089,8 +1787,16 @@ acp_tool_output(AcpTool *tool)
 		const gchar *type = ai_json_get_string(item, "type", "");
 		const gchar *piece = NULL;
 		g_autofree gchar *owned = NULL;
+		AcpTerminal *terminal = g_str_equal(type, "terminal") && run != NULL
+			? g_hash_table_lookup(run->terminals, ai_json_get_string(item, "terminalId", ""))
+			: NULL;
 
-		if (g_str_equal(type, "content"))
+		/* A terminal's own updates are the live view of it. */
+		if (live && g_str_equal(type, "terminal"))
+			continue;
+		if (terminal != NULL)
+			piece = terminal->text->str;
+		else if (g_str_equal(type, "content"))
 			piece = ai_json_get_string(ai_json_get_object(item, "content"), "text", NULL);
 		else if (g_str_equal(type, "diff"))
 			piece = owned = g_strdup_printf("diff: %s",
@@ -1117,6 +1823,31 @@ acp_tool_output(AcpTool *tool)
 		}
 	}
 	return g_string_free(out, FALSE);
+}
+
+/*
+ * What a running call has produced since it was last shown.  An update
+ * carries its content whole, so what was sent already is taken off the
+ * front; content that was rewritten is sent again in full.
+ */
+static void
+acp_tool_live(AcpRun *run, const gchar *id, AcpTool *tool, GPtrArray *events)
+{
+	g_autofree gchar *output = NULL;
+	const gchar *fresh;
+
+	if (ai_json_get_node(tool->state, "content") == NULL &&
+	    ai_json_get_node(tool->state, "rawOutput") == NULL)
+		return;
+	output = acp_tool_output(run, tool, TRUE);
+	fresh = output;
+	if (tool->shown != NULL && g_str_has_prefix(output, tool->shown))
+		fresh += strlen(tool->shown);
+	if (*fresh == '\0')
+		return;
+	g_ptr_array_add(events, ai_event_new_tool_output_delta(id, fresh, NULL));
+	g_free(tool->shown);
+	tool->shown = g_steal_pointer(&output);
 }
 
 /*
@@ -1174,6 +1905,9 @@ acp_tool_update(AcpRun *run, JsonObject *update, gboolean initial,
 
 		if (value != NULL && !g_str_equal(l->data, "sessionUpdate"))
 			json_object_set_member(tool->state, l->data, json_node_copy(value));
+		else if (value == NULL && run->version == 2)
+			/* v2: null takes a field back; v1 means nothing by it. */
+			json_object_remove_member(tool->state, l->data);
 	}
 	g_list_free(members);
 
@@ -1188,36 +1922,228 @@ acp_tool_update(AcpRun *run, JsonObject *update, gboolean initial,
 		tool->started = TRUE;
 		g_ptr_array_add(events, ai_event_new_tool_started(use));
 	}
-	if (g_str_equal(status, "completed") || g_str_equal(status, "failed"))
+	if (!g_str_equal(status, "completed") && !g_str_equal(status, "failed") &&
+	    !g_str_equal(status, "cancelled"))
 	{
-		g_autofree gchar *output = acp_tool_output(tool);
+		acp_tool_live(run, id, tool, events);
+	}
+	else
+	{
+		g_autofree gchar *output = acp_tool_output(run, tool, FALSE);
 		g_autoptr(AiToolResult) result = ai_tool_result_new_with_name(
-			id, name, output, g_str_equal(status, "failed"));
+			id, name, output, !g_str_equal(status, "completed"));
 
 		tool->finished = TRUE;
 		g_ptr_array_add(events, ai_event_new_tool_finished(use, result));
 	}
 }
 
-/* A plan, as a status line a human can read: [x] done, [>] running, [ ] to do. */
+/*
+ * A plan: v1's one checklist ("plan"), or an identified one ("plan_update",
+ * {plan: {type, planId, entries | content}}), which replaces the plan of
+ * that id whole.
+ */
 static void
 acp_plan(JsonObject *update, GPtrArray *events)
 {
-	JsonArray *entries = ai_json_get_array(update, "entries");
-	g_autoptr(GString) text = g_string_new("Plan:");
+	JsonObject *plan = ai_json_get_object(update, "plan");
+	JsonArray *entries;
+	g_autoptr(AiPlan) made = NULL;
 	guint i;
 
+	if (plan == NULL)
+		plan = update;
+	entries = ai_json_get_array(plan, "entries");
+	made = ai_plan_new(ai_json_get_string(plan, "planId", "acp-plan"),
+	                   ai_json_get_string(plan, "content", NULL), FALSE);
 	for (i = 0; entries != NULL && i < json_array_get_length(entries); i++)
 	{
 		JsonObject *entry = ai_json_array_get_object(entries, i);
 		const gchar *status = ai_json_get_string(entry, "status", "pending");
-		const gchar *mark = g_str_equal(status, "completed") ? "[x]"
-		                  : g_str_equal(status, "in_progress") ? "[>]" : "[ ]";
 
-		g_string_append_printf(text, "\n%s %s", mark,
-		                       ai_json_get_string(entry, "content", ""));
+		ai_plan_add_step(made, ai_json_get_string(entry, "content", NULL),
+			g_str_equal(status, "completed") ? AI_PLAN_STEP_COMPLETED
+			: g_str_equal(status, "in_progress") ? AI_PLAN_STEP_IN_PROGRESS
+			: AI_PLAN_STEP_PENDING);
 	}
-	g_ptr_array_add(events, ai_event_new_status(text->str));
+	g_ptr_array_add(events, ai_event_new_plan_proposed(made));
+}
+
+static void acp_turn_over(AcpRun *run, JsonObject *failure, const gchar *reason,
+                          AiResponse *response, GPtrArray *events);
+
+/* The text of a v2 message's content blocks, joined. */
+static gchar *
+acp_message_text(JsonArray *content)
+{
+	GString *text = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; content != NULL && i < json_array_get_length(content); i++)
+	{
+		JsonObject *block = ai_json_array_get_object(content, i);
+
+		if (g_strcmp0(ai_json_get_string(block, "type", NULL), "text") == 0)
+			g_string_append(text, ai_json_get_string(block, "text", ""));
+	}
+	return g_string_free(text, FALSE);
+}
+
+/* @text of a message or a thought, sent on and remembered under its id. */
+static void
+acp_say(AcpRun *run, gboolean thought, const gchar *id, const gchar *text, GPtrArray *events)
+{
+	if (*text == '\0')
+		return;
+	if (id != NULL)
+	{
+		g_autofree gchar *key = g_strconcat(thought ? "t:" : "m:", id, NULL);
+		GString *said = g_hash_table_lookup(run->messages, key);
+
+		if (said == NULL)
+		{
+			said = g_string_new(NULL);
+			g_hash_table_insert(run->messages, g_steal_pointer(&key), said);
+		}
+		g_string_append(said, text);
+	}
+	if (thought)
+	{
+		g_ptr_array_add(events, ai_event_new_thinking_delta(text));
+		return;
+	}
+	g_string_append(run->text, text);
+	g_ptr_array_add(events, ai_event_new_text_delta(text));
+}
+
+/*
+ * agent_message and agent_thought (v2): the message as it now is.  What
+ * was already streamed of it is not said again; one that was rewritten
+ * cannot be taken back, so its new words follow the old.
+ */
+static void
+acp_whole_message(AcpRun *run, JsonObject *update, gboolean thought, GPtrArray *events)
+{
+	const gchar *id = ai_json_get_string(update, "messageId", NULL);
+	g_autofree gchar *key = id != NULL ? g_strconcat(thought ? "t:" : "m:", id, NULL) : NULL;
+	GString *said = key != NULL ? g_hash_table_lookup(run->messages, key) : NULL;
+	g_autofree gchar *text = acp_message_text(ai_json_get_array(update, "content"));
+	const gchar *fresh = text;
+
+	if (said != NULL && g_str_has_prefix(text, said->str))
+		fresh += said->len;
+	acp_say(run, thought, id, fresh, events);
+}
+
+/* Bytes for a terminal the agent shows: kept, and sent on for its tool. */
+static void
+acp_terminal_bytes(AcpRun *run, const gchar *terminal_id, const gchar *base64,
+                   gboolean replace, GPtrArray *events)
+{
+	AcpTerminal *terminal;
+	g_autofree guchar *bytes = NULL;
+	g_autofree gchar *text = NULL;
+	GHashTableIter iter;
+	gpointer key;
+	gpointer value;
+	gsize length = 0;
+
+	if (terminal_id == NULL || base64 == NULL)
+		return;
+	terminal = g_hash_table_lookup(run->terminals, terminal_id);
+	if (terminal == NULL)
+	{
+		if (g_hash_table_size(run->terminals) >= 256)
+			return;
+		terminal = g_new0(AcpTerminal, 1);
+		terminal->text = g_string_new(NULL);
+		g_hash_table_insert(run->terminals, g_strdup(terminal_id), terminal);
+	}
+	if (replace)
+	{
+		ai_utf8_chunks_clear(&terminal->chunks);
+		g_string_truncate(terminal->text, 0);
+	}
+	bytes = g_base64_decode(base64, &length);
+	text = ai_utf8_chunks_push(&terminal->chunks, (const gchar *)bytes, length);
+	ai_utf8_append_tail(terminal->text, text, ACP_LIVE_MAX);
+	/* A snapshot repeats what is on screen; only its tail is kept. */
+	if (replace || *text == '\0')
+		return;
+
+	g_hash_table_iter_init(&iter, run->tools);
+	while (g_hash_table_iter_next(&iter, &key, &value))
+	{
+		AcpTool *tool = value;
+		JsonArray *content = ai_json_get_array(tool->state, "content");
+		guint i;
+
+		for (i = 0; !tool->finished && content != NULL && i < json_array_get_length(content); i++)
+		{
+			JsonObject *item = ai_json_array_get_object(content, i);
+
+			if (g_strcmp0(ai_json_get_string(item, "terminalId", NULL), terminal_id) != 0)
+				continue;
+			g_ptr_array_add(events, ai_event_new_tool_output_delta(key, text, NULL));
+			break;
+		}
+	}
+}
+
+/* One more piece of a call's content (v2). */
+static void
+acp_tool_chunk(AcpRun *run, JsonObject *update, GPtrArray *events)
+{
+	const gchar *id = ai_json_get_string(update, "toolCallId", NULL);
+	AcpTool *tool = id != NULL ? g_hash_table_lookup(run->tools, id) : NULL;
+	JsonNode *piece = ai_json_get_node(update, "content");
+	JsonArray *old;
+	JsonArray *content;
+	guint i;
+
+	if (tool == NULL || tool->finished || piece == NULL)
+		return;
+	old = ai_json_get_array(tool->state, "content");
+	content = json_array_new();
+	for (i = 0; old != NULL && i < json_array_get_length(old); i++)
+		json_array_add_element(content, json_node_copy(json_array_get_element(old, i)));
+	json_array_add_element(content, json_node_copy(piece));
+	json_object_set_array_member(tool->state, "content", content);
+	acp_tool_live(run, id, tool, events);
+}
+
+/*
+ * acp_state_update:
+ *
+ * v2: where the foreground work is.  `idle` is the end of the turn, once
+ * the prompt is in the conversation and work on it was seen; an idle
+ * before that is the state the session was in.
+ */
+static void
+acp_state_update(AcpRun *run, JsonObject *update, AiResponse *response, GPtrArray *events)
+{
+	const gchar *state = ai_json_get_string(update, "state", "");
+	JsonArray *background = ai_json_get_array(update, "background");
+
+	if (background != NULL)
+		run->background = json_array_get_length(background) > 0;
+	if (g_str_equal(state, "running") || g_str_equal(state, "requires_action"))
+	{
+		run->active = TRUE;
+		g_clear_pointer(&run->idle, json_node_unref);
+		return;
+	}
+	if (!g_str_equal(state, "idle") || !run->active)
+		return;
+	if (!run->inserted)
+	{
+		/* It overtook the answer that says the prompt went in. */
+		g_clear_pointer(&run->idle, json_node_unref);
+		run->idle = acp_copy_object(update);
+		return;
+	}
+	acp_turn_over(run, ai_json_get_object(update, "error"),
+	              ai_json_get_string(update, "stopReason", "end_turn"), response, events);
 }
 
 /*
@@ -1229,12 +2155,27 @@ acp_plan(JsonObject *update, GPtrArray *events)
  * answer belongs to no turn.
  */
 static void
-acp_session_update(AcpRun *run, JsonObject *params, AiResponse *response,
+acp_session_update(AiAcpClient *self, AcpRun *run, JsonObject *params, AiResponse *response,
                    GPtrArray *events)
 {
 	const gchar *session = ai_json_get_string(params, "sessionId", NULL);
 	JsonObject *update = ai_json_get_object(params, "update");
 	const gchar *kind = ai_json_get_string(update, "sessionUpdate", "");
+
+	/* Settings are kept whenever they come: they are not part of a turn. */
+	if (g_str_equal(kind, "config_option_update") &&
+	    (session == NULL || g_strcmp0(session, run->session_id) == 0))
+		acp_note_offered(self, "configOptions", ai_json_get_node(update, "configOptions"));
+	if (g_str_equal(kind, "subagent_update"))
+	{
+		const gchar *child = ai_json_get_string(update, "sessionId", NULL);
+
+		if (child != NULL && g_hash_table_size(run->children) < 1024 &&
+		    !g_hash_table_contains(run->children, child))
+			g_hash_table_insert(run->children, g_strdup(child),
+				g_strdup(ai_json_get_string(update, "title", child)));
+		return;
+	}
 
 	if (!run->prompt_sent || run->prompt_done)
 		return;
@@ -1249,21 +2190,38 @@ acp_session_update(AcpRun *run, JsonObject *params, AiResponse *response,
 		if (g_strcmp0(ai_json_get_string(content, "type", NULL), "text") != 0 ||
 		    text == NULL || *text == '\0')
 			return;
-		if (g_str_equal(kind, "agent_message_chunk"))
-		{
-			g_string_append(run->text, text);
-			g_ptr_array_add(events, ai_event_new_text_delta(text));
-		}
-		else
-		{
-			g_ptr_array_add(events, ai_event_new_thinking_delta(text));
-		}
+		acp_say(run, g_str_equal(kind, "agent_thought_chunk"),
+		        ai_json_get_string(update, "messageId", NULL), text, events);
+	}
+	else if (run->version == 2 &&
+	         (g_str_equal(kind, "agent_message") || g_str_equal(kind, "agent_thought")))
+	{
+		acp_whole_message(run, update, g_str_equal(kind, "agent_thought"), events);
+	}
+	else if (run->version == 2 && g_str_equal(kind, "state_update"))
+	{
+		acp_state_update(run, update, response, events);
+	}
+	else if (run->version == 2 && g_str_equal(kind, "tool_call_content_chunk"))
+	{
+		acp_tool_chunk(run, update, events);
+	}
+	else if (run->version == 2 && g_str_equal(kind, "terminal_output_chunk"))
+	{
+		acp_terminal_bytes(run, ai_json_get_string(update, "terminalId", NULL),
+			ai_json_get_string(update, "data", NULL), FALSE, events);
+	}
+	else if (run->version == 2 && g_str_equal(kind, "terminal_update"))
+	{
+		acp_terminal_bytes(run, ai_json_get_string(update, "terminalId", NULL),
+			ai_json_get_string(ai_json_get_object(update, "output"), "data", NULL),
+			TRUE, events);
 	}
 	else if (g_str_equal(kind, "tool_call") || g_str_equal(kind, "tool_call_update"))
 	{
 		acp_tool_update(run, update, g_str_equal(kind, "tool_call"), response, events);
 	}
-	else if (g_str_equal(kind, "plan"))
+	else if (g_str_equal(kind, "plan") || g_str_equal(kind, "plan_update"))
 	{
 		acp_plan(update, events);
 	}
@@ -1277,6 +2235,11 @@ acp_session_update(AcpRun *run, JsonObject *params, AiResponse *response,
 		 * earlier turn again on each later one.
 		 */
 		JsonObject *cost = ai_json_get_object(update, "cost");
+
+		/* "Tokens currently in context" and the window's size:
+		 * https://agentclientprotocol.com/protocol/v1/schema (UsageUpdate) */
+		run->context_used = ai_json_get_int(update, "used", -1);
+		run->context_size = ai_json_get_int(update, "size", -1);
 
 		if (cost != NULL && g_strcmp0(ai_json_get_string(cost, "currency", NULL), "USD") == 0)
 		{
@@ -1317,8 +2280,19 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
 	JsonObject *usage = ai_json_get_object(result, "usage");
 	const gchar *reason = ai_json_get_string(result, "stopReason", NULL);
 
-	run->prompt_done = TRUE;
-	acp_flush_text(run, response);
+	if (run->prompt_done)
+		return;
+	if (run->version == 2 && failure == NULL)
+	{
+		/* v2: the prompt is in the conversation.  The end is an idle. */
+		g_autoptr(JsonNode) idle = NULL;
+
+		run->inserted = TRUE;
+		idle = g_steal_pointer(&run->idle);
+		if (idle != NULL)
+			acp_state_update(run, json_node_get_object(idle), response, events);
+		return;
+	}
 
 	/* result.usage {inputTokens, outputTokens} is not in v1; some agents send it. */
 	if (usage != NULL)
@@ -1327,11 +2301,29 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
 		run->input_tokens = MAX(0, ai_json_get_int(usage, "inputTokens", 0));
 		run->output_tokens = MAX(0, ai_json_get_int(usage, "outputTokens", 0));
 	}
-	if (run->have_usage)
+	acp_turn_over(run, failure, reason, response, events);
+}
+
+/* The turn is over, however this version says so: see acp_prompt_answered(). */
+static void
+acp_turn_over(AcpRun *run, JsonObject *failure, const gchar *reason,
+              AiResponse *response, GPtrArray *events)
+{
+	GHashTableIter iter;
+	gpointer value;
+	gboolean clean = failure == NULL;
+
+	if (run->prompt_done)
+		return;
+	run->prompt_done = TRUE;
+	acp_flush_text(run, response);
+
+	if (run->have_usage || run->context_used >= 0)
 	{
 		g_autoptr(AiUsage) counted = ai_usage_new((gint)CLAMP(run->input_tokens, 0, G_MAXINT),
 		                                          (gint)CLAMP(run->output_tokens, 0, G_MAXINT));
 
+		ai_usage_set_context(counted, run->context_used, run->context_size);
 		ai_response_set_usage(response, counted);
 		/* -1: the agent states the session's total, never the turn's. */
 		g_ptr_array_add(events, ai_event_new_usage(counted, -1));
@@ -1341,6 +2333,9 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
 
 	if (failure != NULL)
 		acp_failure(failure, "session/prompt", &run->outcome);
+	else if (run->version == 2 && g_strcmp0(reason, "error") == 0)
+		g_set_error_literal(&run->outcome, AI_ERROR, AI_ERROR_CLI_EXECUTION,
+		                    "the ACP agent's turn failed and it did not say why");
 	else if (g_strcmp0(reason, "end_turn") == 0)
 		ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
 	else if (g_strcmp0(reason, "max_tokens") == 0)
@@ -1367,6 +2362,22 @@ acp_prompt_answered(AcpRun *run, JsonObject *obj, AiResponse *response, GPtrArra
 		ai_response_set_stop_reason(response, AI_STOP_REASON_END_TURN);
 		g_ptr_array_add(events, ai_event_new_status(notice));
 	}
+
+	/*
+	 * Kept only after a turn that ended properly and left nothing going:
+	 * a call still running, a file being read, work in the background.
+	 */
+	g_hash_table_iter_init(&iter, run->tools);
+	while (clean && g_hash_table_iter_next(&iter, NULL, &value))
+		clean = ((AcpTool *)value)->finished;
+	if (clean && run->outcome == NULL && run->fs_pending == 0 && !run->background &&
+	    !run->user_cancelled)
+		ai_cli_stream_turn_over(TRUE);
+	else
+		ai_cli_stream_release_process();
+	if (run->background)
+		g_ptr_array_add(events, ai_event_new_background_abandoned(
+			"the ACP agent still had work in the background; it ends with its process"));
 
 	ai_cli_steer_channel_settle(run->channel);
 	acp_run_arm(run, run->shutdown_timeout_ms);
@@ -1994,6 +3005,7 @@ acp_fs_done(GObject *source, GAsyncResult *result, gpointer user_data)
 	(void)user_data;
 
 	line = g_task_propagate_pointer(G_TASK(result), NULL);
+	job->run->fs_pending--;
 	/*
 	 * The run's context.  A run that finished or dropped its channel
 	 * has nobody left to answer.
@@ -2011,6 +3023,7 @@ acp_fs_schedule(AcpRun *run, JsonNode *id, gboolean is_write, JsonObject *params
 
 	job = g_new0(AcpFsJob, 1);
 	job->run = acp_run_ref(run);
+	run->fs_pending++;
 	job->root = g_strdup(run->root);
 	job->cwd = g_strdup(run->cwd);
 	job->path = g_strdup(ai_json_get_string(params, "path", NULL));
@@ -2033,6 +3046,429 @@ acp_fs_schedule(AcpRun *run, JsonNode *id, gboolean is_write, JsonObject *params
 	g_task_set_task_data(task, job, acp_fs_job_free);
 	g_task_run_in_thread(task, acp_fs_worker);
 	g_object_unref(task);
+}
+
+/* ================================================================
+ * Requests put to a person
+ * ================================================================ */
+
+typedef struct
+{
+	JsonNode *id;
+	gboolean  elicitation;
+} AcpAsk;
+
+static void
+acp_ask_free(gpointer data)
+{
+	AcpAsk *ask = data;
+
+	json_node_unref(ask->id);
+	g_free(ask);
+}
+
+/*
+ * acp_ask_reply:
+ *
+ * The agent's own option of the kind that was chosen, or its "cancelled".
+ * An answer wider than any option the agent has is given as the narrower
+ * one; a refusal with no option of its kind is "cancelled", which an
+ * agent must not read as approval.
+ */
+static gchar *
+acp_ask_reply(AiCliSteerChannel *channel, AiInteraction *interaction, gpointer data)
+{
+	AcpAsk *ask = data;
+	AiInteractionChoice choice = ai_interaction_get_choice(interaction);
+	gboolean answered = ai_interaction_get_state(interaction) == AI_INTERACTION_ANSWERED;
+	gboolean allowed = answered &&
+		(choice == AI_INTERACTION_CHOICE_ALLOW_ONCE ||
+		 choice == AI_INTERACTION_CHOICE_ALLOW_SESSION ||
+		 choice == AI_INTERACTION_CHOICE_ALLOW_ALWAYS);
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	const gchar *option = NULL;
+
+	(void)channel;
+	json_builder_begin_object(builder);
+	if (ask->elicitation)
+	{
+		JsonNode *form = ai_interaction_form_internal(interaction);
+
+		json_builder_set_member_name(builder, "action");
+		json_builder_add_string_value(builder,
+			allowed ? "accept" : answered ? "decline" : "cancel");
+		if (allowed && form != NULL)
+		{
+			json_builder_set_member_name(builder, "content");
+			json_builder_add_value(builder, json_node_copy(form));
+		}
+	}
+	else
+	{
+		if (allowed)
+		{
+			option = ai_interaction_option_id_internal(interaction, choice);
+			if (option == NULL)
+				option = ai_interaction_option_id_internal(interaction,
+					AI_INTERACTION_CHOICE_ALLOW_ONCE);
+		}
+		else if (answered)
+		{
+			option = ai_interaction_option_id_internal(interaction,
+				AI_INTERACTION_CHOICE_DENY);
+		}
+		json_builder_set_member_name(builder, "outcome");
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "outcome");
+		json_builder_add_string_value(builder, option != NULL ? "selected" : "cancelled");
+		if (option != NULL)
+		{
+			json_builder_set_member_name(builder, "optionId");
+			json_builder_add_string_value(builder, option);
+		}
+		json_builder_end_object(builder);
+	}
+	json_builder_end_object(builder);
+	return acp_result_line(ask->id, json_builder_get_root(builder));
+}
+
+/* The command a call would run: rawInput.command, a string or its words. */
+static gchar *
+acp_call_command(JsonObject *state)
+{
+	JsonObject *raw = ai_json_get_object(state, "rawInput");
+	const gchar *text = ai_json_get_string(raw, "command", ai_json_get_string(raw, "cmd", NULL));
+	JsonArray *words = ai_json_get_array(raw, "command");
+	GString *out;
+	guint i;
+
+	if (text != NULL)
+		return g_strdup(text);
+	if (words == NULL)
+		return NULL;
+	out = g_string_new(NULL);
+	for (i = 0; i < json_array_get_length(words); i++)
+	{
+		g_autofree gchar *quoted = g_shell_quote(ai_json_array_get_string(words, i, ""));
+
+		g_string_append_printf(out, "%s%s", i > 0 ? " " : "", quoted);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * acp_call_hidden_input:
+ *
+ * What a call is given, when that is more than its command says: a
+ * program's "args", another directory, an environment; or all of it, for a
+ * call that is no command.  The command alone would be read, allowed and
+ * remembered as the whole of it.
+ *
+ * Returns: (transfer full) (nullable): the input as JSON
+ */
+static gchar *
+acp_call_hidden_input(JsonObject *state)
+{
+	/* Words about the command, and how long it may take. */
+	static const gchar * const known[] = {
+		"command", "cmd", "description", "timeout", "timeout_ms", "timeoutMs", NULL
+	};
+	JsonNode *input = ai_json_get_node(state, "rawInput");
+	JsonObject *raw = ai_json_get_object(state, "rawInput");
+	g_autoptr(GList) names = raw != NULL ? json_object_get_members(raw) : NULL;
+	GList *l;
+
+	if (input == NULL)
+		return NULL;
+	for (l = names; l != NULL; l = l->next)
+		if (!g_strv_contains(known, l->data) && ai_json_get_node(raw, l->data) != NULL)
+			return json_to_string(input, TRUE);
+	/* Both spellings: only one of them is shown as the command. */
+	if (raw == NULL || (ai_json_get_node(raw, "command") != NULL) ==
+	                   (ai_json_get_node(raw, "cmd") != NULL))
+		return json_to_string(input, TRUE);
+	return NULL;
+}
+
+/* Adds @path to the list unless it is there. */
+static void
+acp_add_path(GString *paths, GHashTable *seen, const gchar *path)
+{
+	if (path != NULL && g_hash_table_add(seen, g_strdup(path)))
+		g_string_append_printf(paths, "%s%s", paths->len > 0 ? "\n" : "", path);
+}
+
+/* The files a call names, one a line, and what it would change in them. */
+static void
+acp_call_files(AiInteraction *interaction, JsonObject *state)
+{
+	JsonArray *locations = ai_json_get_array(state, "locations");
+	JsonArray *content = ai_json_get_array(state, "content");
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GString) paths = g_string_new(NULL);
+	g_autoptr(GString) diff = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; locations != NULL && i < json_array_get_length(locations); i++)
+		acp_add_path(paths, seen, ai_json_get_string(
+			ai_json_array_get_object(locations, i), "path", NULL));
+	for (i = 0; content != NULL && i < json_array_get_length(content); i++)
+	{
+		JsonObject *item = ai_json_array_get_object(content, i);
+		const gchar *path = ai_json_get_string(item, "path", "?");
+		const gchar *patch = ai_json_get_string(ai_json_get_object(item, "patch"), "text", NULL);
+		const gchar *sides[2];
+		guint side;
+
+		if (g_strcmp0(ai_json_get_string(item, "type", NULL), "diff") != 0)
+			continue;
+		/* Where it writes is a place it names, whatever it listed. */
+		acp_add_path(paths, seen, path);
+		g_string_append_printf(diff, "--- %s\n", path);
+		if (patch != NULL)
+		{
+			g_string_append_printf(diff, "%s\n", patch);
+			continue;
+		}
+		sides[0] = ai_json_get_string(item, "oldText", NULL);
+		sides[1] = ai_json_get_string(item, "newText", NULL);
+		for (side = 0; side < 2; side++)
+		{
+			g_auto(GStrv) lines = NULL;
+			guint j;
+
+			if (sides[side] == NULL || *sides[side] == '\0')
+				continue;
+			lines = g_strsplit(sides[side], "\n", -1);
+			for (j = 0; lines[j] != NULL; j++)
+				g_string_append_printf(diff, "%c%s\n", side == 0 ? '-' : '+', lines[j]);
+		}
+	}
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TARGET, paths->str);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DIFF, diff->str);
+}
+
+/* The agent's options, by kind; never by their place or their name. */
+static gboolean
+acp_ask_options(AiInteraction *interaction, JsonArray *options)
+{
+	static const struct
+	{
+		const gchar         *kind;
+		AiInteractionChoice  choice;
+		const gchar         *label;
+	} kinds[] = {
+		{ "allow_once", AI_INTERACTION_CHOICE_ALLOW_ONCE, "Allow once" },
+		{ "allow_always", AI_INTERACTION_CHOICE_ALLOW_ALWAYS, "Always allow" },
+		{ "reject_once", AI_INTERACTION_CHOICE_DENY, "Deny" },
+		{ "reject_always", AI_INTERACTION_CHOICE_DENY, "Deny" }
+	};
+	gboolean found = FALSE;
+	guint k;
+	guint i;
+
+	for (k = 0; k < G_N_ELEMENTS(kinds); k++)
+		for (i = 0; options != NULL && i < json_array_get_length(options); i++)
+		{
+			JsonObject *option = ai_json_array_get_object(options, i);
+			const gchar *id = ai_json_get_string(option, "optionId", NULL);
+
+			if (id == NULL ||
+			    g_strcmp0(ai_json_get_string(option, "kind", NULL), kinds[k].kind) != 0)
+				continue;
+			/* The agent's words: for "always" only it knows what it will remember. */
+			ai_interaction_add_option_internal(interaction, kinds[k].choice,
+				ai_json_get_string(option, "name", kinds[k].label), id);
+			found = TRUE;
+		}
+	/* An agent that offers no way to refuse can still be refused. */
+	if (found)
+		ai_interaction_add_option_internal(interaction, AI_INTERACTION_CHOICE_DENY,
+			"Deny", NULL);
+	return found;
+}
+
+/* session/request_permission */
+static AiInteraction *
+acp_ask_permission(AcpRun *run, JsonObject *params)
+{
+	JsonObject *subject = ai_json_get_object(params, "subject");
+	JsonObject *call = ai_json_get_object(subject != NULL ? subject : params, "toolCall");
+	const gchar *call_id = ai_json_get_string(call, "toolCallId",
+		ai_json_get_string(subject, "toolCallId", NULL));
+	AcpTool *known = call_id != NULL ? g_hash_table_lookup(run->tools, call_id) : NULL;
+	AcpTool merged = { NULL, FALSE, FALSE, NULL };
+	g_autoptr(JsonNode) state = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *command = NULL;
+	g_autofree gchar *hidden = NULL;
+	AiInteraction *interaction;
+	const gchar *kind;
+	const gchar *title;
+	gboolean bare_command = FALSE;
+	gboolean plan;
+	gboolean file;
+
+	/* What was said of the call before, with what the request adds. */
+	state = acp_copy_object(known != NULL ? known->state : call != NULL ? call : params);
+	merged.state = json_node_get_object(state);
+	if (known != NULL && call != NULL)
+	{
+		g_autoptr(GList) members = json_object_get_members(call);
+		GList *l;
+
+		for (l = members; l != NULL; l = l->next)
+			if (ai_json_get_node(call, l->data) != NULL)
+				json_object_set_member(merged.state, l->data,
+					json_node_copy(ai_json_get_node(call, l->data)));
+	}
+	kind = ai_json_get_string(merged.state, "kind", "other");
+	plan = g_str_equal(kind, "switch_mode");
+
+	interaction = ai_interaction_new_internal(plan ? AI_INTERACTION_PLAN
+	                                               : AI_INTERACTION_PERMISSION);
+	if (!acp_ask_options(interaction, ai_json_get_array(params, "options")))
+	{
+		g_object_unref(interaction);
+		return NULL;
+	}
+
+	title = ai_json_get_string(params, "title", ai_json_get_string(merged.state, "title", NULL));
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE, title);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DETAIL,
+		ai_json_get_string(params, "description", NULL));
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL_USE_ID, call_id);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_CWD,
+		ai_json_get_string(subject, "cwd", run->cwd));
+
+	if (g_strcmp0(ai_json_get_string(subject, "type", NULL), "command") == 0)
+	{
+		command = g_strdup(ai_json_get_string(subject, "command", NULL));
+		name = g_strdup("acp_execute");
+		bare_command = TRUE;
+	}
+	else
+	{
+		command = plan ? NULL : acp_call_command(merged.state);
+		name = acp_tool_name(&merged);
+	}
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL, name);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_COMMAND, command);
+	if (plan)
+	{
+		g_autofree gchar *text = acp_tool_output(run, &merged, FALSE);
+		g_autoptr(AiPlan) made = ai_plan_new(call_id, text, TRUE);
+
+		ai_interaction_set_plan_internal(interaction, made);
+		/* A yes leaves it in another mode than it was started in: the
+		 * next turn starts a process, and sets the mode it was told. */
+		ai_cli_stream_release_process();
+		return interaction;
+	}
+	acp_call_files(interaction, merged.state);
+
+	/*
+	 * Remembering is for what was shown whole: a command, or one file a
+	 * file tool names.  Any other call is a title the agent chose.
+	 */
+	file = g_str_equal(kind, "read") || g_str_equal(kind, "edit") || g_str_equal(kind, "delete");
+	if (command == NULL && !file)
+		ai_interaction_set_unrepeatable_internal(interaction);
+	hidden = bare_command ? NULL : acp_call_hidden_input(merged.state);
+	/* A change that is shown as a diff has been shown. */
+	if (hidden != NULL && (command != NULL || ai_interaction_get_diff(interaction) == NULL))
+	{
+		const gchar *about = ai_json_get_string(params, "description", NULL);
+		g_autofree gchar *whole = g_strconcat(about != NULL ? about : "",
+			about != NULL ? "\n\n" : "", "What it is given:\n", hidden, NULL);
+
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DETAIL, whole);
+		if (!file || command != NULL)
+			ai_interaction_set_unrepeatable_internal(interaction);
+	}
+	return interaction;
+}
+
+/* elicitation/create: a form to fill in, or a page to open. */
+static AiInteraction *
+acp_ask_elicitation(JsonObject *params)
+{
+	const gchar *mode = ai_json_get_string(params, "mode", "");
+	const gchar *url = ai_json_get_string(params, "url", NULL);
+	JsonNode *schema = ai_json_get_node(params, "requestedSchema");
+	gboolean page = g_str_equal(mode, "url");
+	AiInteraction *interaction;
+
+	if ((page && url == NULL) ||
+	    (!page && (!g_str_equal(mode, "form") || schema == NULL ||
+	               !JSON_NODE_HOLDS_OBJECT(schema))))
+		return NULL;
+	interaction = ai_interaction_new_internal(AI_INTERACTION_ELICITATION);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE,
+		page ? "The agent wants you to open a page" : "The agent asks for some details");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DETAIL,
+		ai_json_get_string(params, "message", NULL));
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL_USE_ID,
+		ai_json_get_string(params, "toolCallId", NULL));
+	if (page)
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_URL, url);
+	else
+		ai_interaction_set_schema_internal(interaction, schema);
+	return interaction;
+}
+
+/* Returns: %FALSE when it is not one to show, and is answered headless. */
+static gboolean
+acp_ask(AcpRun *run, JsonObject *obj)
+{
+	JsonNode *id = ai_json_get_node(obj, "id");
+	const gchar *method = ai_json_get_string(obj, "method", "");
+	JsonObject *params = ai_json_get_object(obj, "params");
+	const gchar *session = ai_json_get_string(params, "sessionId", NULL);
+	g_autofree gchar *key = NULL;
+	AiInteraction *interaction = NULL;
+	AcpAsk *ask;
+
+	if (params == NULL || id == NULL)
+		return FALSE;
+	if (g_str_equal(method, "session/request_permission"))
+		interaction = acp_ask_permission(run, params);
+	else if (g_str_equal(method, "elicitation/create"))
+		interaction = acp_ask_elicitation(params);
+	if (interaction == NULL)
+		return FALSE;
+
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_SOURCE, "acp");
+	if (session != NULL && g_strcmp0(session, run->session_id) != 0)
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_AGENT,
+			g_hash_table_lookup(run->children, session));
+	ask = g_new0(AcpAsk, 1);
+	ask->id = json_node_copy(id);
+	ask->elicitation = g_str_equal(method, "elicitation/create");
+	key = json_to_string(id, FALSE);
+	ai_cli_steer_channel_ask(run->channel, interaction, key, acp_ask_reply, ask, acp_ask_free);
+	return TRUE;
+}
+
+static gboolean
+acp_can_ask(AiInteractive *interactive, AiInteractionKind kind)
+{
+	(void)kind;
+	return !AI_ACP_CLIENT(interactive)->skip_permissions;
+}
+
+static const gchar *
+acp_ask_refusal(AiInteractive *interactive)
+{
+	(void)interactive;
+	return "Everything is allowed, so the agent is asked nothing.";
+}
+
+static void
+interactive_init(AiInteractiveInterface *iface)
+{
+	iface->can_ask = acp_can_ask;
+	iface->refusal = acp_ask_refusal;
 }
 
 /*
@@ -2058,6 +3494,7 @@ acp_answer_request(AcpRun *run, JsonObject *obj, GPtrArray *events)
 	gboolean served;
 
 	served = g_str_equal(method, "session/request_permission") ||
+	         (g_str_equal(method, "elicitation/create") && run->asks) ||
 	         (g_str_equal(method, "fs/read_text_file") && run->client_fs) ||
 	         (g_str_equal(method, "fs/write_text_file") && run->fs_write);
 	if (!served)
@@ -2066,9 +3503,20 @@ acp_answer_request(AcpRun *run, JsonObject *obj, GPtrArray *events)
 
 		line = acp_error_line(id, ACP_ERROR_METHOD_NOT_FOUND, why);
 	}
-	else if (session != NULL && g_strcmp0(session, run->session_id) != 0)
+	else if (session != NULL && g_strcmp0(session, run->session_id) != 0 &&
+	         !(run->asks && g_hash_table_contains(run->children, session)))
 	{
 		line = acp_error_line(id, ACP_ERROR_INVALID_PARAMS, "unknown sessionId");
+	}
+	else if (run->asks && !run->cancel_sent && ai_cli_steer_channel_can_ask(run->channel) &&
+	         acp_ask(run, obj))
+	{
+		return;
+	}
+	else if (g_str_equal(method, "elicitation/create"))
+	{
+		line = acp_error_line(id, ACP_ERROR_INVALID_PARAMS,
+		                      "this elicitation cannot be shown");
 	}
 	else if (g_str_equal(method, "session/request_permission"))
 	{
@@ -2108,7 +3556,7 @@ acp_handle_response(AiAcpClient *self, AcpRun *run, JsonObject *obj,
 				acp_failure(failure, "initialize", error);
 				return FALSE;
 			}
-			return acp_initialized(run, ai_json_get_object(obj, "result"), events, error);
+			return acp_initialized(self, run, ai_json_get_object(obj, "result"), events, error);
 
 		case ACP_RPC_SESSION:
 		case ACP_RPC_SESSION_NEW:
@@ -2118,10 +3566,75 @@ acp_handle_response(AiAcpClient *self, AcpRun *run, JsonObject *obj,
 			acp_prompt_answered(run, obj, response, events);
 			return TRUE;
 
+		case ACP_RPC_AUTH:
+		{
+			g_autofree gchar *line = NULL;
+
+			if (failure != NULL)
+			{
+				acp_failure(failure, "the sign-in", error);
+				return FALSE;
+			}
+			line = acp_session_line(run, run->resumed, ACP_RPC_SESSION, events);
+			ai_cli_steer_channel_write(run->channel, line);
+			return TRUE;
+		}
+
 		default:
+			if (id == run->setting_id && id >= ACP_RPC_SETTING && !run->prompt_sent)
+				return acp_setting_answered(self, run, obj, response, events, error);
 			/* Nothing else was asked. */
 			return TRUE;
 	}
+}
+
+/*
+ * acp_kept_answered:
+ *
+ * A line from an agent kept from the last turn, before it has answered
+ * this turn's first request: left over, unless it is that answer.  A
+ * request among them is refused so it does not wait for ever.  The run
+ * stays in pending_run, where a fresh start would look for it.
+ */
+static gboolean
+acp_kept_answered(AiCliSteerChannel *channel, const gchar *line)
+{
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *refusal = NULL;
+	JsonObject *obj;
+	JsonNode *id;
+
+	if (!json_parser_load_from_data(parser, line, -1, NULL) ||
+	    (obj = ai_json_root_object(parser)) == NULL)
+		return FALSE;
+	id = ai_json_get_node(obj, "id");
+	if (id == NULL)
+		return FALSE;
+	if (ai_json_get_string(obj, "method", NULL) == NULL)
+		return ai_json_get_int(obj, "id", -1) == ACP_RPC_WARM;
+	refusal = acp_error_line(id, ACP_ERROR_CANCELLED, "that turn is over");
+	ai_cli_steer_channel_write(channel, refusal);
+	return FALSE;
+}
+
+/* A kept agent is there with the session open: settings, then the prompt. */
+static gboolean
+acp_warm_started(AiAcpClient *self, AcpRun *run, AiResponse *response, GPtrArray *events,
+                 GError **error)
+{
+	ai_cli_stream_prompt_taken();
+	run->version = self->kept_version;
+	run->image_ok = self->kept_image_ok;
+	if (run->version == 2)
+		run->client_fs = run->fs_write = FALSE;
+	run->session_id = g_strdup(ai_cli_client_get_session_id(AI_CLI_CLIENT(self)));
+	run->resumed = TRUE;
+	if (run->user_cancelled)
+	{
+		acp_run_arm(run, 0);
+		return TRUE;
+	}
+	return acp_next_setting(self, run, response, events, error);
 }
 
 /*
@@ -2165,6 +3678,8 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
 		return FALSE;
 	}
 	run = ai_cli_steer_channel_get_data(channel);
+	if (run == NULL && ai_cli_stream_is_stale() && !acp_kept_answered(channel, line))
+		return TRUE;
 	if (run == NULL)
 	{
 		run = g_steal_pointer(&self->pending_run);
@@ -2178,6 +3693,8 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
 		run->response = g_object_ref(response);
 		/* pending_run's reference becomes the channel's. */
 		ai_cli_steer_channel_set_data(channel, run, acp_run_detach);
+		if (ai_cli_client_warm_internal(client))
+			return acp_warm_started(self, run, response, events, error);
 	}
 
 	if (!json_parser_load_from_data(parser, line, -1, NULL) ||
@@ -2197,8 +3714,16 @@ parse_events(AiCliClient *client, const gchar *line, AiResponse *response,
 	}
 	if (method != NULL)
 	{
+		if (g_str_equal(method, "$/cancel_request"))
+		{
+			/* Taken back: the request is still owed its "cancelled". */
+			JsonNode *request = ai_json_get_node(ai_json_get_object(obj, "params"), "requestId");
+			g_autofree gchar *key = request != NULL ? json_to_string(request, FALSE) : NULL;
+
+			ai_cli_steer_channel_cancel_ask(channel, key);
+		}
 		if (g_str_equal(method, "session/update"))
-			acp_session_update(run, ai_json_get_object(obj, "params"), response, events);
+			acp_session_update(self, run, ai_json_get_object(obj, "params"), response, events);
 		return TRUE;
 	}
 	if (has_id)
@@ -2268,6 +3793,8 @@ acp_run_cancel(gpointer user_data)
 	line = acp_request_line(-1, "session/cancel", params);
 	ai_cli_steer_channel_write(run->channel, line);
 	run->cancel_sent = TRUE;
+	/* Pending permissions must be answered "cancelled" now (prompt-turn). */
+	ai_cli_steer_channel_cancel_asks(run->channel);
 	acp_run_arm(run, run->shutdown_timeout_ms);
 	return G_SOURCE_REMOVE;
 }
@@ -2342,6 +3869,12 @@ on_stream_done(GObject *source, GAsyncResult *result, gpointer user_data)
 			return;
 		}
 		g_task_return_pointer(task, g_object_ref(run->response), g_object_unref);
+		return;
+	}
+	if (run->auth_declined)
+	{
+		g_task_return_new_error(task, AI_ERROR, AI_ERROR_INVALID_API_KEY,
+		                        "the ACP agent needs a sign-in, and none was chosen");
 		return;
 	}
 	if (error != NULL)
@@ -2791,6 +4324,27 @@ get_property(GObject *object, guint id, GValue *value, GParamSpec *pspec)
 		case PROP_SHUTDOWN_TIMEOUT_MS:
 			g_value_set_uint(value, self->shutdown_timeout_ms);
 			break;
+		case PROP_PROTOCOL_VERSION:
+			g_value_set_uint(value, self->protocol_version);
+			break;
+		case PROP_SESSION_MODE:
+			g_value_set_string(value, self->session_mode);
+			break;
+		case PROP_CONFIG_OPTIONS:
+			g_value_set_string(value, self->config_options);
+			break;
+		case PROP_AUTH_METHOD:
+			g_value_set_string(value, self->auth_method);
+			break;
+		case PROP_TERMINAL_AUTH:
+			g_value_set_boolean(value, self->terminal_auth);
+			break;
+		case PROP_KEEP_PROCESS:
+			g_value_set_boolean(value, self->keep_process);
+			break;
+		case PROP_KEEP_PROCESS_IDLE_MS:
+			g_value_set_uint(value, self->keep_process_idle_ms);
+			break;
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 	}
@@ -2816,6 +4370,32 @@ set_property(GObject *object, guint id, const GValue *value, GParamSpec *pspec)
 		case PROP_SHUTDOWN_TIMEOUT_MS:
 			self->shutdown_timeout_ms = g_value_get_uint(value);
 			break;
+		case PROP_PROTOCOL_VERSION:
+			self->protocol_version = g_value_get_uint(value);
+			break;
+		case PROP_SESSION_MODE:
+			g_free(self->session_mode);
+			self->session_mode = g_value_dup_string(value);
+			break;
+		case PROP_CONFIG_OPTIONS:
+			g_free(self->config_options);
+			self->config_options = g_value_dup_string(value);
+			break;
+		case PROP_AUTH_METHOD:
+			g_free(self->auth_method);
+			self->auth_method = g_value_dup_string(value);
+			break;
+		case PROP_TERMINAL_AUTH:
+			self->terminal_auth = g_value_get_boolean(value);
+			break;
+		case PROP_KEEP_PROCESS:
+			self->keep_process = g_value_get_boolean(value);
+			if (!self->keep_process)
+				ai_cli_client_keep_process(AI_CLI_CLIENT(self), NULL, 0);
+			break;
+		case PROP_KEEP_PROCESS_IDLE_MS:
+			self->keep_process_idle_ms = g_value_get_uint(value);
+			break;
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 	}
@@ -2827,12 +4407,23 @@ finalize(GObject *object)
 	AiAcpClient *self = AI_ACP_CLIENT(object);
 
 	g_free(self->command);
+	g_free(self->session_mode);
+	g_free(self->config_options);
+	g_free(self->auth_method);
+	g_clear_pointer(&self->offered, json_node_unref);
 	g_free(self->turn_system_prompt);
 	g_clear_pointer(&self->mcp_servers, json_node_unref);
 	g_clear_pointer(&self->mcp_skipped, g_ptr_array_unref);
 	g_clear_pointer(&self->pending_run, acp_run_unref);
 	G_OBJECT_CLASS(ai_acp_client_parent_class)->finalize(object);
 }
+
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow acp_modes[] = {
+	{ AI_PERMISSION_MODE_SUPERVISED, FALSE, NULL, NULL },
+	{ AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+	{ AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
 
 static void
 ai_acp_client_class_init(AiAcpClientClass *klass)
@@ -2844,6 +4435,8 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	object_class->set_property = set_property;
 	object_class->finalize = finalize;
 
+	ai_cli_client_class_set_modes(cli, acp_modes, NULL,
+		"each ACP agent has modes of its own; pick one of them with session-mode.");
 	cli->get_executable_path = get_executable;
 	cli->build_argv = build_argv;
 	/*
@@ -2933,6 +4526,108 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 		0, G_MAXUINT, ACP_SHUTDOWN_TIMEOUT_MS_DEFAULT,
 		G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+	/**
+	 * AiAcpClient:protocol-version:
+	 *
+	 * The protocol version `initialize` asks for.  1 is the default.  2
+	 * is a preview that its authors have not frozen; an agent that only
+	 * speaks 1 answers so and the turn goes on in 1, but without the
+	 * file requests #AiAcpClient:client-fs serves, which v2 has no place
+	 * for.
+	 *
+	 * Since: 0.33.0
+	 */
+	properties[PROP_PROTOCOL_VERSION] = g_param_spec_uint("protocol-version",
+		"Protocol Version", "The ACP version to ask for (1, or the preview 2)",
+		1, 2, AI_ACP_PROTOCOL_VERSION,
+		G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiAcpClient:session-mode:
+	 *
+	 * The agent's own mode to run turns in, by the id it gives it ("ask",
+	 * "plan", ...); ai_acp_client_dup_session_settings() lists them.  An
+	 * agent that does not have it fails the turn before the prompt is
+	 * sent: a mode is often there to hold it back.
+	 *
+	 * Since: 0.33.0
+	 */
+	properties[PROP_SESSION_MODE] = g_param_spec_string("session-mode",
+		"Session Mode", "The agent's own mode to run turns in",
+		NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiAcpClient:config-options:
+	 *
+	 * The agent's session options to set, as "id=value,id=value", in
+	 * order; "true" and "false" for a boolean one.  A category name
+	 * ("model", "thought_level") stands for the option of that category.
+	 * One the agent does not take fails the turn before the prompt.
+	 *
+	 * Since: 0.33.0
+	 */
+	properties[PROP_CONFIG_OPTIONS] = g_param_spec_string("config-options",
+		"Config Options", "The agent's session options to set (id=value,...)",
+		NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiAcpClient:auth-method:
+	 *
+	 * Which of the agent's advertised sign-in methods to use when it
+	 * refuses to open a session without one.  Unset, a handler of
+	 * #AiInteractive::interaction is asked; with none, the turn fails as
+	 * signed out.  Nothing is ever signed in unasked.
+	 *
+	 * Since: 0.33.0
+	 */
+	properties[PROP_AUTH_METHOD] = g_param_spec_string("auth-method",
+		"Auth Method", "The agent's sign-in method to use when it asks for one",
+		NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiAcpClient:terminal-auth:
+	 *
+	 * Whether the agent is told that a person can be given a terminal to
+	 * sign in with.  Only then may it name a way that is a program to run
+	 * (ACP's `terminal` sign-in methods).  Nothing here runs one: a host
+	 * that sets this shows what ai_acp_client_get_terminal_login() gives
+	 * when a turn ends as %AI_ERROR_INVALID_API_KEY, and runs it after a
+	 * yes.  Leave it off for an agent on another machine.
+	 *
+	 * Since: 0.33.0
+	 */
+	properties[PROP_TERMINAL_AUTH] = g_param_spec_boolean("terminal-auth",
+		"Terminal Auth", "Whether the host can run a sign-in in a terminal",
+		FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiAcpClient:keep-process:
+	 *
+	 * Whether the agent stays running between turns with its session
+	 * open.  As #AiCodexCliClient:keep-process: used only when nothing it
+	 * was started with has changed, asked whether it is there before the
+	 * prompt goes in, and not kept after a turn that failed or left
+	 * something running.  Off by default.
+	 *
+	 * Since: 0.33.0
+	 */
+	properties[PROP_KEEP_PROCESS] = g_param_spec_boolean("keep-process",
+		"Keep Process", "Keep the agent running between turns",
+		FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiAcpClient:keep-process-idle-ms:
+	 *
+	 * How long a kept agent waits for another turn, in milliseconds; 0 is
+	 * no limit.
+	 *
+	 * Since: 0.33.0
+	 */
+	properties[PROP_KEEP_PROCESS_IDLE_MS] = g_param_spec_uint("keep-process-idle-ms",
+		"Keep Process Idle (ms)", "How long a kept agent waits for another turn",
+		0, G_MAXINT, ACP_KEEP_PROCESS_IDLE_MS,
+		G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	g_object_class_install_properties(object_class, N_PROPS, properties);
 }
 
@@ -2942,6 +4637,8 @@ ai_acp_client_init(AiAcpClient *self)
 	ai_cli_client_set_model(AI_CLI_CLIENT(self), AI_ACP_MODEL_DEFAULT);
 	self->client_fs = TRUE;
 	self->shutdown_timeout_ms = ACP_SHUTDOWN_TIMEOUT_MS_DEFAULT;
+	self->protocol_version = AI_ACP_PROTOCOL_VERSION;
+	self->keep_process_idle_ms = ACP_KEEP_PROCESS_IDLE_MS;
 	/* The protocol answers requests mid-turn: stdin stays open. */
 	ai_cli_steer_set_protocol_input(AI_CLI_CLIENT(self), TRUE);
 }
@@ -3241,4 +4938,140 @@ ai_acp_client_set_shutdown_timeout_ms(AiAcpClient *self, guint timeout_ms)
 {
 	g_return_if_fail(AI_IS_ACP_CLIENT(self));
 	g_object_set(self, "shutdown-timeout-ms", timeout_ms, NULL);
+}
+
+/**
+ * ai_acp_client_dup_session_settings:
+ * @self: an #AiAcpClient
+ *
+ * What the agent said, the last time it opened a session, that a person
+ * could choose from: a JSON object with its `modes` (SessionModeState),
+ * `configOptions` and `authMethods`, each as the protocol gives it and
+ * only when the agent has any.  For a menu of #AiAcpClient:session-mode,
+ * #AiAcpClient:config-options and #AiAcpClient:auth-method.
+ *
+ * Returns: (transfer full) (nullable): the JSON, or %NULL before the
+ *   first session
+ *
+ * Since: 0.33.0
+ */
+gchar *
+ai_acp_client_dup_session_settings(AiAcpClient *self)
+{
+	g_return_val_if_fail(AI_IS_ACP_CLIENT(self), NULL);
+
+	return self->offered != NULL ? json_to_string(self->offered, FALSE) : NULL;
+}
+
+/**
+ * ai_acp_client_get_terminal_login:
+ * @self: an #AiAcpClient
+ * @index_: which one
+ * @out_name: (out) (optional) (transfer full): what the agent calls it
+ * @out_argv: (out) (optional) (transfer full) (array zero-terminated=1): the
+ *   program and its arguments
+ * @out_environ: (out) (optional) (transfer full) (array zero-terminated=1):
+ *   the whole environment to run it in, as `NAME=VALUE`
+ *
+ * A way to sign in that is a program for a person to run, as the agent
+ * named it in the last turn: the agent's own program, started as it always
+ * is, with the arguments and variables the method adds.  An agent cannot
+ * name another program.  Show the command, and run it in a terminal after a
+ * yes.  It ending with status 0 is a success, and the next turn finds the
+ * login.  The environment can hold keys: never show it, and never put it in
+ * a command line.
+ *
+ * Needs #AiAcpClient:terminal-auth, and a turn that got as far as asking.
+ *
+ * Returns: %FALSE when there is no such method
+ *
+ * Since: 0.33.0
+ */
+gboolean
+ai_acp_client_get_terminal_login(AiAcpClient *self, guint index_, gchar **out_name,
+                                 gchar ***out_argv, gchar ***out_environ)
+{
+	AiCliClient *cli;
+	JsonArray *methods;
+	JsonObject *method = NULL;
+	JsonArray *args;
+	g_auto(GStrv) base = NULL;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_ACP_CLIENT(self), FALSE);
+
+	cli = AI_CLI_CLIENT(self);
+	methods = self->terminal_auth ? acp_offered_array(self, "authMethods") : NULL;
+	for (i = 0; methods != NULL && i < json_array_get_length(methods); i++)
+	{
+		JsonObject *each = ai_json_array_get_object(methods, i);
+
+		if (acp_auth_id(each) == NULL || !g_str_equal(ai_json_get_string(each, "type", "agent"), "terminal"))
+			continue;
+		if (index_-- == 0)
+		{
+			method = each;
+			break;
+		}
+	}
+	if (method == NULL || (base = acp_parse_command(self, NULL)) == NULL)
+		return FALSE;
+
+	if (out_name != NULL)
+		*out_name = g_strdup(ai_json_get_string(method, "name", acp_auth_id(method)));
+	if (out_argv != NULL)
+	{
+		GPtrArray *argv = g_ptr_array_new();
+
+		for (i = 0; base[i] != NULL; i++)
+			g_ptr_array_add(argv, g_strdup(base[i]));
+		args = ai_json_get_array(method, "args");
+		for (i = 0; args != NULL && i < json_array_get_length(args); i++)
+		{
+			const gchar *word = ai_json_array_get_string(args, i, NULL);
+
+			if (word != NULL)
+				g_ptr_array_add(argv, g_strdup(word));
+		}
+		g_ptr_array_add(argv, NULL);
+		*out_argv = (gchar **)g_ptr_array_free(argv, FALSE);
+	}
+	if (out_environ != NULL)
+	{
+		const gchar * const *given = ai_cli_client_get_base_environ(cli);
+		gchar **environ_ = given != NULL ? g_strdupv((gchar **)given) : g_get_environ();
+		JsonObject *extra = ai_json_get_object(method, "env");
+		JsonArray *list = ai_json_get_array(method, "env");
+		GHashTableIter iter;
+		gpointer name, value;
+
+		g_hash_table_iter_init(&iter, ai_cli_client_get_environment(cli));
+		while (g_hash_table_iter_next(&iter, &name, &value))
+			environ_ = g_environ_setenv(environ_, name, value, TRUE);
+		/* An object in v1, name and value pairs in v2. */
+		if (extra != NULL)
+		{
+			g_autoptr(GList) names = json_object_get_members(extra);
+			GList *l;
+
+			for (l = names; l != NULL; l = l->next)
+			{
+				const gchar *text = ai_json_get_string(extra, l->data, NULL);
+
+				if (text != NULL && *(const gchar *)l->data != '\0' && strchr(l->data, '=') == NULL)
+					environ_ = g_environ_setenv(environ_, l->data, text, TRUE);
+			}
+		}
+		for (i = 0; list != NULL && i < json_array_get_length(list); i++)
+		{
+			JsonObject *pair = ai_json_array_get_object(list, i);
+			const gchar *key = ai_json_get_string(pair, "name", NULL);
+			const gchar *text = ai_json_get_string(pair, "value", NULL);
+
+			if (key != NULL && text != NULL && *key != '\0' && strchr(key, '=') == NULL)
+				environ_ = g_environ_setenv(environ_, key, text, TRUE);
+		}
+		*out_environ = environ_;
+	}
+	return TRUE;
 }

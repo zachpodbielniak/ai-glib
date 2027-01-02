@@ -5,7 +5,7 @@ ai-glib provides a unified interface to multiple AI providers through the =AiPro
 *** HTTP API Providers
 | Provider                   | Client Class     | Environment Variable                    | Default Model            |
 |----------------------------+------------------+-----------------------------------------+--------------------------|
-| [[file:claude.org][Claude]] | =AiClaudeClient= | =ANTHROPIC_API_KEY= or =CLAUDE_API_KEY= | claude-sonnet-5          |
+| [[file:claude.org][Claude]] | =AiClaudeClient= | =ANTHROPIC_API_KEY= or =CLAUDE_API_KEY= | claude-sonnet-5-6        |
 | [[file:openai.org][OpenAI]] | =AiOpenAIClient= | =OPENAI_API_KEY=                        | gpt-5.5                  |
 | [[file:gemini.org][Gemini]] | =AiGeminiClient= | =GEMINI_API_KEY=                        | gemini-3.5-flash         |
 | [[file:grok.org][Grok]]     | =AiGrokClient=   | =XAI_API_KEY= or =GROK_API_KEY=         | grok-4.7                 |
@@ -27,12 +27,16 @@ These implement =AiMediaGenerator= rather than =AiProvider=: no chat, a queued j
 |--------------------------------------------------+----------------------+-------------------------------+------------------------------------|
 | [[file:claude-code.org][Claude Code]]             | =AiClaudeCodeClient= | =CLAUDE_CODE_PATH= (optional) | sonnet                             |
 | [[file:claude-code-tmux.org][Claude Code (tmux)]] | =AiClaudeTmuxClient= | =CLAUDE_CODE_PATH= (optional) | sonnet                             |
-| [[file:opencode.org][OpenCode]]                   | =AiOpenCodeClient=   | =OPENCODE_PATH= (optional)    | anthropic/claude-sonnet-5          |
+| [[file:opencode.org][OpenCode]]                   | =AiOpenCodeClient=   | =OPENCODE_PATH= (optional)    | anthropic/claude-sonnet-5-6        |
 | [[file:grok-build.org][Grok Build]]              | =AiGrokBuildClient=  | =GROK_PATH= (optional)        | grok-4.7                           |
 | [[file:antigravity.org][Antigravity]]            | =AiAntigravityClient= | =AGY_PATH= (optional)        | gemini-4-neon-high              |
 | [[file:cursor.org][Cursor]]                  | =AiCursorClient=      | =CURSOR_AGENT_PATH= / =CURSOR_PATH= | auto                          |
 | [[file:codex-cli.org][Codex CLI]]                | =AiCodexCliClient=    | =CODEX_PATH= (optional)       | gpt-6-astra                        |
+| [[file:pi.org][Pi]]                           | =AiPiClient=          | =PI_PATH= (optional)          | default (Pi's own)                 |
 | [[file:acp.org][ACP agent]]                   | =AiAcpClient=         | =AI_ACP_COMMAND= (or =command=) | default (the agent's own)        |
+| [[file:acp-presets.org][Copilot, Kiro, Muse Code, fx]] | =AiAcpClient=  | none                          | default (the agent's own)          |
+
+A preset has a name (=copilot=, =kiro=, =muse-code=, =fx=) and no =AiProviderType=: its type is =AI_PROVIDER_ACP=. Work with names and both kinds are the same: =ai_provider_factory_list_names()=, =ai_provider_factory_resolve_name()=, =ai_provider_factory_new_with_model()= and, for what to store, =ai_provider_factory_dup_name()=. Which of them are installed and signed in is [[file:../provider-health.org][provider health]]; what their models can take is [[file:../models.org][the model catalog]].
 
 The two Claude Code variants drive the same =claude= CLI but differ in billing path: =AiClaudeCodeClient= uses =claude --print= (Agent SDK credits), while =AiClaudeTmuxClient= runs the interactive TUI inside an ephemeral tmux session and consumes the user's normal subscription budget. See [[file:claude-code-tmux.org]] for details.
 

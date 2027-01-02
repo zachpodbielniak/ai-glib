@@ -1,0 +1,18 @@
+# claude, constructed
+
+## events of turn 1
+stream-start
+text-delta "Hel"
+
+## response of turn 1
+error ai-glib-error-quark:10 "Server error (HTTP 529): Overloaded"
+
+## sent
+POST /v1/messages {"model":"claude-sonnet-5","max_tokens":1024,"messages":[{"role":"user","content":[{"type":"text","text":"Say hello","cache_control":{"type":"ephemeral"}}]}],"stream":true}
+
+## transcript
+> Say hello
+
+Hel
+
+✖ Server error (HTTP 529): Overloaded

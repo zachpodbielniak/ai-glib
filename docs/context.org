@@ -1,0 +1,143 @@
+#+title: The context window
+#+description: How full it is, making room in it, taking turns back, putting a saved conversation back, and what happens at a usage limit
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+Everything here is on =AiConversation=, so ai-tui, ai-gui and an application of your own do and say the same. Since 0.33.0.
+
+* How full it is
+=ai_conversation_get_context_meter()= is an =AiContextMeter=: the tokens in use, the window, and where each number came from.
+
+#+begin_src c
+AiContextMeter *meter = ai_conversation_get_context_meter(conversation);
+
+g_signal_connect(meter, "changed", G_CALLBACK(redraw), app);
+
+g_autofree gchar *line = ai_context_meter_dup_text(meter);         /* "42k of 200k tokens (21%)" */
+g_autofree gchar *status = ai_context_meter_dup_short_text(meter); /* "21%", "~21%", or NULL */
+g_autofree gchar *details = ai_context_meter_dup_details(meter);   /* for a tooltip or /context */
+#+end_src
+
+- *Unknown is unknown.* A number nobody gave is -1, the share is -1, the level is =AI_CONTEXT_UNKNOWN= and the line says so. It is never 0.
+- *An estimate says "about".* It is four bytes a token over the history, the system prompt and the tools.
+- *Levels*: near from 75% or from the compaction mark, full from 90%.
+- The window comes from the provider when it says one, and from =AiModelCatalog= otherwise. Give the conversation the catalog your program refreshes with =ai_conversation_set_model_catalog()=; without one it uses the table ai-glib ships with. =ai_context_meter_set_window(meter, n, AI_CONTEXT_SOURCE_HOST)= overrules both, which a local model with a smaller =num_ctx= needs.
+
+** Which number is the context
+The context is what the last request held and what came back. It is not what a turn used: a turn that called tools made several requests, each with nearly all of the conversation in it.
+
+| Provider | In the context now | From |
+|----------+--------------------+------|
+| =claude= | =input_tokens= + =cache_read_input_tokens= + =cache_creation_input_tokens= + =output_tokens= | [[https://platform.claude.com/docs/en/build-with-claude/prompt-caching][Prompt caching]]: =input_tokens= leaves out what the cache holds |
+| =openai=, =grok= | =prompt_tokens= + =completion_tokens= | [[https://platform.openai.com/docs/guides/prompt-caching][Prompt caching]]: =cached_tokens= is a part of =prompt_tokens= |
+| =gemini= | =promptTokenCount= + =candidatesTokenCount= | [[https://ai.google.dev/api/generate-content#UsageMetadata][UsageMetadata]] |
+| =ollama= | =prompt_eval_count= + =eval_count= | its API reference |
+| =claude-code= | the same as =claude=, of the turn's last message; a result line has the sum | the =message.usage= of its stream |
+| =codex-cli=, app-server | =tokenUsage.last=, and =modelContextWindow= | its protocol |
+| =acp= | =used= and =size= of =usage_update= | [[https://agentclientprotocol.com/protocol/v1/schema][the protocol's schema]] |
+| the other wrapped CLIs, and =codex exec= | input + output, only of a turn that called no tool | a turn's sum says nothing otherwise |
+
+After a turn that does not say, an API conversation is estimated, and a wrapped program's number goes on from the one before, as an estimate. Without one before it stays unknown: what such a program adds to a prompt is not visible here. =ai_usage_get_context_tokens()= and =_get_context_window()= carry what a provider says itself; a new one that knows should call =ai_usage_set_context()=.
+
+* Prompt caching for Claude
+=AiClaudeClient= marks two places in every request with =cache_control=: the end of the tools and the system prompt, and the end of the conversation. The next turn then reads what the last one wrote at a tenth of the price. =cache-lifetime= is 300 seconds by default, 3600 for the hour, and 0 to send no marks, for a server that speaks this protocol and refuses them. A prompt under the model's minimum is not cached, and that is no error. The counts arrive in =ai_usage_get_cache_read_tokens()= and =_get_cache_write_tokens()=.
+
+* Making room
+#+begin_src c
+ai_conversation_compact_async(conversation, "keep the file names", NULL, on_compacted, app);
+
+/* in on_compacted */
+if (ai_conversation_compact_finish(conversation, result, &message, &error))
+	app_toast(app, message);
+#+end_src
+
+=ai_conversation_get_compact_method()= says how it would be done, or why it cannot:
+
+- *Native*, for =claude-code=: its own =/compact=, which its [[https://code.claude.com/docs/en/agent-sdk/slash-commands][SDK documentation]] says works without a terminal. It runs in a fork of the session, so the one before stays whole on disk. A claude that had nothing to compact says so, and that is an error here.
+- *A summary*, for every other provider. The model is sent the conversation exactly as a turn would send it, with the request for a summary at the end, so what the provider has cached is used. A wrapped program then starts a new session from the summary: it loses what it remembered and did not write down, which is why this is not done to it unless somebody asks.
+
+What a summary leaves:
+
+- the system prompt, which was never part of the history;
+- the newest =compact-keep-turns= turns (2) word for word. A turn is a person's message and everything up to the next one, so a tool call is never parted from its result. When those turns alone fill half the window, fewer are kept;
+- the linked work, the todo list and =pinned-facts=, whether the model wrote them down or not;
+- the transcript, whole, with a line that says what was done.
+
+The conversation is busy meanwhile and =ai_conversation_cancel()= stops it. When it fails everything is as it was. A conversation that is already too long to be summarised in one request is tried again without its oldest half, three times at most, and the summary says that the beginning is missing.
+
+=ai_conversation_undo_compaction()= puts the history and the session back, until the next turn is sent.
+
+** By itself
+Both are off. A request nobody asked for costs money. A person turns them on with =context.compact-at= and =context.compact-idle= in the [[file:configuration.org][configuration]], and =ai_conversation_apply_config(conversation, config)= gives those to a conversation, with =text-generation.suggest-prompts=.
+
+- =compact-at=: a share of the window, such as 0.8. When it is reached, the *next* turn is preceded by a compaction; the new prompt waits for it and is not part of it. If it fails the prompt is sent all the same.
+- =compact-idle=: shortly before the provider's prompt cache expires, if nothing has been sent since. Until then the whole conversation can be read once more at the cached price, and the next turn, whenever it comes, is a short one. Not below =compact-idle-floor= tokens (50000), not while background agents work or a question is open, and not while a handler of =::hold-compaction= returns =TRUE=: return it while the queue is not empty or a loop is due. The lifetime is known for =claude= (its =cache-lifetime=) and =claude-code= (five minutes); for others set =cache-lifetime=, or it does not happen.
+
+** Looking things up afterwards
+=history-tools= gives the model =history_search= and =history_read=: the messages of this conversation that it is no longer sent, from before a compaction or a change of provider. They only read, they are bounded (20 excerpts, 16 KiB at a time, 4 MiB searched), and they never leave the conversation: a background agent does not have them. They need =local-tools=, so a wrapped program has none. =AI_TOOL_FEATURE_HISTORY= is the bit, and is not in =AI_TOOL_FEATURE_ALL=.
+
+* Taking turns back
+#+begin_src c
+gint turn = ai_conversation_find_turn(conversation, block);
+AiMessage *message;
+
+ai_conversation_get_turn(conversation, turn, NULL, &message);     /* what was sent, attachments too */
+ai_conversation_rewind_to_turn(conversation, turn, &method, &line, &error);
+/* put the text in the composer for "edit from here", or send it again for "retry" */
+#+end_src
+
+The turn and all after it leave the history and the transcript. Take a reference to the message before rewinding. What =method= says:
+
+- =AI_REWIND_HISTORY=: an API keeps nothing, so that was all.
+- =AI_REWIND_NATIVE=: =claude-code=. The next turn forks the session after the message that ended the turn before (=resume-session-at=, the SDK's =resumeSessionAt=), with everything it did until then. The session itself is not touched. If claude refuses, that turn fails, and the one after starts a new session with the kept history; it never goes on in the session that has the turns taken back.
+- =AI_REWIND_FRESH=: every other wrapped program, and the first turn. A new session that is given the kept words.
+
+A turn that a summary stands for cannot be gone back to; undo the compaction first. Files are =AiCheckpointStore='s business.
+
+* A saved conversation
+#+begin_src c
+for (i = 0; i < ai_thread_get_n_blocks(thread); i++)
+	ai_transcript_append(transcript, ai_thread_dup_view_block(thread, i));   /* unref it after */
+ai_conversation_set_messages(conversation, ai_thread_get_messages(thread), &error);
+#+end_src
+
+In that order: the newest turns of the transcript are matched to those of the messages, which is what makes them turns that can be rewound to. Older blocks, which a compaction left without messages, can still be found by =history_search=. Set a wrapped program's session id before this if there is one; without one it is given the messages with its next prompt.
+
+=::history-changed= says that the messages are not what they were with a turn added (restored, compacted, undone, rewound, cleared): save them with =ai_thread_set_messages()=.
+
+* A usage limit
+=AiLimitRecovery= is about one conversation that stopped with =AI_ERROR_SESSION_LIMIT=. A rate limit is not that.
+
+#+begin_src c
+recovery = ai_limit_recovery_new(NULL, session_id);
+g_signal_connect(recovery, "should-wait", G_CALLBACK(is_busy), app);
+g_signal_connect(recovery, "resume", G_CALLBACK(send_it), app);       /* returns TRUE when a turn began */
+g_signal_connect(recovery, "changed", G_CALLBACK(redraw), app);
+ai_limit_recovery_load_async(recovery, NULL, on_loaded, app);
+ai_limit_recovery_start(recovery);
+
+/* after every turn, with its error or NULL */
+if (ai_limit_recovery_note_error(recovery, error, provider_name, g_get_real_time()))
+	offer(app, ai_limit_recovery_can_accept(recovery));
+#+end_src
+
+- It is an offer. =ai_limit_recovery_accept()= is somebody's yes, =_cancel()= the no, also later.
+- It goes on once, one to three minutes after the reset. Another limit is another offer.
+- It survives a restart. Two programs with the conversation open do not both send: it is claimed in the file first. More than twelve hours late, it is offered again and not done.
+- =::check= can look whether the limit is really over, such as with the usage report, and answer with =ai_limit_recovery_checked()= when it knows.
+- =ai_limit_recovery_flush_async()= before quitting.
+- The files are in =$XDG_STATE_HOME/ai-glib/sessions/limits=, read and written on a worker.
+
+=ai_limit_read_error()= and =ai_limit_format()= are the one reading and the one sentence; loops, goals and agents use them too. [[file:loops-and-goals.org][Loops and goals]] hold by themselves. A background agent that met the limit has failed with that reason: =ai_agent_get_limit()= has the time, and the model that started it is told both.
+
+* After a turn
+- =ai_conversation_set_usage_ledger(conversation, ledger, thread_id, project)= writes one record a turn, all its requests together, compactions too.
+- =suggest-prompts= with =ai_conversation_set_text_generator()= has a next prompt written after a turn that went well: =suggested-prompt=, gone when a turn is sent. Offer it, never send it.
+
+* See also
+- [[file:provider-switching.org][Switching providers]], for the digest that goes along
+- [[file:message-queue.org][The queue]], for what can be attached
+- [[file:store.org][The store]]

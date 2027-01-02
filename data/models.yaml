@@ -1,0 +1,821 @@
+# models.yaml - What each provider's models can do
+#
+# Copyright (C) 2027
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The table AiModelCatalog starts from: compiled into the library, installed
+# as $(PREFIX)/share/ai-glib/models.yaml, and used from there instead when
+# the installed copy carries a later `updated` date than the library.
+#
+# Rules for editing it:
+#
+#  - Facts only, each from the page named in `sources`, on the date in
+#    `updated`. A figure that page does not state is left out; the catalog
+#    answers "unknown" and a context meter shows no meter.
+#  - Sizes are tokens, as the page rounds them (1M is 1000000).
+#  - `providers` are ai-glib provider names that accept exactly this id.
+#    A CLI whose limits differ from the API's has an entry of its own.
+#  - `default-for` only where ai-glib itself defaults to the model.
+#  - `cli-aliases` are names only the command-line agents take, not the API.
+#  - No prices: those belong to the usage ledger.
+#  - `status`: current, preview, deprecated (works, retirement announced)
+#    or retired (requests fail). `replacement` is the one the page names.
+
+updated: "2027-01-01"
+
+sources:
+  anthropic-models: https://platform.claude.com/docs/en/models/overview
+  anthropic-deprecations: https://platform.claude.com/docs/en/about-claude/model-deprecations
+  anthropic-effort: https://platform.claude.com/docs/en/build-with-claude/effort
+  claude-code-models: https://code.claude.com/docs/en/model-config
+  openai-models: https://developers.openai.com/api/docs/models
+  openai-deprecations: https://developers.openai.com/api/docs/deprecations
+  codex-model-list: codex 0.163.0, the model list its server sent it
+  gemini-models: https://aistudio.google.com/docs/models
+  xai-models: https://docs.grok.com/docs/models
+  grok-model-list: grok 1.0.122, the model list its server sent it
+
+models:
+
+  # Anthropic. Claude Code takes the same ids, plus the family aliases.
+
+  - id: "claude-fable-5-2"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Fable 5.2
+    cli-aliases: ["fable"]
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-opus-5-6"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 5.6
+    cli-aliases: ["opus", "best"]
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: medium
+    status: current
+    source: anthropic-models
+
+  - id: "claude-sonnet-5-6"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Sonnet 5.6
+    cli-aliases: ["sonnet"]
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: medium
+    status: current
+    default-for: [claude, claude-code, claude-tmux]
+    source: anthropic-models
+
+  - id: "claude-haiku-5-5"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Haiku 5.5
+    cli-aliases: ["haiku"]
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: medium
+    status: current
+    source: anthropic-models
+
+  - id: "claude-mythos-5-2"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Mythos 5.2
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-fable-5-1"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Fable 5.1
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-mythos-5-1"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Mythos 5.1
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-fable-5"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Fable 5
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-mythos-5"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Mythos 5
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-opus-5-5"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 5.5
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: medium
+    status: current
+    source: anthropic-models
+
+  - id: "claude-opus-5"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 5
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-opus-4-8"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 4.8
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-opus-4-7"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 4.7
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-opus-4-6"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 4.6
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-sonnet-5-5"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Sonnet 5.5
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-sonnet-5"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Sonnet 5
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-sonnet-4-6"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Sonnet 4.6
+    context-window: 1000000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, max]
+    default-effort: high
+    status: current
+    source: anthropic-models
+
+  - id: "claude-haiku-4-5-20251001"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Haiku 4.5
+    aliases: ["claude-haiku-4-5"]
+    context-window: 200000
+    max-output: 64000
+    input: [text, image]
+    output: [text]
+    status: current
+    source: anthropic-models
+
+  - id: "claude-opus-4-5-20251101"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 4.5
+    aliases: ["claude-opus-4-5"]
+    context-window: 200000
+    max-output: 64000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high]
+    default-effort: high
+    status: deprecated
+    replacement: "claude-opus-5-6"
+    source: anthropic-deprecations
+
+  - id: "claude-sonnet-4-5-20250929"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Sonnet 4.5
+    aliases: ["claude-sonnet-4-5"]
+    context-window: 200000
+    max-output: 64000
+    input: [text, image]
+    output: [text]
+    status: retired
+    replacement: "claude-sonnet-5-6"
+    source: anthropic-deprecations
+
+  - id: "claude-opus-4-1-20250805"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 4.1
+    aliases: ["claude-opus-4-1"]
+    context-window: 200000
+    max-output: 32000
+    input: [text, image]
+    output: [text]
+    status: retired
+    replacement: "claude-opus-4-8"
+    source: anthropic-deprecations
+
+  - id: "claude-opus-4-20250514"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Opus 4
+    context-window: 200000
+    max-output: 32000
+    input: [text, image]
+    output: [text]
+    status: retired
+    replacement: "claude-opus-4-8"
+    source: anthropic-deprecations
+
+  - id: "claude-sonnet-4-20250514"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Sonnet 4
+    context-window: 200000
+    max-output: 64000
+    input: [text, image]
+    output: [text]
+    status: retired
+    replacement: "claude-sonnet-5-5"
+    source: anthropic-deprecations
+
+  - id: "claude-3-7-sonnet-20250219"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Sonnet 3.7
+    status: retired
+    replacement: "claude-sonnet-5-5"
+    source: anthropic-deprecations
+
+  - id: "claude-3-5-haiku-20241022"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Haiku 3.5
+    status: retired
+    replacement: "claude-haiku-4-5-20251001"
+    source: anthropic-deprecations
+
+  - id: "claude-3-haiku-20240307"
+    providers: [claude, claude-code, claude-tmux]
+    name: Claude Haiku 3
+    status: retired
+    replacement: "claude-haiku-4-5-20251001"
+    source: anthropic-deprecations
+
+  # OpenAI, the HTTP API.
+
+  - id: "gpt-6.3-astra"
+    providers: [openai]
+    name: GPT-6.3 Astra
+    context-window: 1050000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    status: current
+    source: openai-models
+
+  - id: "gpt-6.2-sol"
+    providers: [openai]
+    name: GPT-6.2 Sol
+    context-window: 1050000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    status: current
+    source: openai-models
+
+  - id: "gpt-6.1-terra"
+    providers: [openai]
+    name: GPT-6.1 Terra
+    context-window: 1050000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [none, low, medium, high, xhigh, max]
+    status: current
+    source: openai-models
+
+  - id: "gpt-6-luna"
+    providers: [openai]
+    name: GPT-6 Luna
+    context-window: 1050000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [none, low, medium, high, xhigh, max]
+    status: current
+    source: openai-models
+
+  - id: "gpt-5.5"
+    providers: [openai]
+    name: GPT-5.5
+    aliases: ["gpt-5.5-2026-04-23"]
+    context-window: 1050000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [none, low, medium, high, xhigh]
+    default-effort: medium
+    status: current
+    default-for: [openai]
+    source: openai-models
+
+  - id: "gpt-5.4"
+    providers: [openai]
+    name: GPT-5.4
+    aliases: ["gpt-5.4-2026-03-05"]
+    context-window: 1050000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [none, low, medium, high, xhigh]
+    default-effort: none
+    status: current
+    source: openai-models
+
+  - id: "gpt-5.4-mini"
+    providers: [openai]
+    name: GPT-5.4 mini
+    aliases: ["gpt-5.4-mini-2026-03-17"]
+    context-window: 400000
+    max-output: 128000
+    input: [text, image]
+    output: [text]
+    efforts: [none, low, medium, high, xhigh]
+    default-effort: none
+    status: current
+    source: openai-models
+
+  - id: "gpt-4.1"
+    providers: [openai]
+    name: GPT-4.1
+    aliases: ["gpt-4.1-2025-04-14"]
+    context-window: 1047576
+    max-output: 32768
+    input: [text, image]
+    output: [text]
+    status: deprecated
+    replacement: "gpt-6-luna"
+    source: openai-deprecations
+
+  - id: "gpt-4o"
+    providers: [openai]
+    status: deprecated
+    replacement: "gpt-6-luna"
+    source: openai-deprecations
+
+  - id: "gpt-4o-mini"
+    providers: [openai]
+    status: deprecated
+    replacement: "gpt-6-luna"
+    source: openai-deprecations
+
+  - id: "gpt-4.1-mini"
+    providers: [openai]
+    status: deprecated
+    replacement: "gpt-6-luna"
+    source: openai-deprecations
+
+  - id: "gpt-5.3-codex"
+    providers: [openai]
+    status: deprecated
+    replacement: "gpt-6.2-sol"
+    source: openai-deprecations
+
+  - id: "gpt-5.4-nano"
+    providers: [openai]
+    status: deprecated
+    replacement: "gpt-6-luna"
+    source: openai-deprecations
+
+  - id: "gpt-5.1"
+    providers: [openai]
+    status: deprecated
+    replacement: "gpt-6.2-sol"
+    source: openai-deprecations
+
+  - id: "gpt-5"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-6.2-sol"
+    source: openai-deprecations
+
+  - id: "gpt-5-mini"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-6.1-terra"
+    source: openai-deprecations
+
+  - id: "gpt-5-nano"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-6-luna"
+    source: openai-deprecations
+
+  - id: "gpt-5-pro"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-6.2-sol"
+    source: openai-deprecations
+
+  - id: "o3"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-6.2-sol"
+    source: openai-deprecations
+
+  - id: "gpt-3.5-turbo"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-terra"
+    source: openai-deprecations
+
+  - id: "gpt-4"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "gpt-4-turbo"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "gpt-4.1-nano"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-luna"
+    source: openai-deprecations
+
+  - id: "o1"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "o1-pro"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "o3-mini"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "o4-mini"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-terra"
+    source: openai-deprecations
+
+  - id: "gpt-5-codex"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "gpt-5.1-codex"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "gpt-5.1-codex-max"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "gpt-5.1-codex-mini"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-terra"
+    source: openai-deprecations
+
+  - id: "gpt-5.2-codex"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "gpt-5.3-chat-latest"
+    providers: [openai]
+    status: retired
+    replacement: "gpt-5.6-sol"
+    source: openai-deprecations
+
+  - id: "chatgpt-4o-latest"
+    providers: [openai]
+    status: retired
+    source: openai-deprecations
+
+  # Codex runs the same families with a smaller window than the API's.
+
+  - id: "gpt-6-luna"
+    providers: [codex-cli]
+    name: GPT-6-Luna
+    context-window: 272000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: medium
+    status: current
+    source: codex-model-list
+
+  - id: "gpt-5.6-terra"
+    providers: [codex-cli]
+    name: GPT-5.6-Terra
+    context-window: 272000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max, ultra]
+    default-effort: medium
+    status: current
+    source: codex-model-list
+
+  - id: "gpt-5.6-luna"
+    providers: [codex-cli]
+    name: GPT-5.6-Luna
+    context-window: 272000
+    input: [text, image]
+    output: [text]
+    efforts: [low, medium, high, xhigh, max]
+    default-effort: medium
+    status: current
+    source: codex-model-list
+
+  # Google. The Gemini 4 output limit is stated two ways on the page, so it
+  # is left out.
+
+  - id: "gemini-4-carbon"
+    providers: [gemini]
+    name: Gemini Carbon
+    context-window: 1000000
+    input: [text, image, audio, video, document]
+    output: [text]
+    status: current
+    source: gemini-models
+
+  - id: "gemini-4-neon"
+    providers: [gemini]
+    name: Gemini Neon
+    context-window: 1000000
+    input: [text, image, audio, video, document]
+    output: [text]
+    status: current
+    source: gemini-models
+
+  - id: "gemini-helium"
+    providers: [gemini]
+    name: Gemini Helium
+    context-window: 1000000
+    input: [text, image, audio, video, document]
+    output: [text]
+    status: current
+    source: gemini-models
+
+  - id: "gemini-4-hydrogen"
+    providers: [gemini]
+    name: Gemini 4 Hydrogen
+    status: current
+    source: gemini-models
+
+  - id: "gemini-3.8-flash"
+    providers: [gemini]
+    name: Gemini 3.8 Flash
+    status: current
+    source: gemini-models
+
+  - id: "gemini-3.6-flash"
+    providers: [gemini]
+    name: Gemini 3.6 Flash
+    status: current
+    source: gemini-models
+
+  - id: "gemini-3.5-flash-lite"
+    providers: [gemini]
+    name: Gemini 3.5 Flash-Lite
+    status: current
+    source: gemini-models
+
+  - id: "gemini-3.1-flash-lite"
+    providers: [gemini]
+    name: Gemini 3.1 Flash-Lite
+    status: current
+    source: gemini-models
+
+  - id: "gemini-3.1-pro-preview"
+    providers: [gemini]
+    name: Gemini 3.1 Pro
+    status: preview
+    source: gemini-models
+
+  - id: "gemini-3-flash-preview"
+    providers: [gemini]
+    name: Gemini 3 Flash
+    status: preview
+    source: gemini-models
+
+  - id: "gemini-2.5-flash-lite"
+    providers: [gemini]
+    name: Gemini 2.5 Flash-Lite
+    status: current
+    source: gemini-models
+
+  - id: "gemini-2.5-flash"
+    providers: [gemini]
+    name: Gemini 2.5 Flash
+    status: deprecated
+    replacement: "gemini-3.5-flash-lite"
+    source: gemini-models
+
+  - id: "gemini-2.5-pro"
+    providers: [gemini]
+    name: Gemini 2.5 Pro
+    status: deprecated
+    replacement: "gemini-3.8-flash"
+    source: gemini-models
+
+  - id: "gemini-2.0-flash"
+    providers: [gemini]
+    name: Gemini 2.0 Flash
+    status: retired
+    source: gemini-models
+
+  - id: "gemini-2.0-flash-lite"
+    providers: [gemini]
+    name: Gemini 2.0 Flash-Lite
+    status: retired
+    source: gemini-models
+
+  - id: "gemini-3.1-flash-lite-preview"
+    providers: [gemini]
+    name: Gemini 3.1 Flash-Lite Preview
+    status: retired
+    source: gemini-models
+
+  - id: "gemini-3-pro-preview"
+    providers: [gemini]
+    name: Gemini 3 Pro Preview
+    status: retired
+    source: gemini-models
+
+  # xAI, the HTTP API.
+
+  - id: "grok-4.7"
+    providers: [grok]
+    context-window: 500000
+    status: current
+    default-for: [grok]
+    source: xai-models
+
+  - id: "grok-4.6"
+    providers: [grok]
+    context-window: 500000
+    status: current
+    source: xai-models
+
+  - id: "grok-4.5"
+    providers: [grok]
+    context-window: 500000
+    status: current
+    source: xai-models
+
+  - id: "grok-4.3"
+    providers: [grok]
+    context-window: 1000000
+    status: current
+    source: xai-models
+
+  - id: "grok-4.20-multi-agent-0309"
+    providers: [grok]
+    context-window: 1000000
+    status: current
+    source: xai-models
+
+  - id: "grok-4.20-0309-reasoning"
+    providers: [grok]
+    context-window: 1000000
+    status: current
+    source: xai-models
+
+  - id: "grok-4.20-0309-non-reasoning"
+    providers: [grok]
+    context-window: 1000000
+    status: current
+    source: xai-models
+
+  - id: "grok-5-beta"
+    providers: [grok]
+    context-window: 576000
+    status: preview
+    source: xai-models
+
+  # Grok Build. Its list gives every model, image models included, one window,
+  # so that figure is a placeholder and is left out.
+
+  - id: "grok-4.7"
+    providers: [grok-build]
+    efforts: [low, medium, high, xhigh]
+    default-effort: high
+    status: current
+    default-for: [grok-build]
+    source: grok-model-list
+
+  - id: "grok-4.6"
+    providers: [grok-build]
+    efforts: [low, medium, high, xhigh]
+    default-effort: high
+    status: current
+    source: grok-model-list
+
+  - id: "grok-4.5"
+    providers: [grok-build]
+    efforts: [low, medium, high, xhigh]
+    default-effort: high
+    status: current
+    source: grok-model-list

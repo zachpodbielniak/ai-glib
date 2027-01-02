@@ -3,6 +3,7 @@
 #include "core/ai-subprocess-util.h"
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
+#include "vcs/ai-issue-private.h"
 #include <json-glib/json-glib.h>
 #include <glib/gstdio.h>
 #include <sys/stat.h>
@@ -158,6 +159,46 @@ ai_work_session_new(const gchar *directory)
 	return g_steal_pointer(&self);
 }
 
+/* Names a file in the registry, so only what g_uuid_string_random() writes
+ * and the plain ids threads are imported under. */
+static gboolean
+id_is_plain(const gchar *id)
+{
+	const gchar *p;
+
+	if (id == NULL || *id == '\0' || strlen(id) > 128) return FALSE;
+	for (p = id; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_') return FALSE;
+	return TRUE;
+}
+
+/**
+ * ai_work_session_new_with_id:
+ * @directory: local working directory
+ * @id: the identity it already has, such as ai_thread_get_id()
+ *
+ * As ai_work_session_new(), for work that is taken up again under the id it
+ * was saved with. An @id that is no plain name (letters, digits, `-`, `_`)
+ * is not taken, and the session gets one of its own.
+ *
+ * Returns: (transfer full): a new session
+ *
+ * Since: 0.33.0
+ */
+AiWorkSession *
+ai_work_session_new_with_id(const gchar *directory, const gchar *id)
+{
+	AiWorkSession *self;
+	g_return_val_if_fail(directory != NULL, NULL);
+	self = ai_work_session_new(directory);
+	if (id_is_plain(id))
+	{
+		g_free(self->id);
+		self->id = g_strdup(id);
+	}
+	return self;
+}
+
 /**
  * ai_work_session_get_id:
  * @self: a session
@@ -168,6 +209,32 @@ ai_work_session_get_id(AiWorkSession *self)
 {
 	g_return_val_if_fail(AI_IS_WORK_SESSION(self), NULL);
 	return self->id;
+}
+
+/**
+ * ai_work_session_set_id:
+ * @self: a session that has not been saved yet
+ * @id: a UUID
+ *
+ * Gives the session an identity the caller already has, such as its
+ * #AiThread's id. The id is what checkpoints, agents and locks are filed
+ * under, so a frontend that reopens a conversation must come back as the
+ * same one rather than as a stranger to its own work.
+ *
+ * Returns: %FALSE when @id is not a UUID; nothing is changed then
+ *
+ * Since: 0.33.0
+ */
+gboolean
+ai_work_session_set_id(AiWorkSession *self, const gchar *id)
+{
+	g_return_val_if_fail(AI_IS_WORK_SESSION(self), FALSE);
+
+	if (id == NULL || !g_uuid_string_is_valid(id))
+		return FALSE;
+	g_free(self->id);
+	self->id = g_strdup(id);
+	return TRUE;
 }
 
 /**
@@ -233,6 +300,9 @@ canonical_link(const gchar *url)
  * @url: absolute HTTP(S) issue, pull request or merge request URL
  * @error: return location for an error
  *
+ * An issue of Jira (`https://SITE/browse/PROJ-12`) or Linear
+ * (`https://linear.app/TEAM/issue/ENG-5`) is one as well.
+ *
  * Stores an explicit association, never changes a remote assignment. Duplicate
  * links are idempotent. Credentials, query strings and fragments are rejected.
  * Returns: whether the URL is valid and linked
@@ -243,6 +313,7 @@ ai_work_session_add_link(AiWorkSession *self, const gchar *url, GError **error)
 	g_autoptr(GUri) uri = NULL;
 	g_autoptr(GRegex) pattern = NULL;
 	g_autofree gchar *canonical = NULL;
+	g_autofree gchar *tracked = NULL;
 	g_auto(GStrv) segments = NULL;
 	guint i;
 	g_return_val_if_fail(AI_IS_WORK_SESSION(self), FALSE);
@@ -253,8 +324,9 @@ ai_work_session_add_link(AiWorkSession *self, const gchar *url, GError **error)
 		g_strcmp0(g_uri_get_scheme(uri), "http") != 0) || g_uri_get_host(uri) == NULL ||
 		g_uri_get_userinfo(uri) != NULL || g_uri_get_query(uri) != NULL ||
 		g_uri_get_fragment(uri) != NULL) goto invalid;
+	tracked = ai_issue_link_dup_key(url);
 	pattern = g_regex_new("^/[^/]+/.+/(issues|pull|pulls|merge_requests)/[1-9][0-9]*/?$", 0, 0, NULL);
-	if (!g_regex_match(pattern, g_uri_get_path(uri), 0, NULL)) goto invalid;
+	if (tracked == NULL && !g_regex_match(pattern, g_uri_get_path(uri), 0, NULL)) goto invalid;
 	segments = g_strsplit(g_uri_get_path(uri), "/", -1);
 	for (i = 0; segments[i] != NULL; i++)
 	{
@@ -270,6 +342,7 @@ ai_work_session_add_link(AiWorkSession *self, const gchar *url, GError **error)
 	g_hash_table_replace(self->relationships, g_strdup(url), g_strdup("related"));
 	return TRUE;
 invalid:
+	if (ai_issue_link_is_gone(url, error)) return FALSE;
 	g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
 		"Use a full issue or PR URL without credentials, query or fragment (maximum 32 links)");
 	return FALSE;
@@ -581,6 +654,29 @@ link_fetch_thread(GTask *task, gpointer source, gpointer data, GCancellable *can
 	guint i;
 	(void)source;
 	if (g_task_return_error_if_cancelled(task)) return;
+	if (ai_issue_link_is_gone(fetch->url, &error))
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		return;
+	}
+	{
+		g_autofree gchar *tracked = ai_issue_link_dup_key(fetch->url);
+
+		if (tracked != NULL)
+		{
+			g_autoptr(AiIssue) issue = ai_issue_link_read(fetch->url, cancel, &error);
+
+			if (issue == NULL)
+			{
+				g_task_return_error(task, g_steal_pointer(&error));
+				return;
+			}
+			fetch->title = clean_label(ai_issue_get_title(issue));
+			fetch->state = clean_label(ai_issue_get_state(issue));
+			g_task_return_pointer(task, ai_issue_dup_context(issue), g_free);
+			return;
+		}
+	}
 	if (number[1] == '\0') { *number = '\0'; number = strrchr(path, '/'); }
 	*number++ = '\0'; kind = strrchr(path, '/'); *kind++ = '\0';
 	gitlab = g_str_has_suffix(path, "/-") || g_str_equal(kind, "merge_requests");
@@ -667,7 +763,8 @@ invalid:
  *
  * Fetches title, state, description and up to 100 comments using gh for
  * github.com, glab for GitLab /-/ URLs, or a matching authenticated tea account
- * for Forgejo/Gitea. Comment failures preserve the description with an explicit
+ * for Forgejo/Gitea; an issue of Jira or Linear comes from the tracker that
+ * the environment has the credential of. Comment failures preserve the description with an explicit
  * notice. No remote mutation occurs. Each subprocess has a 15 second deadline.
  * Unsupported hosts retain their references and report connector unavailability.
  */

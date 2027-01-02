@@ -19,9 +19,90 @@
 #include "view/ai-transcript.h"
 #include "convenience/ai-tool-executor.h"
 #include "harness/ai-command.h"
+#include "core/ai-approval-store.h"
+#include "core/ai-config.h"
+#include "core/ai-interactive.h"
+#include "core/ai-permission-mode.h"
 #include "agent/ai-brigade.h"
+#include "core/ai-model-catalog.h"
+#include "store/ai-text-generator.h"
+#include "store/ai-usage-ledger.h"
+#include "view/ai-context-meter.h"
 
 G_BEGIN_DECLS
+
+/**
+ * AiCompactMethod:
+ * @AI_COMPACT_NONE: the history cannot be compacted
+ * @AI_COMPACT_NATIVE: the wrapped program compacts its own session
+ * @AI_COMPACT_SUMMARY: the model is asked for a summary, which then stands
+ *   for the older turns
+ *
+ * How ai_conversation_compact_async() goes about it.
+ *
+ * Since: 0.33.0
+ */
+typedef enum
+{
+	AI_COMPACT_NONE = 0,
+	AI_COMPACT_NATIVE,
+	AI_COMPACT_SUMMARY
+} AiCompactMethod;
+
+/**
+ * AiRewindMethod:
+ * @AI_REWIND_NONE: nothing was rewound
+ * @AI_REWIND_HISTORY: the provider keeps no session, so dropping the turns
+ *   from the history is all there is to it
+ * @AI_REWIND_NATIVE: the wrapped program's session is forked at that point,
+ *   with everything it did before it
+ * @AI_REWIND_FRESH: a new session is started and given the kept history,
+ *   which has the words and not what the program did between them
+ *
+ * What ai_conversation_rewind_to_turn() did about the provider's session.
+ *
+ * Since: 0.33.0
+ */
+typedef enum
+{
+	AI_REWIND_NONE = 0,
+	AI_REWIND_HISTORY,
+	AI_REWIND_NATIVE,
+	AI_REWIND_FRESH
+} AiRewindMethod;
+
+/**
+ * AiHistoryChange:
+ * @AI_HISTORY_RESTORED: ai_conversation_set_messages() replaced it
+ * @AI_HISTORY_COMPACTED: older turns were replaced with a summary
+ * @AI_HISTORY_UNCOMPACTED: a compaction was undone
+ * @AI_HISTORY_REWOUND: later turns were dropped
+ * @AI_HISTORY_CLEARED: ai_conversation_clear() emptied it
+ *
+ * Why the history is no longer what it was with a turn added.
+ *
+ * Since: 0.33.0
+ */
+typedef enum
+{
+	AI_HISTORY_RESTORED = 0,
+	AI_HISTORY_COMPACTED,
+	AI_HISTORY_UNCOMPACTED,
+	AI_HISTORY_REWOUND,
+	AI_HISTORY_CLEARED
+} AiHistoryChange;
+
+#define AI_TYPE_COMPACT_METHOD (ai_compact_method_get_type())
+GType
+ai_compact_method_get_type(void) G_GNUC_CONST;
+
+#define AI_TYPE_REWIND_METHOD (ai_rewind_method_get_type())
+GType
+ai_rewind_method_get_type(void) G_GNUC_CONST;
+
+#define AI_TYPE_HISTORY_CHANGE (ai_history_change_get_type())
+GType
+ai_history_change_get_type(void) G_GNUC_CONST;
 
 #define AI_TYPE_CONVERSATION (ai_conversation_get_type())
 
@@ -291,6 +372,36 @@ ai_conversation_fork(
     GError         **error
 );
 
+AiPermissionMode
+ai_conversation_get_access_mode(AiConversation *self);
+
+AiPermissionMode
+ai_conversation_set_access_mode(
+	AiConversation    *self,
+	AiPermissionMode   mode,
+	gchar            **reason
+);
+
+gboolean
+ai_conversation_supports_access_mode(
+	AiConversation    *self,
+	AiPermissionMode   mode,
+	gchar            **reason
+);
+
+AiApprovalStore *
+ai_conversation_get_approval_store(AiConversation *self);
+
+void
+ai_conversation_set_approval_store(
+	AiConversation  *self,
+	AiApprovalStore *store,
+	const gchar     *project
+);
+
+GList *
+ai_conversation_list_interactions(AiConversation *self);
+
 gboolean
 ai_conversation_get_plan_mode(AiConversation *self);
 
@@ -299,6 +410,156 @@ ai_conversation_set_plan_mode(
 	AiConversation *self,
 	gboolean        enabled,
 	GError        **error
+);
+
+/* ---- The context window ---- */
+
+AiContextMeter *
+ai_conversation_get_context_meter(AiConversation *self);
+
+AiModelCatalog *
+ai_conversation_get_model_catalog(AiConversation *self);
+
+void
+ai_conversation_set_model_catalog(
+	AiConversation *self,
+	AiModelCatalog *catalog
+);
+
+AiCompactMethod
+ai_conversation_get_compact_method(
+	AiConversation  *self,
+	gchar          **reason
+);
+
+void
+ai_conversation_compact_async(
+	AiConversation      *self,
+	const gchar         *instructions,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+ai_conversation_compact_finish(
+	AiConversation  *self,
+	GAsyncResult    *result,
+	gchar          **message,
+	GError         **error
+);
+
+gboolean
+ai_conversation_can_undo_compaction(AiConversation *self);
+
+gboolean
+ai_conversation_undo_compaction(
+	AiConversation  *self,
+	GError         **error
+);
+
+/* ---- The history ---- */
+
+gboolean
+ai_conversation_set_messages(
+	AiConversation  *self,
+	GList           *messages,
+	GError         **error
+);
+
+guint
+ai_conversation_get_n_turns(AiConversation *self);
+
+gboolean
+ai_conversation_get_turn(
+	AiConversation  *self,
+	guint            turn,
+	AiViewBlock    **out_block,
+	AiMessage      **out_message
+);
+
+gint
+ai_conversation_find_turn(
+	AiConversation *self,
+	AiViewBlock    *block
+);
+
+gboolean
+ai_conversation_rewind_to_turn(
+	AiConversation  *self,
+	guint            turn,
+	AiRewindMethod  *out_method,
+	gchar          **message,
+	GError         **error
+);
+
+/* ---- Any content blocks ---- */
+
+void
+ai_conversation_send_blocks_async(
+	AiConversation      *self,
+	const gchar         *display_text,
+	const gchar         *text,
+	GList               *blocks,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+ai_conversation_send_blocks_finish(
+	AiConversation  *self,
+	GAsyncResult    *result,
+	GError         **error
+);
+
+void
+ai_conversation_send_input_blocks_async(
+	AiConversation      *self,
+	const gchar         *line,
+	GList               *blocks,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+ai_conversation_send_input_blocks_finish(
+	AiConversation   *self,
+	GAsyncResult     *result,
+	AiCommandResult **out_command,
+	GError          **error
+);
+
+/* ---- After every turn ---- */
+
+void
+ai_conversation_set_usage_ledger(
+	AiConversation *self,
+	AiUsageLedger  *ledger,
+	const gchar    *thread,
+	const gchar    *project
+);
+
+AiUsageLedger *
+ai_conversation_get_usage_ledger(AiConversation *self);
+
+void
+ai_conversation_set_text_generator(
+	AiConversation  *self,
+	AiTextGenerator *generator
+);
+
+AiTextGenerator *
+ai_conversation_get_text_generator(AiConversation *self);
+
+const gchar *
+ai_conversation_get_suggested_prompt(AiConversation *self);
+
+void
+ai_conversation_apply_config(
+	AiConversation *self,
+	AiConfig       *config
 );
 
 G_END_DECLS

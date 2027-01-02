@@ -1,0 +1,34 @@
+  ai  write it                                                        Claude Code / sonnet / medium
+  project  ~/source/project
+ │  YOU  21:22
+ │ > write it
+
+   ○ claude: init
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭─ NEEDS YOU ────────────────────────────────────────────────────────────────────────────────────╮
+ │ Claude has some questions                                                                      │
+ │ asked by claude-code                                                                           │
+ │ 2 of 2  Parts  Which parts?                                                                    │
+ │   1 [x] Intro                                                                                  │
+ │ > 2 [x] Index                                                                                  │
+ │   3 [ ] Something else                                                                         │
+ ╰─ 1-9/Space mark  Enter next  b back  n decline  d stop  Esc later ─────────────────────────────╯
+ * Waiting for your answer... (1s, ^C to stop)
+ ╭─ DRAFT / waiting for turn ─────────────────────────────────────────────────────────────────────╮
+ │ Ask, build, investigate...  / commands  @ files                                                │
+ ╰─ Supervised  Shift+Tab ────────────────────────────────────────────────────────────────────────╯
+ Page Up/Down read all of it  Esc back to the draft

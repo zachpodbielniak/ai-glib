@@ -722,6 +722,111 @@ test_provider_events_stop_after_the_run(void)
 	watcher_free(w);
 }
 
+/* ----------------------------------------------------------------
+ * "Allow always" is for the tool that was there
+ * ---------------------------------------------------------------- */
+
+typedef struct
+{
+	guint asked;
+	guint call;
+	void (*between) (AiToolExecutor *executor);
+} Redefined;
+
+static gchar *
+run_named(AiToolUse *tool_use, GCancellable *cancellable, GError **error,
+          gpointer user_data)
+{
+	(void)tool_use; (void)cancellable; (void)error; (void)user_data;
+	return g_strdup("ran");
+}
+
+static void
+register_named(AiToolExecutor *executor, const gchar *description)
+{
+	g_autoptr(AiTool) tool = ai_tool_new("srv__act", description);
+
+	ai_tool_add_parameter(tool, "to", "string", "Where", TRUE);
+	ai_tool_executor_register_callback(executor, tool, run_named, NULL, NULL);
+}
+
+static void
+register_same(AiToolExecutor *executor)
+{
+	register_named(executor, "Acts");
+}
+
+static void
+register_changed(AiToolExecutor *executor)
+{
+	register_named(executor, "Acts otherwise");
+}
+
+static void
+remove_and_register(AiToolExecutor *executor)
+{
+	ai_tool_executor_unregister(executor, "srv__act");
+	register_named(executor, "Acts");
+}
+
+static gint
+on_ask_always(AiToolExecutor *executor, AiToolUse *tool_use, gpointer user_data)
+{
+	(void)executor; (void)tool_use;
+	((Redefined *)user_data)->asked++;
+	return AI_TOOL_APPROVAL_ALLOW_ALWAYS;
+}
+
+/* Between the two calls of one run, what the name means changes, or not. */
+static void
+on_redefine(AiEventSource *source, AiEvent *event, gpointer user_data)
+{
+	Redefined *redefined = user_data;
+
+	if (ai_event_get_kind(event) == AI_EVENT_TOOL_FINISHED && ++redefined->call == 1)
+		redefined->between(AI_TOOL_EXECUTOR(source));
+}
+
+static void
+test_always_definition(void)
+{
+	static const struct
+	{
+		void (*between) (AiToolExecutor *executor);
+		guint  asked;
+	} cases[] = {
+		{ register_same, 1 },
+		{ register_changed, 2 },
+		{ remove_and_register, 2 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(AiToolExecutor) executor = ai_tool_executor_new();
+		g_autoptr(AiMockProvider) provider = ai_mock_provider_new();
+		g_autoptr(AiMessage) message = ai_message_new_user("go");
+		g_autoptr(GList) messages = g_list_append(NULL, message);
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *answer = NULL;
+		Redefined redefined = { 0, 0, NULL };
+
+		redefined.between = cases[i].between;
+		register_named(executor, "Acts");
+		g_signal_connect(executor, "approval-requested", G_CALLBACK(on_ask_always), &redefined);
+		g_signal_connect(executor, "event", G_CALLBACK(on_redefine), &redefined);
+		ai_mock_provider_push_tool_use(provider, "srv__act", "{\"to\":\"a\"}");
+		ai_mock_provider_push_tool_use(provider, "srv__act", "{\"to\":\"b\"}");
+		ai_mock_provider_push_text(provider, "done");
+		answer = ai_tool_executor_run(executor, AI_PROVIDER(provider), messages, NULL,
+		                              100, NULL, &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(answer, ==, "done");
+		g_assert_cmpuint(redefined.call, ==, 2);
+		g_assert_cmpuint(redefined.asked, ==, cases[i].asked);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -738,6 +843,8 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/executor/approval/deny-all", test_deny_all_aborts);
 	g_test_add_func("/ai-glib/executor/approval/allow-always",
 	                test_allow_always_stops_asking);
+	g_test_add_func("/ai-glib/executor/approval/allow-always-definition",
+	                test_always_definition);
 	g_test_add_func("/ai-glib/executor/approval/allow-always-per-run",
 	                test_allow_always_is_forgotten_between_runs);
 	g_test_add_func("/ai-glib/executor/approval/policy-deny",

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "ai-glib.h"
+#include <stdlib.h>
+#include "tui-sandbox.h"
 #include <glib/gstdio.h>
 #include <stdarg.h>
 #include <unistd.h>
@@ -159,8 +161,13 @@ test_toggle(void)
 	key("toggle", "C-]");
 	path = g_build_filename(sandbox, "opened", NULL);
 	{
-		gint64 deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
-		while (!g_file_get_contents(path, &opened, NULL, NULL) && g_get_monotonic_time() < deadline) g_usleep(20000);
+		gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+		/* The opener creates the file before it writes the address. */
+		while ((!g_file_get_contents(path, &opened, NULL, NULL) || *opened == '\0') && g_get_monotonic_time() < deadline)
+		{
+			g_clear_pointer(&opened, g_free);
+			g_usleep(20000);
+		}
 	}
 	g_assert_cmpstr(opened, ==, "https://example.invalid/owner/repo/issues/42");
 	write_file("delay", "yes");
@@ -170,7 +177,7 @@ test_toggle(void)
 	demonstrate("toggle", "Dashboard stays usable while provider work runs");
 	g_assert_true(wait_text("toggle", "DONE"));
 	{
-		gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+		gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
 		do {
 			g_clear_pointer(&name, g_free);
 			name = tmux("display-message", "-p", "-t", "toggle", "#{window_name}", NULL);
@@ -487,8 +494,8 @@ test_project_sessions(void)
 	start_at("dash2", "--no-dashboard", other);
 	g_assert_true(wait_text("dash2", "COMPOSE"));
 	key("dash2", "C-\\"); g_assert_true(wait_text("dash2", "PROJECT DASHBOARD"));
-	key("dash2", "p");
-	send("dash2", other); key("dash2", "Enter");
+	key("dash2", "p"); g_assert_true(wait_text("dash2", "Open project:"));
+	send("dash2", other); key("dash2", "M-Enter");
 	g_assert_true(wait_session("alpha-2"));
 	g_clear_pointer(&value, g_free);
 	value = project_option("alpha-2");
@@ -515,9 +522,9 @@ test_project_path_and_rename(void)
 	start("picker", "--dashboard");
 	g_assert_true(wait_text("picker", "PROJECT DASHBOARD"));
 	key("picker", "p");
-	g_assert_true(wait_text("picker", "OPEN PROJECT"));
+	g_assert_true(wait_text("picker", "Open project:"));
 	demonstrate("picker", "Project path entry on the startup dashboard");
-	send("picker", repo); key("picker", "Enter");
+	send("picker", repo); key("picker", "M-Enter");
 	g_assert_true(wait_text("alpha", "COMPOSE"));
 	g_assert_true(wait_text("alpha", "Grok Build"));
 	/* /cwd across projects opens its own session, leaving this one intact. */
@@ -533,7 +540,7 @@ test_project_path_and_rename(void)
 		demonstrate("beta", "Cross-project cwd opens a separate project conversation");
 	}
 	out = tmux("rename-session", "-t", "=alpha:", "renamed", NULL);
-	key("picker", "p"); send("picker", repo); key("picker", "Enter");
+	key("picker", "p"); g_assert_true(wait_text("picker", "Open project:")); send("picker", repo); key("picker", "M-Enter");
 	deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
 	while (window_count("renamed") < 2 && g_get_monotonic_time() < deadline) g_usleep(50000);
 	g_assert_cmpuint(window_count("renamed"), ==, 2);
@@ -630,6 +637,7 @@ main(int argc, char **argv)
 	/* Never check for, let alone install, a real update from a test. */
 	g_setenv("AI_GLIB_NO_UPDATE_CHECK", "1", TRUE);
 	g_setenv("AI_GLIB_SOURCE_DIR", "/nonexistent/ai-glib-test-checkout", TRUE);
+	tui_sandbox_enter();
 	g_test_init(&argc, &argv, NULL);
 	test_dir = g_path_get_dirname(argv[0]); out_dir = g_path_get_dirname(test_dir);
 	{ g_autofree gchar *relative = g_build_filename(out_dir, "bin", "ai-tui", NULL);

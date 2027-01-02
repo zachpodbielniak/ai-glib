@@ -25,7 +25,9 @@ typedef enum
     AI_EVENT_STREAM_END,
     AI_EVENT_TURN_CONTINUED,
     AI_EVENT_BACKGROUND_ABANDONED,
-    AI_EVENT_DRAFT_REFUSED
+    AI_EVENT_DRAFT_REFUSED,
+    AI_EVENT_TOOL_OUTPUT_DELTA,
+    AI_EVENT_PLAN_PROPOSED
 } AiEventKind;
 #+end_src
 
@@ -44,8 +46,10 @@ typedef enum
 | =AI_EVENT_TURN_CONTINUED=   | =text=                                     | the CLI started another turn by itself in the same run; =text= says why (since 0.16.1) |
 | =AI_EVENT_BACKGROUND_ABANDONED= | =text=                                 | the run stopped waiting for background work the CLI left open; =text= names it (since 0.16.1) |
 | =AI_EVENT_DRAFT_REFUSED=    | =text=                                     | the prose streamed so far in this turn was refused by a =Stop= hook and is not part of the reply; =text= is what the hook said (since 0.25.8) |
+| =AI_EVENT_TOOL_OUTPUT_DELTA= | =tool_use_id=, =text=, =stream=            | what a running tool printed, before its result; =ai_event_get_stream()= is ="stdout"=, ="stderr"= or =NULL= (since 0.33.0) |
+| =AI_EVENT_PLAN_PROPOSED=    | =plan=                                     | a plan, or a checklist sent again as it moves on; =ai_event_get_plan()= (since 0.33.0) |
 
-The last three are appended so every earlier value keeps its number. Only
+New kinds are appended so every earlier value keeps its number. Of the three before the last two, only
 =claude-code= emits them today, except =AI_EVENT_BACKGROUND_ABANDONED=, which
 =grok-build= emits too ([[file:../providers/grok-build.org][Background work]]); see [[file:../providers/claude-code.org][Background work and late turns]], and
 "A turn's text" there for =AI_EVENT_DRAFT_REFUSED=, which is emitted only
@@ -113,6 +117,8 @@ that only renders text does not have to special-case this kind.
 | =ai_event_get_cost_micros=      | cost in micro-dollars, or *-1* when unpriced               |
 | =ai_event_get_error=            | =(transfer none)= the =GError=, or =NULL=                  |
 | =ai_event_get_source=           | who emitted it, or =NULL= until published                  |
+| =ai_event_get_stream=           | which output a =TOOL_OUTPUT_DELTA= came from, or =NULL=    |
+| =ai_event_get_plan=             | =(transfer none)= the =AiPlan=, or =NULL=                  |
 | =ai_event_get_timestamp=        | microseconds on the *monotonic* clock                      |
 | =ai_event_kind_to_string=       | a stable lowercase name, never =NULL=                      |
 

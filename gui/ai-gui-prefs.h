@@ -16,20 +16,17 @@ G_BEGIN_DECLS
 
 /**
  * ai_gui_prefs_present:
- * @parent: the widget to present over
- * @session: the session being configured
+ * @window: the window
+ * @page: (nullable): "general", "providers", "permissions", "keys",
+ *   "appearance", "notifications", "writing", "worktrees" or "usage"
  *
- * Shows the preferences for @session.
- *
- * The provider page is built by walking the provider's own writable
- * #GParamSpec list, exactly as `ai --set` resolves a name. That is what
- * makes a new provider knob reachable here the moment it is added: a
- * property is the interface, and nothing in this file names one.
+ * Every setting there is. What belongs to ai-glib is written to
+ * config.yaml, what belongs to this window beside it.
  */
 void
 ai_gui_prefs_present(
-	GtkWidget    *parent,
-	AiGuiSession *session
+	AiGuiWindow *window,
+	const gchar *page
 );
 
 G_END_DECLS

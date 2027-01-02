@@ -53,11 +53,115 @@ ai_gui_composer_take_text(AiGuiComposer *self);
  * ai_gui_composer_take_images:
  * @self: a composer
  *
- * Returns: (transfer full) (element-type AiImage): the attached images,
- *   and clears the attachment strip
+ * What was attached, as #AiContentBlock: pictures, documents and texts,
+ * in the form the provider takes.  Ready by the time ::submit comes.
+ *
+ * Returns: (transfer full) (element-type AiContentBlock): the blocks
  */
 GList *
 ai_gui_composer_take_images(AiGuiComposer *self);
+
+/* ---- attachments ---- */
+
+/* Bytes that are not a file: a capture, a paste. */
+void
+ai_gui_composer_attach_bytes(
+	AiGuiComposer *self,
+	GBytes        *bytes,
+	const gchar   *name
+);
+
+/* What was sent once, to be sent again: pictures and documents. */
+void
+ai_gui_composer_attach_blocks(
+	AiGuiComposer *self,
+	GList         *blocks
+);
+
+guint
+ai_gui_composer_get_n_attachments(AiGuiComposer *self);
+
+/* ---- sending ---- */
+
+/* What Enter does (@alternate: what the other key does). */
+void
+ai_gui_composer_send(
+	AiGuiComposer *self,
+	gboolean       alternate
+);
+
+/* Puts @text into the running turn; queued when nobody would take it. */
+void
+ai_gui_composer_steer(
+	AiGuiComposer *self,
+	const gchar   *text
+);
+
+/* The draft into the running turn where somebody takes words, whatever
+ * Enter does. */
+void
+ai_gui_composer_send_into_turn(AiGuiComposer *self);
+
+/* Queues the draft whatever Enter does. */
+void
+ai_gui_composer_queue(AiGuiComposer *self);
+
+/* What Enter does during a turn, for every composer: a word of
+ * ai_config_get_while_busy(). */
+void
+ai_gui_composer_set_while_busy(const gchar *word);
+
+/* Whether what ::submit is about shall not wait for the end of the turn:
+ * once, for whoever sends it. */
+gboolean
+ai_gui_composer_take_interrupt(AiGuiComposer *self);
+
+/* ---- the draft ---- */
+
+/* Aside, and back: the newest first.  Each conversation has its own. */
+gboolean
+ai_gui_composer_stash(AiGuiComposer *self);
+
+gboolean
+ai_gui_composer_pop_stash(AiGuiComposer *self);
+
+/* Any of them, by its place in the list; the draft takes its place. */
+gboolean
+ai_gui_composer_take_stash(
+	AiGuiComposer *self,
+	guint          index
+);
+
+/* (transfer container) (element-type utf8): newest first, from the
+ * conversation's record. */
+GList *
+ai_gui_composer_list_stashes(AiGuiSession *session);
+
+/* A quotation of an answer at the cursor, and room for a comment. */
+void
+ai_gui_composer_quote(
+	AiGuiComposer *self,
+	AiQuote       *quote
+);
+
+/* Escape: the innermost thing that can be called off.  %FALSE: nothing. */
+gboolean
+ai_gui_composer_quit(AiGuiComposer *self);
+
+/* The requests above the box (gui/ai-gui-interaction.h) and the
+ * microphone in it (gui/ai-gui-voice.h). */
+GtkWidget *
+ai_gui_composer_get_dock(AiGuiComposer *self);
+
+GtkWidget *
+ai_gui_composer_get_dictation(AiGuiComposer *self);
+
+/* The files that secrets were put in go with the program: at quitting. */
+void
+ai_gui_composer_forget_secrets(void);
+
+const gchar *
+ai_gui_composer_css(void);
 
 void
 ai_gui_composer_set_text(

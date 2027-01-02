@@ -1,0 +1,211 @@
+#+title: 0.33.0: what became of the 66 gaps
+#+description: Each gap against t3code: its state, where it lives and how it was tested; what to try by hand, and the known limits
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+[[file:contract.org][The contract]] and [[file:frontends.org][the page for the two clients]] are the plan as it was. This is the result, checked against the code at the release. How things work is in [[file:../../index.org][the documentation]], and the rules that hold them in =AGENTS.md=.
+
+* How to read the table
+- *Done*: the library has it, and so does each client that the gap names. *Partly* says what is missing. *Dropped* says why.
+- Nothing was tested against a real provider account, model, forge, tracker, speech service or ssh host. "Tested" names the test and what stood in for the real thing. A test path is from =build/release/tests/=.
+
+* The gaps
+** Control of a running agent, and its context
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 1 live approvals and questions | done | =src/core/ai-interaction.c=, =src/providers/ai-claude-interact.c=; =bin/ai-tui-asks.h=, =gui/ai-gui-interaction.c= | =test-interactions=, =test-tui-asks=, =test-ai-gui-conversation=; scripted claude, codex and ACP agent |
+| 2 checkpoints and rewind | done; old ones go when a session is opened (=checkpoints.keep=, =keep-days=), and those of a removed thread after as long in the trash | =src/vcs/ai-checkpoint-store.c=; both clients around each turn | =test-vcs-checkpoint=, =/tui/turns/go-back=, =/tui/turns/old-snapshots=, =/ai-gui/session/checkpoints=, =configured=; real git |
+| 3 usage-limit recovery | done | =src/harness/ai-limit-recovery.c=, =ai-loop-runner.c= | =test-limit-recovery=, =test-ai-loop-runner= |
+| 4 a worktree for each agent | done; ai-gui did not set it until this check | =src/vcs/ai-worktree-isolation.c= | =test-vcs-worktrees=, =/ai-gui/session/agents-have-places=, =/tui/turns/agents-have-places= |
+| 5 context meter and compaction | done; by itself only with =context.compact-at= or =context.compact-idle= | =src/view/ai-context-meter.c=, =ai-conversation-history.c= | =test-conversation-context=; mock provider |
+| 6 events that wake a session | done; a watch started in a client ends with it, a schedule's does not | =src/automation/ai-watch.c=, =ai-webhooks.c=, =ai-notifier.c= | =test-automation-watch=, =-webhooks=, =-notifier=; stand-in =gh=, loopback, private bus |
+
+** Agents
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 7 MCP for HTTP providers | partly: no OAuth, sampling or elicitation | =src/mcp/= | =test-mcp-tools=, =test-mcp-http=; scripted and loopback servers |
+| 8 follow-ups to agents | done | =ai_brigade_send()=, =agent_send= | =test-agent-followup= |
+| 9 agents that survive | done | =src/agent/ai-file-agent-store.c= | =test-agent-store= |
+| 10 typed results | done | =src/agent/ai-json-schema.c= | =test-agent-schema= |
+| 11 one prompt to several models | done | =src/agent/ai-agent-group.c=; the comparison in both clients | =test-agent-group=, =/tui-page/agents/fan-out=, =/gui/panels/machine= |
+| 12 other projects and machines | done; a person chooses a machine where agents and comparisons are started | =src/agent/ai-ssh-worker.c=, =ai-ssh-machines.c= | =test-agent-ssh=, =/tui-page/agents/machine= and ai-gui's tests with a scripted =ssh=; the two =agents-have-places= |
+| 45 open a background agent | done | =tui/ai-tui-page-agent.c=, =gui/ai-gui-panel-agent.c= | =/tui-page/agents/list-and-talk=, =/gui/panels/agent-message= |
+
+** Providers
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 13 process reuse | done; both clients turn =keep-process= on, ai-gui with a switch in its preferences | =src/core/ai-cli-kept.c= | =test-cli-kept=, =/ai-gui/session/keep-process=, =test-codex-app-server=, =test-acp-client= |
+| 14 fuller ACP | done; =terminal= sign-in in both clients; version 2 is an opt-in preview | =src/providers/ai-acp-client.c=, =gui/ai-gui-chat-actions.c= | =test-acp-client=, =/tui/asks/acp-sign-in=, =test-interactions=, =make gui-conversation=; scripted agent |
+| 15 provider health | done | =src/core/ai-provider-health.c= | =test-provider-health=; version and sign-in of six installed programs were read for real |
+| 16 model catalog | done | =src/core/ai-model-catalog.c=, =data/models.yaml= | =test-model-catalog= |
+| 17 one permission setting | done | =src/core/ai-permission-mode.c=, =ui.permission-mode= | =test-interactions= |
+| 18 lasting approvals | done | =src/core/ai-approval-store.c= | =test-interactions=, =/ai-gui/conversation/lasting= |
+| 19 more agents by name | done; both clients offer the registry, and every program knows what was chosen | =ai-acp-preset.c=, =ai-pi-client.c=, =gui/ai-gui-registry.c= | =test-acp-preset=, =/tui-page/providers/add-agent=, =test-pi-client=, =/ai-gui/conversation/registry=; only pi has run, against a stand-in model |
+
+** Sessions
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 20 search in messages | done | =src/store/ai-thread-index.c= | =test-store-index=, =/tui/sessions/search= |
+| 21 saved queue | done | =ai_thread_set_queue()= | =/tui/turns/queue-kept=, =/ai-gui/session/round-trip= |
+| 22 history after a switch | partly: a wrapped program has no history tools | =history_search=, =history_read= | =test-conversation-context= |
+| 23 OpenCode, Cursor, Antigravity sessions | done: a list with a preview, of this project or all, in both clients | =src/core/ai-native-session.c=, =tui/ai-tui-page-import.c=, =gui/ai-gui-panel-import.c= | =test-native-session=, =/tui/sessions/import=, =/gui/panels/import=; constructed fixtures |
+| 24 snooze, settle, archive | done | =src/store/ai-thread.c= | =/tui/sessions/lifecycle=, =/ai-gui/session/lifecycle= |
+
+** Git and projects
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 25 commit, push, pull requests | done | =src/vcs/ai-forge.c= | =test-vcs-forge=, =/gui/panels/commit=; stand-ins for =gh=, =glab=, =tea= |
+| 26 review comments on diffs | done; on GitLab they are one note, not threads on lines | =src/vcs/ai-review.c= | =test-vcs-review=, =test-tui-page-diff= |
+| 27 shared project file | done: marked scripts run by themselves, each once its exact command was allowed | =src/vcs/ai-project-file.c=, =ai-project-run.c=, =ai-project-worktree.c= | =test-vcs-project-file=, =test-vcs-project-run=, =/tui/sessions/project-scripts=, =/gui/panels/script=, =worktree-session= |
+| 28 worktree cleanup | done, when asked: nothing is removed by itself | =ai_worktrees_cleanup()=, =ai worktree clean= | =test-vcs-worktrees=, =/tui-page/worktrees/life= |
+| 29 generated text | done | =src/store/ai-text-generator.c= | =test-store-text=; mock provider |
+| 30 several repositories | done: changes of all in one list, and a worktree of each in one step | =src/vcs/ai-repository-set.c= | =test-vcs-repositories=, =/vcs/project-run/several= |
+| 31 Jira, Linear, Bitbucket | done; an issue of either can be linked. Bitbucket is dropped: its issue tracker has gone | =src/vcs/ai-jira-tracker.c=, =ai-linear-tracker.c=, =gui/ai-gui-panel-issues.c= | =test-vcs-issues=, =/gui/panels/trackers=; loopback |
+| 48 full diff view | done; changed words have style tags of their own | =src/vcs/ai-diff.c=; =diff= in both clients | =test-vcs-diff=, =test-tui-page-diff=, =/gui/panels/large-diff= |
+| 51 dev servers | done | =src/vcs/ai-dev-servers.c= | =test-vcs-dev-servers= |
+
+** Automation and usage
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 32 schedules without a session | done; =ai schedule run= or systemd has to run them | =src/automation/ai-scheduler.c= | =test-automation-schedule=; no systemd manager was used |
+| 33 scripted threads | done | =src/automation/ai-thread*.c=, =ai thread= | =test-automation-thread=, =test-thread-cli= |
+| 34 cost history | done; what has no published price is unknown | =src/store/ai-usage-ledger.c=, =data/prices.yaml= | =test-store-usage= |
+| 35 pooled quotas | done | =src/store/ai-quota-pool.c= | =test-store-usage=, =/tui-page/usage/accounts= |
+
+** Writing and reading
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 36 any attachment | done | =src/model/ai-attachment.c= | =test-ai-attachment=, =/tui/turns/attach=, =/ai-gui/conversation/long-paste= |
+| 37 pasted secrets | done | =src/core/ai-secret-scan.c=, =ai-secret-vault.c= | =test-ai-secrets=, =/tui/turns/secret=, =secret-file=, =/ai-gui/conversation/secret=, =secret-file= |
+| 38 dictation and read-aloud | done | =bin/ai-tui-voice.h=, =gui/ai-gui-voice.c= | =/tui/turns/voice=, =/ai-gui/conversation/voice=; loopback services, no microphone |
+| 39 stash, suggestion, quoting | done | =AiQuote=, =suggest-prompts=, =stash-draft= | =/tui/turns/stash-and-editor=, =test-ai-gui-draft= |
+| 40 keys, translations, screen readers | partly: keys are done and every word ai-gui draws is in the template (=po/ai-gui.pot=), which =make test= checks; nobody has written a translation, and no screen reader was tried | =src/keys/=, =po/= | =test-keymap=, =test-tui-keys=, =make gui-smoke=, =tests/check-gui-strings.py= |
+| 41 inline HTML and MCP Apps | done in ai-gui; a terminal has the text | =src/mcp/ai-mcp-app.c=, =gui/ai-gui-html.c= | =/ai-gui/conversation/page=, =page-walls= |
+| 43 steer a running turn | done; claude-code, codex and local tools take it | =ai_steerable_steer_async()= | =/tui/turns/steer=, =/ai-gui/session/steer-falls-back= |
+| 44 live command output | done for codex, ACP and local =bash=; the other programs do not report it | =AI_EVENT_TOOL_OUTPUT_DELTA= | =/tui/turns/live-output= |
+| 46 plan card | done | =src/view/ai-view-plan-block.c= | =/tui/asks/plan=, =/ai-gui/conversation/look= |
+| 47 tables, maths, Mermaid | done, as text: flowcharts and sequence diagrams only | =src/view/ai-markup-*.c= | =test-ai-markup= |
+| 49 jump between turns | done | =AiTurnIndex=; a map in both clients | =test-view-turns=, =/tui/rows= |
+| 50 message times | done | =AiViewBlock:created-at= | =test-view-turns= |
+| 52 themes of your own | done; ai-tui takes them from the directory, ai-gui also imports | =src/core/ai-user-theme.c= | =test-ai-user-theme=, =/ai-gui/theme/contrast= |
+
+** Tests and recording
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 42 replay and one provider suite | partly: 26 of 28 recordings are constructed, not captured | =src/core/ai-wire-log.c=, =ai-trace.c=, =tests/replay/= | =test-replay=, =test-provider-contract=, =test-wire-log=, =test-trace= |
+
+** ai-gui
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 53 plan and permission switch | done | =gui/ai-gui-controls.c= | =make gui-smoke= |
+| 54 "needs you" in the list | done | =gui/ai-gui-sidebar-model.c= | =/ai-gui/sidebar/rows=, =/ai-gui/store/next-waiting= |
+| 55 command palette | done | =gui/ai-gui-keys.c=, =ai-gui-actions.c= | =make gui-smoke= |
+| 56 side chats | done | =gui/ai-gui-sidechat.c= | =/ai-gui/conversation/aside= |
+| 57 splits and windows | done | =gui/ai-gui-window.c= | =make gui-smoke= |
+| 58 drafts kept | done | =ai_thread_set_draft()= | =/ai-gui/session/round-trip= |
+| 59 files and an editor | done | =gui/ai-gui-panel-files.c= | =/gui/panels/editing=, =file-comments=, =several=, =/gui/panel-model/document= |
+| 60 first run | done, in ai-tui too | =src/core/ai-setup-plan.c= | =test-setup-plan=, =/tui/screens/first-run= |
+| 61 semantic code colours | done, by a language server that is installed; the file editor has GtkSourceView's colours | =src/view/ai-lsp.c=, =gui/ai-gui-markdown.c= | =test-ai-lsp=, =/ai-gui/conversation/colours=; a stand-in server |
+| 62 terminal | done | =gui/ai-gui-panel-terminal.c= | =/gui/panels/every-panel= |
+| 63 window capture and markup | done | =gui/ai-gui-capture.c=, =ai-gui-annotate.c= | =/ai-gui/conversation/capture=, =annotate=; a stand-in portal |
+| 64 prompt links | done | =gui/ai-gui-uri.c= | =/ai-gui/uri/parse-and-format=, =hidden= |
+
+** ai-tui
+| Gap | State | Where | Tested by |
+|-----+-------+-------+-----------|
+| 65 clickable rows | done | =bin/ai-tui-keys.h=, =tui/ai-tui-core-rows.c= | =/tui/turns/mouse= |
+| 66 pictures | done, those of a saved conversation too; what an MCP tool returned is not kept | =bin/ai-tui-graphics.h= | =test-tui-core-graphics=: the sequences; =/tui-images/restored=; no terminal has shown one |
+
+The minibuffer of lattice is in both clients (=src/keys/ai-minibuffer.c=, =test-minibuffer=, =test-tui-keys=, =make gui-smoke=).
+
+* To try by hand
+Each once, with the real program. What was read from a protocol's documentation or from =--help= is marked as such in the page that is linked.
+
+** Providers
+1. Claude Code: a supervised session with a =Bash= request, a question and a plan; "for this session"; =/compact= and =/compact undo=; =retry= and =edit-from-here= ([[file:../../interactions.org][interactions]], [[file:../../context.org][context]]). Whether it offers its question tool without the SDK's =initialize= is the one thing its published sources do not say, and =--resume-session-at= is in the program and not in its =--help=.
+2. Codex over its app-server: a request, a form, steering (=examples/steer-codex-app-server.c=), two turns in one process.
+3. A real ACP agent: sign-in, modes, a request, two turns in one process. Copilot, Kiro, Muse Code and fx have never been started from here.
+4. Cursor and Antigravity: health, a turn, reading their sessions. OpenCode: reading its database.
+5. A PDF to OpenAI and to Gemini, and a tool with a whole schema to Gemini: both shapes are from the reference.
+6. A usage limit that resets, with "continue when it resets" and with a goal.
+7. An agent on another machine, over ssh.
+
+** Forges, trackers and automation
+1. =gh=, =glab= and =tea= with an account: open a draft, review it with comments, push to it meanwhile and see the review refused, approve, merge. =gh api -i= with =If-None-Match= for a watch.
+2. Jira and Linear: what is yours, search, link, open.
+3. =ai schedule units= with a real systemd user manager; a Stripe and a Slack delivery to =ai schedule run --webhooks=.
+4. =ai thread start -p claude-code= with something it must ask for, answered from ai-tui and from ai-gui.
+5. An MCP server by somebody else, over stdio and over HTTP, and an MCP App.
+6. OTLP to a collector.
+
+** Terminal
+1. Pictures in kitty, in gst and in a sixel terminal.
+2. A notification on the desktop, and one over SSH.
+3. Dictation with a microphone, and reading aloud.
+
+** Desktop
+1. Orca on the session list, the minibuffer and a card.
+2. ibus in the message box and in a prompt.
+3. A notification's "open" on GNOME and on gowl.
+4. A link from a browser after =make install= and =update-desktop-database=.
+5. =attach-window-capture= with the desktop's own portal.
+6. Dictation with a microphone.
+
+* Known limits
+** Asking and access
+- OpenCode enforces neither supervised nor accept-edits, and Pi asks for nothing: ai-glib says so instead of pretending. What a person allowed in a CLI's own settings stays allowed there.
+- Codex reads any file and has its own web search, also in a thread with outside text.
+- =web_fetch= runs unasked in a headless thread without outside text, and =read= takes any path ([[file:../../threads.org][threads]]).
+- An MCP tool that a CLI runs by itself is asked about every time: its definition is not visible here.
+- In ai-tui the question about a project's MCP server is not among the session's interactions, so another program does not see it.
+- A question for a secret, from a headless thread, is answered with =ai thread answer= only.
+- claude-code takes a throttled request and a spent allowance for the same thing, since the CLI does.
+
+** Context, usage and history
+- After a compaction by Claude Code itself the meter is unknown until the next turn. No other wrapped program documents one that works without a terminal.
+- The archive behind =history_search= is made again from the transcript after a restart, without tool results.
+- OpenAI, Grok and Gemini report cached tokens that their clients here do not read.
+- Prices are those of the pages in =data/prices.yaml= on their dates; batch and priority tiers are not in it.
+- The ledger is read whole for every sum. Under heavy use that is some tens of megabytes a year.
+- A turn that is not streamed is in the ledger and not in the numbers on a session's card in ai-gui.
+
+** Version control and forges
+- A thread that is taken back out of the trash after =checkpoints.keep-days= may have its conversation and not its checkpoints. No client empties the trash by itself. A repository that is not one of the thread's directory or project keeps the checkpoints of a deleted thread.
+- Submodules, empty directories, permissions of directories and hard links are not in a checkpoint. A file larger than 32 MiB that git does not track is named and not stored.
+- Staging is by file, not by hunk. There is no switching of branches and no pull.
+- A GitLab note cannot carry a commit, so a push between the check and the note is not noticed; approving and merging are checked by GitLab. GitLab's threads are shown as comments.
+- Lists from a forge are one page of a hundred. =fj= is not supported.
+- Keeping an agent's work takes its contents, not its commits; the branch stays.
+- Agents' worktrees are made from the directory the session started in, also after =/cwd=.
+- A worktree from before 0.33.0 has no owner and is never cleaned up.
+
+** Agents and automation
+- A run that is a wrapped program without a schema flag here (codex, grok-build, opencode, cursor, ACP) is asked for JSON in words, and checked.
+- With =tool_search= on, what an agent loads is registered on its parent and not on the agent.
+- Headless threads take no checkpoints, do not compact by themselves and start no MCP servers for HTTP providers.
+- A signed webhook delivery whose scheme has no time can be replayed after 7 days or 5000 others.
+- Claims are file locks: two machines on one network home are not supported.
+
+** ai-tui
+- =attach-window-capture= is not there: a terminal program cannot picture another window. Attach a file, or the picture on the clipboard.
+- Inside tmux a picture is words unless =AI_TUI_IMAGES= says otherwise.
+- Scanning for skills, the loops file and the temporary file of =edit-in-editor= are read and written on the main loop.
+
+** ai-gui
+- A conversation that ai-tui has can be read and not taken over.
+- A file named in an answer is a link only where the library tags it.
+- The preview while going through =switch-session= shows only what is open already.
+- A signal that ends ai-gui does not ask about unsaved files.
+- The tree looks at the folder every five seconds. The chart of usage is by day.
+
+** ai-call
+- A preset (=copilot= and the others) cannot be its default provider: it still resolves a type.
+
+** Recording
+- =claude-tmux= is not recorded and not in the contract, nor are image, video, embedding, media and search requests.
+- =ai_trace_watch_loop()= is not called by the clients, so a trace has the stalls of the loop during a turn and not between turns.
+- A secret spread over several streamed pieces is not recognised.
+- Seen once and not explained: a codex process still running 12 seconds after a cancel, on a machine with a load over 80 (=/provider-contract/codex-app-server/cancel-during= prints its state if it happens again).

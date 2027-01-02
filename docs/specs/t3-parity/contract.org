@@ -1,0 +1,64 @@
+#+title: 0.33.0: the t3code gap list and the minibuffer
+#+description: What each work stream builds, which files it owns, and the rules all of them keep
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+/This is the plan as it was. What became of it is in [[file:outcome.org][outcome.org]]; the notes of each stream that it speaks of were folded into that page and deleted./
+
+* Goal
+Close gaps 1-66 from the comparison with t3code, and give ai-tui and ai-gui lattice's key sequences, which-key and fuzzy minibuffer. Library first: everything a frontend decides is decided in =src/=, tested headless; =bin/= and =gui/= draw it. One minor release, 0.33.0.
+
+* Rules for every stream
+- Read =AGENTS.md= first and keep every rule in it: gnu89, tabs, =/* */= comments, =g_autoptr=, gir annotations above the implementation only, =ai-json-util.h= for JSON, =ai-http-redirect-private.h= for HTTP, held =GSource *= on the thread-default context, log levels, nothing blocking on the loop, no toolkit in =LIB_SOURCES=.
+- Zero warnings. Nothing silenced. GIR scanner clean.
+- Work only in your own worktree and branch. Commit there (Conventional Commits, *no attribution or co-author lines*). Never push, merge, rebase others' branches, touch =master= or the main checkout, use =git stash=, or change =~/.config=, =~/.claude= or any real user state.
+- Files: create your own; edit only the existing files listed as yours. =Makefile= (=PUBLIC_HEADERS=, =LIB_SOURCES=) and =src/ai-glib.h= are append-only lists everyone may add lines to. Need a change in a file somebody else owns? Write it down in your notes; do not make it.
+- Do not edit =CHANGELOG.org=, =config.mk= or =AGENTS.md=. Put what belongs there in =docs/specs/t3-parity/notes-<stream>.org=: changelog lines, load-bearing rules for AGENTS.md, API for the frontends, what is not done and why.
+- Docs in org, in the same change (=docs/<topic>.org=). Do not hard-wrap prose.
+- New dependencies: optional, detected with pkg-config like ncurses, and the type still exists without them. =sqlite3= is already linked by ai-tui. FOSS only.
+- Every public type is usable from bindings: GObject or boxed, lists as =GList=, plain structs through out-parameters.
+- t3code (=~/source/public/t3code=, MIT, read-only) is a reference for behaviour. Write original C; do not copy text or code from it. lattice (=~/source/projects/lattice=, AGPL, same author, read-only) may be ported.
+- Honest limits: anything that needs a service, a login or a program that is not on this machine is tested with a stub and said so in the notes. Never make a paid or authenticated model call, never log in, never post to a forge.
+- Tests sandbox =HOME=, =XDG_*= and the working directory, bind loopback only, and never read real user state.
+- The machine is shared and busy: =nice -n 15 make -j4=. While working, run the tests you touched; before you finish run =nice -n 15 make -j4 all tests= and =nice -n 15 make test-parallel= once (a lock makes suites take turns), and =ASAN=1= on your own new tests in a separate build directory copy or with =make DEBUG=1 ASAN=1=.
+- Finish with a commit, a clean =git status=, and a short report: what works, what was tested, what is missing.
+
+* Shared vocabulary
+These names are fixed so streams can refer to each other.
+
+| Name | Stream | What |
+|------+--------+------|
+| =AiKeymap=, =AiMinibuffer=, =AiCandidate=, =AiKeyHint=, =AiActions= (named commands) | keys | =src/keys/= |
+| =AiInteraction= (a permission or a question waiting for an answer), =AiInteractive= (interface with the =interaction= signal), =AiPermissionMode= (supervised, accept-edits, auto, full-access, plan), =AiApprovalStore= | interact | =src/core/= |
+| =AI_EVENT_TOOL_OUTPUT_DELTA=, =AI_EVENT_PLAN_PROPOSED= | interact | =src/core/ai-event.*= |
+| =AiCheckpointStore=, =AiDiff=, =AiWorktrees=, =AiWorktreeIsolation=, =AiForge=, =AiProjectFile=, =AiReview= | vcs | =src/vcs/= |
+| =AiFileAgentStore=, =agent_send=, typed results, fan-out | agents | =src/agent/= |
+| =AiMcpTools= (MCP servers as executor tools) | mcp | =src/mcp/= |
+| =AiThreadStore=, =AiThreadIndex= (search), =AiUsageLedger=, =AiTextGenerator= | store | =src/store/= |
+| =AiProviderHealth=, =AiModelCatalog= | catalog | =src/core/= |
+| =AiScheduler=, =AiWatch= (PR watch), =AiWebhooks=, =AiNotifier= | automation | =src/automation/= |
+| =AiSecretScan=, =AiUserTheme=, tables, maths, Mermaid, times | view | =src/view/=, =src/core/ai-theme.h= |
+| =AiContextMeter=, compaction, =AiLimitRecovery= | context | =src/view/ai-conversation.*= |
+
+* The keys in the frontends
+Profiles are lattice's: =none= (default: desktop shortcuts), =doom=, =emacs=, =vim=, set by =ui.keymap= in =config.yaml=, with =ui.bindings= overrides. =M-x= runs any action by name everywhere but =vim=/=none=; Ctrl+Shift+P (GUI) and Ctrl+P (TUI: today's panel key moves to =C-x p=) open it in =none=. Every slash command and every window action is an action, so the palette, the keymap and =/help= cannot disagree.
+
+* Gaps by stream
+| Stream | Gaps |
+|--------+------|
+| keys | 40 (keys), 55, the minibuffer |
+| interact | 1, 13, 14, 17, 18, 44, 46 |
+| vcs | 2, 4, 25, 26, 27, 28, 30, 31, 48, 51 |
+| agents | 8, 9, 10, 11, 12, 45 |
+| mcp | 7, 41 (the library half) |
+| store | 20, 21, 23, 24, 29, 34, 35, 58 |
+| catalog | 15, 16, 19 |
+| automation | 6, 32, 33 |
+| view | 36, 37, 39, 47, 49, 50, 52 |
+| context | 3, 5, 22 |
+| replay | 42 |
+| tui | 43, 53, 65, 66, and every gap's terminal face |
+| gui | 38, 40, 41, 43-64 |

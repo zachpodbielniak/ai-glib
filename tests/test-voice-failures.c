@@ -157,6 +157,8 @@ speech_failure(gconstpointer data)
 	writes = ((TestTransport *)transport)->writes;
 	f.broken = FALSE;
 	f.ready = TRUE;
+	/* Short only to make the first turn fail; this one has to work. */
+	g_object_set(real_stt, "timeout-ms", 20000, NULL);
 	if (GPOINTER_TO_INT(data) == 0)
 		g_assert_true(soup_server_listen_local(server, port, 0, NULL));
 	ai_mock_provider_push_text(provider, "The next turn works.");

@@ -1,0 +1,116 @@
+* AiWorktrees
+Linked git worktrees for sessions and agents, projects of several repositories, and the servers a session started. Removal keeps whatever would lose work, and says why. See [[file:../vcs.org][Version control]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiWorktrees= | Makes, lists, checks and removes a repository's linked worktrees |
+| =AiWorktreeOptions= | How a new worktree is to be made |
+| =AiWorktree= | One worktree, as it was when it was listed |
+| =AiWorktreeCheck= | What removing a worktree would lose, or what became of it |
+| =AiWorktreeIsolation= | The =AiAgentIsolation= that gives each agent a worktree of its own |
+| =AiRepositorySet= | A project that is several repositories |
+| =AiRepository= | One repository of an =AiRepositorySet= |
+| =AiDevServers= | The listening servers a session's programs started |
+| =AiDevServer= | One of them |
+
+** Example
+#+begin_src c
+g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(directory);
+g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
+g_autoptr(AiWorktree) made = NULL;
+g_autoptr(GError) error = NULL;
+GList *checks, *l;
+
+g_object_set(options, "session", session_id, NULL);
+made = ai_worktrees_create(worktrees, options, NULL, &error);   /* blocks: on a worker */
+if (made != NULL)
+	g_print("%s on %s\n", ai_worktree_get_path(made), ai_worktree_get_branch(made));
+
+/* TRUE: say what would go, and remove nothing */
+checks = ai_worktrees_cleanup(worktrees, AI_WORKTREE_POLICY_MERGED, TRUE, NULL, &error);
+for (l = checks; l != NULL; l = l->next)
+{
+	AiWorktreeCheck *check = (AiWorktreeCheck *)l->data;
+
+	g_print("%s: %s\n", ai_worktree_get_path(ai_worktree_check_get_worktree(check)),
+	        ai_worktree_check_get_can_remove(check) ? "can go" : ai_worktree_check_get_reason(check));
+}
+g_list_free_full(checks, g_object_unref);
+
+/* each agent of a brigade in one of its own */
+{
+	g_autoptr(AiWorktreeIsolation) isolation = ai_worktree_isolation_new(directory, session_id);
+
+	ai_brigade_set_isolation(brigade, AI_AGENT_ISOLATION(isolation));
+}
+#+end_src
+
+** AiWorktrees
+- Properties: =branch-prefix=, =directory=, =idle-days=, =registry=, =root=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_worktrees_new()= | =directory= | its worktrees |
+| =ai_worktrees_check()= (=_async=) | =path= | Looks for everything that removing it would lose, and removes nothing |
+| =ai_worktrees_cleanup()= (=_async=) | =policy=, =dry_run= | Looks at every worktree ai-glib made and removes those =policy= covers and that hold no work |
+| =ai_worktrees_create()= (=_async=) | =options= | Makes a worktree on a branch of its own, at a commit: what is not committed stays where it is |
+| =ai_worktrees_list()= (=_async=) |  | Blocks |
+| =ai_worktrees_mark()= (=_async=) | =path=, =session=, =settled= | Records who a worktree belongs to, whether it is settled, and that it was used now |
+| =ai_worktrees_prune()= (=_async=) |  | Forgets worktrees whose directory is gone |
+| =ai_worktrees_remove()= (=_async=) | =path=, =force= | Without =force= a worktree that holds work is kept: =ai_worktree_check_get_was_removed()= is then =FALSE= and =ai_worktree_check_get_reason()= says why |
+
+** AiWorktreeOptions
+- Properties: =base=, =branch=, =name=, =path=, =session=, =sparse=, =submodules=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_worktree_options_new()= |  | options that leave everything at its default |
+
+** AiWorktree
+- Read with =ai_worktree_get_base()=, =ai_worktree_get_branch()=, =ai_worktree_get_created()=, =ai_worktree_get_head()=, =ai_worktree_get_is_locked()=, =ai_worktree_get_is_main()=, =ai_worktree_get_is_managed()=, =ai_worktree_get_is_missing()=, =ai_worktree_get_is_settled()=, =ai_worktree_get_last_used()=, =ai_worktree_get_path()=, =ai_worktree_get_session()=, =ai_worktree_get_warning()=
+
+** AiWorktreeCheck
+- Read with =ai_worktree_check_get_can_remove()=, =ai_worktree_check_get_has_changes()=, =ai_worktree_check_get_idle_days()=, =ai_worktree_check_get_is_merged()=, =ai_worktree_check_get_n_ignored()=, =ai_worktree_check_get_n_unpushed()=, =ai_worktree_check_get_reason()=, =ai_worktree_check_get_was_removed()=, =ai_worktree_check_get_worktree()=
+
+** AiWorktreeIsolation
+- Properties: =directory=, =session=, =worktrees=
+- Read with =ai_worktree_isolation_get_worktrees()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_worktree_isolation_new()= | =directory=, =session= | An =AiAgentIsolation= that gives each agent a linked worktree at the parent's commit |
+| =ai_worktree_isolation_dup_setup_notice()= | =agent_id= | which of the project's scripts for a new worktree wait for approval or failed there; =NULL= when it is ready |
+| =ai_worktree_isolation_dup_kept_reason()= | =agent_id= | why that agent's worktree is still there after teardown; =NULL= when it is not, or is still in use |
+| =ai_worktree_isolation_ref_worktree()= | =agent_id= | that agent's worktree, until it is removed |
+
+** AiRepositorySet
+- Properties: =directory=, =ignored=, =session=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_repository_set_new()= | =directory=, =session=, =ignored= | the repositories of a project; they are looked for again each time |
+| =ai_repository_set_capture()= (=_async=) | =phase=, =turn=, =label= | Takes a checkpoint of each, in the session's name |
+| =ai_repository_set_create_worktrees()= (=_async=) | =options= | A worktree of each, laid out as the project is, in one folder beside it and all on branches of the same name |
+| =ai_repository_set_diff()= (=_async=) | =kind=, =argument= | The same diff of every repository as one, each path starting with the repository's name |
+| =ai_repository_set_list()= (=_async=) |  | Blocks |
+| =ai_repository_set_plan_restore()= (=_async=) | =turn=, =phase= | Works out what going back would change in each |
+| =ai_repository_set_restore()= (=_async=) | =plan=, =flags= | Carries out one plan, in the repository it is for |
+
+** AiRepository
+- Read with =ai_repository_get_is_submodule()=, =ai_repository_get_name()=, =ai_repository_get_path()=
+
+** AiDevServers
+- Properties: =session=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_dev_servers_new()= | =session= | a session's servers |
+| =ai_dev_servers_add_process()= | =pid= | It and everything it starts are the session's |
+| =ai_dev_servers_list()= (=_async=) |  | Everything of the session that listens on TCP now |
+| =ai_dev_servers_stop()= (=_async=) | =server= | Asks the process to end, and ends it after five seconds if it does not |
+
+** AiDevServer
+- Read with =ai_dev_server_get_address()=, =ai_dev_server_get_command()=, =ai_dev_server_get_pid()=, =ai_dev_server_get_port()=, =ai_dev_server_get_url()=
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

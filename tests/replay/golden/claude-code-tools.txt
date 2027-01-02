@@ -1,0 +1,54 @@
+# claude-code, constructed
+
+## events of turn 1
+stream-start
+status "claude: init"
+thinking-delta "Two commands at once."
+text-delta "Checking both."
+tool-started id=toolu_1 name=Bash input={"command":"ls"}
+tool-started id=toolu_2 name=Bash input={"command":"date +%Y"}
+tool-finished id=toolu_2 error=no "2027"
+tool-finished id=toolu_1 error=no "a.txt\nb.txt"
+text-delta "Two files, and it is 2027."
+usage in=12 out=34 cost=-1
+stream-end
+
+## response of turn 1
+stop end_turn
+model "claude-sonnet-5"
+id ""
+usage in=12 out=34
+cost turn=-1 session=12300
+block AiTextContent
+block AiTextContent
+text "Checking both.\nTwo files, and it is 2027."
+
+## sent
+$ 1
+  --print
+  --output-format
+  stream-json
+  --verbose
+  --model
+  claude-sonnet-5
+  --effort
+  medium
+> 1
+  List the files and the date
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> List the files and the date
+
+○ claude: init
+
+✳ thinking ›
+
+Checking both.
+
+Ran 2 commands ›
+
+Two files, and it is 2027.
+
+12 in / 34 out

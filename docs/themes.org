@@ -1,0 +1,66 @@
+#+title: Themes
+#+description: Palettes for ai-tui and ai-gui: the built-in ones, files of your own, and themes from other programs
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* The palette
+ai-tui and ai-gui draw from one set of palettes. A palette is eleven colours, and =src/core/ai-theme.h= says which of them each style of the [[file:transcript.org][transcript]] is drawn in.
+
+| Entry | What it is for |
+|-------+----------------|
+| =background= | the page |
+| =surface= | panels, cards, the composer |
+| =text= | ordinary text |
+| =muted= | links, counts, comments, borders |
+| =accent= | the colour the theme is about: keywords, tool names |
+| =cyan= | code, paths, formulas |
+| =green= | success, additions, strings |
+| =yellow= | attention, types |
+| =red= | failure, removals |
+| =number= | numbers |
+| =function= | names of functions |
+
+Built in: =catppuccin-mocha= (the default), =catppuccin-latte=, =nord=, =gruvbox-dark=, =dracula=, =tokyo-night=, =solarized-dark=, =solarized-light=, =christmas-dark=, =christmas-light=, =terminal= (the host's own colours) and =monochrome= (none). Installed beside them: =gruvbox-light=, =rose-pine= and =everforest-dark=.
+
+* A theme of your own
+Put a file in =$XDG_CONFIG_HOME/ai-glib/themes/=. It is found by its name, like a built-in one, and comes after them in the list. Themes for everybody go in =ai-glib/themes= under a data folder, =/usr/share= for one; a file of yours with the same name comes first.
+
+#+begin_src yaml
+name: "night-owl"
+label: "Night Owl"
+colors:
+  background: "#011627"
+  text: "#d6deeb"
+  accent: "#c792ea"
+#+end_src
+
+- The quotes are needed: without them =#011627= is a comment.
+- Only =background= and =text= have to be there. The rest are made from those two and =accent=.
+- =#rgb=, =#rrggbb= and =#rrggbbaa= are colours. A see-through one is laid over the background.
+- A file cannot replace a built-in theme. One called =nord= becomes =nord-user=.
+- A file that is not a theme is skipped, and the reason is printed. A colour that is hard to read is a warning, by WCAG's contrast: 4.5 for =text=, 3 for the others.
+- A theme that is being written shows each time it is saved.
+
+* Themes from elsewhere
+The same folder takes these as they are, and importing one writes it again in the format above.
+
+- base16 and base24 schemes, with the colours at the top or under =palette=. =base0E= is the accent and =base0D= functions. A =base04= that cannot be read on the background is replaced.
+- VS Code colour themes, comments and trailing commas included. The colours come from the workbench (=editor.background=, =button.background=, =terminal.ansiRed=) and from the tokens (=constant.numeric=, =entity.name.function=), the first of each list that can be read on the background. A theme that includes another file is read without it.
+
+Nothing in any of these is more than a colour. No path is followed and no style applied.
+
+* In a program
+#+begin_src c
+AiThemeRegistry *registry = ai_theme_registry_get_default();
+
+ai_theme_registry_load(registry);            /* at start, before the loop */
+ai_theme_registry_set_watching(registry, TRUE);
+g_signal_connect(registry, "changed", G_CALLBACK(on_themes_changed), window);
+#+end_src
+
+=ai_theme_count()=, =ai_theme_get()= and =ai_theme_find()= then have them too. A palette is never freed, and one whose file changed has its new colours at the same address, so on =changed= a frontend applies the theme it has again. The registry belongs to the main thread; =ai_theme_registry_load_async()= reads the files on another.
+
+=ai_user_theme_new_from_data()= and =_from_file()= read one theme, =_dup_warnings()= says what to fix, and =_to_yaml()= writes it. =ai_user_theme_new_from_builtin()= is the way to begin from a built-in one. =ai_theme_registry_import()= and =_remove()= change the user's folder.

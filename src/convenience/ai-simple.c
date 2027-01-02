@@ -16,20 +16,8 @@
 #include "core/ai-provider.h"
 #include "model/ai-message.h"
 #include "model/ai-response.h"
-#include "providers/ai-claude-client.h"
-#include "providers/ai-openai-client.h"
-#include "providers/ai-gemini-client.h"
-#include "providers/ai-grok-client.h"
-#include "providers/ai-ollama-client.h"
-#include "providers/ai-claude-code-client.h"
-#include "providers/ai-claude-tmux-client.h"
-#include "providers/ai-opencode-client.h"
-#include "providers/ai-grok-build-client.h"
-#include "providers/ai-antigravity-client.h"
-#include "providers/ai-cursor-client.h"
-#include "providers/ai-acp-client.h"
-#include "providers/ai-codex-cli-client.h"
 
+#include "convenience/ai-provider-factory.h"
 #include "convenience/ai-simple.h"
 
 struct _AiSimple
@@ -47,116 +35,22 @@ G_DEFINE_TYPE(AiSimple, ai_simple, G_TYPE_OBJECT)
 /*
  * ai_simple_create_provider:
  * @config: an #AiConfig
- * @provider_type: the provider to instantiate
+ * @name: (nullable): the provider to instantiate, an #AiAcpPreset's included
  * @model: (nullable): model override, or NULL for provider default
  *
- * Factory function that creates the correct provider subclass for the
- * given provider type using the provided config. Sets the model if
- * specified.
- *
- * Returns: (transfer full): a new provider as GObject
+ * Returns: (transfer full): a new provider as GObject, which is Ollama for
+ *   a name nobody knows
  */
 static GObject *
 ai_simple_create_provider(
-    AiConfig       *config,
-    AiProviderType  provider_type,
-    const gchar    *model
+    AiConfig    *config,
+    const gchar *name,
+    const gchar *model
 ){
-    GObject *provider;
+    GObject *provider = ai_provider_factory_new_with_model(name, model, NULL, config, NULL);
 
-    switch (provider_type)
-    {
-    case AI_PROVIDER_CLAUDE:
-        provider = G_OBJECT(ai_claude_client_new_with_config(config));
-        if (model != NULL)
-            ai_client_set_model(AI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_OPENAI_COMPATIBLE:
-        provider = G_OBJECT(ai_openai_compatible_client_new_with_config(config));
-        if (model != NULL)
-            ai_client_set_model(AI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_OPENAI:
-        provider = G_OBJECT(ai_openai_client_new_with_config(config));
-        if (model != NULL)
-            ai_client_set_model(AI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_GEMINI:
-        provider = G_OBJECT(ai_gemini_client_new_with_config(config));
-        if (model != NULL)
-            ai_client_set_model(AI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_GROK:
-        provider = G_OBJECT(ai_grok_client_new_with_config(config));
-        if (model != NULL)
-            ai_client_set_model(AI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_OLLAMA:
-        provider = G_OBJECT(ai_ollama_client_new_with_config(config));
-        if (model != NULL)
-            ai_client_set_model(AI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_CLAUDE_CODE:
-        provider = G_OBJECT(ai_claude_code_client_new_with_config(config));
-        if (model != NULL)
-            ai_cli_client_set_model(AI_CLI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_CLAUDE_TMUX:
-        provider = G_OBJECT(ai_claude_tmux_client_new_with_config(config));
-        if (model != NULL)
-            ai_cli_client_set_model(AI_CLI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_OPENCODE:
-        provider = G_OBJECT(ai_opencode_client_new_with_config(config));
-        if (model != NULL)
-            ai_cli_client_set_model(AI_CLI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_GROK_BUILD:
-        provider = G_OBJECT(ai_grok_build_client_new_with_config(config));
-        if (model != NULL)
-            ai_cli_client_set_model(AI_CLI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_ANTIGRAVITY:
-        provider = G_OBJECT(ai_antigravity_client_new_with_config(config));
-        if (model != NULL)
-            ai_cli_client_set_model(AI_CLI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_CURSOR:
-        provider = G_OBJECT(ai_cursor_client_new_with_config(config));
-        if (model != NULL)
-            ai_cli_client_set_model(AI_CLI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_CODEX_CLI:
-        provider = G_OBJECT(ai_codex_cli_client_new_with_config(config));
-        if (model != NULL)
-            ai_cli_client_set_model(AI_CLI_CLIENT(provider), model);
-        break;
-
-    case AI_PROVIDER_ACP:
-        provider = G_OBJECT(ai_acp_client_new_with_config(config));
-        if (model != NULL)
-            ai_cli_client_set_model(AI_CLI_CLIENT(provider), model);
-        break;
-
-    default:
-        /* Fallback to Ollama if we get an unknown type */
-        provider = G_OBJECT(ai_ollama_client_new_with_config(config));
-        if (model != NULL)
-            ai_client_set_model(AI_CLIENT(provider), model);
-        break;
-    }
+    if (provider == NULL)
+        provider = ai_provider_factory_new_with_model("ollama", model, NULL, config, NULL);
 
     return provider;
 }
@@ -236,15 +130,9 @@ ai_simple_init(AiSimple *self)
 AiSimple *
 ai_simple_new(void)
 {
-    g_autoptr(AiConfig) config = NULL;
-    AiProviderType provider_type;
-    const gchar *model;
+    g_autoptr(AiConfig) config = ai_config_new();
 
-    config = ai_config_new();
-    provider_type = ai_config_get_default_provider(config);
-    model = ai_config_get_default_model(config);
-
-    return ai_simple_new_with_provider(provider_type, model);
+    return ai_simple_new_with_config(config);
 }
 
 AiSimple *
@@ -260,7 +148,7 @@ ai_simple_new_with_provider(
     config = ai_config_new();
     self->config = (AiConfig *)g_steal_pointer(&config);
     self->provider = ai_simple_create_provider(
-        self->config, provider_type, model);
+        self->config, ai_provider_type_to_string(provider_type), model);
 
     return self;
 }
@@ -269,18 +157,16 @@ AiSimple *
 ai_simple_new_with_config(AiConfig *config)
 {
     AiSimple *self;
-    AiProviderType provider_type;
-    const gchar *model;
+    g_autofree gchar *name = NULL;
 
     g_return_val_if_fail(config != NULL, NULL);
 
     self = g_object_new(AI_TYPE_SIMPLE, NULL);
 
     self->config = g_object_ref(config);
-    provider_type = ai_config_get_default_provider(config);
-    model = ai_config_get_default_model(config);
+    name = ai_config_dup_default_provider_name(config);
     self->provider = ai_simple_create_provider(
-        self->config, provider_type, model);
+        self->config, name, ai_config_get_default_model(config));
 
     return self;
 }

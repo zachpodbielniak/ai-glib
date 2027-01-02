@@ -40,6 +40,8 @@ G_BEGIN_DECLS
  * @AI_PROVIDER_OPENAI_COMPATIBLE: User-configured OpenAI-compatible HTTP API
  * @AI_PROVIDER_ACP: Any agent speaking the Agent Client Protocol (ACP,
  *   JSON-RPC over stdio), started from a configured command line
+ * @AI_PROVIDER_PI: Pi coding agent CLI wrapper (the `pi` binary in
+ *   `--mode json`).  Since: 0.33.0
  *
  * Enumeration of supported AI providers.
  */
@@ -58,7 +60,8 @@ typedef enum
     AI_PROVIDER_CURSOR,
     AI_PROVIDER_CODEX_CLI,
     AI_PROVIDER_OPENAI_COMPATIBLE,
-    AI_PROVIDER_ACP
+    AI_PROVIDER_ACP,
+    AI_PROVIDER_PI
 } AiProviderType;
 
 GType ai_provider_type_get_type(void);
@@ -116,6 +119,7 @@ GType ai_stop_reason_get_type(void);
  * @AI_CONTENT_TYPE_TOOL_USE: Tool use request
  * @AI_CONTENT_TYPE_TOOL_RESULT: Tool result
  * @AI_CONTENT_TYPE_IMAGE: Image content
+ * @AI_CONTENT_TYPE_DOCUMENT: a PDF or a text file (since 0.33.0)
  *
  * Enumeration of content block types.
  */
@@ -124,7 +128,8 @@ typedef enum
     AI_CONTENT_TYPE_TEXT = 0,
     AI_CONTENT_TYPE_TOOL_USE,
     AI_CONTENT_TYPE_TOOL_RESULT,
-    AI_CONTENT_TYPE_IMAGE
+    AI_CONTENT_TYPE_IMAGE,
+    AI_CONTENT_TYPE_DOCUMENT
 } AiContentType;
 
 GType ai_content_type_get_type(void);

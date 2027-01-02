@@ -1,0 +1,79 @@
+# claude-code, constructed
+
+## events of turn 1
+stream-start
+status "claude: init"
+text-delta "Noted."
+usage in=12 out=34 cost=-1
+stream-end
+
+## response of turn 1
+stop end_turn
+model "claude-sonnet-5"
+id ""
+usage in=12 out=34
+cost turn=-1 session=12300
+block AiTextContent
+text "Noted."
+
+## events of turn 2
+stream-start
+status "claude: init"
+text-delta "It is 7."
+usage in=12 out=34 cost=-1
+stream-end
+
+## response of turn 2
+stop end_turn
+model "claude-sonnet-5"
+id ""
+usage in=12 out=34
+cost turn=-1 session=12300
+block AiTextContent
+text "It is 7."
+
+## sent
+$ 1
+  --print
+  --output-format
+  stream-json
+  --verbose
+  --model
+  claude-sonnet-5
+  --effort
+  medium
+> 1
+  My number is 7
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+$ 2
+  --print
+  --output-format
+  stream-json
+  --verbose
+  --model
+  claude-sonnet-5
+  --resume=sess-0001
+  --effort
+  medium
+> 2
+  What is my number?
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> My number is 7
+
+○ claude: init
+
+Noted.
+
+12 in / 34 out
+
+> What is my number?
+
+○ claude: init
+
+It is 7.
+
+12 in / 34 out

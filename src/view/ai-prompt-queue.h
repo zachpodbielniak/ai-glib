@@ -14,6 +14,7 @@
 #endif
 
 #include <gio/gio.h>
+#include <json-glib/json-glib.h>
 
 #include "model/ai-image-content.h"
 
@@ -81,6 +82,19 @@ void
 ai_prompt_queue_set_paused(
     AiPromptQueue *self,
     gboolean       paused
+);
+
+JsonNode *
+ai_prompt_queue_to_json(
+    AiPromptQueue  *self,
+    GHashTable    **out_files
+);
+
+guint
+ai_prompt_queue_load_json(
+    AiPromptQueue *self,
+    JsonNode      *node,
+    GHashTable    *files
 );
 
 G_END_DECLS

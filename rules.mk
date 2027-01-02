@@ -40,6 +40,10 @@ BIN_DEPS     := $(addsuffix .d,$(BIN_BINARIES))
 # changes only when the effective flags do. Objects therefore rebuild exactly
 # when the build configuration changes, while repeated identical builds remain
 # incremental.
+#
+# GUI is what its optional packages add after config.mk took its
+# copy of the flags.  Without it HAVE_VTE=0, or a package installed later,
+# rebuilt nothing and the old binary passed for the new one.
 .PHONY: FORCE
 FORCE:
 
@@ -48,6 +52,7 @@ $(BUILD_FLAGS_STAMP): FORCE | $(OUTDIR)
 		printf '%s\n' "CC=$(CC)" \
 			"CFLAGS=$(BUILD_CONFIG_CFLAGS)" \
 			"LDFLAGS=$(BUILD_CONFIG_LDFLAGS)" \
+			"GUI=$(GTK_CFLAGS) $(GTK_LIBS)" \
 			> $@.tmp; \
 		if test -r $@ && cmp -s $@.tmp $@; then \
 			rm -f $@.tmp; \
@@ -104,7 +109,7 @@ $(OUTDIR)/tests: | $(OUTDIR)
 # Example compilation rule
 # $ORIGIN for the same reason as the test rule above.
 $(OUTDIR)/examples/%: $(EXAMPLEDIR)/%.c $(LIB_SHARED) | $(OUTDIR)/examples
-	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< -o $@ -L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< $(EXTRA_LINK_OBJECTS) -o $@ -L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 $(OUTDIR)/examples: | $(OUTDIR)
 	mkdir -p $@
@@ -129,7 +134,7 @@ $(OUTDIR)/bin: | $(OUTDIR)
 # LIB_SOURCES may see a toolkit header.
 $(OBJDIR)/gui/%.o: $(GUIDIR)/%.c $(BUILD_FLAGS_STAMP) | $(OBJDIR) $(OUTDIR)/config.h $(OUTDIR)/ai-version.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(GTK_CFLAGS) -I$(GUIDIR) $(DEPFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_GUI_LOCALEDIR='"$(PREFIX)/share/locale"' -I$(GUIDIR) $(DEPFLAGS) -c $< -o $@
 
 # Statically linked against ai-glib for the reason the `ai` rule gives:
 # the installed binary then has no runtime dependency on the shared
@@ -172,10 +177,13 @@ help:
 	@echo "  shared       - Build shared library only"
 	@echo "  static       - Build static library only"
 	@echo "  test         - Build and run tests"
+	@echo "  test-parallel - The same checks, TEST_JOBS (8) binaries at a time"
 	@echo "  test-verbose - Build and run tests with verbose output"
 	@echo "  test-gi      - Run the PyGObject binding smoke test (needs python3-gobject)"
 	@echo "  test-gir-clean - Assert g-ir-scanner emits zero warnings"
 	@echo "  test-version - Assert CHANGELOG.org's newest heading matches config.mk"
+	@echo "  check-install - Install and uninstall in a temporary directory (run by test)"
+	@echo "  check-gui-strings - Fail on a word that ai-gui draws and nobody can translate (run by test)"
 	@echo "  check-http-constructors - Fail on a bare soup_message_new*/soup_session_new* (run by test)"
 	@echo "  examples     - Build example programs"
 	@echo "  binaries     - Build installable CLI binaries (the 'ai' front-end)"

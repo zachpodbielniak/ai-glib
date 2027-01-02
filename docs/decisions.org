@@ -106,7 +106,7 @@ ai decide --request triage.json
 
 =-p= accepts =typesafe=, =jev= (the same client), =ollama= or =laya=. With no =-p=, a set =TYPESAFE_API_KEY= selects TypeSafe, =LAYA_BASE_URL= selects Laya, and otherwise the decision runs on local Ollama. The chat provider is not consulted. =-p laya= with no URL uses the Laya client's own default.
 
-=--question= builds one boolean question. The id is =answer= unless =--id= is set. =--request FILE= is a full JSON request and cannot be combined with =--question=. =--request -= reads that JSON from stdin in =ai decide= only. =--json= prints the validated response. =--long-context= is TypeSafe only. =--timeout-ms= is the deadline. Exit 0 means the server answered. Exit 2 is a bad command. Exit 1 is a failed call or a response the library refused. Errors go to stderr.
+=--base-url URL= asks another server than the one the variables above name. =--question= builds one boolean question. The id is =answer= unless =--id= is set. =--request FILE= is a full JSON request and cannot be combined with =--question=. =--request -= reads that JSON from stdin in =ai decide= only. =--json= prints the validated response. =--long-context= is TypeSafe only. =--timeout-ms= is the deadline. Exit 0 means the server answered. Exit 2 is a bad command. Exit 1 is a failed call or a response the library refused. Errors go to stderr.
 
 ai-tui and ai-gui take the same options as a slash command:
 

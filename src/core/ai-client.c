@@ -14,6 +14,7 @@
 #include "core/ai-http-error.h"
 #include "core/ai-http-body-private.h"
 #include "core/ai-client-private.h"
+#include "core/ai-wire-log-private.h"
 #include "core/ai-event-source.h"
 
 /*
@@ -693,6 +694,7 @@ ai_client_chat_sync(
 
         soup_message_set_request_body_from_bytes(msg, "application/json",
                                                  body_bytes);
+        ai_wire_http_request(G_OBJECT(self), msg, body_bytes);
     }
 
     /*
@@ -703,6 +705,7 @@ ai_client_chat_sync(
     response_bytes = ai_http_read_bounded_sync(priv->session, msg,
                                                priv->max_response_bytes,
                                                cancellable, error);
+    ai_wire_http_response(msg, response_bytes);
     if (response_bytes == NULL)
     {
         return NULL;

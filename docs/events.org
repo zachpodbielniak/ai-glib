@@ -45,6 +45,17 @@ That is the whole integration. Swap =ai_claude_code_client_new()= for
 | =acp=           | yes  | yes      | yes        | ---       | yes         | when sent | session total |
 | =claude-tmux=   | ---  | ---      | ---        | ---       | ---         | ---   | ---  |
 
+Two more kinds, for the providers that have them (see [[file:interactions.org][Interactions]]):
+
+- =AI_EVENT_TOOL_OUTPUT_DELTA= --- what a running tool just printed:
+  =codex-cli= on app-server, =acp=, and local =bash= with
+  =AiToolExecutor:live-output=. =ai_event_get_tool_use_id()= says which
+  call, =ai_event_get_text()= is the piece. For showing only: the result
+  in =AI_EVENT_TOOL_FINISHED= replaces it.
+- =AI_EVENT_PLAN_PROPOSED= --- a plan as data, =ai_event_get_plan()=:
+  =codex-cli= on app-server, =acp= (which used to send it as a status
+  line), and =claude-code= when somebody is asked about one.
+
 Three things that table is really saying:
 
 - *Tool results only come from providers that run their own tools.* The HTTP
@@ -205,7 +216,7 @@ my_client_parse_stream_events (AiCliClient  *client,
                                GPtrArray    *out_events,
                                GError      **error)
 {
-    /* ... parse one line, g_ptr_array_add() zero or more AiEvents ... */
+    /* ... parse one line, g_ptr_array_add() zero or more AiEvent ... */
     return TRUE;   /* FALSE + error only when the CLI reported a failure */
 }
 #+end_src

@@ -15,6 +15,8 @@
  */
 
 #include <glib.h>
+#include <stdlib.h>
+#include "tui-sandbox.h"
 #include <glib/gstdio.h>
 #include <gio/gio.h>
 #include <string.h>
@@ -161,6 +163,7 @@ main(int argc, char *argv[])
 	g_autofree gchar *dir = NULL;
 	g_autofree gchar *state = NULL;
 
+	tui_sandbox_enter();
 	g_test_init(&argc, &argv, NULL);
 
 	sandbox = g_dir_make_tmp("ai-glib-tui-update-XXXXXX", NULL);

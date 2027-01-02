@@ -6,7 +6,7 @@
 # Project information
 PROJECT_NAME = ai-glib
 VERSION_MAJOR = 0
-VERSION_MINOR = 32
+VERSION_MINOR = 33
 VERSION_MICRO = 0
 VERSION = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 PACKAGE_BUGREPORT = https://gitlab.com/zachpodbielniak/ai-glib/-/issues
@@ -65,6 +65,16 @@ NCURSES_LIBS := $(shell $(PKG_CONFIG) --libs $(NCURSES_DEPS)) \
                 $(shell $(PKG_CONFIG) --libs gio-unix-2.0)
 endif
 
+# gdk-pixbuf, for the pictures ai-tui shows on terminals that can.
+# Optional: without it a kitty still shows PNG, and everything else is a
+# line of text.
+PIXBUF_DEPS = gdk-pixbuf-2.0
+HAVE_PIXBUF := $(shell $(PKG_CONFIG) --exists $(PIXBUF_DEPS) 2>/dev/null && echo 1 || echo 0)
+ifeq ($(HAVE_PIXBUF),1)
+PIXBUF_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(PIXBUF_DEPS)) -DHAVE_PIXBUF
+PIXBUF_LIBS := $(shell $(PKG_CONFIG) --libs $(PIXBUF_DEPS))
+endif
+
 # gtk4 + libadwaita, for the `ai-gui` desktop client only.
 #
 # Optional for the same reason ncursesw is: the library itself has no
@@ -79,6 +89,17 @@ HAVE_GTK := $(shell $(PKG_CONFIG) --exists $(GTK_PKG_DEPS) && echo 1 || echo 0)
 ifeq ($(HAVE_GTK),1)
 GTK_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(GTK_PKG_DEPS))
 GTK_LIBS   := $(shell $(PKG_CONFIG) --libs $(GTK_PKG_DEPS))
+endif
+
+# webkitgtk-6.0, for the pages an agent may show in ai-gui
+# (gui/ai-gui-html.c). Optional: without it a page is its text.
+# HAVE_WEBKIT=0 builds without it even where it is installed.
+WEBKIT_PKG_DEPS = webkitgtk-6.0
+HAVE_WEBKIT ?= $(shell $(PKG_CONFIG) --exists $(WEBKIT_PKG_DEPS) && echo 1 || echo 0)
+
+ifeq ($(HAVE_GTK)$(HAVE_WEBKIT),11)
+GTK_CFLAGS += $(shell $(PKG_CONFIG) --cflags $(WEBKIT_PKG_DEPS)) -DAI_GUI_HAVE_WEBKIT
+GTK_LIBS   += $(shell $(PKG_CONFIG) --libs $(WEBKIT_PKG_DEPS))
 endif
 
 # onnxruntime, for AiOnnxSpeakerEmbedder: speaker voiceprints computed in

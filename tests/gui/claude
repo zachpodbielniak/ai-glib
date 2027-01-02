@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# claude - what ai-gui talks to in the smoke run and the screenshots
+#
+# Copyright (C) 2027 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Reads a user message as `claude --input-format stream-json` gets it and
+# answers in the same format. What it does follows from a word in the
+# message: "ask" asks for a command first, "slow" takes its time, "fail"
+# ends in an error; anything else is answered at once.
+
+set -euo pipefail
+
+text () {
+	printf '{"type":"stream_event","session_id":"%s","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}\n' "${1}"
+	printf '{"type":"stream_event","session_id":"%s","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}}}\n' "${1}" "${2}"
+	printf '{"type":"stream_event","session_id":"%s","event":{"type":"content_block_stop","index":0}}\n' "${1}"
+}
+
+main () {
+	local session="5e55104a-0000-4000-8000-000000000001"
+	local line=""
+	local answer=""
+
+	case "${1:-}" in
+		--version) echo '2.9.9 (Claude Code)'; exit 0 ;;
+		auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'; exit 0 ;;
+	esac
+	printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-sonnet-5-6","tools":["Bash"]}\n' "${session}"
+	while IFS= read -r line
+	do
+		[[ "${line}" == *'"type":"user"'* ]] || continue
+		printf '%s\n' "${line%\}},\"isReplay\":true}"
+		case "${line}" in
+			*ask*)
+				printf '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"make install"},"tool_use_id":"t1"}}\n'
+				IFS= read -r answer || exit 1
+				if [[ "${answer}" == *'"allow"'* ]]
+				then
+					text "${session}" 'It was allowed, and it ran.'
+				else
+					text "${session}" 'It was refused.'
+				fi
+				;;
+			*slow*)
+				text "${session}" 'Thinking about it. '
+				sleep 4
+				text "${session}" 'There.'
+				;;
+			*fail*)
+				printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","result":"The stub was told to fail."}\n' "${session}"
+				continue
+				;;
+			*) text "${session}" 'The stub heard you.' ;;
+		esac
+		printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"","usage":{"input_tokens":1200,"output_tokens":40},"total_cost_usd":0.01}\n' "${session}"
+	done
+}
+
+main "$@"

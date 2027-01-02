@@ -1,0 +1,143 @@
+#+title: Interactions: an agent asks, a person answers
+#+description: Approvals, questions, plans and forms in the middle of a turn; access modes; remembered approvals; live tool output
+#+authors: ai-glib contributors
+#+categories: ai-glib documentation
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What this is
+A wrapped agent can need an answer while it works: may I run this, which of these, shall I go ahead with this plan, fill this in. Run headless it is answered for you, with no. Connect to one signal and you are asked instead, and the turn waits for you.
+
+- =AiInteraction= is one such request and the one answer it gets.
+- =AiInteractive= is what can ask: every CLI client, and =AiConversation=, which adds its own local tools to the same queue.
+- =AiPermissionMode= is how much is asked about, in the same words for every provider.
+- =AiApprovalStore= is what somebody said "always" to.
+
+* The rule everything here keeps
+*Only an explicit yes is a yes.* No handler, a handler that does not take it, a closed dialog, a cancelled turn, a dead process, an answer that arrives too late, a request that cannot be read, a file that cannot be parsed: each is a refusal. Nothing times out into consent, because nothing times out: the process deadline and =background-wait-ms= stop while somebody is being asked and go on with what they had left afterwards.
+
+With nobody connected when a turn starts, the agent is started exactly as before 0.33: it is told not to ask.
+
+* Asking and answering
+#+begin_src c
+static gboolean
+on_interaction(AiInteractive *source, AiInteraction *interaction, gpointer user_data)
+{
+	/* Keep it, show it, return at once.  TRUE means "mine". */
+	app_show(user_data, g_object_ref(interaction));
+	return TRUE;
+}
+
+g_signal_connect(conversation, "interaction", G_CALLBACK(on_interaction), app);
+
+/* later, from a key or a button, on any thread: */
+ai_interaction_allow(interaction, AI_INTERACTION_CHOICE_ALLOW_ONCE, &error);
+ai_interaction_deny(interaction, "use make instead", &error);
+#+end_src
+
+An answer is taken once. =AI_INTERACTION_ERROR_CLOSED= means it went nowhere: somebody answered already, or the turn that asked is over. =AI_INTERACTION_ERROR_INVALID= means it does not fit and the question is still open. =::resolved= fires once, however it ends; take the card down there, and read =state= for which it was.
+
+| Kind | What to show | How to answer |
+|------+--------------+---------------|
+| =PERMISSION= | =title=, =command= or =target=, =diff=, =cwd=, =detail=, a button per option | =ai_interaction_allow(choice)=, =ai_interaction_deny(feedback)= |
+| =PLAN= | =ai_interaction_get_plan()=, a button per option | the same |
+| =QUESTION= | each question with its choices; free text where it is taken | =ai_interaction_set_answer()= for each, then =ai_interaction_submit()= |
+| =SECRET= | the same, with what is typed hidden for the questions marked so | the same; the answer is never readable back |
+| =ELICITATION= | =ai_interaction_dup_schema()= as a form, or =url= in full | =ai_interaction_submit_form(json)=; for a page =NULL= once the person agreed to open it |
+
+Any kind can be denied, and any kind can be closed with =ai_interaction_cancel()=. They differ: a denial refuses this one thing and the agent goes on; closing sends the protocol's own "cancelled", which usually stops the turn.
+
+*Show =detail=.* It is where a request says it wants more than its command line shows: a host on the network, a wider sandbox, a whole directory. A text longer than 64 KiB is cut and says so, and a cut request is never remembered.
+
+*What is shown is what runs.* A control character, a bidirectional override, a character with no width, and in a command or a path an odd space or joiner, is spelled out as =<U+202E>= before a frontend sees it, and a NUL in a CLI's line is shown as =␀= with what follows it. Such a request is never remembered. Do not undo it.
+
+*Options are the answers on offer*, in the order yes to no; only those are taken. A lasting one says in its label exactly what it will remember.
+
+* Who can ask
+| Provider | Permissions | Questions | Plans | Forms | How |
+|----------+-------------+-----------+-------+-------+-----|
+| =claude-code= (streamed turns) | yes | =AskUserQuestion= | =ExitPlanMode= | yes | stream-json control protocol, =--permission-prompt-tool stdio= |
+| =codex-cli=, =transport=app-server= | commands, file changes, more access | =requestUserInput=, secrets included | shown, not asked: the turn ends with the plan | MCP elicitation | JSON-RPC requests |
+| =codex-cli=, =transport=exec= | no | no | no | no | =codex exec= has no way back in |
+| =acp= | yes, by option kind | how to sign in | a =switch_mode= call | yes | JSON-RPC requests |
+| local tools of an HTTP provider | with an access mode set | no | no | no | =AiConversation= |
+| =opencode=, =grok-build= | no | no | no | no | their headless modes take one prompt and no input; both also speak ACP (=opencode acp=, =grok agent stdio=): use the =acp= provider |
+| =cursor=, =antigravity= | no | no | no | no | =--print= takes no input mid-turn |
+| =pi= | no | no | no | no | it has no approvals: it runs every tool it has, so its only mode is full-access, and =tools= is what limits it |
+| =claude-tmux= | no | no | no | no | it reads a finished transcript |
+
+=ai_interactive_can_ask()= answers for a client as it is set up now, and =ai_interactive_get_refusal()= says why not in a sentence to show.
+
+A subagent's request carries its name in =ai_interaction_get_agent()=. Several can be open at once; answer them in any order.
+
+* Access modes
+| Mode | claude-code, claude-tmux | codex-cli | grok-build | antigravity | cursor | opencode | acp | local tools |
+|------+--------------------------+-----------+------------+-------------+--------+----------+-----+-------------|
+| supervised | =manual= | read-only; asks for all but known-safe commands | =default= | default | proposes only | --- | asks | asks for what changes or reaches anything |
+| accept-edits | =acceptEdits= | workspace-write; asks to leave the sandbox | =acceptEdits= | =accept-edits= | --- | --- | --- | writes inside the directory unasked, but not in a =.git= |
+| auto | =auto= | workspace-write, codex's own reviewer (app-server only) | =auto= | --- | --- | --- | --- | --- |
+| full-access | bypass | bypass | bypass | bypass | =--force= | =--auto= | allows all | allows all |
+| plan | =plan= | read-only, plan collaboration mode | =plan= | =plan= | =plan= | the =plan= agent | --- | reading tools only |
+
+"---" is a mode the provider does not enforce by itself. Asked for it, =ai_conversation_set_access_mode()= (or the client's) uses supervised and says why; where supervised is not enforced either (opencode), nothing changes and it says why. It is never replaced by something that allows more, and =ai_conversation_set_provider()= refuses a provider that cannot keep the conversation's mode at all.
+
+- *The property is =access-mode=*, on =AiCliClient= and =AiConversation=: claude-code, claude-tmux and grok-build already have a =permission-mode= with the CLI's own words in it.
+- *It writes the old settings.* =skip-permissions=, =permission-mode=, =mode=, =agent= and =sandbox= are what a mode is made of, so they still work and whichever is set last wins; setting one by hand puts =access-mode= back to =default=.
+- *A yes to a plan ends a kept process with the turn.* It has left the mode it was started in, and a later turn in plan mode must not find it.
+- *Fetching and searching the web ask* under supervised and accept-edits when ai-glib runs the tools: an address can carry what was read.
+- *codex's accept-edits* lets commands run unasked inside its sandbox, which keeps them in the workspace and off the network. That is codex's own boundary, not a check of ours.
+- *Without a handler*, supervised and accept-edits refuse what they would have asked.
+- *ACP agents* have modes of their own: =session-mode= sets one, and an agent that lacks it fails the turn before the prompt.
+
+* Remembered approvals
+#+begin_src c
+g_autoptr(AiApprovalStore) store = ai_approval_store_new(NULL);
+
+ai_conversation_set_approval_store(conversation, store, project);
+#+end_src
+
+With a store, a permission that can be remembered offers =ALLOW_ALWAYS=; without one, =ALLOW_SESSION= is still offered and lasts as long as the conversation object. A remembered request is answered without asking, and the transcript says "Allowed before: ...".
+
+A rule is exactly what was shown:
+
+| Kind | Matches |
+|------+---------|
+| command | the same command line, character for character, in the same directory as long as that leads to the same place, from the same provider and tool, in the same project |
+| path | the same tool on the same file, as long as it leads to the same place: a file replaced by a link is asked about again. The place is the one looked up for the question, not for the answer, and a link that leads away says where in =detail= |
+| tool | a whole tool, while its name, description and input schema are what they were. Only for tools ai-glib runs, whose definition it knows |
+
+Never offered: a command line with any of =; & | < > ` $ ( ) { } [ ] * ? ~ # ! \= or a line break in it, quoted or not; several files at once; a request that grants more than it shows; an MCP tool a CLI runs by itself. In plan mode nothing remembered is used.
+
+Where the engine has a lasting answer of its own (codex's "for this session", an ACP agent's =allow_always=), that is the one on offer, in the engine's words, and the engine is what remembers.
+
+The file is =$XDG_STATE_HOME/ai-glib/approvals.json=, mode 0600, replaced by rename under a lock and read again each time, so a rule revoked in one program is gone in all of them. A file somebody else could write, or that does not parse, approves nothing. =ai_approval_store_list()=, =_revoke()= and =_clear()= block; =_add_async()= and =_match_async()= do not. =_clear(NULL)= also repairs a broken file.
+
+The executor's own =AI_TOOL_APPROVAL_ALLOW_ALWAYS= lasts one run and is for one tool by its definition: a registration that changes the tool, or =ai_tool_executor_unregister()=, forgets it; an identical one does not. A tool replaced while somebody was being asked about it is refused.
+
+* Secrets
+What is typed for a =SECRET= goes to the engine and nowhere else: it cannot be read back from the interaction, it is wiped from memory once sent, and a [[file:testing.org][wire log]] has "an answer that is a secret" in its place. Text typed into any other field is recorded like the rest of the exchange.
+
+* Plans
+=AI_EVENT_PLAN_PROPOSED= carries an =AiPlan=: a text, steps with a status, or both. =ai_plan_get_proposal()= tells a plan put to the person from a checklist the agent keeps. One with the id of an earlier one replaces it. In a transcript it is an =AiViewPlanBlock= (kind =AI_VIEW_BLOCK_PLAN=), updated in place, which says "accepted" or "sent back" once it was answered.
+
+claude waits for the answer and goes on in the same turn; accepting leaves plan mode for the conversation too, into supervised, or accept-edits when that was the choice. codex ends the turn with its plan: set another mode and send "go ahead".
+
+* Live output
+=AI_EVENT_TOOL_OUTPUT_DELTA= is what a running tool just printed: whole characters, at most 64 KiB, for showing only. =AiToolCall= keeps the last 16 KiB (=ai_tool_call_get_live_output()=) and drops them for the result.
+
+| Source | Live |
+|--------+------|
+| codex app-server | commands |
+| acp | a call's content as it grows; terminals the agent shows (v2) |
+| local =bash= | yes, with =AiToolExecutor:live-output=, which =AiConversation= turns on |
+| claude-code, grok-build, opencode, others | no: they report a command's output when it is done |
+
+With =live-output= on, the main loop goes on turning while =bash= runs, so the host's callbacks run during a tool call. Off, the default on a bare executor, it blocks as it always has.
+
+* What was verified
+Everything here has run against the scripted stand-ins in =tests/fixtures= (=tests/test-interactions.c=, =tests/test-interactions-view.c=), never against a model.
+
+- *claude-code*: lines and members from the published Agent SDK (claude-agent-sdk-python, =_internal/query.py=, =permissions.py=, =types.py=) and its "Handle approvals and user input" page. =--permission-prompt-tool= is not in =claude --help= of 2.1.358, which mentions it only under =--permission-prompts=; the SDK passes =stdio= to it. The =elicitation= request is not in the Python SDK; its members were taken from OpenMausBot's driver, which names claude 2.1.317.
+- *codex*: schemas printed by the installed codex 0.163.0 (=codex app-server generate-json-schema --experimental=).
+- *acp*: the published v1 and v2 pages on agentclientprotocol.com.

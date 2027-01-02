@@ -1,0 +1,29 @@
+# opencode, constructed
+
+## events of turn 1
+
+## response of turn 1
+error ai-glib-error-quark:24 "the account's session usage limit is reached, and the message did not say when it resets ai-glib-session-limit: reset=0 (opencode: CLI error: APIError: Usage limit reached.)"
+
+## sent
+$ 1
+  run
+  --format
+  json
+  --model
+  opencode/test-model
+  --variant
+  medium
+  --dir
+  /work
+> 1
+  Say hello
+  IMPORTANT: Always include a plain text response. Tool use is fine, but you MUST provide a text summary of your work when finished. Never end your turn on tool calls alone.
+  (closed)
+
+## transcript
+> Say hello
+
+✖ the account's session usage limit is reached, and the message did not say when
+it resets ai-glib-session-limit: reset=0 (opencode: CLI error: APIError: Usage
+limit reached.)

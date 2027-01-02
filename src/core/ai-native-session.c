@@ -39,6 +39,10 @@
  *   grok-build                 `sessionUpdate: "compaction_checkpoint"`,
  *                              and `auto_compact_completed`
  *
+ * opencode, cursor and antigravity have no marker that was confirmed, so
+ * they are read whole.  That is more than needed and never less, which is
+ * the safe side of not knowing.
+ *
  * A transcript with no boundary is not an error and not empty: it means
  * nothing has been compacted, so the whole file is the history since the
  * last compaction.  That fallback is the common case.
@@ -75,6 +79,10 @@
 #include "model/ai-message.h"
 #include "model/ai-text-content.h"
 
+#ifdef AI_HAVE_SQLITE
+#include "core/ai-sqlite-private.h"
+#endif
+
 /*
  * A transcript is a local file this library did not write, so the bound
  * is about arithmetic and memory rather than about trust.  64 MiB is far
@@ -86,6 +94,38 @@
  * file read pasted back into a system prompt is the whole context window
  * spent on something the new provider can simply read again. */
 #define NATIVE_SESSION_MAX_BLOB (2048)
+
+/* The same two in the item list, which a frontend draws and a thread store
+ * keeps: more than a model needs, still not a whole file. */
+#define NATIVE_SESSION_MAX_ITEM_BLOB (64 * 1024)
+
+/* How much of a transcript is read to name it in a list.  codex's first
+ * record carries its whole base instructions, which is what sets this. */
+#define NATIVE_SESSION_HEAD_BYTES (512 * 1024)
+
+/* Characters of the first prompt used as a title. */
+#define NATIVE_SESSION_TITLE_CHARS (80)
+
+typedef struct
+{
+	AiNativeItemKind  kind;
+	gint64            time_us;   /* 0 when the record states none */
+	gchar            *text;      /* prose, arguments as JSON, or output */
+	gchar            *name;      /* tool name */
+	gchar            *id;        /* tool call id */
+	gboolean          is_error;
+} NativeItem;
+
+static void
+native_item_free(gpointer data)
+{
+	NativeItem *item = data;
+
+	g_free(item->text);
+	g_free(item->name);
+	g_free(item->id);
+	g_free(item);
+}
 
 struct _AiNativeSession
 {
@@ -103,6 +143,9 @@ struct _AiNativeSession
 	 * id is meaningless to a model that never saw the call frame.
 	 */
 	GHashTable          *tool_names;
+	GPtrArray           *items;       /* NativeItem, in order */
+	gint64               record_time; /* of the record being collected */
+	gboolean             results_missing;
 	gboolean             compacted;
 	guint                dropped;
 };
@@ -118,6 +161,7 @@ ai_native_session_finalize(GObject *object)
 	g_clear_pointer(&self->session_id, g_free);
 	g_clear_pointer(&self->path, g_free);
 	g_clear_pointer(&self->tool_names, g_hash_table_unref);
+	g_clear_pointer(&self->items, g_ptr_array_unref);
 	g_list_free_full(g_steal_pointer(&self->messages), g_object_unref);
 
 	G_OBJECT_CLASS(ai_native_session_parent_class)->finalize(object);
@@ -135,14 +179,62 @@ ai_native_session_init(AiNativeSession *self)
 	self->kind = AI_NATIVE_SESSION_UNSUPPORTED;
 	self->tool_names = g_hash_table_new_full(g_str_hash, g_str_equal,
 	                                         g_free, g_free);
+	self->items = g_ptr_array_new_with_free_func(native_item_free);
 }
 
 /* ================================================================
  * Building the message list
  * ================================================================ */
 
+static gchar *truncate_blob(const gchar *text, gsize limit);
+
 /*
- * append_message: add one role/text pair, coalescing into the previous
+ * add_item: record what happened as itself, beside the text projection.
+ *
+ * The messages are what another model is sent; the items are what a
+ * frontend draws and a thread store keeps, where a tool call is a tool call
+ * and not a labelled line.  Consecutive prose from one side is one item for
+ * the reason the messages coalesce.
+ */
+static void
+add_item(
+	AiNativeSession  *self,
+	AiNativeItemKind  kind,
+	const gchar      *name,
+	const gchar      *id,
+	const gchar      *text,
+	gboolean          is_error
+){
+	NativeItem *item;
+
+	if (kind <= AI_NATIVE_ITEM_ASSISTANT && self->items->len > 0)
+	{
+		item = g_ptr_array_index(self->items, self->items->len - 1);
+
+		if (item->kind == kind)
+		{
+			gchar *joined = g_strconcat(item->text, text, NULL);
+
+			g_free(item->text);
+			item->text = joined;
+			return;
+		}
+	}
+
+	item = g_new0(NativeItem, 1);
+	item->kind = kind;
+	item->time_us = self->record_time;
+	item->name = g_strdup(name);
+	item->id = g_strdup(id);
+	item->is_error = is_error;
+	item->text = kind <= AI_NATIVE_ITEM_ASSISTANT
+		? g_strdup(text)
+		: truncate_blob(text, NATIVE_SESSION_MAX_ITEM_BLOB);
+	g_ptr_array_add(self->items, item);
+}
+
+/*
+ * fold_message: add one role/text pair, coalescing into the previous
  * message when the role matches.
  *
  * Every one of these formats emits an assistant turn as many records ---
@@ -153,7 +245,7 @@ ai_native_session_init(AiNativeSession *self)
  * some of them reject outright.
  */
 static void
-append_message(
+fold_message(
 	AiNativeSession *self,
 	AiRole           role,
 	const gchar     *text
@@ -186,17 +278,35 @@ append_message(
 	self->messages = g_list_append(self->messages, previous);
 }
 
+/* Prose: one item, and folded into the message list. */
+static void
+append_message(
+	AiNativeSession *self,
+	AiRole           role,
+	const gchar     *text
+){
+	if (text == NULL || text[0] == '\0')
+	{
+		return;
+	}
+
+	add_item(self, role == AI_ROLE_USER
+	                       ? AI_NATIVE_ITEM_USER : AI_NATIVE_ITEM_ASSISTANT,
+	         NULL, NULL, text, FALSE);
+	fold_message(self, role, text);
+}
+
 /*
  * truncate_blob: bound one tool argument or result.
  *
  * Returns a newly allocated string that is either @text or its first
- * NATIVE_SESSION_MAX_BLOB bytes with a marker.  The cut is made on a
+ * @limit bytes with a marker.  The cut is made on a
  * UTF-8 character boundary: the result is spliced into a system prompt,
  * and a prompt ending in half a character is rejected by some providers
  * and mangled by the rest.
  */
 static gchar *
-truncate_blob(const gchar *text)
+truncate_blob(const gchar *text, gsize limit)
 {
 	const gchar *end;
 
@@ -205,7 +315,7 @@ truncate_blob(const gchar *text)
 		return NULL;
 	}
 
-	if (strlen(text) <= NATIVE_SESSION_MAX_BLOB)
+	if (strlen(text) <= limit)
 	{
 		return g_strdup(text);
 	}
@@ -215,14 +325,14 @@ truncate_blob(const gchar *text)
 	 * A transcript can contain anything, so fall back to a byte cut with
 	 * the invalid tail scrubbed rather than trusting the walk.
 	 */
-	if (!g_utf8_validate(text, NATIVE_SESSION_MAX_BLOB, &end))
+	if (!g_utf8_validate(text, (gssize)limit, &end))
 	{
 		g_autofree gchar *raw = g_strndup(text, (gsize)(end - text));
 		return g_strdup_printf("%s... [truncated]", raw);
 	}
 
 	{
-		g_autofree gchar *raw = g_strndup(text, NATIVE_SESSION_MAX_BLOB);
+		g_autofree gchar *raw = g_strndup(text, limit);
 		return g_strdup_printf("%s... [truncated]", raw);
 	}
 }
@@ -236,7 +346,7 @@ append_tool_call(
 	const gchar     *id,
 	const gchar     *arguments
 ){
-	g_autofree gchar *bounded = truncate_blob(arguments);
+	g_autofree gchar *bounded = truncate_blob(arguments, NATIVE_SESSION_MAX_BLOB);
 	g_autofree gchar *line = NULL;
 
 	if (name == NULL || name[0] == '\0')
@@ -254,7 +364,8 @@ append_tool_call(
 	                       name,
 	                       id != NULL ? id : "",
 	                       bounded != NULL ? bounded : "{}");
-	append_message(self, AI_ROLE_ASSISTANT, line);
+	add_item(self, AI_NATIVE_ITEM_TOOL_CALL, name, id, arguments, FALSE);
+	fold_message(self, AI_ROLE_ASSISTANT, line);
 }
 
 static void
@@ -265,7 +376,7 @@ append_tool_result(
 	const gchar     *result,
 	gboolean         is_error
 ){
-	g_autofree gchar *bounded = truncate_blob(result);
+	g_autofree gchar *bounded = truncate_blob(result, NATIVE_SESSION_MAX_BLOB);
 	g_autofree gchar *line = NULL;
 
 	if (name == NULL && id != NULL)
@@ -279,7 +390,8 @@ append_tool_result(
 	                       id != NULL ? id : "",
 	                       is_error ? "true" : "false",
 	                       bounded != NULL ? bounded : "");
-	append_message(self, AI_ROLE_USER, line);
+	add_item(self, AI_NATIVE_ITEM_TOOL_RESULT, name, id, result, is_error);
+	fold_message(self, AI_ROLE_USER, line);
 }
 
 /*
@@ -331,11 +443,25 @@ node_to_text(JsonNode *node)
  */
 typedef gboolean (*RecordFunc)(JsonObject *record, guint index, gpointer data);
 
+/* claude and codex stamp every record; the others say nothing, and nothing
+ * is what 0 means. */
+static gint64
+record_time(JsonObject *record)
+{
+	const gchar          *stamp = ai_json_get_string(record, "timestamp", NULL);
+	g_autoptr(GDateTime)  time = stamp != NULL
+		? g_date_time_new_from_iso8601(stamp, NULL) : NULL;
+
+	return time != NULL ? g_date_time_to_unix(time) * G_USEC_PER_SEC
+		+ g_date_time_get_microsecond(time) : 0;
+}
+
 static void
 for_each_record(
-	const gchar *contents,
-	RecordFunc   func,
-	gpointer     data
+	AiNativeSession *session,
+	const gchar     *contents,
+	RecordFunc       func,
+	gpointer         data
 ){
 	const gchar *line = contents;
 	guint        index = 0;
@@ -355,6 +481,11 @@ for_each_record(
 			                               NULL)
 			    && (record = ai_json_root_object(parser)) != NULL)
 			{
+				if (session != NULL)
+				{
+					session->record_time = record_time(record);
+				}
+
 				if (!func(record, index, data))
 				{
 					return;
@@ -841,9 +972,282 @@ grok_collect(JsonObject *record, guint index, gpointer data)
 	return TRUE;
 }
 
+/* -------- cursor and antigravity -------- */
+
+/* Neither format has a compaction marker this library has seen, so the
+ * whole file is the history: more than needed, never less. */
+static gboolean
+no_boundary_scan(JsonObject *record, guint index, gpointer data)
+{
+	return FALSE;
+}
+
+/* The text between two tags, or all of it when the tags are not there. */
+static gchar *
+text_between(const gchar *text, const gchar *open_tag, const gchar *close_tag)
+{
+	const gchar *start;
+	const gchar *end;
+
+	if (text == NULL)
+	{
+		return NULL;
+	}
+
+	start = strstr(text, open_tag);
+
+	if (start == NULL)
+	{
+		return g_strdup(text);
+	}
+
+	start += strlen(open_tag);
+	end = strstr(start, close_tag);
+
+	return g_strstrip(end != NULL
+		? g_strndup(start, (gsize)(end - start)) : g_strdup(start));
+}
+
+/*
+ * Cursor: one record per message, `{"role":..., "message":{"content":[]}}`.
+ * What the person typed is wrapped in <user_query>, beside context cursor
+ * added itself; only the query is the conversation.
+ */
+static gboolean
+cursor_collect(JsonObject *record, guint index, gpointer data)
+{
+	ReadState   *state = data;
+	const gchar *role = ai_json_get_string(record, "role", "");
+	JsonArray   *content = ai_json_get_array(
+		ai_json_get_object(record, "message"), "content");
+	guint        i;
+
+	if (content == NULL)
+	{
+		return TRUE;
+	}
+
+	if (g_str_equal(role, "user"))
+	{
+		g_autoptr(GString) raw = g_string_new(NULL);
+		g_autofree gchar  *text = NULL;
+
+		for (i = 0; i < json_array_get_length(content); i++)
+		{
+			g_string_append(raw, ai_json_get_string(
+				ai_json_array_get_object(content, i), "text", ""));
+		}
+
+		text = text_between(raw->str, "<user_query>", "</user_query>");
+		append_message(state->session, AI_ROLE_USER, text);
+		return TRUE;
+	}
+
+	if (!g_str_equal(role, "assistant"))
+	{
+		return TRUE;
+	}
+
+	for (i = 0; i < json_array_get_length(content); i++)
+	{
+		JsonObject  *part = ai_json_array_get_object(content, i);
+		const gchar *type = ai_json_get_string(part, "type", "");
+
+		if (g_str_equal(type, "text"))
+		{
+			append_message(state->session, AI_ROLE_ASSISTANT,
+			               ai_json_get_string(part, "text", NULL));
+		}
+		else if (g_str_equal(type, "tool_use") || g_str_equal(type, "tool_call"))
+		{
+			g_autofree gchar *arguments =
+				node_to_text(ai_json_get_node(part, "input"));
+
+			append_tool_call(state->session,
+			                 ai_json_get_string(part, "name", NULL),
+			                 ai_json_get_string(part, "id",
+			                     ai_json_get_string(part, "toolCallId", NULL)),
+			                 arguments);
+		}
+	}
+
+	return TRUE;
+}
+
+/*
+ * Antigravity: one record per step.  The calls carry no id, so they are
+ * numbered; nothing refers to one later.
+ */
+static gboolean
+antigravity_collect(JsonObject *record, guint index, gpointer data)
+{
+	ReadState   *state = data;
+	const gchar *type = ai_json_get_string(record, "type", "");
+	JsonArray   *calls;
+	guint        i;
+
+	if (g_str_equal(type, "USER_INPUT"))
+	{
+		g_autofree gchar *text = text_between(
+			ai_json_get_string(record, "content", NULL),
+			"<USER_REQUEST>", "</USER_REQUEST>");
+
+		append_message(state->session, AI_ROLE_USER, text);
+		return TRUE;
+	}
+
+	if (!g_str_equal(type, "PLANNER_RESPONSE")
+	    && !g_str_equal(type, "MODEL_RESPONSE"))
+	{
+		return TRUE;
+	}
+
+	append_message(state->session, AI_ROLE_ASSISTANT,
+	               ai_json_get_string(record, "content", NULL));
+	calls = ai_json_get_array(record, "tool_calls");
+
+	for (i = 0; calls != NULL && i < json_array_get_length(calls); i++)
+	{
+		JsonObject       *call = ai_json_array_get_object(calls, i);
+		g_autofree gchar *id = g_strdup_printf("agy-%u-%u", index, i);
+		g_autofree gchar *arguments =
+			node_to_text(ai_json_get_node(call, "args"));
+
+		append_tool_call(state->session,
+		                 ai_json_get_string(call, "name", NULL), id,
+		                 arguments);
+	}
+
+	return TRUE;
+}
+
+/* -------- opencode -------- */
+
+#ifdef AI_HAVE_SQLITE
+
+/* One `part` row, with the `message` row it belongs to. */
+static void
+opencode_part(AiNativeSession *self, JsonObject *message, JsonObject *part)
+{
+	const gchar *type = ai_json_get_string(part, "type", "");
+	const gchar *role = ai_json_get_string(message, "role", "");
+
+	if (g_str_equal(type, "text"))
+	{
+		append_message(self, g_str_equal(role, "user")
+		                             ? AI_ROLE_USER : AI_ROLE_ASSISTANT,
+		               ai_json_get_string(part, "text", NULL));
+	}
+	else if (g_str_equal(type, "tool"))
+	{
+		JsonObject       *tool_state = ai_json_get_object(part, "state");
+		const gchar      *status = ai_json_get_string(tool_state, "status", "");
+		const gchar      *id = ai_json_get_string(part, "callID",
+			ai_json_get_string(part, "id", NULL));
+		const gchar      *name = ai_json_get_string(part, "tool", NULL);
+		gboolean          failed = g_str_equal(status, "error")
+			|| g_str_equal(status, "failed");
+		g_autofree gchar *arguments =
+			node_to_text(ai_json_get_node(tool_state, "input"));
+
+		append_tool_call(self, name, id, arguments);
+
+		if (failed || g_str_equal(status, "completed"))
+		{
+			append_tool_result(self, name, id,
+				ai_json_get_string(tool_state, "output",
+					ai_json_get_string(tool_state, "error", "")),
+				failed);
+		}
+	}
+	/* `reasoning` is dropped here as everywhere. */
+}
+
+/*
+ * opencode_read: one session out of opencode.db.
+ *
+ * Every session shares the file, so unlike the others this needs the id.
+ * A row that is not JSON costs itself; a database that stops answering is
+ * an error, because the rows already read are a conversation that ends
+ * early with nothing to say so.
+ */
+static gboolean
+opencode_read(
+	AiNativeSession  *self,
+	const gchar      *path,
+	const gchar      *session_id,
+	GError          **error
+){
+	g_autoptr(sqlite3)      db = ai_sqlite_open_foreign(path, NULL, error);
+	g_autoptr(sqlite3_stmt) statement = NULL;
+	gsize                   total = 0;
+	gint                    status;
+
+	if (db == NULL)
+	{
+		return FALSE;
+	}
+
+	if (sqlite3_prepare_v2(db,
+		"SELECT m.data, p.data, p.time_created FROM part p "
+		"JOIN message m ON m.id = p.message_id "
+		"WHERE p.session_id = ?1 ORDER BY p.time_created, p.id",
+		-1, &statement, NULL) != SQLITE_OK)
+	{
+		return ai_sqlite_error(db, NULL, "opencode's database", error);
+	}
+
+	sqlite3_bind_text(statement, 1, session_id, -1, SQLITE_TRANSIENT);
+
+	while ((status = sqlite3_step(statement)) == SQLITE_ROW)
+	{
+		const gchar          *message_text =
+			(const gchar *)sqlite3_column_text(statement, 0);
+		const gchar          *part_text =
+			(const gchar *)sqlite3_column_text(statement, 1);
+		g_autoptr(JsonParser) message = json_parser_new();
+		g_autoptr(JsonParser) part = json_parser_new();
+
+		if (message_text == NULL || part_text == NULL
+		    || !g_utf8_validate(part_text, -1, NULL)
+		    || !json_parser_load_from_data(message, message_text, -1, NULL)
+		    || !json_parser_load_from_data(part, part_text, -1, NULL))
+		{
+			g_debug("opencode: skipping a part that is not JSON");
+			continue;
+		}
+
+		total += strlen(part_text);
+
+		if (total > NATIVE_SESSION_MAX_BYTES)
+		{
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			            "opencode session is larger than the %u MiB import limit",
+			            (guint)(NATIVE_SESSION_MAX_BYTES / (1024 * 1024)));
+			return FALSE;
+		}
+
+		/* Milliseconds in every row opencode writes. */
+		self->record_time = sqlite3_column_int64(statement, 2) * 1000;
+		opencode_part(self, ai_json_root_object(message),
+		              ai_json_root_object(part));
+	}
+
+	if (status != SQLITE_DONE)
+	{
+		return ai_sqlite_error(db, NULL, "opencode's database", error);
+	}
+
+	return TRUE;
+}
+
+#endif /* AI_HAVE_SQLITE */
+
 /* ================================================================
  * The reader table --- this is the registration
  * ================================================================ */
+
+typedef struct _ListContext ListContext;
 
 typedef struct
 {
@@ -852,28 +1256,63 @@ typedef struct
 	AiNativeSessionKind  kind;
 	RecordFunc           scan;
 	RecordFunc           collect;
+	const gchar         *root_env;   /* the CLI's own directory ... */
+	const gchar         *root_path;  /* ... or this, under its HOME */
+	const gchar         *root_suffix; /* appended to @root_env's value */
+	void               (*find)(ListContext *context);
+	RecordFunc           describe;   /* name a session from its head */
+	gboolean             keeps_results;
 } NativeReader;
+
+static void     find_claude(ListContext *context);
+static void     find_codex(ListContext *context);
+static void     find_grok(ListContext *context);
+static void     find_cursor(ListContext *context);
+static void     find_antigravity(ListContext *context);
+static gboolean describe_claude(JsonObject *record, guint index, gpointer data);
+static gboolean describe_codex(JsonObject *record, guint index, gpointer data);
+static gboolean describe_grok(JsonObject *record, guint index, gpointer data);
+static gboolean describe_cursor(JsonObject *record, guint index, gpointer data);
+static gboolean describe_antigravity(JsonObject *record, guint index,
+                                     gpointer data);
 
 /*
  * Teaching this about another harness is one struct literal plus its two
  * callbacks, the same pattern as AiToolStyle and AiImageModelInfo.
  *
- * `opencode`, `cursor` and `antigravity` are absent on purpose.  All
- * three keep history in SQLite (`opencode.db`, `chats/<id>/store.db`,
- * `conversations/<id>.db`), which would mean a new hard dependency to
- * read and a schema this library does not control to track.  They report
- * AI_NATIVE_SESSION_UNSUPPORTED, and a switch away from one of them falls
- * back to the portable history it always used.
+ * cursor and antigravity also keep SQLite stores (`chats/<id>/store.db`,
+ * `conversations/<id>.db`).  Those are not read: their contents are
+ * undocumented blobs.  What is read is the JSONL transcript each writes
+ * beside them, whose calls name no result -- the digest says so.
+ *
+ * opencode's reader needs sqlite3; without it the row is not here and the
+ * provider reports AI_NATIVE_SESSION_UNSUPPORTED.
  */
 static const NativeReader readers[] = {
 	{ "claude-code", "AiClaudeCodeClient",
-	  AI_NATIVE_SESSION_JSONL, claude_scan, claude_collect },
+	  AI_NATIVE_SESSION_JSONL, claude_scan, claude_collect,
+	  "CLAUDE_CONFIG_DIR", ".claude", NULL, find_claude, describe_claude, TRUE },
 	{ "claude-tmux", "AiClaudeTmuxClient",
-	  AI_NATIVE_SESSION_JSONL, claude_scan, claude_collect },
+	  AI_NATIVE_SESSION_JSONL, claude_scan, claude_collect,
+	  "CLAUDE_CONFIG_DIR", ".claude", NULL, find_claude, describe_claude, TRUE },
 	{ "codex-cli",   "AiCodexCliClient",
-	  AI_NATIVE_SESSION_JSONL, codex_scan,  codex_collect  },
+	  AI_NATIVE_SESSION_JSONL, codex_scan,  codex_collect,
+	  "CODEX_HOME", ".codex", NULL, find_codex, describe_codex, TRUE },
 	{ "grok-build",  "AiGrokBuildClient",
-	  AI_NATIVE_SESSION_JSONL, grok_scan,   grok_collect   }
+	  AI_NATIVE_SESSION_JSONL, grok_scan,   grok_collect,
+	  "GROK_HOME", ".grok", NULL, find_grok, describe_grok, TRUE },
+	{ "cursor", "AiCursorClient",
+	  AI_NATIVE_SESSION_JSONL, no_boundary_scan, cursor_collect,
+	  NULL, ".cursor", NULL, find_cursor, describe_cursor, FALSE },
+	{ "antigravity", "AiAntigravityClient",
+	  AI_NATIVE_SESSION_JSONL, no_boundary_scan, antigravity_collect,
+	  NULL, ".gemini/antigravity-cli", NULL, find_antigravity,
+	  describe_antigravity, FALSE },
+#ifdef AI_HAVE_SQLITE
+	{ "opencode", "AiOpenCodeClient",
+	  AI_NATIVE_SESSION_SQLITE, NULL, NULL,
+	  "XDG_DATA_HOME", ".local/share/opencode", "opencode", NULL, NULL, TRUE },
+#endif
 };
 
 /*
@@ -906,10 +1345,15 @@ reader_for(const gchar *provider)
 		}
 	}
 
-	/* `codex` is what a user types; `codex-cli` is the canonical name. */
+	/* What a user types, for the two whose canonical name differs. */
 	if (g_str_equal(provider, "codex"))
 	{
 		return reader_for("codex-cli");
+	}
+
+	if (g_str_equal(provider, "agy"))
+	{
+		return reader_for("antigravity");
 	}
 
 	return NULL;
@@ -941,8 +1385,10 @@ ai_native_session_kind_for_provider(const gchar *provider)
 /**
  * ai_native_session_read_file:
  * @provider: the provider name the transcript belongs to
- * @path: the transcript file
- * @session_id: (nullable): the native session id, recorded for the caller
+ * @path: the transcript file, or the database that holds the session
+ * @session_id: (nullable): the native session id, recorded for the caller;
+ *   required when the store is %AI_NATIVE_SESSION_SQLITE, where one file
+ *   holds every session
  * @error: return location for a #GError
  *
  * Reads @path as @provider's native transcript, keeping everything from
@@ -980,6 +1426,32 @@ ai_native_session_read_file(
 		            "%s keeps no readable session transcript", provider);
 		return NULL;
 	}
+
+#ifdef AI_HAVE_SQLITE
+	if (reader->kind == AI_NATIVE_SESSION_SQLITE)
+	{
+		if (session_id == NULL || session_id[0] == '\0')
+		{
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			            "%s keeps every session in one file; name the session",
+			            provider);
+			return NULL;
+		}
+
+		self = g_object_new(AI_TYPE_NATIVE_SESSION, NULL);
+		self->provider = g_strdup(provider);
+		self->path = g_strdup(path);
+		self->session_id = g_strdup(session_id);
+		self->kind = reader->kind;
+
+		if (!opencode_read(self, path, session_id, error))
+		{
+			return NULL;
+		}
+
+		return (AiNativeSession *)g_steal_pointer(&self);
+	}
+#endif
 
 	/*
 	 * Checked before the read rather than after: g_file_get_contents()
@@ -1020,13 +1492,14 @@ ai_native_session_read_file(
 	self->path = g_strdup(path);
 	self->session_id = g_strdup(session_id);
 	self->kind = reader->kind;
+	self->results_missing = !reader->keeps_results;
 
 	state.session = self;
 	state.boundary = 0;
 	state.found = FALSE;
 	state.replacement = NULL;
 
-	for_each_record(contents, reader->scan, &state);
+	for_each_record(NULL, contents, reader->scan, &state);
 
 	self->compacted = state.found;
 
@@ -1048,7 +1521,7 @@ ai_native_session_read_file(
 		}
 	}
 
-	for_each_record(contents, reader->collect, &state);
+	for_each_record(self, contents, reader->collect, &state);
 
 	g_clear_pointer(&state.replacement, json_node_unref);
 
@@ -1229,8 +1702,9 @@ locate_claude(AiCliClient *client, gchar **out_id)
  * locate_codex: codex files a rollout under sessions/YYYY/MM/DD, so the
  * id is not enough to build a path and the tree has to be walked.  The
  * id is the last field of the filename; the cwd lives inside the file's
- * session_meta rather than in the path, so a pinned id is matched by name
- * and an unpinned one falls back to the newest rollout overall.
+ * session_meta rather than in the path, so a pinned id is matched by name.
+ * An unpinned one goes through locate_listed(), which reads that cwd: the
+ * newest rollout overall is usually another project's conversation.
  */
 static gchar *
 locate_codex_walk(
@@ -1415,6 +1889,1093 @@ locate_grok(AiCliClient *client, gchar **out_id)
 	return g_steal_pointer(&best);
 }
 
+/* ================================================================
+ * Listing what there is to import
+ * ================================================================ */
+
+struct _AiNativeSessionInfo
+{
+	GObject parent_instance;
+
+	gchar    *provider;
+	gchar    *session_id;
+	gchar    *path;
+	gchar    *directory;
+	gchar    *title;
+	gint64    updated;     /* microseconds since the epoch */
+	guint64   size;
+	gboolean  hidden;      /* a subagent's own file: not a conversation */
+};
+
+/**
+ * AiNativeSessionInfo:
+ *
+ * A session another program keeps, as it is listed before it is read.
+ */
+G_DEFINE_FINAL_TYPE(AiNativeSessionInfo, ai_native_session_info, G_TYPE_OBJECT)
+
+static void
+ai_native_session_info_finalize(GObject *object)
+{
+	AiNativeSessionInfo *self = AI_NATIVE_SESSION_INFO(object);
+
+	g_free(self->provider);
+	g_free(self->session_id);
+	g_free(self->path);
+	g_free(self->directory);
+	g_free(self->title);
+
+	G_OBJECT_CLASS(ai_native_session_info_parent_class)->finalize(object);
+}
+
+static void
+ai_native_session_info_class_init(AiNativeSessionInfoClass *klass)
+{
+	G_OBJECT_CLASS(klass)->finalize = ai_native_session_info_finalize;
+}
+
+static void
+ai_native_session_info_init(AiNativeSessionInfo *self)
+{
+}
+
+struct _ListContext
+{
+	const NativeReader *reader;
+	const gchar        *root;
+	const gchar        *directory;   /* only this project, or NULL */
+	const gchar        *wanted;      /* only this id, or NULL */
+	GPtrArray          *found;       /* AiNativeSessionInfo */
+};
+
+/* A regular file within the read bound; a symlink in these trees is not
+ * something the CLI wrote. */
+static AiNativeSessionInfo *
+add_candidate(ListContext *context, const gchar *path, const gchar *id)
+{
+	AiNativeSessionInfo *info;
+	GStatBuf             status;
+
+	if (context->wanted != NULL && !g_str_equal(context->wanted, id))
+	{
+		return NULL;
+	}
+
+	if (g_lstat(path, &status) != 0 || !S_ISREG(status.st_mode)
+	    || (gsize)status.st_size > NATIVE_SESSION_MAX_BYTES)
+	{
+		return NULL;
+	}
+
+	info = g_object_new(AI_TYPE_NATIVE_SESSION_INFO, NULL);
+	info->provider = g_strdup(context->reader->provider);
+	info->session_id = g_strdup(id);
+	info->path = g_strdup(path);
+	info->updated = (gint64)status.st_mtime * G_USEC_PER_SEC;
+	info->size = (guint64)status.st_size;
+	g_ptr_array_add(context->found, info);
+
+	return info;
+}
+
+static void
+find_claude_in(ListContext *context, const gchar *directory)
+{
+	g_autoptr(GDir) dir = g_dir_open(directory, 0, NULL);
+	const gchar    *name;
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+	{
+		if (g_str_has_suffix(name, ".jsonl"))
+		{
+			g_autofree gchar *path = g_build_filename(directory, name, NULL);
+			g_autofree gchar *id = g_strndup(name, strlen(name) - 6);
+
+			add_candidate(context, path, id);
+		}
+	}
+}
+
+static void
+find_claude(ListContext *context)
+{
+	g_autofree gchar *projects =
+		g_build_filename(context->root, "projects", NULL);
+	g_autoptr(GDir)   dir = NULL;
+	const gchar      *name;
+
+	if (context->directory != NULL)
+	{
+		g_autofree gchar *real = realpath(context->directory, NULL);
+		g_autofree gchar *given = ai_claude_encode_directory(context->directory);
+		g_autofree gchar *resolved = real != NULL
+			? ai_claude_encode_directory(real) : NULL;
+		g_autofree gchar *first = g_build_filename(projects, given, NULL);
+
+		find_claude_in(context, first);
+
+		if (resolved != NULL && !g_str_equal(resolved, given))
+		{
+			g_autofree gchar *second =
+				g_build_filename(projects, resolved, NULL);
+
+			find_claude_in(context, second);
+		}
+
+		return;
+	}
+
+	dir = g_dir_open(projects, 0, NULL);
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar *bucket = g_build_filename(projects, name, NULL);
+
+		find_claude_in(context, bucket);
+	}
+}
+
+/* sessions/YYYY/MM/DD: four levels, and no deeper whatever is there. */
+static void
+find_codex_in(ListContext *context, const gchar *directory, guint depth)
+{
+	g_autoptr(GDir) dir = g_dir_open(directory, 0, NULL);
+	const gchar    *name;
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar *path = g_build_filename(directory, name, NULL);
+
+		if (g_str_has_prefix(name, "rollout-")
+		    && g_str_has_suffix(name, ".jsonl"))
+		{
+			g_autofree gchar *id = g_strndup(name, strlen(name) - 6);
+
+			add_candidate(context, path, id);
+		}
+		else if (depth < 3 && !g_file_test(path, G_FILE_TEST_IS_SYMLINK)
+		         && g_file_test(path, G_FILE_TEST_IS_DIR))
+		{
+			find_codex_in(context, path, depth + 1);
+		}
+	}
+}
+
+static void
+find_codex(ListContext *context)
+{
+	g_autofree gchar *sessions =
+		g_build_filename(context->root, "sessions", NULL);
+
+	find_codex_in(context, sessions, 0);
+}
+
+static void
+find_grok(ListContext *context)
+{
+	g_autofree gchar *root = g_build_filename(context->root, "sessions", NULL);
+	g_autoptr(GDir)   buckets = g_dir_open(root, 0, NULL);
+	const gchar      *name;
+
+	while (buckets != NULL && (name = g_dir_read_name(buckets)) != NULL)
+	{
+		g_autofree gchar *bucket = g_build_filename(root, name, NULL);
+		g_autofree gchar *marker = g_build_filename(bucket, ".cwd", NULL);
+		g_autofree gchar *directory = NULL;
+		g_autoptr(GDir)   sessions = NULL;
+		const gchar      *id;
+
+		if (g_file_get_contents(marker, &directory, NULL, NULL))
+		{
+			g_strchomp(directory);
+		}
+		else
+		{
+			directory = g_uri_unescape_string(name, NULL);
+		}
+
+		if (context->directory != NULL
+		    && !same_directory(directory, context->directory))
+		{
+			continue;
+		}
+
+		sessions = g_dir_open(bucket, 0, NULL);
+
+		while (sessions != NULL && (id = g_dir_read_name(sessions)) != NULL)
+		{
+			g_autofree gchar    *path =
+				g_build_filename(bucket, id, "updates.jsonl", NULL);
+			AiNativeSessionInfo *info = add_candidate(context, path, id);
+
+			if (info != NULL && g_utf8_validate(directory, -1, NULL))
+			{
+				info->directory = g_strdup(directory);
+			}
+		}
+	}
+}
+
+/* Cursor's own encoding: no leading slash, and only slashes replaced.  It
+ * does not reverse, so a listing of everything cannot name the project. */
+static gchar *
+cursor_encode_directory(const gchar *directory)
+{
+	while (*directory == '/')
+	{
+		directory++;
+	}
+
+	return g_strdelimit(g_strdup(directory), "/", '-');
+}
+
+static void
+find_cursor_in(ListContext *context, const gchar *bucket)
+{
+	g_autofree gchar *transcripts =
+		g_build_filename(bucket, "agent-transcripts", NULL);
+	g_autoptr(GDir)   dir = g_dir_open(transcripts, 0, NULL);
+	const gchar      *id;
+
+	while (dir != NULL && (id = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar    *name = g_strconcat(id, ".jsonl", NULL);
+		g_autofree gchar    *path =
+			g_build_filename(transcripts, id, name, NULL);
+		AiNativeSessionInfo *info = add_candidate(context, path, id);
+
+		if (info != NULL)
+		{
+			info->directory = g_strdup(context->directory);
+		}
+	}
+}
+
+static void
+find_cursor(ListContext *context)
+{
+	g_autofree gchar *projects =
+		g_build_filename(context->root, "projects", NULL);
+	g_autoptr(GDir)   dir = NULL;
+	const gchar      *name;
+
+	if (context->directory != NULL)
+	{
+		g_autofree gchar *real = realpath(context->directory, NULL);
+		g_autofree gchar *given = cursor_encode_directory(context->directory);
+		g_autofree gchar *resolved = real != NULL
+			? cursor_encode_directory(real) : NULL;
+		g_autofree gchar *first = g_build_filename(projects, given, NULL);
+
+		find_cursor_in(context, first);
+
+		if (resolved != NULL && !g_str_equal(resolved, given))
+		{
+			g_autofree gchar *second =
+				g_build_filename(projects, resolved, NULL);
+
+			find_cursor_in(context, second);
+		}
+
+		return;
+	}
+
+	dir = g_dir_open(projects, 0, NULL);
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar *bucket = g_build_filename(projects, name, NULL);
+
+		find_cursor_in(context, bucket);
+	}
+}
+
+/*
+ * Antigravity files every conversation under brain/<id> and names the
+ * project only in an index of the last conversation per workspace.  So a
+ * listing for one project offers what the index names, and a listing of
+ * everything offers the rest with no directory rather than a guessed one.
+ */
+static void
+find_antigravity(ListContext *context)
+{
+	g_autofree gchar     *index_path = g_build_filename(context->root, "cache",
+		"last_conversations.json", NULL);
+	g_autofree gchar     *brain = g_build_filename(context->root, "brain", NULL);
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autoptr(GHashTable) workspaces = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autoptr(GDir)       dir = g_dir_open(brain, 0, NULL);
+	GStatBuf              status;
+	const gchar          *id;
+
+	if (g_stat(index_path, &status) == 0
+	    && (gsize)status.st_size <= NATIVE_SESSION_MAX_BYTES
+	    && json_parser_load_from_file(parser, index_path, NULL))
+	{
+		JsonObject       *index = ai_json_root_object(parser);
+		g_autoptr(GList)  members = index != NULL
+			? json_object_get_members(index) : NULL;
+		GList            *iter;
+
+		for (iter = members; iter != NULL; iter = iter->next)
+		{
+			const gchar *value = ai_json_get_string(index, iter->data, NULL);
+
+			if (value != NULL)
+			{
+				g_hash_table_insert(workspaces, (gpointer)value, iter->data);
+			}
+		}
+	}
+
+	while (dir != NULL && (id = g_dir_read_name(dir)) != NULL)
+	{
+		const gchar         *workspace = g_hash_table_lookup(workspaces, id);
+		g_autofree gchar    *path = NULL;
+		AiNativeSessionInfo *info;
+
+		if (context->directory != NULL && context->wanted == NULL
+		    && !same_directory(workspace, context->directory))
+		{
+			continue;
+		}
+
+		path = g_build_filename(brain, id, ".system_generated", "logs",
+		                        "transcript.jsonl", NULL);
+		info = add_candidate(context, path, id);
+
+		if (info != NULL)
+		{
+			info->directory = g_strdup(workspace);
+		}
+	}
+}
+
+/*
+ * set_title: the first line of the first prompt.
+ *
+ * Text a CLI put there itself -- environment blocks, command wrappers, the
+ * AGENTS.md codex pastes in -- starts with a tag or that heading, and would
+ * name every session the same.
+ */
+static gboolean
+set_title(AiNativeSessionInfo *info, const gchar *text)
+{
+	g_auto(GStrv)     lines = NULL;
+	guint             i;
+
+	if (info->title != NULL || text == NULL || text[0] == '<'
+	    || g_str_has_prefix(text, "# AGENTS.md"))
+	{
+		return FALSE;
+	}
+
+	lines = g_strsplit(text, "\n", 16);
+
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		g_strstrip(lines[i]);
+
+		if (lines[i][0] != '\0')
+		{
+			if (g_utf8_strlen(lines[i], -1) > NATIVE_SESSION_TITLE_CHARS)
+			{
+				g_autofree gchar *cut = g_utf8_substring(lines[i], 0,
+					NATIVE_SESSION_TITLE_CHARS - 3);
+
+				info->title = g_strconcat(cut, "...", NULL);
+			}
+			else
+			{
+				info->title = g_strdup(lines[i]);
+			}
+
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+
+/* The first text of a content array, or the content itself. */
+static const gchar *
+first_text(JsonObject *message)
+{
+	JsonArray   *content = ai_json_get_array(message, "content");
+	const gchar *text = ai_json_get_string(message, "content", NULL);
+	guint        i;
+
+	for (i = 0; text == NULL && content != NULL
+	     && i < json_array_get_length(content); i++)
+	{
+		text = ai_json_get_string(ai_json_array_get_object(content, i),
+		                          "text", NULL);
+	}
+
+	return text;
+}
+
+/* Each describe callback returns FALSE once there is nothing more to learn. */
+static gboolean
+describe_claude(JsonObject *record, guint index, gpointer data)
+{
+	AiNativeSessionInfo *info = data;
+
+	if (ai_json_get_boolean(record, "isSidechain", FALSE))
+	{
+		info->hidden = TRUE;
+		return FALSE;
+	}
+
+	if (info->directory == NULL)
+	{
+		info->directory = g_strdup(ai_json_get_string(record, "cwd", NULL));
+	}
+
+	if (g_str_equal(ai_json_get_string(record, "type", ""), "user")
+	    && !ai_json_get_boolean(record, "isMeta", FALSE))
+	{
+		set_title(info, first_text(ai_json_get_object(record, "message")));
+	}
+
+	return info->directory == NULL || info->title == NULL;
+}
+
+static gboolean
+describe_codex(JsonObject *record, guint index, gpointer data)
+{
+	AiNativeSessionInfo *info = data;
+	const gchar         *type = ai_json_get_string(record, "type", "");
+	JsonObject          *payload = ai_json_get_object(record, "payload");
+
+	if (g_str_equal(type, "session_meta"))
+	{
+		const gchar *id = ai_json_get_string(payload, "session_id",
+			ai_json_get_string(payload, "id", NULL));
+
+		if (id != NULL && id[0] != '\0')
+		{
+			g_free(info->session_id);
+			info->session_id = g_strdup(id);
+		}
+
+		if (info->directory == NULL)
+		{
+			info->directory =
+				g_strdup(ai_json_get_string(payload, "cwd", NULL));
+		}
+	}
+	else if (g_str_equal(type, "response_item")
+	         && g_strcmp0(ai_json_get_string(payload, "role", NULL), "user") == 0)
+	{
+		set_title(info, first_text(payload));
+	}
+	else if (g_str_equal(type, "event_msg")
+	         && g_str_equal(ai_json_get_string(payload, "type", ""),
+	                        "user_message"))
+	{
+		set_title(info, ai_json_get_string(payload, "message", NULL));
+	}
+
+	return info->title == NULL;
+}
+
+static gboolean
+describe_grok(JsonObject *record, guint index, gpointer data)
+{
+	AiNativeSessionInfo *info = data;
+	JsonObject          *update = ai_json_get_object(
+		ai_json_get_object(record, "params"), "update");
+
+	if (g_str_equal(ai_json_get_string(update, "sessionUpdate", ""),
+	                "user_message_chunk"))
+	{
+		set_title(info, grok_content_text(update, "content"));
+	}
+
+	return info->title == NULL;
+}
+
+static gboolean
+describe_cursor(JsonObject *record, guint index, gpointer data)
+{
+	AiNativeSessionInfo *info = data;
+
+	if (g_str_equal(ai_json_get_string(record, "role", ""), "user"))
+	{
+		g_autofree gchar *text = text_between(
+			first_text(ai_json_get_object(record, "message")),
+			"<user_query>", "</user_query>");
+
+		set_title(info, text);
+	}
+
+	return info->title == NULL;
+}
+
+static gboolean
+describe_antigravity(JsonObject *record, guint index, gpointer data)
+{
+	AiNativeSessionInfo *info = data;
+
+	if (g_str_equal(ai_json_get_string(record, "type", ""), "USER_INPUT"))
+	{
+		g_autofree gchar *text = text_between(
+			ai_json_get_string(record, "content", NULL),
+			"<USER_REQUEST>", "</USER_REQUEST>");
+
+		set_title(info, text);
+	}
+
+	return info->title == NULL;
+}
+
+/* The start of a file, cut back to its last whole line. */
+static gchar *
+read_head(const gchar *path)
+{
+	g_autoptr(GFile)            file = g_file_new_for_path(path);
+	g_autoptr(GFileInputStream) stream = g_file_read(file, NULL, NULL);
+	g_autofree gchar           *buffer = NULL;
+	gchar                      *end;
+	gsize                       length = 0;
+
+	if (stream == NULL)
+	{
+		return NULL;
+	}
+
+	buffer = g_malloc(NATIVE_SESSION_HEAD_BYTES + 1);
+
+	if (!g_input_stream_read_all(G_INPUT_STREAM(stream), buffer,
+	                             NATIVE_SESSION_HEAD_BYTES, &length, NULL,
+	                             NULL))
+	{
+		return NULL;
+	}
+
+	buffer[length] = '\0';
+
+	if (length == NATIVE_SESSION_HEAD_BYTES
+	    && (end = strrchr(buffer, '\n')) != NULL)
+	{
+		end[1] = '\0';
+	}
+
+	return g_utf8_validate(buffer, -1, NULL)
+		? g_steal_pointer(&buffer) : NULL;
+}
+
+static gint
+newest_first(gconstpointer a, gconstpointer b)
+{
+	const AiNativeSessionInfo *left = *(AiNativeSessionInfo * const *)a;
+	const AiNativeSessionInfo *right = *(AiNativeSessionInfo * const *)b;
+
+	if (left->updated != right->updated)
+	{
+		return left->updated > right->updated ? -1 : 1;
+	}
+
+	return g_strcmp0(left->session_id, right->session_id);
+}
+
+#ifdef AI_HAVE_SQLITE
+
+/* opencode's sessions are rows; a child session is a subagent's. */
+static gboolean
+list_opencode(
+	ListContext   *context,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	g_autofree gchar       *path =
+		g_build_filename(context->root, "opencode.db", NULL);
+	g_autoptr(sqlite3)      db = NULL;
+	g_autoptr(sqlite3_stmt) statement = NULL;
+	gint                    status;
+
+	if (!g_file_test(path, G_FILE_TEST_IS_REGULAR))
+	{
+		return TRUE;
+	}
+
+	db = ai_sqlite_open_foreign(path, cancellable, error);
+
+	if (db == NULL)
+	{
+		return FALSE;
+	}
+
+	/* parent_id arrived later than the rest; a database without it has
+	 * no child sessions to tell apart. */
+	if (sqlite3_prepare_v2(db,
+		"SELECT id, directory, title, time_updated, parent_id FROM session",
+		-1, &statement, NULL) != SQLITE_OK
+	    && sqlite3_prepare_v2(db,
+		"SELECT id, directory, title, time_updated, NULL FROM session",
+		-1, &statement, NULL) != SQLITE_OK)
+	{
+		return ai_sqlite_error(db, cancellable, "opencode's database", error);
+	}
+
+	while ((status = sqlite3_step(statement)) == SQLITE_ROW)
+	{
+		const gchar         *id =
+			(const gchar *)sqlite3_column_text(statement, 0);
+		const gchar         *directory =
+			(const gchar *)sqlite3_column_text(statement, 1);
+		const gchar         *title =
+			(const gchar *)sqlite3_column_text(statement, 2);
+		const gchar         *parent =
+			(const gchar *)sqlite3_column_text(statement, 4);
+		AiNativeSessionInfo *info;
+
+		if (id == NULL || !g_utf8_validate(id, -1, NULL)
+		    || (parent != NULL && parent[0] != '\0')
+		    || (context->wanted != NULL && !g_str_equal(context->wanted, id))
+		    || (context->directory != NULL
+		        && !same_directory(directory, context->directory)))
+		{
+			continue;
+		}
+
+		info = g_object_new(AI_TYPE_NATIVE_SESSION_INFO, NULL);
+		info->provider = g_strdup(context->reader->provider);
+		info->session_id = g_strdup(id);
+		info->path = g_strdup(path);
+		info->updated = sqlite3_column_int64(statement, 3) * 1000;
+
+		if (directory != NULL && g_utf8_validate(directory, -1, NULL))
+			info->directory = g_strdup(directory);
+		if (title != NULL && g_utf8_validate(title, -1, NULL))
+			info->title = g_strdup(title);
+
+		g_ptr_array_add(context->found, info);
+	}
+
+	return status == SQLITE_DONE
+		|| ai_sqlite_error(db, cancellable, "opencode's database", error);
+}
+
+#endif /* AI_HAVE_SQLITE */
+
+static GList *
+list_with(
+	const NativeReader  *reader,
+	const gchar         *root,
+	const gchar         *directory,
+	const gchar         *wanted,
+	guint                limit,
+	GCancellable        *cancellable,
+	GError             **error
+){
+	g_autoptr(GPtrArray) found = g_ptr_array_new_with_free_func(g_object_unref);
+	ListContext          context = { reader, root, directory, wanted, found };
+	GList               *result = NULL;
+	guint                taken = 0;
+	guint                i;
+
+#ifdef AI_HAVE_SQLITE
+	if (reader->find == NULL && !list_opencode(&context, cancellable, error))
+	{
+		return NULL;
+	}
+#endif
+
+	if (reader->find != NULL)
+	{
+		reader->find(&context);
+	}
+
+	/* Newest first before any file is opened, so a limit bounds the reads
+	 * and not only the answer. */
+	g_ptr_array_sort(found, newest_first);
+
+	for (i = 0; i < found->len && (limit == 0 || taken < limit); i++)
+	{
+		AiNativeSessionInfo *info = g_ptr_array_index(found, i);
+
+		if (g_cancellable_set_error_if_cancelled(cancellable, error))
+		{
+			g_list_free_full(result, g_object_unref);
+			return NULL;
+		}
+
+		if (reader->describe != NULL)
+		{
+			g_autofree gchar *head = read_head(info->path);
+
+			if (head != NULL)
+			{
+				for_each_record(NULL, head, reader->describe, info);
+			}
+		}
+
+		/* Two projects can share an encoded name; the file says which. */
+		if (info->hidden
+		    || (directory != NULL && info->directory != NULL
+		        && !same_directory(info->directory, directory)))
+		{
+			continue;
+		}
+
+		result = g_list_prepend(result, g_object_ref(info));
+		taken++;
+	}
+
+	return g_list_reverse(result);
+}
+
+/**
+ * ai_native_session_list:
+ * @provider: a provider name this library can read
+ * @root: the CLI's own directory, as ai_cli_client_dup_native_session_root()
+ *   gives it
+ * @directory: (nullable): only sessions of this project, or %NULL for all
+ * @limit: at most this many, or 0 for no limit
+ * @cancellable: (nullable): a #GCancellable
+ * @error: return location for a #GError
+ *
+ * What @provider has on disk that could be imported, newest first.
+ *
+ * Reads the start of each file for its title, so this belongs on a worker
+ * thread; ai_cli_client_list_native_sessions_async() is that. A directory
+ * that does not exist is an empty list, not an error. A subagent's own file
+ * is left out. ai_native_session_info_get_directory() is %NULL where the
+ * store does not say which project a session belongs to.
+ *
+ * Returns: (transfer full) (element-type AiNativeSessionInfo): the sessions
+ */
+GList *
+ai_native_session_list(
+	const gchar   *provider,
+	const gchar   *root,
+	const gchar   *directory,
+	guint          limit,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	const NativeReader *reader;
+
+	g_return_val_if_fail(provider != NULL, NULL);
+	g_return_val_if_fail(root != NULL, NULL);
+	g_return_val_if_fail(error == NULL || *error == NULL, NULL);
+
+	reader = reader_for(provider);
+
+	if (reader == NULL)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED,
+		            "%s keeps no readable session transcript", provider);
+		return NULL;
+	}
+
+	return list_with(reader, root, directory, NULL, limit, cancellable, error);
+}
+
+static gchar *
+reader_root(const NativeReader *reader, AiCliClient *client)
+{
+	const gchar      *base = reader->root_env != NULL
+		? ai_cli_client_lookup_env(client, reader->root_env) : NULL;
+	g_autofree gchar *home = NULL;
+
+	if (base != NULL && base[0] != '\0')
+	{
+		return g_build_filename(base, reader->root_suffix, NULL);
+	}
+
+	home = ai_cli_client_dup_home_internal(client);
+
+	return g_build_filename(home, reader->root_path, NULL);
+}
+
+/**
+ * ai_cli_client_dup_native_session_root:
+ * @client: an #AiCliClient
+ *
+ * Where @client's CLI keeps its sessions, from the environment that client
+ * gives it: two accounts have two roots.
+ *
+ * Returns: (transfer full) (nullable): the directory, or %NULL for a
+ *   provider whose store cannot be read
+ */
+gchar *
+ai_cli_client_dup_native_session_root(AiCliClient *client)
+{
+	const NativeReader *reader;
+
+	g_return_val_if_fail(AI_IS_CLI_CLIENT(client), NULL);
+
+	reader = reader_for(G_OBJECT_TYPE_NAME(client));
+
+	return reader != NULL ? reader_root(reader, client) : NULL;
+}
+
+typedef struct
+{
+	const NativeReader *reader;
+	gchar              *root;
+	gchar              *directory;
+	guint               limit;
+} ListJob;
+
+static void
+list_job_free(gpointer data)
+{
+	ListJob *job = data;
+
+	g_free(job->root);
+	g_free(job->directory);
+	g_free(job);
+}
+
+static void
+info_list_free(gpointer data)
+{
+	g_list_free_full(data, g_object_unref);
+}
+
+static void
+list_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	ListJob           *job = data;
+	g_autoptr(GError)  error = NULL;
+	GList             *list = list_with(job->reader, job->root, job->directory,
+		NULL, job->limit, cancellable, &error);
+
+	if (error != NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+	}
+	else
+	{
+		g_task_return_pointer(task, list, info_list_free);
+	}
+}
+
+/**
+ * ai_cli_client_list_native_sessions_async:
+ * @client: an #AiCliClient
+ * @directory: (nullable): only sessions of this project, or %NULL for all
+ * @limit: at most this many, or 0 for no limit
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called when done
+ * @user_data: data for @callback
+ *
+ * Lists what @client's CLI has on disk, without blocking the caller. See
+ * ai_native_session_list().
+ */
+void
+ai_cli_client_list_native_sessions_async(
+	AiCliClient         *client,
+	const gchar         *directory,
+	guint                limit,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask)    task = NULL;
+	const NativeReader *reader;
+	ListJob            *job;
+
+	g_return_if_fail(AI_IS_CLI_CLIENT(client));
+
+	task = g_task_new(client, cancellable, callback, user_data);
+	g_task_set_source_tag(task, ai_cli_client_list_native_sessions_async);
+	reader = reader_for(G_OBJECT_TYPE_NAME(client));
+
+	if (reader == NULL)
+	{
+		g_task_return_new_error(task, AI_ERROR, AI_ERROR_NOT_SUPPORTED,
+		                        "%s keeps no readable session transcript",
+		                        ai_provider_get_name(AI_PROVIDER(client)));
+		return;
+	}
+
+	job = g_new0(ListJob, 1);
+	job->reader = reader;
+	job->root = reader_root(reader, client);
+	job->directory = g_strdup(directory);
+	job->limit = limit;
+	g_task_set_task_data(task, job, list_job_free);
+	g_task_run_in_thread(task, list_thread);
+}
+
+/**
+ * ai_cli_client_list_native_sessions_finish:
+ * @client: an #AiCliClient
+ * @result: the result given to the callback
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (element-type AiNativeSessionInfo): the sessions
+ */
+GList *
+ai_cli_client_list_native_sessions_finish(
+	AiCliClient   *client,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, client), NULL);
+
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/**
+ * ai_native_session_info_get_provider:
+ * @self: an #AiNativeSessionInfo
+ *
+ * Returns: (transfer none): the canonical provider name
+ */
+const gchar *
+ai_native_session_info_get_provider(AiNativeSessionInfo *self)
+{
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION_INFO(self), NULL);
+
+	return self->provider;
+}
+
+/**
+ * ai_native_session_info_get_session_id:
+ * @self: an #AiNativeSessionInfo
+ *
+ * Returns: (transfer none): the id the CLI resumes it by
+ */
+const gchar *
+ai_native_session_info_get_session_id(AiNativeSessionInfo *self)
+{
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION_INFO(self), NULL);
+
+	return self->session_id;
+}
+
+/**
+ * ai_native_session_info_get_path:
+ * @self: an #AiNativeSessionInfo
+ *
+ * Returns: (transfer none): the file that holds it
+ */
+const gchar *
+ai_native_session_info_get_path(AiNativeSessionInfo *self)
+{
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION_INFO(self), NULL);
+
+	return self->path;
+}
+
+/**
+ * ai_native_session_info_get_directory:
+ * @self: an #AiNativeSessionInfo
+ *
+ * Returns: (transfer none) (nullable): the project it ran in, or %NULL when
+ *   the store does not say
+ */
+const gchar *
+ai_native_session_info_get_directory(AiNativeSessionInfo *self)
+{
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION_INFO(self), NULL);
+
+	return self->directory;
+}
+
+/**
+ * ai_native_session_info_get_title:
+ * @self: an #AiNativeSessionInfo
+ *
+ * Returns: (transfer none) (nullable): the CLI's title, or the first line of
+ *   the first prompt
+ */
+const gchar *
+ai_native_session_info_get_title(AiNativeSessionInfo *self)
+{
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION_INFO(self), NULL);
+
+	return self->title;
+}
+
+/**
+ * ai_native_session_info_get_updated:
+ * @self: an #AiNativeSessionInfo
+ *
+ * Returns: when it last changed, in microseconds since the epoch
+ */
+gint64
+ai_native_session_info_get_updated(AiNativeSessionInfo *self)
+{
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION_INFO(self), 0);
+
+	return self->updated;
+}
+
+/**
+ * ai_native_session_info_get_size:
+ * @self: an #AiNativeSessionInfo
+ *
+ * Returns: the transcript's size in bytes, or 0 where sessions share a file
+ */
+guint64
+ai_native_session_info_get_size(AiNativeSessionInfo *self)
+{
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION_INFO(self), 0);
+
+	return self->size;
+}
+
+/**
+ * ai_native_session_info_read:
+ * @self: an #AiNativeSessionInfo
+ * @error: return location for a #GError
+ *
+ * Reads the session @self names. Reads a file, so not on a main loop.
+ *
+ * Returns: (transfer full) (nullable): the session, or %NULL on error
+ */
+AiNativeSession *
+ai_native_session_info_read(
+	AiNativeSessionInfo  *self,
+	GError              **error
+){
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION_INFO(self), NULL);
+
+	return ai_native_session_read_file(self->provider, self->path,
+	                                   self->session_id, error);
+}
+
+/* The locator for a store with no faster way in: what the list finds for
+ * this project, or the pinned id wherever it is. */
+static gchar *
+locate_listed(AiCliClient *client, const NativeReader *reader, gchar **out_id)
+{
+	g_autofree gchar *root = reader_root(reader, client);
+	g_autofree gchar *cwd = client_cwd(client);
+	const gchar      *wanted = ai_cli_client_get_session_id(client);
+	GList            *list;
+	gchar            *path = NULL;
+
+	if (wanted != NULL && wanted[0] == '\0')
+	{
+		wanted = NULL;
+	}
+
+	list = list_with(reader, root, cwd, wanted, 1, NULL, NULL);
+
+	if (list != NULL)
+	{
+		AiNativeSessionInfo *info = list->data;
+
+		path = g_strdup(info->path);
+		*out_id = g_strdup(info->session_id);
+		g_list_free_full(list, g_object_unref);
+	}
+
+	return path;
+}
+
 /**
  * ai_cli_client_read_native_session:
  * @client: an #AiCliClient
@@ -1462,13 +3023,19 @@ ai_cli_client_read_native_session(
 	{
 		path = locate_claude(client, &id);
 	}
-	else if (g_str_equal(reader->provider, "codex-cli"))
+	else if (g_str_equal(reader->provider, "codex-cli")
+	         && ai_cli_client_get_session_id(client) != NULL
+	         && ai_cli_client_get_session_id(client)[0] != '\0')
 	{
 		path = locate_codex(client, &id);
 	}
-	else
+	else if (g_str_equal(reader->provider, "grok-build"))
 	{
 		path = locate_grok(client, &id);
+	}
+	else
+	{
+		path = locate_listed(client, reader, &id);
 	}
 
 	if (path == NULL || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
@@ -1758,6 +3325,13 @@ ai_native_session_to_context_text_full(
 		self->session_id != NULL ? " " : "",
 		self->session_id != NULL ? self->session_id : "");
 
+	if (self->results_missing)
+	{
+		g_string_append(out,
+			"[That CLI's transcript names its tool calls but not their "
+			"results.]\n\n");
+	}
+
 	if (self->compacted)
 	{
 		g_string_append(out,
@@ -1779,4 +3353,79 @@ ai_native_session_to_context_text_full(
 	}
 
 	return g_strdup(out->str);
+}
+
+/**
+ * ai_native_session_get_n_items:
+ * @self: an #AiNativeSession
+ *
+ * How many things happened in the session.
+ *
+ * The messages are a text projection for another model; the items are the
+ * same history with each tool call and each result as itself, which is what
+ * a frontend draws and a thread store keeps.
+ *
+ * Returns: the number of items
+ */
+guint
+ai_native_session_get_n_items(AiNativeSession *self)
+{
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION(self), 0);
+
+	return self->items->len;
+}
+
+/**
+ * ai_native_session_get_item:
+ * @self: an #AiNativeSession
+ * @index_: which item, from 0
+ * @out_kind: (out) (optional): what it is
+ * @out_text: (out) (optional) (transfer none) (nullable): the prose, a
+ *   call's arguments as JSON, or a result's output
+ * @out_name: (out) (optional) (transfer none) (nullable): the tool's name
+ * @out_id: (out) (optional) (transfer none) (nullable): the call's id
+ * @out_time_us: (out) (optional): when, in microseconds since the epoch,
+ *   or 0 when the transcript does not say
+ * @out_is_error: (out) (optional): whether a result was a failure
+ *
+ * Reads one item. Borrowed strings live as long as @self.
+ *
+ * Returns: %TRUE if there is an item at @index_
+ */
+gboolean
+ai_native_session_get_item(
+	AiNativeSession   *self,
+	guint              index_,
+	AiNativeItemKind  *out_kind,
+	const gchar      **out_text,
+	const gchar      **out_name,
+	const gchar      **out_id,
+	gint64            *out_time_us,
+	gboolean          *out_is_error
+){
+	NativeItem *item;
+
+	g_return_val_if_fail(AI_IS_NATIVE_SESSION(self), FALSE);
+
+	if (index_ >= self->items->len)
+	{
+		return FALSE;
+	}
+
+	item = g_ptr_array_index(self->items, index_);
+
+	if (out_kind != NULL)
+		*out_kind = item->kind;
+	if (out_text != NULL)
+		*out_text = item->text;
+	if (out_name != NULL)
+		*out_name = item->name;
+	if (out_id != NULL)
+		*out_id = item->id;
+	if (out_time_us != NULL)
+		*out_time_us = item->time_us;
+	if (out_is_error != NULL)
+		*out_is_error = item->is_error;
+
+	return TRUE;
 }

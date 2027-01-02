@@ -15,6 +15,7 @@
 #include "core/ai-json-util.h"
 #include "model/ai-text-content.h"
 #include "model/ai-image-content.h"
+#include "model/ai-document-fallback-private.h"
 #include "model/ai-tool-use.h"
 #include "model/ai-tool-result.h"
 
@@ -227,9 +228,11 @@ static void
 emit_multimodal_user_message(
     JsonBuilder *builder,
     const gchar *text,
-    GList       *images
+    GList       *images,
+    GPtrArray   *files
 ){
     GList *i;
+    guint n;
 
     json_builder_begin_object(builder);
 
@@ -269,8 +272,23 @@ emit_multimodal_user_message(
         json_builder_end_object(builder);
     }
 
+    /* Documents the API has a part for. */
+    for (n = 0; n < files->len; n++)
+        json_builder_add_value(builder, json_node_ref(g_ptr_array_index(files, n)));
+
     json_builder_end_array(builder);
     json_builder_end_object(builder);
+}
+
+/* Adds @more to a message's text, as a paragraph of its own. */
+static void
+append_text(gchar **text, const gchar *more)
+{
+    gchar *both = *text != NULL && **text != '\0'
+        ? g_strconcat(*text, "\n\n", more, NULL) : g_strdup(more);
+
+    g_free(*text);
+    *text = both;
 }
 
 void
@@ -298,6 +316,8 @@ ai_openai_shared_serialize_messages_array(
         g_autoptr(GList) tool_uses = NULL;
         g_autoptr(GList) tool_results = NULL;
         g_autoptr(GList) images = NULL;
+        g_autoptr(GPtrArray) files =
+            g_ptr_array_new_with_free_func((GDestroyNotify)json_node_unref);
         gboolean has_text = FALSE;
         g_autofree gchar *text = NULL;
 
@@ -328,6 +348,25 @@ ai_openai_shared_serialize_messages_array(
             text = collect_text(msg);
         }
 
+        for (b = blocks; b != NULL; b = b->next)
+        {
+            JsonNode *part = NULL;
+
+            if (!AI_IS_DOCUMENT_CONTENT(b->data))
+                continue;
+            if (role == AI_ROLE_USER && (flags & AI_OPENAI_SERIALIZE_FILES))
+                part = ai_document_content_to_openai_part(AI_DOCUMENT_CONTENT(b->data));
+            if (part != NULL)
+                g_ptr_array_add(files, part);
+            else
+            {
+                g_autofree gchar *instead =
+                    ai_document_content_dup_fallback_internal(AI_DOCUMENT_CONTENT(b->data));
+
+                append_text(&text, instead);
+            }
+        }
+
         if (role == AI_ROLE_ASSISTANT)
         {
             /* Single assistant wire message carrying text and any tool_calls. */
@@ -342,7 +381,7 @@ ai_openai_shared_serialize_messages_array(
         else
         {
             /* user role */
-            if (images != NULL)
+            if (images != NULL || files->len > 0)
             {
 				if (flags & AI_OPENAI_SERIALIZE_OLLAMA_IMAGES)
 				{
@@ -366,7 +405,7 @@ ai_openai_shared_serialize_messages_array(
 					json_builder_end_object(builder);
 				}
 				else
-					emit_multimodal_user_message(builder, text, images);
+					emit_multimodal_user_message(builder, text, images, files);
             }
             else if (text != NULL)
             {
@@ -381,7 +420,7 @@ ai_openai_shared_serialize_messages_array(
             /* User messages with only tool_uses are nonsensical for OpenAI;
              * skip them silently. */
             if (text == NULL && tool_results == NULL && tool_uses == NULL &&
-                images == NULL)
+                images == NULL && files->len == 0)
             {
                 /* Truly empty user message — emit empty content so the
                  * transcript stays well-formed. */

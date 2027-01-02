@@ -37,6 +37,7 @@ ai_provider_type_get_type(void)
             { AI_PROVIDER_CURSOR, "AI_PROVIDER_CURSOR", "cursor" },
             { AI_PROVIDER_OPENAI_COMPATIBLE, "AI_PROVIDER_OPENAI_COMPATIBLE", "openai-compatible" },
             { AI_PROVIDER_ACP, "AI_PROVIDER_ACP", "acp" },
+            { AI_PROVIDER_PI, "AI_PROVIDER_PI", "pi" },
             { 0, NULL, NULL }
         };
 
@@ -118,6 +119,7 @@ ai_content_type_get_type(void)
             { AI_CONTENT_TYPE_TOOL_USE, "AI_CONTENT_TYPE_TOOL_USE", "tool_use" },
             { AI_CONTENT_TYPE_TOOL_RESULT, "AI_CONTENT_TYPE_TOOL_RESULT", "tool_result" },
             { AI_CONTENT_TYPE_IMAGE, "AI_CONTENT_TYPE_IMAGE", "image" },
+            { AI_CONTENT_TYPE_DOCUMENT, "AI_CONTENT_TYPE_DOCUMENT", "document" },
             { 0, NULL, NULL }
         };
 
@@ -308,6 +310,8 @@ ai_provider_type_to_string(AiProviderType provider)
             return "cursor";
         case AI_PROVIDER_ACP:
             return "acp";
+        case AI_PROVIDER_PI:
+            return "pi";
         default:
             return "unknown";
     }
@@ -404,6 +408,10 @@ ai_provider_type_from_string(const gchar *str)
     {
         return AI_PROVIDER_CURSOR;
     }
+    else if (g_ascii_strcasecmp(str, "pi") == 0)
+    {
+        return AI_PROVIDER_PI;
+    }
 
     return AI_PROVIDER_CLAUDE;
 }
@@ -429,6 +437,8 @@ ai_content_type_to_string(AiContentType content_type)
             return "tool_result";
         case AI_CONTENT_TYPE_IMAGE:
             return "image";
+        case AI_CONTENT_TYPE_DOCUMENT:
+            return "document";
         default:
             return "text";
     }
@@ -465,6 +475,10 @@ ai_content_type_from_string(const gchar *str)
     else if (g_strcmp0(str, "image") == 0 || g_strcmp0(str, "image_url") == 0)
     {
         return AI_CONTENT_TYPE_IMAGE;
+    }
+    else if (g_strcmp0(str, "document") == 0)
+    {
+        return AI_CONTENT_TYPE_DOCUMENT;
     }
 
     return AI_CONTENT_TYPE_TEXT;

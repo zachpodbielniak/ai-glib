@@ -135,7 +135,8 @@ opinion. =ai_style_tag_to_string()= gives each role a stable name ---
 | =AI_STYLE_TOOL_NAME=    | the verb of a group --- "Edited", "Ran"   |
 | =AI_STYLE_TOOL_TARGET=  | what it acted on --- a file or a command  |
 | =AI_STYLE_TOOL_OK= / =_FAILED= / =_PENDING= | a call's outcome      |
-| =AI_STYLE_ADDED= / =_REMOVED= | the =+21= and the =-6=              |
+| =AI_STYLE_ADDED= / =_REMOVED= | the =+21= and the =-6=, a line of a difference |
+| =AI_STYLE_ADDED_WORD= / =_REMOVED_WORD= | the words that changed inside such a line |
 | =AI_STYLE_THINKING=     | reasoning, which is not the answer        |
 | =AI_STYLE_MARKER=       | the expand/collapse affordance            |
 | =AI_STYLE_CODE= / =_DIM= / =_ERROR= / =_STATUS= / =_LINK= / =_HEADING= | as they read |
@@ -143,6 +144,104 @@ opinion. =ai_style_tag_to_string()= gives each role a stable name ---
 Renderings are cached against =(width, revision)=, so asking repeatedly at
 one width is cheap and asking after a mutation is correct. A terminal resize
 re-renders; it does not re-derive.
+
+** Prose: Markdown and Org
+An assistant block is Markdown, or Org when it has a =#+keyword= line or a heading of two or more stars outside a code fence. =src/view/ai-markup-doc.c= parses it into blocks and =src/view/ai-markup.c= draws those as text. What is drawn:
+
+| Source | On the screen |
+|--------+---------------|
+| headings, =#= to =######=, =Title= over a line of equals signs, Org stars | =heading= for the first two levels, =subheading= below; Org's TODO words in the todo styles |
+| bold, slanted, struck out, code | =strong=, =emphasis=, =strike=, =code= |
+| lists | a bullet for each level (=•=, =◦=, =▪=), numbers as written, continuation lines under the text |
+| tasks | =☐=, =☑=, and =◪= for Org's =[-]= |
+| quotations | a bar for each level, on every line; => [!NOTE]= in =strong= |
+| tables | columns with a rule under the header; see below |
+| links, bare addresses, images, footnotes | =link=; the address is beside the text, not in it |
+| =$..$=, =\(..\)=, =$$..$$=, =\[..\]=, =\begin{..}= | =math=, in Unicode |
+| a =mermaid= fence | box-drawing characters |
+| =---= | a line across |
+| Org keywords, drawers, comments, link definitions | as written, =dim= |
+
+Inline markup is read one line at a time and stays literal until it is closed. Backslash escapes and the common HTML entities are decoded.
+
+*** Tables
+Columns are as wide as their widest cell in terminal columns, so Chinese, Japanese and emoji line up. Alignment is the one the =:--:= row gives; in Org it is the =<r>= cookie, or right for a column of numbers. Cells have inline markup, =\|= is a bar, and =<br>= is a line break.
+
+A table that is wider than the window is laid out again for it: the widest columns come down to one common width and their cells wrap. When there are not four columns for each, every row becomes =header: value= lines. Width 0 is the natural width.
+
+While a table is arriving it is a table from its first row. Waiting for the row of dashes would draw bars first and a table a moment later.
+
+*** Formulas
+=ai_markup_math_to_text()= writes a subset of TeX with Unicode: Greek letters, operators and arrows, =\frac= as =a/b= with brackets where they are needed, superscripts and subscripts where Unicode has the characters and =x^(..)= where not, roots, sums and integrals, accents on one letter, =\text=, =\mathbb=, matrices and =cases= on one line, and =aligned= and its relatives one line per row. It is all or nothing. One command it does not know and the source is shown, because a formula with a part missing is another formula.
+
+A dollar sign is not always mathematics. =$5 and $10=, =$HOME/$USER= and =$FOO= are left alone: the closing sign has to touch what is inside it and no letter or digit after it, and what is between has to have something mathematical in it or be a single letter.
+
+*** Diagrams
+=ai_markup_mermaid_render()= draws flowcharts and sequence diagrams without any other program.
+
+- Flowcharts: =graph= and =flowchart=, all directions, =[ ]= =( )= =([ ])= =(( ))= ={ }= ={{ }}= =[[ ]]= =[( )]= nodes, plain, dotted and thick lines, labels, arrows and circles and crosses at either end, =A --> B & C=. =classDef=, =style= and =click= are skipped. One that flows sideways and does not fit is drawn downwards.
+- Sequence diagrams: participants and aliases, every arrow, messages to oneself, notes, and =loop=, =alt= and the rest as a line across.
+
+Anything else is shown as its source: other diagrams, subgraphs, a line from a node to itself, a directive, more than 80 nodes, a drawing that does not fit, and a layout in which one line would run along another. Lines that come into a node together all end there; one that also goes somewhere else has an entry of its own, so no line seems to lead where it does not. An open fence is code until it is closed.
+
+*** What is beside the text
+| Call | What it gives |
+|------+---------------|
+| =ai_rendered_text_get_link_at(offset)= | where the text there goes: an address, a path, =#name= for a footnote |
+| =ai_rendered_text_get_link(i)=, =_get_n_links()= | every link; one broken over two lines is two |
+| =ai_rendered_text_get_source_range(start, len)= | the bytes of the source a range was made from, for copying what was written |
+
+A link's label can say anything. Show the address before opening it, and only open the schemes you mean to.
+
+** The document, for a frontend with widgets
+A window can put a table into a real table and an image into a picture. =AiMarkupDoc= is the same parse the text comes from:
+
+#+begin_src c
+g_autoptr(AiMarkupDoc) doc = ai_markup_doc_new(ai_view_text_block_get_text(block));
+guint i;
+
+for (i = 0; i < ai_markup_doc_get_n_blocks(doc); i++)
+{
+	AiMarkupBlock *part = ai_markup_doc_get_block(doc, i);
+
+	switch (ai_markup_block_get_kind(part))
+	{
+		case AI_MARKUP_TABLE:
+			/* ai_markup_doc_render_cell(doc, i, row, column) for each */
+			break;
+		case AI_MARKUP_CODE:
+			/* ai_markup_block_get_language(), ai_markup_block_dup_content() */
+			break;
+		default:
+			/* ai_markup_doc_render_block(doc, i, 0) in a label */
+			break;
+	}
+}
+#+end_src
+
+- The list is flat. =get_quote_depth()= and =get_indent()= say what a block is inside; =get_level()= is the level of a heading or a list item.
+- =get_range()= is the whole block in the source and =get_content_range()= what it says: code without fences, a formula without dollar signs. In a quotation or a list the source has marks between the lines, and =dup_content()= is the text without them.
+- =get_complete()= is =FALSE= for a fence still open and a table with only its first row.
+- =ai_markup_doc_render_block()= leaves out bars and indent, which a window draws as margins.
+
+** When, how long, and which turn
+Every block has =created-at= and =finished-at=, in microseconds since the epoch on the wall clock. They are set when the block is made and when it is marked complete. A frontend that saves a session saves both and gives them back with =ai_view_block_set_times()= after marking the block complete; 0 is "not known", and is what a session saved before this has. =ai_view_format_time()= and =ai_view_format_duration()= are the one way to write them.
+
+=AiTurnIndex= is a =GListModel= of =AiTurn=: a question and everything up to the next one.
+
+#+begin_src c
+g_autoptr(AiTurnIndex) turns = ai_turn_index_new(ai_conversation_get_transcript(conversation));
+
+g_object_bind_property(conversation, "busy", turns, "busy", G_BINDING_SYNC_CREATE);
+#+end_src
+
+- An =AiTurn= has the title (the first line asked), the position, the time, the duration, tools called and failed, errors, and lines added and removed. Each is a property and is notified. =ai_turn_dup_summary()= is all of it in a line.
+- =ai_turn_index_next()= and =_previous()= take a block position and give another, or -1. From inside a turn, previous is its own beginning.
+- =ai_turn_index_render(width, height, position)= is the minimap: a line for each turn, the one being read marked, those around it when there are too many. Line n is turn =out_first + n=.
+- =busy= has to be bound. Between two tools nothing in a transcript is unfinished, so it cannot tell that the turn is.
+
+** Quoting
+=ai_quote_new(block, rendered, start, len)= takes what was selected on the screen and gives back what was written: bold is still bold, and a line the window broke is whole. A selection that has part of a code block and something else is widened to the whole block. =ai_quote_format()= writes it for the composer, in Markdown or Org, under a line that says who wrote it and when.
 
 ** Tool groups
 =AiViewToolBlock= is where the summarising lives. Collapsed it is one line;
@@ -377,6 +476,9 @@ text, which is what =ai-tui --dump= prints and what
 a session produced what you expected without driving a display.
 
 ** See also
+- [[file:themes.org][Themes]] - which colour each style is drawn in
+- [[file:attachments.org][Attachments]] - what goes with a message
+- [[file:secrets.org][Secrets]] - what should not
 - [[file:events.org][The event stream]] --- what fills a transcript, and which providers report what
 - [[file:provider-switching.org][Provider switching]] --- which context moves to the next provider
 - [[file:api-reference/ai-transcript.org][AiTranscript]] --- the buffer

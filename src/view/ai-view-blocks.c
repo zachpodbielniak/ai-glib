@@ -136,9 +136,13 @@ struct _AiViewTextBlock
     gboolean    lsp_started;
 };
 
-/* Off unless a frontend asks. ai-gui renders the same blocks, and a
- * language server is a subprocess a window should not start on its own. */
+/* Off unless a frontend asks: a language server is a subprocess. */
 static gboolean semantic_highlight = FALSE;
+
+/* A conversation that is opened again shows many finished answers at once.
+ * Two servers at a time, and never on the threads GTask shares with
+ * everything else: one that does not answer holds its thread for seconds. */
+#define LSP_THREADS (2)
 
 G_DEFINE_TYPE(AiViewTextBlock, ai_view_text_block, AI_TYPE_VIEW_BLOCK)
 
@@ -162,13 +166,13 @@ lsp_block_gone(gpointer data, GObject *gone)
 }
 
 static void
-lsp_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+lsp_thread(gpointer data, gpointer user_data)
 {
-	LspJob *job = data;
+	g_autoptr(GTask) task = data;
+	LspJob *job = g_task_get_task_data(task);
 	GArray *tokens;
 
-	(void)source;
-	(void)cancellable;
+	(void)user_data;
 	tokens = ai_lsp_semantic_tokens(job->text, &job->cancelled, NULL);
 	if (tokens == NULL)
 		tokens = g_array_new(FALSE, TRUE, sizeof(AiMarkupToken));
@@ -199,6 +203,18 @@ lsp_done(GObject *source, GAsyncResult *result, gpointer user_data)
 	g_free(job);
 }
 
+static GThreadPool *
+lsp_pool(void)
+{
+	static GThreadPool *pool = NULL;
+
+	if (g_once_init_enter_pointer(&pool))
+		g_once_init_leave_pointer(&pool, g_thread_pool_new(lsp_thread, NULL, LSP_THREADS, FALSE, NULL));
+	return pool;
+}
+
+/* By name alone: whether the server is installed is looked up by the
+ * worker, since that reads directories. */
 static gboolean
 lsp_wanted(const gchar *text)
 {
@@ -215,7 +231,7 @@ lsp_wanted(const gchar *text)
 	{
 		AiMarkupFence *fence = &g_array_index(fences, AiMarkupFence, i);
 
-		if (ai_lsp_command_for_language(fence->language) != NULL)
+		if (fence->length > 0 && ai_lsp_language_is_configured(fence->language))
 			return TRUE;
 	}
 	return FALSE;
@@ -227,11 +243,11 @@ lsp_start(AiViewTextBlock *self)
 	GTask *task;
 	LspJob *job;
 
-	if (!ai_view_block_get_complete(AI_VIEW_BLOCK(self)) || self->lsp_started)
-		return;
-	if (!lsp_wanted(self->text->str))
+	if (!semantic_highlight || !ai_view_block_get_complete(AI_VIEW_BLOCK(self)) || self->lsp_started)
 		return;
 	self->lsp_started = TRUE;
+	if (!lsp_wanted(self->text->str))
+		return;
 	self->lsp_generation++;
 	job = g_new0(LspJob, 1);
 	job->generation = self->lsp_generation;
@@ -243,16 +259,16 @@ lsp_start(AiViewTextBlock *self)
 	 * data is a different pointer, and it is NULL in the thread when
 	 * the task has no source object. */
 	g_task_set_task_data(task, job, NULL);
-	g_task_run_in_thread(task, lsp_thread);
-	g_object_unref(task);
+	g_thread_pool_push(lsp_pool(), task, NULL);
 }
 
 /**
  * ai_view_text_block_set_semantic_highlight:
  * @enabled: whether a finished prose block may ask a language server
  *
- * ai-tui turns this on. A block rendered anywhere else stays with the
- * lexer, which needs no subprocess.
+ * ai-tui and ai-gui turn this on. A block rendered anywhere else stays with
+ * the lexer, which needs no subprocess. Turned off again, what a server said
+ * is not drawn any more; render the blocks again.
  */
 void
 ai_view_text_block_set_semantic_highlight(gboolean enabled)
@@ -273,7 +289,54 @@ text_render(AiViewBlock *block)
     AiViewTextBlock *self = AI_VIEW_TEXT_BLOCK(block);
 
     lsp_start(self);
-    return ai_markup_render(self->text->str, self->tokens);
+    return ai_markup_render(self->text->str, semantic_highlight ? self->tokens : NULL);
+}
+
+/**
+ * ai_view_text_block_render_part:
+ * @self: an #AiViewTextBlock
+ * @doc: a document made of this block's text
+ * @index_: which block of it
+ *
+ * ai_markup_doc_render_block() with the colours of a language server, for a
+ * frontend that puts the parts of an answer into widgets. Once the answer is
+ * complete this asks for them, off the main loop, when
+ * ai_view_text_block_set_semantic_highlight() allows it; the block says that
+ * it changed when they have come.
+ *
+ * Returns: (transfer full) (nullable): the rendering, or %NULL past the end
+ *
+ * Since: 0.33.0
+ */
+AiRenderedText *
+ai_view_text_block_render_part(AiViewTextBlock *self, AiMarkupDoc *doc, guint index_)
+{
+	gboolean same;
+
+	g_return_val_if_fail(AI_IS_VIEW_TEXT_BLOCK(self), NULL);
+	g_return_val_if_fail(doc != NULL, NULL);
+
+	/* The places of the colours are those of this text and no other. */
+	same = g_str_equal(ai_markup_doc_get_source(doc), self->text->str);
+	if (same)
+		lsp_start(self);
+	return ai_markup_doc_render_block_internal(doc, index_, 0, same && semantic_highlight ? self->tokens : NULL);
+}
+
+/**
+ * ai_view_text_block_get_colours:
+ * @self: an #AiViewTextBlock
+ *
+ * Returns: 0 while there are no colours of a language server, and another
+ *   number each time they are others
+ *
+ * Since: 0.33.0
+ */
+guint
+ai_view_text_block_get_colours(AiViewTextBlock *self)
+{
+	g_return_val_if_fail(AI_IS_VIEW_TEXT_BLOCK(self), 0);
+	return semantic_highlight && self->tokens != NULL && self->tokens->len > 0 ? self->lsp_generation : 0;
 }
 
 static void

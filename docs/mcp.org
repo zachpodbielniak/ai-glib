@@ -1,16 +1,126 @@
-#+title: MCP hosting and CLI provider integration
+#+title: MCP: servers as tools, hosting, and CLI provider integration
 #+description: Opt-in control of ai and ai-tui through the Model Context Protocol
 #+authors: ai-glib contributors
 #+categories: ai-glib mcp cli tui
 #+created: 2026-09-09T00:00:00-04:00
-#+updated: 2026-09-09T00:00:00-04:00
-#+version: 2
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 3
 
 * Overview
 
 =ai= and =ai-tui= can expose their conversation, filesystem operations, TODO list, and background agents as MCP tools. A standalone stdio server allows another application to drive either program. A Unix socket server controls a running TUI without taking its terminal input/output. CLI providers connect back to that live socket through a generated stdio bridge, so their tool calls use the host executor and update the actual TODOS and AGENTS panels.
 
 MCP is opt-in. With no =--mcp-= arguments the existing application behavior is unchanged. Starting a server does not enable tools: select names with =--mcp-tools= or explicitly grant the complete host surface with =--mcp-all-tools=. Selection applies to discovery and invocation, including clients that guess an unadvertised name. All sessions connecting to one server share the same grant and conversation; the server is a local, same-user control interface, not a multi-tenant service.
+
+The other direction, using MCP servers as tools of an HTTP provider, is the next section.
+
+* MCP servers as tools: =AiMcpTools=
+
+A wrapped CLI starts the MCP servers of a project by itself. A provider spoken to over HTTP (Claude, OpenAI, Gemini, Grok, Ollama, any compatible server) has nobody to do that. =AiMcpTools= does: it reads the configuration, starts the servers, and registers their tools on an =AiToolExecutor=, where a call is approved, shown and answered like a built-in one.
+
+#+begin_src c
+g_autoptr(AiMcpTools) mcp = ai_mcp_tools_new("/home/me/project");
+
+ai_mcp_tools_set_executor(mcp, executor);
+g_signal_connect(mcp, "servers-changed", G_CALLBACK(redraw_status), NULL);
+ai_mcp_tools_start_async(mcp, NULL, on_started, NULL);
+#+end_src
+
+Nothing is started before =ai_mcp_tools_start_async()=. It finishes when every server is ready or has failed, after at most =start-timeout-ms= (30 seconds). One that fails does not hold up the others; =ai_mcp_tools_list_servers()= says which and why. =ai_mcp_tools_load()= and =ai_mcp_tools_start()= block, for a program without a main loop. Call =ai_mcp_tools_shutdown_async()= and wait for it before the program exits.
+
+** Where servers are configured
+
+The schema is Claude Code's: =mcpServers= maps a name to ={command, args, env}= or ={type, url, headers}=. =type= is =stdio=, =http= (or =streamable-http=), or =sse= for the transport it replaced. Files are read lowest first, and a later definition of a name replaces an earlier one.
+
+| File | Trusted |
+|------+---------|
+| =$XDG_CONFIG_HOME/ai-glib/mcp.json= | yes |
+| files given to =ai_mcp_tools_add_file()=, for example =~/.claude.json= | as the caller says |
+| =PROJECT/.mcp.json= | no |
+| the =projects= entry for this directory in the first file and in trusted added ones | yes |
+
+#+begin_src json
+{
+  "mcpServers": {
+    "notes": { "command": "notes-mcp", "args": ["--read-only"] },
+    "tickets": { "type": "http", "url": "https://mcp.example/", "headers": { "Authorization": "Bearer ${TICKETS_TOKEN}" } }
+  },
+  "projects": { "/home/me/project": { "mcpServers": { "notes": { "command": "notes-mcp", "disabled": true } } } }
+}
+#+end_src
+
+=${NAME}= and =${NAME:-default}= are expanded from the environment in =command=, =args=, =env=, =url= and =headers=, once: a value is never expanded again. A variable that is not set and has no default leaves that server out, with a reason that names it. ="disabled": true= switches a server off; =ai_mcp_tools_set_server_enabled()= switches it on or off for one project and is remembered. A server starts in the project directory with the whole environment of the program plus its =env=.
+
+A file that cannot be read shows up in the list as a skipped entry and hides nothing else. Files are opened once, must be regular and at most 4 MiB.
+
+** A project's servers need approval
+
+=.mcp.json= names programs to run, and it arrives with a checkout. So a server from it is not started until the person has approved that exact definition once: =ai_mcp_tools_list_pending()= lists what waits, =ai_mcp_tools_approve()= and =ai_mcp_tools_deny()= answer. The default is not to start.
+
+- The answer is recorded under =$XDG_STATE_HOME/ai-glib/mcp/decisions.json= by project directory, name and the SHA-256 of the definition. Any change in the definition asks again; moving keys or white space does not. The same file in another directory asks again.
+- =approve= takes the object that was shown. When the file changed in between it refuses.
+- A project server with the name of one of the person's own does not replace it while it waits.
+- The question should show =ai_mcp_server_get_definition()=: variables are not expanded in it, so no secret is on the screen.
+- An approval covers what the definition says, not what the program does later. =./tools/server.sh= can change without the definition changing.
+
+** What the model sees
+
+- A tool is registered as =server__tool=. Providers take letters, digits, =_= and =-=, 64 of them; a name that does not fit, or could be read as another pair of names, is cleaned and gets eight digits of a hash. The name depends on the two names only, never on the order of anything.
+- The input schema goes through whole, with =ai_tool_set_input_schema()=. Gemini gets it as =parametersJsonSchema=, because its =parameters= takes only a subset. =oneOf=, =anyOf= and =allOf= at the top level are left out for the others, which would refuse the whole request. A tool with property names no provider accepts, or a schema over 64 KiB, is left out and counted in =ai_mcp_server_get_n_skipped_tools()=.
+- With more than =search-threshold= tools (40) the model is offered one =tool_search= tool instead. It loads matching tools, which can be called from the next step on. The last 64 loaded are kept.
+- =ai_mcp_tools_dup_instructions()= has the servers' own instructions, 2 KiB each and 8 KiB together, labelled as written by the servers. Add it to the system prompt.
+- A result is text, at most 256 KiB, and then whatever =AiToolExecutor:max-tool-result-bytes= leaves of it. =isError= makes the result an error and keeps its words. Pictures go to the person: the text says so, and =ai_mcp_tools_take_images()= hands them over by tool-use id. Audio and binary resources are named.
+- =readOnlyHint= and its siblings are what the server /says/. =ai_mcp_tools_dup_hint_text()= words them for the permission question, marked as not verified. Nothing skips a permission because of them, and a frontend must not either.
+
+** When a server misbehaves
+
+| It | What happens |
+|----+--------------|
+| does not get ready | failed after =start-timeout-ms=, tried again |
+| dies or closes the connection | the call in progress fails; restart after 1, 2, 4, 8, 16 seconds, then given up until the next call or =ai_mcp_tools_restart_server()= |
+| does not answer a call | the call fails after =call-timeout-ms= (5 minutes) and the server is sent =notifications/cancelled= |
+| sends over 8 MiB in one message | the connection is closed |
+| sends what is not MCP | each message costs itself; after 100 the server is stopped and not restarted |
+| changes its tools | they are listed again, at most twice a second |
+
+A server that stopped keeps its tools on the executor; a call to one waits for the restart. The last 4 KiB of its stderr are part of the error the person sees and never of what the model is told.
+
+All of this happens on one thread per =AiMcpTools=. A call spins a loop on the thread-default context, as an approval that asks a person does, so the program goes on drawing, and =ai_tool_executor_run()=, which spins a private context, is answered too. Stopping closes the server's stdin, sends the process tree SIGTERM 0.3 seconds later and SIGKILL after two more.
+
+** Prompts and resources
+
+=ai_mcp_tools_list_prompts()= has the prompts with a command name (=mcp__SERVER__PROMPT=), a description and arguments, for a command list. =ai_mcp_tools_get_prompt_async()= fills one in and returns the text to send. =ai_mcp_tools_list_resources()= and =ai_mcp_tools_read_resource_async()= do the same for resources.
+
+** HTTP servers and logins
+
+Every request carries the configured =headers=. No redirect is followed, and an =sse= server that names an address on another host to send to is refused, because the headers would go there. *OAuth is not supported*: mcp-glib has no support for it. A server that answers 401 or 403 is reported as wanting a login; put its token in =headers=.
+
+** The same servers for a wrapped CLI
+
+=ai_mcp_tools_dup_server_map()= is the merged, approved and expanded list in the shape =ai_mcp_config_endpoint_for()= takes. Claude Code reads a project's =.mcp.json= itself, with its own approval.
+
+* MCP Apps
+
+A server can bring a user interface for a tool: the published MCP Apps extension (=io.modelcontextprotocol/ui=, specification 2026-01-26). With =AiMcpTools:enable-apps= set, servers are told at the start that apps can be shown, and after a call to a tool that has one =::app-ready= delivers an =AiMcpApp=. The library reads and checks the document and runs the bridge; it shows nothing.
+
+To show one, a frontend with a web view loads =ai_mcp_app_get_html()= in a sandbox with an origin of its own and no access to the application, sets =ai_mcp_app_get_csp()= as the policy, gives every message the page posts to =ai_mcp_app_receive()=, and posts what =::send-message= says. =ai_mcp_app_get_permissions()= is what it asks for, not what it gets. Call =ai_mcp_app_close()= before the view goes.
+
+The page is a program from outside, so the bridge has an allowlist.
+
+| The page may | Condition |
+|--------------+-----------|
+| say hello, ping, log, report its size, read resources of its own server | none |
+| call a tool of its own server that is meant for apps | =::allow-request= says yes |
+| open an http or https link (=::open-link=) | =::allow-request= says yes |
+| put a message to the model (=::user-message=) | =::allow-request= says yes |
+| change what the model is told (=::model-context=) | =::allow-request= says yes |
+| anything else | answered with an error |
+
+With no handler for =::allow-request= the answer is no. The policy is built from the origins the server declares; an entry that is not a plain origin is left out, and with none declared the page reaches no network. =baseUriDomains= is not honoured. Only the =inline= display mode is offered. Partial tool input is not sent.
+
+* Pages an agent made: =render_html=
+
+=ai_html_render_register()= offers the model a =render_html= tool that takes a title, a self-contained HTML document of at most 512 KiB and a text alternative, which is required. The callback gets an =AiHtmlRender=; a window shows its HTML under =ai_html_render_get_csp()= (inline script and style, no network at all), a terminal shows its text. The tool is offered only when =AI_TOOL_FEATURE_HTML= is set on the executor. It is off by default and is not part of =AI_TOOL_FEATURE_ALL=.
 
 * Build
 
@@ -32,7 +142,7 @@ Fedora packages: =gcc=, =make=, =pkgconf-pkg-config=, =glib2-devel=, =json-glib-
 | =--mcp-server= | Headless MCP server over stdin/stdout; no prompt or ncurses |
 | =--mcp-socket PATH= | Unix socket listener; combined with =--mcp-server= selects headless socket mode instead of stdio |
 | =--mcp-tools NAMES= | Enable comma-separated tool names; repeat to combine selections |
-| =--mcp-all-tools= | Enable all twenty host tools, including filesystem access, web search and fetch, turn control and agent spawning |
+| =--mcp-all-tools= | Enable all twenty-two host tools, including filesystem access, web search and fetch, turn control and agent spawning |
 | =--mcp-list-tools= | List the complete tool catalog and exit before loading a provider |
 | =--mcp-no-inject= | Allow external MCP clients without configuring the selected CLI provider |
 | =--mcp-connect PATH= | Bridge stdio to an existing absolute Unix socket path; no provider is loaded |
@@ -108,7 +218,9 @@ All tools take an object. Unknown fields, wrong JSON types, missing required fie
 | =glob= | Required =pattern=; optional =path= | Find matching filenames recursively |
 | =grep= | Required =pattern=; optional =path=, =glob= | Search file contents with a regular expression |
 | =ls= | Optional =path= | List directory entries |
-| =agent_spawn= | Required =prompt=; optional =description=, =agent=, =provider=, =model= | Starts a real background agent through the conversation's brigade; returns its ID |
+| =agent_spawn= | Required =prompt=; optional =description=, =agent=, =provider=, =model=, =project=, =output_schema= | Starts a real background agent through the conversation's brigade; returns its ID |
+| =agent_send= | Required =agent_id=, =message= | Tells an agent more, running or finished, collected or not |
+| =agent_list= | None | Every agent as JSON: state, target, usage, cost when known, a tool call waiting for approval, and whether its answer was collected. Allowed in plan mode |
 | =agent_status= | Optional =agent_id= | Reads a named agent or all agents, including progress/state |
 | =agent_result= | Required =agent_id= | Collects a finished agent's result |
 | =agent_cancel= | Required =agent_id= | Cancels a named background agent; =all= cancels active and queued agents |

@@ -57,6 +57,8 @@ test_provider_type_from_string(void)
 	g_assert_cmpint(ai_provider_type_from_string("antigravity"), ==, AI_PROVIDER_ANTIGRAVITY);
 	g_assert_cmpint(ai_provider_type_from_string("agy"), ==, AI_PROVIDER_ANTIGRAVITY);
 	g_assert_cmpint(ai_provider_type_from_string("AGY"), ==, AI_PROVIDER_ANTIGRAVITY);
+	g_assert_cmpint(ai_provider_type_from_string("pi"), ==, AI_PROVIDER_PI);
+	g_assert_cmpstr(ai_provider_type_to_string(AI_PROVIDER_PI), ==, "pi");
 	g_assert_cmpint(ai_provider_type_from_string("cursor"), ==, AI_PROVIDER_CURSOR);
 	g_assert_cmpint(ai_provider_type_from_string("cursor-agent"), ==, AI_PROVIDER_CURSOR);
 	g_assert_cmpint(ai_provider_type_from_string("CURSOR"), ==, AI_PROVIDER_CURSOR);
@@ -151,6 +153,8 @@ test_content_type_from_string(void)
 	g_assert_cmpint(ai_content_type_from_string("text"), ==, AI_CONTENT_TYPE_TEXT);
 	g_assert_cmpint(ai_content_type_from_string("tool_use"), ==, AI_CONTENT_TYPE_TOOL_USE);
 	g_assert_cmpint(ai_content_type_from_string("tool_result"), ==, AI_CONTENT_TYPE_TOOL_RESULT);
+	g_assert_cmpstr(ai_content_type_to_string(AI_CONTENT_TYPE_DOCUMENT), ==, "document");
+	g_assert_cmpint(ai_content_type_from_string("document"), ==, AI_CONTENT_TYPE_DOCUMENT);
 	g_assert_cmpint(ai_content_type_from_string("image"), ==, AI_CONTENT_TYPE_IMAGE);
 	g_assert_cmpint(ai_content_type_from_string("image_url"), ==, AI_CONTENT_TYPE_IMAGE);
 	g_assert_cmpint(ai_content_type_from_string(NULL), ==, AI_CONTENT_TYPE_TEXT);

@@ -216,7 +216,7 @@ digest that may be tens of kilobytes.
 
 ** Image-bearing turns
 
-=ai_conversation_send_images_async(self, display_text, text, images, cancellable, callback, user_data)= is the structured counterpart of =send_full_async()=. =images= is a borrowed =GList= of =AiImageContent= objects; the new user message takes references synchronously before the function returns. The caller may immediately release the list and its image references. =text= may be NULL or empty when images are present. A non-image block is rejected with =AI_ERROR_INVALID_REQUEST= before history or transcript mutation. =display_text= optionally overrides transcript text; an attachment marker is appended without image bytes. Complete with =ai_conversation_send_images_finish()= (or the equivalent =send_finish()=).
+=ai_conversation_send_images_async(self, display_text, text, images, cancellable, callback, user_data)= is the structured counterpart of =send_full_async()=. =images= is a borrowed =GList= of =AiImageContent= objects; the new user message takes references synchronously before the function returns. The caller may immediately release the list and its image references. =text= may be NULL or empty when images are present. =ai_conversation_send_blocks_async()= takes documents and text as well. A non-image block is rejected here with =AI_ERROR_INVALID_REQUEST= before history or transcript mutation. =display_text= optionally overrides transcript text; an attachment marker is appended without image bytes. Complete with =ai_conversation_send_images_finish()= (or the equivalent =send_finish()=).
 
 =ai_conversation_send_input_images_async(self, line, images, cancellable, callback, user_data)= preserves those blocks through the usual command/mention pipeline. =line= is non-NULL, but may be empty for an image-only turn. =ai_conversation_send_input_images_finish()= has the same result and optional =out_command= output as =send_input_finish()=. A resolved local built-in does not send a turn or consume attachments; the frontend should retain its image draft when no turn starts. Images reach streaming, non-streaming and local-tool calls through the same message list.
 
@@ -254,3 +254,36 @@ Planning instructions are added to the effective prompt without modifying
 approval handlers run. Native CLI settings are overlaid temporarily and restored
 on exit, provider replacement, or destruction. Provider switches and forks retain
 planning intent. See [[file:../tui.org][the TUI guide]] for native mappings and limits.
+
+* Asking, records and companions
+Since 0.33.0.
+
+| Function | What it does |
+|----------+--------------|
+| =ai_conversation_set_access_mode()=, =_get_access_mode()=, =_supports_access_mode()= | how much the agent may do unasked, whichever provider it is, also after a switch |
+| =ai_conversation_list_interactions()= | what is waiting for the person now, oldest first; new ones arrive on =AiInteractive::interaction= |
+| =ai_conversation_set_approval_store()=, =_get_approval_store()= | with a store, "always" is offered and remembered |
+| =ai_conversation_send_blocks_async()=, =_send_input_blocks_async()= | text with any content blocks: pictures, documents, text |
+| =ai_conversation_set_model_catalog()=, =_get_model_catalog()= | where the context window of the model is looked up; call it again after a refresh |
+| =ai_conversation_set_usage_ledger()=, =_get_usage_ledger()= | files one record for each turn |
+| =ai_conversation_set_text_generator()=, =_get_text_generator()=, =_get_suggested_prompt()= | who suggests the next prompt, and the suggestion |
+
+See [[file:ai-interaction.org][Interactions]], [[file:ai-context-meter.org][the context meter]] and [[file:ai-usage-ledger.org][the ledger]].
+
+* The context window, rewinding and restoring
+
+[[file:../context.org][The context window]] has these with examples. All are since 0.33.0.
+
+| Function or property | What |
+|----------------------+------|
+| =ai_conversation_get_context_meter()=, =_set_model_catalog()= | how full the context is |
+| =ai_conversation_compact_async()=, =_get_compact_method()=, =_undo_compaction()=, =_can_undo_compaction()= | making room |
+| =compact-at=, =compact-idle=, =compact-idle-floor=, =compact-keep-turns=, =cache-lifetime=, =pinned-facts=, =::hold-compaction= | when, and what stays |
+| =history-tools= | =history_search= and =history_read= for the model |
+| =ai_conversation_set_messages()= | a saved history, while idle |
+| =ai_conversation_get_n_turns()=, =_get_turn()=, =_find_turn()=, =_rewind_to_turn()= | taking turns back |
+| =::history-changed= | the history was replaced and has to be saved whole |
+| =ai_conversation_send_blocks_async()=, =_send_input_blocks_async()= | any content blocks |
+| =ai_conversation_set_usage_ledger()= | one record a turn |
+| =suggest-prompts=, =suggested-prompt=, =ai_conversation_set_text_generator()= | a next prompt |
+| =ai_conversation_apply_config()= | =compact-at=, =compact-idle= and =suggest-prompts= as the person configured them |

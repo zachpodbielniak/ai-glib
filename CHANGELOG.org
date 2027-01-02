@@ -4,6 +4,172 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* 0.33.0 - 2027-01-02
+
+A conversation with any provider can now ask, be gone back on, be kept and found again, and go on without a window.  ai-tui and ai-gui are rewritten on top of that, with the same sessions, keys and actions in both.  Nothing of it has run against a real provider account, forge or tracker: =docs/specs/t3-parity/outcome.org= says what was tested how, and what to try by hand.  Public classes and interfaces keep their sizes, and enumerations grew at their ends only; rebuild anyway, since =AI_STYLE_N_TAGS= and =AI_TOOL_FEATURE_*= are compiled into programs.
+
+** Check when upgrading
+*** If you use ai-tui or ai-gui
+- *ai-tui: =C-p= runs a command by name.*  The details panel it used to open is =C-x p=, and =C-o= opens a page of keys.
+- *ai-tui: a provider that can ask starts supervised*, and asks before it changes something, where it had its own default before.  =ui.permission-mode= in =config.yaml=, or =--skip-permissions=, says otherwise.  ai-gui keeps the provider's own default until you choose.
+- *ai-tui: =/model=, =/provider= and =/effort= without a name ask in the minibuffer.*
+- *ai-tui: a picture for a CLI that takes none goes as a file it can open*; it was refused.
+- *A model set under =text-generation:= writes titles and is not asked for a next prompt after each turn.*  =text-generation.suggest-prompts: true= has one suggested.
+- *ai-gui's conversations are in the store that ai-tui and =ai thread= use*, =$XDG_STATE_HOME/ai-glib/threads=.  The old files are read at the start and left where they are; nothing writes them any more.
+- *One program at a time runs a conversation.*  A second one shows it read-only and says who has it.
+- *ai-gui is one process.*  A second start hands its directory or link to the first and ends.  Closing the window waits, for a bounded time, until turns, MCP servers and agents have ended.
+- *ai-gui: the provider and model menus for a single question are gone*; the model of the conversation is under the message, and =side-question= asks aside.
+- *Both take a snapshot of the files around every turn* in a git worktree, under =refs/ai-glib/= of that repository.  =ai checkpoint= lists them.  Each session keeps 200 of them for 30 days (=checkpoints.keep=, =checkpoints.keep-days=); older ones are deleted when it is opened.  Those of a deleted conversation wait in the trash with it for as long.
+- *=ai-gui.desktop= registers the scheme =ai-glib:=.*
+- *A =doom= or =emacs= keymap makes =C-c= a prefix*: =C-g= and =C-c C-k= stop a turn there.  Without a profile =C-c= is as it was.
+
+*** If your program links the library
+Nothing else a turn does changes until you ask for it.
+
+- *A Claude Code login that is gone is =AI_ERROR_INVALID_API_KEY=*, streamed or not.  It was =AI_ERROR_CLI_EXECUTION=.  The message is the same.
+- *Claude Code, Grok Build, OpenCode, Antigravity and Cursor publish =AI_EVENT_STREAM_START=*, once, before anything else, as the others did.  Code that counts events or takes the first one for text sees one more.
+- *Prose has new style tags.*  Bold is =strong= and no longer =heading=, headings from the third level down are =subheading=, and =emphasis=, =strike=, =grid=, =rule= and =math= are new.  In a difference the words that changed are =added-word= and =removed-word=; the rest of the line is =added= and =removed= as before.  A program that maps tags by name needs a row for each; =grid= and =rule= need a fixed-width font.  Numbered lists keep their numbers.
+- *An ACP agent's plan is =AI_EVENT_PLAN_PROPOSED=*, and a plan block in the transcript.  It was a status line.
+- *New kinds to have a case for:* =AI_EVENT_TOOL_OUTPUT_DELTA=, =AI_EVENT_PLAN_PROPOSED=, =AI_VIEW_BLOCK_PLAN=, =AI_CONTENT_TYPE_DOCUMENT=, =AI_PROVIDER_PI=.
+- *A provider's name is not always an =AiProviderType=.*  =default_provider: copilot= is allowed, and =ai_provider_factory_resolve_defaults()= refuses it: use =ai_provider_factory_resolve_name()=, and store =ai_provider_factory_dup_name()= with a session.
+- *=AiClaudeClient= marks its requests for prompt caching* (=cache-lifetime=, five minutes; 0 sends no marks) and counts cached tokens in its usage, which was too low before against a server that cached.
+- *Saving a setting is refused where its section is an anchor that is repeated elsewhere* (=apps: &a=, =copy: *a=).  It used to take the anchor apart and write the file anew.
+- *=notifications:=, =text-generation:=, =worktrees:=, =context:=, =checkpoints:= and =agents.machines= in =config.yaml= are checked.*  A value one of them does not take refuses the whole file, which is said on stderr once.  They were unknown keys, and unknown keys are ignored.
+- *"Allow always" for a tool ends when its definition changes* under the same name.  It was kept.
+- *Local =bash= in an =AiConversation= no longer holds the main loop.*  Your own callbacks can run while a command does.
+- *=agent_result= and =ai_brigade_reap()= take an agent off the list and keep the last 32 reachable*, so that one can be told more; =ai_brigade_remove()= forgets it, with its record and its sandbox.  A queued agent is no longer collected.
+- *Sandboxes run.*  An =AiAgentIsolation= set on a brigade was never called; it is now, before and after every run.  Its interface has two more functions, out of its reserved ones, which may be =NULL=.
+- *=ai_mcp_config_load_servers()= takes a regular file of at most 4 MiB* and nothing else.
+- *=sqlite3= is an optional dependency of the library*, where only ai-tui had it.  Static linking needs it; =make HAVE_SQLITE=0= builds without.
+
+** Added
+*** ai-tui and ai-gui: sessions
+- Several conversations run at once, in a list by project that says which one runs, needs you, failed or is unread.  Switch with a preview, fork, rename, pin, snooze, settle, archive, and undo; search what was said in all of them.  Drafts, queues and stashes are there after a restart.
+- A conversation started in one program goes on in the other, or headless.  While somebody else runs it you can read along and answer what it asks; a headless one can be taken over.
+- Both take over sessions of Claude Code, Codex, Grok Build, OpenCode, Cursor and Antigravity (=import-sessions=), after showing what was said.
+- ai-gui: a rail of projects, up to six conversations side by side, windows of their own, and one thing at a time on a narrow screen.  =ai-glib://new?prompt=...= opens a draft and never sends it.
+- ai-gui: more agents from the ACP registry, after seeing the command that would run.  Nothing is fetched before you ask and nothing is installed.
+- A first start that says what is installed and signed in, and shows the command that fixes the rest.
+
+*** ai-tui and ai-gui: keys and the minibuffer
+- Every command, button and menu item is an action with a name.  =M-x=, =C-p= (ai-tui) or =Ctrl+Shift+P= (ai-gui) runs any of them, and says why one cannot be run now.
+- Sessions, models, files, themes and branches are picked in a minibuffer with fuzzy matching, previews and history, and which-key lists what a half-typed sequence can become.  Four profiles, and =ai-tui --list-keys=.  ai-gui rebinds a key by pressing it.
+
+*** ai-tui and ai-gui: answering an agent
+- Permissions, questions, plans and forms come as cards, one queue for all sessions and agents, with the whole command, the files and the difference.  A key or click that was meant for something else does not answer, and nothing is allowed by default.
+- The access mode is always in sight, and =Shift-Tab= changes it.
+- Enter during a turn queues, steers or interrupts (=ui.while-busy=); the queue is edited and sorted.
+
+*** ai-tui and ai-gui: the conversation
+- Retry, edit from an earlier prompt, fork there, and put the files back, with the plan shown first.
+- Times and durations, a map of your prompts, live command output, tables, tool cards with differences, clicks on blocks, paths and links.  ai-tui draws pictures on terminals with kitty graphics or sixel.
+- Any file as an attachment, a question about pasted keys and tokens, quoting, suggested prompts, dictation and reading aloud.  A secret can go in a file that expires, and the message names the file.  ai-gui can also picture a window and mark up a picture.
+- ai-gui: pages of agents and MCP Apps in a frame without network, and side questions in a panel.
+
+*** ai-tui and ai-gui: changes and forges
+- Diffs of a turn, the uncommitted changes, a branch, a commit or a pull request, with comments that go to the agent or to the forge.  Stage, commit, push, open, review and merge; ai-gui discards files, after a checkpoint; issues, checkpoints and worktrees.  What writes history, tells a forge or overwrites a file says what it will do and asks first.
+- Project scripts and dev servers.  ai-gui also has an editor for files and a terminal.
+
+*** ai-tui and ai-gui: agents and automation
+- ai-tui: start an agent, or one side of a comparison, on a machine of your configuration; add an agent from the ACP registry, seeing what it runs before you say yes; sign in to an ACP agent in the same terminal.
+- Read an agent's transcript, write to it, answer it, compare several models on one task and keep one.  Schedules, headless threads, loops and goals.
+- MCP servers with their definitions and approval, and everything that was allowed for good, to take back.
+- Notifications when you are not looking, and =next-waiting= goes to the session that needs you.
+
+*** ai-tui and ai-gui: usage
+- How full the context is, compaction with undo, what was used and what it cost by day, model and project, and going on by itself when a limit resets.
+
+*** ai-tui and ai-gui: look
+- Your own themes, seen as you save them.  ai-gui imports VS Code and base16 themes, takes one for light and one for dark, and moves each colour until it can be read; fonts, zoom, compact rows, reduced motion, names for screen readers, and a template for translations.
+
+*** In the middle of a turn
+- Agents can ask a person: permissions, questions, plans and forms from Claude Code, Codex (app-server) and ACP agents arrive as an =AiInteraction= on one signal, of the client or of =AiConversation=.  Only an explicit yes is one.  With nobody listening the program is started as before, told not to ask.  Background agents that are wrapped CLIs ask the same way.  =docs/interactions.org=.
+- A request shows what it would do: the whole command, every file, the diff, and anything else it grants.  Control, bidirectional and zero-width characters are spelled out.
+- =access-mode=: supervised, accept-edits, auto, full-access and plan, the same words for every provider and for local tools.  One a provider does not enforce becomes supervised, and says why.
+- "For this session" and "always" approvals, exact, listed and revocable, in =$XDG_STATE_HOME/ai-glib/approvals.json= (=AiApprovalStore=).
+- Live command output from Codex, ACP agents and local =bash=, and plans as data and as a block of the transcript.
+- =keep-process= for Codex's app-server and for ACP agents.
+- ACP: sign-in, also in a terminal (=terminal-auth=), session modes, options and models, forms, and protocol version 2 as an opt-in preview.
+
+*** The conversation
+- =AiContextMeter=: how full the context is, in one line every client shows, and "unknown" where nobody knows.
+- Compaction, Claude Code's own or a summary that keeps the newest turns, todos and pinned facts, with undo until the next turn; by itself only when asked for.
+- Going back to any turn, and going on with a saved history with or without the program's own session (=ai_conversation_rewind_to_turn()=, =ai_conversation_set_messages()=).
+- =AiLimitRecovery=: go on once when a usage limit resets, if somebody said so, also after a restart.  Loops and goals wait for the reset instead of failing.
+- Compaction by itself at a share of the context window, or before the provider's cache expires: =context.compact-at=, =context.compact-idle=, both off.
+- =history_search= and =history_read= for the model, over what a compaction or a switch left out, and a suggested next prompt.
+- Any file or long paste beside a message, given to each provider in the way it takes: picture, document, text or a path (=AiAttachment=, =AiDocumentContent=, =ai_conversation_send_blocks_async()=).  PDFs and text files go to Claude, OpenAI and Gemini as documents.
+- =ai_secret_scan()= finds credentials in a message before it is sent, and =AiSecretVault= keeps them in a file that expires.
+- Prose has tables, nested and numbered lists, tasks, quotations, footnotes, reference links, and TeX formulas and Mermaid flowcharts and sequence diagrams as text; =AiMarkupDoc= gives the same as blocks for widgets.  Links know their address.
+- Times on blocks, the turns of a transcript as a list (=AiTurnIndex=), and quotations (=AiQuote=).
+- Themes from files: ai-glib's YAML, base16, base24 and VS Code (=AiUserTheme=).  Seven more built-in palettes, and three installed as files.
+
+*** What stays
+- =AiThreadStore=: one record for each conversation, shared by every client and =ai thread=, with its draft, stashes, queue, links, checkpoints and usage, and pin, snooze, settle and archive with undo.  Two programs can have one open and both keep what they wrote.  ai-gui's sessions are imported and left as they are.
+- =AiThreadIndex=: search by title, branch, project, link and text, with phrases and filters, with SQLite's full-text index or without it.
+- =ai usage= and =AiUsageLedger=: what was used and what it cost, by day, model, project, provider, account or thread, with a dated price list and your own; import from Claude Code's and Codex's transcripts on request.  =AiQuotaPool= adds up what is left across accounts and machines.
+- =AiTextGenerator=: titles, branch names, commit messages and pull request texts, from a provider set for it or worked out locally.
+- Sessions of OpenCode (with sqlite3), Cursor and Antigravity can be read, and =ai_cli_client_list_native_sessions_async()= lists what there is.
+
+*** Version control
+- =.ai-glib.yaml='s =run-on-worktree-create= and =run-on-settle= run, each script once you have approved exactly that command, with ten minutes for each and a clear word about one that waits or failed.  A new worktree can be one for every repository of the project.  =ai_project_worktree_create()=, =AiProjectRun=.
+- Checkpoints: a hidden snapshot of the worktree around each turn, and going back to one with a preview, a safety copy and an undo; the index, branches and stash are never touched.  Old ones are pruned, never the newest or one a restore still needs.  =ai checkpoint=, =AiCheckpointStore=.
+- Diffs of a turn, the uncommitted changes, a branch or a commit, drawn unified or side by side with the changed words marked, and review comments that follow their lines.
+- Linked worktrees with ownership and a cleanup that never removes work, one for each agent if you like, and projects of several repositories.  =ai worktree=, =AiWorktrees=.
+- Commit, push, and pull or merge requests on GitHub, GitLab, Forgejo and Gitea, through their own programs.  A review, an approval and a merge are for the commit that was shown.  Issues in Jira Cloud and Linear: yours, searched, and linked to a session like those of a forge.  None of it has run against a real service yet.
+- =.ai-glib.yaml=: a repository's scripts, each run only once approved, and its defaults.
+- The dev servers a session started, and stopping one.
+
+*** Without a window
+- =ai thread=: start, send, steer, wait, answer, search, export, stop and list conversations from scripts and other agents, with =--json= and exit codes.  One that needs you waits, and can be answered from anywhere, for exactly the question it asked.  =docs/threads.org=.
+- =ai schedule=: prompts once, every so often, daily, weekly or by cron with time zones and clock changes handled, when a pull request changes, or from a signed webhook.  Each run is a thread with a mode and bounds.  =ai schedule units= writes systemd user units and starts nothing.  =docs/automation.org=.
+- Threads started by a webhook or a pull request ask before they run a command, use the network or read outside their directory, in every mode, unless their owner says =--allow-network=.
+- =--resume-at-reset= for threads and schedules, and notifications on the desktop, in the terminal or through a program of yours.
+
+*** Agents
+- An agent can be told more with =agent_send= and =ai_brigade_send()=: while it runs where the engine takes it, and after it finished, with everything it knew.
+- Agents survive a restart (=AiFileAgentStore=); what was running comes back interrupted and resumes only when somebody says so.
+- Answers as JSON that fits a schema; one prompt to several models at once, compared, and "keep this one"; work in another project, or on another machine over ssh, which both clients offer where an agent or a comparison is started.
+- Every agent has a transcript of its own, and can use the host's callback tools when its list allows it.
+
+*** Providers, models and settings
+- New provider =pi=, and =copilot=, =kiro=, =muse-code= and =fx= by name, as agents of the Agent Client Protocol; the public registry of such agents can be read, and nothing is installed from it.  =ai -p=, =--setup=, =--list-providers= and =default_provider= take them.
+- =AiProviderHealth=: whether each provider is installed, signed in and reachable, with the command that fixes it, without a login or a model call.  =AiSetupPlan= is a first run built on it.
+- =AiModelCatalog=: context windows, output limits, efforts and status of each provider's models, from a dated table, your =models.yaml= and the provider's own list.
+- MCP servers work with every HTTP provider (=AiMcpTools=): stdio, streamable HTTP and HTTP+SSE, tools, prompts, resources and pictures, =tool_search= for more than 40 tools, and MCP Apps.  A project's servers wait for approval of their exact definition.  =render_html= lets an agent show a page, off by default.
+- =AiTool= takes a whole JSON Schema (=ai_tool_set_input_schema()=).
+- Saving a setting changes that key in =config.yaml= and no other byte: comments, order, quotes and unknown keys stay, and a link to a dotfiles copy is followed.  New settings: permission mode, theme, keys, notifications, text generation, worktrees and machines; =ai_config_save_settings()=.
+
+*** Keys
+- =AiKeymap=, =AiMinibuffer= and =AiActions=: Emacs-style key sequences with the profiles =none=, =doom=, =emacs= and =vim=, which-key, a fuzzy minibuffer with previews, history and incremental search, and named actions behind keys, =M-x= and slash commands.  =ui.keymap=, =ui.bindings= and =ui.which-key-delay=.  =docs/keys.org=.
+
+*** Recording and tests
+- =ai trace=: record what a provider exchanges, show it, clean it, and play it back through the real provider.  Recordings are redacted before they are written.
+- =AI_GLIB_TRACE=: where a turn's time went, as spans without content, shown by =ai trace show= and sent as OTLP when asked.
+- Replayed exchanges for every provider, one contract they are all held to, =make test-parallel=, =make check-docs=, and =make check-install=, which installs and uninstalls in a temporary directory.
+- =make gui-smoke= and =make gui-conversation= press real keys in ai-gui on a headless compositor of their own.  They need =mutter= and =python3-gobject=, and are not part of =make test=.
+
+*** Building
+- Optional packages, by their Fedora names: =sqlite-devel= (full-text search and opencode's sessions), =gdk-pixbuf2-devel= (pictures in ai-tui), =vte291-gtk4-devel= (ai-gui's terminal), =gtksourceview5-devel= (colours in its editor) and =webkitgtk6.0-devel= (pages of agents).  Without one, what needs it is left out or falls back to text.
+
+** Changed
+- A request with a document a provider cannot take tells the model what it was, instead of leaving it out.
+- A failed turn with a usage limit no longer counts as one of a goal's three failures, and a background agent that hits one says when it resets.
+- An empty =config.yaml=, or one of comments only, is an empty configuration and no longer an error; a file that is not used because of a mistake in it is named on stderr, with the key and why.
+
+** Fixed
+- =make uninstall= removes =ai=, =ai-tui=, =ai-call= and =ai-voiceprint-server=, which it left behind, and nothing that =make install= did not put there.
+- A steered message that a CLI answered before the write of it was seen to be done is delivered, and the turn ends.  The answer was dropped, and the turn stayed open until its deadline, which by default there is none of.
+- =AiConversation= shows the results of local tools; it never did.
+- An agent that inherited the conversation's provider shared the object, so the conversation's words turned up in the agent's output.
+- =agent_wait= dropped an agent that was still queued, before it ran.
+- Leaving Codex without a session id reads this directory's newest session, not the newest of any project.
+- Saving a setting no longer replaces a =config.yaml= that is a symbolic link with a file.
+- Gemini: a streamed tool call ends with =tool_use=, and text and call keep their order.  OpenAI and Grok no longer publish an empty first piece of text.
+- Tool groups in a transcript are marked complete.
+- Higgsfield answers, and a relevance judge's reason, whose members have the wrong type no longer raise a critical, which ends a program that runs with fatal warnings.
+- A CLI that exits before it reads the usage question is reported as that, not as a broken pipe.
+
 * 0.32.0 - 2027-01-02
 
 ** Added

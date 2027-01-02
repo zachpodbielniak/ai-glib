@@ -27,6 +27,8 @@
 #include <unistd.h>
 
 #include "core/ai-error.h"
+#include "core/ai-session-limit.h"
+#include "harness/ai-limit-recovery.h"
 #include "harness/ai-loop-runner.h"
 
 struct _AiLoopRunner
@@ -671,6 +673,63 @@ ai_loop_runner_tick(AiLoopRunner *self, gint64 now_us)
 	return started;
 }
 
+/* The scheduled turn met the account's usage limit: hold the schedule. */
+static void
+runner_hold(AiLoopRunner *self, gint64 reset_us, gint64 now_us)
+{
+	g_autofree gchar *id = g_steal_pointer(&self->active_id);
+	g_autofree gchar *notice = NULL;
+
+	sync_from_disk(self, now_us);
+	notice = ai_loop_schedule_hold(self->schedule, id, reset_us, now_us);
+	say(self, notice);
+	persist(self);
+}
+
+/**
+ * ai_loop_runner_turn_failed:
+ * @self: a runner
+ * @turn_error: why the turn failed
+ * @now_us: real time in microseconds
+ *
+ * ai_loop_runner_turn_finished() for a turn that failed, given the error
+ * itself. A usage limit holds the schedule until it is over, and is
+ * neither a failure nor one of a goal's turns; a cancelled turn is
+ * ai_loop_runner_turn_cancelled()'s, and is passed on to it.
+ *
+ * Since: 0.33.0
+ */
+void
+ai_loop_runner_turn_failed(
+	AiLoopRunner *self,
+	const GError *turn_error,
+	gint64        now_us
+){
+	gint64 reset_us = 0;
+
+	g_return_if_fail(AI_IS_LOOP_RUNNER(self));
+	g_return_if_fail(turn_error != NULL);
+
+	if (self->active_id == NULL)
+	{
+		return;
+	}
+
+	if (ai_limit_read_error(turn_error, now_us, &reset_us))
+	{
+		runner_hold(self, reset_us, now_us);
+	}
+	else if (g_error_matches(turn_error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+	         g_error_matches(turn_error, AI_ERROR, AI_ERROR_CANCELLED))
+	{
+		ai_loop_runner_turn_cancelled(self, now_us);
+	}
+	else
+	{
+		ai_loop_runner_turn_finished(self, NULL, turn_error->message, now_us);
+	}
+}
+
 /**
  * ai_loop_runner_turn_finished:
  * @self: a runner
@@ -680,7 +739,9 @@ ai_loop_runner_tick(AiLoopRunner *self, gint64 now_us)
  * @now_us: real time in microseconds
  *
  * Call when a turn ends. It does nothing unless the runner started that
- * turn, so a frontend can call it after every turn.
+ * turn, so a frontend can call it after every turn. A @turn_error with the
+ * notice every provider puts in a usage limit's message holds the
+ * schedule; prefer ai_loop_runner_turn_failed(), which has the error.
  */
 void
 ai_loop_runner_turn_finished(
@@ -691,12 +752,19 @@ ai_loop_runner_turn_finished(
 ){
 	g_autofree gchar *id = NULL;
 	g_autofree gchar *notice = NULL;
+	gint64            reset = 0;
 	gint              index;
 
 	g_return_if_fail(AI_IS_LOOP_RUNNER(self));
 
 	if (self->active_id == NULL)
 	{
+		return;
+	}
+
+	if (turn_error != NULL && ai_session_limit_notice_parse(turn_error, &reset))
+	{
+		runner_hold(self, reset * G_USEC_PER_SEC, now_us);
 		return;
 	}
 

@@ -1,0 +1,387 @@
+#+title: Keys, M-x and the minibuffer
+#+description: Key sequences, the none, doom, emacs and vim profiles, which-key, the fuzzy minibuffer, named actions, your own bindings, and the library API behind them
+#+authors: ai-glib contributors
+#+categories: ai-glib docs keys
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 0.33.0
+
+* Overview
+Since 0.33.0 ai-glib binds key /sequences/, as Emacs does: =C-x C-f= is Ctrl+x then Ctrl+f, =SPC b b= is Space, b, b. While a sequence is half typed, the /minibuffer/ at the bottom shows the keys so far and every key that may follow (which-key). Actions that ask for something ask there, with fuzzy completion. =M-x= runs any action by name.
+
+Everything but the drawing is in the library, toolkit-free and tested without a display, so ai-tui, ai-gui and Emacs have the same keys and the same names. It is a port of lattice's =src/keys/=, redesigned for an agent client.
+
+| Part | Where | What it does |
+|------+-------+--------------|
+| key names | =src/keys/ai-key.c= | a key as Emacs prints it (=C-x=, =M-RET=, =SPC=, =G=, =S-TAB=), from a toolkit or a terminal; orderless fuzzy matching |
+| the action table | =src/keys/ai-action-table.c= | one row per action: name, group, description, slash command, and its keys in every profile |
+| the keymap | =src/keys/ai-keymap.c= (=AiKeymap=) | profiles, sequences, which-key, a frontend's and the user's bindings |
+| the minibuffer | =src/keys/ai-minibuffer.c= (=AiMinibuffer=) | prompts, editing, completion, previews, marks, history, incremental search, the echo area, messages |
+| the actions | =src/keys/ai-actions.c= (=AiActions=) | handlers by name; what keys, =M-x=, slash commands and =:= run |
+
+* Profiles (=ui.keymap=)
+
+| Profile | Style |
+|---------+-------|
+| =none= (default) | an application's usual shortcuts: no modes, no leader |
+| =doom= | Doom Emacs: vim navigation out of the composer (the normal state), Emacs chords everywhere, and =SPC= as the leader (=M-SPC= while typing) |
+| =emacs= | GNU Emacs: the chords, and =C-c= as the leader; no modes |
+| =vim= | vim navigation, =g= as the leader, and =:= commands; no chords |
+
+#+begin_src yaml
+ui:
+  keymap: doom
+#+end_src
+
+** Typing and the normal state
+"Typing" means a text field has the keyboard: the composer, a filter, or always in =none= and =emacs=. While typing, a key without Ctrl, Alt or Super never starts a sequence: it is text. Chords start sequences everywhere. In =doom= and =vim=, Escape leaves the composer for the normal state, where single keys work, and =i=, =a= or =o= goes back.
+
+A count before a motion repeats it: =5k= selects five blocks up, =12}= goes twelve turns on.
+
+** One second key
+The key after the leader is the same in every profile that has one: =C-c v c= (doom, emacs), =SPC v c= (doom) and =g v c= (vim) all commit. Learn it once. Git is under =v= (version control) because vim's =g g= goes to the first block; in doom =SPC g= works as well.
+
+** What a terminal cannot send
+A terminal sends Ctrl+Shift+P as Ctrl+P, Ctrl+I as Tab and Ctrl+M as Enter. =AI_KEYMAP_FRONTEND_TERMINAL= leaves built-in keys of that kind out, so no list in ai-tui offers a key that does nothing; the =none= profile has a column of its own for terminals. In =doom=, =emacs= and =vim= both frontends have exactly the same keys.
+
+Two things outside ai-glib can take a key first: GNOME opens the window menu with Alt+Space (=M-SPC=), and a terminal whose Backspace sends =C-h= hides =C-h= (use =C-c h=).
+
+* Sequences and which-key
+The first key of a longer binding waits for the next one. The minibuffer shows =C-x-= and the keys that may follow. Then:
+
+- a key that completes a sequence runs its action;
+- a key that continues it waits again, with the new list;
+- =C-g= or Escape cancels (=Quit=); =C-g= again hides the message at once;
+- a key that continues nothing ends it: =C-x C-z is undefined=.
+
+There is no timeout, as in Emacs. =ui.which-key-delay= (milliseconds, 0 by default) holds the list back for people who know their keys; the keys typed so far show at once.
+
+* The bindings
+Chords work in =doom= and =emacs=, also while typing. The leader column is the key after =C-c= (doom, emacs), =SPC= (doom, normal state), =M-SPC= (doom, always) and =g= (vim, normal state). The normal-state column is =doom= and =vim= out of the composer. An action with no key anywhere is run with =M-x=, the palette, or a slash command.
+
+These work in every profile: =S-TAB= (next permission mode), =C-\= (dashboard), =M-q= (the queue), =F1= (describe-bindings).
+
+*** Keys and help
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =execute-command= | Run any action by name |  | =M-x= | =:= |  | =C-P=, =C-p= | =C-p= |
+| =command-line= | Type an editor command (:q, :w, :e NAME, :N) |  |  |  | =:= |  |  |
+| =keyboard-quit= | Cancel what is half done |  | =C-g= |  |  |  |  |
+| =describe-bindings= | List every key in force and what it does |  | =C-h b=, =F1= | =h b= |  | =F1= | =F1= |
+| =describe-key= | Say what the next key does |  | =C-h k= | =h k= |  |  |  |
+| =help= | Show help | =/help= | =C-h h= | =h h= |  | =C-?= | =C-o= |
+| =commands= | List slash commands and what shadows what | =/commands= |  | =h c= |  |  |  |
+| =reload= | Read commands, skills and agents from disk again | =/reload= |  | =h r= |  |  |  |
+| =update= | Update ai-glib, or say whether there is an update | =/update= |  | =h u= |  |  |  |
+| =quit= | Leave | =/quit=, =/exit= | =C-x C-c= | =q q= | =Z Z= | =C-q= |  |
+
+*** Sessions
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =switch-session= | Switch to another session |  | =C-x b=, =C-x C-b= | =b b=, =SPC=, =,= |  | =C-k= | =C-x b= |
+| =next-waiting= | Jump to the session that needs you |  | =C-c C-j= | =j=, =b j= |  | =C-J= | =M-j= |
+| =new-session= | Start a session in this directory |  |  | =b c= |  | =C-n= | =C-x n= |
+| =new-session-worktree= | Start a session in a new git worktree |  |  | =b w= |  | =C-N= |  |
+| =next-session= | Go to the next session |  | =C-x >=, =C-x Right= | =b n= | =J= | =C-Page_Down= | =C-x >= |
+| =previous-session= | Go to the previous session |  | =C-x <=, =C-x Left= | =b p= | =K= | =C-Page_Up= | =C-x <= |
+| =close-session= | Close this session |  | =C-x k= | =b k= |  | =C-w= | =C-x k= |
+| =rename-session= | Rename this session |  |  | =b r= |  | =F2= |  |
+| =pin-session= | Pin or unpin this session |  |  | =b .= |  |  |  |
+| =snooze-session= | Hide this session until later |  |  | =b z= |  |  |  |
+| =settle-session= | Mark this session done, or not |  |  | =b s= |  |  |  |
+| =archive-session= | Archive this session, or bring it back |  |  | =b a= |  |  |  |
+| =fork-session= | Start a new session from this point |  |  | =b f=, =e f= | =F= |  |  |
+| =clear-session= | Empty the transcript and the history | =/clear= |  | =b x= |  |  |  |
+| =reset-session= | Start over in this session | =/reset= |  | =b X= |  |  |  |
+| =export= | Write the transcript to a file as text, markdown or org | =/export= | =C-x C-s= | =b e=, =f s= |  | =C-E= |  |
+| =save-transcript= | Write the transcript to a plain text file | =/save= | =C-x C-w= |  |  |  |  |
+| =import-sessions= | Go on with a session of Claude Code, Codex or another program |  |  | =b I= |  |  |  |
+| =dashboard= | Show or hide the dashboard | =/dashboard= | =C-\= | =d= |  | =C-\= | =C-\= |
+
+*** Projects
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =switch-project= | Switch to another project |  |  | =p p= |  | =C-K= |  |
+| =open-project= | Open a directory as a project | =/project= |  | =p o= |  | =C-O= |  |
+| =change-directory= | Show or change the working directory | =/cwd= |  | =p c= |  |  |  |
+| =files= | Browse the project's files |  | =C-x d= | =p f=, =f f= |  | =F4= |  |
+| =project-scripts= | Run one of the project's scripts |  |  | =p s= |  | =F5= |  |
+| =dev-servers= | Show the running dev servers and their ports |  |  | =p d= |  |  |  |
+| =issues= | Browse the project's issues |  |  | =p i= |  |  |  |
+| =linked-items= | List the issues and pull requests linked here | =/links= |  | =p l= |  |  |  |
+| =link-issue= | Link or unlink an issue | =/issue= |  | =p I= |  |  |  |
+| =link-pr= | Link or unlink a pull request | =/pr= |  | =p P= |  |  |  |
+| =work-on-issue= | Take a linked issue or pull request as the assignment | =/work= |  | =p t= |  |  |  |
+| =worktrees= | List this repository's worktrees |  |  | =p w= |  |  |  |
+| =worktree-clean= | Remove worktrees that are finished with |  |  | =p W= |  |  |  |
+
+*** Search
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =search-transcript= | Search this transcript as you type |  | =C-s= | =s s=, =/= | =/= | =C-f= | =C-f= |
+| =search-next= | Go to the next match |  |  | =s n= | =n= | =F3= | =F3= |
+| =search-previous= | Go to the previous match |  |  | =s p= | =N= | =S-F3= |  |
+| =search-sessions= | Search every session, old ones too |  |  | =s S=, =s a= | =?= | =C-F= |  |
+
+*** Transcript
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =select-next= | Select the next block |  |  |  | =j= |  | =C-n= |
+| =select-previous= | Select the previous block |  |  |  | =k= |  |  |
+| =select-first= | Select the first block |  |  |  | =g g= |  |  |
+| =select-last= | Select the last block |  |  |  | =G= |  |  |
+| =select-none= | Select nothing |  |  |  | =ESC= |  |  |
+| =next-turn= | Go to the next turn |  | =C-c C-n= | =e n= | =}= | =M-Down= | =M-Down= |
+| =previous-turn= | Go to the previous turn |  | =C-c C-p= | =e p= | ={= | =M-Up= | =M-Up= |
+| =goto-turn= | Go to a turn by its number |  |  | =e g= |  |  |  |
+| =follow-latest= | Go to the latest output and follow it |  | =C-l= |  |  | =C-End= | =C-l= |
+| =scroll-half-down= | Scroll half a page down |  |  |  | =C-d= |  |  |
+| =scroll-half-up= | Scroll half a page up |  |  |  | =C-u= |  |  |
+| =scroll-line-down= | Scroll a line down |  |  |  | =C-e= |  |  |
+| =scroll-line-up= | Scroll a line up |  |  |  | =C-y= |  |  |
+| =toggle-block= | Expand or collapse the selected block |  | =C-c C-o= | =e t= | =TAB=, =z a= |  | =C-b= |
+| =block-actions= | Choose what to do with the selected block |  |  | =e a= | =RET= |  |  |
+| =copy-block= | Copy the selected block |  |  | =e c= | =y= |  |  |
+| =copy-code= | Copy a code block of the selected block |  |  | =e y= | =Y= |  |  |
+| =copy-selection= | Copy the selected text |  | =M-w= |  |  |  |  |
+| =quote-block= | Quote the selected block in the draft |  |  | =e q= | =>= |  |  |
+| =copy-prompt-link= | Copy a link to the selected prompt |  |  | =e l= |  |  |  |
+| =read-aloud= | Read the selected block aloud, or stop |  |  | =e s= |  |  |  |
+| =expand= | Show what a line would send, without sending it | =/expand= |  | =e x= |  |  |  |
+| =todos= | Show the todo list | =/todos= |  | =o t= |  |  |  |
+
+*** Turns
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =send= | Send the draft |  | =C-c C-c= |  |  |  |  |
+| =queue-message= | Send the draft after the running turn |  | =C-c C-q= | =i q= |  |  |  |
+| =steer= | Put the draft into the running turn |  | =C-c C-s= | =i s= |  | =C-RET= |  |
+| =stop= | Stop the running turn |  | =C-c C-k= | =k= |  | =C-X= |  |
+| =retry= | Send the last prompt again |  | =C-c C-r= | =e r= | =r= | =C-R= |  |
+| =edit-from-here= | Edit a prompt and continue from there |  |  | =e e= | =e= |  |  |
+| =rewind-files= | Put the files back as they were at this turn |  |  | =e u= | =u= |  |  |
+| =side-question= | Ask a side question without disturbing the turn | =/btw= | =C-c C-b= | =i b= |  |  |  |
+| =edit-queue= | Edit the queued messages | =/queue= | =M-q= | =i l= |  | =M-q= | =M-q= |
+| =decide= | Classify text with a decision model | =/decide= |  | =o != |  |  |  |
+
+*** Waiting for you
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =approve= | Allow what is waiting for permission |  |  | =y= |  | =M-y= | =M-y= |
+| =approve-always= | Allow it, and do not ask again for exactly this |  |  | =Y= |  | =M-a= | =M-a= |
+| =deny= | Refuse what is waiting for permission |  |  | =n= |  | =M-n= | =M-n= |
+| =answer-question= | Answer the question that is waiting |  |  | =r= |  |  |  |
+| =review-plan= | Read the proposed plan, and accept or send it back |  |  | =R= |  |  |  |
+
+*** Draft
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =focus-composer= | Go to the draft |  |  | =i i= | =i=, =a=, =o= | =C-l= |  |
+| =edit-in-editor= | Write the draft in your editor |  | =C-c C-e= | ='=, =i e= |  | =C-g= | =C-g= |
+| =clear-draft= | Empty the draft |  | =C-c C-u= | =i x= |  |  |  |
+| =stash-draft= | Put the draft aside |  | =C-c C-z= | =i z= |  | =C-S= | =M-s= |
+| =pop-stash= | Bring a stashed draft back |  | =C-c C-y= | =i p= |  |  |  |
+| =find-file= | Attach a file |  | =C-x C-f=, =C-c C-a= | =f a=, =.=, =i f= |  | =C-o= |  |
+| =attach-clipboard= | Attach the picture on the clipboard |  | =C-c C-v= | =f v=, =i v= |  | =C-V= | =C-v= |
+| =attach-window-capture= | Attach a picture of a window |  |  | =f w=, =i w= |  |  |  |
+| =dictate= | Dictate into the draft, or stop |  | =C-c C-d= | =i d= |  |  |  |
+
+*** Model and permissions
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =switch-model= | Choose the model | =/model= |  | =m m= |  | =C-M= | =M-m= |
+| =switch-provider= | Choose the provider | =/provider= |  | =m p= |  |  |  |
+| =switch-effort= | Choose the reasoning effort | =/effort= |  | =m e= |  |  |  |
+| =permission-mode= | Choose what runs without asking |  |  | =m a= |  |  |  |
+| =cycle-permission-mode= | Go to the next permission mode |  | =S-TAB= | =m n= |  | =S-TAB= | =S-TAB= |
+| =plan-mode= | Plan before acting, or stop planning |  |  | =m l= |  |  |  |
+| =tools= | List the tools the model can call | =/tools= |  | =m t= |  |  |  |
+| =mcp-servers= | Show the MCP servers and their tools |  |  | =m s= |  |  |  |
+| =approvals= | Show what you always allow, and take it back |  |  | =m r= |  |  |  |
+| =providers= | Show whether each provider is installed and signed in |  |  | =m h= |  |  |  |
+
+*** Changes
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =diff-turn= | Show what this turn changed |  |  | =v t= | =D= | =F7= | =F7= |
+| =diff-uncommitted= | Show every uncommitted change |  |  | =v u=, =v v= |  | =F8= | =F8= |
+| =diff-branch= | Show what this branch changed |  |  | =v b= |  |  |  |
+| =diff-commits= | Show this branch's commits |  |  | =v l= |  |  |  |
+| =comment-on-diff= | Comment on the selected lines of a diff |  |  | =v ;= | =c= |  |  |
+| =git-commit= | Commit the changes |  |  | =v c= |  |  |  |
+| =git-push= | Push this branch |  |  | =v p= |  |  |  |
+| =create-pr= | Open a pull request for this branch |  |  | =v r= |  |  |  |
+| =review-pr= | Check out a pull request and review it |  |  | =v R= |  |  |  |
+| =merge-pr= | Merge this branch's pull request |  |  | =v m= |  |  |  |
+
+*** Agents and schedules
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =agents= | Show the background agents and what they do | =/running= |  | =a a= |  | =C-G= |  |
+| =open-agent= | Open an agent's transcript |  |  | =a o= |  |  |  |
+| =message-agent= | Send a message to an agent |  |  | =a m= |  |  |  |
+| =fan-out= | Give one task to several agents |  |  | =a f= |  |  |  |
+| =kill-agent= | Stop an agent | =/kill= |  | =a k= |  |  |  |
+| =agent-profiles= | List the agents you can start | =/agents= |  | =a l= |  |  |  |
+| =skills= | List the skills | =/skills= |  | =a s= |  |  |  |
+| =loops= | Show the loops, or start one | =/loop= |  | =l l= |  | =C-L= |  |
+| =goals= | Show the goals, or start one | =/goal= |  | =l g= |  |  |  |
+| =schedules= | Show what is scheduled |  |  | =l s= |  |  |  |
+| =threads= | Show the threads that run without a window |  |  | =l t= |  |  |  |
+| =resume-at-reset= | Continue when the usage limit resets |  |  | =l r= |  |  |  |
+
+*** Context
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =context= | Show what fills the context window | =/context= |  | =x x= |  |  |  |
+| =compact= | Summarise the history to free context |  |  | =x c= |  |  |  |
+| =usage= | Show usage and what is left of it |  |  | =x u= |  |  |  |
+
+*** Window
+| Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
+|--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
+| =split-right= | Show another session beside this one |  | =C-x 3= | =w v= |  |  |  |
+| =split-below= | Show another session below this one |  | =C-x 2= | =w s= |  |  |  |
+| =other-pane= | Go to the next pane |  | =C-x o= | =w w= |  | =F6= | =F6= |
+| =close-pane= | Close this pane |  | =C-x 0= | =w d= |  | =C-W= |  |
+| =close-other-panes= | Close every other pane |  | =C-x 1= | =w o= |  |  |  |
+| =pop-out= | Open this session in its own window |  |  | =w p= |  |  |  |
+| =terminal= | Show or hide the terminal |  | =C-c C-t= | =o o= |  | =C-`= |  |
+| =toggle-sidebar= | Show or hide the session list |  | =C-x s= | =t s= |  | =F9= | =C-x s= |
+| =toggle-panel= | Show or hide the details panel |  | =C-x p= | =t p= |  | =C-B= | =C-x p= |
+| =themes= | Choose a theme |  |  | =t T= |  | =C-T= |  |
+| =next-theme= | Use the next theme |  |  | =t t= |  | =C-t= | =C-t= |
+| =preferences= | Change the settings |  |  | =o p= |  | =C-,= |  |
+
+** Prefix names
+
+| After the leader | Group |
+|------------------+-------|
+| =a= | +agents |
+| =b= | +session |
+| =e= | +message |
+| =f= | +file |
+| =h= | +help |
+| =i= | +draft |
+| =l= | +loops |
+| =m= | +model |
+| =o= | +open |
+| =p= | +project |
+| =q= | +quit |
+| =s= | +search |
+| =t= | +toggle |
+| =v= (doom also =g=) | +git |
+| =w= | +window |
+| =x= | +context |
+
+* Your own keys (=ui.bindings=)
+One entry per list item, =SEQUENCE = ACTION=, optionally after =normal:= (only out of the composer). The action may have an argument. =none= unbinds the sequence and everything that starts with it.
+
+#+begin_src yaml
+ui:
+  keymap: emacs
+  which-key-delay: 300
+  bindings:
+    - "C-c t = next-theme"
+    - "C-c T = themes dracula"
+    - "normal: g r = retry"
+    - "C-x C-c = none"
+apps:
+  ai-tui:
+    ui:
+      keymap: doom
+      bindings:
+        - "M-i = steer"
+#+end_src
+
+- They win over the profile and the frontend. =C-c t = next-theme= hides the profile's =C-c t ...= group, and binding =C-f x= makes =C-f= a prefix. Within your own list, a sequence that begins another one never runs; =ai_keymap_dup_conflicts()= names those.
+- =apps.NAME.ui= is read over =ui=: its =keymap= and =which-key-delay= replace the shared ones, and its =bindings= are added after them.
+- Keys are spelled as Emacs prints them: =C-=, =M-=, =S-=, =s-= (Ctrl, Alt, Shift, Super); =SPC=, =TAB=, =RET=, =ESC=, =DEL= (Backspace), =Delete=, =Left=, =Page_Down=, =F5=. =C-S-p=, =<f5>=, =Return= and modifiers in another order are understood.
+- An entry that is not a binding refuses the whole file, as every other configuration error does. An unknown action's name does not: the file is shared, and the other frontend may have that action. Pressing the key says so.
+
+* The minibuffer
+** Keys in a prompt
+
+| Keys | What they do |
+|------+--------------|
+| printable keys, =SPC= | type |
+| =DEL=, =Delete= / =C-d= | delete before / under the cursor |
+| =Left= / =C-b=, =Right= / =C-f=, =Home= / =C-a=, =End= / =C-e= | move |
+| =C-K=, =M-k= | delete to the end (a terminal cannot send =C-K=) |
+| =C-u= | clear |
+| =C-w=, =M-DEL= | delete a word; a path component counts |
+| =C-y= | paste (the frontend's) |
+| =TAB= | complete: the selected candidate's text; a directory: into it |
+| =C-j= / =C-n= / =Down=, =C-k= / =C-p= / =Up= | the next / previous candidate |
+| =Page_Down= / =C-v=, =Page_Up= / =M-v=, =M-<=, =M->= | ten down / up, the first / last |
+| =C-SPC= | mark the candidate and go down, where a prompt takes several answers |
+| =RET= | the marked candidates, else the selected one (a directory: into it; a prompt action: do it, the prompt stays), else the input |
+| =M-RET= | the input as typed |
+| =M-p= / =M-n= | this prompt's history, back / forth |
+| =C-g=, =ESC= | cancel |
+
+In a search prompt there is no list: =C-s=, =C-n= and =Down= go to the next match, =C-r=, =C-p= and =Up= to the previous one, =RET= stays there and =C-g= goes back. =C-s= with nothing typed brings the last search back.
+
+** Matching
+Fuzzy and orderless, as fzf with Emacs's orderless style: the input is split on spaces into terms; a candidate matches when each term's characters occur in order, ignoring case, in its name or (at half weight) in its detail, terms in any order. The best first: a name equal to the input, names starting with it, names matching, then matches through the detail; within each by score, the shorter name, the original order. With nothing typed, the original order.
+
+File names match on the part after the last =/=; directories come first; hidden entries only once that part starts with =.=; =~= is the home directory and values keep your spelling.
+
+** What a prompt can have
+- A *note* under the matches ("3 of 17", how far back a search went).
+- *Prompt actions*: rows that do something while the prompt stays open. They are last, always in view; =Up= from the first match reaches them.
+- A *preview*: moving through themes or sessions shows each one, and =C-g= puts back what was there.
+- *Several answers*, marked with =C-SPC=. Marks survive narrowing.
+- A *history* of its own, by the prompt's name.
+- *Disabled* candidates, listed dimmed with the reason. Choosing one says it.
+
+* =:= commands (doom and vim)
+In the normal state =:= opens a command line. What is typed is what runs.
+
+| Command | Action |
+|---------+--------|
+| =:q=, =:wq=, =:x= | close the pane, or quit when it is the only one (sessions are saved as they go) |
+| =:qa= | quit |
+| =:w [FILE]= | export |
+| =:e NAME=, =:b NAME=, =:ls= | switch-session |
+| =:enew=, =:bn=, =:bp=, =:bd= | new-session, next-session, previous-session, close-session |
+| =:sp=, =:vs=, =:only=, =:close= | split-below, split-right, close-other-panes, close-pane |
+| =:cd DIR=, =:r FILE=, =:ter= | change-directory, find-file, terminal |
+| =:colo THEME=, =:map=, =:set=, =:h= | themes, describe-bindings, preferences, help |
+| =:12=, =:$= | goto-turn 12, select-last |
+| any action or built-in slash command | =:git-commit=, =:model opus= |
+
+* The library
+#+begin_src C
+/* one of each per window; the config gives the profile and the bindings */
+g_autoptr(AiKeymap) keymap = ai_keymap_new_from_config(config, "ai-tui", AI_KEYMAP_FRONTEND_TERMINAL);
+g_autoptr(AiMinibuffer) minibuffer = ai_minibuffer_new();
+g_autoptr(AiActions) actions = ai_actions_new(minibuffer, keymap);
+
+ai_minibuffer_set_which_key_delay(minibuffer, ai_config_get_which_key_delay(config, "ai-tui"));
+ai_actions_register(actions, "find-file", NULL, NULL, on_find_file, app, NULL);
+g_signal_connect(minibuffer, "changed", G_CALLBACK(on_redraw), app);
+
+/* every key, before the widgets */
+if (ai_actions_handle_key(actions, key, typing))
+	return;
+#+end_src
+
+A prompt, with a preview and several answers:
+
+#+begin_src C
+ai_minibuffer_read(minibuffer, "themes", "Theme:", NULL, candidates, TRUE, on_theme, app, NULL);
+ai_minibuffer_select(minibuffer, current_theme);
+ai_minibuffer_set_preview_func(minibuffer, on_preview_theme, app, NULL);
+#+end_src
+
+Rules worth knowing:
+
+- =ai_minibuffer_read()= copies the candidates, and its callback runs after the prompt closed, so it may open the next prompt. =NULL= means cancelled.
+- A completer runs on every key, on the loop. It must not read a file or wait. Answers that come later are given with =ai_minibuffer_set_candidates()= (starting from =::input-changed=), or the completer returns what it has and =ai_minibuffer_refresh()= asks again. =ai_minibuffer_read_file()= lists directories on a worker thread.
+- Match positions are character offsets, as the cursor is; they are not the byte offsets of =AiStyleSpan=.
+- Lists are =GList= of boxed values and every callback has a destroy notify, so all of it works from bindings. =make test-gi= drives it from Python; Emacs's =GI= sees the same.
+- Messages and the which-key delay are timers on the thread-default context.
+
+** Adding an action
+One row in =ACTIONS= in =src/keys/ai-action-table.c=, and a handler in each frontend that can do it. =tests/test-keymap.c= refuses a row whose keys can never run, collide, or cannot be sent by a terminal where they must be; a row without a leader key; a built-in slash command without a row; and a row this page does not name.

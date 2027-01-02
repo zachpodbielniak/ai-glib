@@ -40,6 +40,8 @@ static const AiToolStyle BUILTIN_STYLES[] = {
     { "web_fetch",    "Fetched",   "page",    "pages",    AI_TOOL_CATEGORY_NETWORK,    "url",     FALSE },
     { "web_search",   "Searched",  "query",   "queries",  AI_TOOL_CATEGORY_SEARCH,     "query",   FALSE },
     { "multi_edit",   "Edited",    "file",    "files",    AI_TOOL_CATEGORY_FILE_WRITE, "path",    TRUE  },
+    { "history_search", "Searched", "earlier message", "earlier messages", AI_TOOL_CATEGORY_SEARCH, "query", FALSE },
+    { "history_read", "Read",     "earlier message", "earlier messages", AI_TOOL_CATEGORY_FILE_READ, NULL,    FALSE },
     { "todo_write",   "Updated",   "todo list", "todo lists", AI_TOOL_CATEGORY_TASK,   NULL,      FALSE },
     { "task",         "Ran",       "agent",   "agents",   AI_TOOL_CATEGORY_TASK,       "agent",   FALSE },
     { "skill",        "Loaded",    "skill",   "skills",   AI_TOOL_CATEGORY_TASK,       "name",    FALSE },
@@ -47,7 +49,13 @@ static const AiToolStyle BUILTIN_STYLES[] = {
     { "agent_status", "Checked",   "agent",   "agents",   AI_TOOL_CATEGORY_TASK,       "agent_id", FALSE },
     { "agent_result", "Collected", "agent",   "agents",   AI_TOOL_CATEGORY_TASK,       "agent_id", FALSE },
     { "agent_wait",   "Waited for","agent",   "agents",   AI_TOOL_CATEGORY_TASK,       "agent_id", FALSE },
+    { "agent_send",   "Messaged",  "agent",   "agents",   AI_TOOL_CATEGORY_TASK,       "agent_id", FALSE },
+    { "submit_output", "Handed in", "result", "results",  AI_TOOL_CATEGORY_TASK,       NULL,      FALSE },
     { "agent_cancel", "Stopped",   "agent",   "agents",   AI_TOOL_CATEGORY_TASK,       "agent_id", FALSE },
+
+    /* Pi's; its read, bash, edit, write, grep and ls are the rows above, with
+     * the same parameters. */
+    { "find",         "Searched",  "pattern", "patterns", AI_TOOL_CATEGORY_SEARCH,     "pattern", FALSE },
 
     /* What the wrapped CLIs call theirs */
     { "Bash",         "Ran",       "command", "commands", AI_TOOL_CATEGORY_COMMAND,    "command", FALSE },

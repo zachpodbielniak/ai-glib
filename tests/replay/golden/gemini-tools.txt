@@ -1,0 +1,29 @@
+# gemini, constructed
+
+## events of turn 1
+stream-start
+text-delta "Let me "
+text-delta "look."
+usage in=9 out=5 cost=-1
+stream-end
+
+## response of turn 1
+stop tool_use
+model ""
+id ""
+usage in=9 out=5
+cost turn=-1 session=-1
+block AiTextContent
+block AiToolUse
+tool <uuid> get_weather {"city":"Oslo"}
+text "Let me look."
+
+## sent
+POST /v1beta/models/gemini-2.5-flash:streamGenerateContent {"contents":[{"role":"user","parts":[{"text":"What is the weather in Oslo?"}]}],"generationConfig":{"maxOutputTokens":1024}}
+
+## transcript
+> What is the weather in Oslo?
+
+Let me look.
+
+9 in / 5 out

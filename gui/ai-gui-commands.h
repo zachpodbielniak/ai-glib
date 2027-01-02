@@ -23,7 +23,8 @@ G_BEGIN_DECLS
  * ai_gui_commands_handle:
  * @window: the window the command was typed in
  * @session: the session it was typed at
- * @command: the resolved built-in
+ * @name: the built-in, without the slash
+ * @arguments: (nullable): what followed it
  *
  * Runs a built-in and writes what it has to say into the transcript.
  *
@@ -35,7 +36,8 @@ void
 ai_gui_commands_handle(
 	AiGuiWindow     *window,
 	AiGuiSession    *session,
-	AiCommandResult *command
+	const gchar     *name,
+	const gchar     *arguments
 );
 
 /**

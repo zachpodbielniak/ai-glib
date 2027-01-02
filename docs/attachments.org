@@ -1,0 +1,52 @@
+#+title: Attachments
+#+description: Files and pastes that go with a message, and how each provider is given them
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* One model for all of them
+An =AiAttachment= is a file or a paste: a name, a size, a media type and a kind. The kind comes from the contents. A =.png= full of HTML is text, and a picture called =notes.txt= is a picture.
+
+- =ai_attachment_load_async(path)= reads a file on a worker thread. A folder, a pipe and a device are errors. A file larger than 50 MiB is not read; it can still be attached, as a path.
+- =ai_attachment_new_from_bytes()= is for a clipboard, and =ai_attachment_new_from_text()= for a paste. A paste larger than =AI_ATTACHMENT_PASTE_LIMIT= (32 KiB) is better one of these than part of a draft.
+
+* How it gets to the model
+=ai_attachment_choose(attachment, provider)=:
+
+| | Picture | PDF | Text | Anything else |
+|---+---------+-----+------+---------------|
+| Claude | image | document | document | file |
+| OpenAI, Gemini | image | document | document | file |
+| other HTTP providers | image | file | in the message | file |
+| programs that take pictures | image | file | file | file |
+| other programs | file | file | file | file |
+
+A picture over 5 MiB, a PDF over 20 MiB and text over 256 KiB are files for everybody.
+
+"File" is a path in the message: =Attached file "report.docx" (application/..., 1.2 MB): /path=. It is not an =@= mention, because those are replaced by the contents on the way. A model without tools can do nothing with a path; a frontend can say so.
+
+An OpenAI-compatible server is one of the "other" ones: it may speak the protocol without taking its =file= part.
+
+A document stays in the history when the conversation moves to another provider. One with no place for it is sent the text, and for a PDF a note with its name, type and size that says it cannot be shown there. Nothing is left out without a word.
+
+* The copies
+#+begin_src c
+ai_attachment_store_prepare_async(store, attachments, provider, working_directory,
+                                  NULL, on_ready, window);
+/* ... then blocks for the message, and lines to add to its text */
+#+end_src
+
+=AiAttachmentStore= keeps them in =$XDG_STATE_HOME/ai-glib/attachments=, each in a folder of its own so that it keeps its name, readable by its owner only. The original is never written to. A file that is in the working folder already is not copied: the agent is to see that one, and may be meant to change it.
+
+Copies older than seven days go, then the oldest until the rest fit in 256 MiB, and none less than an hour old. That happens whenever attachments are prepared; =ai_attachment_store_clean()= does it with other limits. An agent in a sandbox has to be let into the folder.
+
+* On the wire
+=AiDocumentContent= is the block. Its shapes are from the providers' public documentation:
+
+| Provider | PDF | Text |
+|----------+-----+------|
+| Claude Messages | =document= with a =base64= source | =document= with a =text= source |
+| OpenAI Chat Completions | =file= with =filename= and =file_data= | =text= |
+| Gemini =generateContent= | =inlineData= | =text= |

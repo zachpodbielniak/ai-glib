@@ -16,6 +16,7 @@
 #include "core/ai-cli-steer-private.h"
 #include "core/ai-json-util.h"
 #include "core/ai-steerable.h"
+#include "core/ai-interactive.h"
 #include "core/ai-error.h"
 #include "core/ai-http-error.h"
 #include "core/ai-event.h"
@@ -48,24 +49,33 @@ struct _AiCodexCliClient
 	gpointer pending_rpc;
 	/* tools-disabled: the model catalog a tool-free run is given. */
 	AiCliToolsOff tools_off;
+	/* app-server: keep the process for the next turn, and for how long. */
+	gboolean keep_process;
+	guint keep_process_idle_ms;
 };
 
 static void provider_init(AiProviderInterface *iface);
 static void streamable_init(AiStreamableInterface *iface);
 static void steerable_init(AiSteerableInterface *iface);
+static void interactive_init(AiInteractiveInterface *iface);
 G_DEFINE_TYPE_WITH_CODE(AiCodexCliClient, ai_codex_cli_client, AI_TYPE_CLI_CLIENT,
     G_IMPLEMENT_INTERFACE(AI_TYPE_PROVIDER, provider_init)
     G_IMPLEMENT_INTERFACE(AI_TYPE_STREAMABLE, streamable_init)
-    G_IMPLEMENT_INTERFACE(AI_TYPE_STEERABLE, steerable_init))
+    G_IMPLEMENT_INTERFACE(AI_TYPE_STEERABLE, steerable_init)
+    G_IMPLEMENT_INTERFACE(AI_TYPE_INTERACTIVE, interactive_init))
 
 enum { PROP_0, PROP_SANDBOX, PROP_SKIP_PERMISSIONS, PROP_CONTINUE_SESSION,
        PROP_ADDITIONAL_DIRECTORIES, PROP_PROFILE, PROP_SEARCH, PROP_TRANSPORT,
        PROP_USAGE_FILE,
-       PROP_STEER_TIMEOUT_MS, N_PROPS };
+       PROP_STEER_TIMEOUT_MS, PROP_KEEP_PROCESS, PROP_KEEP_PROCESS_IDLE_MS,
+       N_PROPS };
 static GParamSpec *properties[N_PROPS];
 
 /* Default wait for app-server's answer to a turn/steer request. */
 #define CODEX_STEER_TIMEOUT_MS_DEFAULT (10000)
+
+/* How long a kept app-server waits for another turn: claude-code's figure. */
+#define CODEX_KEEP_PROCESS_IDLE_MS (300000)
 
 static void codex_rpc_free(gpointer data);
 static gboolean parse_app_server_line(AiCodexCliClient *self, const gchar *line,
@@ -121,6 +131,8 @@ get_property(GObject *object, guint id, GValue *value, GParamSpec *pspec)
         case PROP_TRANSPORT: g_value_set_string(value, self->transport); break;
         case PROP_USAGE_FILE: g_value_set_string(value, self->usage_file); break;
         case PROP_STEER_TIMEOUT_MS: g_value_set_uint(value, self->steer_timeout_ms); break;
+        case PROP_KEEP_PROCESS: g_value_set_boolean(value, self->keep_process); break;
+        case PROP_KEEP_PROCESS_IDLE_MS: g_value_set_uint(value, self->keep_process_idle_ms); break;
         default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
     }
 }
@@ -144,6 +156,12 @@ set_property(GObject *object, guint id, const GValue *value, GParamSpec *pspec)
         case PROP_USAGE_FILE:
             g_free(self->usage_file); self->usage_file = g_value_dup_string(value); break;
         case PROP_STEER_TIMEOUT_MS: self->steer_timeout_ms = g_value_get_uint(value); break;
+        case PROP_KEEP_PROCESS:
+            self->keep_process = g_value_get_boolean(value);
+            if (!self->keep_process)
+                ai_cli_client_keep_process(AI_CLI_CLIENT(self), NULL, 0);
+            break;
+        case PROP_KEEP_PROCESS_IDLE_MS: self->keep_process_idle_ms = g_value_get_uint(value); break;
         default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
     }
 }
@@ -2085,6 +2103,7 @@ static const gchar * const codex_config_dir_env[] = { "CODEX_HOME", NULL };
  * ================================================================ */
 
 /* Request ids of the handshake; steers count on from CODEX_RPC_FIRST_STEER. */
+#define CODEX_RPC_WARM         (0)   /* thread/loaded/list, to a kept process */
 #define CODEX_RPC_INITIALIZE   (1)
 #define CODEX_RPC_THREAD       (2)
 #define CODEX_RPC_TURN         (3)
@@ -2092,6 +2111,10 @@ static const gchar * const codex_config_dir_env[] = { "CODEX_HOME", NULL };
 
 /* JSON-RPC error codes app-server uses (app-server/src/error_code.rs). */
 #define CODEX_RPC_INTERNAL_ERROR (-32603)
+
+/* Items remembered at once, and questions one request may ask. */
+#define CODEX_ITEMS_MAX     (512)
+#define CODEX_QUESTIONS_MAX (16)
 
 /*
  * CodexRpc:
@@ -2120,8 +2143,19 @@ typedef struct
 	gint64      cost_micros;       /* summed per response; see codex_cost_micros() */
 	gboolean    cost_unknown;      /* a response could not be priced */
 	gint64      output_tokens;
+	gint64      context_tokens;	/* the last response's, cached included */
+	gint64      context_window;
 	gboolean    have_usage;
+
+	gboolean    asks;              /* put requests to a person */
+	GHashTable *items;             /* item id -> JsonNode, while it runs */
 } CodexRpc;
+
+static void
+codex_node_free(gpointer data)
+{
+	json_node_unref(data);
+}
 
 static void
 codex_rpc_free(gpointer data)
@@ -2135,6 +2169,7 @@ codex_rpc_free(gpointer data)
 	g_free(rpc->thread_id);
 	g_free(rpc->turn_id);
 	g_clear_pointer(&rpc->streamed_items, g_hash_table_unref);
+	g_clear_pointer(&rpc->items, g_hash_table_unref);
 	g_free(rpc);
 }
 
@@ -2167,7 +2202,7 @@ codex_rpc_resolve_image(gpointer rpc, const gchar *word, const gchar *path)
 		JsonObject *item = json_array_get_object_element(input, i);
 
 		if (item != NULL &&
-		    g_strcmp0(json_object_get_string_member_with_default(item, "path", NULL),
+		    g_strcmp0(ai_json_get_string(item, "path", NULL),
 		              word) == 0)
 			json_object_set_string_member(item, "path", path);
 	}
@@ -2407,6 +2442,64 @@ build_app_server_argv(AiCodexCliClient *self, const gchar *system_prompt)
 	return (gchar **)g_ptr_array_free(g_steal_pointer(&args), FALSE);
 }
 
+/* app-server's command line never names the conversation. */
+static guint
+codex_kept_skip(const gchar *word)
+{
+	(void)word;
+	return 0;
+}
+
+/*
+ * The first line for a process kept from the last turn: which threads does
+ * it have open?  The answer shows it is alive and whether the thread has
+ * to be resumed, and asks nothing of the model.
+ */
+static gchar *
+codex_warm_input(AiCliClient *client)
+{
+	g_autoptr(JsonNode) params = json_node_new(JSON_NODE_OBJECT);
+
+	(void)client;
+	json_node_take_object(params, json_object_new());
+	return codex_rpc_request_line(CODEX_RPC_WARM, "thread/loaded/list", params);
+}
+
+/* The plan was never taken from pending_rpc, so a cold start finds it there. */
+static void
+codex_cold_input(AiCliClient *client)
+{
+	(void)client;
+}
+
+/*
+ * Whether this run's process is kept, and for a turn planned how: the
+ * thread's settings (model, directory, sandbox, policy) are in the
+ * protocol, not in argv, so they are part of what has to match.
+ */
+static void
+codex_plan_keep(AiCodexCliClient *self, CodexRpc *rpc, gboolean experimental)
+{
+	AiCliClient *client = AI_CLI_CLIENT(self);
+	g_autoptr(JsonNode) settings = NULL;
+	g_autofree gchar *json = NULL;
+	g_autofree gchar *detail = NULL;
+
+	if (!self->keep_process)
+	{
+		ai_cli_client_keep_process(client, NULL, 0);
+		return;
+	}
+	settings = json_node_copy(rpc->thread_params);
+	json_object_remove_member(json_node_get_object(settings), "threadId");
+	json = json_to_string(settings, FALSE);
+	detail = g_strdup_printf("%d%s", experimental, json);
+	ai_cli_client_set_warm_start(client, codex_warm_input, codex_cold_input,
+	                             detail);
+	ai_cli_client_keep_process(client, codex_kept_skip,
+	                           self->keep_process_idle_ms);
+}
+
 /*
  * build_app_server_stdin:
  * @self: a Codex client
@@ -2428,6 +2521,20 @@ build_app_server_argv(AiCodexCliClient *self, const gchar *system_prompt)
  * under skip-permissions (exec's --dangerously-bypass-approvals-and-
  * sandbox).
  *
+ * When somebody listens for AiInteractive::interaction, or an access mode
+ * was chosen, the policy is the one that asks instead:
+ *
+ *   supervised    untrusted (all but known-safe commands), read-only
+ *   accept-edits  on-request, workspace-write: codex's sandbox keeps what
+ *                 runs unasked inside the workspace and off the network
+ *   auto          on-request with codex's own reviewer, workspace-write
+ *   full-access   never, danger-full-access
+ *   plan          never, read-only, in codex's plan collaboration mode
+ *   (not chosen)  on-request with the sandbox property's sandbox
+ *
+ * With nobody listening, supervised and accept-edits stay at "never":
+ * what would have been asked is refused by the sandbox.
+ *
  * Returns: (transfer full): the initialize request line
  */
 static gchar *
@@ -2447,13 +2554,30 @@ build_app_server_stdin(AiCodexCliClient *self, gchar *prompt)
 	gboolean persist = ai_cli_client_get_session_persistence(client);
 	gboolean resume = persist && session != NULL && *session != '\0';
 	CodexRpc *rpc = g_new0(CodexRpc, 1);
+	AiPermissionMode mode = ai_cli_client_get_access_mode(client);
+	gboolean experimental;
+	const gchar *policy = "never";
+
+	rpc->asks = ai_cli_client_asks_internal(client, self->skip_permissions);
+	rpc->items = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+	                                   codex_node_free);
+	if (!self->skip_permissions && mode == AI_PERMISSION_MODE_AUTO)
+		policy = "on-request";
+	else if (rpc->asks && mode == AI_PERMISSION_MODE_SUPERVISED)
+		policy = "untrusted";
+	else if (rpc->asks && mode != AI_PERMISSION_MODE_PLAN)
+		policy = "on-request";
+	experimental = rpc->asks || mode != AI_PERMISSION_MODE_DEFAULT;
 
 	rpc->next_id = CODEX_RPC_FIRST_STEER;
 	rpc->persist = persist;
 	rpc->skip_permissions = self->skip_permissions;
 	rpc->streamed_items = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 
-	/* initialize: who we are.  No capabilities: nothing experimental is used. */
+	/*
+	 * initialize: who we are.  experimentalApi only when the run uses
+	 * something marked so: requestUserInput, collaborationMode.
+	 */
 	json_builder_begin_object(init);
 	json_builder_set_member_name(init, "clientInfo");
 	json_builder_begin_object(init);
@@ -2464,6 +2588,14 @@ build_app_server_stdin(AiCodexCliClient *self, gchar *prompt)
 	json_builder_set_member_name(init, "version");
 	json_builder_add_string_value(init, version);
 	json_builder_end_object(init);
+	if (experimental)
+	{
+		json_builder_set_member_name(init, "capabilities");
+		json_builder_begin_object(init);
+		json_builder_set_member_name(init, "experimentalApi");
+		json_builder_add_boolean_value(init, TRUE);
+		json_builder_end_object(init);
+	}
 	json_builder_end_object(init);
 	init_params = json_builder_get_root(init);
 
@@ -2483,7 +2615,15 @@ build_app_server_stdin(AiCodexCliClient *self, gchar *prompt)
 		json_builder_add_string_value(thread, cwd);
 	}
 	json_builder_set_member_name(thread, "approvalPolicy");
-	json_builder_add_string_value(thread, "never");
+	json_builder_add_string_value(thread, policy);
+	if ((mode != AI_PERMISSION_MODE_DEFAULT || rpc->asks) && !self->skip_permissions)
+	{
+		/* Said both ways: a resumed thread remembers the last one, and
+		 * one that was in auto would go on deciding for the person. */
+		json_builder_set_member_name(thread, "approvalsReviewer");
+		json_builder_add_string_value(thread,
+			mode == AI_PERMISSION_MODE_AUTO ? "auto_review" : "user");
+	}
 	json_builder_set_member_name(thread, "sandbox");
 	json_builder_add_string_value(thread, self->skip_permissions ? "danger-full-access"
 	                              : self->sandbox != NULL ? self->sandbox : "read-only");
@@ -2503,11 +2643,35 @@ build_app_server_stdin(AiCodexCliClient *self, gchar *prompt)
 		json_builder_set_member_name(turn, "effort");
 		json_builder_add_string_value(turn, effort);
 	}
+	if (mode != AI_PERMISSION_MODE_DEFAULT)
+	{
+		/* Sticky in the thread, so leaving plan mode is said too. */
+		json_builder_set_member_name(turn, "collaborationMode");
+		json_builder_begin_object(turn);
+		json_builder_set_member_name(turn, "mode");
+		json_builder_add_string_value(turn,
+			mode == AI_PERMISSION_MODE_PLAN ? "plan" : "default");
+		json_builder_set_member_name(turn, "settings");
+		json_builder_begin_object(turn);
+		json_builder_set_member_name(turn, "model");
+		json_builder_add_string_value(turn, ai_cli_client_get_model(client));
+		if (effort != NULL && *effort != '\0')
+		{
+			json_builder_set_member_name(turn, "reasoning_effort");
+			json_builder_add_string_value(turn, effort);
+		}
+		json_builder_set_member_name(turn, "developer_instructions");
+		json_builder_add_null_value(turn);
+		json_builder_end_object(turn);
+		json_builder_end_object(turn);
+	}
 	json_builder_end_object(turn);
 	rpc->turn_params = json_builder_get_root(turn);
 
 	g_clear_pointer(&self->pending_rpc, codex_rpc_free);
 	self->pending_rpc = rpc;
+
+	codex_plan_keep(self, rpc, experimental);
 
 	return codex_rpc_request_line(CODEX_RPC_INITIALIZE, "initialize", init_params);
 }
@@ -2588,6 +2752,19 @@ codex_item_event(AiCliClient *client, JsonObject *params, gboolean completed,
 		}
 		if (text->len > 0)
 			g_ptr_array_add(events, ai_event_new_thinking_delta(text->str));
+	}
+	else if (g_str_equal(type, "plan"))
+	{
+		const gchar *text = ai_json_get_string(item, "text", NULL);
+		g_autoptr(AiPlan) plan = NULL;
+		g_autoptr(AiTextContent) block = NULL;
+
+		/* The plan is the turn's answer: it is in the reply as well. */
+		if (!completed || text == NULL || *text == '\0') return TRUE;
+		plan = ai_plan_new(id, text, TRUE);
+		block = ai_text_content_new(text);
+		ai_response_add_content_block(response, AI_CONTENT_BLOCK(g_steal_pointer(&block)));
+		g_ptr_array_add(events, ai_event_new_plan_proposed(plan));
 	}
 	else if (name != NULL)
 	{
@@ -2745,6 +2922,676 @@ codex_resolve_steer(AiCliSteerChannel *channel, gint64 id, JsonObject *obj)
 	                                         "codex refused the steer: %s", message));
 }
 
+/* ================================================================
+ * Requests put to a person
+ * ================================================================ */
+
+/* Which answer a request takes. */
+typedef enum
+{
+	CODEX_ASK_COMMAND,      /* {"decision": ...} */
+	CODEX_ASK_LEGACY,       /* the same, in the v1 words */
+	CODEX_ASK_PERMISSIONS,  /* {"permissions": ..., "scope": ...} */
+	CODEX_ASK_QUESTIONS,    /* {"answers": {id: {"answers": [...]}}} */
+	CODEX_ASK_ELICITATION   /* {"action": ..., "content": ...} */
+} CodexAskKind;
+
+typedef struct
+{
+	CodexAskKind  kind;
+	JsonNode     *id;
+	JsonNode     *permissions;   /* as asked for, echoed when granted */
+	gboolean      can_session;
+	gboolean      can_cancel;
+} CodexAsk;
+
+static void
+codex_ask_free(gpointer data)
+{
+	CodexAsk *ask = data;
+
+	json_node_unref(ask->id);
+	g_clear_pointer(&ask->permissions, json_node_unref);
+	g_free(ask);
+}
+
+/* Whether @decision is in @available, which older servers do not send. */
+static gboolean
+codex_decision_offered(JsonArray *available, const gchar *decision)
+{
+	guint i;
+
+	if (available == NULL)
+		return TRUE;
+	for (i = 0; i < json_array_get_length(available); i++)
+		if (g_strcmp0(ai_json_array_get_string(available, i, NULL), decision) == 0)
+			return TRUE;
+	return FALSE;
+}
+
+/* A refusal codex has no words for goes in as a steer behind it. */
+static void
+codex_send_feedback(AiCliSteerChannel *channel, const gchar *feedback)
+{
+	CodexRpc *rpc = ai_cli_steer_channel_get_data(channel);
+	g_autoptr(JsonBuilder) builder = NULL;
+	g_autoptr(JsonNode) params = NULL;
+	g_autofree gchar *line = NULL;
+
+	if (feedback == NULL || rpc == NULL || rpc->turn_done ||
+	    rpc->thread_id == NULL || rpc->turn_id == NULL)
+		return;
+	builder = json_builder_new();
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "threadId");
+	json_builder_add_string_value(builder, rpc->thread_id);
+	json_builder_set_member_name(builder, "expectedTurnId");
+	json_builder_add_string_value(builder, rpc->turn_id);
+	codex_rpc_add_input(builder, feedback, NULL);
+	json_builder_end_object(builder);
+	params = json_builder_get_root(builder);
+	line = codex_rpc_request_line(rpc->next_id++, "turn/steer", params);
+	ai_cli_steer_channel_write(channel, line);
+}
+
+/* {"denied": {"rejection": WHY}}, the v1 refusal that says why. */
+static JsonNode *
+codex_legacy_denial(const gchar *why)
+{
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "decision");
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "denied");
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "rejection");
+	json_builder_add_string_value(builder,
+		why != NULL ? why : "The user refused this.");
+	json_builder_end_object(builder);
+	json_builder_end_object(builder);
+	json_builder_end_object(builder);
+	return json_builder_get_root(builder);
+}
+
+/*
+ * codex_ask_reply:
+ *
+ * The line that answers codex.  Anything but an explicit yes is a no, and
+ * a question nobody can answer any more is the protocol's "cancel", which
+ * also ends the turn.
+ */
+static gchar *
+codex_ask_reply(AiCliSteerChannel *channel, AiInteraction *interaction, gpointer data)
+{
+	CodexAsk *ask = data;
+	AiInteractionChoice choice = ai_interaction_get_choice(interaction);
+	gboolean answered = ai_interaction_get_state(interaction) == AI_INTERACTION_ANSWERED;
+	gboolean session = choice == AI_INTERACTION_CHOICE_ALLOW_SESSION;
+	gboolean allowed = answered &&
+		(choice == AI_INTERACTION_CHOICE_ALLOW_ONCE || session ||
+		 choice == AI_INTERACTION_CHOICE_ALLOW_ALWAYS);
+	const gchar *feedback = ai_interaction_get_feedback(interaction);
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	guint i;
+
+	switch (ask->kind)
+	{
+		case CODEX_ASK_COMMAND:
+		{
+			const gchar *decision = "decline";
+			g_autofree gchar *line = NULL;
+
+			if (allowed)
+				decision = session && ask->can_session ? "acceptForSession" : "accept";
+			else if (!answered && ask->can_cancel)
+				decision = "cancel";
+			line = codex_rpc_result_line(ask->id, codex_rpc_decision(decision));
+			if (answered && !allowed && feedback != NULL)
+			{
+				/* In the order codex has to read them. */
+				ai_cli_steer_channel_write(channel, line);
+				codex_send_feedback(channel, feedback);
+				return NULL;
+			}
+			return (gchar *)g_steal_pointer(&line);
+		}
+
+		case CODEX_ASK_LEGACY:
+			if (allowed)
+				return codex_rpc_result_line(ask->id, codex_rpc_decision(
+					session ? "approved_for_session" : "approved"));
+			if (!answered)
+				return codex_rpc_result_line(ask->id, codex_rpc_decision("abort"));
+			return codex_rpc_result_line(ask->id, codex_legacy_denial(feedback));
+
+		case CODEX_ASK_PERMISSIONS:
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "permissions");
+			if (allowed)
+			{
+				json_builder_add_value(builder, json_node_copy(ask->permissions));
+			}
+			else
+			{
+				json_builder_begin_object(builder);
+				json_builder_end_object(builder);
+			}
+			json_builder_set_member_name(builder, "scope");
+			json_builder_add_string_value(builder, allowed && session ? "session" : "turn");
+			json_builder_end_object(builder);
+			break;
+
+		case CODEX_ASK_QUESTIONS:
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "answers");
+			json_builder_begin_object(builder);
+			for (i = 0; allowed && i < ai_interaction_get_n_questions(interaction); i++)
+			{
+				const gchar * const *values = ai_interaction_answer_internal(interaction, i);
+				guint j;
+
+				json_builder_set_member_name(builder,
+					ai_interaction_question_id_internal(interaction, i));
+				json_builder_begin_object(builder);
+				json_builder_set_member_name(builder, "answers");
+				json_builder_begin_array(builder);
+				for (j = 0; values != NULL && values[j] != NULL; j++)
+					json_builder_add_string_value(builder, values[j]);
+				json_builder_end_array(builder);
+				json_builder_end_object(builder);
+			}
+			json_builder_end_object(builder);
+			json_builder_end_object(builder);
+			break;
+
+		case CODEX_ASK_ELICITATION:
+		default:
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "action");
+			json_builder_add_string_value(builder,
+				allowed ? "accept" : answered ? "decline" : "cancel");
+			if (allowed)
+			{
+				JsonNode *form = ai_interaction_form_internal(interaction);
+
+				json_builder_set_member_name(builder, "content");
+				if (form != NULL)
+				{
+					json_builder_add_value(builder, json_node_copy(form));
+				}
+				else
+				{
+					json_builder_begin_object(builder);
+					json_builder_end_object(builder);
+				}
+			}
+			json_builder_end_object(builder);
+			break;
+	}
+	return codex_rpc_result_line(ask->id, json_builder_get_root(builder));
+}
+
+/* The answers a permission offers, in the order they are shown. */
+static void
+codex_ask_options(AiInteraction *interaction, gboolean session, gboolean feedback)
+{
+	ai_interaction_add_option_internal(interaction,
+		AI_INTERACTION_CHOICE_ALLOW_ONCE, "Allow once", NULL);
+	if (session)
+		ai_interaction_add_option_internal(interaction,
+			AI_INTERACTION_CHOICE_ALLOW_SESSION, "Allow for this session", NULL);
+	ai_interaction_add_option_internal(interaction,
+		AI_INTERACTION_CHOICE_DENY, "Deny", NULL);
+	if (feedback)
+		ai_interaction_add_option_internal(interaction,
+			AI_INTERACTION_CHOICE_DENY_FEEDBACK, "Deny and say why", NULL);
+}
+
+/* One file of a patch: where, what happens to it, and the text of it.  A
+ * file that is moved is two, or the one it lands on would not be seen. */
+static void
+codex_ask_change(
+	GString     *paths,
+	GString     *diff,
+	const gchar *path,
+	const gchar *kind,
+	const gchar *moved_to,
+	const gchar *text
+){
+	g_string_append_printf(paths, "%s%s", paths->len > 0 ? "\n" : "", path);
+	if (moved_to != NULL)
+		g_string_append_printf(paths, "\n%s", moved_to);
+	g_string_append_printf(diff, "--- %s%s%s%s%s%s\n%s\n", path,
+	                       kind != NULL ? " (" : "", kind != NULL ? kind : "",
+	                       kind != NULL ? ")" : "",
+	                       moved_to != NULL ? ", moved to " : "",
+	                       moved_to != NULL ? moved_to : "", text);
+}
+
+/* The files of a fileChange item, and their diffs, for somebody to read. */
+static void
+codex_ask_changes(AiInteraction *interaction, JsonObject *item)
+{
+	gboolean nameless = FALSE;
+	JsonArray *changes = ai_json_get_array(item, "changes");
+	g_autoptr(GString) paths = g_string_new(NULL);
+	g_autoptr(GString) diff = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; changes != NULL && i < json_array_get_length(changes); i++)
+	{
+		JsonObject *change = ai_json_array_get_object(changes, i);
+		const gchar *path = ai_json_get_string(change, "path", NULL);
+		JsonObject *kind = ai_json_get_object(change, "kind");
+
+		if (path == NULL)
+		{
+			nameless = TRUE;
+			continue;
+		}
+		codex_ask_change(paths, diff, path,
+			ai_json_get_string(kind, "type", ai_json_get_string(change, "kind", NULL)),
+			ai_json_get_string(kind, "move_path", ai_json_get_string(kind, "movePath", NULL)),
+			ai_json_get_string(change, "diff", ""));
+	}
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TARGET, paths->str);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DIFF, diff->str);
+
+	/* A change whose files we cannot name is not one to remember. */
+	if (paths->len == 0 || nameless)
+		ai_interaction_set_unrepeatable_internal(interaction);
+}
+
+/* The v1 patch approval has the changes in it: {path: {type, ...}}. */
+static void
+codex_ask_legacy_changes(AiInteraction *interaction, JsonObject *changes)
+{
+	g_autoptr(GList) names = changes != NULL ? json_object_get_members(changes) : NULL;
+	g_autoptr(GString) paths = g_string_new(NULL);
+	g_autoptr(GString) diff = g_string_new(NULL);
+	GList *l;
+
+	for (l = names; l != NULL; l = l->next)
+	{
+		JsonObject *change = ai_json_get_object(changes, l->data);
+		const gchar *text = ai_json_get_string(change, "unified_diff",
+			ai_json_get_string(change, "content", ""));
+
+		codex_ask_change(paths, diff, l->data, ai_json_get_string(change, "type", "?"),
+		                 ai_json_get_string(change, "move_path", NULL), text);
+	}
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TARGET, paths->str);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DIFF, diff->str);
+}
+
+/* codex's reason, and @more on its own paragraph. */
+static void
+codex_ask_detail(AiInteraction *interaction, const gchar *reason, const gchar *more)
+{
+	g_autofree gchar *text = g_strconcat(
+		reason != NULL ? reason : "",
+		reason != NULL && more != NULL ? "\n\n" : "",
+		more != NULL ? more : "", NULL);
+
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DETAIL, text);
+}
+
+/* item/commandExecution/requestApproval */
+static AiInteraction *
+codex_ask_command(CodexRpc *rpc, JsonObject *params, CodexAsk *ask)
+{
+	AiInteraction *interaction = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
+	const gchar *item_id = ai_json_get_string(params, "itemId", NULL);
+	JsonNode *known = item_id != NULL ? g_hash_table_lookup(rpc->items, item_id) : NULL;
+	JsonObject *item = known != NULL && JSON_NODE_HOLDS_OBJECT(known)
+		? json_node_get_object(known) : NULL;
+	JsonArray *available = ai_json_get_array(params, "availableDecisions");
+	JsonObject *network = ai_json_get_object(params, "networkApprovalContext");
+	JsonNode *extra = ai_json_get_node(params, "additionalPermissions");
+	const gchar *command = ai_json_get_string(params, "command",
+		ai_json_get_string(item, "command", NULL));
+	const gchar *title = "Run this command?";
+	g_autofree gchar *more = NULL;
+	gboolean stdin_write = g_strcmp0(ai_json_get_string(params, "kind", NULL),
+	                                 "writeStdin") == 0;
+
+	ask->kind = CODEX_ASK_COMMAND;
+	ask->can_session = codex_decision_offered(available, "acceptForSession");
+	ask->can_cancel = codex_decision_offered(available, "cancel");
+
+	if (network != NULL)
+	{
+		title = "Let this command use the network?";
+		more = g_strdup_printf("It wants to reach %s (%s).",
+			ai_json_get_string(network, "host", "an unnamed host"),
+			ai_json_get_string(network, "protocol", "?"));
+	}
+	else if (extra != NULL)
+	{
+		g_autofree gchar *json = json_to_string(extra, TRUE);
+
+		title = "Run this command with more access?";
+		more = g_strdup_printf("It asks for more than the sandbox gives:\n%s", json);
+	}
+	else if (stdin_write)
+	{
+		title = "Type into the running command?";
+	}
+	/*
+	 * Each of these grants something the command line does not show, and a
+	 * command codex did not name cannot be judged twice.
+	 */
+	if (network != NULL || extra != NULL || stdin_write || command == NULL)
+		ai_interaction_set_unrepeatable_internal(interaction);
+
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE, title);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL, "command_execution");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_COMMAND, command);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_CWD,
+		ai_json_get_string(params, "cwd", ai_json_get_string(item, "cwd", NULL)));
+	codex_ask_detail(interaction, ai_json_get_string(params, "reason", NULL), more);
+	codex_ask_options(interaction, ask->can_session, TRUE);
+	return interaction;
+}
+
+/* item/fileChange/requestApproval: the item says which files. */
+static AiInteraction *
+codex_ask_file_change(CodexRpc *rpc, JsonObject *params, CodexAsk *ask)
+{
+	AiInteraction *interaction = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
+	const gchar *item_id = ai_json_get_string(params, "itemId", NULL);
+	JsonNode *known = item_id != NULL ? g_hash_table_lookup(rpc->items, item_id) : NULL;
+	const gchar *root = ai_json_get_string(params, "grantRoot", NULL);
+	g_autofree gchar *more = NULL;
+
+	ask->kind = CODEX_ASK_COMMAND;
+	ask->can_session = TRUE;
+	ask->can_cancel = TRUE;
+	if (root != NULL)
+	{
+		more = g_strdup_printf("It also asks to write anywhere under %s "
+		                       "for the rest of the session.", root);
+		ai_interaction_set_unrepeatable_internal(interaction);
+	}
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE,
+		"Make these changes?");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL, "file_change");
+	codex_ask_changes(interaction,
+		known != NULL && JSON_NODE_HOLDS_OBJECT(known) ? json_node_get_object(known) : NULL);
+	codex_ask_detail(interaction, ai_json_get_string(params, "reason", NULL), more);
+	codex_ask_options(interaction, TRUE, TRUE);
+	return interaction;
+}
+
+/* execCommandApproval and applyPatchApproval, which older servers send. */
+static AiInteraction *
+codex_ask_legacy(JsonObject *params, gboolean patch, CodexAsk *ask)
+{
+	AiInteraction *interaction = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
+	const gchar *root = ai_json_get_string(params, "grantRoot", NULL);
+	JsonArray *words = ai_json_get_array(params, "command");
+	g_autofree gchar *more = NULL;
+
+	ask->kind = CODEX_ASK_LEGACY;
+	ask->can_session = TRUE;
+	ask->can_cancel = TRUE;
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE,
+		patch ? "Make these changes?" : "Run this command?");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL,
+		patch ? "file_change" : "command_execution");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_CWD,
+		ai_json_get_string(params, "cwd", NULL));
+	if (patch)
+	{
+		codex_ask_legacy_changes(interaction, ai_json_get_object(params, "fileChanges"));
+		if (root != NULL)
+		{
+			more = g_strdup_printf("It also asks to write anywhere under %s "
+			                       "for the rest of the session.", root);
+			ai_interaction_set_unrepeatable_internal(interaction);
+		}
+	}
+	else
+	{
+		g_autoptr(GString) command = g_string_new(NULL);
+		guint i;
+
+		/* Quoted, so a word with a space or a ";" in it reads as one word. */
+		for (i = 0; words != NULL && i < json_array_get_length(words); i++)
+		{
+			const gchar *word = ai_json_array_get_string(words, i, "");
+			g_autofree gchar *quoted = NULL;
+			const gchar *p;
+			gboolean plain = *word != '\0';
+
+			for (p = word; *p != '\0' && plain; p++)
+				plain = g_ascii_isalnum(*p) || strchr("-_./=:,+@%", *p) != NULL;
+			if (!plain)
+				quoted = g_shell_quote(word);
+			g_string_append_printf(command, "%s%s", command->len > 0 ? " " : "",
+			                       quoted != NULL ? quoted : word);
+		}
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_COMMAND, command->str);
+		if (command->len == 0)
+			ai_interaction_set_unrepeatable_internal(interaction);
+	}
+	codex_ask_detail(interaction, ai_json_get_string(params, "reason", NULL), more);
+	codex_ask_options(interaction, TRUE, TRUE);
+	return interaction;
+}
+
+/* item/permissions/requestApproval: a bigger sandbox, not one command. */
+static AiInteraction *
+codex_ask_permissions(JsonObject *params, CodexAsk *ask)
+{
+	AiInteraction *interaction;
+	JsonNode *wanted = ai_json_get_node(params, "permissions");
+	g_autofree gchar *json = NULL;
+
+	if (wanted == NULL || !JSON_NODE_HOLDS_OBJECT(wanted))
+		return NULL;
+	interaction = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
+	ask->kind = CODEX_ASK_PERMISSIONS;
+	ask->permissions = json_node_copy(wanted);
+	json = json_to_string(wanted, TRUE);
+	ai_interaction_set_unrepeatable_internal(interaction);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE,
+		"Give the agent more access?");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL, "request_permissions");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_CWD,
+		ai_json_get_string(params, "cwd", NULL));
+	codex_ask_detail(interaction, ai_json_get_string(params, "reason", NULL), json);
+	ai_interaction_add_option_internal(interaction,
+		AI_INTERACTION_CHOICE_ALLOW_ONCE, "Allow for this turn", NULL);
+	ai_interaction_add_option_internal(interaction,
+		AI_INTERACTION_CHOICE_ALLOW_SESSION, "Allow for this session", NULL);
+	ai_interaction_add_option_internal(interaction,
+		AI_INTERACTION_CHOICE_DENY, "Deny", NULL);
+	return interaction;
+}
+
+/* item/tool/requestUserInput: the agent's own questions. */
+static AiInteraction *
+codex_ask_questions(JsonObject *params, CodexAsk *ask)
+{
+	JsonArray *questions = ai_json_get_array(params, "questions");
+	guint count = questions != NULL ? json_array_get_length(questions) : 0;
+	AiInteraction *interaction;
+	guint i;
+
+	if (count == 0 || count > CODEX_QUESTIONS_MAX)
+		return NULL;
+	interaction = ai_interaction_new_internal(AI_INTERACTION_QUESTION);
+	ask->kind = CODEX_ASK_QUESTIONS;
+	for (i = 0; i < count; i++)
+	{
+		JsonObject *question = ai_json_array_get_object(questions, i);
+		JsonArray *options = ai_json_get_array(question, "options");
+		const gchar *id = ai_json_get_string(question, "id", NULL);
+		guint n_options = options != NULL ? json_array_get_length(options) : 0;
+		guint index;
+		guint j;
+
+		/* A question we cannot name cannot be answered. */
+		if (id == NULL)
+		{
+			g_object_unref(interaction);
+			return NULL;
+		}
+		index = ai_interaction_add_question_internal(interaction, id,
+			ai_json_get_string(question, "header", NULL),
+			ai_json_get_string(question, "question", NULL),
+			FALSE,
+			n_options == 0 || ai_json_get_boolean(question, "isOther", FALSE),
+			ai_json_get_boolean(question, "isSecret", FALSE));
+		for (j = 0; j < n_options; j++)
+		{
+			JsonObject *option = ai_json_array_get_object(options, j);
+
+			ai_interaction_add_question_choice_internal(interaction, index,
+				ai_json_get_string(option, "label", NULL),
+				ai_json_get_string(option, "description", NULL));
+		}
+	}
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE,
+		count == 1 ? "The agent has a question" : "The agent has some questions");
+	return interaction;
+}
+
+/*
+ * mcpServer/elicitation/request.  A form with no fields is a yes or no --
+ * codex asks that way about MCP tool calls -- so it is shown as one.  A
+ * mode that wants something only codex's own client can produce (a signed
+ * proof of the user) is not ours to fake.
+ */
+static AiInteraction *
+codex_ask_elicitation(JsonObject *params, CodexAsk *ask)
+{
+	const gchar *mode = ai_json_get_string(params, "mode", "");
+	const gchar *server = ai_json_get_string(params, "serverName", "An MCP server");
+	const gchar *message = ai_json_get_string(params, "message", NULL);
+	JsonNode *schema = ai_json_get_node(params, "requestedSchema");
+	JsonObject *fields = ai_json_get_object(ai_json_get_object(params, "requestedSchema"),
+	                                        "properties");
+	g_autofree gchar *title = NULL;
+	AiInteraction *interaction;
+	gboolean url = g_str_equal(mode, "url");
+	gboolean yes_no;
+
+	if (!url && !g_str_equal(mode, "form") && !g_str_equal(mode, "openai/form") &&
+	    !g_str_equal(mode, "openaiForm"))
+		return NULL;
+	if (url && ai_json_get_string(params, "url", NULL) == NULL)
+		return NULL;
+	yes_no = !url && (fields == NULL || json_object_get_size(fields) == 0);
+
+	ask->kind = CODEX_ASK_ELICITATION;
+	interaction = ai_interaction_new_internal(yes_no ? AI_INTERACTION_PERMISSION
+	                                                 : AI_INTERACTION_ELICITATION);
+	title = g_strdup_printf(url ? "%s wants you to open a page"
+	                        : yes_no ? "%s asks for your approval"
+	                        : "%s asks for some details", server);
+	ai_interaction_set_unrepeatable_internal(interaction);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE, title);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DETAIL, message);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL, server);
+	if (url)
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_URL,
+			ai_json_get_string(params, "url", NULL));
+	else if (!yes_no)
+		ai_interaction_set_schema_internal(interaction, schema);
+	else
+		codex_ask_options(interaction, FALSE, FALSE);
+	return interaction;
+}
+
+/*
+ * codex_ask:
+ * @channel: the run's channel
+ * @rpc: the run
+ * @obj: a request codex sent
+ *
+ * Turns the request into an AiInteraction and queues it for whoever
+ * listens.  A subagent's request names its own thread; it is shown as
+ * that agent's.
+ *
+ * Returns: %FALSE when it cannot be shown, and so is answered headless
+ */
+static gboolean
+codex_ask(AiCliSteerChannel *channel, CodexRpc *rpc, JsonObject *obj)
+{
+	JsonNode *id = ai_json_get_node(obj, "id");
+	const gchar *method = ai_json_get_string(obj, "method", "");
+	JsonObject *params = ai_json_get_object(obj, "params");
+	const gchar *thread = ai_json_get_string(params, "threadId",
+		ai_json_get_string(params, "conversationId", NULL));
+	g_autofree gchar *key = NULL;
+	AiInteraction *interaction = NULL;
+	CodexAsk *ask;
+
+	if (params == NULL || id == NULL)
+		return FALSE;
+	ask = g_new0(CodexAsk, 1);
+	ask->id = json_node_copy(id);
+
+	if (g_str_equal(method, "item/commandExecution/requestApproval"))
+		interaction = codex_ask_command(rpc, params, ask);
+	else if (g_str_equal(method, "item/fileChange/requestApproval"))
+		interaction = codex_ask_file_change(rpc, params, ask);
+	else if (g_str_equal(method, "execCommandApproval") ||
+	         g_str_equal(method, "applyPatchApproval"))
+		interaction = codex_ask_legacy(params, g_str_equal(method, "applyPatchApproval"), ask);
+	else if (g_str_equal(method, "item/permissions/requestApproval"))
+		interaction = codex_ask_permissions(params, ask);
+	else if (g_str_equal(method, "item/tool/requestUserInput"))
+		interaction = codex_ask_questions(params, ask);
+	else if (g_str_equal(method, "mcpServer/elicitation/request"))
+		interaction = codex_ask_elicitation(params, ask);
+
+	if (interaction == NULL)
+	{
+		codex_ask_free(ask);
+		return FALSE;
+	}
+
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_SOURCE, "codex-cli");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL_USE_ID,
+		ai_json_get_string(params, "itemId", ai_json_get_string(params, "callId", NULL)));
+	if (thread != NULL && rpc->thread_id != NULL && g_strcmp0(thread, rpc->thread_id) != 0)
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_AGENT, thread);
+	key = json_to_string(id, FALSE);
+	ai_cli_steer_channel_ask(channel, interaction, key, codex_ask_reply, ask, codex_ask_free);
+	return TRUE;
+}
+
+/* app-server can ask; exec has nowhere to send the answer. */
+static gboolean
+codex_can_ask(AiInteractive *interactive, AiInteractionKind kind)
+{
+	AiCodexCliClient *self = AI_CODEX_CLI_CLIENT(interactive);
+
+	if (!codex_uses_app_server(self) || self->skip_permissions)
+		return FALSE;
+	/* A codex plan is the turn's answer: it ends, and the next one begins it. */
+	return kind != AI_INTERACTION_PLAN;
+}
+
+static const gchar *
+codex_ask_refusal(AiInteractive *interactive)
+{
+	if (!codex_uses_app_server(AI_CODEX_CLI_CLIENT(interactive)))
+		return "codex exec cannot ask in the middle of a turn; set transport to app-server.";
+	return "Everything is allowed, so codex asks nothing.";
+}
+
+static void
+interactive_init(AiInteractiveInterface *iface)
+{
+	iface->can_ask = codex_can_ask;
+	iface->refusal = codex_ask_refusal;
+}
+
 /*
  * codex_answer_request:
  * @channel: the run's channel
@@ -2761,6 +3608,10 @@ codex_resolve_steer(AiCliSteerChannel *channel, gint64 id, JsonObject *obj)
  * nobody headless can give: declined.  Anything else -- user input, a
  * dynamic tool call (none are registered), token refresh, attestation --
  * is a JSON-RPC error, so codex fails that step instead of hanging.
+ *
+ * All of that is for a run nobody watches.  When somebody listens for
+ * AiInteractive::interaction the request is put to them instead
+ * (codex_ask()), and only what cannot be shown falls through to here.
  */
 static void
 codex_answer_request(AiCliSteerChannel *channel, CodexRpc *rpc, JsonObject *obj,
@@ -2770,6 +3621,10 @@ codex_answer_request(AiCliSteerChannel *channel, CodexRpc *rpc, JsonObject *obj,
 	const gchar *method = ai_json_get_string(obj, "method", "");
 	g_autofree gchar *line = NULL;
 	const gchar *verdict = NULL;
+
+	if (rpc->asks && ai_cli_steer_channel_can_ask(channel) &&
+	    codex_ask(channel, rpc, obj))
+		return;
 
 	if (g_str_equal(method, "item/commandExecution/requestApproval") ||
 	    g_str_equal(method, "item/fileChange/requestApproval"))
@@ -2825,6 +3680,21 @@ codex_answer_request(AiCliSteerChannel *channel, CodexRpc *rpc, JsonObject *obj,
 	ai_cli_steer_channel_write(channel, line);
 }
 
+/* turn/start in @thread_id, which is open in this process. */
+static void
+codex_start_turn(AiCliSteerChannel *channel, CodexRpc *rpc, const gchar *thread_id)
+{
+	g_autofree gchar *turn = NULL;
+	gchar *held = g_strdup(thread_id);
+
+	g_free(rpc->thread_id);
+	rpc->thread_id = held;
+	json_object_set_string_member(json_node_get_object(rpc->turn_params),
+	                              "threadId", held);
+	turn = codex_rpc_request_line(CODEX_RPC_TURN, "turn/start", rpc->turn_params);
+	ai_cli_steer_channel_write(channel, turn);
+}
+
 /*
  * codex_handle_response:
  * @self: the Codex client
@@ -2849,6 +3719,33 @@ codex_handle_response(AiCodexCliClient *self, AiCliSteerChannel *channel,
 
 	switch (id)
 	{
+		case CODEX_RPC_WARM:
+		{
+			/*
+			 * A kept process is there.  With the thread still open in it
+			 * the turn starts at once; otherwise it is resumed first, as
+			 * in a new process.
+			 */
+			JsonArray *loaded = ai_json_get_array(result, "data");
+			const gchar *wanted = ai_cli_client_get_session_id(AI_CLI_CLIENT(self));
+			guint i;
+
+			for (i = 0; loaded != NULL && i < json_array_get_length(loaded); i++)
+				if (wanted != NULL &&
+				    g_strcmp0(ai_json_array_get_string(loaded, i, NULL), wanted) == 0)
+				{
+					codex_start_turn(channel, rpc, wanted);
+					return TRUE;
+				}
+			{
+				g_autofree gchar *thread = codex_rpc_request_line(CODEX_RPC_THREAD,
+					rpc->thread_method, rpc->thread_params);
+
+				ai_cli_steer_channel_write(channel, thread);
+			}
+			return TRUE;
+		}
+
 		case CODEX_RPC_INITIALIZE:
 		{
 			g_autofree gchar *initialized = NULL;
@@ -2867,7 +3764,6 @@ codex_handle_response(AiCodexCliClient *self, AiCliSteerChannel *channel,
 		case CODEX_RPC_THREAD:
 		{
 			const gchar *thread_id;
-			g_autofree gchar *turn = NULL;
 
 			if (failure != NULL)
 			{
@@ -2882,14 +3778,9 @@ codex_handle_response(AiCodexCliClient *self, AiCliSteerChannel *channel,
 				                    "codex app-server answered the thread request without a thread id");
 				return FALSE;
 			}
-			g_free(rpc->thread_id);
-			rpc->thread_id = g_strdup(thread_id);
 			if (rpc->persist)
 				ai_cli_client_set_session_id(AI_CLI_CLIENT(self), thread_id);
-			json_object_set_string_member(json_node_get_object(rpc->turn_params),
-			                              "threadId", thread_id);
-			turn = codex_rpc_request_line(CODEX_RPC_TURN, "turn/start", rpc->turn_params);
-			ai_cli_steer_channel_write(channel, turn);
+			codex_start_turn(channel, rpc, thread_id);
 			return TRUE;
 		}
 
@@ -2905,6 +3796,8 @@ codex_handle_response(AiCodexCliClient *self, AiCliSteerChannel *channel,
 			turn_id = ai_json_get_string(ai_json_get_object(result, "turn"), "id", NULL);
 			if (turn_id != NULL && rpc->turn_id == NULL)
 				rpc->turn_id = g_strdup(turn_id);
+			/* What the process says from here on is this turn's. */
+			ai_cli_stream_prompt_taken();
 			return TRUE;
 		}
 
@@ -2924,6 +3817,8 @@ codex_rpc_usage(CodexRpc *rpc, AiResponse *response)
 		(gint)CLAMP(rpc->input_tokens, 0, G_MAXINT),
 		(gint)CLAMP(rpc->output_tokens, 0, G_MAXINT));
 
+	if (rpc->context_tokens > 0)
+		ai_usage_set_context(usage, rpc->context_tokens, rpc->context_window);
 	ai_response_set_usage(response, usage);
 	ai_response_set_cost_micros(response, rpc->cost_unknown ? -1 : rpc->cost_micros);
 }
@@ -2953,6 +3848,15 @@ codex_turn_completed(AiCodexCliClient *self, AiCliSteerChannel *channel, CodexRp
 	const gchar *status = ai_json_get_string(turn, "status", "");
 
 	rpc->turn_done = TRUE;
+	/*
+	 * Kept only from a turn that ended properly with nothing of it still
+	 * running: a command left behind, or a subagent, would go on talking
+	 * to nobody.
+	 */
+	if (g_str_equal(status, "completed") && g_hash_table_size(rpc->items) == 0)
+		ai_cli_stream_turn_over(TRUE);
+	else
+		ai_cli_stream_release_process();
 	ai_cli_steer_channel_settle(channel);
 
 	if (rpc->have_usage)
@@ -2980,6 +3884,47 @@ codex_turn_completed(AiCodexCliClient *self, AiCliSteerChannel *channel, CodexRp
 	return FALSE;
 }
 
+/* What a request about an item will name only by its id. */
+static void
+codex_track_item(CodexRpc *rpc, const gchar *method, JsonObject *params)
+{
+	JsonNode *item = ai_json_get_node(params, "item");
+	const gchar *id = ai_json_get_string(ai_json_get_object(params, "item"), "id", NULL);
+
+	if (id == NULL)
+		return;
+	if (g_str_equal(method, "item/completed"))
+		g_hash_table_remove(rpc->items, id);
+	else if (g_str_equal(method, "item/started") &&
+	         g_hash_table_size(rpc->items) < CODEX_ITEMS_MAX)
+		g_hash_table_replace(rpc->items, g_strdup(id), json_node_copy(item));
+}
+
+/* The checklist codex keeps (its update_plan tool), whole each time. */
+static void
+codex_plan_updated(JsonObject *params, GPtrArray *events)
+{
+	JsonArray *steps = ai_json_get_array(params, "plan");
+	g_autofree gchar *id = g_strdup_printf("codex-steps-%s",
+		ai_json_get_string(params, "turnId", ""));
+	g_autoptr(AiPlan) plan = ai_plan_new(id,
+		ai_json_get_string(params, "explanation", NULL), FALSE);
+	guint i;
+
+	for (i = 0; steps != NULL && i < json_array_get_length(steps); i++)
+	{
+		JsonObject *step = ai_json_array_get_object(steps, i);
+		const gchar *status = ai_json_get_string(step, "status", "pending");
+
+		ai_plan_add_step(plan, ai_json_get_string(step, "step", NULL),
+			g_str_equal(status, "completed") ? AI_PLAN_STEP_COMPLETED
+			: g_str_equal(status, "inProgress") ? AI_PLAN_STEP_IN_PROGRESS
+			: AI_PLAN_STEP_PENDING);
+	}
+	if (ai_plan_get_n_steps(plan) > 0)
+		g_ptr_array_add(events, ai_event_new_plan_proposed(plan));
+}
+
 /*
  * codex_handle_notification:
  *
@@ -2998,6 +3943,9 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 	const gchar *method = ai_json_get_string(obj, "method", "");
 	JsonObject *params = ai_json_get_object(obj, "params");
 	const gchar *turn_id = ai_json_get_string(params, "turnId", NULL);
+
+	/* Before the filter: a subagent's requests are shown too. */
+	codex_track_item(rpc, method, params);
 
 	if (turn_id != NULL && rpc->turn_id != NULL && g_strcmp0(turn_id, rpc->turn_id) != 0)
 		return TRUE;
@@ -3029,6 +3977,27 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 			g_ptr_array_add(events, ai_event_new_text_delta(delta));
 		else
 			g_ptr_array_add(events, ai_event_new_thinking_delta(delta));
+	}
+	else if (g_str_equal(method, "item/commandExecution/outputDelta") ||
+	         g_str_equal(method, "item/fileChange/outputDelta"))
+	{
+		const gchar *delta = ai_json_get_string(params, "delta", NULL);
+		const gchar *item_id = ai_json_get_string(params, "itemId", NULL);
+
+		if (delta != NULL && *delta != '\0' && item_id != NULL)
+			g_ptr_array_add(events, ai_event_new_tool_output_delta(item_id, delta, NULL));
+	}
+	else if (g_str_equal(method, "turn/plan/updated"))
+	{
+		codex_plan_updated(params, events);
+	}
+	else if (g_str_equal(method, "serverRequest/resolved"))
+	{
+		/* Answered elsewhere, or no longer needed: take the question down. */
+		JsonNode *request = ai_json_get_node(params, "requestId");
+		g_autofree gchar *key = request != NULL ? json_to_string(request, FALSE) : NULL;
+
+		ai_cli_steer_channel_retract(channel, key);
 	}
 	else if (g_str_equal(method, "item/started") || g_str_equal(method, "item/completed"))
 	{
@@ -3070,6 +4039,11 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 			                                (gint)input, (gint)cached, (gint)output, TRUE);
 
 			rpc->have_usage = TRUE;
+			/* One response's own counts, so what the context holds now.
+			 * ThreadTokenUsage, codex-rs/app-server-protocol. */
+			rpc->context_tokens = input + output;
+			rpc->context_window = ai_json_get_int(
+				ai_json_get_object(params, "tokenUsage"), "modelContextWindow", 0);
 			rpc->input_tokens += input;
 			rpc->output_tokens += output;
 			if (cost < 0)
@@ -3118,8 +4092,44 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 			return TRUE;
 		return codex_turn_completed(self, channel, rpc, turn, response, events, error);
 	}
-	/* Everything else (plans, diffs, hooks, MCP startup, ...) is not an event. */
+	/* Everything else (diffs, hooks, MCP startup, ...) is not an event. */
 	return TRUE;
+}
+
+/*
+ * codex_kept_answered:
+ *
+ * A line from a process kept from the last turn, before it has answered
+ * this turn's first request.  Whatever it says is left over from then; a
+ * request among it is refused, so it does not wait for ever.  The plan
+ * stays in pending_rpc meanwhile, where a fresh start would look for it.
+ *
+ * Returns: %TRUE when this is the answer
+ */
+static gboolean
+codex_kept_answered(AiCliSteerChannel *channel, const gchar *line)
+{
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *refusal = NULL;
+	JsonObject *obj;
+	JsonNode *id;
+
+	if (!json_parser_load_from_data(parser, line, -1, NULL) ||
+	    (obj = ai_json_root_object(parser)) == NULL)
+		return FALSE;
+	id = ai_json_get_node(obj, "id");
+	if (id == NULL)
+		return FALSE;
+	if (ai_json_get_string(obj, "method", NULL) == NULL)
+	{
+		if (ai_json_get_int(obj, "id", -1) != CODEX_RPC_WARM)
+			return FALSE;
+		ai_cli_stream_prompt_taken();
+		return TRUE;
+	}
+	refusal = codex_rpc_error_line(id, -32600, "that turn is over");
+	ai_cli_steer_channel_write(channel, refusal);
+	return FALSE;
 }
 
 /*
@@ -3155,6 +4165,9 @@ parse_app_server_line(AiCodexCliClient *self, const gchar *line,
 		return FALSE;
 	}
 	rpc = ai_cli_steer_channel_get_data(channel);
+	if (rpc == NULL && ai_cli_stream_is_stale() &&
+	    !codex_kept_answered(channel, line))
+		return TRUE;
 	if (rpc == NULL)
 	{
 		rpc = g_steal_pointer(&self->pending_rpc);
@@ -3352,6 +4365,26 @@ codex_chat_sync(AiCliClient *client, GList *messages, GCancellable *cancellable,
 	return run.response;
 }
 
+/* exec never asks and never reviews: it runs or it refuses. */
+static const gchar *
+codex_mode_check(AiCliClient *client, AiPermissionMode mode)
+{
+	if (mode == AI_PERMISSION_MODE_AUTO &&
+	    !codex_uses_app_server(AI_CODEX_CLI_CLIENT(client)))
+		return "codex reviews its own requests only with transport=app-server.";
+	return NULL;
+}
+
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow codex_cli_modes[] = {
+	{ AI_PERMISSION_MODE_SUPERVISED, FALSE, "sandbox", "read-only" },
+	{ AI_PERMISSION_MODE_ACCEPT_EDITS, FALSE, "sandbox", "workspace-write" },
+	{ AI_PERMISSION_MODE_AUTO, FALSE, "sandbox", "workspace-write" },
+	{ AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+	{ AI_PERMISSION_MODE_PLAN, FALSE, "sandbox", "read-only" },
+	{ AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
 {
@@ -3368,6 +4401,8 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
     cli->endpoint_kinds = endpoint_kinds;
     cli->config_dir_env = codex_config_dir_env;
     ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "codex", codex_limit_patterns);
+    ai_cli_client_class_set_modes(cli, codex_cli_modes, codex_mode_check,
+    	NULL);
     cli->get_executable_path = get_executable;
     cli->build_argv = build_argv;
     /*
@@ -3460,6 +4495,36 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
         "Wait for app-server's answer to turn/steer, in milliseconds (0 = until the run ends)",
         0, G_MAXUINT, CODEX_STEER_TIMEOUT_MS_DEFAULT,
         G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+    /**
+     * AiCodexCliClient:keep-process:
+     *
+     * Whether app-server stays running between turns, so the next one does
+     * not wait for it to start.  The next turn uses it while the model,
+     * sandbox, permissions, directory, environment and MCP servers are the
+     * same and #AiCliClient:session-id is the thread it has open; anything
+     * else, and a turn that failed, was cancelled or left something
+     * running, starts a new one.  The kept process is asked whether it is
+     * still there before the prompt is sent, so no turn is ever begun
+     * twice.  Needs #AiCliClient:session-persistence and the app-server
+     * transport.  Off by default.
+     *
+     * Since: 0.33.0
+     */
+    properties[PROP_KEEP_PROCESS] = g_param_spec_boolean("keep-process", "Keep Process",
+        "Keep app-server running between turns", FALSE,
+        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+    /**
+     * AiCodexCliClient:keep-process-idle-ms:
+     *
+     * How long a kept app-server waits for another turn, in milliseconds;
+     * 0 is no limit.
+     *
+     * Since: 0.33.0
+     */
+    properties[PROP_KEEP_PROCESS_IDLE_MS] = g_param_spec_uint("keep-process-idle-ms",
+        "Keep Process Idle (ms)", "How long a kept app-server waits for another turn",
+        0, G_MAXINT, CODEX_KEEP_PROCESS_IDLE_MS,
+        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
     g_object_class_install_properties(object_class, N_PROPS, properties);
 }
 
@@ -3468,6 +4533,7 @@ ai_codex_cli_client_init(AiCodexCliClient *self)
 {
     ai_cli_client_set_model(AI_CLI_CLIENT(self), AI_CODEX_CLI_DEFAULT_MODEL);
     self->steer_timeout_ms = CODEX_STEER_TIMEOUT_MS_DEFAULT;
+    self->keep_process_idle_ms = CODEX_KEEP_PROCESS_IDLE_MS;
     codex_set_transport(self, AI_CODEX_CLI_TRANSPORT_EXEC);
 }
 

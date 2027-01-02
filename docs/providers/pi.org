@@ -1,0 +1,51 @@
+#+title: Pi
+#+description: AiPiClient, the wrapper around the pi coding agent
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What it is
+=AiPiClient= runs the [[https://pi.dev][Pi]] coding agent (=pi=, MIT) headless: =pi --mode json= takes one prompt, writes one JSON event per line and exits. Select it with =pi=. Pi runs the models of many services; you sign in to those with Pi itself (=pi=, then =/login=) or with the service's own API key variable.
+
+#+begin_src sh
+ai -p pi "Explain this project"
+ai -p pi -m anthropic/claude-sonnet-5-6 --set effort-level=high "Fix the failing test"
+ai -p pi --set tools=read,grep,find,ls "Review src/"        # read-only
+#+end_src
+
+Since 0.33.0. Written from Pi's documentation (=docs/json.md=, =docs/session-format.md=, =pi --help=) and checked end to end with pi 0.73.1 against a loopback stand-in for a model server: a turn, a tool call, resume, fork and tools off.
+
+* Three things to know
+- *The exit status says nothing.* In JSON mode a refused request exits 0; the failure is =stopReason: "error"= with an =errorMessage= on the assistant message. ai-glib reads that.
+- *An errored message is not the end.* Pi retries an overloaded service by itself and says so (=auto_retry_start=) after it has reported the failed attempt as ended. The outcome is decided when the output ends, and each retry is a status event.
+- *Pi asks for no permission.* Every tool that is enabled runs. There is no =skip-permissions= property; take tools away with =tools= or =tools-disabled=.
+
+* Properties
+| Property | Flag | Meaning |
+|----------+------+---------|
+| =model= (inherited) | =--model= | =provider/id=, or =default= (the default) to use Pi's own setting |
+| =effort-level= (inherited) | =--thinking= | =low= to =xhigh=; =max= becomes =xhigh= |
+| =model-provider= | =--provider= | the service, when =model= does not name it |
+| =tools= | =--tools= | the only tools allowed, comma-separated |
+| =skills=, =no-skills= | =--skill=, =--no-skills= | extra skill paths; no discovery |
+| =extensions=, =no-extensions= | =--extension=, =--no-extensions= | extra extension files; no discovery |
+| =no-context-files= | =--no-context-files= | do not read =AGENTS.md= or =CLAUDE.md= |
+| =session-dir= | =--session-dir= | where sessions are kept |
+| =continue-session= | =--continue= | the newest session of the directory; a =session-id= wins |
+| =offline= | =--offline= | no update checks at startup; model calls still go out |
+
+- *Prompt:* on stdin, so a long conversation never meets the limit on one argument and never shows in =ps=.
+- *System prompt:* appended to Pi's own with =--append-system-prompt=, always through a private temporary file. It goes on every turn: Pi does not store it with the session.
+- *Sessions:* =--session <id>=, =--no-session= without persistence. =fork-session= becomes =--fork <id>= and needs an id: Pi refuses =--fork= with =--continue=, so that combination fails instead of appending to the original.
+- *Accounts:* =ai_cli_client_set_config_dir()= sets =PI_CODING_AGENT_DIR=.
+- *Executable:* =PI_PATH=, else =pi= on =PATH=.
+
+* What it cannot do
+- No MCP: Pi has no MCP client, so a tool endpoint is delivered as environment variables only and =confine-tools= is refused.
+- No steering, though Pi's =--mode rpc= has a =steer= command. That would be a second transport.
+- Images are not sent: JSON mode takes them as =@file= arguments only.
+
+* Tests
+=tests/test-pi-client.c=: the command line, the events (also malformed ones, with criticals fatal), and a stub =pi= that records its stdin, arguments and system prompt file.

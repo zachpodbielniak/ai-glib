@@ -572,7 +572,7 @@ def main():
     # say what it carried.
     assert (AiGlib.NativeSession.kind_for_provider("claude-code")
             == AiGlib.NativeSessionKind.JSONL)
-    assert (AiGlib.NativeSession.kind_for_provider("opencode")
+    assert (AiGlib.NativeSession.kind_for_provider("no-such-provider")
             == AiGlib.NativeSessionKind.UNSUPPORTED)
 
     with tempfile.TemporaryDirectory() as box:
@@ -719,6 +719,153 @@ def main():
     assert verdict.get_string_member("status") == "healthy"
     job.set_output(None)
     assert job.get_output() is None
+
+    # The model catalog, its boxed entries and its tri-state answers.
+    catalog = AiGlib.ModelCatalog(installed_file=None, admin_file=None,
+                                  user_file=None, cache_file=None)
+    assert catalog.add_data("models:\n  - id: mine\n    providers: [ollama]\n"
+                            "    context-window: 4096\n", -1)
+    mine = catalog.lookup("ollama", "mine")
+    assert mine.get_context_window() == 4096
+    assert mine.get_listed() == AiGlib.TriState.UNSET
+    assert mine.takes_input("image") == AiGlib.TriState.UNSET
+    assert catalog.lookup("ollama", "nobody") is None
+    opus = [m for m in catalog.list("claude-code", False) if "opus" in (m.get_aliases() or [])]
+    assert len(opus) == 1 and "max" in opus[0].get_efforts()
+    assert catalog.get_context_window("claude-code", "opus") == opus[0].get_context_window()
+
+    # ACP presets are provider names; a registry document becomes presets.
+    agent = AiGlib.provider_factory_new_with_model("fx", "m", None, None)
+    assert AiGlib.provider_factory_dup_name(agent) == "fx"
+    assert agent.dup_argv() == ["fx", "acp", "--model", "m"]
+    found = AiGlib.acp_registry_parse(json.dumps({"agents": [
+        {"id": "boxed", "name": "Boxed", "distribution": {"uvx": {"package": "boxed"}}}]}), -1)
+    assert [p.get_id() for p in found] == ["boxed"]
+    assert AiGlib.acp_presets_register(found[0])
+    assert "boxed" in AiGlib.provider_factory_list_names()
+    assert AiGlib.acp_presets_unregister("boxed")
+
+    # A health check, awaited on the loop, and a setup plan fed with it.
+    missing = AiGlib.PiClient(executable_path=os.path.join(gi_home.name, "no-pi"))
+    loop = GLib.MainLoop()
+    answers = []
+    def checked(_source, result):
+        answers.append(AiGlib.ProviderHealth.check_finish(result))
+        loop.quit()
+    AiGlib.ProviderHealth.check_async(missing, 1000, None, checked)
+    loop.run()
+    health = answers[0]
+    assert health.get_state() == AiGlib.HealthState.ERROR
+    assert health.get_installed() == AiGlib.TriState.FALSE
+    assert health.get_fix_command()
+    plan = AiGlib.SetupPlan.new(catalog)
+    plan.set_health(answers)
+    choices = plan.list_choices(AiGlib.SetupStep.PROVIDER)
+    assert [c.get_value() for c in choices] == ["pi"]
+    assert plan.choose(AiGlib.SetupStep.PROVIDER, "pi")
+    assert "Provider: pi" in plan.dup_summary()
+
+    # Keys: what Emacs drives the keymap, the minibuffer and the named
+    # actions with. Callbacks in both directions, lists of boxed values.
+    assert AiGlib.key_name("x", None, AiGlib.KeyModifiers.CTRL) == "C-x"
+    assert AiGlib.key_sequence_normalize("C-S-p") == "C-P"
+    assert AiGlib.key_sequence_describe("C-x C-f") == "Ctrl+X Ctrl+F"
+    matched, score, positions = AiGlib.fuzzy_match("ss", "switch-session")
+    assert matched and score > 0 and list(positions) == [0, 7]
+    assert "switch-session" in AiGlib.action_list_names()
+    assert AiGlib.action_from_slash("/model") == "switch-model"
+
+    keymap = AiGlib.Keymap.new(AiGlib.KeymapProfile.DOOM, AiGlib.KeymapFrontend.TERMINAL)
+    assert keymap.feed("C-x", True) == (AiGlib.KeyResult.PENDING, None)
+    hints = {h.get_key(): h.get_action() for h in keymap.dup_continuations(True)}
+    assert hints["C-f"] == "find-file"
+    assert keymap.feed("C-f", True) == (AiGlib.KeyResult.ACTION, "find-file")
+    assert keymap.set_user_bindings(["C-c t = next-theme", "nonsense"]) == \
+        ["expected SEQUENCE = ACTION: nonsense"]
+    assert keymap.where_is("find-file") == "C-x C-f"
+    assert keymap.dup_conflicts() == []
+
+    minibuffer = AiGlib.Minibuffer.new()
+    answers: list[tuple] = []
+    previews: list[str | None] = []
+
+    def on_done(value, candidate):
+        answers.append((value, candidate.get_label() if candidate else None,
+                        [c.get_value() for c in minibuffer.dup_answers()]))
+
+    def press(*pressed: str) -> None:
+        for one in pressed:
+            assert minibuffer.handle_key(one)
+
+    themes = [AiGlib.Candidate.new(AiGlib.CandidateKind.SETTING, name, None, name.lower())
+              for name in ("Nord", "Dracula", "Latte")]
+    minibuffer.read("themes", "Theme:", None, themes, True, on_done)
+    minibuffer.set_preview_func(lambda c: previews.append(c.get_value() if c else None))
+    press("Down")
+    assert minibuffer.get_match(minibuffer.get_selected()).get_label() == "Dracula"
+    press("C-g")
+    assert previews == ["dracula", None]
+    assert answers == [(None, None, [])]
+    minibuffer.read("themes", "Theme:", None, themes, True, on_done)
+    minibuffer.set_multiple(True)
+    press("C-SPC", "C-SPC", "RET")
+    assert answers[-1] == ("nord", "Nord", ["nord", "dracula"])
+    press_types = lambda text: [press(c) for c in text]
+    minibuffer.read("themes", "Theme:", None, themes, True, on_done)
+    press_types("lat")
+    assert list(minibuffer.dup_match_positions(0, False)) == [0, 1, 2]
+    press("RET")
+    assert minibuffer.dup_history("themes") == ["Latte", "Nord"]
+
+    # Candidates computed from the input, in Python, with the query it
+    # should be matched by.
+    def complete(text):
+        return ([AiGlib.Candidate.new(AiGlib.CandidateKind.PLAIN, text.upper() + n, None, None)
+                 for n in "12"], "")
+
+    minibuffer.read(None, "Echo:", None, None, False, on_done)
+    minibuffer.set_completer(complete)
+    press_types("ab")
+    assert minibuffer.get_n_matches() == 2
+    press("Down", "RET")
+    assert answers[-1][0] == "AB2"
+    # or handed over when they arrive
+    minibuffer.read(None, "Later:", None, None, False, on_done)
+    minibuffer.set_candidates(themes, "")
+    assert minibuffer.get_n_matches() == 3
+    minibuffer.cancel()
+
+    steps: list[tuple[str, int]] = []
+    minibuffer.read_search("find", "Search:", None, on_done)
+    minibuffer.set_search_func(lambda text, way: steps.append((text, way)))
+    press("a", "C-s", "RET")
+    assert steps == [("a", 0), ("a", 1)]
+
+    actions = AiGlib.Actions.new(minibuffer, keymap)
+    ran: list[tuple] = []
+    actions.register("find-file", None, None, lambda a, argument: ran.append(("find-file", argument)))
+    actions.register("stop", None, None, lambda a, argument: ran.append(("stop", argument)))
+    actions.set_enabled_func(lambda a, name: "Nothing is running" if name == "stop" else None)
+    for one in ("C-x", "C-f"):
+        assert actions.handle_key(one, True)
+    assert not actions.handle_key("a", True)
+    assert actions.run("find-file notes.org")
+    assert not actions.run("stop")
+    assert minibuffer.get_message() == "Nothing is running"
+    assert actions.is_enabled("stop") == (False, "Nothing is running")
+    assert ran == [("find-file", None), ("find-file", "notes.org")]
+    assert "git-push" in actions.dup_missing()
+    by_name = {c.get_value(): c for c in actions.list()}
+    assert by_name["find-file"].get_detail() == "Attach a file (C-x C-f)"
+    assert by_name["stop"].get_disabled_reason() == "Nothing is running"
+
+    config = AiGlib.Config.new_empty()
+    config.props.keymap = "vim"
+    config.props.bindings = ["normal: g h = help"]
+    assert config.get_keymap("ai-tui") == "vim"
+    assert config.dup_bindings("ai-tui") == ["normal: g h = help"]
+    assert AiGlib.Keymap.new_from_config(config, None, AiGlib.KeymapFrontend.DESKTOP) \
+        .lookup(AiGlib.KeymapState.NORMAL, "g h") == "help"
 
     print("PASS: all GI binding smoke checks succeeded")
     print(f"  PyGObject {gi.__version__}, AiGlib 1.0 loaded from"

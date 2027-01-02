@@ -36,6 +36,11 @@ void     ai_view_block_set_complete (AiViewBlock *self, gboolean complete);
 AiRenderedText *ai_view_block_render      (AiViewBlock *self, guint width);
 gchar          *ai_view_block_render_text (AiViewBlock *self, guint width);
 
+/* Microseconds since 1970, or 0 for unknown; set them after _set_complete(). */
+gint64 ai_view_block_get_created_at  (AiViewBlock *self);
+gint64 ai_view_block_get_finished_at (AiViewBlock *self);
+void   ai_view_block_set_times       (AiViewBlock *self, gint64 created_at, gint64 finished_at);
+
 /* For a subclass, after mutating: drops the cache and emits ::changed. */
 void ai_view_block_changed (AiViewBlock *self);
 #+end_src
@@ -74,7 +79,14 @@ Assistant prose, grown one delta at a time.
 AiViewBlock *ai_view_text_block_new    (void);
 void         ai_view_text_block_append (AiViewTextBlock *self, const gchar *text);
 const gchar *ai_view_text_block_get_text (AiViewTextBlock *self);
+
+void            ai_view_text_block_set_semantic_highlight (gboolean enabled);
+AiRenderedText *ai_view_text_block_render_part (AiViewTextBlock *self, AiMarkupDoc *doc,
+                                                guint index_);
+guint           ai_view_text_block_get_colours (AiViewTextBlock *self);
 #+end_src
+
+=render_part()= is =ai_markup_doc_render_block()= with the colours of a language server, for a frontend that puts the parts of an answer into widgets. =get_colours()= says with another number that they are others; =::changed= says when.
 
 *** AiViewThinkingBlock
 Reasoning. Collapsed by default --- it is worth having available and rarely

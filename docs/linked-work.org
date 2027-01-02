@@ -52,6 +52,8 @@ as though they were current.
 | =github.com/.../issues/N= or =pull/N= | =gh issue/pr view --json= | Description and comments |
 | Forgejo/Gitea =.../issues/N= or =pulls/N= | =tea api= | Issue/PR plus issue-comments endpoint |
 | GitLab =.../-/issues/N= or =.../-/merge_requests/N= | =glab api --hostname= | Description and notes |
+| Jira =https://SITE/browse/PROJ-12= | =JIRA_URL=, which must be that site, =JIRA_EMAIL=, =JIRA_API_TOKEN= | Description and comments |
+| Linear =https://linear.app/TEAM/issue/ENG-5= | =LINEAR_API_KEY= | Description and comments |
 
 The connectors use their existing authentication. =tea= requires exactly one
 configured login matching scheme, host and port; ai-glib never chooses an

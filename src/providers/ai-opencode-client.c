@@ -1805,6 +1805,13 @@ static const AiCliLimitPattern opencode_limit_patterns[] = {
     { 0, NULL }
 };
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow opencode_modes[] = {
+    { AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+    { AI_PERMISSION_MODE_PLAN, FALSE, "agent", "plan" },
+    { AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_opencode_client_class_init(AiOpenCodeClientClass *klass)
 {
@@ -1816,6 +1823,8 @@ ai_opencode_client_class_init(AiOpenCodeClientClass *klass)
     object_class->set_property = ai_opencode_client_set_property;
 
     /* Override virtual methods */
+    ai_cli_client_class_set_modes(cli_class, opencode_modes, NULL,
+        "opencode takes its permissions from its own configuration, which allows most things by default, and has no option for this.");
     cli_class->get_executable_path = ai_opencode_client_get_executable_path;
     ai_cli_limit_register(G_TYPE_FROM_CLASS(klass), "opencode", opencode_limit_patterns);
     cli_class->endpoint_applied = ai_opencode_client_endpoint_applied;

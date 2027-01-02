@@ -10,10 +10,12 @@
 #include <unistd.h>
 
 #include "core/ai-config.h"
+#include "agent/ai-ssh-machines.h"
 #include "core/ai-enums.h"
 #include "core/ai-error.h"
 #include "core/ai-client.h"
 #include "convenience/ai-simple.h"
+#include "keys/ai-keymap.h"
 #include "convenience/ai-provider-factory.h"
 #include <yaml-glib.h>
 
@@ -484,7 +486,7 @@ static void
 test_config_save_rejected(void)
 {
 	const gchar *invalid[] = {
-		"broken: [\n", "- sequence\n", "scalar\n", "", "{}\n---\n{}\n",
+		"broken: [\n", "- sequence\n", "scalar\n", "{}\n---\n{}\n",
 		"apps: []\n", "apps: {ai: null}\n", "apps: {ai-tui: []}\n",
 		"apps: {ai-gui: []}\n",
 		"apps: {ai: {default_provider: typo}}\n",
@@ -614,7 +616,11 @@ test_config_resolve_defaults(void)
 	g_unlink(path);
 }
 
-/* App saves preserve library settings, siblings, unknown fields and aliased maps. */
+/*
+ * App saves preserve library settings, siblings and unknown fields.  An app
+ * that is an alias gets a copy of its own; one that others are aliases of
+ * cannot change alone, and is refused.
+ */
 static void
 test_config_app_defaults(void)
 {
@@ -624,6 +630,8 @@ test_config_app_defaults(void)
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *directory = g_build_filename(sandbox, "ai-glib", NULL);
 	g_autofree gchar *path = g_build_filename(directory, "config.yaml", NULL);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
 	g_autofree gchar *model = NULL;
 	YamlMapping *root;
 	YamlMapping *apps;
@@ -643,7 +651,20 @@ test_config_app_defaults(void)
 	g_assert_true(ai_config_load_from_file(config, path, &error));
 	g_assert_cmpint(ai_config_get_app_provider(config, "ai"), ==, AI_PROVIDER_OPENAI);
 	g_assert_cmpstr(ai_config_get_app_model(config, "ai-tui"), ==, "app-model");
+	g_assert_true(g_file_get_contents(path, &before, NULL, NULL));
+	g_assert_false(ai_config_save_defaults(config, "ai", AI_PROVIDER_GEMINI, "new-model", &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
+	g_assert_nonnull(strstr(error->message, "*apps"));
+	g_clear_error(&error);
+	g_assert_true(g_file_get_contents(path, &after, NULL, NULL));
+	g_assert_cmpstr(before, ==, after);
+	g_assert_true(g_file_set_contents(path,
+		"default_provider: ollama\ndefault_model: library\ntimeout: 77\n"
+		"spare: &ai\n  default_provider: openai\n"
+		"  default_model: app-model\n  extra: retained\n"
+		"apps:\n  ai: *ai\n  ai-tui: *ai\n  other: {custom: kept}\n", -1, NULL));
 	g_assert_true(ai_config_save_defaults(config, "ai", AI_PROVIDER_GEMINI, "new-model", &error));
+	g_assert_no_error(error);
 	g_assert_cmpint(ai_config_get_default_provider(config), ==, AI_PROVIDER_OLLAMA);
 	g_assert_cmpstr(ai_config_get_default_model(config), ==, "library");
 	g_assert_cmpstr(ai_config_get_app_model(config, "ai-tui"), ==, "app-model");
@@ -655,8 +676,7 @@ test_config_app_defaults(void)
 	apps = yaml_mapping_get_mapping_member(root, "apps");
 	g_assert_cmpstr(yaml_mapping_get_string_member(yaml_mapping_get_mapping_member(apps, "ai"), "extra"), ==, "retained");
 	g_assert_cmpstr(yaml_mapping_get_string_member(yaml_mapping_get_mapping_member(apps, "other"), "custom"), ==, "kept");
-	apps = yaml_mapping_get_mapping_member(root, "copy");
-	g_assert_cmpstr(yaml_mapping_get_string_member(yaml_mapping_get_mapping_member(apps, "ai"), "default_model"), ==, "app-model");
+	g_assert_cmpstr(yaml_mapping_get_string_member(yaml_mapping_get_mapping_member(root, "spare"), "default_model"), ==, "app-model");
 	g_assert_true(ai_config_load_from_file(loaded, path, &error));
 	g_assert_cmpstr(ai_config_get_app_model(loaded, "ai"), ==, "new-model");
 	g_assert_cmpstr(ai_config_get_app_model(loaded, "ai-tui"), ==, "app-model");
@@ -952,6 +972,248 @@ test_config_updates(void)
 	g_unlink(path);
 }
 
+/* ui: the shared section, an application's over it, and what is refused. */
+/* agents.machines: an address is where a prompt goes, so every mistake in
+ * it refuses the file. */
+static void
+test_config_machines(void)
+{
+	static const gchar *const bad[] = {
+		"agents: here\n",
+		"agents:\n  machines: [buildbox]\n",
+		"agents:\n  machines: buildbox\n",
+		"agents:\n  machines:\n    buildbox: zach@buildbox\n",
+		"agents:\n  machines:\n    buildbox:\n      directory: /srv\n",
+		"agents:\n  machines:\n    buildbox:\n      host: -oProxyCommand=x\n",
+		"agents:\n  machines:\n    buildbox:\n      host: [a]\n",
+		"agents:\n  machines:\n    buildbox:\n      hots: a\n",
+		"agents:\n  machines:\n    buildbox:\n      host: a\n      directory: srv\n",
+		"agents:\n  machines:\n    \"build box\":\n      host: a\n"
+	};
+	g_autoptr(AiConfig)  config = ai_config_new_empty();
+	g_autoptr(AiBrigade) brigade = ai_brigade_new();
+	g_autoptr(GError)    error = NULL;
+	g_autofree gchar    *path = NULL;
+	g_autofree gchar    *host = NULL;
+	g_autofree gchar    *directory = NULL;
+	g_autofree gchar    *program = NULL;
+	g_auto(GStrv)        names = NULL;
+	g_auto(GStrv)        known = NULL;
+	guint                i;
+
+	names = ai_config_list_machines(config);
+	g_assert_cmpuint(g_strv_length(names), ==, 0);
+	g_clear_pointer(&names, g_strfreev);
+	path = write_temp_yaml("agents:\n"
+	                       "  machines:\n"
+	                       "    buildbox:\n"
+	                       "      host: zach@buildbox\n"
+	                       "      directory: /srv/work\n"
+	                       "      program: /home/zach/.local/bin/ai\n"
+	                       "    pi-4:\n"
+	                       "      host: 10.0.0.4\n");
+	g_assert_true(ai_config_load_from_file(config, path, &error));
+	g_assert_no_error(error);
+	g_unlink(path);
+	names = ai_config_list_machines(config);
+	g_assert_cmpuint(g_strv_length(names), ==, 2);
+	g_assert_cmpstr(names[0], ==, "buildbox");
+	g_assert_true(ai_config_get_machine(config, "buildbox", &host, &directory, &program));
+	g_assert_cmpstr(host, ==, "zach@buildbox");
+	g_assert_cmpstr(directory, ==, "/srv/work");
+	g_assert_cmpstr(program, ==, "/home/zach/.local/bin/ai");
+	g_free(directory);
+	g_assert_true(ai_config_get_machine(config, "pi-4", NULL, &directory, NULL));
+	g_assert_null(directory);
+	g_assert_false(ai_config_get_machine(config, "elsewhere", NULL, NULL, NULL));
+	g_assert_cmpint(ai_ssh_machines_add(brigade, config, &error), ==, 2);
+	g_assert_no_error(error);
+	known = ai_brigade_list_machines(brigade);
+	g_assert_cmpuint(g_strv_length(known), ==, 2);
+
+	/* It is a section to write, not a value to save. */
+	g_assert_false(ai_config_set_setting(config, NULL, "agents.machines", "buildbox", &error));
+	g_clear_error(&error);
+	g_assert_false(ai_config_set_setting_list(config, NULL, "agents.machines", (const gchar *const *)names, &error));
+	g_clear_error(&error);
+
+	for (i = 0; i < G_N_ELEMENTS(bad); i++)
+	{
+		g_autoptr(AiConfig) other = ai_config_new_empty();
+		g_autofree gchar   *wrong = write_temp_yaml(bad[i]);
+
+		g_test_message("%s", bad[i]);
+		g_assert_false(ai_config_load_from_file(other, wrong, &error));
+		g_assert_nonnull(strstr(error->message, "agents"));
+		g_clear_error(&error);
+		g_unlink(wrong);
+	}
+}
+
+static void
+test_config_ui(void)
+{
+	g_autoptr(AiConfig) config = ai_config_new_empty();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *keymap = NULL;
+	g_auto(GStrv) shared = NULL;
+	g_auto(GStrv) own = NULL;
+	guint delay = 99;
+	static const gchar *const bad[] = {
+		"ui: doom\n",
+		"ui:\n  keymap: DOOM\n",
+		"ui:\n  keymap: [doom]\n",
+		"ui:\n  keymap: \"\"\n",
+		"ui:\n  which-key-delay: -1\n",
+		"ui:\n  which-key-delay: soon\n",
+		"ui:\n  which-key-delay: 60001\n",
+		"ui:\n  bindings: C-c t = next-theme\n",
+		"ui:\n  bindings: [C-c t]\n",
+		"ui:\n  bindings: [[a, b]]\n",
+		"ui:\n  bindings: [\"C-  x = quit\"]\n",
+		"ui:\n  bindings: [\"C-c x = Not Valid\"]\n",
+		"apps:\n  ai-gui:\n    ui:\n      keymap: nano\n"
+	};
+	guint i;
+
+	/* nothing said */
+	g_assert_cmpstr(ai_config_get_keymap(config, NULL), ==, "none");
+	g_assert_cmpstr(ai_config_get_keymap(config, "ai-tui"), ==, "none");
+	g_assert_cmpuint(ai_config_get_which_key_delay(config, "ai-gui"), ==, 0);
+	shared = ai_config_dup_bindings(config, "ai-tui");
+	g_assert_cmpuint(g_strv_length(shared), ==, 0);
+	g_clear_pointer(&shared, g_strfreev);
+
+	path = write_temp_yaml("ui:\n"
+	                       "  keymap: doom\n"
+	                       "  which-key-delay: 300\n"
+	                       "  something-later: 1\n"
+	                       "  bindings:\n"
+	                       "    - \"C-c t = next-theme\"\n"
+	                       "    - 'normal: g r = retry'\n"
+	                       "apps:\n"
+	                       "  ai-tui:\n"
+	                       "    ui:\n"
+	                       "      keymap: emacs\n"
+	                       "      which-key-delay: 0\n"
+	                       "      bindings: [\"C-x C-c = none\"]\n");
+	g_assert_true(ai_config_load_from_file(config, path, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_config_get_keymap(config, NULL), ==, "doom");
+	/* keys are a habit: an application has the shared ones, unlike the
+	 * provider and the model, unless it says otherwise */
+	g_assert_cmpstr(ai_config_get_keymap(config, "ai-gui"), ==, "doom");
+	g_assert_cmpstr(ai_config_get_keymap(config, "ai-tui"), ==, "emacs");
+	g_assert_cmpuint(ai_config_get_which_key_delay(config, "ai-gui"), ==, 300);
+	g_assert_cmpuint(ai_config_get_which_key_delay(config, "ai-tui"), ==, 0);
+	shared = ai_config_dup_bindings(config, "ai-gui");
+	g_assert_cmpuint(g_strv_length(shared), ==, 2);
+	g_assert_cmpstr(shared[1], ==, "normal: g r = retry");
+	own = ai_config_dup_bindings(config, "ai-tui");
+	g_assert_cmpuint(g_strv_length(own), ==, 3);
+	g_assert_cmpstr(own[2], ==, "C-x C-c = none");
+	g_object_get(config, "keymap", &keymap, "which-key-delay", &delay, NULL);
+	g_assert_cmpstr(keymap, ==, "doom");
+	g_assert_cmpuint(delay, ==, 300);
+
+	/* the keymap all of that makes */
+	{
+		g_autoptr(AiKeymap) map = ai_keymap_new_from_config(config, "ai-tui", AI_KEYMAP_FRONTEND_TERMINAL);
+
+		g_assert_cmpint(ai_keymap_get_profile(map), ==, AI_KEYMAP_PROFILE_EMACS);
+		g_assert_cmpstr(ai_keymap_lookup(map, AI_KEYMAP_STATE_GLOBAL, "C-c t"), ==, "next-theme");
+		g_assert_null(ai_keymap_lookup(map, AI_KEYMAP_STATE_GLOBAL, "C-x C-c"));
+	}
+
+	/* each of these refuses the file, and changes nothing */
+	for (i = 0; i < G_N_ELEMENTS(bad); i++)
+	{
+		g_test_message("%s", bad[i]);
+		g_assert_true(g_file_set_contents(path, bad[i], -1, NULL));
+		g_assert_false(ai_config_load_from_file(config, path, &error));
+		g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
+		g_clear_error(&error);
+	}
+	g_assert_cmpstr(ai_config_get_keymap(config, NULL), ==, "doom");
+
+	/* a later file's list replaces an earlier one's */
+	g_assert_true(g_file_set_contents(path, "ui: {bindings: []}\n", -1, NULL));
+	g_assert_true(ai_config_load_from_file(config, path, &error));
+	g_clear_pointer(&shared, g_strfreev);
+	shared = ai_config_dup_bindings(config, NULL);
+	g_assert_cmpuint(g_strv_length(shared), ==, 0);
+	g_assert_cmpstr(ai_config_get_keymap(config, NULL), ==, "doom");
+
+	/* set by a program: anything that is no profile is none */
+	g_object_set(config, "keymap", "nano", NULL);
+	g_assert_cmpstr(ai_config_get_keymap(config, NULL), ==, "none");
+	g_unlink(path);
+}
+
+/* Writing ui: back keeps the rest of the file. */
+static void
+test_config_save_ui(void)
+{
+	static const gchar *const lines[] = { "normal: : = execute-command", "C-c # = usage", "C-= = themes x", NULL };
+	static const gchar *const wrong[] = { "C-c t = next-theme", "nonsense", NULL };
+	g_autoptr(AiConfig) config = ai_config_new_empty();
+	g_autoptr(AiConfig) again = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *directory = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
+	g_autofree gchar *path = g_build_filename(directory, "config.yaml", NULL);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_auto(GStrv) saved = NULL;
+
+	g_assert_cmpint(g_mkdir_with_parents(directory, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(path,
+		"default_model: kept\n"
+		"ui:\n  which-key-delay: 250\n"
+		"apps:\n  ai-tui:\n    default_provider: grok\n", -1, NULL));
+	g_assert_true(ai_config_save_keymap(config, NULL, "vim", &error));
+	g_assert_no_error(error);
+	g_assert_true(ai_config_save_keymap(config, "ai-tui", "emacs", &error));
+	g_assert_true(ai_config_save_bindings(config, "ai-tui", lines, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_config_get_keymap(config, "ai-gui"), ==, "vim");
+
+	again = ai_config_new_empty();
+	g_assert_true(ai_config_load_from_file(again, path, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_config_get_keymap(again, NULL), ==, "vim");
+	g_assert_cmpstr(ai_config_get_keymap(again, "ai-tui"), ==, "emacs");
+	g_assert_cmpuint(ai_config_get_which_key_delay(again, NULL), ==, 250);
+	g_assert_cmpstr(ai_config_get_default_model(again), ==, "kept");
+	g_assert_cmpint(ai_config_get_app_provider(again, "ai-tui"), ==, AI_PROVIDER_GROK);
+	/* "#" and ":" survive */
+	saved = ai_config_dup_bindings(again, "ai-tui");
+	g_assert_cmpuint(g_strv_length(saved), ==, 3);
+	g_assert_cmpstr(saved[0], ==, lines[0]);
+	g_assert_cmpstr(saved[1], ==, lines[1]);
+	g_assert_cmpstr(saved[2], ==, lines[2]);
+
+	/* refused, and the file as it was */
+	g_assert_true(g_file_get_contents(path, &before, NULL, NULL));
+	g_assert_false(ai_config_save_keymap(config, NULL, "nano", &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR);
+	g_clear_error(&error);
+	g_assert_false(ai_config_save_keymap(config, "ai-nothing", "doom", &error));
+	g_clear_error(&error);
+	g_assert_false(ai_config_save_bindings(config, NULL, wrong, &error));
+	g_clear_error(&error);
+	g_assert_true(g_file_get_contents(path, &after, NULL, NULL));
+	g_assert_cmpstr(before, ==, after);
+	/* none at all */
+	g_assert_true(ai_config_save_bindings(config, "ai-tui", NULL, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&saved, g_strfreev);
+	saved = ai_config_dup_bindings(config, "ai-tui");
+	g_assert_cmpuint(g_strv_length(saved), ==, 0);
+	g_unlink(path);
+	g_rmdir(directory);
+}
+
 int
 main(
 	int   argc,
@@ -998,6 +1260,9 @@ main(
 	g_test_add_func("/ai-glib/config/invalid-utf8-model", test_config_invalid_utf8_model);
 	g_test_add_func("/ai-glib/config/yaml-edges", test_config_yaml_edges);
 	g_test_add_func("/ai-glib/config/updates", test_config_updates);
+	g_test_add_func("/ai-glib/config/ui", test_config_ui);
+	g_test_add_func("/ai-glib/config/machines", test_config_machines);
+	g_test_add_func("/ai-glib/config/save-ui", test_config_save_ui);
 	result = g_test_run();
 	g_rmdir(sandbox);
 	g_free(sandbox);

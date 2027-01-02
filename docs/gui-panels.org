@@ -1,0 +1,94 @@
+#+title: The panels of ai-gui
+#+description: What stands at the right of the conversation: changes, files, pull requests, agents, terminals, usage and the rest
+#+authors: ai-glib contributors
+#+categories: ai-gui
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+A panel stands at the right of the conversation, in a tab. It is about the conversation with the keyboard and follows it. Each one is opened by an action, so =M-x=, the palette and a key all lead to it; =ai-gui='s own keys are in [[file:keys.org][Keys]] and the window is in [[file:gui.org][ai-gui]].
+
+[[file:screenshots/gui-panel-diff-branch-mocha-wide.png]]
+
+* What every panel has in common
+- Nothing it reads is read on the window's loop. While it reads it says what it is waiting for; when that fails it says why, and =r= reads again; when there is nothing it says what to do.
+- It works at 320 px and at 900 px. From 640 px on, details stand beside the list; below that they come in front of it, and =ESC= goes back.
+- Before files, history, a forge or money are touched, a sheet says exactly what will happen: the files, the ref and where it goes, the whole command. The same question stands in the minibuffer with /Cancel/ first, so a stray =RET= does nothing. Characters that would hide something are spelled out.
+- What a refused or failed act said stays at the top until the next one.
+
+| Key | |
+|-----+-|
+| =?= | the keys of this panel |
+| =j=, =k=, arrows, =g=, =G= | move |
+| =RET=, =ESC= | open, go back |
+| =/= | filter, where there is a list |
+| =r= | read again |
+
+* Changes of any kind
+** Changes (=diff-turn=)
+Sources are the latest turn, a turn of your choice (=t=), what is not committed, the branch and a commit: =1= to =4=, or =diff-turn 3=, =diff-branch main=, a checkpoint, a pull request. Words that changed are marked inside a line. =s= switches between one column and two; without a choice the width decides. =w= leaves out white space, =f= goes to a file, =z= closes them all, =o= opens the file at the line.
+
+=c= comments on the line, or on the lines marked with =J= and =K= or the mouse. Comments are collected: =S= puts them in the message, =P= posts them as a review of the pull request that is shown. A review applies only to the commit that was on screen. When somebody pushed since, nothing is posted, the panel says how many commits are new, and the comments stay.
+
+[[file:screenshots/gui-panel-diff-branch-light-narrow.png]]
+
+** Repository (=git-commit=)
+Every repository of the project with its branch, and its files in four parts: in conflict, staged, not staged, untracked. =SPC= stages or unstages a file, or everything of a repository; =m=, or Ctrl and a click, marks several for it. =x= discards: the sheet names each file whole and says what becomes of it, and all of it is kept as a checkpoint first. A file too large for one is not discarded. =c= commits with a message typed here or written by the model set up for texts; =p= pushes and names the ref and the remote; =R= opens a pull request, as a draft if you like. With nothing staged, a commit takes everything and says so.
+
+[[file:screenshots/gui-panel-changes-light-narrow.png]]
+
+** Pull requests and issues (=review-pr=, =issues=)
+One pull request with its description, checks, reviews and comments. =v= reviews it in the changes panel, =a= approves, =c= comments, =M= merges, =w= watches it: a check that fails or a new comment is then told. Each of these names the commit it is about. Issues are the linked ones, the open ones of the forge, and yours of Jira and Linear; =f= searches the trackers. =SPC= links one, and the description and comments of a linked issue are given to the model before each turn as somebody else's words. =w= begins work on it: here, or in a new conversation with a worktree and a branch named after it. Without a tracker the panel says which variables it needs ([[file:configuration.org][environment]]).
+
+The forge is asked through =gh=, =glab= or =tea= with the login those have; the panels never see a token.
+
+[[file:screenshots/gui-panel-pr-open-dark-narrow.png]]
+
+** Checkpoints and worktrees (=rewind-files=, =worktrees=)
+=RET= on a checkpoint shows the plan, file by file: =+= comes back, =~= is overwritten, =−= is deleted, and an equals sign means that it stays. What is there now is kept as a checkpoint first, and =u= undoes the restore. /Put the files back as before this turn/ in the menu of a turn opens its plan at once; =rewind-files 12= that of a checkpoint by its number. Worktrees says what is in each, what cleaning up would take and why it keeps the others.
+
+* Files (=open-file=)
+The project's tree with what git says about each file; =/= finds one by part of its name. A file opens in an editor (GtkSourceView when it was there at build time), an image as an image, Markdown as a page with =p=. =C-s= saves. When the file changed on disk since it was read, nothing is written until you have said which of the two to keep. =a= attaches, =q= quotes the marked lines, =e= opens another editor.
+
+=c=, or =M-c= while you type, comments on the marked lines. Comments are listed below the files, follow their lines while you edit, and are there again the next time; =S= puts them in the message, as those on a diff.
+
+Nothing outside the project is written. A symbolic link that leads out of it is shown, read-only.
+
+[[file:screenshots/gui-panel-files-light-wide.png]]
+
+* Agents (=agents=, =open-agent=, =fan-out=)
+Agents lists those of this conversation. One agent shows its transcript as it grows, what it asks, and a line to write to it; =d= shows what it changed, =K= keeps its work. Comparison asks several models the same thing, each in a worktree of its own, and keeps one: its changes come into your files uncommitted. Either can run on a machine you named under =agents.machines= ([[file:configuration.org][configuration]]): the list has each as =PROVIDER/MODEL on NAME=, and the question before it starts says that the prompt is sent there and that it works in that machine's files with its permissions.
+
+[[file:screenshots/gui-panel-fanout-light-wide.png]]
+
+* Programs
+** Terminal (=terminal=)
+A shell in the project's folder with the colours of the theme, as many as you want. =Ctrl+Shift+C= and =Ctrl+Shift+V= copy and paste, =Ctrl+Shift+E= puts the selection in the message. It needs VTE at build time; without it the panel says so.
+
+** Project scripts and dev servers (=project-scripts=, =dev-servers=)
+Scripts come from the repository's =.ai-glib.yaml=. One runs after you have seen and allowed exactly what it says now; when it changes you are asked again. Those the file marks run by themselves in a new worktree or when a conversation is settled, and one that waits for your yes is asked about then, with its whole command; one marked =stop-on-settle= ends with it ([[file:screenshots/gui-worktree-script.png][the question]]). A server that the agent, a script or a terminal starts appears under dev servers, with its address and a way to stop it.
+
+[[file:screenshots/gui-panel-script-sheet-light-narrow.png]]
+
+* Usage and context (=usage=, =context=)
+Usage has what is left in the account, what was used today and over 7, 30 or 90 days, a chart by day and bars by project. =c= switches between cost and tokens, =b= between models, providers and projects, =e= writes a CSV file, =i= reads what Claude Code and Codex wrote down by themselves. =≥= means that some of it has no known price. Point at a day, or use the arrow keys, for its numbers.
+
+Context shows what fills the window. =c= compacts, =u= takes that back until the next turn (the preferences have when it happens by itself), =D= drops what was carried over from another provider, =w= goes on by itself when a usage limit is over.
+
+[[file:screenshots/gui-panel-usage-light-wide.png]]
+
+* Without you (=schedules=, =threads=, =loops=)
+Schedules can be made, changed, paused and run now; each shows its runs. Two switches decide what happens when something is in the way. A run that a webhook or a pull request starts has somebody else's text in it, which could tell it to send your files somewhere, so it asks before it runs a command, fetches a page or reads outside its directory, unless you allow it. And a run that reaches a usage limit stops there, unless it may go on when the limit is over. Something has to carry schedules out: =ai schedule run=, or the units =ai schedule units= writes.
+
+Threads are the ones without a window. =a= answers the question that is shown, and only that one: when the thread asks something else by then, the answer is refused and the new question is shown. A thread with somebody else's text in it has a shield and says so. One that is open in another program says where, and can be continued there.
+
+[[file:screenshots/gui-panel-threads-mocha-wide.png]]
+
+* What may run (=mcp-servers=, =approvals=, =providers=)
+MCP servers has their state and tools. A server that the project brought is asked about with its definition in full, and again when that changes. Remembered approvals lists what you always allow, and =x= takes one back. Providers says whether each one is installed and signed in, and what command would fix it; =f= types that command into a terminal and leaves =RET= to you.
+
+* Building
+=vte-2.91-gtk4= (Fedora: =vte291-gtk4-devel=) and =gtksourceview-5= (=gtksourceview5-devel=) are optional. =make HAVE_VTE=0 HAVE_GTKSOURCE=0= builds without them.
+
+* Working on them
+One file each, =gui/ai-gui-panel-NAME.c=, and a row in =gui/ai-gui-panels.c=. The list, the filter, the marks, the details, the acts, the sheets and the workers are in =gui/ai-gui-panel-kit.h=; what can be worked out without a display is in =gui/ai-gui-panel-model.h= and tested by =tests/test-ai-gui-panel-model.c=. =tests/test-ai-gui-panels.c= runs the panels under a headless compositor over a repository of its own (=tests/fixtures/panel-project.bash=) with stand-ins for the forge programs. =AI_GUI_SHOTS=DIR build/release/tests/test-ai-gui-panels -p /gui/panels/pictures= takes a picture of each in four looks, and =AI_GUI_SHOT= names one.

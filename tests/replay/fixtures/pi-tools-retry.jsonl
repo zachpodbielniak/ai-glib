@@ -1,0 +1,31 @@
+{"wire":1,"provider":"pi","source":"constructed","note":"from docs/providers/pi.org and Pi's docs/json.md; not recorded","model":"anthropic/claude-sonnet-5-6","settings":{"model":"anthropic/claude-sonnet-5-6"}}
+{"t":0,"kind":"turn","text":"What is in the Makefile?","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"session\",\"version\":3,\"id\":\"0199f0aa-0000-7000-8000-000000000001\",\"timestamp\":\"2027-01-01T00:00:00.000Z\",\"cwd\":\"/work\"}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"type\":\"agent_start\"}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"type\":\"turn_start\"}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"type\":\"message_start\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"What is in the Makefile?\"}]}}"}
+{"n":1,"t":6000,"kind":"stdout","text":"{\"type\":\"message_end\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"What is in the Makefile?\"}]}}"}
+{"n":1,"t":7000,"kind":"stdout","text":"{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}"}
+{"n":1,"t":8000,"kind":"stdout","text":"{\"type\":\"message_update\",\"message\":{\"role\":\"assistant\"},\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"contentIndex\":0,\"delta\":\"Read it.\"}}"}
+{"n":1,"t":9000,"kind":"stdout","text":"{\"type\":\"message_update\",\"message\":{\"role\":\"assistant\"},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\"Look\"}}"}
+{"n":1,"t":10000,"kind":"stdout","text":"{\"type\":\"message_update\",\"message\":{\"role\":\"assistant\"},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\"ing.\"}}"}
+{"n":1,"t":11000,"kind":"stdout","text":"{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Read it.\"},{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"toolCall\",\"id\":\"tc1\",\"name\":\"read\",\"arguments\":{\"path\":\"Makefile\"}},{\"type\":\"toolCall\",\"id\":\"tc2\",\"name\":\"find\",\"arguments\":{\"pattern\":\"*.mk\"}}],\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-6\",\"usage\":{\"input\":30,\"output\":12,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":42,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0.001}},\"stopReason\":\"toolUse\"}}"}
+{"n":1,"t":12000,"kind":"stdout","text":"{\"type\":\"tool_execution_start\",\"toolCallId\":\"tc1\",\"toolName\":\"read\",\"args\":{\"path\":\"Makefile\"}}"}
+{"n":1,"t":13000,"kind":"stdout","text":"{\"type\":\"tool_execution_start\",\"toolCallId\":\"tc2\",\"toolName\":\"find\",\"args\":{\"pattern\":\"*.mk\"}}"}
+{"n":1,"t":14000,"kind":"stdout","text":"{\"type\":\"tool_execution_end\",\"toolCallId\":\"tc1\",\"toolName\":\"read\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"all: app\"}]},\"isError\":false}"}
+{"n":1,"t":15000,"kind":"stdout","text":"{\"type\":\"tool_execution_end\",\"toolCallId\":\"tc2\",\"toolName\":\"find\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"rules.mk\"}]},\"isError\":false}"}
+{"n":1,"t":16000,"kind":"stdout","text":"{\"type\":\"turn_end\",\"message\":{\"role\":\"assistant\"},\"toolResults\":[]}"}
+{"n":1,"t":17000,"kind":"stdout","text":"{\"type\":\"turn_start\"}"}
+{"n":1,"t":18000,"kind":"stdout","text":"{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}"}
+{"n":1,"t":19000,"kind":"stdout","text":"{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"error\",\"errorMessage\":\"529 overloaded_error\"}}"}
+{"n":1,"t":20000,"kind":"stdout","text":"{\"type\":\"agent_end\",\"messages\":[]}"}
+{"n":1,"t":21000,"kind":"stdout","text":"{\"type\":\"auto_retry_start\",\"attempt\":1,\"maxAttempts\":3,\"delayMs\":2000,\"errorMessage\":\"529 overloaded_error\"}"}
+{"n":1,"t":22000,"kind":"stdout","text":"{\"type\":\"agent_start\"}"}
+{"n":1,"t":23000,"kind":"stdout","text":"{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}"}
+{"n":1,"t":24000,"kind":"stdout","text":"{\"type\":\"message_update\",\"message\":{\"role\":\"assistant\"},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"One target\"}}"}
+{"n":1,"t":25000,"kind":"stdout","text":"{\"type\":\"message_update\",\"message\":{\"role\":\"assistant\"},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\", app.\"}}"}
+{"n":1,"t":26000,"kind":"stdout","text":"{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"One target, app.\"}],\"usage\":{\"input\":45,\"output\":8,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":53,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0.002}},\"stopReason\":\"stop\"}}"}
+{"n":1,"t":27000,"kind":"stdout","text":"{\"type\":\"agent_end\",\"messages\":[]}"}
+{"n":1,"t":28000,"kind":"stdout","text":"{\"type\":\"auto_retry_end\",\"success\":true,\"attempt\":1}"}
+{"n":1,"t":29000,"kind":"exit","status":0}

@@ -1,0 +1,8 @@
+{"wire":1,"provider":"codex-cli","source":"constructed","note":"the sentence is codex's UsageLimitReachedError, see tests/test-cli-limit.c","model":"gpt-6-astra","settings":{"model":"gpt-6-astra"}}
+{"t":0,"kind":"turn","text":"Say hello","stream":true}
+{"n":1,"t":1000,"kind":"stdin-eof"}
+{"n":1,"t":2000,"kind":"stdout","text":"{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}"}
+{"n":1,"t":3000,"kind":"stdout","text":"{\"type\":\"turn.started\"}"}
+{"n":1,"t":4000,"kind":"stdout","text":"{\"type\":\"error\",\"message\":\"You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro).\"}"}
+{"n":1,"t":5000,"kind":"stdout","text":"{\"type\":\"turn.failed\",\"error\":{\"message\":\"You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro).\"}}"}
+{"n":1,"t":6000,"kind":"exit","status":1}

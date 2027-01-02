@@ -22,6 +22,7 @@
 #include <glib-object.h>
 
 #include "view/ai-view-block.h"
+#include "view/ai-markup-doc.h"
 #include "model/ai-usage.h"
 #include "model/ai-todo.h"
 
@@ -61,6 +62,16 @@ ai_view_text_block_get_text(AiViewTextBlock *self);
 
 void
 ai_view_text_block_set_semantic_highlight(gboolean enabled);
+
+AiRenderedText *
+ai_view_text_block_render_part(
+    AiViewTextBlock *self,
+    AiMarkupDoc     *doc,
+    guint            index_
+);
+
+guint
+ai_view_text_block_get_colours(AiViewTextBlock *self);
 
 /* --- Reasoning --- */
 

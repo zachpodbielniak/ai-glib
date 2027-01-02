@@ -334,6 +334,42 @@ ai_transcript_clear(AiTranscript *self)
 }
 
 /**
+ * ai_transcript_truncate:
+ * @self: an #AiTranscript
+ * @n_blocks: how many to keep
+ *
+ * Removes the blocks from position @n_blocks to the end: what a rewind
+ * takes back.
+ *
+ * Since: 0.33.0
+ */
+void
+ai_transcript_truncate(
+    AiTranscript *self,
+    guint         n_blocks
+){
+    guint removed;
+    guint i;
+
+    g_return_if_fail(AI_IS_TRANSCRIPT(self));
+
+    if (n_blocks >= self->blocks->len)
+    {
+        return;
+    }
+
+    removed = self->blocks->len - n_blocks;
+    for (i = n_blocks; i < self->blocks->len; i++)
+    {
+        g_signal_handlers_disconnect_by_data(
+            g_ptr_array_index(self->blocks, i), self);
+    }
+
+    g_ptr_array_set_size(self->blocks, (gint)n_blocks);
+    g_list_model_items_changed(G_LIST_MODEL(self), n_blocks, removed, 0);
+}
+
+/**
  * ai_transcript_to_text:
  * @self: an #AiTranscript
  * @width: the width to wrap to, or 0 for no wrapping
@@ -580,6 +616,7 @@ export_block_title(AiViewBlock *block)
         case AI_VIEW_BLOCK_STATUS:   return "Status";
         case AI_VIEW_BLOCK_TODO:     return "Todo";
         case AI_VIEW_BLOCK_AGENT:    return "Background agents";
+        case AI_VIEW_BLOCK_PLAN:     return "Plan";
         default:                     return "Block";
     }
 }

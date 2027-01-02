@@ -1,0 +1,36 @@
+  ai  alpha question                                                                               Grok Build / grok-4.7 / medium
+  project on main  ~/source/project
+ project                 2 │ │  YOU  21:22
+   beta question        0s │ │ > alpha question                                                     SESSION
+   draft, main             │                                                                        Grok Build
+▌  alpha question       0s │    ASSISTANT  21:22                                                    grok-4.7
+▌  main                    │   first answer                                                         Project: project
+                           │                                                                        Branch: main
+                           │   10 in / 5 out                                                        15 tokens, window unknown
+                           │
+                           │                                                                        ACCOUNT REMAINING
+                           │                                                                        Unavailable
+                           │                                                                        Native reporting process
+                           │                                                                        closed before replying
+                           │
+                           │                                                                        LATEST TURN
+                           │                                                                        10 in / 5 out
+                           │
+                           │                                                                        TOOLS
+                           │                                                                        Managed by provider CLI
+                           │                                                                        provider's default
+                           │
+                           │                                                                        THEME
+                           │                                                                        catppuccin-mocha
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │ Turn complete                                                     15
+                           │ ╭─ YOUR TURN ──────────────────────────────────────────────────────╮
+                           │ │ Your turn: type a reply, or / commands  @ files                  │
+                           │ ╰─ provider's default  Shift+Tab ──────────────────────────────────╯
+ Enter send  Ctrl+P commands  Ctrl+X b sessions  Alt+M model  Ctrl+G editor  Ctrl+F search  Ctrl+\ dashboard  Ctrl+O help

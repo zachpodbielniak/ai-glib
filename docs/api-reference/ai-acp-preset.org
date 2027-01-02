@@ -1,0 +1,41 @@
+* AiAcpPreset
+Agents that speak the Agent Client Protocol, by name. A preset has no =AiProviderType=: keep =ai_provider_factory_dup_name()= where a session is saved. =ai_acp_registry_fetch_async()= reads the public registry and installs nothing. See [[file:../providers/acp-presets.org][ACP presets and the registry]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiAcpPreset= | One agent: its command line, how to install it and how to sign in (boxed) |
+
+** Example
+#+begin_src c
+g_autoptr(GObject) client = NULL;
+g_autoptr(GError) error = NULL;
+GList *presets, *l;
+
+presets = ai_acp_presets_list();
+for (l = presets; l != NULL; l = l->next)
+	g_print("%s: %s\n", ai_acp_preset_get_id((AiAcpPreset *)l->data),
+	        ai_acp_preset_get_name((AiAcpPreset *)l->data));
+g_list_free_full(presets, (GDestroyNotify)ai_acp_preset_unref);
+
+/* a preset takes model and effort on its command line, so they come first */
+client = ai_provider_factory_new_with_model("copilot", NULL, "medium", NULL, &error);
+#+end_src
+
+** AiAcpPreset
+- Read with =ai_acp_preset_get_argv()=, =ai_acp_preset_get_auth_command()=, =ai_acp_preset_get_auth_hint()=, =ai_acp_preset_get_description()=, =ai_acp_preset_get_docs_url()=, =ai_acp_preset_get_environment()=, =ai_acp_preset_get_id()=, =ai_acp_preset_get_license()=, =ai_acp_preset_get_name()=, =ai_acp_preset_get_quirks()=, =ai_acp_preset_get_source()=, =ai_acp_preset_get_version()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_acp_preset_new()= | =id=, =name=, =argv= | Makes a preset for an agent of the caller's own |
+| =ai_acp_presets_register()= |  | Makes =preset= a provider name in this process, for =ai_provider_factory_new_from_string()= and everything built on it |
+| =ai_acp_presets_keep()= | =preset= | The same, and for the next start too: written to =acp-agents.json= |
+| =ai_acp_presets_load_kept()= |  | Registers what was kept; once, at a program's start |
+| =ai_acp_presets_forget()= | =id= | Takes one off again |
+| =ai_acp_preset_create_client()= | =config=, =model=, =effort= | Builds an =AiAcpClient= that runs the agent |
+| =ai_acp_preset_dup_argv()= | =model=, =effort= | The command line with the model and effort on it, where the agent takes them; one it does not take is left out |
+| =ai_acp_preset_get_install_hint()= |  | How a person installs the program |
+| =ai_acp_preset_takes_effort()= |  | whether the command line can name a reasoning effort |
+| =ai_acp_preset_takes_model()= |  | whether the command line can name a model |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

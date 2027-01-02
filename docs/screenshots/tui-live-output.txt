@@ -1,0 +1,36 @@
+  ai  build it                                                                                                   OpenAI / gpt-5.5
+  project  ~/source/project
+ project                 1 │ │  YOU  21:22
+▌● build it             0s │ │ > build it                                                           SESSION
+▌  openai                  │                                                                        OpenAI
+                           │    ASSISTANT  21:22                                                    gpt-5.5
+                           │   Ran for i in 1 2 3; do echo build-step-$i; done; while [ ! -f go     Project: project
+                           │   ]; do sleep 0.05; done; echo finished-late ›                         Context unknown, of 1.1M
+                           │     ○ bash for i in 1 2 3; do echo build-step-$i; done; while [ !      tokens
+                           │   -f go ]; do sleep 0.05; done; echo finished-late
+                           │       $ for i in 1 2 3; do echo build-step-$i; done; while [ ! -f      ACCOUNT REMAINING
+                           │   go ]; do sleep 0.05; done; echo finished-late                        Unavailable
+                           │         | build-step-1                                                 This provider has no account
+                           │         | build-step-2                                                 report
+                           │         | build-step-3
+                           │                                                                        TOOLS
+                           │                                                                        20 local tools
+                           │                                                                        Supervised
+                           │
+                           │                                                                        THEME
+                           │                                                                        catppuccin-mocha
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │ * Running for i in 1 2 3; do echo bui… (0s, ^C to stop)
+                           │ ╭─ DRAFT / waiting for turn ───────────────────────────────────────╮
+                           │ │ Ask, build, investigate...  / commands  @ files                  │
+                           │ ╰─ Supervised  Shift+Tab ──────────────────────────────────────────╯
+ Enter queue  Tab steer  Ctrl+P commands  Ctrl+X b sessions  Alt+M model  Ctrl+G editor  Ctrl+F search  Ctrl+\ dashboard

@@ -1,0 +1,35 @@
+# codex-cli, constructed
+
+## events of turn 1
+stream-start
+status "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro)."
+
+## response of turn 1
+error ai-glib-error-quark:24 "the account's session usage limit is reached, and the message did not say when it resets ai-glib-session-limit: reset=0 (codex: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro).)"
+
+## sent
+$ 1
+  --ask-for-approval
+  never
+  exec
+  --json
+  --skip-git-repo-check
+  --sandbox
+  read-only
+  --model
+  gpt-6-astra
+  -c
+  model_reasoning_effort="medium"
+  -
+> 1
+  Say hello
+  (closed)
+
+## transcript
+> Say hello
+
+○ You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro).
+
+✖ the account's session usage limit is reached, and the message did not say when
+it resets ai-glib-session-limit: reset=0 (codex: You've hit your usage limit.
+Upgrade to Pro (https://chatgpt.com/explore/pro).)

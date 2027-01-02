@@ -1,0 +1,36 @@
+  ai  question one                                                                                 Grok Build / grok-4.7 / medium
+  project on main  ~/source/project
+ project                 1 │ │  YOU  21:22
+▌◆ question one         0s │ │ > question one                                                       SESSION
+▌  needs you, main         │                                                                        Grok Build
+                           │    ASSISTANT  21:22                                                    grok-4.7
+                           │   first answer                                                         Project: project
+                           │                                                                        Branch: main
+                           │   10 in / 5 out                                                        15 tokens, window unknown
+                           │
+                           │ │  YOU  21:22                                                          ACCOUNT REMAINING
+                           │ │ > question two                                                       Unavailable
+                           │                                                                        Native reporting process
+                           │    ASSISTANT  21:22                                                    closed before replying
+                           │   second answer
+                           │                                                                        LATEST TURN
+                           │   10 in / 5 out                                                        10 in / 5 out
+                           │
+                           │                                                                        TOOLS
+                           │                                                                        Managed by provider CLI
+                           │                                                                        provider's default
+                           │
+                           │                                                                        THEME
+                           │ ╭─ NEEDS YOU ──────────────────────────────────────────────────────╮   catppuccin-mocha
+                           │ │ Go back to before this prompt                                    │
+                           │ │ Restore 1, bring back 0, delete 1                                │
+                           │ │ change a.txt                                                     │
+                           │ │ delete made.txt                                                  │
+                           │ │ y Conversation and files  w Conversation only  n Stay here       │
+                           │ │ Esc later                                                        │
+                           │ ╰──────────────────────────────────────────────────────────────────╯
+                           │ Turn complete                                                     15
+                           │ ╭─ COMPOSE ────────────────────────────────────────────────────────╮
+                           │ │ Ask, build, investigate...  / commands  @ files                  │
+                           │ ╰─ provider's default  Shift+Tab ──────────────────────────────────╯
+ Page Up/Down read all of it  Esc back to the draft

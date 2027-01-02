@@ -1,0 +1,17 @@
+# Gruvbox Light, for ai-tui and ai-gui. See docs/themes.org for what each entry is.
+# Copy it to ~/.config/ai-glib/themes/ to change it: yours comes first.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: "gruvbox-light"
+label: "Gruvbox Light"
+colors:
+  background: "#fbf1c7"
+  surface: "#ebdbb2"
+  text: "#3c3836"
+  muted: "#7c6f64"
+  accent: "#8f3f71"
+  cyan: "#427b58"
+  green: "#79740e"
+  yellow: "#b57614"
+  red: "#9d0006"
+  number: "#af3a03"
+  function: "#076678"

@@ -18,7 +18,9 @@
 #include "providers/ai-claude-code-client.h"
 #include "providers/ai-claude-code-client-internal.h"
 #include "providers/ai-claude-launch.h"
+#include "providers/ai-claude-interact.h"
 #include "core/ai-cli-client-private.h"
+#include "core/ai-interactive.h"
 #include "core/ai-subprocess-util.h"
 #include "core/ai-cli-limit-private.h"
 #include "core/ai-cli-steer-private.h"
@@ -106,6 +108,8 @@ struct _AiClaudeCodeClient
     gboolean bare;
     gboolean safe_mode;
     gboolean continue_session;
+    gchar   *resume_session_at;
+    gchar   *last_message_id;
     gboolean steerable;
     gboolean keep_process;
     guint    keep_process_idle_ms;
@@ -141,6 +145,7 @@ struct _AiClaudeCodeClient
 static void ai_claude_code_client_provider_init(AiProviderInterface *iface);
 static void ai_claude_code_client_streamable_init(AiStreamableInterface *iface);
 static void ai_claude_code_client_steerable_init(AiSteerableInterface *iface);
+static void ai_claude_code_client_interactive_init(AiInteractiveInterface *iface);
 
 G_DEFINE_TYPE_WITH_CODE(AiClaudeCodeClient, ai_claude_code_client, AI_TYPE_CLI_CLIENT,
                         G_IMPLEMENT_INTERFACE(AI_TYPE_PROVIDER,
@@ -148,7 +153,9 @@ G_DEFINE_TYPE_WITH_CODE(AiClaudeCodeClient, ai_claude_code_client, AI_TYPE_CLI_C
                         G_IMPLEMENT_INTERFACE(AI_TYPE_STREAMABLE,
                                               ai_claude_code_client_streamable_init)
                         G_IMPLEMENT_INTERFACE(AI_TYPE_STEERABLE,
-                                              ai_claude_code_client_steerable_init))
+                                              ai_claude_code_client_steerable_init)
+                        G_IMPLEMENT_INTERFACE(AI_TYPE_INTERACTIVE,
+                                              ai_claude_code_client_interactive_init))
 
 /*
  * Property IDs.
@@ -191,6 +198,8 @@ enum
     PROP_SAFE_MODE,
     PROP_CONTINUE_SESSION,
     PROP_STEERABLE,
+    PROP_RESUME_SESSION_AT,
+    PROP_LAST_MESSAGE_ID,
     PROP_KEEP_PROCESS,
     PROP_KEEP_PROCESS_IDLE_MS,
     N_PROPS
@@ -322,6 +331,12 @@ ai_claude_code_client_get_property(
             break;
         case PROP_CONTINUE_SESSION:
             g_value_set_boolean(value, self->continue_session);
+            break;
+        case PROP_RESUME_SESSION_AT:
+            g_value_set_string(value, self->resume_session_at);
+            break;
+        case PROP_LAST_MESSAGE_ID:
+            g_value_set_string(value, self->last_message_id);
             break;
         case PROP_STEERABLE:
             g_value_set_boolean(value, self->steerable);
@@ -468,6 +483,10 @@ ai_claude_code_client_set_property(
             break;
         case PROP_CONTINUE_SESSION:
             self->continue_session = g_value_get_boolean(value);
+            break;
+        case PROP_RESUME_SESSION_AT:
+            g_free(self->resume_session_at);
+            self->resume_session_at = g_value_dup_string(value);
             break;
         case PROP_STEERABLE:
             self->steerable = g_value_get_boolean(value);
@@ -1005,6 +1024,7 @@ static guint
 cc_conversation_words(const gchar *word)
 {
     if (g_str_has_prefix(word, "--resume=") ||
+        g_str_has_prefix(word, "--resume-session-at=") ||
         g_str_equal(word, "--continue") ||
         g_str_equal(word, "--fork-session"))
         return 1;
@@ -1032,6 +1052,7 @@ ai_claude_code_client_build_argv(
     const gchar *session_id;
     gboolean persist;
     gboolean open_input;
+    gboolean asks;
     g_autofree gchar *program = NULL;
     g_autoptr(GError) spill_error = NULL;
 
@@ -1078,7 +1099,10 @@ ai_claude_code_client_build_argv(
      * flags are --print-only and need stream-json output, which a
      * streamed turn always has.
      */
-    open_input = streaming && (self->steerable || self->keep_process);
+    asks = streaming && ai_cli_client_asks_internal(client, self->skip_permissions);
+    if (streaming)
+        ai_cli_steer_set_protocol_input(client, asks);
+    open_input = streaming && (self->steerable || self->keep_process || asks);
     self->stdin_json = open_input ||
         ai_cli_messages_have_images(ai_cli_client_messages_for_images(client, messages));
     if (self->stdin_json)
@@ -1088,6 +1112,17 @@ ai_claude_code_client_build_argv(
     }
     if (open_input)
         g_ptr_array_add(args, g_strdup("--replay-user-messages"));
+
+    /*
+     * Somebody listens for AiInteractive::interaction: claude asks over
+     * the open stdin instead of refusing what it would have asked about.
+     * "stdio" is the value the Agent SDK passes; see ai-claude-interact.c.
+     */
+    if (asks)
+    {
+        g_ptr_array_add(args, g_strdup("--permission-prompt-tool"));
+        g_ptr_array_add(args, g_strdup("stdio"));
+    }
 
     /*
      * Not with a spending limit: claude counts --max-budget-usd over the
@@ -1174,7 +1209,14 @@ ai_claude_code_client_build_argv(
          * it once this turn succeeds.
          */
         if (ai_cli_client_get_fork_session(client))
+        {
             g_ptr_array_add(args, g_strdup("--fork-session"));
+
+            /* Only with a fork: without one it would cut the session itself. */
+            if (self->resume_session_at != NULL)
+                g_ptr_array_add(args, g_strconcat("--resume-session-at=",
+                                                  self->resume_session_at, NULL));
+        }
     }
     else if (persist && self->continue_session)
     {
@@ -1887,6 +1929,7 @@ cc_note_session_limit(
 typedef struct
 {
     guint       results;
+    gboolean    login_ended;  /* see cc_note_login() */
     gboolean    after_result;
     GHashTable *open_tasks;
     GHashTable *task_tools;
@@ -1900,7 +1943,67 @@ typedef struct
     gchar      *model;          /* that answered; see cc_note_model() */
     gint        compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
     gint64      rejected_reset;     /* see cc_note_rate_limit_event(); 0 none */
+    gint64      context_tokens;     /* see cc_note_context(); -1 none */
+    gchar      *message_id;         /* the last message's "uuid" */
 } CcRunState;
+
+/*
+ * What the context holds after the message on @line.  The Messages API
+ * counts a request's input in three parts -- input_tokens, what came from
+ * the cache and what was written to it -- and their sum with the output is
+ * the conversation so far.  https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+ * A result line has the sum over every request of the turn instead, so the
+ * last message is the one to ask.  A message claude wrote itself has zeros.
+ */
+static void
+cc_note_context(CcRunState *state, JsonObject *line, JsonObject *msg_obj)
+{
+    JsonObject *usage = ai_json_get_object(msg_obj, "usage");
+    const gchar *id = ai_json_get_string(line, "uuid", NULL);
+    gint64 tokens;
+
+    if (id != NULL && id[0] != '\0')
+    {
+        g_free(state->message_id);
+        state->message_id = g_strdup(id);
+    }
+    if (usage == NULL)
+        return;
+    tokens = MAX(ai_json_get_int(usage, "input_tokens", 0), 0)
+        + MAX(ai_json_get_int(usage, "cache_read_input_tokens", 0), 0)
+        + MAX(ai_json_get_int(usage, "cache_creation_input_tokens", 0), 0);
+    if (tokens > 0)
+        state->context_tokens = tokens
+            + MAX(ai_json_get_int(usage, "output_tokens", 0), 0);
+}
+
+/*
+ * Claude Code writes a login that is gone where the answer would have
+ * been, with "error":"authentication_failed" on the line.  That member
+ * decides, not the sentence beside it, which is for a person and may be
+ * reworded.  A later message without it means the turn got through after
+ * all; a sub-agent's line says nothing about the turn.
+ *
+ * Returns: whether the login is gone, as far as the turn has said
+ */
+static gboolean
+cc_note_login(CcRunState *state, JsonObject *line_obj)
+{
+    if (ai_json_get_string(line_obj, "parent_tool_use_id", NULL) == NULL)
+        state->login_ended = g_strcmp0(
+            ai_json_get_string(line_obj, "error", NULL),
+            "authentication_failed") == 0;
+    return state->login_ended;
+}
+
+/* The failure is the sign-in's: the code says so, the words stay claude's. */
+static void
+cc_error_is_login(GError **error)
+{
+    if (error != NULL &&
+        g_error_matches(*error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
+        (*error)->code = AI_ERROR_INVALID_API_KEY;
+}
 
 static void
 cc_run_state_free(gpointer data)
@@ -1916,6 +2019,7 @@ cc_run_state_free(gpointer data)
     g_string_free(state->partial_text, TRUE);
     g_string_free(state->partial_thinking, TRUE);
     g_free(state->model);
+    g_free(state->message_id);
     g_free(state);
 }
 
@@ -1937,6 +2041,7 @@ cc_run_state_new(void)
     state->partial_text = g_string_new(NULL);
     state->partial_thinking = g_string_new(NULL);
     state->compact_pre_tokens = -1;
+    state->context_tokens = -1;
     return state;
 }
 
@@ -2181,6 +2286,7 @@ cc_turn_note_assistant(
 
     /* After the sub-agents are out: theirs may be another model. */
     cc_note_model(state, msg_obj);
+    cc_note_context(state, line, msg_obj);
 
     /* Flat shape: {"message": {"type": "text", "text": ...}} */
     if (g_strcmp0(ai_json_get_string(msg_obj, "type", NULL), "text") == 0)
@@ -2428,8 +2534,11 @@ struct _CcTranscript
     GPtrArray *earlier_usage;
     gboolean   session_limited;
     gint64     session_limit_reset;
+    gboolean   login_ended;        /* as the last message left it */
     gboolean   stop_hook_capped;
     gint       compact_pre_tokens; /* see check_and_emit_compaction(); -1 none */
+    gint64     context_tokens;     /* see cc_note_context(); -1 none */
+    gchar     *message_id;
     gchar     *model;
 };
 
@@ -2443,6 +2552,7 @@ cc_transcript_free(CcTranscript *transcript)
     g_ptr_array_unref(transcript->texts);
     g_ptr_array_unref(transcript->earlier_usage);
     g_free(transcript->model);
+    g_free(transcript->message_id);
     g_free(transcript);
 }
 
@@ -2520,6 +2630,7 @@ cc_transcript_take_line(
                 state->rejected_reset > 0 ? state->rejected_reset : reset;
         }
 
+        transcript->login_ended = cc_note_login(state, obj);
         cc_turn_note_assistant(state, obj, msg_obj);
     }
     else if (g_strcmp0(type, "rate_limit_event") == 0)
@@ -2634,6 +2745,7 @@ cc_transcript_read(
     transcript->earlier_usage = g_ptr_array_new_with_free_func(
         (GDestroyNotify)ai_usage_free);
     transcript->compact_pre_tokens = -1;
+    transcript->context_tokens = -1;
     state = cc_run_state_new();
 
     if (json_parser_load_from_data(parser, output, -1, NULL))
@@ -2685,6 +2797,8 @@ cc_transcript_read(
     }
 
     transcript->model = g_steal_pointer(&state->model);
+    transcript->message_id = g_steal_pointer(&state->message_id);
+    transcript->context_tokens = state->context_tokens;
     cc_run_state_free(state);
 
     if (transcript->envelope == NULL && transcript->session_limited)
@@ -2794,6 +2908,8 @@ cc_response_from_transcript(
     if (ai_json_get_boolean(obj, "is_error", FALSE))
     {
         ai_cli_client_set_line_error(obj, NULL, error);
+        if (transcript->login_ended)
+            cc_error_is_login(error);
         return NULL;
     }
 
@@ -2850,8 +2966,10 @@ cc_response_from_transcript(
             ai_cli_response_add_usage(
                 response, g_ptr_array_index(transcript->earlier_usage, i));
 
+        g_set_str(&self->last_message_id, transcript->message_id);
         if (usage != NULL)
         {
+            ai_usage_set_context(usage, transcript->context_tokens, -1);
             ai_cli_response_add_usage(response, usage);
 
             /* The size of the context is the last turn's, not the sum's. */
@@ -3230,6 +3348,9 @@ ai_claude_code_client_parse_stream_events(
     }
     type = ai_json_get_string(obj, "type", NULL);
 
+    if (ai_claude_interact_line(client, obj, out_events))
+        return TRUE;
+
     /*
      * A process kept from the last turn, which has not taken this turn's
      * prompt yet.  Its echo and what claude says about the session count;
@@ -3299,6 +3420,7 @@ ai_claude_code_client_parse_stream_events(
         if (response != NULL)
         {
             /* A sub-agent's words join nothing: they are not the turn's. */
+            cc_note_login(cc_run_state(response), obj);
             joins = cc_run_state(response)->stretch->len > 0 &&
                 ai_json_get_string(obj, "parent_tool_use_id", NULL) == NULL;
             cc_turn_note_assistant(cc_run_state(response), obj, msg_obj);
@@ -3466,6 +3588,8 @@ ai_claude_code_client_parse_stream_events(
         if (ai_json_get_boolean(obj, "is_error", FALSE))
         {
             ai_cli_client_set_line_error(obj, NULL, error);
+            if (response != NULL && cc_run_state(response)->login_ended)
+                cc_error_is_login(error);
             return FALSE;
         }
 
@@ -3545,6 +3669,9 @@ ai_claude_code_client_parse_stream_events(
 
         /* Update usage and check for context compaction */
         usage = cc_result_usage(obj);
+        g_set_str(&self->last_message_id, state->message_id);
+        if (usage != NULL)
+            ai_usage_set_context(usage, state->context_tokens, -1);
         session_total = ai_json_get_double(obj, "total_cost_usd", -1.0);
 
         if (usage != NULL)
@@ -3623,6 +3750,8 @@ ai_claude_code_client_finalize(GObject *object)
 
     g_free(self->sandbox);
     g_free(self->last_tool_summary);
+    g_free(self->resume_session_at);
+    g_free(self->last_message_id);
     g_free(self->mcp_config_path);
     g_free(self->permission_mode);
     g_free(self->allowed_tools);
@@ -3712,6 +3841,16 @@ ai_claude_code_client_endpoint_applied(
  */
 static const gchar * const claude_code_config_dir_env[] = { "CLAUDE_CONFIG_DIR", NULL };
 
+/* What each permission mode is in this CLI's own settings. */
+static const AiCliModeRow claude_code_modes[] = {
+    { AI_PERMISSION_MODE_SUPERVISED, FALSE, "permission-mode", "manual" },
+    { AI_PERMISSION_MODE_ACCEPT_EDITS, FALSE, "permission-mode", "acceptEdits" },
+    { AI_PERMISSION_MODE_AUTO, FALSE, "permission-mode", "auto" },
+    { AI_PERMISSION_MODE_FULL_ACCESS, TRUE, NULL, NULL },
+    { AI_PERMISSION_MODE_PLAN, FALSE, "permission-mode", "plan" },
+    { AI_PERMISSION_MODE_DEFAULT, FALSE, NULL, NULL }
+};
+
 static void
 ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
 {
@@ -3723,6 +3862,8 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
     object_class->set_property = ai_claude_code_client_set_property;
 
     /* Override virtual methods */
+    ai_cli_client_class_set_modes(cli_class, claude_code_modes, NULL,
+        NULL);
     cli_class->get_executable_path = ai_claude_code_client_get_executable_path;
     cli_class->endpoint_applied = ai_claude_code_client_endpoint_applied;
     cli_class->endpoint_kinds = claude_code_endpoint_kinds;
@@ -4238,6 +4379,35 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
     /**
+     * AiClaudeCodeClient:resume-session-at:
+     *
+     * The message after which the next fork begins, as the Agent SDK's
+     * resumeSessionAt takes it: everything up to and including it is
+     * copied, and nothing after it.  Used only together with
+     * #AiCliClient:fork-session and a session id, so that no session loses
+     * anything by it, and with no effect once that fork was made.  See
+     * #AiClaudeCodeClient:last-message-id for where the id comes from.
+     *
+     * Since: 0.33.0
+     */
+    properties[PROP_RESUME_SESSION_AT] =
+        g_param_spec_string("resume-session-at", "Resume session at",
+                            "The message the next fork of the session ends with",
+                            NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    /**
+     * AiClaudeCodeClient:last-message-id:
+     *
+     * The id of the last message of the last turn, or %NULL.
+     *
+     * Since: 0.33.0
+     */
+    properties[PROP_LAST_MESSAGE_ID] =
+        g_param_spec_string("last-message-id", "Last message",
+                            "The id of the last message of the last turn",
+                            NULL, G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+    /**
      * AiClaudeCodeClient:keep-process:
      *
      * Whether claude stays running between streamed turns, so that a turn
@@ -4737,7 +4907,8 @@ chat_turn_settle(
             parsed = cc_response_from_transcript(data->client, transcript,
                                                  &error);
             if (parsed == NULL &&
-                g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION))
+                (g_error_matches(error, AI_ERROR, AI_ERROR_CLI_EXECUTION) ||
+                 g_error_matches(error, AI_ERROR, AI_ERROR_INVALID_API_KEY)))
             {
                 /* The CLI's own words, then what the exit and stderr add. */
                 ai_cli_client_append_exit_detail(error, data->subprocess,
@@ -5263,6 +5434,30 @@ ai_claude_code_client_steer_finish(
     GError       **error
 ){
     return ai_cli_steer_finish(AI_CLI_CLIENT(steerable), result, error);
+}
+
+/* A streamed turn asks, unless it was told to do everything unasked. */
+static gboolean
+ai_claude_code_client_can_ask(
+    AiInteractive     *interactive,
+    AiInteractionKind  kind
+){
+    return !AI_CLAUDE_CODE_CLIENT(interactive)->skip_permissions &&
+           kind != AI_INTERACTION_SECRET;
+}
+
+static const gchar *
+ai_claude_code_client_ask_refusal(AiInteractive *interactive)
+{
+    (void)interactive;
+    return "Everything is allowed, so claude asks nothing.";
+}
+
+static void
+ai_claude_code_client_interactive_init(AiInteractiveInterface *iface)
+{
+    iface->can_ask = ai_claude_code_client_can_ask;
+    iface->refusal = ai_claude_code_client_ask_refusal;
 }
 
 static void
