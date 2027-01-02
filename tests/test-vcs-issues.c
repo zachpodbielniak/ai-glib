@@ -1,5 +1,5 @@
 /*
- * test-vcs-issues.c - Jira, Linear and Bitbucket against a loopback server
+ * test-vcs-issues.c - Jira and Linear against a loopback server
  *
  * Copyright (C) 2027
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -30,11 +30,6 @@ static const gchar linear_issue[] =
 	"\"team\":{\"states\":{\"nodes\":[{\"id\":\"st-1\",\"name\":\"Todo\"},{\"id\":\"st-2\",\"name\":\"Done\"}]}}},"
 	"\"searchIssues\":{\"nodes\":[{\"identifier\":\"ENG-6\",\"title\":\"S\"}]},"
 	"\"commentCreate\":{\"success\":true},\"issueUpdate\":{\"success\":true}}}";
-
-static const gchar bitbucket_issue[] =
-	"{\"id\":12,\"title\":\"B\",\"content\":{\"raw\":\"text\"},\"state\":\"new\",\"kind\":\"bug\",\"priority\":\"major\","
-	"\"links\":{\"html\":{\"href\":\"h\"}},\"values\":[{\"id\":3,\"title\":\"v\",\"content\":{\"raw\":\"said\"},"
-	"\"user\":{\"display_name\":\"Di\"}},{\"content\":{\"raw\":null}}]}";
 
 static void
 assert_header(TServer *server, const gchar *expected)
@@ -139,6 +134,11 @@ test_linear(void)
 	g_assert_nonnull(strstr(body, "\"variables\":{\"id\":\"\\\"}){evil}\"}"));
 	found = ai_issue_tracker_search(tracker, "words", 0, NULL, &error);
 	g_assert_cmpuint(g_list_length(found), ==, 1);
+	/* As in Linear's published schema: searchIssues(term: String!, first: Int). */
+	g_free(body);
+	body = tserver_dup_last_body(server);
+	g_assert_nonnull(strstr(body, "query($term:String!,$first:Int){searchIssues(term:$term,first:$first){nodes{"));
+	g_assert_nonnull(strstr(body, "\"variables\":{\"term\":\"words\",\"first\":50}"));
 	g_assert_true(ai_issue_tracker_comment(tracker, "ENG-5", "hello", NULL, &error));
 	g_free(body);
 	body = tserver_dup_last_body(server);
@@ -155,39 +155,56 @@ test_linear(void)
 	tserver_free(server);
 }
 
+/* Bitbucket's issues are gone, and a link to one says so wherever it lands. */
 static void
-test_bitbucket(void)
+test_bitbucket_link(void)
 {
+	static const gchar *const gone[] = {
+		"https://bitbucket.org/team/app/issues/12", "https://BitBucket.org/team/app/issues/12/a-title",
+		"https://api.bitbucket.org/2.0/repositories/team/app/issues/12",
+	};
+	static const gchar *const other[] = {
+		"https://bitbucket.org/team/app/pull-requests/12", "https://example.test/bitbucket.org/issues/1", "ENG-5",
+	};
 	TServer *server = tserver_new();
-	g_autoptr(AiBitbucketTracker) bitbucket = ai_bitbucket_tracker_new("team/app", NULL, SECRET, server->base_url);
-	g_autoptr(AiBitbucketTracker) bad = ai_bitbucket_tracker_new("team/..", NULL, SECRET, server->base_url);
-	AiIssueTracker *tracker = AI_ISSUE_TRACKER(bitbucket);
-	g_autoptr(AiIssue) issue = NULL;
+	g_autoptr(AiJiraTracker) jira = ai_jira_tracker_new(server->base_url, "me", SECRET);
+	g_autoptr(AiLinearTracker) linear = ai_linear_tracker_new(SECRET, server->base_url);
+	g_autoptr(AiWorkSession) work = g_object_new(AI_TYPE_WORK_SESSION, NULL);
+	g_autoptr(GAsyncResult) result = NULL;
 	g_autoptr(GError) error = NULL;
-	g_autolist(AiIssue) found = NULL;
+	VcsWait wait = { 0 };
+	gsize i;
 
-	tserver_set_response(server, 200, bitbucket_issue);
-	issue = ai_issue_tracker_get(tracker, "#12", NULL, &error);
-	g_assert_no_error(error);
-	assert_header(server, "Bearer " SECRET);
-	assert_request(server, "/repositories/team/app/issues/12/comments", "");
-	g_assert_cmpstr(ai_issue_get_body(issue), ==, "text");
-	g_assert_cmpuint(ai_issue_get_n_comments(issue), ==, 1);
-	found = ai_issue_tracker_search(tracker, "a \"b\"", 5, NULL, &error);
-	g_assert_cmpuint(g_list_length(found), ==, 1);
-	g_assert_nonnull(strstr(server->last_query, "q=title ~ \"a \\\"b\\\"\";"));
-	g_assert_true(ai_issue_tracker_comment(tracker, "12", "x", NULL, &error));
-	assert_request(server, "/repositories/team/app/issues/12/comments", "{\"content\":{\"raw\":\"x\"}}");
-	g_assert_true(ai_issue_tracker_set_state(tracker, "12", "Resolved", NULL, &error));
-	assert_request(server, "/repositories/team/app/issues/12", "{\"state\":\"resolved\"}");
-	g_assert_false(ai_issue_tracker_set_state(tracker, "12", "gone", NULL, &error));
-	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	for (i = 0; i < G_N_ELEMENTS(gone); i++)
+	{
+		g_assert_null(ai_issue_tracker_get(AI_ISSUE_TRACKER(jira), gone[i], NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+		g_assert_nonnull(strstr(error->message, "Atlassian removed Bitbucket's issue tracker"));
+		g_clear_error(&error);
+		g_assert_false(ai_issue_tracker_comment(AI_ISSUE_TRACKER(linear), gone[i], "x", NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+		g_clear_error(&error);
+	}
+	g_assert_cmpuint(tserver_hits(server), ==, 0);
+	for (i = 0; i < G_N_ELEMENTS(other); i++)
+	{
+		ai_issue_tracker_set_state(AI_ISSUE_TRACKER(linear), other[i], "x", NULL, &error);
+		g_assert_nonnull(error);
+		g_assert_null(strstr(error->message, "Atlassian"));
+		g_clear_error(&error);
+	}
+
+	/* As linked work: with a title it was never a link; a bare one may be in
+	 * a saved session, so it stays and only reading it fails. */
+	g_assert_false(ai_work_session_add_link(work, gone[1], &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
 	g_clear_error(&error);
-	g_assert_null(ai_issue_tracker_get(tracker, "12/../13", NULL, &error));
-	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
-	g_clear_error(&error);
-	g_assert_null(ai_issue_tracker_get(AI_ISSUE_TRACKER(bad), "12", NULL, &error));
-	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_assert_true(ai_work_session_add_link(work, gone[0], &error));
+	ai_work_session_refresh_link_async(work, gone[0], NULL, vcs_wait_done, &wait);
+	result = vcs_wait_run(&wait);
+	g_assert_null(ai_work_session_refresh_link_finish(work, result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+	g_assert_nonnull(strstr(error->message, "20 August 2026"));
 	tserver_free(server);
 }
 
@@ -255,23 +272,21 @@ test_malformed(void)
 		"{\"key\":7,\"fields\":[]}", "{\"key\":\"A-1\",\"fields\":null}", "{\"id\":\"x\"}", "{\"id\":-4}",
 	};
 	TServer *server = tserver_new();
-	AiIssueTracker *trackers[3];
+	AiIssueTracker *trackers[2];
 	gsize i, k;
 
 	trackers[0] = AI_ISSUE_TRACKER(ai_jira_tracker_new(server->base_url, "me", SECRET));
 	trackers[1] = AI_ISSUE_TRACKER(ai_linear_tracker_new(SECRET, server->base_url));
-	trackers[2] = AI_ISSUE_TRACKER(ai_bitbucket_tracker_new("a/b", "me", SECRET, server->base_url));
 	for (i = 0; i < G_N_ELEMENTS(answers); i++)
 		for (k = 0; k < G_N_ELEMENTS(trackers); k++)
 		{
 			g_autoptr(GError) error = NULL;
-			const gchar *key = k == 2 ? "1" : "A-1";
 
 			tserver_set_response(server, 200, answers[i]);
-			g_assert_null(ai_issue_tracker_get(trackers[k], key, NULL, &error));
+			g_assert_null(ai_issue_tracker_get(trackers[k], "A-1", NULL, &error));
 			g_assert_nonnull(error);
 			g_list_free_full(ai_issue_tracker_search(trackers[k], "x", 0, NULL, NULL), g_object_unref);
-			ai_issue_tracker_set_state(trackers[k], key, "open", NULL, NULL);
+			ai_issue_tracker_set_state(trackers[k], "A-1", "open", NULL, NULL);
 		}
 	for (k = 0; k < G_N_ELEMENTS(trackers); k++)
 		g_object_unref(trackers[k]);
@@ -309,8 +324,7 @@ int
 main(int argc, char **argv)
 {
 	static const gchar *const drop[] = {
-		"JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "LINEAR_API_KEY", "LINEAR_API_URL", "BITBUCKET_REPOSITORY",
-		"BITBUCKET_USERNAME", "BITBUCKET_TOKEN", "BITBUCKET_API_URL",
+		"JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "LINEAR_API_KEY", "LINEAR_API_URL",
 	};
 	gsize i;
 
@@ -319,7 +333,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/vcs/issues/jira", test_jira);
 	g_test_add_func("/vcs/issues/linear", test_linear);
-	g_test_add_func("/vcs/issues/bitbucket", test_bitbucket);
+	g_test_add_func("/vcs/issues/bitbucket-link", test_bitbucket_link);
 	g_test_add_func("/vcs/issues/credentials", test_credentials);
 	g_test_add_func("/vcs/issues/malformed", test_malformed);
 	g_test_add_func("/vcs/issues/async", test_async);

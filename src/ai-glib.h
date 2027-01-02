@@ -199,7 +199,6 @@
 #include "vcs/ai-issue-tracker.h"
 #include "vcs/ai-jira-tracker.h"
 #include "vcs/ai-linear-tracker.h"
-#include "vcs/ai-bitbucket-tracker.h"
 #include "vcs/ai-repository-set.h"
 #include "vcs/ai-dev-servers.h"
 
