@@ -834,6 +834,249 @@ test_async(VcsFixture *f, gconstpointer data)
 	g_assert_cmpint(ai_worktrees_prune_finish(worktrees, result, &error), ==, 0);
 }
 
+static AiWorktreeCheck *
+remove_it(AiWorktrees *worktrees, AiWorktree *item, gboolean force)
+{
+	g_autoptr(GError) error = NULL;
+	AiWorktreeCheck *check = ai_worktrees_remove(worktrees, ai_worktree_get_path(item), force, NULL, &error);
+
+	g_assert_no_error(error);
+	return check;
+}
+
+/* What `git status` does not mention, and a clean-up must not take. */
+static void
+test_silent_work(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(f->repo);
+	g_autoptr(AiWorktree) settings = NULL;
+	g_autoptr(AiWorktree) hidden = NULL;
+	g_autoptr(AiWorktreeCheck) check = NULL;
+	g_autofree gchar *saved = NULL;
+	g_autofree gchar *shown = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_write(f->repo, ".git/info/exclude", ".env\n*.local.json\n");
+	settings = create(worktrees, NULL);
+	vcs_write(ai_worktree_get_path(settings), ".env", "KEY=1\n");
+	assert_kept(worktrees, ai_worktree_get_path(settings), ".env is ignored and is nowhere else");
+	/* The same file as the main worktree's is a copy. */
+	vcs_write(f->repo, ".env", "KEY=1\n");
+	vcs_write(ai_worktree_get_path(settings), "x.log", "made by a program\n");
+	check = remove_it(worktrees, settings, FALSE);
+	g_assert_true(ai_worktree_check_get_was_removed(check));
+	g_clear_object(&check);
+
+	hidden = create(worktrees, NULL);
+	vcs_git(ai_worktree_get_path(hidden), "update-index", "--skip-worktree", "one.txt");
+	vcs_write(ai_worktree_get_path(hidden), "one.txt", "mine\n");
+	assert_kept(worktrees, ai_worktree_get_path(hidden), "skip-worktree");
+	check = remove_it(worktrees, hidden, TRUE);
+	g_assert_true(ai_worktree_check_get_was_removed(check));
+	saved = g_strconcat(strrchr(ai_worktree_check_get_reason(check), ' ') + 1, ":files/one.txt", NULL);
+	shown = vcs_git_out(f->repo, "show", saved);
+	g_assert_cmpstr(shown, ==, "mine");
+}
+
+/* Force saves first, and what it cannot save it leaves. */
+static void
+test_force_saves(VcsFixture *f, gconstpointer data)
+{
+	g_autofree gchar *other = g_build_filename(f->root, "work", "library", NULL);
+	g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(f->repo);
+	g_autoptr(AiWorktree) large = NULL;
+	g_autoptr(AiWorktree) nested = NULL;
+	g_autoptr(AiWorktree) module = NULL;
+	g_autoptr(AiWorktree) detached = NULL;
+	g_autoptr(AiWorktreeCheck) check = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *size = NULL;
+	g_autofree gchar *head = NULL;
+	g_autofree gchar *kept = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	g_mkdir_with_parents(other, 0755);
+	vcs_git(other, "init", "-q");
+	vcs_seed(other);
+
+	/* Larger than what a checkpoint of a turn stores. */
+	large = create(worktrees, NULL);
+	path = g_build_filename(ai_worktree_get_path(large), "data", NULL);
+	vcs_write(ai_worktree_get_path(large), "data", "");
+	g_assert_cmpint(truncate(path, 33 * 1024 * 1024), ==, 0);
+	check = remove_it(worktrees, large, TRUE);
+	g_assert_true(ai_worktree_check_get_was_removed(check));
+	name = g_strconcat(strrchr(ai_worktree_check_get_reason(check), ' ') + 1, ":files/data", NULL);
+	size = vcs_git_out(f->repo, "cat-file", "-s", name);
+	g_assert_cmpstr(size, ==, "34603008");
+	g_clear_object(&check);
+
+	nested = create(worktrees, NULL);
+	g_free(path);
+	path = g_build_filename(ai_worktree_get_path(nested), "inner", NULL);
+	g_mkdir_with_parents(path, 0755);
+	vcs_git(path, "init", "-q");
+	vcs_write(path, "work", "mine\n");
+	check = remove_it(worktrees, nested, TRUE);
+	g_assert_false(ai_worktree_check_get_was_removed(check));
+	vcs_assert_file(path, "work", "mine\n");
+	g_clear_object(&check);
+
+	detached = create(worktrees, NULL);
+	vcs_git(ai_worktree_get_path(detached), "checkout", "-q", "--detach");
+	vcs_git(ai_worktree_get_path(detached), "commit", "-q", "--allow-empty", "-m", "found it");
+	head = vcs_git_out(ai_worktree_get_path(detached), "rev-parse", "HEAD");
+	check = remove_it(worktrees, detached, TRUE);
+	g_assert_true(ai_worktree_check_get_was_removed(check));
+	kept = vcs_git_out(f->repo, "for-each-ref", "--contains", head, "--format=%(objectname)");
+	g_assert_cmpstr(kept, ==, head);
+	g_clear_object(&check);
+
+	vcs_git(f->repo, "submodule", "-q", "add", other, "sub");
+	vcs_git(f->repo, "commit", "-qm", "sub");
+	module = create(worktrees, "submodules", TRUE, NULL);
+	g_free(path);
+	path = g_build_filename(ai_worktree_get_path(module), "sub", NULL);
+	vcs_write(path, "work", "mine\n");
+	check = remove_it(worktrees, module, TRUE);
+	g_assert_false(ai_worktree_check_get_was_removed(check));
+	vcs_assert_file(path, "work", "mine\n");
+}
+
+/* Only the branch made with the worktree goes with it, and not when it is
+ * the last name of the commit it was made at. */
+static void
+test_branches(VcsFixture *f, gconstpointer data)
+{
+	g_autofree gchar *remote = g_build_filename(f->root, "remote.git", NULL);
+	g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(f->repo);
+	g_autoptr(AiWorktree) switched = NULL;
+	g_autoptr(AiWorktree) last = NULL;
+	g_autoptr(AiWorktreeCheck) check = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_git(f->root, "init", "-q", "--bare", remote);
+	vcs_git(f->repo, "remote", "add", "origin", remote);
+	switched = create(worktrees, NULL);
+	vcs_git(ai_worktree_get_path(switched), "switch", "-qc", "mine");
+	vcs_git(ai_worktree_get_path(switched), "commit", "-q", "--allow-empty", "-m", "mine");
+	vcs_git(ai_worktree_get_path(switched), "push", "-q", "origin", "mine");
+	check = remove_it(worktrees, switched, FALSE);
+	g_assert_true(ai_worktree_check_get_was_removed(check));
+	g_assert_true(has_branch(f->repo, "mine"));
+	g_clear_object(&check);
+
+	vcs_git(f->repo, "switch", "-qc", "topic");
+	vcs_git(f->repo, "commit", "-q", "--allow-empty", "-m", "topic");
+	last = create(worktrees, NULL);
+	vcs_git(f->repo, "switch", "-q", "main");
+	vcs_git(f->repo, "branch", "-qD", "topic");
+	check = remove_it(worktrees, last, FALSE);
+	g_assert_true(has_branch(f->repo, ai_worktree_get_branch(last)));
+}
+
+static void
+test_symlinked(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(f->repo);
+	g_autoptr(AiWorktree) made = NULL;
+	g_autoptr(AiWorktreeCheck) check = NULL;
+	g_autofree gchar *moved = g_build_filename(f->root, "moved", NULL);
+
+	(void)data;
+	vcs_seed(f->repo);
+	made = create(worktrees, NULL);
+	g_assert_cmpint(g_rename(ai_worktree_get_path(made), moved), ==, 0);
+	g_assert_cmpint(symlink(moved, ai_worktree_get_path(made)), ==, 0);
+	assert_kept(worktrees, ai_worktree_get_path(made), "symlink");
+	check = remove_it(worktrees, made, TRUE);
+	g_assert_false(ai_worktree_check_get_was_removed(check));
+	vcs_assert_file(moved, "one.txt", "first\nsecond\nthird\n");
+}
+
+static gpointer
+make_same(gpointer data)
+{
+	VcsFixture *f = data;
+	g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(f->repo);
+	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
+	g_autofree gchar *path = g_build_filename(f->root, "work", "same", NULL);
+
+	g_object_set(options, "path", path, "branch", "ai/same", NULL);
+	return ai_worktrees_create(worktrees, options, NULL, NULL);
+}
+
+/* The one that comes second must not clear away the first one's. */
+static void
+test_made_twice(VcsFixture *f, gconstpointer data)
+{
+	GThread *threads[6];
+	g_autofree gchar *path = g_build_filename(f->root, "work", "same", NULL);
+	guint round, i;
+
+	(void)data;
+	vcs_seed(f->repo);
+	for (round = 0; round < 5; round++)
+	{
+		guint made = 0;
+
+		for (i = 0; i < G_N_ELEMENTS(threads); i++)
+			threads[i] = g_thread_new("same", make_same, f);
+		for (i = 0; i < G_N_ELEMENTS(threads); i++)
+		{
+			g_autoptr(AiWorktree) item = g_thread_join(threads[i]);
+
+			made += item != NULL;
+		}
+		g_assert_cmpuint(made, ==, 1);
+		vcs_assert_file(path, "one.txt", "first\nsecond\nthird\n");
+		vcs_git(f->repo, "worktree", "remove", path);
+		vcs_git(f->repo, "branch", "-qD", "ai/same");
+	}
+}
+
+/* The parent's own changes that git was told not to show are changes. */
+static void
+test_isolation_hidden(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiWorktreeIsolation) isolation = NULL;
+	g_autoptr(AiAgent) agent = new_agent("agent-1");
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *cwd = NULL;
+	g_autofree gchar *script = g_build_filename(f->repo, "private.sh", NULL);
+	g_autofree gchar *theirs = NULL;
+	struct stat st;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_write(f->repo, "private.sh", "echo\n");
+	vcs_git(f->repo, "add", "-A");
+	vcs_git(f->repo, "commit", "-qm", "script");
+	g_assert_cmpint(g_chmod(script, 0600), ==, 0);
+	vcs_git(f->repo, "update-index", "--skip-worktree", "one.txt");
+	vcs_write(f->repo, "one.txt", "my settings\n");
+	isolation = ai_worktree_isolation_new(f->repo, "s1");
+	cwd = prepare(isolation, agent);
+	vcs_write(cwd, "one.txt", "the agent's\n");
+	g_assert_false(ai_agent_isolation_keep(AI_AGENT_ISOLATION(isolation), agent, &error));
+	g_assert_nonnull(strstr(error->message, "one.txt"));
+	g_clear_error(&error);
+	vcs_assert_file(f->repo, "one.txt", "my settings\n");
+
+	/* A private file that became a program is still private. */
+	vcs_git(cwd, "checkout", "-q", "one.txt");
+	theirs = g_build_filename(cwd, "private.sh", NULL);
+	g_assert_cmpint(g_chmod(theirs, 0755), ==, 0);
+	g_assert_true(ai_agent_isolation_keep(AI_AGENT_ISOLATION(isolation), agent, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(stat(script, &st), ==, 0);
+	g_assert_cmpuint(st.st_mode & 0777, ==, 0700);
+}
+
 #define ADD(path, func) g_test_add("/vcs/worktrees/" path, VcsFixture, NULL, vcs_set_up, func, vcs_tear_down)
 
 int
@@ -853,5 +1096,11 @@ main(int argc, char **argv)
 	ADD("isolation-conflict", test_isolation_conflict);
 	ADD("fan-out", test_fan_out);
 	ADD("async", test_async);
+	ADD("silent-work", test_silent_work);
+	ADD("force-saves", test_force_saves);
+	ADD("branches", test_branches);
+	ADD("symlinked", test_symlinked);
+	ADD("made-twice", test_made_twice);
+	ADD("isolation-hidden", test_isolation_hidden);
 	return g_test_run();
 }

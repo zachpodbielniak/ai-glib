@@ -2362,6 +2362,15 @@ plan_edits(AiVcsRepo *repo, AiCheckpoint *safety, GPtrArray *edits, GError **err
 			g_hash_table_insert(plan->target->modes, g_strdup(edit->path), GUINT_TO_POINTER(edit->permissions));
 		else if (usual != NULL && from != NULL && g_strcmp0(from->mode, edit->mode) == 0)
 			g_hash_table_insert(plan->target->modes, g_strdup(edit->path), usual);
+		else if (usual != NULL && from != NULL && edit->mode != NULL)
+		{
+			/* It became a program, or stopped being one. Who may read it
+			 * stays as it was, and they may run it. */
+			guint mode = GPOINTER_TO_UINT(usual);
+
+			mode = g_str_equal(edit->mode, "100755") ? mode | ((mode & 0444) >> 2) : mode & ~0111u;
+			g_hash_table_insert(plan->target->modes, g_strdup(edit->path), GUINT_TO_POINTER(mode));
+		}
 	}
 	g_ptr_array_sort(plan->changes, compare_changes);
 	return g_steal_pointer(&plan);

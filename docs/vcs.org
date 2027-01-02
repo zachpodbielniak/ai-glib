@@ -136,16 +136,18 @@ Who a worktree belongs to is written in its own git directory, so it goes away w
 
 ** Removing
 =ai_worktrees_check_async()= looks for everything a removal would lose:
-- uncommitted changes and untracked files, and files marked assume-unchanged, whose changes git hides,
-- commits that are on no remote and no other branch, unless the main branch has them, also squashed into one,
+- uncommitted changes and untracked files, and files marked assume-unchanged or skip-worktree, whose changes git hides,
+- ignored files people write, such as =.env=, =*.local=, =*.key= and =*.pem=, unless the main worktree has the same one,
+- commits that are on no remote, no tag and no other branch, unless the main branch has them, also squashed into one,
 - a submodule's own changes and unpushed commits, since its repository is deleted too,
 - a repository inside an ignored directory,
 - a merge, rebase, cherry-pick, revert or bisect half way,
-- a live session in it, a lock, or this program's own working directory.
+- a live session in it, a lock, or this program's own working directory,
+- a path that became a symlink.
 
-=ai_worktrees_remove_async()= keeps a worktree with any of these and says why. Ignored files do go; =ai_worktree_check_get_n_ignored()= is there to tell the person. The branch is deleted only if ai-glib made it and nothing on it would be lost.
+=ai_worktrees_remove_async()= keeps a worktree with any of these and says why. Other ignored files do go; =ai_worktree_check_get_n_ignored()= is there to tell the person. The branch is deleted only if it is the one that was made with the worktree and nothing on it would be lost, the commit it started from included.
 
-With =force= uncommitted files are saved as a checkpoint first, whose commit is in the reason, and a branch with commits of its own stays.
+With =force= uncommitted files are saved as a checkpoint first, of any size, whose commit is in the reason, a branch with commits of its own stays, and commits without a branch are kept as =refs/ai-glib/kept/<commit>=. What cannot be saved like that keeps the worktree even then: a repository inside it, a submodule with changes or commits of its own, a file that cannot be read.
 
 =ai_worktrees_cleanup_async()= does this for every worktree ai-glib made that the policy covers: =MERGED=, =IDLE= for =idle-days= (14), =SETTLED=. With =dry_run= it only says what would happen. =ai_worktrees_prune_async()= forgets worktrees whose directory is gone.
 
