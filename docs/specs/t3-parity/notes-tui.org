@@ -20,6 +20,7 @@ User documentation: [[file:../../tui.org][docs/tui.org]]. Screens: =docs/screens
 | =src/keys/ai-action-table.c= | =compact='s slash name | the same |
 | =src/keys/ai-minibuffer.c= | after =ai_minibuffer_set_preview_func()= the next key tells the preview also when the first candidate stays selected | typing a whole name showed nothing |
 | =config.mk=, =Makefile= | optional gdk-pixbuf (=gdk-pixbuf2-devel=) for pictures; =test-tui-core-*= and =test-tui-host= link =tui/*.o= | |
+| =docs/configuration.org=, =tests/test-conversation-input.c= | the new variables; =/vim-mode= as the command that is not ours, as =/compact= is now | |
 | =tests/test-server.h= | =tserver_set_response_bytes()= | audio has zeroes in it |
 
 * Changelog
