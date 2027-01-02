@@ -198,6 +198,9 @@ on_draw(gpointer data)
 	g_clear_pointer(&self->draw, g_source_unref);
 	if (self->page != NULL && self->raw)
 		draw(self, FALSE);
+	/* --print: a page reads what is open only once it is drawn */
+	else if (self->page != NULL)
+		ai_rendered_text_unref(self->klass->render(self->page, self->width, self->height, NULL));
 	return G_SOURCE_REMOVE;
 }
 
