@@ -110,10 +110,10 @@ Adds an enum parameter with allowed values.
 
 --------------
 
-*** ai_tool_get_parameters
+*** ai_tool_get_parameters_json
 #+begin_src C
 JsonNode *
-ai_tool_get_parameters(AiTool *self);
+ai_tool_get_parameters_json(AiTool *self);
 #+end_src
 
 Gets the parameter schema as JSON.
@@ -261,6 +261,6 @@ ai_tool_result_get_tool_name(AiToolResult *self);
 Returns =NULL= if the result was constructed without a name.
 
 ** See Also
-- [[file:ai-tool-use.org][AiToolUse]] - Tool use content block
-- [[file:ai-tool-result.org][AiToolResult]] - Tool result content block
-- [[../examples/tool-use.org][Tool Use Example]] - Complete tool use example
+- [[file:index.org::*Content Block Classes][AiToolUse]] - Tool use content block
+- [[file:index.org::*Content Block Classes][AiToolResult]] - Tool result content block
+- [[file:../examples/tool-use.org][Tool Use Example]] - Complete tool use example

@@ -53,7 +53,7 @@ exists or is accepted.
 | =AI_CLAUDE_CODE_MODEL_SONNET_5=   | ="claude-sonnet-5"=   |
 | =AI_CLAUDE_CODE_MODEL_HAIKU_5_5=  | ="claude-haiku-5-5"=  |
 
-=ai_provider_list_models()= reports all of these: the four aliases, then the pinned IDs. The minor version follows a hyphen (=claude-opus-5-6=), and there is no =claude-haiku-5=: Haiku went from 4.5 to 5.5. The list is advisory --- this provider passes
+=ai_provider_list_models_async()= reports all of these: the four aliases, then the pinned IDs. The minor version follows a hyphen (=claude-opus-5-6=), and there is no =claude-haiku-5=: Haiku went from 4.5 to 5.5. The list is advisory --- this provider passes
 any =--model= string through to the CLI verbatim without validating it.
 
 ** Ollama transport ("ollama/" models)

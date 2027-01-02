@@ -77,6 +77,11 @@ struct _AiPiClient
 static void ai_pi_client_provider_init(AiProviderInterface *iface);
 static void ai_pi_client_streamable_init(AiStreamableInterface *iface);
 
+/**
+ * AiPiClient:
+ *
+ * The Pi coding agent, as a CLI provider.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiPiClient, ai_pi_client, AI_TYPE_CLI_CLIENT,
                         G_IMPLEMENT_INTERFACE(AI_TYPE_PROVIDER,
                                               ai_pi_client_provider_init)

@@ -1,0 +1,42 @@
+* AiTextGenerator
+Titles, branch names, commit messages, pull request texts and a next prompt, from a provider chosen for that, or worked out locally when nobody is asked or the answer is no use. See [[file:../store.org][The store]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiTextGenerator= | Writes small texts with a provider of its own, or without one |
+
+** Example
+#+begin_src c
+static void
+on_title(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *title = ai_text_generator_generate_finish(AI_TEXT_GENERATOR(source), result, NULL, &error);
+
+	if (title != NULL)
+		g_print("%s\n", title);
+}
+
+g_autoptr(AiTextGenerator) generator = ai_text_generator_new(NULL);   /* NULL: ask nobody */
+g_autofree gchar *now = ai_text_generator_local(AI_TEXT_TITLE, "fix the relink on every make");
+
+g_print("%s\n", now);
+ai_text_generator_generate_async(generator, AI_TEXT_TITLE, "fix the relink on every make",
+                                 NULL, on_title, NULL);
+#+end_src
+
+** AiTextGenerator
+- Properties: =provider=, =timeout=
+- Read with =ai_text_generator_get_provider()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_text_generator_new()= | =provider= | =provider= should be one made for this, not a conversation's: its session is dropped before every request |
+| =ai_text_generator_new_from_config()= | =path= | A generator as somebody configured it |
+| =ai_text_generator_clean()= | =kind=, =output= | What is usable of an answer: without fences, quotes, a label in front or a line crediting somebody, and only when it is what was asked for |
+| =ai_text_generator_local()= | =kind=, =input= | The same answer every time, from the input alone: a title is the start of the prompt, a branch is that as a slug, a commit message says which files changed, and a pull request is its first commit and a list of the rest |
+| =ai_text_generator_redact()= | =text= | =text= with what looks like a key, a token, a password or a private key replaced by =[redacted]= |
+| =ai_text_generator_generate_async()= | =kind=, =input= | Writes a piece of text |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

@@ -149,6 +149,11 @@ struct _AiThreadRecord
 
 static GParamSpec *properties[N_PROPS];
 
+/**
+ * AiThreadRecord:
+ *
+ * A thread as something that runs: its state, its bounds, what it asks.
+ */
 G_DEFINE_FINAL_TYPE(AiThreadRecord, ai_thread_record, G_TYPE_OBJECT)
 
 static const GEnumValue state_values[] = {

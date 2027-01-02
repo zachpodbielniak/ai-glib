@@ -50,6 +50,11 @@ struct _AiSecretVault
 	GArray     *due;         /* gint64, monotonic: when something runs out */
 };
 
+/**
+ * AiSecretVault:
+ *
+ * Puts secrets in private files that expire.
+ */
 G_DEFINE_TYPE(AiSecretVault, ai_secret_vault, G_TYPE_OBJECT)
 
 static void G_GNUC_PRINTF(3, 4)

@@ -55,6 +55,11 @@ struct _AiForgeStatus
 	gchar **push_hooks;
 	gchar *push_target;
 };
+/**
+ * AiForgeStatus:
+ *
+ * What a commit and a push would work with, and the hooks they would run.
+ */
 G_DEFINE_TYPE(AiForgeStatus, ai_forge_status, G_TYPE_OBJECT)
 
 static void
@@ -257,6 +262,11 @@ struct _AiForgeRequest
 	gchar *base;
 	gboolean draft;
 };
+/**
+ * AiForgeRequest:
+ *
+ * A pull or merge request, as it was when it was fetched.
+ */
 G_DEFINE_TYPE(AiForgeRequest, ai_forge_request, G_TYPE_OBJECT)
 
 static void
@@ -428,6 +438,11 @@ struct _AiForgeCheck
 	AiForgeCheckState state;
 	gchar *url;
 };
+/**
+ * AiForgeCheck:
+ *
+ * One check of a request's newest commit.
+ */
 G_DEFINE_TYPE(AiForgeCheck, ai_forge_check, G_TYPE_OBJECT)
 
 static void
@@ -504,6 +519,11 @@ struct _AiForgeNote
 	guint line;
 	gchar *created;
 };
+/**
+ * AiForgeNote:
+ *
+ * One comment on a request.
+ */
 G_DEFINE_TYPE(AiForgeNote, ai_forge_note, G_TYPE_OBJECT)
 
 static void
@@ -605,6 +625,11 @@ struct _AiForge
 	gchar       *remote;
 	AiForgeKind  kind;
 };
+/**
+ * AiForge:
+ *
+ * The forge a worktree's remote is on.
+ */
 G_DEFINE_TYPE(AiForge, ai_forge, G_TYPE_OBJECT)
 
 enum

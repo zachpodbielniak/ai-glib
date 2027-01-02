@@ -751,11 +751,18 @@ $(OUTDIR)/tests/test-thread-cli: $(BIN_BINARIES)
 # The same checks as `test`, with the binaries side by side.  The GIR check
 # comes after them: it relinks the library they load.
 .PHONY: test-parallel
-test-parallel: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
+test-parallel: check-headers check-http-constructors check-docs $(TEST_BINARIES) $(BIN_BINARIES)
 	@build-aux/run-tests.bash $(TEST_BINARIES)
 	@$(MAKE) --no-print-directory test-gir-clean
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
+
+# The links, names, commands and environment variables in the documents,
+# against the tree and the --help of what was built.
+.PHONY: check-docs
+check-docs: $(BIN_BINARIES)
+	@tests/check-docs.bash --self-test $(OUTDIR)/bin
+	@tests/check-docs.bash $(OUTDIR)/bin
 
 .PHONY: check-http-constructors
 check-http-constructors:
@@ -765,7 +772,7 @@ check-http-constructors:
 # G_MESSAGES_DEBUG=all makes GLib write debug lines to a child's stdout
 # (info and debug go to stdout, not stderr). Tests that read JSON from
 # that pipe then fail. Drop it for every binary, with CLAUDE_CONFIG_DIR.
-test: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
+test: check-headers check-http-constructors check-docs $(TEST_BINARIES) $(BIN_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \

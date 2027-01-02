@@ -60,23 +60,6 @@ Creates a new assistant message.
 
 --------------
 
-*** ai_message_new_with_blocks
-#+begin_src C
-AiMessage *
-ai_message_new_with_blocks(AiRole role, GList *blocks);
-#+end_src
-
-Creates a new message with multiple content blocks.
-
-*Parameters:*
-
-- =role=: the message role
-- =blocks=: =(element-type AiContentBlock) (transfer none)=: list of content blocks
-
-*Returns:* =(transfer full)=: a new AiMessage
-
---------------
-
 *** ai_message_new_tool_result
 #+begin_src C
 AiMessage *
@@ -241,12 +224,9 @@ if (role == AI_ROLE_USER)
 /* Multi-block message */
 g_autoptr(AiTextContent) text1 = ai_text_content_new("First paragraph.");
 g_autoptr(AiTextContent) text2 = ai_text_content_new("Second paragraph.");
-GList *blocks = NULL;
-blocks = g_list_append(blocks, g_steal_pointer(&text1));
-blocks = g_list_append(blocks, g_steal_pointer(&text2));
-
-g_autoptr(AiMessage) multi_msg = ai_message_new_with_blocks(AI_ROLE_USER, blocks);
-g_list_free(blocks);
+g_autoptr(AiMessage) multi_msg = ai_message_new(AI_ROLE_USER);
+ai_message_add_content_block(multi_msg, (AiContentBlock *)g_steal_pointer(&text1));
+ai_message_add_content_block(multi_msg, (AiContentBlock *)g_steal_pointer(&text2));
 
 /* Tool result message */
 g_autoptr(AiMessage) tool_result = ai_message_new_tool_result(
@@ -257,6 +237,6 @@ g_autoptr(AiMessage) tool_result = ai_message_new_tool_result(
 #+end_src
 
 ** See Also
-- [[file:ai-content-block.org][AiContentBlock]] - Content block base class
+- [[file:index.org::*Content Block Classes][Content blocks]] - =AiContentBlock= and its subclasses
 - [[file:ai-response.org][AiResponse]] - Response class
-- [[file:index.org#airole][AiRole]] - Role enumeration
+- [[file:index.org::*AiRole][AiRole]] - Role enumeration

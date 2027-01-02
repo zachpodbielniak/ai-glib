@@ -47,6 +47,11 @@ struct _AiFileAgentStore
 
 static void store_iface_init(AiAgentStoreInterface *iface);
 
+/**
+ * AiFileAgentStore:
+ *
+ * Records as files in a directory, one a session.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiFileAgentStore, ai_file_agent_store, G_TYPE_OBJECT,
                         G_IMPLEMENT_INTERFACE(AI_TYPE_AGENT_STORE,
                                               store_iface_init))

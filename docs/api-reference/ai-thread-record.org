@@ -1,0 +1,88 @@
+* AiThreadRecord and ai_thread_*()
+Running a conversation without a window. =AiThreadRecord= is how a run sees an =AiThread=; the =ai_thread_*()= functions below post to it, start it and wait for it. All of them read or write files: call them on a worker. See [[file:../threads.org][Headless threads]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiThreadRecord= | A thread as something that runs: its state, its bounds, what it asks |
+| =AiThreadRunner= | Works through a thread's inbox, in the process that =ai_thread_launch()= starts |
+
+** Example
+#+begin_src c
+g_autoptr(AiThreadRecord) record = ai_thread_record_new(directory, g_get_real_time());
+g_autoptr(AiThreadRecord) after = NULL;
+g_autoptr(AiInteraction) asked = NULL;
+g_autoptr(GError) error = NULL;
+const gchar *id = ai_thread_record_get_id(record);
+
+g_object_set(record, "provider", "claude-code", NULL);
+if (!ai_thread_start(record, NULL, "run the tests and fix what fails", NULL, g_get_real_time(), &error))
+	return;
+after = ai_thread_wait(NULL, id, 60 * 1000, NULL, &error);
+asked = after != NULL ? ai_thread_record_dup_interaction(after) : NULL;
+if (asked != NULL)
+{
+	g_print("%s\n", ai_interaction_get_title(asked));
+	/* the person says yes, to this question only */
+	if (ai_interaction_allow(asked, AI_INTERACTION_CHOICE_ALLOW_ONCE, &error) &&
+	    ai_thread_answer(NULL, id, asked, g_get_real_time(), &error))
+		ai_thread_launch(NULL, id, NULL, &error);
+}
+#+end_src
+
+** ai_thread_*()
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_thread_answer()= | =store=, =id=, =interaction=, =now_us= | Sends a person's answer to the thread |
+| =ai_thread_answer_words()= | =interaction=, =words=, =because= | Answers =interaction= with words. =allow=, =allow-session=, =always= and =deny= for a permission or a plan; one word for each question, with commas between several values; NAME=VALUE for each field of a form, or the form as one JSON object. =deny= declines any of them |
+| =ai_thread_claim()= | =store=, =id=, =wait_ms= | Takes the lock that says this process runs the thread's turns |
+| =ai_thread_configure()= | =store=, =id=, =name=, =value=, =now_us= | Changes one setting: at once when the thread is idle, and through its inbox when it is running, from its next message on |
+| =ai_thread_create_worktree()= | =record= | Gives the thread a worktree of its own (=AiWorktrees=) on a new branch from the current commit, and moves the record's directory to the same place inside it |
+| =ai_thread_dup_holder()= | =store=, =id= | The program that has the thread open and runs its turns itself, such as =ai-gui= |
+| =ai_thread_find_program()= |  | The =ai= program that runs a thread: this process when it is =ai=, the =ai= installed beside it (so a build tree's ai-tui uses that tree's =ai=), or the one on =PATH= |
+| =ai_thread_is_running()= | =store=, =id= | whether a process holds the thread's claim |
+| =ai_thread_launch()= | =store=, =id=, =program= | Starts the process that works through the thread's inbox, in a session of its own with its output in the thread's =log=, so it outlives the caller |
+| =ai_thread_peek()= | =store=, =id=, =now_us= | The record, corrected for what the file cannot know: a thread recorded as working whose process is gone has failed, and one with unread messages is queued |
+| =ai_thread_remove()= | =store=, =id=, =out_notice= | Moves an idle thread to the store's trash, from where =ai_thread_store_restore()= brings it back |
+| =ai_thread_start()= | =record=, =store=, =prompt=, =program=, =now_us= | =ai_thread_start_files()= without files |
+| =ai_thread_start_files()= | =record=, =store=, =prompt=, =files=, =program=, =now_us= | Saves =record=, posts =prompt= and launches it |
+| =ai_thread_wait()= | =store=, =id=, =timeout_ms= | Waits until the thread has nothing left to do, or needs a person |
+
+** AiThreadRecord
+- Properties: =allow-network=, =asked-us=, =branch=, =cost-micros=, =created-us= (read), =detail=, =directory=, =external-input=, =max-cost-micros=, =max-duration-us=, =max-turns=, =max-wait-us=, =model=, =permission=, =permission-note=, =pid=, =project=, =provider=, =question-id=, =resume-at-reset=, =resume-us=, =schedule-id=, =session-cost-micros=, =session-id=, =settled=, =steps=, =title=, =updated-us= (read), =waiting-input=, =waiting-kind=, =waiting-text=, =waiting-tool=, =work-session-id=, =worked-us=, =worktree=
+- Read with =ai_thread_record_get_id()=, =ai_thread_record_get_n_messages()=, =ai_thread_record_get_reply()=, =ai_thread_record_get_thread()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_thread_record_new()= | =directory=, =now_us= | A new supervised thread |
+| =ai_thread_record_new_for_thread()= | =thread= | The same thread, seen from here |
+| =ai_thread_record_default_store()= |  | =ai_thread_store_default_directory()=, the one every frontend uses |
+| =ai_thread_record_delete()= | =store=, =id= | Moves the thread to the store's trash, where =ai_thread_store_restore()= finds it, and deletes its inbox, lock and log |
+| =ai_thread_record_find()= | =store=, =text= | the record; a typo is an error that names the ids that exist |
+| =ai_thread_record_list()= | =store= | Every thread, whichever program it is from, the most recently changed first, without their conversations |
+| =ai_thread_record_load()= | =store=, =id= | Reads files; call it from a worker in a program with a main loop |
+| =ai_thread_record_add_message()= | =role=, =text=, =now_us= | Adds to what a model is sent and to what a person sees, both |
+| =ai_thread_record_allow_tool()= | =tool= | Remembers =always= for a provider that cannot ask, whose own allow-list is the only way to tell it |
+| =ai_thread_record_configure()= | =name=, =value= | Changes one setting a person may change, checked |
+| =ai_thread_record_dup_allowed_tools()= |  | what a person answered =always= for in this thread |
+| =ai_thread_record_dup_details()= |  | Everything but the conversation |
+| =ai_thread_record_dup_interaction()= |  | What a waiting thread asks, as the object every frontend can already show |
+| =ai_thread_record_dup_json()= | =messages= | the record as one JSON object |
+| =ai_thread_record_dup_line()= | =now_us= | one line: short id, status, age, title |
+| =ai_thread_record_dup_status()= |  | "needs you: approve bash?", "working", "failed: why" |
+| =ai_thread_record_get_message()= | =index=, =role=, =text=, =at_us= | What was said, without tool calls; those are in =ai_thread_record_get_thread()= |
+| =ai_thread_record_get_state()= |  | A thread that a window used last stands as that window left it: failed when its last turn did, done otherwise |
+| =ai_thread_record_list_history()= |  | What the next message follows: the thread's messages since it last started fresh |
+| =ai_thread_record_save()= | =store= | Writes what changed, merged with what another program wrote meanwhile |
+| =ai_thread_record_set_request()= | =interaction=, =now_us= | Waits for a person to answer =interaction= |
+| =ai_thread_record_set_state()= | =state=, =detail=, =now_us= | Leaving =AI_THREAD_STATE_WAITING= forgets what was asked |
+| =ai_thread_record_set_waiting()= | =kind=, =text=, =tool=, =input_json=, =now_us= | Waits for a person after a turn that could not ask: a CLI that was refused something, or ended with a question |
+| =ai_thread_record_start_fresh()= |  | The next message begins with no memory of the earlier ones |
+
+** AiThreadRunner
+- Properties: =handle-signals=, =provider=, =registry=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_thread_runner_new()= | =store=, =id= | a runner for that thread |
+| =ai_thread_runner_run()= |  | Claims the thread and works until its inbox is empty |

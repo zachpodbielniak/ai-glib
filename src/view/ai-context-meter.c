@@ -32,6 +32,11 @@ enum { PROP_0, PROP_TOKENS, PROP_WINDOW, PROP_SHARE, PROP_LEVEL, PROP_THRESHOLD,
 static GParamSpec *properties[N_PROPS];
 static guint       changed_signal;
 
+/**
+ * AiContextMeter:
+ *
+ * How much of a model's window is in use, as one line every client shows.
+ */
 G_DEFINE_FINAL_TYPE(AiContextMeter, ai_context_meter, G_TYPE_OBJECT)
 
 GType
@@ -296,6 +301,8 @@ ai_context_meter_get_tokens_source(AiContextMeter *self)
  * @tokens: how many are in the context, or -1 for unknown
  * @source: who says so
  *
+ * Says how many tokens are in the context, and who says so.
+ *
  * Since: 0.32.0
  */
 void
@@ -356,6 +363,8 @@ ai_context_meter_get_window_source(AiContextMeter *self)
  * @window: how many tokens the model can have; 0 or less for unknown
  * @source: who says so
  *
+ * Says how many tokens the model can have in context, and who says so.
+ *
  * Since: 0.32.0
  */
 void
@@ -398,6 +407,9 @@ ai_context_meter_get_threshold(AiContextMeter *self)
  * ai_context_meter_set_threshold:
  * @self: an #AiContextMeter
  * @share: from 0 to 1; 0 for no mark
+ *
+ * Says at which share of the window the history is compacted, for the text
+ * to name it.
  *
  * Since: 0.32.0
  */

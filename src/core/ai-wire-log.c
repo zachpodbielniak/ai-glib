@@ -508,6 +508,11 @@ struct _AiWireLog
 	guint   max_files;
 };
 
+/**
+ * AiWireLog:
+ *
+ * Records what clients exchange with their programs and servers.
+ */
 G_DEFINE_TYPE(AiWireLog, ai_wire_log, G_TYPE_OBJECT)
 
 enum
@@ -2261,6 +2266,11 @@ struct _AiWireRecording
 	guint      exchanges;
 };
 
+/**
+ * AiWireRecording:
+ *
+ * A recording that was read back.
+ */
 G_DEFINE_TYPE(AiWireRecording, ai_wire_recording, G_TYPE_OBJECT)
 
 static void

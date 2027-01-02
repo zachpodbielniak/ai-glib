@@ -87,6 +87,11 @@ enum
 static GParamSpec *properties[N_PROPS];
 static guint       signals[N_SIGNALS];
 
+/**
+ * AiScheduler:
+ *
+ * Keeps the schedules in files and starts what is due.
+ */
 G_DEFINE_FINAL_TYPE(AiScheduler, ai_scheduler, G_TYPE_OBJECT)
 
 static void

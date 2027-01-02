@@ -73,6 +73,12 @@ struct _AiThread
 	GQueue       waiting;        /* GTask */
 };
 
+/**
+ * AiThread:
+ *
+ * One conversation: messages, what is shown, the draft, links, usage and
+ * where it is in its life.
+ */
 G_DEFINE_FINAL_TYPE(AiThread, ai_thread, G_TYPE_OBJECT)
 
 /*

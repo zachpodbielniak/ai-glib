@@ -52,6 +52,11 @@ struct _AiWatchChange
 	gchar      *text;
 };
 
+/**
+ * AiWatchChange:
+ *
+ * One change.
+ */
 G_DEFINE_FINAL_TYPE(AiWatchChange, ai_watch_change, G_TYPE_OBJECT)
 
 static const GEnumValue kind_values[] = {
@@ -249,6 +254,11 @@ enum
 static GParamSpec *properties[N_PROPS];
 static guint       signals[N_SIGNALS];
 
+/**
+ * AiWatch:
+ *
+ * Reads a pull or merge request now and then and says what changed.
+ */
 G_DEFINE_FINAL_TYPE(AiWatch, ai_watch, G_TYPE_OBJECT)
 
 static void

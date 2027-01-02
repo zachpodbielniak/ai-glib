@@ -167,7 +167,7 @@ ai_thread_answer(NULL, id, asked, now, &error);                    /* for that q
 ai_thread_launch(NULL, id, NULL, &error);                          /* harmless if it runs */
 #+end_src
 
-=ai_thread_record_new_for_thread()= and =ai_thread_record_get_thread()= go between an =AiThread= and this view of it. Everything in =ai-thread.h= and the store half of =ai-thread-record.h= reads or writes files, and =ai_thread_wait()= waits: on a worker, in a program with a main loop. =AiThreadRunner= is the other side; it blocks on a main context of its own and is what =ai thread run-detached= runs.
+=ai_thread_record_new_for_thread()= and =ai_thread_record_get_thread()= go between an =AiThread= and this view of it. Everything in =ai-thread.h= and the store half of =ai-thread-record.h= reads or writes files, and =ai_thread_wait()= waits: on a worker, in a program with a main loop. =AiThreadRunner= is the other side; it blocks on a main context of its own and is what =ai_thread_launch()= starts a process for.
 
 * Limits
 - A tool an HTTP provider runs holds that process's loop until it returns (=bash= excepted), so =stop= waits for it, and after 15 seconds ends the process.

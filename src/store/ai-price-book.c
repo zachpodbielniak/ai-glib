@@ -55,6 +55,11 @@ struct _AiPriceBook
 	gchar      *updated;
 };
 
+/**
+ * AiPriceBook:
+ *
+ * Published prices, and your own over them.
+ */
 G_DEFINE_FINAL_TYPE(AiPriceBook, ai_price_book, G_TYPE_OBJECT)
 
 static void
@@ -630,6 +635,8 @@ ai_price_book_set_price(
  * @self: a price book
  * @from: a model id that is not listed, such as a preview's or an alias
  * @to: the model it is billed as
+ *
+ * Prices one model as another.
  */
 void
 ai_price_book_map_model(AiPriceBook *self, const gchar *from, const gchar *to)

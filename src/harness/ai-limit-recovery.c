@@ -70,6 +70,11 @@ enum { SIGNAL_CHANGED, SIGNAL_SHOULD_WAIT, SIGNAL_CHECK, SIGNAL_RESUME, N_SIGNAL
 static GParamSpec *properties[N_PROPS];
 static guint       signals[N_SIGNALS];
 
+/**
+ * AiLimitRecovery:
+ *
+ * Goes on once after a usage limit, when somebody said so.
+ */
 G_DEFINE_FINAL_TYPE(AiLimitRecovery, ai_limit_recovery, G_TYPE_OBJECT)
 
 GType

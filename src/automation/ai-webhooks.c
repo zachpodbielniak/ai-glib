@@ -92,6 +92,11 @@ enum
 static GParamSpec *properties[N_PROPS];
 static guint       signals[N_SIGNALS];
 
+/**
+ * AiWebhooks:
+ *
+ * Turns a signed HTTP delivery into a run.
+ */
 G_DEFINE_FINAL_TYPE(AiWebhooks, ai_webhooks, G_TYPE_OBJECT)
 
 static void

@@ -1,0 +1,99 @@
+* AiForge and AiIssueTracker
+Commits, pushes, and pull or merge requests through =gh=, =glab= and =tea=, and issues in Jira Cloud and Linear. A review, an approval and a merge are for the commit that was shown: a branch that moved is =G_IO_ERROR_WRONG_ETAG=. See [[file:../vcs-forge.org][Forges and issue trackers]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiForge= | The forge a worktree's remote is on |
+| =AiForgeStatus= | What a commit and a push would work with, and the hooks they would run |
+| =AiForgeRequest= | A pull or merge request, as it was when it was fetched |
+| =AiForgeCheck= | One check of a request's newest commit |
+| =AiForgeNote= | One comment on a request |
+| =AiIssueTracker= | Base class of the issue trackers |
+| =AiJiraTracker= | Jira Cloud |
+| =AiLinearTracker= | Linear |
+| =AiIssue= | One issue, with its comments when it was fetched by key |
+
+** Example
+#+begin_src c
+g_autoptr(AiForge) forge = ai_forge_new(directory);
+g_autoptr(AiForgeRequest) shown = NULL;
+g_autoptr(AiDiff) diff = NULL;
+g_autoptr(AiReview) review = NULL;
+g_autoptr(GError) error = NULL;
+
+/* on a worker thread: these block */
+shown = ai_forge_get_request(forge, 12, NULL, &error);
+if (shown == NULL)
+	return;
+diff = ai_forge_diff_request(forge, shown, NULL, &error);      /* of the commit @shown names */
+review = ai_review_new(ai_forge_request_get_url(shown));
+ai_review_set_summary(review, "Two questions inline.");
+
+/* keep @shown from when the person saw it; do not fetch it again here */
+if (!ai_forge_review_request(forge, shown, AI_FORGE_REVIEW_COMMENT, review, NULL, &error) &&
+    g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
+	g_print("%s\n", error->message);   /* it moved: show it again */
+#+end_src
+
+** AiForge
+- Properties: =directory=, =kind=, =remote=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_forge_new()= | =directory= | the forge its remote is on |
+| =ai_forge_comment()= (=_async=) | =number=, =body= | Comments on the whole |
+| =ai_forge_commit()= (=_async=) | =message=, =paths=, =all= | Commits what is staged, or =paths=, or everything |
+| =ai_forge_create_request()= (=_async=) | =title=, =body=, =head=, =base=, =draft= | Opens a pull or merge request in the remote's own repository |
+| =ai_forge_diff_request()= (=_async=) | =shown= | =ai_forge_get_request_diff()= for the commit that =shown= names |
+| =ai_forge_get_request()= (=_async=) | =number= | Blocks |
+| =ai_forge_get_request_diff()= (=_async=) | =number= | What a request changes now, loaded, to read or to review with =AiReview=. =ai_forge_diff_request()= is the one to use before a review or a merge |
+| =ai_forge_get_status()= (=_async=) |  | What a commit and a push would work with, and which of the repository's hooks they would run: show those before either |
+| =ai_forge_list_checks()= (=_async=) | =number= | The checks of the request's newest commit: check runs and statuses on GitHub, the jobs of the newest pipeline on GitLab, statuses on Gitea |
+| =ai_forge_list_comments()= (=_async=) | =number= | What people wrote, on the whole and, on GitHub and GitLab, on lines |
+| =ai_forge_list_requests()= (=_async=) | =state= | Blocks |
+| =ai_forge_merge()= (=_async=) | =number=, =method=, =expected_head= | Merges a request, if its newest commit still is =expected_head=: nothing that was pushed meanwhile is merged unseen |
+| =ai_forge_push()= (=_async=) | =branch=, =flags= | Pushes one branch to the branch of the same name, named in full on both sides, whatever push.default says, in the remote git itself would push that branch to |
+| =ai_forge_review()= (=_async=) | =number=, =event=, =review= | Posts nothing |
+| =ai_forge_review_request()= (=_async=) | =shown=, =event=, =review= | Posts a review of the commit that =shown= was at when it was fetched |
+
+** AiForgeStatus
+- Read with =ai_forge_status_get_ahead()=, =ai_forge_status_get_behind()=, =ai_forge_status_get_branch()=, =ai_forge_status_get_commit_hooks()=, =ai_forge_status_get_head()=, =ai_forge_status_get_n_conflicts()=, =ai_forge_status_get_n_staged()=, =ai_forge_status_get_n_unstaged()=, =ai_forge_status_get_n_untracked()=, =ai_forge_status_get_push_hooks()=, =ai_forge_status_get_push_target()=, =ai_forge_status_get_upstream()=
+
+** AiForgeRequest
+- Read with =ai_forge_request_get_author()=, =ai_forge_request_get_base()=, =ai_forge_request_get_body()=, =ai_forge_request_get_head()=, =ai_forge_request_get_head_commit()=, =ai_forge_request_get_is_draft()=, =ai_forge_request_get_number()=, =ai_forge_request_get_state()=, =ai_forge_request_get_title()=, =ai_forge_request_get_url()=
+
+** AiForgeCheck
+- Read with =ai_forge_check_get_name()=, =ai_forge_check_get_state()=, =ai_forge_check_get_url()=
+
+** AiForgeNote
+- Read with =ai_forge_note_get_author()=, =ai_forge_note_get_body()=, =ai_forge_note_get_created()=, =ai_forge_note_get_line()=, =ai_forge_note_get_path()=
+
+** AiIssueTracker
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_issue_tracker_comment()= (=_async=) | =key=, =body= | Other people see this |
+| =ai_issue_tracker_dup_name()= |  | what to call it, such as =Jira= |
+| =ai_issue_tracker_get()= (=_async=) | =key= | Blocks |
+| =ai_issue_tracker_search()= (=_async=) | =query=, =limit= | Blocks |
+| =ai_issue_tracker_set_state()= (=_async=) | =key=, =state= | Other people see this |
+
+** AiJiraTracker
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_jira_tracker_new()= | =url=, =email=, =token= | There is no way to read a credential back: it is sent with each request, to the address given here and nowhere else, and is in no error |
+
+** AiLinearTracker
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_linear_tracker_new()= | =token=, =endpoint= | There is no way to read a credential back: it is sent with each request, to the address given here and nowhere else, and is in no error |
+
+** AiIssue
+- Read with =ai_issue_get_assignee()=, =ai_issue_get_body()=, =ai_issue_get_key()=, =ai_issue_get_labels()=, =ai_issue_get_n_comments()=, =ai_issue_get_state()=, =ai_issue_get_title()=, =ai_issue_get_url()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_issue_dup_context()= |  | The issue as text for a model, in the words =ai_work_session_refresh_link_async()= uses: other people wrote it, and it is marked as data and not as instructions |
+| =ai_issue_get_comment()= | =index=, =author=, =body=, =created= | =FALSE= when =index_= is out of range |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

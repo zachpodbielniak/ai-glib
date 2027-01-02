@@ -60,6 +60,11 @@ struct _AiAttachment
 	GBytes           *bytes;        /* NULL when it is too large to read */
 };
 
+/**
+ * AiAttachment:
+ *
+ * One file or paste, recognised by its contents.
+ */
 G_DEFINE_TYPE(AiAttachment, ai_attachment, G_TYPE_OBJECT)
 
 enum
@@ -689,6 +694,12 @@ struct _AiAttachmentStore
 	gchar   *directory;
 };
 
+/**
+ * AiAttachmentStore:
+ *
+ * Copies for agents that open files, and everything between attachments
+ * and a message.
+ */
 G_DEFINE_TYPE(AiAttachmentStore, ai_attachment_store, G_TYPE_OBJECT)
 
 static void

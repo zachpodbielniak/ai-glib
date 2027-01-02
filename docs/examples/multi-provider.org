@@ -138,7 +138,7 @@ main(
     if (g_getenv("OPENAI_API_KEY") != NULL)
     {
         g_autoptr(AiOpenAIClient) openai = ai_openai_client_new();
-        ai_client_set_model(AI_CLIENT(openai), AI_OPENAI_MODEL_GPT4O_MINI);
+        ai_client_set_model(AI_CLIENT(openai), AI_OPENAI_MODEL_GPT_4O_MINI);
         pending++;
         send_to_provider(AI_PROVIDER(openai), "OpenAI (GPT-4o-mini)",
                          messages, loop, &pending);
@@ -159,9 +159,9 @@ main(
         g_getenv("GROK_API_KEY") != NULL)
     {
         g_autoptr(AiGrokClient) grok = ai_grok_client_new();
-        ai_client_set_model(AI_CLIENT(grok), AI_GROK_MODEL_3_MINI_FAST_BETA);
+        ai_client_set_model(AI_CLIENT(grok), AI_GROK_MODEL_3_MINI);
         pending++;
-        send_to_provider(AI_PROVIDER(grok), "Grok (3 Mini Fast)",
+        send_to_provider(AI_PROVIDER(grok), "Grok (3 Mini)",
                          messages, loop, &pending);
     }
 
@@ -349,7 +349,7 @@ Recursion is a programming technique where a function calls itself to solve smal
 Recursion is when a function calls itself to solve a problem.
 [Tokens: 18 in, 15 out]
 
-=== Grok (3 Mini Fast) ===
+=== Grok (3 Mini) ===
 Recursion is a function calling itself until it reaches a stopping condition.
 [Tokens: 22 in, 16 out]
 

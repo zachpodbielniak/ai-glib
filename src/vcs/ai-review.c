@@ -45,6 +45,11 @@ struct _AiReviewComment
 	gchar       *after;     /* and below */
 	gboolean     outdated;
 };
+/**
+ * AiReviewComment:
+ *
+ * One comment and the lines it was made on.
+ */
 G_DEFINE_TYPE(AiReviewComment, ai_review_comment, G_TYPE_OBJECT)
 
 static void
@@ -219,6 +224,11 @@ ai_review_list_model_init(GListModelInterface *iface)
 	iface->get_item = ai_review_get_item;
 }
 
+/**
+ * AiReview:
+ *
+ * Comments on a diff, kept across edits and restarts.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiReview, ai_review, G_TYPE_OBJECT,
 	G_IMPLEMENT_INTERFACE(G_TYPE_LIST_MODEL, ai_review_list_model_init))
 
@@ -393,6 +403,8 @@ ai_review_get_summary(AiReview *self)
  * ai_review_set_summary:
  * @self: a review
  * @summary: (nullable): a comment on the whole
+ *
+ * Sets the comment on the whole, which is posted above those on lines.
  */
 void
 ai_review_set_summary(AiReview *self, const gchar *summary)
