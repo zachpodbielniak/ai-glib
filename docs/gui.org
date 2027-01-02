@@ -1,522 +1,131 @@
+#+title: ai-gui
+#+description: The GTK 4 desktop client: its window, sessions, keys, themes, settings, and how it is built and tested
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2026-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 2
+
 * The =ai-gui= desktop client
-=ai-gui= is a GTK4/libadwaita front-end over the same model
-[[file:tui.org][=ai-tui=]] draws in a terminal: one #AiConversation per session,
-[[file:transcript.org][the view layer]] deciding what a block is, and
-[[file:harness.org][the harness layer]] resolving =@= mentions and =/= commands.
+=ai-gui= is a GTK 4 and libadwaita front end over the same model [[file:tui.org][=ai-tui=]] draws in a terminal: one =AiConversation= per session, [[file:transcript.org][the view layer]] deciding what a block is, [[file:harness.org][the harness layer]] resolving =@= mentions and =/= commands, and one table of [[file:keys.org][actions and keys]]. Everything about what a conversation is lives in the library; =gui/= puts widgets on a screen and reads input.
 
-The split matters more than the toolkit. Everything about *what* a
-conversation is --- how tool calls group, how a summary reads, which run of
-bytes is a filename --- lives in the library. What lives in =gui/= is turning
-an =AiStyleTag= into a Pango attribute, putting widgets on a screen, and
-reading input. That is the same contract the ncurses front-end honours, which
-is why the two agree about a transcript without sharing a line of rendering
-code.
+This page is about the window, the sessions in it and everything around a conversation. [[file:gui-conversation.org][The conversation]] has the transcript, the message box, requests and attachments; [[file:gui-panels.org][the panels]] has changes, files, pull requests, agents, usage and the rest of the right side.
 
-Nothing in =LIB_SOURCES= links GTK, deliberately: a daemon, an Emacs module
-or a server has to be able to embed ai-glib without dragging in a toolkit.
-=gtk4= and =libadwaita-1= are pulled in by the =gui= target alone, and the
-binary is dropped --- loudly, once --- when they are absent, exactly as
-=ai-tui= is dropped without ncursesw.
+[[file:screenshots/gui-window.png]]
 
 ** Synopsis
 #+begin_src sh
-ai-gui [-p PROVIDER] [-m MODEL] [-s SYSTEM] [OPTIONS]
-#+end_src
+ai-gui [OPTIONS] [LINK | DIRECTORY]
 
-#+begin_src sh
-# Open on the saved ai-gui defaults
-ai-gui
-
-# A specific provider and model
-ai-gui -p claude-code -m claude-opus-5
-
-# Resume whatever the wrapped CLI was last doing
-ai-gui -p codex-cli --continue
-
-# An HTTP provider running this process's own tools, unattended
-ai-gui -p claude --local-tools --yes
-
-# Any provider property, the same names `ai --set` takes
+ai-gui                                   # on the saved defaults
+ai-gui -p claude-code -m claude-opus-5   # a provider and a model
+ai-gui -p codex-cli --continue           # what the CLI did last
+ai-gui -p claude --local-tools           # an HTTP provider, its tools run here
 ai-gui -p grok-build --set reasoning-effort=high
+ai-gui --permission-mode supervised      # what new conversations may do unasked
+ai-gui ~/src/other                       # that project, in the window that is open
+ai-gui 'ai-glib://new?prompt=Review%20this'
 #+end_src
 
-Every option is the spelling =ai= and =ai-tui= already use. =--set PROP=VALUE=
-in particular needs no work here per provider knob: the preferences dialog
-builds its provider page by walking the provider's own writable
-=GParamSpec= list, so a property added to a client is reachable from the
-command line, from bindings and from this dialog the day it exists.
+Every option is spelled as in =ai= and =ai-tui=; =--help= has them all. =--set PROP=VALUE= reaches every property of the provider, and so does the preferences dialog, so a knob that is added to a provider needs no work here. There is one process: a second start hands its directory or link to the first.
 
-** Provider and model, per question
-
-Two menus sit under the message box. They choose where the *next*
-question goes, and nothing switches while you are using them: the
-provider is changed immediately before the message is sent, because a
-switch mid-turn would move the conversation out from under a reply that
-is still arriving.
-
-The provider list comes off the =AiProviderType= enum, so a provider
-added to the library appears without an edit here. The model list is
-fetched from the provider itself through
-=ai_provider_list_models_async()= and is searchable — a provider can
-advertise a hundred models. Three things follow from that:
-
-- A provider that cannot list its models (no key, no CLI installed, no
-  network) still offers the one this session is on. The menu degrades;
-  it does not empty.
-- A model the provider does not advertise — one set with
-  =--set model==, say — stays selectable. Dropping it would quietly move
-  the next question somewhere else.
-- =claude-tmux= implements no listing at all, and asking a provider that
-  does not would raise a critical. The interface is checked before the
-  call rather than after.
-
-Switching carries context across, exactly as the preferences dialog's
-switch does: see [[file:provider-switching.org][provider switching]] and
-[[file:native-session.org][native session import]]. While a turn is running the pickers are not
-applied — the follow-up is queued against the current provider and the
-window says so rather than pretending otherwise.
+** The first start
+With nothing configured, the window opens on seven steps: what is installed and signed in, the provider, the model, what may run without asking, the keys, the theme, and what will be written. A provider that is not ready says why and shows the exact command that fixes it, to be copied; nothing is installed, nobody is signed in and no model is asked anything. Keys and theme are tried as they are chosen. *Skip* puts everything back. =M-x welcome=, or *First steps* in the menu, opens it again. The steps are =AiSetupPlan='s, the same =ai --setup= and ai-tui have; see [[file:provider-health.org][Provider health]].
 
 ** The window
+*** The rail
+Every project as its initials on a colour of its own, with a mark for what its sessions need: how many have something new, and =!= when one waits for you. The first button shows all of them. Below are a new session, the dashboard, the search and the preferences. A project can be dragged to another place, and a session onto a project.
 
-Sessions on the left, the conversation on the right, an
-=AdwOverlaySplitView= between them that collapses to an overlay below 720px.
+*** The session list
+Two lines for each session: its name and when it was last touched; then what it is doing, or what it needs, or what was asked last. The dot is yellow when it waits for you, red when its last turn failed, green when it has finished and you have not looked. At the right end: the branch when it is not the main one, loops and goals, queued messages, and an arrow when text from outside started it. The pointer resting on a row shows the rest: directory, permission mode, tokens and cost.
 
-| Element | What it is |
-|---------+------------|
-| Sidebar | Every session, *grouped by project*. Within a group: pinned first, then newest. Search filters on title, provider, model and project. |
-| Header | The session title, with =provider · model= beneath it. |
-| Transcript | A =GtkListView= over the =AiTranscript=, one row per block. |
-| Status strip | Activity, elapsed seconds and the queue depth, while a turn is running. |
-| Composer | Multi-line input, attachments, completion, and send/stop. |
+- *Filter* (=C-M-f=) takes words from title, project, branch, provider, model and the last prompt. =search-sessions= looks through what was said in all of them, with the place it was found; =project:name=, =after:7d=, =is:archived= and quoted phrases narrow it.
+- *Groups* are projects, pinned ones first. A heading folds.
+- *Several at once*: Ctrl or Shift and a click, then the menu or an action, which applies to all of them.
+- *Rename* in place from the menu; *pin*, *snooze* (until a time, tonight, tomorrow, Monday), *settle* (done with it), *archive*. Each is undone from the message that says it. *Delete* asks first and goes to the trash.
 
-*** Keys
+*** Panes, panels and other windows
+=split-right= and =split-below= put up to six conversations side by side; =F6= goes from one area to the next: list, panes, panel. =pop-out= gives one a window of its own. The right side holds panels as tabs; its width, the open ones and the splits are there again at the next start. Without room for everything the panel is in front of the conversation, and below 720 pixels there is one thing at a time with a way back. =F11= fills the screen and =S-F11= leaves only the conversation.
 
-| Key | Action |
-|-----+--------|
-| =Enter= | Send. During a turn, queue a follow-up. |
-| =Shift+Enter= | Newline |
-| =Alt+Q= | View, edit or remove queued messages (also =/queue=) |
-| =Tab= | Complete the =/= or =@= at the cursor |
-| =Esc= | Stop the turn in flight |
-| =Ctrl+Up= / =Ctrl+Down= | Walk the prompts you have sent |
-| =Ctrl+N= | New session, in the project you are already in |
-| =Ctrl+Shift+O= | Open a folder as a project |
-| =Ctrl+F= | Find in this conversation |
-| =Ctrl+L= | Focus the composer |
-| =Ctrl+,= | Preferences |
-| =F9= | Show or hide the session list |
-| =Ctrl+Shift+E= | Export the transcript |
-| =Ctrl+Shift+G= | Background agents |
-| =Ctrl+backslash= | Project dashboard, and back again |
-| =Ctrl+T= | Next theme |
-| =Ctrl+O= | Attach files |
-| =Ctrl+V= | Paste an image from the clipboard |
-| =Ctrl+Shift+V= | Paste an image even when text is on the clipboard too |
-| =Ctrl+?= | Every shortcut, in a window |
+[[file:screenshots/gui-split.png]]
 
-** Projects
+*** Keys and the minibuffer
+Everything a button or a menu does is an action with a name. =M-x=, or =Ctrl+Shift+P= without a profile, runs one by it; the actions that cannot be run say why. The four profiles (=none=, =doom=, =emacs=, =vim=), which-key, prompts and the tables are in [[file:keys.org][keys.org]]; they are the same as in ai-tui. Prompts for sessions, models, modes and themes show what a choice would be while you go through them. A text input method works in the message box and in prompts. =preferences keys= has every binding: choose a row and press the keys; what they did before is asked about.
 
-A session is a conversation *in a directory*, and the sidebar is grouped
-by that directory rather than being one flat list. The heading is the
-project's name with its path beneath it; the count under "Sessions" says
-how many of each you have open.
+[[file:screenshots/gui-palette.png]]
 
-*** What a project is
+These are ai-gui's own, in every profile: =C-M-f= filter the list, =F11=, =S-F11=, =C-+=, =C--= and =C-0= for the size of everything.
 
-The library's answer, not this window's: =AiWorkSession= identifies a
-project by the canonicalised *Git common directory* of the working
-directory, falling back to the path itself when there is no repository.
-Two things follow, and both are the point:
+** Sessions
+*** Where they are
+Conversations are =AiThreadStore= records under =$XDG_STATE_HOME/ai-glib/threads=, the same that ai-tui and =ai thread= have: one list, one search, one history; see [[file:store.org][the store]]. What an older ai-gui kept in =$XDG_DATA_HOME/ai-glib/gui/sessions= is taken over at the first start and left as it is. What is being typed, queued messages and stashes are kept as well, and are there after a crash. A new conversation that has nothing in it is not kept.
 
-- *A linked worktree groups with its repository.* =trees/gui-projects=
-  and the checkout it was branched from share one common directory, so
-  they share one heading rather than reading as two unrelated projects.
-- *A subdirectory groups with its repository.* Chatting in =src/view/=
-  is chatting in the same project as chatting in the root.
+A row in the list is a record and nothing else. The session is opened, with its provider, servers and agents, when it is shown, or at the start when it has a loop or a goal. =close-session= ends what runs for one and keeps the record.
 
-The name shown is the library's =ai_project_label_for_path()=, which is
-where the =.git= suffix is undone --- the common directory's own basename
-is =.git=, so taken literally every heading in the list would read "git".
-The sidebar, the dashboard's group headings, ai-tui and =ai project= all
-call it, because one project appearing under two names would be worse
-than no grouping at all. It used to be a copy in =gui/=, and the TUI had
-another that had already drifted. The order is the library's too,
-=ai_work_session_compare()=. See [[file:projects.org][Projects]].
+*** One program at a time
+Whoever runs a conversation's turns holds its claim (=ai_thread_claim()=): this window, ai-tui, or a process without a window. A conversation somebody else has opens to be read. In place of the message box it says who has it, it follows what they write, and it becomes usable here when they let go. One that runs headless has *Stop and take over*. What it asks is shown in a card like any other request and answered from here; the answer names its question, and a question that was replaced meanwhile is shown again instead.
 
-The window subtitle leads with the project: =ai-glib · Claude Code ·
-opus=. It comes from =ai_gui_session_dup_subtitle()=, which is
-GTK-free and tested, and it follows =notify::project=, so it changes when
-registration replaces the working-directory fallback with the
-repository.
+[[file:screenshots/gui-headless.png]]
 
-*** Opening another project
+A conversation that text from outside started, such as a pull request or a webhook, is marked, and has no mode in which commands or the network are not asked about; see [[file:threads.org][threads]].
 
-=Ctrl+Shift+O=, the folder button beside the sidebar's =+=, *Open
-project…* in the menu, or =/project <directory>= in the composer. Any of
-them starts a session in that folder, which appears under its own
-heading. The dashboard's *Open project…* button does the same thing; it
-was there first, and this is the same call reached from the conversation
-somebody is already in.
+*** Turns
+Before and after every turn in a git worktree the files are kept as a checkpoint, so that a turn can be looked at and undone; see [[file:checkpoints.org][checkpoints]]. =fork-session= goes on from here in a second session, =new-session-worktree= makes a branch and a worktree for a new one, and =steer= puts words into a turn that runs, or behind it when the provider cannot.
 
-=Ctrl+N= inherits the current session's directory, so a new session
-lands in the project you are working in rather than in whatever ai-gui
-was launched from. With the list grouped, the alternative reads as the
-grouping being broken.
+What runs without asking is one of five modes, next to the model: plan, supervised, accept edits, auto, full access. =S-TAB= goes through the first four; full access is only chosen from the list. A looser mode says what it means.
 
-*** When the answer arrives
+When a usage limit is reached, =resume-at-reset= goes on once when it is over, also after a restart.
 
-=ai_work_session_new()= runs =git rev-parse= twice, and its own
-documentation says to keep that off a UI thread --- so the sidebar
-cannot compute the group it is drawing. The project is therefore
-*asynchronous*, and until it lands the session's working directory
-stands in for it. That fallback groups correctly on its own, which is
-why it is a fallback rather than a blank.
+*** What needs you
+The header counts the sessions that wait, and =next-waiting= goes to the one that has waited longest: questions first, then failures, then answers you have not read. When you are not looking at a session, a desktop notification says that it needs you, has finished or has failed; opening it goes there. Which, and whether they show what was said, is in the preferences; see [[file:automation.org][automation]].
 
-The resolved answer is saved with the session, so a reopened window
-groups correctly on the first frame instead of after one pair of
-subprocesses per restored row. Opening another directory selects or creates a
-conversation there; the previous project's history, draft and queued work stay
-with its conversation. New conversations inherit provider preferences but clear
-native resume/continue/fork flags, preventing accidental reuse of another
-conversation's provider session.
+*** Leaving
+Closing the window ends the turns that run, waits for MCP servers and agents to end and for everything to be written, and says what it waits for. It does not wait for ever. A signal to the process does the same.
 
-** Attachments
+** The dashboard
+=C-\=, the house in the rail, =/dashboard=, or =--dashboard= at the start. What needs you is at the top, then what works, then the sessions of other windows and terminals, then recent ones and every project. A session in tmux is brought to the front there; one whose program is gone is gone on with here. =open-dashboard-on-load= under =apps.ai-gui= opens it at every start that does not name a conversation.
 
-Click the paperclip, or drop files onto the composer.
+[[file:screenshots/gui-dashboard.png]]
 
-An *image* becomes an attachment and is sent as image content. *Anything
-else* becomes an =@path= mention in the input line. That split is the
-library's, not a simplification: only images have a wire format of their own,
-and a text file reaches the model because the harness layer expands the
-mention --- which also means the model sees the path it was given rather than
-an anonymous blob.
+The other windows are in the registry ai-tui writes as well, =$XDG_STATE_HOME/ai-glib/sessions=; see [[file:workspace.org][the workspace]] and [[file:projects.org][projects]] for what a project is.
 
-** Search
-
-=Ctrl+F= filters the transcript rather than highlighting inside it, and it
-matches against each block *expanded*. A block is the unit the library hands
-out and the unit a person reasons about; hiding the ones that do not match
-keeps the surviving ones whole, where highlighting a substring inside a
-collapsed tool group would point at text the row is not showing. Matching
-expanded is what lets somebody find a file name they know was edited without
-opening every group first.
-
-** Following
-
-The transcript follows new output only while you are at the bottom. Scroll up
-and it stops; scroll back down and it resumes. A streaming transcript that
-yanked the reader back down mid-paragraph is the single most annoying thing
-this kind of window can do.
-
-** Sessions on disk
-
-Sessions are written to =$XDG_DATA_HOME/ai-glib/gui/sessions/<id>.json=, one
-file each, at the end of every turn and again at shutdown. Saving per turn
-rather than only at shutdown is the point: a crash mid-session is exactly
-when somebody wants the transcript back, and exactly when the shutdown path
-does not run.
-
-Three things about what a restored session *is*:
-
-1. *A restored transcript is a record, not a resumption.* The portable
-   =AiMessage= history lives inside =AiConversation= and has no setter,
-   deliberately. Restored blocks show a person what happened without telling
-   the model it happened, and a status line says so rather than leaving it to
-   be discovered.
-2. *Where the provider keeps its own session, that session is resumed.* The
-   provider's =session-id= is saved and set back on reopen, so a wrapped CLI
-   brings its own history along --- the mechanism
-   [[file:native-session.org][native session import]] already describes. An
-   explicit saved id beats =--continue=: they are two answers to "which
-   session", and the explicit one is the one somebody clicked on.
-3. *The provider is saved by its canonical name*, never
-   =ai_provider_get_name()=. That returns a display name ("Claude Code") and
-   the factory wants =claude-code=; saving the display name works for the
-   providers whose two names coincide and silently stops matching for the
-   rest, with the symptom being a session that quietly comes back on the
-   default provider.
-
-A file that will not parse costs itself and nothing else. One session
-truncated by a crash must not hide the sixteen that survived it --- the same
-rule [[file:harness.org][the harness layer]] applies to resource files, and
-for the same reason.
-
-** Tool approval
-
-When an HTTP provider runs tools in this process (=--local-tools=), each call
-raises a dialog unless =--yes= or the preferences switch is set. The handler
-spins a nested =GMainLoop= on =g_main_context_get_thread_default()=, never the
-global default: the run it is answering for is driving a private context, and
-a loop on the wrong one would never dispatch the source that makes progress.
-
-A session that is not on screen asks as well, and so do agents; the heading
-then says who is asking. A call is refused when there is no window to ask in.
-
-Approval never fires for the CLI wrappers. They run their own tools in their
-own process, which is also why =AiConversation= refuses =local-tools= for
-them.
-
-** Background agents
-
-On by default (=--no-agents= opts out), capped at four concurrent. =Ctrl+Shift+G=
-shows what is running and offers to stop it.
-
-The panel reports that an agent finished, never what it said. Collecting a
-result is =ai_brigade_reap()=, and the model's own =agent_result= tool reaps
-too --- whichever asks first gets it, so a panel that displayed results would
-be taking them out of the model's hands to satisfy curiosity.
-
-** Building
-
-#+begin_src sh
-make gui                # just the client
-make                    # everything, including the client when GTK is present
-make install            # installs ai-gui and its .desktop file
-#+end_src
-
-The launcher is =data/org.copyleft.AiGlib.Gui.desktop=. Its name is
-the application id (=AI_GUI_APP_ID=), and =StartupWMClass=ai-gui=
-matches the window title and =g_get_prgname()=. =make install= copies
-it to =$(PREFIX)/share/applications/= whenever =build/<type>/bin/ai-gui=
-exists, so a later install that can no longer see gtk4 on
-=pkg-config= still ships the launcher next to the binary.
-
-Fedora packages: =gtk4-devel=, =libadwaita-devel=. On an immutable host these
-belong in the image build rather than in a transient overlay.
-
-** Layout
-
-| File | What it holds |
-|------+---------------|
-| =gui/main.c= | Options, the =AdwApplication= |
-| =gui/ai-gui-window.c= | The window, its actions and its accelerators |
-| =gui/ai-gui-session.c= | One conversation plus its metadata; *no GTK* |
-| =gui/ai-gui-session-store.c= | The sessions on disk, as a =GListModel=; *no GTK* |
-| =gui/ai-gui-util.c= | Option copying, value parsing, formatting; *no GTK* |
-| =gui/ai-gui-sidebar.c= | The session list, grouped into project sections |
-| =gui/ai-gui-work.c= | Project identity, the dashboard's data and its actions; *no GTK* |
-| =gui/ai-gui-chat.c= | The transcript view, filtering and following |
-| =gui/ai-gui-block-row.c= | One block, as a widget |
-| =gui/ai-gui-composer.c= | Input, attachments, completion |
-| =gui/ai-gui-prefs.c= | Preferences, including the generated provider page |
-| =gui/ai-gui-agents.c= | The background-agent panel |
-| =gui/ai-gui-approval.c= | The approval dialog and its nested loop |
-| =gui/ai-gui-style.c= | =AiStyleTag= to Pango attributes; palettes and the stylesheet |
-| =gui/ai-gui-settings.c= | Theme and light/dark, remembered; *no GTK* |
-| =gui/ai-gui-content.c= | Attachments, previewable files, fenced code, clicked spans; *no GTK* |
-| =gui/ai-gui-preview.c= | The image and document viewers |
-| =gui/ai-gui-quota.c= | The account-allowance indicator and its popover |
-
-The files marked *no GTK* are the ones =tests/test-ai-gui-session.c=,
-=tests/test-ai-gui-work.c=, =tests/test-ai-gui-theme.c= and
-=tests/test-ai-gui-content.c= link directly. That is why they do not include a toolkit header: a suite that
-needed a display would pass or fail by whose machine ran it, exactly as one
-reading the developer's real =~/.claude= would.
+** Links
+=ai-glib://new?prompt=TEXT&provider=NAME&model=ID&dir=/PATH= opens a draft. It is never sent, no permission mode is taken from it, and a line above the conversation says that it came from a link, which directory it starts in, and how many invisible characters were taken out. A directory that is not there is not used. =copy-prompt-link= makes one from the draft or the last prompt, without the directory. The desktop file registers the scheme; after =make install=, =update-desktop-database= in the applications directory makes browsers find it.
 
 ** Appearance
+Themes are the table ai-tui reads, and your own in =~/.config/ai-glib/themes=, which are seen as they are saved; see [[file:themes.org][themes]]. =M-x themes= tries each as you go through the list. *Import…* takes an ai-glib, base16 or VS Code theme. There can be one for light and one for dark, which follow the desktop.
 
-ai-gui draws the same palettes [[file:tui.org][ai-tui]] does, from the same table, and
-defaults to Catppuccin Mocha exactly as ai-tui does.
+The theme is, in this order: =--theme=, =AI_GUI_THEME=, what was chosen in the window, =ui.theme= in =config.yaml=, the default. =NO_COLOR= means =monochrome= when neither of the first two is there.
 
-| Theme | What it is |
-|-------+------------|
-| =catppuccin-mocha= | The default. Dark. |
-| =catppuccin-latte= | Light. |
-| =nord= | Dark. |
-| =terminal= | The desktop's own colours, following your light/dark preference. Also spelled =system=. |
-| =monochrome= | No colour at all: weight, underline and the label's own foreground. |
+A theme has twelve colours and a window needs more, so =gui/ai-gui-palette.c= works out the steps between them, and moves a hue towards the text until it can be read: =test-ai-gui-theme= checks every built-in theme for a contrast of 4.5 on the page, the list, cards and menus. =terminal= and =monochrome= use the desktop's own colours.
 
-#+begin_src sh
-ai-gui --list-themes
-ai-gui --theme nord
-ai-gui --theme terminal --color-scheme dark
-AI_GUI_THEME=catppuccin-latte ai-gui
-#+end_src
+Fonts, text size, zoom, compact rows, reduced motion and plain surfaces are on the same page of the preferences. Reduced motion follows the desktop unless it is set here.
 
-=Ctrl+T= cycles them in a running window, the same key ai-tui uses, and
-the Appearance page in Preferences has both controls. A choice made in
-the window is remembered in
-=$XDG_DATA_HOME/ai-glib/gui/settings.json=; a =--theme= on the command
-line is for that run only, because a one-off look at nord should not
-become the permanent setting.
+[[file:screenshots/gui-latte.png]]
 
-Selection order is =--theme=, then =AI_GUI_THEME=, then the saved
-choice, then Catppuccin Mocha. =NO_COLOR= selects =monochrome= only when
-none of those three spoke: naming a theme explicitly is asking for
-colour. An unknown name is a message on stderr and the window still
-opens.
+** Preferences
+=Ctrl+,=, or =M-x preferences= with a page: =general=, =providers=, =permissions=, =keys=, =appearance=, =notifications=, =writing=, =worktrees=, =usage=. The field at the top searches all of them. What belongs to ai-glib is written to =config.yaml=, one key at a time with everything else in the file kept, for ai-gui alone or for every program as each page says; see [[file:configuration.org][configuration]]. What belongs to the window is in =$XDG_DATA_HOME/ai-glib/gui/settings.json=. The provider page lists every writable property of the provider in use, for as long as the conversation is open.
 
-*** Light and dark
+** Without a mouse, without a screen
+Every control has a name for a screen reader, a row of the list says its state in words, and prompts, messages and new requests are announced. =F6= goes through the areas and Tab through one. =make gui-smoke= fails for a button without a name or outside the window.
 
-=--color-scheme system|light|dark= is the ordinary GTK preference, and
-it applies to =terminal= and =monochrome=. The three named palettes
-carry their own: selecting Catppuccin Latte forces the light variant of
-every widget, because a light page inside dark chrome is not a theme,
-it is a bug. Switch to =terminal= to get the preference back.
+Strings go through gettext. =make pot= writes =po/ai-gui.pot=, =make translations= compiles =po/*.po=, =make install-translations= installs them. Without any of it ai-gui is in English. Words that come from the library are not translated.
 
-*** How a palette reaches the window
-
-A named palette is applied by redefining libadwaita's own colours ---
-=window_bg_color=, =headerbar_bg_color=, =accent_color=, =error_color=
-and the rest --- so the header bar, the popovers, the dialogs and the
-scrollbars are part of the theme rather than Adwaita blue around a
-themed transcript. Which palette entry each style tag draws in is
-decided once, in =src/core/ai-theme.h=, and both front-ends read it:
-that is what makes a tool target the same colour in the window as in the
-terminal.
-
-Under =terminal=, nothing is redefined --- the GTK stylesheet shows
-through, including a high-contrast or third-party one --- and the spans
-are coloured from GNOME's own palette. Under =monochrome= nothing is
-coloured at all, and the faint tags are the only ones that look
-different, which is the same rule ai-tui follows when it has no colours
-to use.
-
-** Tool calls
-
-A tool group renders as [[file:tui.org][ai-tui]] renders it --- the same summary line, from
-the same view layer, so =Edited 3 files, ran 2 commands  +21-6= reads
-the same in both. Expanding it does something a terminal cannot: each
-call gets its own row.
-
-| Part | What it shows |
-|------+---------------|
-| State | An icon in the theme's green, red or amber: ok, failed or denied, running, pending |
-| Name | The tool |
-| Target | The file or command. Click it to preview the file. |
-| Diff | =+21 −6= when the call changed lines |
-| Timing | Milliseconds under a second, seconds above |
-| Result | What the call returned, monospace, capped at twelve lines |
-
-The summary stays a summary and the detail is one click away rather
-than one scroll.
-
-** Code in an answer
-
-A =Copy code= button appears on any assistant block containing a fenced
-block, and copies every fence in order --- an answer that gives three
-snippets is usually three steps of one thing. The button is hidden when
-there is no code, because a button that does nothing is worse than no
-button.
-
-Rendering still goes entirely through the view layer. The fences are
-parsed only to decide what to put on the clipboard, so a fence this
-misreads costs a clipboard button and never the transcript.
-
-** The menu on a block
-
-Right-click any block: *Copy*, *Copy as Markdown*, *Save as…*. Copying
-takes the block *expanded*, whatever the row is showing --- copying a
-collapsed tool group would put "Ran 3 commands" on the clipboard, which
-is the one thing nobody wants to paste. An assistant answer is already
-Markdown; everything else goes in a fence rather than being pasted into
-a document as prose.
 ** Account quota
 
-The header bar shows how much of the account allowance is left, beside
-the search and menu buttons. It is the same figure [[file:tui.org][ai-tui]] prints under
-the provider in its session panel, from the same report and the same
-direction rule --- see [[file:cli-reporting.org][CLI reporting]] for which providers can answer and
-what authentication they need.
+The header bar shows how much of the account allowance is left, beside the search and menu buttons. It is the same figure [[file:tui.org][ai-tui]] prints under the provider in its session panel, from the same report and the same direction rule --- see [[file:cli-reporting.org][CLI reporting]] for which providers can answer and what authentication they need.
 
-The indicator shows *the lowest* allowance, not the first: a provider
-that reports a five-hour window and a weekly one usually has plenty of
-the second and none of the first, and the one about to stop the
-conversation is the one worth a single number. It turns amber below 25%
-and red below 10%, using the palette's own warning and error colours so
-it matches whichever theme is loaded. Click it for every allowance, each
-with its own bar and when it refills: the provider's own words where it
-gives them, otherwise "Resets in 2h 41m", "Resets Fri 17:59" or "Resets
-Nov 5", phrased by the same =ai_quota_format_reset()= ai-tui uses.
+The indicator shows *the lowest* allowance, not the first: a provider that reports a five-hour window and a weekly one usually has plenty of the second and none of the first, and the one about to stop the conversation is the one worth a single number. It turns amber below 25% and red below 10%, using the palette's own warning and error colours so it matches whichever theme is loaded. Click it for every allowance, each with its own bar and when it refills: the provider's own words where it gives them, otherwise "Resets in 2h 41m", "Resets Fri 17:59" or "Resets Nov 5", phrased by the same =ai_quota_format_reset()= ai-tui uses.
 
-Four things follow from a report being a CLI subprocess rather than a
-field on a response:
+Four things follow from a report being a CLI subprocess rather than a field on a response:
 
-1. *It is hidden when there is nothing to report.* An HTTP provider has
-   no account report at all, and a permanently blank indicator beside one
-   would teach you to ignore the place the number appears. A CLI provider
-   whose report *failed* is different: that is something you can fix, so
-   the indicator stays as a dimmed =–= whose tooltip, and whose popover,
-   say why (the report's own error, e.g. plan limits not applying to an
-   API-key login).
-2. *Polling follows the window.* A window behind a browser has no
-   business spawning a CLI every minute, so queries stop when the window
-   is not active and resume when it comes forward --- the same rule
-   ai-tui applies to a hidden panel.
-3. *A refresh is at most once a minute*, failures included. Backing off a
-   failing provider at the same rate as a working one is what stops a
-   broken CLI from becoming a subprocess per redraw.
-4. *Switching session, model or working directory drops the snapshot.* An
-   allowance is scoped to all three, and relabelling the previous one
-   would attribute somebody else's quota to this conversation.
+1. *It is hidden when there is nothing to report.* An HTTP provider has no account report at all, and a permanently blank indicator beside one would teach you to ignore the place the number appears. A CLI provider whose report *failed* is different: that is something you can fix, so the indicator stays as a dimmed =–= whose tooltip, and whose popover, say why (the report's own error, e.g. plan limits not applying to an API-key login).
+2. *Polling follows the window.* A window behind a browser has no business spawning a CLI every minute, so queries stop when the window is not active and resume when it comes forward --- the same rule ai-tui applies to a hidden panel.
+3. *A refresh is at most once a minute*, failures included. Backing off a failing provider at the same rate as a working one is what stops a broken CLI from becoming a subprocess per redraw.
+4. *Switching session, model or working directory drops the snapshot.* An allowance is scoped to all three, and relabelling the previous one would attribute somebody else's quota to this conversation.
 
-A failed refresh keeps the last figure, dimmed, under a =REMAINING
-(stale)= heading rather than blanking it: the last thing that was true is
-more use than nothing, as long as it does not look current. A row whose
-direction the provider never stated gets no bar at all --- an empty bar
-would claim you have none left, which is a different statement from "we
-do not know".
+A failed refresh keeps the last figure, dimmed, under a =REMAINING (stale)= heading rather than blanking it: the last thing that was true is more use than nothing, as long as it does not look current. A row whose direction the provider never stated gets no bar at all --- an empty bar would claim you have none left, which is a different statement from "we do not know".
 
-** The project dashboard
-
-=Ctrl+backslash=, the toolbar's grid button, =/dashboard=, or
-=ai-gui --dashboard= at startup. The same key returns to the
-conversation with its draft intact; the turn keeps running behind it.
-
-*The registry is shared with ai-tui.* Every ai-glib front-end on this
-machine writes the same records under =$XDG_STATE_HOME/ai-glib/sessions=,
-so this window lists terminal sessions as well as its own — and can put
-one in front of you. See [[file:dashboard.org][the dashboard]] for what a record contains and
-how it expires.
-
-Projects are ordered by their most urgent conversation; each project appears
-once with its conversations ordered INPUT, ERROR, WORK, DONE, STOPPED, IDLE.
-Both dashboards use the same library projection. Disconnected records are
-removed safely and leave a recent project that can be opened again. There is no percentage: a finished model turn does
-not prove an issue is resolved.
-
-| Action | What it does |
-|--------+--------------|
-| Open | This window's own session: switch to it. Anything else: focus its tmux pane |
-| Worktree | Branch =ai/<uuid>= into an adjacent =.ai-worktrees/= checkout and open a session there |
-| Project header | Open that project, reusing a loaded conversation for its directory |
-| Link | Open a linked issue or PR with =xdg-open= |
-| Open project… | Choose a directory and load its project context |
-| Path entry | Type a directory (including =~/path=) and press Enter to open it |
-
-Four things are deliberate:
-
-1. *Opening a foreign row goes through tmux, and checks first.* A pane
-   id is reused when a pane closes, so the pane's published
-   =@ai_session= is compared against the record's id before switching.
-   Without that check the action opens whatever unrelated work took the
-   number.
-2. *A new project is a session in this window*, not a new window. ai-tui
-   opens a tmux window because it is a terminal program; this keeps every
-   conversation one click apart instead of scattered across panes.
-3. *Resume adopts the record* rather than starting a second identity
-   beside it, so the links and the title already attached survive — and
-   it takes the same advisory lock ai-tui does, so two front-ends cannot
-   both drive one record.
-4. *A worktree is kept whatever happens next.* Uncommitted changes in the
-   source checkout are not copied, because =git worktree add= does not
-   carry them. Cleanup is Git's usual worktree commands once your work is
-   committed.
-
-*** Opening on the dashboard
-
-#+begin_src yaml
-apps:
-  ai-gui:
-    open-dashboard-on-load: true
-#+end_src
-
-The default is false, and the preference applies only to a bare launch:
-=--continue= or an explicit =--set session-id== means you have already
-said which conversation you want. =--dashboard= says it outright;
-=--no-dashboard= opts out for one run. This is the same key ai-tui uses
-under its own name, and both are read through
-=ai_config_get_app_dashboard()=.
 
 ** Linked issues and pull requests
 
@@ -528,129 +137,70 @@ under its own name, and both are read through
 /work https://git.example.org/team/project/issues/42
 #+end_example
 
-Linking records an association. It never posts a comment, closes an
-issue, or changes a remote assignee. =/work= fetches the title, state and
-body and queues *that* as an explicit assignment; a failed fetch submits
-nothing, because sending the model "here is your task:" with nothing
-after it is worse than saying the fetch did not work.
+Linking records an association. It never posts a comment, closes an issue, or changes a remote assignee. =/work= fetches the title, state and body and queues *that* as an explicit assignment; a failed fetch submits nothing, because sending the model "here is your task:" with nothing after it is worse than saying the fetch did not work.
 
-Links appear as a globe in the header bar whenever the session has any.
-Each row reads number, cached remote state, then title — the order
-ai-tui uses, so one link reads the same way in both. The state is
-cached: a stale =open= sits *beside* the number rather than replacing it.
-GitHub metadata needs an authenticated =gh=, Forgejo/Gitea needs =tea=.
+Links appear as a globe in the header bar whenever the session has any. Each row reads number, cached remote state, then title — the order ai-tui uses, so one link reads the same way in both. The state is cached: a stale =open= sits *beside* the number rather than replacing it. GitHub metadata needs an authenticated =gh=, Forgejo/Gitea needs =tea=.
+
 
 ** Loops and goals
 
-=/loop= and =/goal= work in the message box exactly as in ai-tui -- the
-same =AiLoopRunner= drives both. See [[file:loops-and-goals.org][Loops and goals]].
+=/loop= and =/goal= work in the message box exactly as in ai-tui -- the same =AiLoopRunner= drives both. See [[file:loops-and-goals.org][Loops and goals]].
 
-- *Loops and goals…* in the menu, or =Ctrl+Shift+L=, opens a view of the
-  current session's entries: each one's text, id and state in the
-  library's words, with buttons to pause or resume, run now, edit, stop a
-  goal, and delete. An expired goal offers *Raise the bounds*. A line at
-  the bottom takes a new =/loop …= or =/goal …=.
-- *Edit* fills in the current interval and prompt, or the condition and
-  bounds, and applies only the fields that changed -- as a
-  =/loop edit= or =/goal edit= line, so the window cannot accept what the
-  command would refuse.
-- *The sidebar* shows =2 loops, 1 goal, next in 4m= under any session with
-  a schedule, refreshed on the three-second heartbeat so "next in" never
-  goes stale. *The dashboard* shows the same line for every session on
-  the machine, read from each session's schedule file.
+- *Loops and goals…* in the menu, or =Ctrl+Shift+L=, opens a view of the current session's entries: each one's text, id and state in the library's words, with buttons to pause or resume, run now, edit, stop a goal, and delete. An expired goal offers *Raise the bounds*. A line at the bottom takes a new =/loop …= or =/goal …=.
+- *Edit* fills in the current interval and prompt, or the condition and bounds, and applies only the fields that changed -- as a =/loop edit= or =/goal edit= line, so the window cannot accept what the command would refuse.
+- *The sidebar* shows =2 loops, 1 goal, next in 4m= under any session with a schedule, refreshed on the three-second heartbeat so "next in" never goes stale. *The dashboard* shows the same line for every session on the machine, read from each session's schedule file.
 
 Four things about how the window runs them:
 
-- *The schedule is keyed by the session's own id*, which survives a
-  restart, so a session's loops and goals come back when ai-gui is opened
-  again. What was missed while it was closed fires once.
-- *A second window on that session starts without its loops* and says so
-  in the transcript. The first window holds the lock; both firing the
-  same schedule would send every prompt twice.
-- *Nothing fires mid-turn.* A scheduled turn waits for a running turn, a
-  queued follow-up and an unanswered approval, the same rule ai-tui
-  applies.
-- *Deleting a session deletes its schedule* (=ai_gui_session_forget_loops()=,
-  called from =ai_gui_session_store_remove()=), so nothing it set up can
-  fire later from anywhere.
-- *The stop button on a scheduled turn pauses its goal* rather than
-  failing it.
+- *The schedule is keyed by the session's own id*, which survives a restart, so a session's loops and goals come back when ai-gui is opened again. What was missed while it was closed fires once.
+- *A second window on that session starts without its loops* and says so in the transcript. The first window holds the lock; both firing the same schedule would send every prompt twice.
+- *Nothing fires mid-turn.* A scheduled turn waits for a running turn, a queued follow-up and an unanswered approval, the same rule ai-tui applies.
+- *Deleting a session deletes its schedule* (=ai_gui_session_forget_loops()=, called from =ai_gui_session_store_remove()=), so nothing it set up can fire later from anywhere.
+- *The stop button on a scheduled turn pauses its goal* rather than failing it.
 
-The runner lives in the GTK-free =gui/ai-gui-session.c=;
-=tests/test-ai-gui-loops.c= runs a goal to its end through the session's
-real send path against =AiMockProvider=, restarts a session, opens a
-second window onto one that is already claimed, and deletes one, all
-without a display.
+The runner lives in the GTK-free =gui/ai-gui-session.c=; =tests/test-ai-gui-loops.c= runs a goal to its end through the session's real send path against =AiMockProvider=, restarts a session, opens a second window onto one that is already claimed, and deletes one, all without a display.
+
 
 ** Slash commands
+A command that has an action runs it: =/model=, =/new=, =/fork=, =/diff= and the rest, with the same prompts as the keys. Those that answer with text (=/help=, =/commands=, =/skills=, =/agents=, =/tools=, =/todos=, =/context=, =/links=, =/cwd=) write it into the transcript, where it stays. Every command and its action is in [[file:keys.org][keys.org]] and [[file:commands.org][commands.org]].
 
-Built-ins resolve in the library and are run here: =/help=, =/commands=,
-=/skills=, =/agents=, =/tools=, =/todos=, =/running=, =/kill=, =/clear=,
-=/reset=, =/reload=, =/cwd=, =/context=, =/expand=, =/save=, =/export=,
-=/links=, =/issue=, =/pr=, =/work=, =/project=, =/dashboard=, =/decide=,
-=/quit=.
-
-Their output goes into the transcript rather than a toast: =/help= and
-=/links= are output, and output that disappears after three seconds is
-output somebody has to ask for twice.
-
-=/project <directory>= opens that folder as a project here, the way the
-built-in opens a tmux window in ai-tui; with no argument it opens the
-dashboard. =/cwd <directory>= also selects or opens a conversation for that
-directory, preserving the original conversation. Reopening the same directory
-reuses its loaded conversation.
-
-=/update status= prints the version and whether a newer ai-glib is
-available; =/update= builds and installs it (see *Updates* below).
-
-=/decide= classifies text with TypeSafe, Ollama or Laya and writes the
-answers into the transcript. It does not send them to the chat model, and
-the menus under the message box do not choose the decision provider. The
-options are the same as =ai decide= (see [[file:decisions.org][Typed decisions]]). One
-decision runs at a time. Stop, =/clear=, =/reset= and switching sessions
-cancel it and drop a late result. =/decide= with no arguments shows usage.
-
-=/model=, =/provider= and =/effort= report where the controls are instead
-of reimplementing a list you would then have to type an exact id into —
-the two menus under the message box and the preferences dialog. =/btw= is
-an ai-tui feature; open a second session instead.
+=/decide= classifies text with TypeSafe, Ollama or Laya and writes the answers into the transcript. They are not sent to the chat model, and the model of the conversation does not choose who decides. The options are those of =ai decide=; see [[file:decisions.org][typed decisions]]. One runs at a time; stop, =/clear= and another session cancel it.
 
 ** Updates
 
-When =updates.check= is true, ai-gui checks the checkout that built it in
-the background, like ai-tui. That key is off by default; =ai --setup= scope
-=4= writes it. When there is an update, a banner above the conversation says
-so and an *Update* button appears in the header bar. The main menu's *Check
-for Updates* checks on demand, as =/update status= does, whether or not the
-background check is on.
+When =updates.check= is true, ai-gui checks the checkout that built it in the background, like ai-tui. That key is off by default; =ai --setup= scope =4= writes it. When there is an update, a banner above the conversation says so and an *Update* button appears in the header bar. The main menu's *Check for Updates* checks on demand, as =/update status= does, whether or not the background check is on.
 
-*Update* and =/update= run the same pipeline as =ai --update=. The banner
-shows the step in progress, and the steps and the outcome are written into
-the conversation you are looking at. The button is disabled while a turn is
-running (and =/update= is refused while any session in the window has one)
-and while an update is already running.
+*Update* and =/update= run the same pipeline as =ai --update=. The banner shows the step in progress, and the steps and the outcome are written into the conversation you are looking at. The button is disabled while a turn is running (and =/update= is refused while any session in the window has one) and while an update is already running.
 
-ai-gui has no terminal, so it never runs =sudo=. When the install prefix is
-not writable, the install step alone goes through =pkexec=, whose desktop
-agent asks for a password in a dialog. With no polkit agent, or when the
-dialog is dismissed, it stops after the build and shows the exact command to
-run in a terminal; it never waits on a prompt nobody can see.
+ai-gui has no terminal, so it never runs =sudo=. When the install prefix is not writable, the install step alone goes through =pkexec=, whose desktop agent asks for a password in a dialog. With no polkit agent, or when the dialog is dismissed, it stops after the build and shows the exact command to run in a terminal; it never waits on a prompt nobody can see.
 
-After a successful install the button becomes *Restart now*: it saves every
-session, starts the newly installed ai-gui, and closes this one. Closing the
-window instead cancels a run in progress and waits for its build to stop.
-The About box shows the build's provenance. See
-[[file:updating.org][Versions and self-update]].
+After a successful install the button becomes *Restart now*: it saves every session, starts the newly installed ai-gui, and closes this one. Closing the window instead cancels a run in progress and waits for its build to stop. The About box shows the build's provenance. See [[file:updating.org][Versions and self-update]].
 
-** Editing queued messages
 
-=/queue=, =Alt+Q=, the header's =Queue (n)= button, or the =Queued messages…= menu
-opens every pending submission in an editor. Sending pauses while the dialog
-is open; the active turn continues. Edit full multiline text, or check
-=Remove this message=. =Save and resume= validates all edits before applying
-any and resumes dispatch. =Cancel= discards edits and resumes the unchanged
-queue. Attachments stay with their message. The composer draft is untouched.
-See [[file:message-queue.org][Queued follow-ups]] for the shared queue contract.
+** Building
+Fedora packages: =gtk4-devel=, =libadwaita-devel=. =make gui= builds =build/release/bin/ai-gui=; =make= includes it, and leaves it out with a notice when a package is missing. Nothing in the library links GTK, and no object of it ever sees a GTK header: =$(GTK_CFLAGS)= is in one rule of =rules.mk=.
 
-See [[file:demonstrations/project-workspace.org][the project and queue demonstrations]] for real
-GUI screenshots, terminal captures and reproducible integration checks.
+** Layout of the sources
+| File | What |
+|------+------|
+| =main.c= | options, one process, links, signals |
+| =ai-gui-hub.c= | what every window shares: configuration, settings, sessions, approvals, models, ledger, notifications, health |
+| =ai-gui-window.c= | the window: columns, splits, panels, header, leaving |
+| =ai-gui-actions.c= | one handler for each action, and the menus |
+| =ai-gui-keys.c= | keys to actions, and the minibuffer's drawing |
+| =ai-gui-pane.c= | one conversation: opening, draft, sending, reading along |
+| =ai-gui-rail.c=, =ai-gui-sidebar.c=, =ai-gui-side.c= | projects, session list, panel tabs |
+| =ai-gui-dashboard.c=, =ai-gui-setup.c=, =ai-gui-prefs.c= | the dashboard, the first steps, the preferences |
+| =ai-gui-style.c= | CSS, tags to Pango, fonts, zoom, motion |
+| =ai-gui-hooks.h= | how a file adds its CSS and actions without an edit elsewhere |
+| =ai-gui-smoke.c= | D-Bus methods for the headless tests, off otherwise |
+
+Without GTK, and tested without a display: =ai-gui-session.c=, =ai-gui-session-store.c=, =ai-gui-claim.c=, =ai-gui-sidebar-model.c=, =ai-gui-hub.c=, =ai-gui-settings.c=, =ai-gui-palette.c=, =ai-gui-uri.c=, =ai-gui-util.c=, =ai-gui-work.c=.
+
+** Tests
+- =test-ai-gui-session=: round trips, two programs on one conversation, answering and taking over a headless one, checkpoints, forks, a stalled disk that does not stop the loop.
+- =test-ai-gui-shell=: the list's rows, links, what windows share. =test-ai-gui-theme=: settings, tags, contrast. =test-ai-gui-loops=: loops and goals across a restart.
+- =make gui-smoke=: ai-gui on a headless mutter of its own with a session bus of its own, keys through the compositor in all four profiles, a stub CLI and invented conversations. It needs =mutter=, =dbus-daemon= and =python3-gobject=, takes about two minutes, and is not part of =make test=.
+- =make gui-shots=: pictures in several sizes and themes, in =build/release/shots=.
+
+=tools/ai-gui-headless.sh= is the only way any of them starts ai-gui: it has its own home, runtime directory and bus, and no provider's key reaches it.

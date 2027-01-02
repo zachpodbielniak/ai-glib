@@ -1020,9 +1020,9 @@ model_candidates(AiGuiWindow *self, const gchar *provider)
 			detail_add(detail, name);
 		if (window > 0)
 		{
-			g_autofree gchar *size = window >= 1000000
-				? g_strdup_printf(_("%.3gM context"), (gdouble)window / 1e6)
-				: g_strdup_printf(_("%" G_GINT64_FORMAT "k context"), window / 1000);
+			g_autofree gchar *amount = window >= 1000000 ? g_strdup_printf("%.3gM", (gdouble)window / 1e6)
+				: g_strdup_printf("%" G_GINT64_FORMAT "k", window / 1000);
+			g_autofree gchar *size = g_strdup_printf(_("%s context"), amount);
 
 			detail_add(detail, size);
 		}

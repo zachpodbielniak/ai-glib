@@ -389,7 +389,10 @@ on_query_card(GtkWidget *widget, gint x, gint y, gboolean keyboard, GtkTooltip *
 	{
 		g_autofree gchar *money = cost >= 0 ? g_strdup_printf(", $%.2f", (gdouble)cost / 1e6) : g_strdup("");
 
-		used = g_strdup_printf(_("%" G_GINT64_FORMAT " tokens in, %" G_GINT64_FORMAT " out%s"), input, output, money);
+		g_autofree gchar *in = g_strdup_printf("%" G_GINT64_FORMAT, input);
+		g_autofree gchar *out = g_strdup_printf("%" G_GINT64_FORMAT, output);
+
+		used = g_strdup_printf(_("%s tokens in, %s out%s"), in, out, money);
 	}
 	loops = ai_gui_session_dup_loop_summary(session);
 
