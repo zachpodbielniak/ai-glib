@@ -151,6 +151,21 @@ ai_acp_presets_register(
 gboolean
 ai_acp_presets_unregister(const gchar *id);
 
+gboolean
+ai_acp_presets_load_kept(GError **error);
+
+gboolean
+ai_acp_presets_keep(
+	AiAcpPreset  *preset,
+	GError      **error
+);
+
+gboolean
+ai_acp_presets_forget(
+	const gchar  *id,
+	GError      **error
+);
+
 GList *
 ai_acp_registry_parse(
 	const gchar  *json,

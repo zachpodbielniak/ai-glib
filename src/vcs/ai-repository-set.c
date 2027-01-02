@@ -15,9 +15,12 @@
  */
 
 #include "vcs/ai-repository-set.h"
+#include "vcs/ai-repository-set-private.h"
+#include "vcs/ai-project-file.h"
 #include "vcs/ai-diff-private.h"
 #include "vcs/ai-vcs-private.h"
 
+#include <glib/gstdio.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -572,57 +575,56 @@ ai_repository_set_restore(AiRepositorySet *self, AiCheckpointPlan *plan, AiCheck
 	return ai_checkpoint_store_restore(store, plan, flags, cancellable, error);
 }
 
-/**
- * ai_repository_set_create_worktrees:
- * @self: the repositories
- * @options: (nullable): what to make; its path and branch are not used
- * @cancellable: (nullable): cancellation
- * @error: return location for an error
- *
- * A worktree of each, laid out as the project is, in one folder beside it
- * and all on branches of the same name. Submodules come with the repository
- * they belong to, when #AiWorktreeOptions:submodules says so. When one
- * cannot be made none are left. Blocks.
- *
- * Returns: (transfer full) (element-type AiWorktree) (nullable): one for
- *   each
- */
 GList *
-ai_repository_set_create_worktrees(AiRepositorySet *self, AiWorktreeOptions *options, GCancellable *cancellable,
-                                   GError **error)
-{
-	g_autoptr(GPtrArray) found = NULL;
+ai_repository_set_create_worktrees_in(
+	AiRepositorySet    *self,
+	AiWorktreeOptions  *options,
+	const gchar        *where,
+	const gchar        *prefix,
+	gchar             **out_folder,
+	GCancellable       *cancellable,
+	GError            **error
+){
+	g_autoptr(GPtrArray) found = find_repositories(self, cancellable, error);
 	g_autolist(AiWorktree) list = NULL;
 	g_autofree gchar *root = NULL;
-	g_autofree gchar *project = NULL;
+	g_autofree gchar *name = NULL;
 	g_autofree gchar *beside = NULL;
 	g_autofree gchar *uuid = g_uuid_string_random();
 	g_autofree gchar *leaf = NULL;
 	g_autofree gchar *folder = NULL;
-	g_autofree gchar *branch = g_strconcat("ai/", uuid, NULL);
-	g_autofree gchar *base = NULL;
+	g_autofree gchar *branch = NULL;
 	g_autofree gchar *session = NULL;
-	g_auto(GStrv) sparse = NULL;
-	gboolean submodules = FALSE;
 	guint i;
 
-	g_return_val_if_fail(AI_IS_REPOSITORY_SET(self), NULL);
-	g_return_val_if_fail(options == NULL || AI_IS_WORKTREE_OPTIONS(options), NULL);
-	found = find_repositories(self, cancellable, error);
 	if (found == NULL)
 		return NULL;
 	if (options != NULL)
-		g_object_get(options, "base", &base, "session", &session, "sparse", &sparse, "submodules", &submodules, NULL);
+		g_object_get(options, "session", &session, "branch", &branch, "name", &name, NULL);
+	if (branch == NULL)
+		branch = g_strconcat(prefix != NULL ? prefix : "ai/", uuid, NULL);
 	root = g_canonicalize_filename(self->directory, NULL);
-	project = g_path_get_basename(root);
+	if (name == NULL || *name == '\0' || *name == '.' || *name == '-' || strchr(name, '/') != NULL)
+	{
+		g_free(name);
+		name = g_path_get_basename(root);
+	}
 	beside = g_path_get_dirname(root);
-	leaf = g_strdup_printf("%s-%s", project, uuid);
-	folder = g_build_filename(beside, ".ai-worktrees", leaf, NULL);
+	leaf = g_strdup_printf("%s-%s", name, uuid);
+	if (where != NULL)
+	{
+		g_autofree gchar *into = g_canonicalize_filename(where, root);
+
+		folder = g_build_filename(into, leaf, NULL);
+	}
+	else
+		folder = g_build_filename(beside, ".ai-worktrees", leaf, NULL);
 	for (i = 0; i < found->len; i++)
 	{
 		AiRepository *item = g_ptr_array_index(found, i);
 		g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(item->path);
-		g_autoptr(AiWorktreeOptions) each = ai_worktree_options_new();
+		g_autoptr(AiWorktreeOptions) each = ai_worktree_options_copy(options);
+		g_autoptr(AiProjectFile) file = NULL;
 		g_autofree gchar *path = g_str_equal(item->name, ".") ? g_strdup(folder) :
 			g_build_filename(folder, item->name, NULL);
 		AiWorktree *made;
@@ -630,8 +632,11 @@ ai_repository_set_create_worktrees(AiRepositorySet *self, AiWorktreeOptions *opt
 
 		if (item->submodule)
 			continue;
-		g_object_set(each, "path", path, "branch", branch, "base", base, "session",
-		             session != NULL ? session : self->session, "sparse", sparse, "submodules", submodules, NULL);
+		g_object_set(each, "path", path, "branch", branch, "session", session != NULL ? session : self->session, NULL);
+		/* Each is a repository of its own, with a file of its own. */
+		file = ai_project_file_load(item->path, cancellable, NULL);
+		if (file != NULL)
+			ai_project_file_apply_worktree_defaults(file, each);
 		made = ai_worktrees_create(worktrees, each, cancellable, error);
 		if (made != NULL)
 		{
@@ -649,10 +654,42 @@ ai_repository_set_create_worktrees(AiRepositorySet *self, AiWorktreeOptions *opt
 			if (check == NULL || !ai_worktree_check_get_was_removed(check))
 				g_debug("repositories: %s was left behind", ai_worktree_get_path(l->data));
 		}
+		/* Empty by now, or somebody's. */
+		g_rmdir(folder);
 		return NULL;
 	}
+	if (out_folder != NULL)
+		*out_folder = g_steal_pointer(&folder);
 	list = g_list_reverse(list);
 	return g_steal_pointer(&list);
+}
+
+/**
+ * ai_repository_set_create_worktrees:
+ * @self: the repositories
+ * @options: (nullable): what to make; its path is not used
+ * @cancellable: (nullable): cancellation
+ * @error: return location for an error
+ *
+ * A worktree of each, laid out as the project is, in one folder beside it
+ * and all on branches of the same name. Where @options does not say, each
+ * repository's own project file gives the base, submodules and sparse
+ * patterns. Submodules come with the repository they belong to. When one
+ * cannot be made none are left. Blocks.
+ *
+ * To start work in them call ai_project_worktree_create() with
+ * #AiWorktreeOptions:all-repositories, which also prepares them.
+ *
+ * Returns: (transfer full) (element-type AiWorktree) (nullable): one for
+ *   each
+ */
+GList *
+ai_repository_set_create_worktrees(AiRepositorySet *self, AiWorktreeOptions *options, GCancellable *cancellable,
+                                   GError **error)
+{
+	g_return_val_if_fail(AI_IS_REPOSITORY_SET(self), NULL);
+	g_return_val_if_fail(options == NULL || AI_IS_WORKTREE_OPTIONS(options), NULL);
+	return ai_repository_set_create_worktrees_in(self, options, NULL, NULL, NULL, cancellable, error);
 }
 
 /* ================================================================

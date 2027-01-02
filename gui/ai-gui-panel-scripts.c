@@ -15,6 +15,7 @@
 #include "ai-gui-panel-kit.h"
 #include "ai-gui-panel-model.h"
 #include "ai-gui-panels.h"
+#include "ai-gui-project.h"
 
 #include "core/ai-subprocess-util.h"
 
@@ -35,6 +36,7 @@ typedef struct
 	gint64          ended;
 	gint            status;      /* once it ended: exit status, -1 for a signal */
 	gboolean        stopping;
+	gboolean        stop_on_settle;
 	GObject        *changed;     /* notify::name tells the panels */
 } Run;
 
@@ -223,6 +225,7 @@ on_started(AiGuiKit *kit, gpointer result, const GError *error)
 	run = g_new0(Run, 1);
 	run->refs = 1;
 	run->name = g_strdup(name);
+	run->stop_on_settle = g_object_get_data(G_OBJECT(kit), "starting-ends") != NULL;
 	run->process = g_object_ref(result);
 	run->output = gtk_text_buffer_new(NULL);
 	run->rest = g_byte_array_new();
@@ -246,6 +249,7 @@ start_script(AiGuiKit *kit, AiProjectFile *file, AiProjectScript *script, gboole
 	g_autofree gchar *doing = g_strdup_printf(_("Starting %s"), ai_project_script_get_name(script));
 
 	g_object_set_data_full(G_OBJECT(kit), "starting", g_strdup(ai_project_script_get_name(script)), g_free);
+	g_object_set_data(G_OBJECT(kit), "starting-ends", GINT_TO_POINTER(ai_project_script_get_stop_on_settle(script)));
 	ai_gui_kit_act(kit, doing, do_start, start_new(file, script, approve), start_free, on_started, g_object_unref);
 }
 
@@ -255,6 +259,30 @@ on_approved(AiGuiKit *kit, const gchar *verb, gpointer data)
 	Start *start = data;
 
 	start_script(kit, start->file, start->script, TRUE);
+}
+
+guint
+ai_gui_scripts_stop_on_settle(AiGuiSession *session)
+{
+	GHashTable *runs = g_object_get_data(G_OBJECT(session), "ai-script-runs");
+	GHashTableIter iter;
+	gpointer value;
+	guint n = 0;
+
+	if (runs == NULL)
+		return 0;
+	g_hash_table_iter_init(&iter, runs);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		Run *run = value;
+
+		if (run->ended != 0 || !run->stop_on_settle || run->stopping)
+			continue;
+		run->stopping = TRUE;
+		ai_subprocess_kill_tree_async(run->process, 3000);
+		n++;
+	}
+	return n;
 }
 
 static gchar *

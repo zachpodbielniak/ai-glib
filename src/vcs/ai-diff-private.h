@@ -43,6 +43,20 @@ AiDiff *ai_diff_new_from_trees(
 	GError             **error
 );
 
+/* Bytes of a line. */
+typedef struct
+{
+	guint start;
+	guint length;
+} AiDiffRange;
+
+/*
+ * The words that differ between a line and the one that replaced it, as
+ * AiDiffRange in order.  FALSE, with neither set, when the two have little in
+ * common: marking nearly everything says nothing.
+ */
+gboolean ai_diff_changed_words(const gchar *removed, const gchar *added, GArray **in_removed, GArray **in_added);
+
 /* Moves the files of @other behind those of @self, each path prefixed. */
 void ai_diff_take_files(AiDiff *self, AiDiff *other, const gchar *prefix);
 AiDiff *ai_diff_new_empty(const gchar *title);

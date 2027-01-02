@@ -14,6 +14,8 @@
 #include "ai-tui-page-util.h"
 #include "ai-tui-pages-list.h"
 
+#include "vcs/ai-vcs-private.h"
+
 #include <string.h>
 
 enum { ROW_PROVIDER = 1, ROW_MODEL };
@@ -23,6 +25,7 @@ typedef struct
 	AiTuiBase                 base;
 	AiProviderHealthMonitor  *monitor;
 	AiModelCatalog           *catalog;
+	GList                    *offered;   /* AiAcpPreset, of the registry */
 } ProvidersPage;
 
 static void
@@ -101,6 +104,7 @@ providers_clear(gpointer page)
 
 	g_clear_object(&self->monitor);
 	g_clear_object(&self->catalog);
+	g_list_free_full(self->offered, (GDestroyNotify)ai_acp_preset_unref);
 }
 
 /* ---- building ---------------------------------------------------------------------- */
@@ -341,7 +345,267 @@ do_use(gpointer page)
 		ai_tui_say(page, "The provider cannot be changed from here");
 }
 
+/* ---- an agent from the registry ------------------------------------------------------------ */
+
+typedef struct
+{
+	gpointer  page;      /* a reference */
+	gboolean  fetched;
+} RegistryRead;
+
+static void
+free_presets(gpointer data)
+{
+	g_list_free_full(data, (GDestroyNotify)ai_acp_preset_unref);
+}
+
+static AiAcpPreset *
+find_offered(gpointer page, const gchar *id)
+{
+	ProvidersPage *self = page;
+	GList *l;
+
+	for (l = self->offered; l != NULL; l = l->next)
+		if (g_str_equal(ai_acp_preset_get_id(l->data), id))
+			return l->data;
+	return NULL;
+}
+
+static gpointer
+save_preset(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	g_autoptr(AiAcpPreset) preset = ai_acp_presets_lookup(job->text);
+
+	(void)cancellable;
+	return GINT_TO_POINTER(preset != NULL && ai_acp_presets_keep(preset, error));
+}
+
+static void
+on_preset_saved(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	AiAcpPreset *preset = find_offered(page, job->text);
+	g_autofree gchar *key = NULL;
+
+	(void)result;
+	if (error != NULL)
+	{
+		ai_acp_presets_unregister(job->text);
+		return;
+	}
+	key = g_strconcat("provider ", job->text, NULL);
+	ai_tui_set_open(page, key, TRUE);
+	ai_tui_select(page, key);
+	ai_tui_say(page, "%s is a provider now; s uses it", job->text);
+	providers_load(page);
+	/* What installs it is a command for these two, and is asked about by
+	 * itself; an archive is for the person to unpack. */
+	if (preset != NULL && (ai_acp_preset_get_source(preset) == AI_ACP_PRESET_SOURCE_NPX ||
+	                       ai_acp_preset_get_source(preset) == AI_ACP_PRESET_SOURCE_UVX))
+		run_command(page, ai_acp_preset_get_install_hint(preset));
+}
+
+static void
+on_preset_confirmed(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	AiAcpPreset *preset = find_offered(page, job->text);
+	g_autoptr(GError) error = NULL;
+
+	(void)value;
+	if (preset == NULL)
+		return;
+	if (!ai_acp_presets_register(preset, &error))
+		ai_tui_set_error(page, error->message);
+	else
+		ai_tui_act(page, "Adding it", "", job, save_preset, NULL, on_preset_saved);
+}
+
+/* All of it: this is what the yes is for. */
+static void
+on_preset_chosen(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	AiAcpPreset *preset = find_offered(page, value);
+	g_autoptr(GString) question = NULL;
+	g_autofree gchar *yes = NULL;
+	const gchar *const *argv;
+	const gchar *const *environment;
+	AiTuiJob next = { 0 };
+	guint i;
+
+	(void)job;
+	if (preset == NULL)
+		return;
+	question = g_string_new(NULL);
+	g_string_append_printf(question, "Add %s as the provider \"%s\"?\nIt runs:", ai_acp_preset_get_name(preset), ai_acp_preset_get_id(preset));
+	argv = ai_acp_preset_get_argv(preset);
+	for (i = 0; argv[i] != NULL; i++)
+	{
+		g_autofree gchar *word = g_shell_quote(argv[i]);
+		gboolean plain = strpbrk(argv[i], " \t\n'\"\\$`;&|<>()*?[]#~!{}") == NULL && argv[i][0] != '\0';
+		/* Somebody else wrote it: what cannot be seen is spelled out. */
+		g_autofree gchar *shown = ai_vcs_display_path(plain ? argv[i] : word);
+
+		g_string_append_printf(question, " %s", shown);
+	}
+	environment = ai_acp_preset_get_environment(preset);
+	for (i = 0; environment != NULL && environment[i] != NULL; i++)
+	{
+		g_autofree gchar *shown = ai_vcs_display_path(environment[i]);
+
+		g_string_append_printf(question, "%s %s", i == 0 ? "\nWith:" : "", shown);
+	}
+	if (ai_acp_preset_get_install_hint(preset) != NULL)
+		g_string_append_printf(question, "\nNot installed by this: %s", ai_acp_preset_get_install_hint(preset));
+	if (ai_acp_preset_get_docs_url(preset) != NULL)
+		g_string_append_printf(question, "\n%s", ai_acp_preset_get_docs_url(preset));
+	next.text = value;
+	yes = g_strdup_printf("Yes, add \"%s\"", ai_acp_preset_get_id(preset));
+	ai_tui_confirm(page, question->str, yes, &next, on_preset_confirmed);
+}
+
+static void
+on_registry(GObject *source, GAsyncResult *result, gpointer data)
+{
+	RegistryRead *reading = data;
+	ProvidersPage *self = reading->page;
+	AiTuiBase *b = reading->page;
+	g_autoptr(GError) error = NULL;
+	GList *presets = reading->fetched ? ai_acp_registry_fetch_finish(result, &error) : ai_acp_registry_load_finish(result, &error);
+	GList *list = NULL, *l;
+
+	(void)source;
+	g_clear_pointer(&b->doing, g_free);
+	if (b->dead)
+		free_presets(presets);
+	else if (presets == NULL)
+	{
+		ai_tui_set_error(b, error != NULL ? error->message : "The registry names no agent for this machine.");
+		ai_tui_changed(b);
+	}
+	else
+	{
+		g_clear_pointer(&self->offered, free_presets);
+		self->offered = presets;
+		for (l = presets; l != NULL; l = l->next)
+		{
+			g_autofree gchar *detail = g_strdup_printf("%s%s%s", ai_acp_preset_get_version(l->data) != NULL ? ai_acp_preset_get_version(l->data) : "",
+				ai_acp_preset_get_version(l->data) != NULL ? "  " : "",
+				ai_acp_preset_get_description(l->data) != NULL ? ai_acp_preset_get_description(l->data) : "");
+
+			list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PROVIDER, ai_acp_preset_get_name(l->data), detail, ai_acp_preset_get_id(l->data)));
+		}
+		ai_tui_changed(b);
+		ai_tui_choose(b, "acp-agent", "Add which agent:", list, NULL, on_preset_chosen);
+	}
+	ai_tui_unref(b);
+	g_free(reading);
+}
+
+static RegistryRead *
+registry_read(gpointer page, gboolean fetched)
+{
+	RegistryRead *reading = g_new0(RegistryRead, 1);
+
+	reading->page = ai_tui_ref(page);
+	reading->fetched = fetched;
+	((AiTuiBase *)page)->doing = g_strdup("Reading the registry");
+	ai_tui_changed(page);
+	return reading;
+}
+
+static void
+on_registry_file(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	AiTuiBase *b = page;
+	g_autofree gchar *home = g_str_has_prefix(value, "~/") ? g_build_filename(g_get_home_dir(), value + 2, NULL) : g_strdup(value);
+	g_autofree gchar *path = g_canonicalize_filename(home, ai_tui_directory(page));
+	g_autoptr(GFile) file = g_file_new_for_path(path);
+
+	(void)job;
+	if (*value != '\0' && b->doing == NULL)
+		ai_acp_registry_load_async(file, b->cancellable, on_registry, registry_read(page, FALSE));
+}
+
+/* AI_ACP_REGISTRY names another list, as in ai-gui. */
+static const gchar *
+registry_url(void)
+{
+	const gchar *other = g_getenv("AI_ACP_REGISTRY");
+
+	return other != NULL && *other != '\0' ? other : AI_ACP_REGISTRY_URL;
+}
+
+static void
+on_registry_source(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	AiTuiBase *b = page;
+
+	(void)job;
+	if (b->doing != NULL)
+		return;
+	if (g_str_equal(value, "file"))
+		ai_tui_ask(page, "acp-registry", "The registry's file:", NULL, NULL, on_registry_file);
+	else if (g_str_equal(value, "official"))
+		ai_acp_registry_fetch_async(registry_url(), b->cancellable, on_registry, registry_read(page, TRUE));
+}
+
+static void
+do_add(gpointer page)
+{
+	GList *list = NULL;
+
+	list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, "Fetch the official list", registry_url(), "official"));
+	list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, "Read a file", "one that was downloaded, or your own", "file"));
+	ai_tui_choose(page, NULL, "Agents that speak the Agent Client Protocol, from:", list, NULL, on_registry_source);
+}
+
+static gpointer
+forget_preset(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	(void)cancellable;
+	return GINT_TO_POINTER(ai_acp_presets_forget(job->text, error));
+}
+
+static void
+on_forgotten(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	(void)result;
+	if (error != NULL)
+		return;
+	ai_tui_say(page, "%s is no provider any more; the program is where it was", job->text);
+	providers_load(page);
+}
+
+static void
+on_forget_confirmed(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	(void)value;
+	ai_tui_act(page, "Forgetting it", "", job, forget_preset, NULL, on_forgotten);
+}
+
+static void
+do_forget(gpointer page)
+{
+	AiProviderHealth *health = ai_tui_current_item(page, ROW_PROVIDER, "a provider");
+	g_autoptr(AiAcpPreset) preset = NULL;
+	g_autofree gchar *question = NULL;
+	AiTuiJob job = { 0 };
+
+	if (health == NULL)
+		return;
+	job.text = ai_provider_health_get_provider(health);
+	preset = ai_acp_presets_lookup(job.text);
+	if (preset == NULL || ai_acp_preset_get_source(preset) == AI_ACP_PRESET_SOURCE_BUILTIN)
+	{
+		ai_tui_say(page, "%s was not added by you", job.text);
+		return;
+	}
+	question = g_strdup_printf("Forget the agent \"%s\" that was added?\nSessions that used it cannot go on with it.", job.text);
+	ai_tui_confirm(page, question, "Yes, forget it", &job, on_forget_confirmed);
+}
+
 static const AiTuiCommand COMMANDS[] = {
+	{ "A", "add an agent from the ACP registry", do_add },
+	{ "D", "forget one that was added", do_forget },
 	{ "x", "run the command that puts it right, in this terminal", do_fix },
 	{ "s", "use it in this conversation", do_use },
 	{ "M", "ask it for its models", do_models },

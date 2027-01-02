@@ -210,6 +210,7 @@ struct _AiGuiKit
 	GListStore      *shown;
 	GtkSingleSelection *selection;
 	gboolean         taking;       /* the list is being replaced */
+	gboolean         marks;        /* several rows at once */
 	gboolean         helping;      /* the keys are on screen */
 	gboolean         in_act;       /* what an action did is being told */
 	gboolean         sticky;       /* the strip stays until somebody read it */
@@ -723,6 +724,78 @@ ai_gui_kit_get_row(AiGuiKit *self, guint index)
 	return row;   /* the list keeps it */
 }
 
+/* ---- several at once ---- */
+
+static void
+row_show_mark(AiGuiRow *row)
+{
+	if (row->box == NULL)
+		return;
+	if (row->marked)
+		gtk_widget_add_css_class(row->box, "aip-row-marked");
+	else
+		gtk_widget_remove_css_class(row->box, "aip-row-marked");
+	gtk_accessible_update_state(GTK_ACCESSIBLE(row->box), GTK_ACCESSIBLE_STATE_CHECKED,
+	                            row->marked ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
+}
+
+void
+ai_gui_kit_set_marks(AiGuiKit *self, gboolean marks)
+{
+	self->marks = marks;
+}
+
+void
+ai_gui_kit_mark(AiGuiKit *self, AiGuiRow *row, gboolean marked)
+{
+	if (!self->marks || row == NULL || row->kind != AI_GUI_ROW_ITEM || row->marked == marked)
+		return;
+	row->marked = marked;
+	row_show_mark(row);
+	ai_gui_kit_update_acts(self);
+}
+
+guint
+ai_gui_kit_get_n_marked(AiGuiKit *self)
+{
+	guint n = 0;
+	guint i;
+
+	for (i = 0; i < self->rows->len; i++)
+		n += ((AiGuiRow *)g_ptr_array_index(self->rows, i))->marked;
+	return n;
+}
+
+GPtrArray *
+ai_gui_kit_dup_marked(AiGuiKit *self)
+{
+	GPtrArray *marked = g_ptr_array_new();
+	guint i;
+
+	/* also those the filter hides: they were marked, and the number says so */
+	for (i = 0; i < self->rows->len; i++)
+		if (((AiGuiRow *)g_ptr_array_index(self->rows, i))->marked)
+			g_ptr_array_add(marked, g_ptr_array_index(self->rows, i));
+	if (marked->len == 0 && ai_gui_kit_get_selected(self) != NULL)
+		g_ptr_array_add(marked, ai_gui_kit_get_selected(self));
+	return marked;
+}
+
+void
+ai_gui_kit_unmark_all(AiGuiKit *self)
+{
+	guint i;
+
+	for (i = 0; i < self->rows->len; i++)
+	{
+		AiGuiRow *row = g_ptr_array_index(self->rows, i);
+
+		row->marked = FALSE;
+		row_show_mark(row);
+	}
+	ai_gui_kit_update_acts(self);
+}
+
 static gint
 row_index(AiGuiKit *self, const gchar *id)
 {
@@ -873,6 +946,8 @@ ai_gui_kit_take_rows(AiGuiKit *self, GPtrArray *rows)
 		AiGuiRow *row = g_ptr_array_index(rows, i);
 		AiGuiRow *before = g_hash_table_lookup(known, row->id != NULL ? row->id : row->title);
 
+		if (before != NULL)
+			row->marked = before->marked;
 		if (before == NULL || !row_looks_like(before, row))
 			continue;
 		g_hash_table_remove(known, row->id != NULL ? row->id : row->title);
@@ -960,6 +1035,33 @@ row_label(const gchar *css)
 }
 
 static void
+on_row_pressed(GtkGestureClick *gesture, gint n, gdouble x, gdouble y, gpointer user_data)
+{
+	GtkWidget *box = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+	AiGuiKit *self = (AiGuiKit *)gtk_widget_get_ancestor(box, AI_GUI_TYPE_KIT);
+	AiGuiRow *row = gtk_list_item_get_item(GTK_LIST_ITEM(user_data));
+
+	if (self == NULL || !self->marks || row == NULL ||
+	    !(gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)) & GDK_CONTROL_MASK))
+		return;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	/* the one that was chosen before is the first of them */
+	if (ai_gui_kit_get_n_marked(self) == 0 && ai_gui_kit_get_selected(self) != row)
+		ai_gui_kit_mark(self, ai_gui_kit_get_selected(self), TRUE);
+	ai_gui_kit_mark(self, row, !row->marked);
+}
+
+static void
+on_row_unbind(GtkSignalListItemFactory *factory, GObject *object, gpointer user_data)
+{
+	AiGuiRow *row = gtk_list_item_get_item(GTK_LIST_ITEM(object));
+	RowWidgets *w = g_object_get_data(object, "widgets");
+
+	if (row != NULL && row->box == w->box)
+		row->box = NULL;
+}
+
+static void
 on_row_setup(GtkSignalListItemFactory *factory, GObject *object, gpointer user_data)
 {
 	GtkListItem *item = GTK_LIST_ITEM(object);
@@ -994,6 +1096,13 @@ on_row_setup(GtkSignalListItemFactory *factory, GObject *object, gpointer user_d
 	gtk_box_append(GTK_BOX(w->second), w->second_badge);
 	gtk_box_append(GTK_BOX(lines), w->second);
 
+	{
+		GtkGesture *press = gtk_gesture_click_new();
+
+		gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(press), GTK_PHASE_CAPTURE);
+		g_signal_connect(press, "pressed", G_CALLBACK(on_row_pressed), item);
+		gtk_widget_add_controller(w->box, GTK_EVENT_CONTROLLER(press));
+	}
 	gtk_list_item_set_child(item, w->box);
 	g_object_set_data_full(G_OBJECT(item), "widgets", w, g_free);
 }
@@ -1038,6 +1147,8 @@ on_row_bind(GtkSignalListItemFactory *factory, GObject *object, gpointer user_da
 	spoken = g_strjoin(", ", row->title, row->badge != NULL ? row->badge : row->subtitle,
 	                   row->badge != NULL ? row->subtitle : NULL, NULL);
 	gtk_list_item_set_accessible_label(item, spoken);
+	row->box = w->box;
+	row_show_mark(row);
 }
 
 static void
@@ -1688,6 +1799,8 @@ help_show(AiGuiKit *self)
 	card = ai_gui_card_new(page, _("Every panel"));
 	if (self->content == NULL)
 		card_key(card, "j k  g G", _("next and previous, first and last"));
+	if (self->marks)
+		card_key(card, "m", _("mark several; also Ctrl and a click; ESC ends it"));
 	if (g_object_get_data(G_OBJECT(self->filter), "on") != NULL)
 		card_key(card, "/", _("filter; ESC empties it"));
 	card_key(card, ".", _("choose an action in the minibuffer"));
@@ -1847,6 +1960,13 @@ ai_gui_kit_key(GtkWidget *panel, const gchar *key)
 		self->detail_open = TRUE;
 		ai_gui_kit_update_detail(self);
 	}
+	else if (self->marks && strcmp(key, "m") == 0 && ai_gui_kit_get_selected(self) != NULL)
+	{
+		ai_gui_kit_mark(self, ai_gui_kit_get_selected(self), !ai_gui_kit_get_selected(self)->marked);
+		move_by(self, 1);
+	}
+	else if (self->marks && strcmp(key, "ESC") == 0 && ai_gui_kit_get_n_marked(self) > 0)
+		ai_gui_kit_unmark_all(self);
 	else if (strcmp(key, "ESC") == 0 && *gtk_editable_get_text(GTK_EDITABLE(self->filter)) != '\0')
 		gtk_editable_set_text(GTK_EDITABLE(self->filter), "");
 	else
@@ -2144,6 +2264,7 @@ ai_gui_row_list_new(GtkSelectionModel *model)
 
 	g_signal_connect(factory, "setup", G_CALLBACK(on_row_setup), NULL);
 	g_signal_connect(factory, "bind", G_CALLBACK(on_row_bind), NULL);
+	g_signal_connect(factory, "unbind", G_CALLBACK(on_row_unbind), NULL);
 	list = gtk_list_view_new(model, factory);
 	gtk_widget_add_css_class(list, "aip-panel-list");
 	return list;
@@ -2454,6 +2575,7 @@ ai_gui_kit_init(AiGuiKit *self)
 	factory = gtk_signal_list_item_factory_new();
 	g_signal_connect(factory, "setup", G_CALLBACK(on_row_setup), NULL);
 	g_signal_connect(factory, "bind", G_CALLBACK(on_row_bind), NULL);
+	g_signal_connect(factory, "unbind", G_CALLBACK(on_row_unbind), NULL);
 	self->list = gtk_list_view_new(GTK_SELECTION_MODEL(g_object_ref(self->selection)), factory);
 	gtk_widget_add_css_class(self->list, "aip-panel-list");
 	g_signal_connect(self->list, "activate", G_CALLBACK(on_activate), self);

@@ -422,6 +422,10 @@ test in `tests/test-acp-client.c`:
   under `skip-permissions`, else reject; once before always), never by
   position. `cancelled` when no option fits or after `session/cancel`;
   unoffered methods get -32601.
+- **A terminal sign-in is the host's to run.** `terminal-auth` only advertises it;
+  `ai_acp_client_get_terminal_login()` gives the agent's own program with the method's
+  words, and a client shows that before it runs. The environment it gives can hold keys:
+  never in an argv, never on a screen. `/tui/asks/acp-sign-in`.
 - **Capabilities are a security decision.** `terminal` is never offered;
   `fs.readTextFile` with `client-fs`; `fs.writeTextFile` only with `client-fs`
   *and* `skip-permissions`, because an fs/ write is not preceded by a permission
@@ -919,6 +923,8 @@ What a *session* knows besides the model: commands, skills and agents on disk,
   metadata and a `g_debug`, and the other files are unaffected. Invalid UTF-8 is the
   one hard failure. An *agent* file that cannot be read as a restriction is not run.
 - **Offsets are byte offsets into UTF-8**, for mentions and completion ranges.
+- **A loop completes paths with `ai_completion_context_query_async()`**: one directory at a
+  time, only the newest waiting query kept, the answer checked against the text.
 - **Scanning is pure; expansion touches the disk.** `ai_mention_scan()` runs on every
   keystroke and never does I/O.
 - **`` !`cmd` `` in a command body is opt-in per file** (`shell: true`), since these
@@ -1242,6 +1248,12 @@ people's uncommitted files. `docs/vcs.org`; tests `tests/test-vcs-*.c`.
   safety checkpoint and hashes each file again before replacing it. Deleting needs
   proof that the file did not exist: a new reason for a file to be missing is
   recorded (`skipped`, `ignored`), or a restore will delete such files.
+- **Pruning goes through `find_prunable()`** and never takes the newest, what a
+  journal in any worktree of the repository names, or the newest safety checkpoint.
+  A new thing that will want a checkpoint later adds its number to `needed`. Refs of
+  one session under `refs/ai-glib/` only. `/vcs/checkpoint/tidy`,
+  `/vcs/checkpoint/prune-elsewhere`. A thread's go in `ai_thread_store_remove()`,
+  `/vcs/checkpoint/deleted-thread`.
 - **Files are reached one directory at a time with O_NOFOLLOW**
   (`ai_vcs_open_parent()`), never by joined path.
 - **A worktree is removed after `check_worktree()` only.** A new place work can
@@ -1262,6 +1274,10 @@ people's uncommitted files. `docs/vcs.org`; tests `tests/test-vcs-*.c`.
 - **A project script runs through `ai_project_file_spawn()` only**, which compares
   the hash of what was approved. The file can make permissions stricter, never
   looser. `/vcs/project-file/approval*`.
+- **A worktree somebody starts work in comes from `ai_project_worktree_create()`**, never
+  from `ai_worktrees_create()` alone: that is where the project's approved scripts run and
+  where a waiting or failed one is reported. A new caller shows its notice.
+  `/vcs/project-run/*`.
 - **Connector and server texts are never in an error.** A process is a pid and a
   start time, signalled through a pidfd.
 
@@ -1403,6 +1419,8 @@ Threads, search, usage, prices, quota, small texts. `docs/store.org`; tests
 
 A client decides nothing the library can decide and formats nothing it formats.
 
+- **A request nobody typed is a setting, off by default.** A conversation takes them with
+  `ai_conversation_apply_config()` when it is made, never one by one.
 - **Nothing in `LIB_SOURCES` links a toolkit.** `$(GTK_CFLAGS)` is in one rule of
   `rules.mk`; a daemon or an Emacs module embeds the library.
 - **An action is a row of the library's table and a handler here.** A key, `M-x`, a menu
@@ -1479,10 +1497,20 @@ terminal is in `tui/`: `ai-tui-core-*` and the pages. `docs/tui.org`, `docs/tui-
   `/ai-gui/conversation/hostile`.
 - **A command hides nothing**: every invisible character is spelled out.
   `/ai-gui/conversation/hidden`.
+- **Discarding goes through `ai_git_changes_discard()`**, which keeps a checkpoint first
+  and refuses what it cannot keep. `/vcs/changes/discard`, `discard-too-large`.
+- **A sign-in that is a program runs after a yes to its whole command**, and is the program
+  that is configured with the agent's words after it (`ai_acp_client_get_terminal_login()`).
+- **The registry of agents is somebody else's file**: fetched on a button, its command
+  shown whole, and that command kept word by word (`ai_acp_presets_keep()`). Nothing is
+  installed. `/ai-gui/conversation/registry`.
 - **A link, a panel or a file makes a draft.** Nothing from outside sends or chooses a
   mode. `/ai-gui/uri/*`. Full access is chosen, never reached by pressing a key again.
 - **A page has no network** without a yes (`ai_gui_html_without_network()`).
   `/ai-gui/conversation/page`, `page-walls`.
+- **The code of an answer is drawn by its block** (`ai_view_text_block_render_part()`),
+  which has the language server's colours; servers have threads of their own, two at most.
+  `/ai-glib/lsp/silent`, `/ai-gui/conversation/colours`.
 - **A document is written against what was read** (`ai_gui_document_write()`): a digest
   decides, a link is not followed, a file outside is refused. `/gui/panel-model/document`.
 - **An attachment is a content block, never a bare `AiImage`**, and an image is known by

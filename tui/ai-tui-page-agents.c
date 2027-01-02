@@ -392,7 +392,34 @@ targets(gpointer page, gboolean own)
 	for (l = names; l != NULL; l = l->next)
 		list = g_list_prepend(list, ai_tui_candidate(AI_CANDIDATE_PROVIDER, l->data, NULL, l->data));
 	g_list_free_full(names, g_free);
-	return g_list_reverse(list);
+	list = g_list_reverse(list);
+	/* The person's machines: "buildbox:" is its own default there. */
+	{
+		AiBrigade *brigade = ai_tui_agents_brigade(page);
+		g_auto(GStrv) machines = brigade != NULL ? ai_brigade_list_machines(brigade) : NULL;
+		guint i;
+
+		for (i = 0; machines != NULL && machines[i] != NULL; i++)
+		{
+			g_autofree gchar *value = g_strconcat(machines[i], ":", NULL);
+			g_autofree gchar *label = g_strconcat("On ", machines[i], NULL);
+
+			list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, label,
+			                                            own ? "over ssh, with the files there" : "over ssh; or type NAME:PROVIDER/MODEL", value));
+		}
+	}
+	return list;
+}
+
+/* "buildbox:claude-code/opus" for people. */
+static gchar *
+dup_where(const gchar *target)
+{
+	gsize before = strcspn(target, ":/");
+
+	if (target[before] != ':')
+		return g_strdup(target);
+	return g_strdup_printf("%s on %.*s", target[before + 1] != '\0' ? target + before + 1 : "its default", (gint)before, target);
 }
 
 /* The conversation's own provider and model, as a target. */
@@ -442,13 +469,27 @@ on_start_prompt(gpointer page, const gchar *value, AiTuiJob *job)
 {
 	AiTuiJob next = *job;
 	g_autofree gchar *question = NULL;
+	g_autofree gchar *where = NULL;
+	gboolean away = job->text != NULL && job->text[strcspn(job->text, ":/")] == ':';
 
 	if (*value == '\0')
 		return;
 	next.text2 = value;
-	question = g_strdup_printf("Start an agent on %s?\n\"%s\"  It works beside you and costs what its turns cost.",
-	                           job->text != NULL && *job->text != '\0' ? job->text : "the conversation's model", value);
+	where = job->text != NULL && *job->text != '\0' ? dup_where(job->text) : g_strdup("the conversation's model");
+	question = g_strdup_printf("Start an agent on %s?\n\"%s\"  It %s and costs what its turns cost.", where, value,
+	                           away ? "works there, with that machine's files and permissions," : "works beside you");
 	ai_tui_confirm(page, question, "Yes, start it", &next, on_start_confirmed);
+}
+
+/* A machine was chosen; what runs there is the next question. */
+static void
+on_machine_provider(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	g_autofree gchar *target = g_strconcat(job->text, value, NULL);
+	AiTuiJob next = { 0 };
+
+	next.text = target;
+	ai_tui_ask(page, "agent-prompt", "What should it do:", NULL, &next, on_start_prompt);
 }
 
 static void
@@ -458,6 +499,18 @@ on_start_target(gpointer page, const gchar *value, AiTuiJob *job)
 
 	(void)job;
 	next.text = value;
+	if (g_str_has_suffix(value, ":") && strchr(value, '/') == NULL)
+	{
+		GList *names = ai_provider_factory_list_names(), *list = NULL, *l;
+		g_autofree gchar *question = g_strdup_printf("What runs on %.*s (provider or provider/model):", (gint)strlen(value) - 1, value);
+
+		list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PROVIDER, "What it uses by default", "its own configuration says", ""));
+		for (l = names; l != NULL; l = l->next)
+			list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PROVIDER, l->data, NULL, l->data));
+		g_list_free_full(names, g_free);
+		ai_tui_choose_or_type(page, "agent-target", question, list, &next, on_machine_provider);
+		return;
+	}
 	ai_tui_ask(page, "agent-prompt", "What should it do:", NULL, &next, on_start_prompt);
 }
 
@@ -508,10 +561,18 @@ static void
 ask_fan_confirm(gpointer page, const AiTuiJob *job)
 {
 	g_auto(GStrv) each = g_strsplit_set(job->text, "\n,", -1);
-	g_autofree gchar *names = g_strjoinv(", ", each);
-	g_autofree gchar *question = g_strdup_printf("Ask %s the same thing?\n\"%s\"  This costs %u times as much.", names, job->text2, g_strv_length(each));
+	g_autoptr(GPtrArray) shown = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *names = NULL;
+	g_autofree gchar *question = NULL;
+	guint i;
 	GList *list = NULL;
 
+	for (i = 0; each[i] != NULL; i++)
+		if (*g_strstrip(each[i]) != '\0')
+			g_ptr_array_add(shown, dup_where(each[i]));
+	g_ptr_array_add(shown, NULL);
+	names = g_strjoinv(", ", (gchar **)shown->pdata);
+	question = g_strdup_printf("Ask %s the same thing?\n\"%s\"  This costs %u times as much.", names, job->text2, shown->len - 1);
 	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "No", NULL, "no"));
 	if (isolation_of(page) != NULL)
 		list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Yes, each in a worktree of its own", "one can be kept", "isolate"));

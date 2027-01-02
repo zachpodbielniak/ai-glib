@@ -154,12 +154,14 @@ ai_gui_pane_submit(AiGuiPane *self)
 	g_autofree gchar *draft = NULL;
 	g_autofree gchar *text = NULL;
 	GList *blocks;
+	gboolean interrupt;
 
 	g_return_if_fail(AI_GUI_IS_PANE(self));
 
 	if (self->session == NULL || !self->attached)
 		return;
 	composer = AI_GUI_COMPOSER(self->composer);
+	interrupt = ai_gui_composer_take_interrupt(composer);
 	draft = ai_gui_composer_get_text(composer);
 	g_strstrip(draft);
 
@@ -187,6 +189,8 @@ ai_gui_pane_submit(AiGuiPane *self)
 		ai_gui_window_toast(self->window, "%s", error->message);
 		ai_gui_composer_set_text(composer, text);
 	}
+	else if (interrupt && ai_gui_session_get_busy(self->session))
+		ai_gui_session_interrupt(self->session);
 	ai_gui_session_set_draft(self->session, NULL, 0, NULL);
 	g_list_free_full(blocks, g_object_unref);
 }

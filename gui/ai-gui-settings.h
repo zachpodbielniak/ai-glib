@@ -69,8 +69,8 @@ typedef struct
 	gboolean  sidebar_hidden;
 	gboolean  side_shown;
 	gboolean  show_archived;
-	gboolean  prefer_steer;     /* Enter during a turn goes into it */
-	gboolean  suggest_prompts;  /* after a turn; a request each time */
+	gboolean  keep_process;     /* a wrapped CLI stays between turns */
+	gboolean  semantic_colours; /* code in an answer, by a language server */
 	gchar    *voice_input;      /* a device's name, or NULL for the usual one */
 	gchar    *voice_output;
 	gboolean  set_up;           /* the welcome page was finished or skipped */

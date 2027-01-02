@@ -56,6 +56,31 @@ ai_gui_voice_set_devices(
 const gchar *
 ai_gui_voice_get_input(void);
 
+/* One that is there now: what the desktop calls it, and what
+ * ai_gui_voice_set_devices() takes. */
+typedef struct
+{
+	gchar *name;
+	gchar *description;
+} AiGuiAudioDevice;
+
+/* Microphones, or with @output loudspeakers.  Off the loop: asking for them
+ * starts the desktop's sound libraries. */
+void
+ai_gui_voice_list_devices_async(
+	gboolean             output,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+/* (transfer full) (element-type AiGuiAudioDevice) */
+GPtrArray *
+ai_gui_voice_list_devices_finish(
+	GAsyncResult  *result,
+	GError       **error
+);
+
 /* Whether speech can be written down, and whether text can be spoken. */
 gboolean
 ai_gui_voice_can_listen(void);

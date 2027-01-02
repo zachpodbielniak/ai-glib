@@ -23,7 +23,9 @@
 #include "ai-gui-keys.h"
 #include "ai-gui-panel.h"
 #include "ai-gui-prefs.h"
+#include "ai-gui-registry.h"
 #include "ai-gui-style.h"
+#include "ai-gui-voice.h"
 
 /* A pause this long ends a sequence that is being typed for a binding. */
 #define PREFS_SEQUENCE_PAUSE_MS (1400)
@@ -326,13 +328,85 @@ own_row(Prefs *prefs, GtkWidget *row, const gchar *signal, GCallback callback, g
 	g_signal_connect(row, signal, callback, prefs);
 }
 
-static void
-on_own_entry(AdwEntryRow *row, gpointer user_data)
-{
-	const gchar *text = gtk_editable_get_text(GTK_EDITABLE(row));
+/* ---- a microphone or a loudspeaker, by its name ---- */
 
-	g_set_str((gchar **)g_object_get_data(G_OBJECT(row), "ai-member"), *text != '\0' ? text : NULL);
+static void
+on_device(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+	gchar **values = g_object_get_data(row, "ai-values");
+	guint at = adw_combo_row_get_selected(ADW_COMBO_ROW(row));
+
+	if (at == GTK_INVALID_LIST_POSITION || g_object_get_data(row, "ai-filling") != NULL)
+		return;
+	g_set_str((gchar **)g_object_get_data(row, "ai-member"), *values[at] != '\0' ? values[at] : NULL);
 	own_changed(user_data);
+}
+
+/* @found has those that are there; the chosen one stays in the list while
+ * it is not, a headset in a drawer for example. */
+static void
+device_row_fill(GObject *row, GPtrArray *found)
+{
+	gchar * const *member = g_object_get_data(row, "ai-member");
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) values = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GtkStringList) model = NULL;
+	guint chosen = 0;
+	guint i;
+
+	g_ptr_array_add(names, g_strdup(_("The desktop's own choice")));
+	g_ptr_array_add(values, g_strdup(""));
+	for (i = 0; found != NULL && i < found->len; i++)
+	{
+		const AiGuiAudioDevice *device = g_ptr_array_index(found, i);
+
+		if (g_strcmp0(device->description, *member) == 0)
+			chosen = values->len;
+		g_ptr_array_add(names, g_strdup(device->name));
+		g_ptr_array_add(values, g_strdup(device->description));
+	}
+	if (*member != NULL && **member != '\0' && chosen == 0)
+	{
+		const gchar *quote = strchr(*member, '"');
+
+		/* what the desktop called it is not known while it is away */
+		chosen = values->len;
+		g_ptr_array_add(names, g_strdup_printf(found != NULL ? _("%.*s (not connected)") : "%.*s",
+			quote != NULL ? (gint)strcspn(quote + 1, "\"") : (gint)strlen(*member), quote != NULL ? quote + 1 : *member));
+		g_ptr_array_add(values, g_strdup(*member));
+	}
+	g_ptr_array_add(names, NULL);
+	g_ptr_array_add(values, NULL);
+	g_object_set_data(row, "ai-filling", GINT_TO_POINTER(1));
+	model = gtk_string_list_new((const gchar * const *)names->pdata);
+	g_object_set_data_full(row, "ai-values", g_strdupv((gchar **)values->pdata), (GDestroyNotify)g_strfreev);
+	adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(model));
+	adw_combo_row_set_selected(ADW_COMBO_ROW(row), chosen);
+	g_object_set_data(row, "ai-filling", NULL);
+}
+
+static void
+on_devices(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(GObject) row = user_data;
+	g_autoptr(GPtrArray) found = ai_gui_voice_list_devices_finish(result, NULL);
+
+	/* NULL: the dialog was closed meanwhile */
+	if (found != NULL)
+		device_row_fill(row, found);
+}
+
+static void
+device_row(Prefs *prefs, AdwPreferencesGroup *group, const gchar *title, gboolean output, gchar **member)
+{
+	GtkWidget *row = adw_combo_row_new();
+
+	row_text(row, title, NULL);
+	g_object_set_data(G_OBJECT(row), "ai-member", member);
+	device_row_fill(G_OBJECT(row), NULL);
+	g_signal_connect(row, "notify::selected", G_CALLBACK(on_device), prefs);
+	adw_preferences_group_add(group, row);
+	ai_gui_voice_list_devices_async(output, prefs->cancellable, on_devices, g_object_ref(row));
 }
 
 /* ================================================================
@@ -347,6 +421,15 @@ on_max_tokens(GObject *row, GParamSpec *pspec, gpointer user_data)
 
 	ai_conversation_set_max_tokens(ai_gui_session_get_conversation(prefs->session), value);
 	ai_gui_session_get_options(prefs->session)->max_tokens = value;
+}
+
+static void
+on_compact_at(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+	g_autofree gchar *value = g_strdup_printf("%d.%02d", (gint)adw_spin_row_get_value(ADW_SPIN_ROW(row)) / 100,
+		(gint)adw_spin_row_get_value(ADW_SPIN_ROW(row)) % 100);
+
+	save(user_data, TRUE, "context.compact-at", value);
 }
 
 static void
@@ -417,19 +500,35 @@ build_general(Prefs *prefs)
 
 	{
 		AiGuiSettings *settings = ai_gui_hub_get_settings(prefs->hub);
-		GtkWidget *row;
+		const gchar *busy_labels[] = { _("Waits"), _("Goes into it"), _("Stops it"), NULL };
+		static const gchar *busy_values[] = { "queue", "steer", "interrupt", NULL };
 
 		group = add_group(page, _("The message box"), NULL);
-		row = switch_row(group, _("Enter goes into a running turn"),
-			_("Where the provider takes words in the middle of a turn. Off puts them behind it."), settings->prefer_steer);
-		own_row(prefs, row, "notify::active", G_CALLBACK(on_own_switch), &settings->prefer_steer);
-		row = switch_row(group, _("Suggest what to ask next"),
-			_("A request to the provider after every turn, which most of them charge for"), settings->suggest_prompts);
-		own_row(prefs, row, "notify::active", G_CALLBACK(on_own_switch), &settings->suggest_prompts);
-		row = entry_row(group, _("Microphone (empty for the desktop's)"), settings->voice_input);
-		own_row(prefs, row, "apply", G_CALLBACK(on_own_entry), &settings->voice_input);
-		row = entry_row(group, _("Loudspeaker (empty for the desktop's)"), settings->voice_output);
-		own_row(prefs, row, "apply", G_CALLBACK(on_own_entry), &settings->voice_output);
+		config_combo(prefs, group, _("What is sent during a turn"),
+			_("With Enter; Alt+Enter does the other thing. Where the provider takes no words in the middle of a turn, they wait."),
+			"ui.while-busy", FALSE, busy_labels, busy_values, ai_config_get_while_busy(config, "ai-gui"));
+		device_row(prefs, group, _("Microphone"), FALSE, &settings->voice_input);
+		device_row(prefs, group, _("Loudspeaker"), TRUE, &settings->voice_output);
+	}
+
+	{
+		gdouble compact_at = ai_config_get_compact_at(config);
+		GtkWidget *row;
+
+		group = add_group(page, _("Long conversations"),
+			_("In config.yaml, for every ai-glib program. A compaction puts a summary in place of the older turns; it is a request, and is undone with \"compact undo\" until the next turn."));
+		row = spin_row(group, _("Compact before a turn when it is this full"), _("Percent of the context window; 0 is never"),
+			0, 100, 5, (gint)(compact_at * 100.0 + 0.5));
+		g_signal_connect(row, "notify::value", G_CALLBACK(on_compact_at), prefs);
+		config_switch(prefs, group, _("Compact one nobody goes on with"), _("Before the provider's prompt cache expires, which makes the next turn dearer"),
+			"context.compact-idle", TRUE, ai_config_get_compact_idle(config));
+
+		group = add_group(page, _("Checkpoints"),
+			_("The files as they were before and after every turn, in each git repository. In config.yaml, for every ai-glib program."));
+		config_spin(prefs, group, _("Keep at most"), _("For each conversation; 0 keeps all"), "checkpoints.keep", TRUE, 0, 1000000, 10,
+			(gint)ai_config_get_checkpoints_keep(config));
+		config_spin(prefs, group, _("For so many days"), _("0 keeps them for ever. The newest always stays, and what undoes the last restore."),
+			"checkpoints.keep-days", TRUE, 0, 36500, 1, (gint)ai_config_get_checkpoints_keep_days(config));
 	}
 
 	if (prefs->session != NULL)
@@ -710,6 +809,8 @@ prefs_property_hidden(const gchar *name)
 static GtkWidget *
 build_providers(Prefs *prefs)
 {
+	AiGuiSettings *settings = ai_gui_hub_get_settings(prefs->hub);
+	GtkWidget *keep;
 	GtkWidget *page = new_page();
 	GObject *provider = prefs->session != NULL ? ai_gui_session_get_provider(prefs->session) : NULL;
 	GtkWidget *check = gtk_button_new_from_icon_name("view-refresh-symbolic");
@@ -727,6 +828,12 @@ build_providers(Prefs *prefs)
 	g_signal_connect(ai_gui_hub_get_health(prefs->hub), "changed", G_CALLBACK(on_health), prefs);
 	fill_health(prefs);
 	on_check_health(NULL, prefs);
+	group = add_group(page, _("Between two turns"), NULL);
+	keep = switch_row(group, _("Keep the program running"),
+		_("Claude Code, Codex and ACP agents answer sooner when they need not start again. One that had nothing to do for five minutes is ended."),
+		settings->keep_process);
+	own_row(prefs, keep, "notify::active", G_CALLBACK(on_own_switch), &settings->keep_process);
+	ai_gui_registry_add_group(ADW_PREFERENCES_PAGE(page), prefs->window);
 	if (provider == NULL)
 		return page;
 
@@ -1471,6 +1578,11 @@ build_appearance(Prefs *prefs)
 	row = switch_row(group, _("Compact"), _("Less room around rows"), settings->compact);
 	own_row(prefs, row, "notify::active", G_CALLBACK(on_own_switch), &settings->compact);
 
+	row = switch_row(group, _("Colours from a language server"),
+		_("For the code in a finished answer: clangd, pylsp, rust-analyzer, gopls or typescript-language-server where it is installed. AI_LSP=off turns it off everywhere."),
+		settings->semantic_colours);
+	own_row(prefs, row, "notify::active", G_CALLBACK(on_own_switch), &settings->semantic_colours);
+
 	group = add_group(page, _("Easier on the eyes"), NULL);
 	row = combo_row(group, _("Motion"), NULL, motion_labels, motions, settings->motion);
 	own_row(prefs, row, "notify::selected", G_CALLBACK(on_own_combo), &settings->motion);
@@ -1563,6 +1675,10 @@ build_writing(Prefs *prefs)
 	g_list_free_full(names, g_free);
 	config_entry(prefs, group, _("Model (empty for the provider's own)"), "text-generation.model", TRUE,
 		ai_config_get_text_generation_model(config));
+	group = add_group(page, _("After a turn"), NULL);
+	config_switch(prefs, group, _("Suggest what to ask next"),
+		_("In grey in the message box, until Tab takes it. A request to the provider of the conversation, or the one above, after every turn."),
+		"text-generation.suggest-prompts", TRUE, ai_config_get_suggest_prompts(config));
 	return page;
 }
 
@@ -1732,6 +1848,7 @@ ai_gui_prefs_css(void)
 	return
 	".ai-prefs-list { background: transparent; }\n"
 	".ai-prefs-list row { border-radius: 9px; padding: 7px 10px; }\n"
+	".ai-registry-command { padding: 12px; }\n"
 	".ai-capturing { color: @accent_color; opacity: 1; }\n";
 }
 

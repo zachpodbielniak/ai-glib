@@ -61,10 +61,6 @@ void ai_gui_waiting_watch(gpointer waiting, AiInteractive *source, GObject *owne
 static void
 on_open_changed(AiGuiSession *session, GParamSpec *pspec, gpointer user_data)
 {
-	AiGuiHub *self = user_data;
-
-	if (ai_gui_session_get_open(session))
-		g_object_set(ai_gui_session_get_conversation(session), "suggest-prompts", self->settings->suggest_prompts, NULL);
 	if (!ai_gui_session_get_open(session) || ai_gui_waiting_get_default == NULL || ai_gui_waiting_watch == NULL)
 		return;
 	/* before the first turn: that is when an agent is told it may ask */
@@ -264,12 +260,20 @@ on_config_read(GObject *source, GAsyncResult *result, gpointer user_data)
 {
 	g_autoptr(AiGuiHub) self = user_data;
 	g_autoptr(AiConfig) config = g_task_propagate_pointer(G_TASK(result), NULL);
+	guint i;
 
 	if (config == NULL || self->down)
 		return;
 	g_set_object(&self->config, config);
 	hub_configure_notifier(self);
 	hub_make_generator(self);
+	for (i = 0; i < ai_gui_session_store_get_n_sessions(self->store); i++)
+	{
+		AiGuiSession *session = ai_gui_session_store_get(self->store, i);
+
+		if (ai_gui_session_get_open(session))
+			ai_conversation_apply_config(ai_gui_session_get_conversation(session), config);
+	}
 	g_signal_emit(self, signals[SIGNAL_CONFIG_CHANGED], 0);
 }
 
@@ -446,10 +450,24 @@ on_settings_due(gpointer user_data)
 	return G_SOURCE_REMOVE;
 }
 
+/* Those of them that the sessions follow. */
+static void
+hub_apply_settings(AiGuiHub *self)
+{
+	guint i;
+
+	ai_view_text_block_set_semantic_highlight(self->settings->semantic_colours);
+	ai_gui_session_set_keep_process(NULL, self->settings->keep_process);
+	for (i = 0; i < ai_gui_session_store_get_n_sessions(self->store); i++)
+		ai_gui_session_set_keep_process(ai_gui_session_store_get(self->store, i), self->settings->keep_process);
+}
+
 void
 ai_gui_hub_settings_changed(AiGuiHub *self)
 {
 	g_return_if_fail(AI_GUI_IS_HUB(self));
+
+	hub_apply_settings(self);
 
 	g_signal_emit(self, signals[SIGNAL_SETTINGS_CHANGED], 0);
 	if (self->settings_due != NULL || self->down)
@@ -677,6 +695,7 @@ ai_gui_hub_init(AiGuiHub *self)
 	self->generator = ai_text_generator_new(NULL);
 	self->notifier = ai_notifier_new();
 	hub_configure_notifier(self);
+	hub_apply_settings(self);
 	g_signal_connect(self->notifier, "activated", G_CALLBACK(on_notification_opened), self);
 	g_signal_connect(self->store, "items-changed", G_CALLBACK(on_sessions_changed), self);
 	g_signal_connect(self->store, "turn-finished", G_CALLBACK(on_turn_finished), self);

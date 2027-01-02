@@ -9,6 +9,12 @@
  * The limits are core/ai-quota.h's, the same numbers the panel and the
  * window show.  The rest is AiUsageLedger's: a cost that nobody knows is
  * "unknown" and never $0.00.
+ *
+ * Who works with several accounts -- a claude and a codex, or two logins
+ * of one program, each in a directory of its own -- sees what is left of all
+ * of them together.  Which those are is known from the saved sessions.
+ * Asking is a process for each, so it is done when the page is opened and
+ * for "a", and what was answered is kept for a while.
  */
 
 #include "ai-tui-page-util.h"
@@ -19,6 +25,8 @@
 #include <string.h>
 
 #define CHART_ROWS (6)
+
+#define POOL_AGE_US (5 * 60 * G_USEC_PER_SEC)
 
 enum { ROW_LIMIT = 1, ROW_SUM };
 
@@ -59,6 +67,208 @@ sums_free(gpointer data)
 	g_clear_pointer(&sums->projects, g_ptr_array_unref);
 	g_free(sums->priced);
 	g_free(sums);
+}
+
+/* ---- every account -------------------------------------------------------------------- */
+
+/* What the last look at all accounts found.  The program's and not the
+ * page's: opening the page again is no reason to ask again. */
+typedef struct
+{
+	AiQuotaPool *pool;
+	GPtrArray   *problems;
+	guint        accounts;
+	gint64       asked;       /* monotonic */
+} Accounts;
+
+static Accounts *known;
+
+static void
+accounts_free(gpointer data)
+{
+	Accounts *accounts = data;
+
+	g_clear_object(&accounts->pool);
+	g_ptr_array_unref(accounts->problems);
+	g_free(accounts);
+}
+
+static void
+ask_account(Accounts *accounts, const gchar *provider, const gchar *config_dir, GCancellable *cancellable)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GObject) client = ai_provider_factory_new_from_string(provider, NULL, &error);
+	g_autoptr(AiCliReport) report = NULL;
+	g_autofree gchar *identity = NULL;
+
+	if (client == NULL || !AI_IS_CLI_CLIENT(client))
+		return;
+	if (config_dir == NULL || ai_cli_client_set_config_dir(AI_CLI_CLIENT(client), config_dir, &error))
+		report = ai_cli_client_query_report(AI_CLI_CLIENT(client), AI_CLI_REPORT_USAGE, 20, cancellable, &error);
+	if (report == NULL)
+	{
+		g_ptr_array_add(accounts->problems, g_strdup_printf("%s%s%s%s is not in this: %s", provider, config_dir != NULL ? " (" : "",
+			config_dir != NULL ? config_dir : "", config_dir != NULL ? ")" : "", error->message));
+		return;
+	}
+	identity = ai_quota_pool_dup_identity(provider, config_dir);
+	/* A codex has no identity to be told by, and its directory does. */
+	ai_quota_pool_add_report(accounts->pool, report, config_dir, identity);
+}
+
+/*
+ * The session's own, and each that a saved session ran on.  @job->flag asks
+ * the two programs that can say on this machine as well; without it one
+ * account alone is not asked: the section above has it.
+ */
+static gpointer
+ask_accounts(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	static const gchar *const ALSO[] = { "claude-code", "codex-cli" };
+	Accounts *accounts = g_new0(Accounts, 1);
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GPtrArray) each = g_ptr_array_new_with_free_func(g_free);
+	g_autolist(AiThread) threads = ai_thread_store_list(job->object, cancellable, NULL);
+	GList *l;
+	guint i;
+
+	accounts->pool = ai_quota_pool_new(NULL);
+	accounts->problems = g_ptr_array_new_with_free_func(g_free);
+	accounts->asked = g_get_monotonic_time();
+	if (job->text != NULL)
+	{
+		gchar *own = g_strdup_printf("%s\n%s", job->text, job->text2 != NULL ? job->text2 : "");
+
+		g_hash_table_add(seen, own);
+		g_ptr_array_add(each, g_strdup(own));
+	}
+	for (l = threads; l != NULL; l = l->next)
+	{
+		const gchar *provider = ai_thread_get_field(l->data, "provider");
+		const gchar *account = ai_thread_get_field(l->data, "account");
+		gchar *name;
+
+		/* Others have no allowance to ask for, and a program is started. */
+		if (provider == NULL || (g_strcmp0(provider, ALSO[0]) != 0 && g_strcmp0(provider, ALSO[1]) != 0))
+			continue;
+		name = g_strdup_printf("%s\n%s", provider, account != NULL ? account : "");
+		if (g_hash_table_add(seen, name))
+			g_ptr_array_add(each, g_strdup(name));
+	}
+	for (i = 0; job->flag && i < G_N_ELEMENTS(ALSO); i++)
+	{
+		gchar *name = g_strconcat(ALSO[i], "\n", NULL);
+
+		if (g_hash_table_add(seen, name))
+			g_ptr_array_add(each, g_strdup(name));
+	}
+	accounts->accounts = each->len;
+	for (i = 0; i < each->len && (each->len > 1 || job->flag); i++)
+	{
+		g_auto(GStrv) parts = g_strsplit(g_ptr_array_index(each, i), "\n", 2);
+
+		if (g_cancellable_set_error_if_cancelled(cancellable, error))
+		{
+			accounts_free(accounts);
+			return NULL;
+		}
+		ask_account(accounts, parts[0], *parts[1] != '\0' ? parts[1] : NULL, cancellable);
+	}
+	return accounts;
+}
+
+static void
+on_accounts(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	(void)page;
+	(void)job;
+	if (error != NULL)
+		return;
+	g_clear_pointer(&known, accounts_free);
+	known = g_steal_pointer(result);
+}
+
+static void
+load_accounts(UsagePage *self, gboolean asked)
+{
+	GObject *provider = ai_conversation_get_provider(self->base.host->get_conversation(self->base.host->data));
+	AiThreadStore *shared = ai_tui_shared(self, "thread-store");
+	g_autoptr(AiThreadStore) store = shared != NULL ? g_object_ref(shared) : ai_thread_store_new(NULL);
+	g_autofree gchar *name = NULL;
+	AiTuiJob job = { 0 };
+
+	/* With one account nobody was asked, and there may be another by now. */
+	if (!asked && known != NULL && known->accounts > 1 && g_get_monotonic_time() - known->asked < POOL_AGE_US)
+		return;
+	if (AI_IS_CLI_CLIENT(provider))
+	{
+		name = ai_provider_factory_dup_name(provider);
+		job.text2 = ai_cli_client_get_config_dir(AI_CLI_CLIENT(provider));
+	}
+	job.object = store;
+	job.text = name;
+	job.flag = asked;
+	self->base.quiet = !asked;
+	ai_tui_load(self, "what is left of every account", &job, ask_accounts, accounts_free, on_accounts);
+	self->base.quiet = FALSE;
+}
+
+static AiStyleTag quota_tag(gdouble remaining);
+
+static void
+build_accounts(UsagePage *self)
+{
+	gint64 now_us = g_get_real_time();
+	guint n = known != NULL ? ai_quota_pool_get_n_windows(known->pool, now_us) : 0;
+	guint i;
+
+	if (n == 0 && (known == NULL || known->problems->len == 0))
+		return;
+	ai_tui_section(self, "accounts", TRUE, "All accounts together (%u)", known->accounts);
+	for (i = 0; i < n; i++)
+	{
+		const gchar *provider, *label;
+		gdouble remaining;
+		guint counted, unknown;
+		gint64 reset_us;
+		g_autofree gchar *key = g_strdup_printf("account %u", i);
+		g_autofree gchar *percent = NULL;
+		g_autofree gchar *bar = NULL;
+
+		if (!ai_quota_pool_get_window(known->pool, i, now_us, &provider, &label, &remaining, &counted, &unknown, &reset_us))
+			continue;
+		if (remaining >= 0)
+		{
+			percent = ai_quota_format_percent(remaining);
+			bar = ai_tui_bar(remaining, 100, 20);
+		}
+		else
+			remaining = NAN;
+		ai_tui_row(self, key, ROW_LIMIT, NULL, NULL, FALSE);
+		ai_tui_cell(self, AI_TUI_CELL_LEFT, AI_STYLE_DEFAULT, provider);
+		ai_tui_cell(self, AI_TUI_CELL_FLEX, AI_STYLE_DEFAULT, label);
+		ai_tui_cell(self, AI_TUI_CELL_DROP_1, quota_tag(remaining), bar);
+		ai_tui_cellf(self, AI_TUI_CELL_RIGHT, quota_tag(remaining), "%s", percent != NULL ? percent : "unavailable");
+		ai_tui_cellf(self, AI_TUI_CELL_LEFT, AI_STYLE_DIM, "%sof %u account%s", percent != NULL ? "left " : "", counted, counted == 1 ? "" : "s");
+		if (unknown > 0)
+			ai_tui_cellf(self, AI_TUI_CELL_LEFT, AI_STYLE_STATUS, "%u unknown", unknown);
+		if (reset_us > 0)
+		{
+			g_autoptr(GDateTime) at = g_date_time_new_from_unix_local(reset_us / G_USEC_PER_SEC);
+			g_autofree gchar *when = at != NULL ? g_date_time_format(at, "%a %H:%M") : NULL;
+
+			ai_tui_cellf(self, AI_TUI_CELL_DROP_2, AI_STYLE_DIM, "the first resets %s", when != NULL ? when : "");
+		}
+	}
+	for (i = 0; i < known->problems->len; i++)
+		ai_tui_note(self, AI_STYLE_DIM, "%s", (const gchar *)g_ptr_array_index(known->problems, i));
+	ai_tui_section_end(self);
+}
+
+static void
+do_accounts(gpointer page)
+{
+	load_accounts(page, TRUE);
 }
 
 /* ---- the limits ------------------------------------------------------------------ */
@@ -224,6 +434,7 @@ usage_load(gpointer page)
 	AiTuiJob job = { 0 };
 
 	refresh_quota(self);
+	load_accounts(self, FALSE);
 	job.object = self->ledger;
 	job.number2 = self->range;
 	ai_tui_load(self, "what was used", &job, load_sums, sums_free, on_sums);
@@ -425,6 +636,7 @@ usage_build(gpointer page)
 	guint64 unpriced = 0;
 
 	build_limits(self);
+	build_accounts(self);
 	if (self->sums == NULL)
 		return;
 	ai_tui_section(self, "totals", TRUE, "Used");
@@ -600,6 +812,7 @@ do_export(gpointer page)
 }
 
 static const AiTuiCommand COMMANDS[] = {
+	{ "a", "ask every account on this machine what is left", do_accounts },
 	{ "]", "a longer time", do_wider },
 	{ "[", "a shorter time", do_narrower },
 	{ "1", "today", do_today },

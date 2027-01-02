@@ -234,16 +234,36 @@ end_row(AiDiffRendering *self, guint index)
 }
 
 static void
+append_piece(AiDiffRendering *self, const Fragment *fragment, guint start, guint end, AiStyleTag tag)
+{
+	g_autofree gchar *piece = g_strndup(fragment->text->str + start, end - start);
+
+	if (end > start)
+		ai_rendered_text_append(self->text, piece, tag);
+}
+
+/* The changed words have a tag of their own, and are in the list as well:
+ * a frontend that can draw behind text needs no spans for that. */
+static void
 append_fragment(AiDiffRendering *self, const Fragment *fragment, AiStyleTag tag)
 {
 	guint base = ai_rendered_text_get_length(self->text);
-	guint i;
+	guint i, at = 0;
 
-	ai_rendered_text_append(self->text, fragment->text->str, tag);
-	for (i = 0; i < fragment->emphasis->len; i++)
+	for (i = 0; i <= fragment->emphasis->len; i++)
 	{
-		Emphasis item = g_array_index(fragment->emphasis, Emphasis, i);
+		Emphasis item;
 
+		if (i == fragment->emphasis->len)
+		{
+			append_piece(self, fragment, at, (guint)fragment->text->len, tag);
+			break;
+		}
+		item = g_array_index(fragment->emphasis, Emphasis, i);
+		append_piece(self, fragment, at, item.start, tag);
+		at = item.start + item.length;
+		append_piece(self, fragment, item.start, at,
+		             item.kind == AI_DIFF_LINE_ADDED ? AI_STYLE_ADDED_WORD : AI_STYLE_REMOVED_WORD);
 		item.start += base;
 		g_array_append_val(self->emphasis, item);
 	}

@@ -75,9 +75,7 @@ ai_gui_agents_row(AiAgent *agent)
 	const gchar *description = ai_agent_get_description(agent);
 	AiAgentState state = ai_agent_get_state(agent);
 	g_autofree gchar *target = ai_agent_dup_target(agent);
-	g_autofree gchar *about = g_strdup_printf("%s \xc2\xb7 %s%s%s", ai_agent_get_id(agent), target != NULL ? target : "?",
-	                                          ai_agent_get_machine(agent) != NULL ? " @ " : "",
-	                                          ai_agent_get_machine(agent) != NULL ? ai_agent_get_machine(agent) : "");
+	g_autofree gchar *about = g_strdup_printf("%s \xc2\xb7 %s", ai_agent_get_id(agent), target != NULL ? target : "?");
 	AiGuiRow *row = ai_gui_row_new(ai_agent_get_id(agent), description != NULL && *description != '\0' ? description
 	                               : ai_agent_get_id(agent), about);
 
@@ -298,28 +296,73 @@ ai_gui_agents_follow(AiGuiKit *kit, AiGuiRefreshFunc func)
 	g_object_set_data_full(G_OBJECT(kit), "follower", follower, follower_free);
 }
 
-GList *
-ai_gui_agents_targets(AiGuiKit *kit)
+gchar *
+ai_gui_agents_dup_machine(const gchar *target)
 {
-	g_autoptr(AiModelCatalog) catalog = ai_model_catalog_new();
-	GList *names = ai_provider_factory_list_names();
-	GList *out = NULL;
+	/* a model can have a colon; before the first slash it ends a machine */
+	gsize before = target != NULL ? strcspn(target, ":/") : 0;
+
+	return before > 0 && target[before] == ':' ? g_strndup(target, before) : NULL;
+}
+
+gchar *
+ai_gui_agents_dup_where(const gchar *target)
+{
+	g_autofree gchar *machine = ai_gui_agents_dup_machine(target);
+	const gchar *rest = machine != NULL ? target + strlen(machine) + 1 : target;
+
+	if (machine == NULL)
+		return g_strdup(target);
+	return *rest != '\0' ? g_strdup_printf(_("%s on %s"), rest, machine) : g_strdup_printf(_("%s, with what it uses by default"), machine);
+}
+
+/* Every provider and model as a target on @machine, or here for NULL. */
+static GList *
+add_targets(GList *out, AiModelCatalog *catalog, GList *names, const gchar *machine)
+{
+	AiCandidateKind provider_kind = machine != NULL ? AI_CANDIDATE_PLAIN : AI_CANDIDATE_PROVIDER;
+	const gchar *about = machine != NULL ? _("over ssh, in that machine's files, with its login and permissions") : _("its default model");
 	GList *n, *m;
 
 	for (n = names; n != NULL; n = n->next)
 	{
 		GList *models = ai_model_catalog_list(catalog, n->data, FALSE);
+		g_autofree gchar *all = g_strconcat(machine != NULL ? machine : "", machine != NULL ? ":" : "", n->data, NULL);
+		g_autofree gchar *shown = ai_gui_agents_dup_where(all);
 
-		out = g_list_prepend(out, ai_candidate_new(AI_CANDIDATE_PROVIDER, n->data, _("its default model"), n->data));
+		out = g_list_prepend(out, ai_candidate_new(provider_kind, shown, about, all));
 		for (m = models; m != NULL; m = m->next)
 		{
-			g_autofree gchar *value = g_strdup_printf("%s/%s", (const gchar *)n->data, ai_model_info_get_id(m->data));
+			g_autofree gchar *value = g_strdup_printf("%s/%s", all, ai_model_info_get_id(m->data));
+			g_autofree gchar *label = ai_gui_agents_dup_where(value);
 
 			if (ai_model_info_get_status(m->data) == AI_MODEL_STATUS_DEPRECATED)
 				continue;
-			out = g_list_prepend(out, ai_candidate_new(AI_CANDIDATE_MODEL, value, ai_model_info_get_name(m->data), value));
+			out = g_list_prepend(out, ai_candidate_new(AI_CANDIDATE_MODEL, label, ai_model_info_get_name(m->data), value));
 		}
 		g_list_free_full(models, (GDestroyNotify)ai_model_info_unref);
+	}
+	return out;
+}
+
+GList *
+ai_gui_agents_targets(AiGuiKit *kit)
+{
+	g_autoptr(AiModelCatalog) catalog = ai_model_catalog_new();
+	AiBrigade *brigade = ai_gui_agents_brigade(kit);
+	g_auto(GStrv) machines = brigade != NULL ? ai_brigade_list_machines(brigade) : NULL;
+	GList *names = ai_provider_factory_list_names();
+	GList *out = add_targets(NULL, catalog, names, NULL);
+	guint i;
+
+	/* The person's machines, from agents.machines of the configuration. */
+	for (i = 0; machines != NULL && machines[i] != NULL; i++)
+	{
+		g_autofree gchar *alone = g_strconcat(machines[i], ":", NULL);
+		g_autofree gchar *label = ai_gui_agents_dup_where(alone);
+
+		out = g_list_prepend(out, ai_candidate_new(AI_CANDIDATE_PLAIN, label, _("over ssh, in that machine's files, with its login and permissions"), alone));
+		out = add_targets(out, catalog, names, machines[i]);
 	}
 	g_list_free_full(names, g_free);
 	return g_list_reverse(out);
@@ -546,11 +589,16 @@ static void
 on_start_target(AiGuiKit *kit, const gchar *value, gpointer data)
 {
 	Start *start = g_new0(Start, 1);
-	g_autofree gchar *title = g_strdup_printf(_("Start an agent on %s?"), value);
+	g_autofree gchar *where = ai_gui_agents_dup_where(value);
+	g_autofree gchar *machine = ai_gui_agents_dup_machine(value);
+	g_autofree gchar *title = g_strdup_printf(_("Start an agent on %s?"), where);
+	g_autofree gchar *away = machine != NULL
+		? g_strdup_printf(_("It works in the files of %s, and does there what that machine lets it. This prompt is sent to it:"), machine) : NULL;
+	g_autofree gchar *text = away != NULL ? g_strdup_printf("%s\n\n%s", away, (const gchar *)data) : g_strdup(data);
 
 	start->prompt = g_strdup(data);
 	start->target = g_strdup(value);
-	ai_gui_kit_confirm(kit, title, data, _("Start it"), FALSE, on_start, start, start_free);
+	ai_gui_kit_confirm(kit, title, text, _("Start it"), FALSE, on_start, start, start_free);
 }
 
 static void

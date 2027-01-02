@@ -46,7 +46,7 @@ test_scripts(PageFixture *f, gconstpointer data)
 	page_go(f, "allowed");
 	page_press(f, "x");
 	page_wait(f, "Started from here (2)");
-	vcs_write(f->directory, ".ai-glib.yaml", "version: 1\nscripts:\n  hello: { run: [sh, -c, \"echo changed\"] }\n  serve: { run: [sh, -c, \"echo up; sleep 60\"] }\n");
+	vcs_write(f->directory, ".ai-glib.yaml", "version: 1\nscripts:\n  hello: { run: [sh, -c, \"echo changed\"] }\n  serve: { run: [sh, -c, \"echo up; sleep 60\"], stop-on-settle: true }\n");
 	page_press(f, "g");
 	page_wait(f, "Scripts (2)");
 	page_go(f, "echo changed");
@@ -68,6 +68,14 @@ test_scripts(PageFixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(f->composed, "up"));
 	page_press(f, "K");
 	page_wait(f, "stopped");
+	page_until(f, ai_tui_scripts_count_running() == 0);
+	/* marked so, it goes when the session in its directory is settled */
+	page_wait(f, "Scripts (2)");
+	page_go(f, "sleep 60");
+	page_press(f, "x");
+	page_until(f, ai_tui_scripts_count_running() == 1);
+	g_assert_cmpuint(ai_tui_scripts_stop_on_settle("/somewhere/else"), ==, 0);
+	g_assert_cmpuint(ai_tui_scripts_stop_on_settle(f->directory), ==, 1);
 	page_until(f, ai_tui_scripts_count_running() == 0);
 	page_press(f, "c");
 	g_assert_false(page_has(f, "Started from here"));

@@ -20,6 +20,7 @@
 #include "convenience/ai-tool-executor.h"
 #include "harness/ai-command.h"
 #include "core/ai-approval-store.h"
+#include "core/ai-config.h"
 #include "core/ai-interactive.h"
 #include "core/ai-permission-mode.h"
 #include "agent/ai-brigade.h"
@@ -554,5 +555,11 @@ ai_conversation_get_text_generator(AiConversation *self);
 
 const gchar *
 ai_conversation_get_suggested_prompt(AiConversation *self);
+
+void
+ai_conversation_apply_config(
+	AiConversation *self,
+	AiConfig       *config
+);
 
 G_END_DECLS

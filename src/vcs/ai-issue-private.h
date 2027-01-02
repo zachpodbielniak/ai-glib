@@ -55,6 +55,17 @@ gchar *ai_issue_base_url(const gchar *url, GError **error);
  */
 gboolean ai_issue_link_is_gone(const gchar *text, GError **error);
 
+/*
+ * The key of an issue of a tracker in its address, or NULL for anything
+ * else: https://SITE/browse/PROJ-12 is Jira's, and
+ * https://linear.app/TEAM/issue/ENG-5/a-title is Linear's. Reads nothing.
+ */
+gchar *ai_issue_link_dup_key(const gchar *url);
+
+/* The issue at such an address, from the tracker of the environment. Jira's
+ * credential goes to JIRA_URL only, so an address elsewhere is refused. */
+AiIssue *ai_issue_link_read(const gchar *url, GCancellable *cancellable, GError **error);
+
 AiIssue *ai_issue_make(
 	const gchar *key,
 	const gchar *title,

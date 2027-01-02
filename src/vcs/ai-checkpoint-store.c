@@ -1995,11 +1995,11 @@ journal_write(AiCheckpointStore *self, AiVcsRepo *repo, AiCheckpoint *safety, Ai
 	                                0600, error);
 }
 
-/* The safety checkpoint the journal names, 0 when it is not ours or absent. */
+/* The safety checkpoint the journal at @path names and what was being
+ * restored, 0 when it is not ours or absent. */
 static guint
-journal_read(AiCheckpointStore *self, AiVcsRepo *repo)
+journal_read_at(AiCheckpointStore *self, const gchar *path, guint *target)
 {
-	g_autofree gchar *path = journal_path(repo);
 	g_autoptr(GBytes) bytes = ai_vcs_read_regular(AT_FDCWD, path, 4096, NULL);
 	g_autofree gchar *component = ai_vcs_ref_component(self->session);
 	g_autofree gchar *text = NULL;
@@ -2011,7 +2011,48 @@ journal_read(AiCheckpointStore *self, AiVcsRepo *repo)
 	parts = g_strsplit(text, " ", -1);
 	if (g_strv_length(parts) != 3 || g_strcmp0(parts[0], component) != 0)
 		return 0;
+	if (target != NULL)
+		*target = (guint)g_ascii_strtoull(parts[2], NULL, 10);
 	return (guint)g_ascii_strtoull(parts[1], NULL, 10);
+}
+
+static guint
+journal_read(AiCheckpointStore *self, AiVcsRepo *repo)
+{
+	g_autofree gchar *path = journal_path(repo);
+
+	return journal_read_at(self, path, NULL);
+}
+
+/*
+ * The checkpoints that interrupted restores still need.  The checkpoints of
+ * a session are in every worktree of the repository, and a journal is in
+ * one, so all of them are asked.
+ */
+static GHashTable *
+journals_read(AiCheckpointStore *self, AiVcsRepo *repo)
+{
+	GHashTable *needed = g_hash_table_new(NULL, NULL);
+	g_autofree gchar *linked = g_build_filename(repo->common_dir, "worktrees", NULL);
+	g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GDir) dir = g_dir_open(linked, 0, NULL);
+	const gchar *name;
+	guint i;
+
+	g_ptr_array_add(paths, g_build_filename(repo->common_dir, "ai-glib", "restore-in-progress", NULL));
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(paths, g_build_filename(linked, name, "ai-glib", "restore-in-progress", NULL));
+	for (i = 0; i < paths->len; i++)
+	{
+		guint target = 0;
+		guint safety = journal_read_at(self, g_ptr_array_index(paths, i), &target);
+
+		if (safety == 0)
+			continue;
+		g_hash_table_add(needed, GUINT_TO_POINTER(safety));
+		g_hash_table_add(needed, GUINT_TO_POINTER(target));
+	}
+	return needed;
 }
 
 static void
@@ -2531,53 +2572,92 @@ ai_checkpoint_store_clear_interrupted(AiCheckpointStore *self, GCancellable *can
 
 /* ---- pruning ------------------------------------------------------------ */
 
+/* Every ref of the session, of unreadable checkpoints too. */
 static gint
-prune_locked(AiCheckpointStore *self, AiVcsRepo *repo, gboolean all, GCancellable *cancellable, GError **error)
+delete_all_locked(AiCheckpointStore *self, AiVcsRepo *repo, GCancellable *cancellable, GError **error)
 {
-	g_autofree gchar *prefix = session_prefix(self, REF_ROOT);
-	g_autofree gchar *turns = session_prefix(self, TURN_ROOT);
-	g_autoptr(GPtrArray) items = load_checkpoints(self, repo, 0, cancellable, error);
-	g_autoptr(GPtrArray) turn_refs = NULL;
-	g_autoptr(GHashTable) dropped = g_hash_table_new(g_str_hash, g_str_equal);
+	static const gchar *const roots[] = { REF_ROOT, TURN_ROOT };
 	g_autoptr(GString) commands = g_string_new(NULL);
-	gint64 oldest = g_get_real_time() - (gint64)self->max_age_days * 24 * 3600 * G_USEC_PER_SEC;
-	guint keep = journal_read(self, repo);
-	guint i;
+	gint count = 0;
+	guint i, k;
 
-	if (items == NULL)
-		return -1;
-	if (all)
+	for (k = 0; k < G_N_ELEMENTS(roots); k++)
 	{
-		/* Unreadable ones too: every ref of the session. */
+		g_autofree gchar *prefix = session_prefix(self, roots[k]);
 		g_autoptr(GPtrArray) refs = list_refs(repo, prefix, cancellable, error);
 
 		if (refs == NULL)
 			return -1;
 		for (i = 0; i < refs->len; i++)
 			g_string_append_printf(commands, "delete %s\n", strchr(g_ptr_array_index(refs, i), ' ') + 1);
-		turn_refs = list_refs(repo, turns, cancellable, error);
-		if (turn_refs == NULL)
-			return -1;
-		for (i = 0; i < turn_refs->len; i++)
-			g_string_append_printf(commands, "delete %s\n", strchr(g_ptr_array_index(turn_refs, i), ' ') + 1);
-		return update_refs(repo, commands, cancellable, error) ? (gint)refs->len : -1;
+		if (k == 0)
+			count = (gint)refs->len;
 	}
-	/* The newest always stays: it is what the next turn is compared with. */
+	return update_refs(repo, commands, cancellable, error) ? count : -1;
+}
+
+/*
+ * What pruning takes, oldest first.  Three kinds always stay: the newest,
+ * which the next turn is compared with; what an interrupted restore needs;
+ * and the newest safety checkpoint, which is how the last restore is undone.
+ */
+static GPtrArray *
+find_prunable(AiCheckpointStore *self, AiVcsRepo *repo, GCancellable *cancellable, GError **error)
+{
+	g_autoptr(GPtrArray) items = load_checkpoints(self, repo, 0, cancellable, error);
+	g_autoptr(GPtrArray) chosen = g_ptr_array_new_with_free_func(g_object_unref);
+	g_autoptr(GHashTable) needed = journals_read(self, repo);
+	gint64 oldest = g_get_real_time() - (gint64)self->max_age_days * 24 * 3600 * G_USEC_PER_SEC;
+	guint i;
+
+	if (items == NULL)
+		return NULL;
+	for (i = items->len; i > 0; i--)
+	{
+		AiCheckpoint *item = g_ptr_array_index(items, i - 1);
+
+		if (item->phase != AI_CHECKPOINT_SAFETY)
+			continue;
+		g_hash_table_add(needed, GUINT_TO_POINTER(item->number));
+		break;
+	}
 	for (i = 0; i + 1 < items->len; i++)
 	{
 		AiCheckpoint *item = g_ptr_array_index(items, i);
 
-		if (item->number == keep)
+		if (g_hash_table_contains(needed, GUINT_TO_POINTER(item->number)))
 			continue;
 		if ((self->max_count != 0 && items->len - i > self->max_count) ||
 		    (self->max_age_days != 0 && item->time < oldest))
-		{
-			g_hash_table_add(dropped, item->commit);
-			g_string_append_printf(commands, "delete %s%u %s\n", prefix, item->number, item->commit);
-		}
+			g_ptr_array_add(chosen, g_object_ref(item));
 	}
-	if (g_hash_table_size(dropped) == 0)
+	return g_steal_pointer(&chosen);
+}
+
+static gint
+prune_locked(AiCheckpointStore *self, AiVcsRepo *repo, GCancellable *cancellable, GError **error)
+{
+	g_autofree gchar *prefix = session_prefix(self, REF_ROOT);
+	g_autofree gchar *turns = session_prefix(self, TURN_ROOT);
+	g_autoptr(GPtrArray) chosen = find_prunable(self, repo, cancellable, error);
+	g_autoptr(GPtrArray) turn_refs = NULL;
+	g_autoptr(GHashTable) dropped = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autoptr(GString) commands = g_string_new(NULL);
+	guint i;
+
+	if (chosen == NULL)
+		return -1;
+	if (chosen->len == 0)
 		return 0;
+	/* Each with the commit it was seen with, so that git refuses the whole
+	 * when somebody changed one meanwhile. */
+	for (i = 0; i < chosen->len; i++)
+	{
+		AiCheckpoint *item = g_ptr_array_index(chosen, i);
+
+		g_hash_table_add(dropped, item->commit);
+		g_string_append_printf(commands, "delete %s%u %s\n", prefix, item->number, item->commit);
+	}
 	turn_refs = list_refs(repo, turns, cancellable, error);
 	if (turn_refs == NULL)
 		return -1;
@@ -2590,7 +2670,7 @@ prune_locked(AiCheckpointStore *self, AiVcsRepo *repo, gboolean all, GCancellabl
 		if (g_hash_table_contains(dropped, commit))
 			g_string_append_printf(commands, "delete %s %s\n", space + 1, commit);
 	}
-	return update_refs(repo, commands, cancellable, error) ? (gint)g_hash_table_size(dropped) : -1;
+	return update_refs(repo, commands, cancellable, error) ? (gint)chosen->len : -1;
 }
 
 static gint
@@ -2601,9 +2681,49 @@ prune_any(AiCheckpointStore *self, gboolean all, GCancellable *cancellable, GErr
 
 	if (repo == NULL || (lock = ai_vcs_repo_lock(repo, cancellable, error)) < 0)
 		return -1;
-	count = prune_locked(self, repo, all, cancellable, error);
+	count = all ? delete_all_locked(self, repo, cancellable, error) : prune_locked(self, repo, cancellable, error);
 	ai_vcs_unlock(lock);
 	return count;
+}
+
+gint
+ai_checkpoints_forget_session(const gchar *const *places, const gchar *session, GCancellable *cancellable)
+{
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(AiCheckpointStore) store = g_object_new(AI_TYPE_CHECKPOINT_STORE, "session", session, NULL);
+	gint total = 0;
+	guint i;
+
+	for (i = 0; places[i] != NULL; i++)
+	{
+		g_autoptr(AiVcsRepo) repo = g_new0(AiVcsRepo, 1);
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *common = NULL;
+		gint count, lock;
+
+		if (!g_path_is_absolute(places[i]) || !g_file_test(places[i], G_FILE_TEST_IS_DIR))
+			continue;
+		common = ai_vcs_git_line(places[i], cancellable, NULL, "rev-parse", "--git-common-dir", NULL);
+		if (common == NULL)
+			continue;
+		/* The refs are the repository's. git lists and deletes them from
+		 * inside its own directory, with no worktree left at all. */
+		repo->common_dir = g_canonicalize_filename(common, places[i]);
+		repo->root = g_strdup(repo->common_dir);
+		repo->git_dir = g_strdup(repo->common_dir);
+		repo->private_dir = g_build_filename(repo->common_dir, "ai-glib", NULL);
+		if (!g_hash_table_add(seen, g_strdup(repo->common_dir)))
+			continue;
+		lock = ai_vcs_repo_lock(repo, cancellable, &error);
+		count = lock >= 0 ? delete_all_locked(store, repo, cancellable, &error) : -1;
+		if (lock >= 0)
+			ai_vcs_unlock(lock);
+		if (count < 0)
+			g_debug("checkpoints of %s stay in %s: %s", session, repo->common_dir, error->message);
+		else
+			total += count;
+	}
+	return total;
 }
 
 /**
@@ -2613,9 +2733,10 @@ prune_any(AiCheckpointStore *self, gboolean all, GCancellable *cancellable, GErr
  * @error: return location for an error
  *
  * Removes the session's checkpoints past #AiCheckpointStore:max-count and
- * #AiCheckpointStore:max-age-days. The newest one and the safety checkpoint
- * of an interrupted restore always stay. Git frees the space when it next
- * collects garbage.
+ * #AiCheckpointStore:max-age-days. The newest one, what an interrupted
+ * restore needs, and the newest safety checkpoint, which undoes the last
+ * restore, always stay. Only this session's are looked at. Git frees the
+ * space when it next collects garbage.
  *
  * Blocks.
  *
@@ -2626,6 +2747,57 @@ ai_checkpoint_store_prune(AiCheckpointStore *self, GCancellable *cancellable, GE
 {
 	g_return_val_if_fail(AI_IS_CHECKPOINT_STORE(self), -1);
 	return prune_any(self, FALSE, cancellable, error);
+}
+
+/**
+ * ai_checkpoint_store_plan_prune:
+ * @self: a store
+ * @cancellable: (nullable): cancellation
+ * @error: return location for an error
+ *
+ * What ai_checkpoint_store_prune() would remove now. Nothing changes.
+ *
+ * Blocks.
+ *
+ * Returns: (transfer full) (element-type AiCheckpoint) (nullable): those
+ *   checkpoints, oldest first; %NULL for none, or with @error set
+ *
+ * Since: 0.32.0
+ */
+GList *
+ai_checkpoint_store_plan_prune(AiCheckpointStore *self, GCancellable *cancellable, GError **error)
+{
+	g_autoptr(AiVcsRepo) repo = NULL;
+	g_autoptr(GPtrArray) chosen = NULL;
+	GList *list = NULL;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_CHECKPOINT_STORE(self), NULL);
+	repo = ai_vcs_repo_open(self->directory, cancellable, error);
+	if (repo == NULL || (chosen = find_prunable(self, repo, cancellable, error)) == NULL)
+		return NULL;
+	for (i = chosen->len; i > 0; i--)
+		list = g_list_prepend(list, g_object_ref(g_ptr_array_index(chosen, i - 1)));
+	return list;
+}
+
+/**
+ * ai_checkpoint_store_apply_config:
+ * @self: a store
+ * @config: whose settings
+ *
+ * Sets #AiCheckpointStore:max-count and #AiCheckpointStore:max-age-days from
+ * `checkpoints.keep` and `checkpoints.keep-days`. Nothing is removed yet.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_checkpoint_store_apply_config(AiCheckpointStore *self, AiConfig *config)
+{
+	g_return_if_fail(AI_IS_CHECKPOINT_STORE(self));
+	g_return_if_fail(AI_IS_CONFIG(config));
+	g_object_set(self, "max-count", ai_config_get_checkpoints_keep(config),
+	             "max-age-days", ai_config_get_checkpoints_keep_days(config), NULL);
 }
 
 /**
@@ -2899,6 +3071,48 @@ ai_checkpoint_store_prune_async(AiCheckpointStore *self, GCancellable *cancellab
 	g_return_if_fail(AI_IS_CHECKPOINT_STORE(self));
 	ai_vcs_run_async(self, ai_checkpoint_store_prune_async, do_prune, GINT_TO_POINTER(FALSE), NULL, NULL,
 	                 cancellable, callback, user_data);
+}
+
+/**
+ * ai_checkpoint_store_tidy_async:
+ * @self: a store
+ * @config: whose settings
+ * @cancellable: (nullable): cancellation
+ * @callback: (scope async) (nullable): called when done
+ * @user_data: data for @callback
+ *
+ * ai_checkpoint_store_apply_config() and then ai_checkpoint_store_prune() on
+ * a worker: the one thing a client does when it opens a session, so that a
+ * repository does not fill up with snapshots nobody will go back to. Nobody
+ * has to wait for it: outside a git worktree there is nothing to remove and
+ * the error says so.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_checkpoint_store_tidy_async(AiCheckpointStore *self, AiConfig *config, GCancellable *cancellable,
+                               GAsyncReadyCallback callback, gpointer user_data)
+{
+	g_return_if_fail(AI_IS_CHECKPOINT_STORE(self));
+	g_return_if_fail(AI_IS_CONFIG(config));
+	ai_checkpoint_store_apply_config(self, config);
+	ai_checkpoint_store_prune_async(self, cancellable, callback, user_data);
+}
+
+/**
+ * ai_checkpoint_store_tidy_finish:
+ * @self: a store
+ * @result: the result
+ * @error: return location for an error
+ *
+ * Returns: how many were removed, or -1 with @error set
+ *
+ * Since: 0.32.0
+ */
+gint
+ai_checkpoint_store_tidy_finish(AiCheckpointStore *self, GAsyncResult *result, GError **error)
+{
+	return ai_checkpoint_store_prune_finish(self, result, error);
 }
 
 /**

@@ -358,6 +358,7 @@ ai_theme_role_for_tag(AiStyleTag tag)
 
 		case AI_STYLE_TOOL_OK:
 		case AI_STYLE_ADDED:
+		case AI_STYLE_ADDED_WORD:
 		case AI_STYLE_TODO_DONE:
 		case AI_STYLE_SYNTAX_STRING:
 			return AI_THEME_ROLE_GREEN;
@@ -370,6 +371,7 @@ ai_theme_role_for_tag(AiStyleTag tag)
 
 		case AI_STYLE_TOOL_FAILED:
 		case AI_STYLE_REMOVED:
+		case AI_STYLE_REMOVED_WORD:
 		case AI_STYLE_ERROR:
 			return AI_THEME_ROLE_RED;
 
@@ -414,6 +416,11 @@ ai_theme_emphasis_for_tag(AiStyleTag tag)
 		case AI_STYLE_TODO_ACTIVE:
 		case AI_STYLE_ERROR:
 			return AI_THEME_EMPHASIS_BOLD;
+
+		/* The rest of the line has the same colour, and colour may be off. */
+		case AI_STYLE_ADDED_WORD:
+		case AI_STYLE_REMOVED_WORD:
+			return (AiThemeEmphasis)(AI_THEME_EMPHASIS_BOLD | AI_THEME_EMPHASIS_UNDERLINE);
 
 		case AI_STYLE_MENTION:
 			return AI_THEME_EMPHASIS_UNDERLINE;

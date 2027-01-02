@@ -132,12 +132,44 @@ jira_get(AiIssueTracker *tracker, const gchar *key, GCancellable *cancellable, G
 	return issue;
 }
 
+#define MINE "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC"
+
+/* JQL as it is, and plain words as JQL: no clause is without an operator. */
+static gchar *
+jira_dup_jql(const gchar *query)
+{
+	g_autofree gchar *upper = NULL;
+	g_autofree gchar *word = NULL;
+	GString *quoted;
+	const gchar *p;
+
+	if (query == NULL)
+		return g_strdup(MINE);
+	word = g_strstrip(g_strdup(query));
+	if (jira_key_is_valid(word, NULL))
+		return g_strdup_printf("key = %s", word);
+	upper = g_ascii_strup(word, -1);
+	if (strpbrk(word, "=~<>") != NULL || strstr(upper, " IN ") != NULL || strstr(upper, " IN(") != NULL || strstr(upper, " IS ") != NULL ||
+	    strstr(upper, " WAS ") != NULL || strstr(upper, " CHANGED") != NULL)
+		return g_steal_pointer(&word);
+	quoted = g_string_new("text ~ \"");
+	for (p = word; *p != '\0'; p++)
+	{
+		if (*p == '"' || *p == '\\')
+			g_string_append_c(quoted, '\\');
+		g_string_append_c(quoted, g_ascii_iscntrl(*p) ? ' ' : *p);
+	}
+	g_string_append(quoted, "\" ORDER BY updated DESC");
+	return g_string_free(quoted, FALSE);
+}
+
 static GList *
 jira_search(AiIssueTracker *tracker, const gchar *query, guint limit, GCancellable *cancellable, GError **error)
 {
 	AiJiraTracker *self = AI_JIRA_TRACKER(tracker);
 	g_autoptr(JsonNode) answer = NULL;
-	g_autofree gchar *jql = g_uri_escape_string(query, NULL, FALSE);
+	g_autofree gchar *wanted = jira_dup_jql(query);
+	g_autofree gchar *jql = g_uri_escape_string(wanted, NULL, FALSE);
 	g_autofree gchar *path = g_strdup_printf("search/jql?jql=%s&maxResults=%u&fields=" FIELDS, jql, limit);
 	JsonArray *array;
 	GList *list = NULL;

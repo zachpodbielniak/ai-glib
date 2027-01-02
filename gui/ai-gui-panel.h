@@ -74,6 +74,52 @@ ai_gui_window_close_panel(AiGuiWindow *self, GtkWidget *panel);
 void
 ai_gui_window_panel_changed(AiGuiWindow *self, GtkWidget *panel, const gchar *title);
 
+/* The conversation that goes on with a session of the program @provider. */
+AiGuiSession *
+ai_gui_window_find_native(
+	AiGuiWindow *self,
+	const gchar *provider,
+	const gchar *native_id
+);
+
+/* Into the list and the store; with @show it is opened as well. */
+void
+ai_gui_window_adopt_thread(
+	AiGuiWindow *self,
+	AiThread    *thread,
+	gboolean     show
+);
+
+void
+ai_gui_window_go_to_session(
+	AiGuiWindow  *self,
+	AiGuiSession *session
+);
+
+/* A new conversation in a worktree of its own, linked to @url and with
+ * @draft in its box; the branch is named after @title. */
+void
+ai_gui_window_work_in_worktree(
+	AiGuiWindow *self,
+	const gchar *title,
+	const gchar *url,
+	const gchar *draft
+);
+
+/* Whether this build has a terminal. */
+gboolean
+ai_gui_terminal_is_built(void);
+
+/* Runs @argv with @env, the whole environment, in a terminal
+ * panel where the person can type, and says what came of it.  Only a
+ * command the person has seen and agreed to. */
+void
+ai_gui_terminal_run(
+	AiGuiWindow         *window,
+	const gchar * const *argv,
+	const gchar * const *env
+);
+
 /* Text at the composer's cursor, and the keyboard with it. */
 void
 ai_gui_window_compose(AiGuiWindow *self, const gchar *text);

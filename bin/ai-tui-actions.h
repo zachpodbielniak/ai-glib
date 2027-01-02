@@ -835,6 +835,9 @@ ACTION(act_switch_session)
 	App *app = user_data;
 	const gchar *id = argument != NULL ? find_session_id(app, argument) : NULL;
 
+	/* One that was saved a moment ago is not in the list yet. */
+	if (id == NULL && argument != NULL && g_uuid_string_is_valid(argument))
+		id = argument;
 	if (id != NULL)
 		session_open(app, id);
 	else if (argument != NULL)
@@ -2102,6 +2105,51 @@ ACTION(act_keyboard_quit)
 	app_schedule_redraw(app);
 }
 
+/* A link that ai-gui opens as a draft, and that is somebody else's text
+ * there: of the selected prompt, the draft, or the last prompt.  The
+ * directory is not in it, since it is this machine's. */
+ACTION(act_copy_prompt_link)
+{
+	App *app = user_data;
+	AiTranscript *transcript = shown_transcript(app);
+	GObject *provider = ai_conversation_get_provider(app->s->conversation);
+	g_autoptr(GString) link = g_string_new("ai-glib://new");
+	g_autofree gchar *name = ai_provider_factory_dup_name(provider);
+	g_autofree gchar *prompt = NULL;
+	guint i;
+
+	if (app->s->selected < 0 && app->s->draft.text->len > 0)
+		prompt = g_strdup(app->s->draft.text->str);
+	/* The prompt of the turn that is selected. */
+	for (i = app->s->selected >= 0 ? (guint)app->s->selected + 1 : ai_transcript_get_n_blocks(transcript); prompt == NULL && i > 0; i--)
+	{
+		AiViewBlock *block = ai_transcript_get_block(transcript, i - 1);
+
+		if (!AI_IS_VIEW_TURN_BLOCK(block))
+			continue;
+		prompt = prompt_with_pictures(block);
+		if (prompt == NULL)
+			prompt = g_strdup(ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)));
+	}
+	if (prompt == NULL || *prompt == '\0')
+	{
+		app_message(app, "There is no prompt to link to");
+		return;
+	}
+	{
+		const gchar *const parts[][2] = { { "prompt", prompt }, { "provider", name }, { "model", current_model_id(provider) } };
+
+		for (i = 0; i < G_N_ELEMENTS(parts); i++)
+		{
+			g_autofree gchar *escaped = parts[i][1] != NULL ? g_uri_escape_string(parts[i][1], NULL, FALSE) : NULL;
+
+			if (escaped != NULL && *escaped != '\0')
+				g_string_append_printf(link, "%c%s=%s", i == 0 ? '?' : '&', parts[i][0], escaped);
+		}
+	}
+	app_copy(app, link->str, "a link that opens this prompt as a draft in ai-gui");
+}
+
 /* ================================================================
  * The table
  * ================================================================ */
@@ -2132,7 +2180,7 @@ static const struct
 	{ "previous-turn", act_previous_turn }, { "goto-turn", act_goto_turn }, { "follow-latest", act_follow },
 	{ "scroll-half-down", act_half_down }, { "scroll-half-up", act_half_up }, { "scroll-line-down", act_line_down },
 	{ "scroll-line-up", act_line_up }, { "toggle-block", act_toggle_block }, { "block-actions", act_block_actions },
-	{ "copy-block", act_copy_block }, { "copy-code", act_copy_code }, { "copy-selection", act_copy_selection },
+	{ "copy-prompt-link", act_copy_prompt_link }, { "copy-block", act_copy_block }, { "copy-code", act_copy_code }, { "copy-selection", act_copy_selection },
 	{ "quote-block", act_quote }, { "read-aloud", act_read_aloud }, { "dictate", act_dictate }, { "expand", act_expand }, { "todos", act_todos },
 
 	{ "send", act_send }, { "queue-message", act_queue }, { "steer", act_steer }, { "stop", act_stop }, { "retry", act_retry },
@@ -2168,8 +2216,7 @@ static const struct
 	const gchar *name;
 	const gchar *why;
 } NOT_HERE[] = {
-	{ "attach-window-capture", "a terminal cannot picture another window" },
-	{ "copy-prompt-link", "nothing opens such a link yet" }
+	{ "attach-window-capture", "a terminal cannot picture another window" }
 };
 
 /*

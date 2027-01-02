@@ -81,6 +81,7 @@ struct _AiGuiComposer
 	GList        *blocks;       /* ready to be taken */
 	gchar        *blocks_text;
 	gboolean      preparing;
+	gboolean      interrupt;     /* what is being sent ends the turn */
 	AiAttachmentStore *store;
 	GCancellable *cancellable;  /* for what is this widget's alone */
 
@@ -98,9 +99,15 @@ struct _AiGuiComposer
 	gint64        threads_at;
 	gboolean      threads_asked;
 	GList        *requests;     /* AiForgeRequest, for '#' */
+	GList        *issues;       /* AiIssue, of the forge and the trackers */
 	gchar        *requests_directory;
 	gint64        requests_at;
-	gboolean      requests_asked;
+	guint         requests_asked;   /* lists still to come */
+	AiCompletionResult *files;  /* the last directory that answered */
+	gchar        *files_text;   /* the message it was about */
+	guint         files_cursor;
+	gchar        *files_wanted; /* what was asked for and has not answered */
+	guint         files_wanted_cursor;
 
 	GtkStringList *providers;
 	GtkStringList *models;
@@ -132,7 +139,7 @@ enum
 };
 
 static guint signals[N_SIGNALS];
-static gboolean composer_prefer_steer;
+static const gchar *composer_while_busy = "queue";
 
 static void composer_update_completion(AiGuiComposer *self);
 static void composer_rebuild_chips(AiGuiComposer *self);
@@ -165,15 +172,20 @@ composer_notice(
 }
 
 void
-ai_gui_composer_set_prefer_steer(gboolean prefer)
+ai_gui_composer_set_while_busy(const gchar *word)
 {
-	composer_prefer_steer = prefer;
+	composer_while_busy = g_intern_string(word != NULL ? word : "queue");
 }
 
 gboolean
-ai_gui_composer_get_prefer_steer(void)
+ai_gui_composer_take_interrupt(AiGuiComposer *self)
 {
-	return composer_prefer_steer;
+	gboolean interrupt;
+
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), FALSE);
+	interrupt = self->interrupt;
+	self->interrupt = FALSE;
+	return interrupt;
 }
 
 /* ================================================================
@@ -1094,7 +1106,8 @@ ai_gui_composer_pop_stash(AiGuiComposer *self)
 static AiGuiDraftAction
 composer_action(
 	AiGuiComposer *self,
-	gboolean       alternate
+	gboolean       alternate,
+	const gchar   *while_busy
 ){
 	g_autofree gchar *text = ai_gui_composer_get_text(self);
 	AiPromptQueue *queue = self->session != NULL ? ai_gui_session_get_queue(self->session) : NULL;
@@ -1106,7 +1119,7 @@ composer_action(
 	state.has_content = *text != '\0' || state.has_files;
 	state.is_command = *text == '/';
 	state.can_steer = self->busy && ai_gui_session_can_steer(self->session);
-	state.prefer_steer = composer_prefer_steer;
+	state.while_busy = while_busy;
 	state.alternate = alternate;
 	state.queued = queue != NULL ? ai_prompt_queue_get_length(queue) : 0;
 	state.queue_paused = queue != NULL && ai_prompt_queue_get_paused(queue);
@@ -1116,7 +1129,7 @@ composer_action(
 static void
 composer_sync_button(AiGuiComposer *self)
 {
-	AiGuiDraftAction action = composer_action(self, FALSE);
+	AiGuiDraftAction action = composer_action(self, FALSE, composer_while_busy);
 	g_autofree gchar *words = NULL;
 	const gchar *label = NULL;
 
@@ -1125,13 +1138,15 @@ composer_sync_button(AiGuiComposer *self)
 		label = "Steer";
 	else if (action == AI_GUI_DRAFT_QUEUE)
 		label = "Queue";
+	else if (action == AI_GUI_DRAFT_INTERRUPT)
+		label = "Interrupt";
 	else if (action == AI_GUI_DRAFT_RESUME)
 		label = "Resume";
 	gtk_label_set_text(GTK_LABEL(self->send_label), label != NULL ? label : "");
 	gtk_widget_set_visible(self->send_label, label != NULL);
-	if (action == AI_GUI_DRAFT_STEER || action == AI_GUI_DRAFT_QUEUE)
+	if (action == AI_GUI_DRAFT_STEER || action == AI_GUI_DRAFT_QUEUE || action == AI_GUI_DRAFT_INTERRUPT)
 	{
-		AiGuiDraftAction other = composer_action(self, TRUE);
+		AiGuiDraftAction other = composer_action(self, TRUE, composer_while_busy);
 
 		words = other != action
 			? g_strdup_printf("%s (Enter). Alt+Enter: %s", ai_gui_draft_action_label(action), ai_gui_draft_action_label(other))
@@ -1251,6 +1266,7 @@ composer_perform(
 		case AI_GUI_DRAFT_SEND:
 		case AI_GUI_DRAFT_QUEUE:
 		case AI_GUI_DRAFT_STEER:
+		case AI_GUI_DRAFT_INTERRUPT:
 		default:
 			break;
 	}
@@ -1267,6 +1283,7 @@ composer_perform(
 		ai_gui_composer_steer(self, text);
 		return;
 	}
+	self->interrupt = action == AI_GUI_DRAFT_INTERRUPT;
 	composer_submit(self);
 }
 
@@ -1278,10 +1295,21 @@ ai_gui_composer_send(
 	AiGuiDraftAction action;
 
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
-	action = composer_action(self, alternate);
+	action = composer_action(self, alternate, composer_while_busy);
 
 	/* Enter in an empty box does not stop anything: only the button and
 	 * the key for it do. */
+	if (action != AI_GUI_DRAFT_STOP)
+		composer_perform(self, action);
+}
+
+void
+ai_gui_composer_send_into_turn(AiGuiComposer *self)
+{
+	AiGuiDraftAction action;
+
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+	action = composer_action(self, FALSE, "steer");
 	if (action != AI_GUI_DRAFT_STOP)
 		composer_perform(self, action);
 }
@@ -1292,8 +1320,8 @@ ai_gui_composer_queue(AiGuiComposer *self)
 	AiGuiDraftAction action;
 
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
-	action = composer_action(self, FALSE);
-	if (action == AI_GUI_DRAFT_STEER)
+	action = composer_action(self, FALSE, composer_while_busy);
+	if (action == AI_GUI_DRAFT_STEER || action == AI_GUI_DRAFT_INTERRUPT)
 		action = AI_GUI_DRAFT_QUEUE;
 	if (action != AI_GUI_DRAFT_STOP)
 		composer_perform(self, action);
@@ -1304,7 +1332,7 @@ on_send_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
-	composer_perform(user_data, composer_action(user_data, FALSE));
+	composer_perform(user_data, composer_action(user_data, FALSE, composer_while_busy));
 }
 
 /* ================================================================
@@ -1623,6 +1651,15 @@ composer_want_threads(AiGuiComposer *self)
 }
 
 static void
+composer_took_list(AiGuiComposer *self)
+{
+	self->requests_at = g_get_monotonic_time();
+	self->requests_asked--;
+	if (gtk_widget_get_mapped(GTK_WIDGET(self)))
+		composer_update_completion(self);
+}
+
+static void
 on_requests_listed(
 	GObject      *source,
 	GAsyncResult *result,
@@ -1636,10 +1673,60 @@ on_requests_listed(
 		g_debug("ai-gui: no requests to offer: %s", error->message);
 	g_list_free_full(self->requests, g_object_unref);
 	self->requests = list;
-	self->requests_at = g_get_monotonic_time();
-	self->requests_asked = FALSE;
-	if (gtk_widget_get_mapped(GTK_WIDGET(self)))
-		composer_update_completion(self);
+	composer_took_list(self);
+}
+
+static void
+take_issues(AiGuiComposer *self, GList *list, GError *error)
+{
+	if (error != NULL)
+		g_debug("ai-gui: no issues to offer: %s", error->message);
+	self->issues = g_list_concat(self->issues, list);
+	composer_took_list(self);
+}
+
+static void
+on_issues_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GError) error = NULL;
+	GList *list = ai_forge_list_issues_finish(AI_FORGE(source), result, &error);
+
+	take_issues(self, list, error);
+}
+
+static void
+on_tracker_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GError) error = NULL;
+	GList *list = ai_issue_tracker_search_finish(AI_ISSUE_TRACKER(source), result, &error);
+
+	take_issues(self, list, error);
+}
+
+static gboolean
+is_set(const gchar *name)
+{
+	const gchar *value = g_getenv(name);
+
+	return value != NULL && *value != '\0';
+}
+
+static void
+composer_want_tracker(
+	AiGuiComposer  *self,
+	AiIssueTracker *tracker
+){
+	self->requests_asked++;
+	ai_issue_tracker_search_async(tracker, NULL, 50, self->cancellable, on_tracker_listed, g_object_ref(self));
+	g_object_unref(tracker);
 }
 
 /* A process and the network: only once '#' was typed, and not again for
@@ -1650,20 +1737,117 @@ composer_want_requests(AiGuiComposer *self)
 	const gchar *directory = self->session != NULL ? ai_gui_session_get_working_directory(self->session) : NULL;
 	g_autoptr(AiForge) forge = NULL;
 
-	if (directory == NULL || self->requests_asked)
+	if (directory == NULL || self->requests_asked > 0)
 		return;
 	if (g_strcmp0(directory, self->requests_directory) == 0 && self->requests_at > 0 &&
 	    g_get_monotonic_time() - self->requests_at < 300 * G_USEC_PER_SEC)
 		return;
+	g_list_free_full(g_steal_pointer(&self->issues), g_object_unref);
 	if (g_strcmp0(directory, self->requests_directory) != 0)
 	{
 		g_list_free_full(self->requests, g_object_unref);
 		self->requests = NULL;
 	}
 	g_set_str(&self->requests_directory, directory);
-	self->requests_asked = TRUE;
+	self->requests_asked = 2;
 	forge = ai_forge_new(directory);
 	ai_forge_list_requests_async(forge, "open", self->cancellable, on_requests_listed, g_object_ref(self));
+	ai_forge_list_issues_async(forge, "open", self->cancellable, on_issues_listed, g_object_ref(self));
+	if (is_set("JIRA_URL"))
+		composer_want_tracker(self, AI_ISSUE_TRACKER(ai_jira_tracker_new(NULL, NULL, NULL)));
+	if (is_set("LINEAR_API_KEY"))
+		composer_want_tracker(self, AI_ISSUE_TRACKER(ai_linear_tracker_new(NULL, NULL)));
+}
+
+/* ---- files: a directory is read on a worker ---- */
+
+/* They are not for the next message: a turn may have made more by then. */
+static void
+composer_drop_files(AiGuiComposer *self)
+{
+	g_clear_object(&self->files);
+	g_clear_pointer(&self->files_text, g_free);
+	g_clear_pointer(&self->files_wanted, g_free);
+}
+
+static void
+on_files(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GWeakRef *ref = user_data;
+	g_autoptr(AiGuiComposer) self = g_weak_ref_get(ref);
+	g_autoptr(AiCompletionResult) found = ai_completion_context_query_finish(AI_COMPLETION_CONTEXT(source), result, NULL);
+
+	g_weak_ref_clear(ref);
+	g_free(ref);
+	/* A later one is on its way, or this is another conversation's. */
+	if (self == NULL || found == NULL || self->session == NULL ||
+	    ai_gui_session_get_completion(self->session) != AI_COMPLETION_CONTEXT(source))
+		return;
+	g_set_object(&self->files, found);
+	g_free(self->files_text);
+	self->files_text = g_steal_pointer(&self->files_wanted);
+	self->files_cursor = self->files_wanted_cursor;
+	if (gtk_widget_get_mapped(GTK_WIDGET(self)))
+		composer_update_completion(self);
+}
+
+static void
+composer_want_files(
+	AiGuiComposer *self,
+	const gchar   *text,
+	guint          cursor
+){
+	GWeakRef *ref;
+
+	if (g_strcmp0(text, self->files_text) == 0 && cursor == self->files_cursor)
+		return;
+	if (g_strcmp0(text, self->files_wanted) == 0 && cursor == self->files_wanted_cursor)
+		return;
+	g_set_str(&self->files_wanted, text);
+	self->files_wanted_cursor = cursor;
+	ref = g_new0(GWeakRef, 1);
+	g_weak_ref_init(ref, self);
+	ai_completion_context_query_async(ai_gui_session_get_completion(self->session), text, cursor, self->cancellable, on_files, ref);
+}
+
+/* Until the directory answers, those of the last answer that still fit:
+ * the list does not blink at every letter. */
+static void
+composer_add_files(
+	AiGuiComposer *self,
+	const gchar   *text,
+	guint          cursor
+){
+	g_autofree gchar *fragment = NULL;
+	guint start;
+	guint n = 0;
+	guint i;
+
+	if (self->files == NULL || ai_completion_result_get_kind(self->files) != AI_COMPLETION_PATH)
+		return;
+	start = ai_completion_result_get_start(self->files);
+	if (start == 0 || start > cursor || cursor > strlen(text) || text[start - 1] != '@' ||
+	    strncmp(text, self->files_text, start) != 0)
+		return;
+	fragment = g_strndup(text + start, cursor - start);
+	self->completion_start = start;
+	self->completion_end = cursor;
+	for (i = 0; i < ai_completion_result_get_n_items(self->files) && n < COMPLETION_MAX - 10; i++)
+	{
+		const AiCompletionItem *file = ai_completion_result_get_item(self->files, i);
+		Completion *item;
+
+		if (!g_str_has_prefix(file->text, fragment))
+			continue;
+		item = completion_add(self, "Files", file->is_directory ? "folder-symbolic" : "text-x-generic-symbolic",
+			file->display, NULL, file->text);
+		if (item != NULL)
+			item->is_directory = file->is_directory;
+		n++;
+	}
 }
 
 static void
@@ -1685,6 +1869,8 @@ composer_update_completion(AiGuiComposer *self)
 	trigger = ai_gui_draft_trigger(text, cursor, &start, &query);
 	self->completion_start = start;
 	self->completion_end = cursor;
+	if (trigger != '@')
+		composer_drop_files(self);
 
 	if (trigger == '#')
 	{
@@ -1699,16 +1885,31 @@ composer_update_completion(AiGuiComposer *self)
 				completion_add(self, "Pull requests", "emblem-shared-symbolic", number,
 					ai_forge_request_get_title(request), insert);
 		}
+		for (at = self->issues; at != NULL; at = at->next)
+		{
+			const gchar *key = ai_issue_get_key(at->data);
+			const gchar *title = ai_issue_get_title(at->data);
+			g_autofree gchar *shown = g_ascii_isdigit(key[0]) ? g_strconcat("#", key, NULL) : g_strdup(key);
+			g_autofree gchar *insert = g_strdup_printf("%s (%s)", shown, ai_issue_get_url(at->data));
+
+			if (matches(query, key, title))
+				completion_add(self, "Issues", "checkbox-symbolic", shown, title, insert);
+		}
 		composer_show_completions(self);
 		return;
 	}
 
 	context = ai_gui_session_get_completion(self->session);
-	if (context != NULL)
+	/* A command is looked up in memory; a path is a directory to read. */
+	if (context != NULL && text[0] == '/')
 		library = ai_completion_context_query(context, text, cursor);
+	else if (context != NULL && trigger == '@')
+	{
+		composer_want_files(self, text, cursor);
+		composer_add_files(self, text, cursor);
+	}
 	if (library != NULL && ai_completion_result_get_kind(library) != AI_COMPLETION_NONE)
 	{
-		gboolean command = ai_completion_result_get_kind(library) == AI_COMPLETION_COMMAND;
 		guint n = MIN(ai_completion_result_get_n_items(library), COMPLETION_MAX - 10);
 		guint i;
 
@@ -1720,19 +1921,13 @@ composer_update_completion(AiGuiComposer *self)
 			const gchar *display = NULL;
 			const gchar *detail = NULL;
 			const gchar *origin = NULL;
-			gboolean directory = FALSE;
 			Completion *item;
 
-			if (!ai_completion_result_get_item_fields(library, i, &insert, &display, &detail, &origin, &directory))
+			if (!ai_completion_result_get_item_fields(library, i, &insert, &display, &detail, &origin, NULL))
 				continue;
-			item = completion_add(self, command ? "Commands" : "Files",
-				command ? "utilities-terminal-symbolic" : directory ? "folder-symbolic" : "text-x-generic-symbolic",
-				display, detail, insert);
+			item = completion_add(self, "Commands", "utilities-terminal-symbolic", display, detail, insert);
 			if (item != NULL)
-			{
 				item->origin = g_strdup(origin);
-				item->is_directory = directory;
-			}
 		}
 	}
 	if (trigger == '@' && strchr(query, '/') == NULL)
@@ -2615,6 +2810,7 @@ ai_gui_composer_set_session(
 	composer_hide_completion(self);
 	composer_drop_long(self);
 	g_set_object(&self->session, session);
+	composer_drop_files(self);
 	self->ghost_dismissed = FALSE;
 	if (session != NULL)
 	{
@@ -2787,6 +2983,10 @@ ai_gui_composer_finalize(GObject *object)
 	g_list_free_full(self->blocks, g_object_unref);
 	g_list_free_full(self->threads, g_object_unref);
 	g_list_free_full(self->requests, g_object_unref);
+	g_list_free_full(self->issues, g_object_unref);
+	g_clear_object(&self->files);
+	g_free(self->files_text);
+	g_free(self->files_wanted);
 	ai_gui_history_free(self->history);
 	g_free(self->blocks_text);
 	g_free(self->secret_passed);

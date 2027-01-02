@@ -29,7 +29,7 @@ Only the rows on screen exist as widgets. The view follows the newest line for a
 ** Markdown
 Text from a model is never Pango markup. =AiMarkupDoc= parses it and each part becomes a widget:
 
-- *Code* has its language, highlighting, a copy button and a wrap button. A long block is cut short until asked for.
+- *Code* has its language, highlighting, a copy button and a wrap button. A long block is cut short until asked for. Once an answer is complete, a language server colours types and calls as well where one is installed, as in [[file:tui.org::*How an answer is drawn][ai-tui]]; =AI_LSP=off= or /Colours from a language server/ in the preferences turns it off.
 - *Tables* scroll sideways when they are wide and can be copied as TSV or Markdown.
 - *Links* are underlined. A click shows the whole address and asks before anything is opened.
 - *Pictures* are buttons. A file on this machine is shown after a click; one on the web is named and never loaded, because loading it would tell its server that you read the message.
@@ -74,10 +74,10 @@ What waits for an answer is a card above the message box: who asks, the exact co
 The one round button says what it will do: send, add to the running turn, queue, or stop.
 
 - Shift+Enter starts a line and continues a Markdown list. In a code fence Enter does too.
-- =@= completes files, sessions and agents, =/= commands and skills, =#= pull requests.
+- =@= completes files, sessions and agents, =/= commands and skills, =#= issues and pull requests (of the forge, and of Jira and Linear when they are set up). A folder is read beside the window, so a slow one holds nothing up.
 - During a turn =steer= puts words into it where the provider takes them and =queue-message= keeps them for after it. The queue is above the box: drag or move, edit, send now, remove. Up in an empty box takes the newest back.
 - =stash-draft= and =pop-stash= put a draft aside with its attachments, in the conversation's record. Up and Down go through what was sent.
-- A suggested next prompt is shown in grey, Tab takes it, and nothing sends it. It is off until it is turned on in the preferences, since it costs a request for each turn.
+- A suggested next prompt is shown in grey, Tab takes it, and nothing sends it. It is off until it is turned on in the preferences (=text-generation.suggest-prompts=), since it costs a request for each turn.
 
 ** Attachments
 The =+= button, a drop, a paste or =find-file=. Up to 40 for one message. A long paste becomes a file.
@@ -91,6 +91,9 @@ Pasted text, and the message before it is sent, is searched for things that look
 A picture can be zoomed, moved, copied, saved and marked up: pen, arrow, box, text, blur, crop, undo. Blur replaces each block of at least 24 pixels with one colour, so what was there is not in the file any more.
 
 =attach-window-capture= asks the desktop's screenshot portal, which lets you choose. The file the desktop makes is left where it is.
+
+* Signing in
+/How to sign in/ on an error, or =sign-in=, shows what the provider says about it. An ACP agent may have a way of its own that is a program for a terminal: its command is shown whole, and *Run it here* runs it in the terminal panel, where you answer what it asks. When it has ended well, the panel has a button that sends the last message again. Without VTE the command is there to copy.
 
 * Asking aside
 =side-question= (=/btw=) branches the conversation into a panel. Nothing said there reaches the conversation until *Bring back* puts the answer into the message box.

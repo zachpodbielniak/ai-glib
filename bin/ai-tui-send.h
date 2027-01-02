@@ -324,6 +324,81 @@ session_turn_finished(Session *s, const GError *error)
 			error == NULL ? AI_STYLE_TOOL_OK : stopped ? AI_STYLE_STATUS : AI_STYLE_ERROR);
 }
 
+/* ---- an agent that wants its person to sign in ---- */
+
+static void
+on_sign_in(const gchar *value, const AiCandidate *candidate, gpointer user_data)
+{
+	Session *s = user_data;
+	GObject *provider = ai_conversation_get_provider(s->conversation);
+	g_auto(GStrv) argv = NULL;
+	g_auto(GStrv) environment = NULL;
+	g_autoptr(GError) error = NULL;
+	gint status = 0;
+
+	if (value == NULL || s->closing || !g_ascii_isdigit(*value) || !AI_IS_ACP_CLIENT(provider) ||
+	    !ai_acp_client_get_terminal_login(AI_ACP_CLIENT(provider), (guint)g_ascii_strtoull(value, NULL, 10), NULL, &argv, &environment))
+		return;
+	if (!term_suspend_with(s->app, (const gchar * const *)argv, (const gchar * const *)environment, &status, &error))
+		say(s, "The sign-in did not start: %s", error->message);
+	else if (!g_spawn_check_wait_status(status, NULL))
+		say(s, "The sign-in did not succeed. The agent's own words are above, in the terminal.");
+	else
+		say(s, "Signed in. /retry sends the prompt again.");
+	app_schedule_redraw(s->app);
+}
+
+static void
+on_sign_in_gone(gpointer data)
+{
+	session_unref(data);
+}
+
+/* The ways an ACP agent has that are a program to run in a terminal.  The
+ * command stands beside each, and the first answer runs nothing. */
+static void
+session_offer_sign_in(Session *s)
+{
+	GObject *provider = ai_conversation_get_provider(s->conversation);
+	GList *list = NULL;
+	guint i;
+
+	if (!s->app->interactive || s != s->app->s || !AI_IS_ACP_CLIENT(provider) ||
+	    ai_minibuffer_get_state(s->app->minibuffer) == AI_MINIBUFFER_PROMPT)
+		return;
+	for (i = 0; i < 9; i++)
+	{
+		g_autofree gchar *name = NULL;
+		g_auto(GStrv) argv = NULL;
+		g_autoptr(GString) command = g_string_new(NULL);
+		g_autofree gchar *label = NULL;
+		g_autofree gchar *shown = NULL;
+		g_autofree gchar *value = g_strdup_printf("%u", i);
+		guint k;
+
+		if (!ai_acp_client_get_terminal_login(AI_ACP_CLIENT(provider), i, &name, &argv, NULL))
+			break;
+		for (k = 0; argv[k] != NULL; k++)
+		{
+			g_autofree gchar *word = g_shell_quote(argv[k]);
+
+			/* Quotes only where they say something. */
+			g_string_append_printf(command, "%s%s", k > 0 ? " " : "",
+				argv[k][0] != '\0' && argv[k][strspn(argv[k], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=,@%+")] == '\0' ? argv[k] : word);
+		}
+		label = ai_tui_clean_line(name);
+		shown = ai_tui_clean_line(command->str);
+		if (list == NULL)
+			list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Not now", "nothing is run", "no"));
+		list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, label, shown, value));
+		say(s, "The agent can be signed in to with \"%s\": %s", label, shown);
+	}
+	if (list == NULL)
+		return;
+	ai_minibuffer_read(s->app->minibuffer, NULL, "Sign in, in this terminal?", NULL, list, TRUE, on_sign_in, session_ref(s), on_sign_in_gone);
+	g_list_free_full(list, (GDestroyNotify)ai_candidate_free);
+}
+
 static void
 session_end_send(Session *s, const GError *error, gboolean was_turn)
 {
@@ -354,6 +429,8 @@ session_end_send(Session *s, const GError *error, gboolean was_turn)
 			return;
 		s->interrupting = FALSE;
 	}
+	if (app->running && g_error_matches(error, AI_ERROR, AI_ERROR_INVALID_API_KEY))
+		session_offer_sign_in(s);
 	app_list_changed(app);
 	app_schedule_redraw(app);
 	if (app->dump_loop != NULL && !app->dump_waiting_models && !s->decision_pending && !loop_dump_continues(s))
@@ -786,6 +863,7 @@ typedef struct
 {
 	Session  *session;
 	gboolean  other;
+	gchar    *text;       /* the draft as it was, while it is put away */
 } SecretAsk;
 
 static void
@@ -794,7 +872,39 @@ secret_ask_free(gpointer data)
 	SecretAsk *ask = data;
 
 	session_unref(ask->session);
+	ai_secret_wipe(ask->text);
 	g_free(ask);
+}
+
+/* The secret is in a file by now and the draft names that file. */
+static void
+on_secret_kept(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	SecretAsk *ask = user_data;
+	Session *s = ask->session;
+	g_autoptr(GError) error = NULL;
+	gchar *text = ai_secret_vault_protect_finish(AI_SECRET_VAULT(source), result, &error);
+
+	s->app->busy_work--;
+	if (!s->closing && s->app->running)
+	{
+		if (text == NULL)
+			app_message(s->app, "Nothing was sent. %s", error->message);
+		else if (g_strcmp0(ask->text, s->draft.text->str) != 0)
+			app_message(s->app, "You went on typing, so the draft is as it was");
+		else
+		{
+			ai_tui_composer_set(&s->draft, text);
+			g_free(s->secret_ok);
+			s->secret_ok = g_strdup(text);
+			session_touch(s);
+			app_message(s->app, "It is in a file only you can read, for %u minutes. An agent that reads files can read it. Enter sends",
+				AI_SECRET_VAULT_DEFAULT_TTL / 60);
+		}
+		app_schedule_redraw(s->app);
+	}
+	ai_secret_wipe(text);
+	secret_ask_free(ask);
 }
 
 static void
@@ -810,6 +920,19 @@ on_secret_answer(const gchar *value, const AiCandidate *candidate, gpointer user
 		g_autofree gchar *redacted = ai_secret_redact(s->draft.text->str);
 
 		ai_tui_composer_set(&s->draft, redacted);
+	}
+	if (g_str_equal(value, "file"))
+	{
+		SecretAsk *keep = g_new0(SecretAsk, 1);
+
+		/* The files go with the vault, so it is the program's. */
+		if (s->app->secrets == NULL)
+			s->app->secrets = ai_secret_vault_new(NULL);
+		keep->session = session_ref(s);
+		keep->text = g_strdup(s->draft.text->str);
+		s->app->busy_work++;
+		ai_secret_vault_protect_async(s->app->secrets, s->draft.text->str, 0, s->app->cancel, on_secret_kept, keep);
+		return;
 	}
 	g_free(s->secret_ok);
 	s->secret_ok = g_strdup(s->draft.text->str);
@@ -837,6 +960,8 @@ session_ask_about_secrets(Session *s, gboolean other)
 	/* The harmless answer is the first: it is what Enter takes. */
 	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, "Keep editing", "nothing is sent", "edit"));
 	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, "Send without it", "the secret is blacked out", "redact"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, "Put it in a file and name that instead",
+		"for 15 minutes; an agent that reads files can read it", "file"));
 	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, "Send it as it is", NULL, "send"));
 	ask = g_new0(SecretAsk, 1);
 	ask->session = session_ref(s);

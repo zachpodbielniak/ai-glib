@@ -31,6 +31,7 @@ static const AiGuiPanelClass * const PANELS[] = {
 	&ai_gui_panel_loops,
 	&ai_gui_panel_schedules,
 	&ai_gui_panel_threads,
+	&ai_gui_panel_import,
 	&ai_gui_panel_mcp,
 	&ai_gui_panel_approvals,
 	&ai_gui_panel_providers,
@@ -80,6 +81,7 @@ static const struct
 	{ "schedules",        "schedules",   NULL },
 	{ "mcp-servers",      "mcp",         NULL },
 	{ "threads",          "threads",     NULL },
+	{ "import-sessions",  "import",      NULL },
 	{ "approvals",        "approvals",   NULL },
 	{ "providers",        "providers",   NULL }
 };
@@ -114,7 +116,9 @@ static const gchar PANELS_CSS[] =
 	".aip-panel-list > row:hover { background: alpha(currentColor, 0.05); }\n"
 	".aip-panel-list > row:selected { background: alpha(@accent_bg_color, 0.20); color: inherit; }\n"
 	".aip-row { padding: 7px 10px; }\n"
+	".aip-row-marked { background: alpha(@accent_bg_color, 0.22); border-radius: 8px; box-shadow: inset 3px 0 0 @accent_bg_color; }\n"
 	".aip-row-heading { padding: 14px 10px 4px 6px; }\n"
+	".aip-note-line { padding: 3px 8px; font-weight: normal; font-size: 0.92em; }\n"
 	".aip-row-heading .aip-row-title { font-size: 0.85em; font-weight: bold; opacity: 0.8; }\n"
 	".aip-row-title.monospace { font-size: 0.93em; }\n"
 	".aip-row-subtitle { font-size: 0.86em; opacity: 0.72; }\n"

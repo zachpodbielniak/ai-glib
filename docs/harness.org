@@ -428,6 +428,8 @@ to notice until a multibyte character is involved.
   frontend splicing a fragment into the middle of a path would be doing
   the library's job badly.
 
+A frontend with a main loop asks with =ai_completion_context_query_async()=: completing a path reads a directory, and one on a slow network would hold up the letter that asked.
+
 =ai_completion_result_get_common_prefix()= returns the longest prefix
 every candidate shares, and never splits a UTF-8 sequence. Insert it,
 show the menu, and one Tab becomes useful when eight things match.

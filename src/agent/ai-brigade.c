@@ -2660,7 +2660,8 @@ ai_brigade_fan_out (AiBrigade *self, GList *agents, const gchar *prompt,
 
         if (ai_brigade_get(self, ai_agent_get_id(agent)) != NULL ||
             brigade_worker_for(self, agent) == NULL ||
-            (isolate && self->isolation == NULL &&
+            (isolate && ai_agent_get_machine(agent) == NULL &&
+             self->isolation == NULL &&
              ai_agent_get_isolation(agent) == NULL) || self->closing)
         {
             g_set_error(error, AI_ERROR, AI_ERROR_CONFIGURATION_ERROR,
@@ -2701,12 +2702,14 @@ ai_brigade_fan_out (AiBrigade *self, GList *agents, const gchar *prompt,
     for (iter = agents; iter != NULL; iter = iter->next)
     {
         AiAgent *agent = iter->data;
+        /* A sandbox is made here, and that one works elsewhere. */
+        gboolean own = isolate && ai_agent_get_machine(agent) == NULL;
 
         ai_agent_set_group_internal(agent, id);
-        if (isolate) ai_agent_set_isolated(agent, TRUE);
+        if (own) ai_agent_set_isolated(agent, TRUE);
         ai_agent_group_add_internal(group, agent);
         ai_brigade_add(self, agent);
-        track_of(self, agent)->held = isolate;
+        track_of(self, agent)->held = own;
     }
 
     for (iter = agents; iter != NULL; iter = iter->next)

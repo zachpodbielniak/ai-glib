@@ -33,6 +33,7 @@
 #include "ai-gui-composer.h"
 #include "ai-gui-html.h"
 #include "ai-gui-hub.h"
+#include "ai-gui-prefs.h"
 #include "ai-gui-preview.h"
 #include "ai-gui-interaction.h"
 #include "ai-gui-markdown.h"
@@ -348,6 +349,98 @@ permission(const gchar *command)
 	ai_interaction_add_option_internal(ask, AI_INTERACTION_CHOICE_DENY, "Deny", NULL);
 	ai_interaction_add_option_internal(ask, AI_INTERACTION_CHOICE_DENY_FEEDBACK, "Deny and say why", NULL);
 	return ask;
+}
+
+/* ================================================================
+ * Colours by a language server
+ * ================================================================ */
+
+static const gchar *LANGUAGE_SERVER =
+	"#!/usr/bin/env python3\n"
+	"import json, sys, time\n"
+	"def read():\n"
+	"    n = 0\n"
+	"    while True:\n"
+	"        line = sys.stdin.buffer.readline()\n"
+	"        if line.strip() == b'': break\n"
+	"        if line.lower().startswith(b'content-length:'): n = int(line.split(b':')[1])\n"
+	"    return json.loads(sys.stdin.buffer.read(n) or b'null')\n"
+	"def write(id, result):\n"
+	"    data = json.dumps({'jsonrpc': '2.0', 'id': id, 'result': result}).encode()\n"
+	"    sys.stdout.buffer.write(b'Content-Length: %d\\r\\n\\r\\n' % len(data) + data)\n"
+	"    sys.stdout.buffer.flush()\n"
+	"while True:\n"
+	"    m = read()\n"
+	"    if not m or m.get('method') == 'exit': break\n"
+	"    if m['method'] == 'initialize':\n"
+	"        time.sleep(0.2)\n"
+	"        write(m['id'], {'capabilities': {'semanticTokensProvider': {'legend': {'tokenTypes': ['function', 'type'], 'tokenModifiers': []}, 'full': True}}})\n"
+	"    elif m['method'].endswith('/full'):\n"
+	"        write(m['id'], {'data': [0, 0, 8, 1, 0, 1, 9, 5, 0, 0]})\n";
+
+/* The label that has @text, and what colour @word has in it. */
+static guint
+colour_of(GtkWidget *widget, const gchar *text, const gchar *word)
+{
+	GtkWidget *child;
+	guint found = 0;
+
+	if (GTK_IS_LABEL(widget) && gtk_widget_get_mapped(widget) && strstr(gtk_label_get_text(GTK_LABEL(widget)), text) != NULL)
+	{
+		gint at = (gint)(strstr(gtk_label_get_text(GTK_LABEL(widget)), word) - gtk_label_get_text(GTK_LABEL(widget)));
+		PangoAttrIterator *iter = pango_attr_list_get_iterator(gtk_label_get_attributes(GTK_LABEL(widget)));
+
+		do
+		{
+			gint start;
+			gint end;
+			PangoAttribute *colour = pango_attr_iterator_get(iter, PANGO_ATTR_FOREGROUND);
+
+			pango_attr_iterator_range(iter, &start, &end);
+			if (start <= at && at < end && colour != NULL)
+			{
+				PangoColor *c = &((PangoAttrColor *)colour)->color;
+
+				found = ((guint)(c->red >> 8) << 16) | ((guint)(c->green >> 8) << 8) | (guint)(c->blue >> 8);
+			}
+		} while (pango_attr_iterator_next(iter));
+		pango_attr_iterator_destroy(iter);
+		return found;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == 0; child = gtk_widget_get_next_sibling(child))
+		found = colour_of(child, text, word);
+	return found;
+}
+
+static void
+test_colours(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *path = g_build_filename(g_get_home_dir(), "language-server", NULL);
+	g_autofree gchar *spec = g_strdup_printf("c=%s", path);
+	AiGuiSettings *settings = ai_gui_hub_get_settings(f->hub);
+	guint before;
+
+	ai_gui_style_set_theme("catppuccin-mocha");
+	g_assert_true(g_file_set_contents(path, LANGUAGE_SERVER, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	g_setenv("AI_LSP", spec, TRUE);
+	add(f, prose("The type and the call are known to the server only:\n\n"
+		"```c\nquota_t *q = NULL;\nresult = check(q);\nreturn 0;\n```\n"), 1, 2);
+	UNTIL(label_has(GTK_WIDGET(f->chat), "quota_t"));
+	before = colour_of(GTK_WIDGET(f->chat), "quota_t *q", "quota_t");
+	UNTIL(colour_of(GTK_WIDGET(f->chat), "quota_t *q", "quota_t") != before);
+	g_assert_cmpuint(colour_of(GTK_WIDGET(f->chat), "quota_t *q", "return"), !=, 0);
+	picture(f->window, "semantic-colours");
+
+	/* off in the preferences: what is on screen goes back */
+	settings->semantic_colours = FALSE;
+	ai_gui_hub_settings_changed(f->hub);
+	UNTIL(colour_of(GTK_WIDGET(f->chat), "quota_t *q", "quota_t") == before);
+	settings->semantic_colours = TRUE;
+	ai_gui_hub_settings_changed(f->hub);
+	UNTIL(colour_of(GTK_WIDGET(f->chat), "quota_t *q", "quota_t") != before);
+	g_unsetenv("AI_LSP");
+	ai_gui_style_set_theme("terminal");
 }
 
 /* ================================================================
@@ -1000,6 +1093,145 @@ test_queue(Fixture *f, gconstpointer data)
 	g_assert_cmpstr(draft, ==, "my draft");
 	ai_prompt_queue_clear(queue);
 	ai_prompt_queue_set_paused(queue, FALSE);
+}
+
+/* The row with that title, in whatever dialog is open. */
+static GtkWidget *
+row_titled(GtkWidget *widget, const gchar *title)
+{
+	GtkWidget *child;
+
+	if (ADW_IS_PREFERENCES_ROW(widget) && g_strcmp0(adw_preferences_row_get_title(ADW_PREFERENCES_ROW(widget)), title) == 0)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *found = row_titled(child, title);
+
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+static GtkWidget *
+dialog_of(Fixture *f)
+{
+	return GTK_WIDGET(adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(f->window)));
+}
+
+static gboolean
+file_has(const gchar *path, const gchar *text)
+{
+	g_autofree gchar *contents = NULL;
+
+	return g_file_get_contents(path, &contents, NULL, NULL) && strstr(contents, text) != NULL;
+}
+
+static void
+test_preferences(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *config = g_build_filename(g_get_user_config_dir(), "ai-glib", "config.yaml", NULL);
+	AiGuiSettings *settings = ai_gui_hub_get_settings(f->hub);
+	GtkWidget *row;
+	GtkStringObject *shown;
+
+	g_set_str(&settings->voice_input, "pulsesrc device=\"usb-headset\"");
+	ai_gui_prefs_present(AI_GUI_WINDOW(f->window), "general");
+	UNTIL(dialog_of(f) != NULL);
+
+	/* the one that is away is still the one that is chosen, by its name */
+	row = row_titled(dialog_of(f), "Microphone");
+	g_assert_nonnull(row);
+	UNTIL((shown = adw_combo_row_get_selected_item(ADW_COMBO_ROW(row))) != NULL &&
+		g_str_equal(gtk_string_object_get_string(shown), "usb-headset (not connected)"));
+	picture(f->window, "preferences-general");
+	adw_combo_row_set_selected(ADW_COMBO_ROW(row), 0);
+	g_assert_null(settings->voice_input);
+
+	adw_combo_row_set_selected(ADW_COMBO_ROW(row_titled(dialog_of(f), "What is sent during a turn")), 1);
+	UNTIL(file_has(config, "while-busy: steer"));
+	adw_spin_row_set_value(ADW_SPIN_ROW(row_titled(dialog_of(f), "Compact before a turn when it is this full")), 80);
+	UNTIL(file_has(config, "compact-at: 0.8"));
+	adw_switch_row_set_active(ADW_SWITCH_ROW(row_titled(dialog_of(f), "Suggest what to ask next")), TRUE);
+	UNTIL(file_has(config, "suggest-prompts: true"));
+	{
+		gdouble compact_at = 0.0;
+
+		UNTIL((g_object_get(ai_gui_session_get_conversation(f->session), "compact-at", &compact_at, NULL), compact_at > 0.79));
+	}
+	g_assert_true(settings->keep_process);
+	adw_switch_row_set_active(ADW_SWITCH_ROW(row_titled(dialog_of(f), "Keep the program running")), FALSE);
+	g_assert_false(settings->keep_process);
+	adw_switch_row_set_active(ADW_SWITCH_ROW(row_titled(dialog_of(f), "Keep the program running")), TRUE);
+	adw_dialog_force_close(ADW_DIALOG(dialog_of(f)));
+	g_unlink(config);
+}
+
+/* Nothing is asked for before the button, nothing is added before the
+ * command was seen and agreed to. */
+static void
+test_registry(Fixture *f, gconstpointer data)
+{
+	static const gchar REGISTRY[] =
+		"{\"agents\":[{\"id\":\"node-agent\",\"name\":\"Node Agent\",\"version\":\"1.2.3\",\"license\":\"MIT\","
+		"\"description\":\"Writes code from a terminal.\",\"repository\":\"https://example.org/node-agent\","
+		"\"distribution\":{\"npx\":{\"package\":\"node-agent@1.2.3\",\"args\":[\"--acp\",\"a b\"],\"env\":{\"MODE\":\"acp\"}}}},"
+		"{\"id\":\"py-agent\",\"name\":\"Py Agent\",\"description\":\"Another one.\",\"distribution\":{\"uvx\":{\"package\":\"py-agent==1\"}}}]}";
+	const gchar *command = "MODE='acp' npx --no -- node-agent@1.2.3 --acp 'a b'";
+	g_autofree gchar *kept = g_build_filename(g_get_user_config_dir(), "ai-glib", "acp-agents.json", NULL);
+	TServer *server = tserver_new();
+	GtkWidget *row;
+	AiAcpPreset *preset;
+
+	tserver_set_response(server, 200, REGISTRY);
+	g_setenv("AI_ACP_REGISTRY", server->base_url, TRUE);
+	ai_gui_prefs_present(AI_GUI_WINDOW(f->window), "providers");
+	UNTIL(dialog_of(f) != NULL);
+	spin(200);
+	g_assert_cmpuint(tserver_hits(server), ==, 0);
+
+	row = row_titled(dialog_of(f), "Show the list…");
+	g_assert_nonnull(row);
+	g_signal_emit_by_name(row, "activated");
+	UNTIL(row_titled(dialog_of(f), "Node Agent") != NULL);
+	g_assert_cmpuint(tserver_hits(server), ==, 1);
+	row = row_titled(dialog_of(f), "Node Agent");
+	adw_expander_row_set_expanded(ADW_EXPANDER_ROW(row), TRUE);
+	UNTIL(label_has(dialog_of(f), command));
+	g_assert_true(label_has(dialog_of(f), "npm install -g node-agent@1.2.3"));
+	picture(f->window, "registry-list");
+
+	press(row, "Add…");
+	UNTIL(ADW_IS_ALERT_DIALOG(dialog_of(f)));
+	UNTIL(label_has(dialog_of(f), command));
+	picture(f->window, "registry-add");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog_of(f)), "cancel");
+	adw_dialog_force_close(ADW_DIALOG(dialog_of(f)));
+	UNTIL(!ADW_IS_ALERT_DIALOG(dialog_of(f)));
+	spin(200);
+	g_assert_false(g_file_test(kept, G_FILE_TEST_EXISTS));
+	g_assert_null(ai_acp_presets_lookup("node-agent"));
+
+	press(row, "Add…");
+	UNTIL(ADW_IS_ALERT_DIALOG(dialog_of(f)));
+	g_signal_emit_by_name(dialog_of(f), "response::add", "add");
+	adw_dialog_force_close(ADW_DIALOG(dialog_of(f)));
+	UNTIL(g_file_test(kept, G_FILE_TEST_EXISTS));
+	preset = ai_acp_presets_lookup("node-agent");
+	g_assert_nonnull(preset);
+	g_assert_cmpstr(ai_acp_preset_get_argv(preset)[5], ==, "a b");
+	ai_acp_preset_unref(preset);
+	UNTIL(row_titled(dialog_of(f), "Show the list…") != NULL && row_titled(dialog_of(f), "Node Agent") != NULL);
+	UNTIL(label_has(dialog_of(f), command));
+
+	/* and off again */
+	press(row_titled(dialog_of(f), "Node Agent"), "Take it off");
+	UNTIL(row_titled(dialog_of(f), "Node Agent") == NULL);
+	g_assert_null(ai_acp_presets_lookup("node-agent"));
+	adw_dialog_force_close(ADW_DIALOG(dialog_of(f)));
+	spin(100);
+	g_unsetenv("AI_ACP_REGISTRY");
+	tserver_free(server);
 }
 
 static void
@@ -1672,6 +1904,7 @@ main(int argc, char **argv)
 	g_test_add("/ai-gui/conversation/" path, Fixture, NULL, set_up, func, tear_down)
 		TEST("look", test_look);
 		TEST("look-more", test_look_more);
+		TEST("colours", test_colours);
 		TEST("hostile", test_hostile);
 		TEST("five-thousand", test_five_thousand);
 		TEST("cursor", test_cursor);
@@ -1681,6 +1914,8 @@ main(int argc, char **argv)
 		TEST("questions", test_questions);
 		TEST("queue", test_queue);
 		TEST("send", test_send);
+		TEST("preferences", test_preferences);
+		TEST("registry", test_registry);
 		TEST("compact-and-again", test_compact_and_again);
 		TEST("branch", test_branch);
 		TEST("secret", test_secret);

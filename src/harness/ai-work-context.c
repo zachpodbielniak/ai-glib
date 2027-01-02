@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "ai-work-session.h"
 #include "core/ai-json-util.h"
+#include "vcs/ai-issue-private.h"
 
 /* Manifest and material are JSON data, never interpolated instructions. */
 static JsonObject *
@@ -9,7 +10,19 @@ link_record(AiWorkSession *self, const gchar *url)
 	g_autoptr(GUri) uri = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
 	g_autofree gchar *path = g_strdup(g_uri_get_path(uri));
 	gchar *number, *kind;
+	g_autofree gchar *tracked = ai_issue_link_dup_key(url);
 	JsonObject *record = json_object_new();
+	if (tracked != NULL)
+	{
+		/* a tracker's issue: it is in no repository */
+		json_object_set_string_member(record, "url", url);
+		json_object_set_string_member(record, "host", g_uri_get_host(uri));
+		json_object_set_string_member(record, "repository", "");
+		json_object_set_string_member(record, "id", tracked);
+		json_object_set_string_member(record, "kind", "issue");
+		json_object_set_string_member(record, "relationship", ai_work_session_get_link_relationship(self, url));
+		return record;
+	}
 	if (g_str_has_suffix(path, "/")) path[strlen(path) - 1] = '\0';
 	number = strrchr(path, '/'); *number++ = '\0';
 	kind = strrchr(path, '/'); *kind++ = '\0';

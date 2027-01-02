@@ -70,6 +70,7 @@ Complete API documentation for ai-glib.
 | [[file:ai-worktrees.org][AiWorktrees]] | =AiWorktreeIsolation=, =AiRepositorySet=, =AiDevServers= |
 | [[file:ai-forge.org][AiForge and AiIssueTracker]] | =AiForgeRequest=, =AiForgeStatus=, =AiJiraTracker=, =AiLinearTracker=, =AiIssue= |
 | [[file:ai-project-file.org][AiProjectFile]] | =AiProjectScript= |
+| [[file:ai-project-worktree.org][AiProjectWorktree]] | =AiProjectRun= |
 
 ** The store (=src/store/=)
 | Page | Types |

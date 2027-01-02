@@ -286,3 +286,4 @@ See [[file:ai-interaction.org][Interactions]], [[file:ai-context-meter.org][the 
 | =ai_conversation_send_blocks_async()=, =_send_input_blocks_async()= | any content blocks |
 | =ai_conversation_set_usage_ledger()= | one record a turn |
 | =suggest-prompts=, =suggested-prompt=, =ai_conversation_set_text_generator()= | a next prompt |
+| =ai_conversation_apply_config()= | =compact-at=, =compact-idle= and =suggest-prompts= as the person configured them |

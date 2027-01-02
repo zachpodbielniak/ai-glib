@@ -182,6 +182,7 @@ static const GOptionEntry option_entries[] = {
 #include "ai-tui-pages.h"
 #include "ai-tui-graphics.h"
 #include "ai-tui-pickers.h"
+#include "ai-tui-project.h"
 #include "ai-tui-voice.h"
 #include "ai-tui-actions.h"
 #include "ai-tui-draw.h"
@@ -643,6 +644,7 @@ app_clear(App *app)
 	g_clear_object(&app->approvals);
 	g_clear_object(&app->attachments);
 	g_clear_object(&app->ledger);
+	g_clear_object(&app->secrets);
 	g_clear_object(&app->generator);
 	g_clear_object(&app->config);
 	g_clear_object(&app->cancel);
@@ -902,6 +904,14 @@ main(int argc, char *argv[])
 		return status;
 
 	ai_theme_registry_load(ai_theme_registry_get_default());
+
+	/* Agents a person chose in ai-gui are providers by name here as well. */
+	{
+		g_autoptr(GError) unread = NULL;
+
+		if (!ai_acp_presets_load_kept(&unread))
+			g_printerr("ai-tui: %s\n", unread->message);
+	}
 	if (opt_list_themes)
 	{
 		guint i;

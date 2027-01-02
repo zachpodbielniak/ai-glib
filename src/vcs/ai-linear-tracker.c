@@ -153,19 +153,22 @@ linear_get(AiIssueTracker *tracker, const gchar *key, GCancellable *cancellable,
 static GList *
 linear_search(AiIssueTracker *tracker, const gchar *query, guint limit, GCancellable *cancellable, GError **error)
 {
-	JsonObject *variables = linear_variable("term", query);
+	JsonObject *variables = query != NULL ? linear_variable("term", query) : json_object_new();
 	g_autoptr(JsonNode) data = NULL;
 	JsonArray *array;
 	GList *list = NULL;
 	guint i;
 
 	json_object_set_int_member(variables, "first", limit);
-	data = linear_request(AI_LINEAR_TRACKER(tracker),
-	                      "query($term:String!,$first:Int){searchIssues(term:$term,first:$first){nodes{" FIELDS "}}}",
+	data = linear_request(AI_LINEAR_TRACKER(tracker), query != NULL
+	                      ? "query($term:String!,$first:Int){searchIssues(term:$term,first:$first){nodes{" FIELDS "}}}"
+	                      : "query($first:Int){viewer{assignedIssues(first:$first,orderBy:updatedAt,"
+	                        "filter:{state:{type:{nin:[\"completed\",\"canceled\"]}}}){nodes{" FIELDS "}}}}",
 	                      variables, cancellable, error);
 	if (data == NULL)
 		return NULL;
-	array = ai_json_get_array(ai_json_get_object(ai_issue_object(data), "searchIssues"), "nodes");
+	array = ai_json_get_array(query != NULL ? ai_json_get_object(ai_issue_object(data), "searchIssues")
+	                          : ai_json_get_object(ai_json_get_object(ai_issue_object(data), "viewer"), "assignedIssues"), "nodes");
 	for (i = 0; array != NULL && i < json_array_get_length(array); i++)
 	{
 		AiIssue *issue = linear_read(ai_json_array_get_object(array, i));

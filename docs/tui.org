@@ -44,7 +44,8 @@ A session is a saved conversation with its provider, directory, draft, queue and
 |------------+--------+--------------|
 | =C-x b= | =switch-session= | find one by title, project or branch; the one under the cursor is shown as you go |
 | =C-x n= | =new-session= | a new one here |
-| | =new-session-worktree= | a new one in a git worktree of its own; it asks for the branch |
+| | =import-sessions= | go on with a session of Claude Code, Codex, Grok Build, OpenCode, Cursor or Antigravity: those of this directory, =A= for every one, =TAB= for the end of what was said. Their files are read and never written |
+| | =new-session-worktree= | a new one in a git worktree of its own; it asks for the branch, and in a folder of several repositories whether each gets one. The [[file:vcs-project-file.org][project's scripts]] prepare it: the first time each is shown whole and asked about, and =No= is under the cursor |
 | =C-x >= =C-x <= | =next-session=, =previous-session= | |
 | =M-j= | =next-waiting= | the one that needs you |
 | =C-x k= | =close-session= | closed, not deleted |
@@ -139,7 +140,7 @@ It opens over the last rows and takes the keys until it is answered. Words match
 A pasted newline never sends. Much text (more than 32 KiB) becomes an attached file instead of filling the draft.
 
 *** The mouse
-Click a block to select it, a folded one to open it, a session to go to it, a mark of the map to go to that turn. On a path or a link the first click says where it leads, and the second opens it, in the editor or the browser. A double click on a block lists what can be done with it. The wheel moves what is under it. Dragging over the transcript copies, and =Shift= with a drag stays the terminal's own. In tmux =set -g mouse on= is needed.
+Click a block to select it, a folded one to open it, a session to go to it, a mark of the map to go to that turn. On a path or a link the first click says where it leads, and the second opens it: a file on the [[file:tui-pages.org][files page]], at the line where one is known, with =e= from there to the editor; one outside the directory in the editor; a link in the browser. A double click on a block lists what can be done with it. The wheel moves what is under it. Dragging over the transcript copies, and =Shift= with a drag stays the terminal's own. In tmux =set -g mouse on= is needed.
 
 ** What needs you
 Permissions, questions, plans and forms of every provider that can ask, and MCP servers a project wants to start, come to one card above the draft. Another session's is counted in the status line: =1 waiting elsewhere (Alt+J)=.
@@ -180,7 +181,7 @@ Steering needs a provider that takes words in the middle of a turn (claude-code,
 
 =M-q= shows the queue: =Enter= edits, =K= and =J= move, =s= sends now, =d= removes. Nothing is sent while it is open. A queue is saved with the session and waits after a restart until an empty =Enter=. [[file:message-queue.org][Queued follow-ups]] has the rules for commands and pictures. =/btw QUESTION= asks beside the conversation.
 
-After a turn that went well, an empty draft shows a suggested next prompt; =Tab= takes it, and nothing sends it. It is written by the model under =text-generation:=, one request for each turn; without one set there, there are no suggestions.
+After a turn that went well, an empty draft shows a suggested next prompt; =Tab= takes it, and nothing sends it. It is written by the model under =text-generation:=, one request for each turn, so it is off until =text-generation.suggest-prompts: true= says otherwise.
 
 ** Going back
 | Action | What it does |
@@ -199,7 +200,7 @@ The output of a running command is shown as it comes, its last lines; unfolded, 
 ** Attachments
 Any file can go with a message: =find-file=, a path in =@...=, =C-v= for a picture on the clipboard, a large paste. Providers that take pictures or documents get them; others get the path of a file they can open. =clear-draft= drops them.
 
-Something in the draft that looks like a key or a token is asked about before it goes anywhere: keep editing, send it blacked out, or send it as it is.
+Something in the draft that looks like a key or a token is asked about before it goes anywhere: keep editing, send it blacked out, put it in a file, or send it as it is. In a file it is readable for you alone, gone after 15 minutes or with ai-tui, and the draft names the file instead; an agent that reads files can read it ([[file:secrets.org][secrets]]).
 
 *** Clipboard dependencies and limits
 
@@ -248,6 +249,8 @@ Without any configuration, a few questions come up in the minibuffer: what is in
 
 ** Leaving
 Agents, MCP servers and files are finished with before the program ends, for ten seconds at most, and the last line says so when it takes a moment. Scripts started from the page of project scripts end with it.
+
+=settle-session= runs the project's scripts marked =run-on-settle=, asking in the same way, and stops what was started from that page and is marked =stop-on-settle=.
 
 ** How it looks
 *** Whose turn it is
@@ -601,8 +604,9 @@ has finished, and =AI_LSP= is not =off=, ai-tui asks a language server on
 for semantic tokens and recolors the fence when the answer arrives.
 =AI_LSP=auto= is the default in ai-tui. =AI_LSP=off= keeps the lexer.
 =AI_LSP=python=/path/to/server,c=/path/to/server= pins the executables.
-The library itself does not start a server: ai-gui renders the same
-blocks and stays on the lexer. A server that does not answer within
+What the server does not name keeps the lexer's colour. The library itself
+does not start a server; ai-tui and ai-gui ask it to. At most two run at a
+time. A server that does not answer within
 three seconds is stopped and reaped, and the fence keeps the lexer colours.
 
 See [[file:provider-switching.org][Provider switching]] for the exact

@@ -222,6 +222,26 @@ ai_gui_session_steer(
 gboolean
 ai_gui_session_can_steer(AiGuiSession *self);
 
+/* Stops the turn that runs and goes on with what is queued. */
+void
+ai_gui_session_interrupt(AiGuiSession *self);
+
+/**
+ * ai_gui_session_set_keep_process:
+ * @self: (nullable): an open session, or %NULL for those opened from now on
+ * @keep: whether a wrapped CLI stays between turns
+ *
+ * With it the next turn does not wait for the program to start. The library
+ * ends one that had nothing to do for five minutes, and starts another when
+ * a turn needs other settings. A `--set keep-process=` of the command line
+ * wins.
+ */
+void
+ai_gui_session_set_keep_process(
+	AiGuiSession *self,
+	gboolean      keep
+);
+
 /**
  * ai_gui_session_set_access_mode:
  * @self: an open session

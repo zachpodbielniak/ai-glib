@@ -56,7 +56,7 @@ test_anchor(VcsFixture *f, gconstpointer data)
 	ai_review_set_summary(review, "Nearly there.");
 	prompt = ai_review_dup_prompt(review);
 	g_assert_cmpstr(prompt, ==,
-		"Address this review of the changes.\n\nNearly there.\n"
+		"Address this review.\n\nNearly there.\n"
 		"\n1. x.c:1 (before the change)\n```\na\n```\nfirst line\n"
 		"\n2. x.c:3-4\n```\nNEW\nd\n```\nwhy ```this```?\n");
 }

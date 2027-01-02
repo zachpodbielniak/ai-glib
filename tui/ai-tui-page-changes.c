@@ -864,6 +864,73 @@ do_request(gpointer page)
 
 /* ---- the rest ---------------------------------------------------------------------------------- */
 
+/* ---- throwing one file's changes away ------------------------------------------------------ */
+
+static gpointer
+discard(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	g_autoptr(AiGitChanges) changes = ai_git_changes_new(job->directory);
+	g_autoptr(GList) one = g_list_prepend(NULL, job->object);
+
+	return ai_git_changes_discard(changes, one, job->text, cancellable, error);
+}
+
+static void
+on_discarded(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	if (error == NULL)
+		ai_tui_say(page, "Discarded. Checkpoint %u has what it was; the checkpoints page brings it back", ai_checkpoint_get_number(*result));
+	reload(page, job, result, error);
+}
+
+static void
+on_discard_confirmed(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	(void)value;
+	ai_tui_act(page, "Discarding", "", job, discard, g_object_unref, on_discarded);
+}
+
+static void
+do_discard(gpointer page)
+{
+	ChangesPage *self = page;
+	Repo *repo = current_repo(self);
+	AiGitChange *change = repo != NULL ? ai_tui_current_item(self, ROW_FILE, "a file") : NULL;
+	const gchar *session = ai_tui_session(self);
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *question = NULL;
+	AiTuiJob job = { 0 };
+	Part part;
+
+	if (change == NULL)
+		return;
+	part = part_of(change);
+	if (part == PART_CONFLICT)
+	{
+		ai_tui_say(self, "It is in conflict: settle that first");
+		return;
+	}
+	if (session == NULL)
+	{
+		ai_tui_say(self, "There is no session to keep a checkpoint of it in");
+		return;
+	}
+	path = ai_vcs_display_path(ai_git_change_get_path(change));
+	question = g_strdup_printf(part == PART_UNTRACKED ? "Delete %s?\nGit does not have it." : part == PART_STAGED
+		? "Discard the changes of %s?\nIt goes back to the last commit, with what was changed since it was staged."
+		: "Discard the changes of %s?\nIt goes back to what is staged, or to the last commit.", path);
+	{
+		gchar *whole = g_strconcat(question, " A checkpoint keeps it first.", NULL);
+
+		g_free(question);
+		question = whole;
+	}
+	job.object = change;
+	job.directory = repo->path;
+	job.text = session;
+	ai_tui_confirm(self, question, part == PART_UNTRACKED ? "Yes, delete it" : "Yes, discard them", &job, on_discard_confirmed);
+}
+
 static void
 do_diff(gpointer page)
 {
@@ -904,6 +971,7 @@ changes_open(gpointer page, AiTuiRow *row)
 static const AiTuiCommand COMMANDS[] = {
 	{ "s", "stage the file, or the whole section", do_stage },
 	{ "u", "take it out of the next commit again", do_unstage },
+	{ "x", "discard the changes of the file, keeping a checkpoint", do_discard },
 	{ "S", "stage everything", do_stage_all },
 	{ "U", "unstage everything", do_unstage_all },
 	{ "c", "commit what is staged", do_commit },

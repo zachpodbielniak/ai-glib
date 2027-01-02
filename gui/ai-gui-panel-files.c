@@ -61,10 +61,19 @@ typedef struct
 	GtkWidget          *welcome;
 	gboolean            reading;   /* narrow: a file is in front */
 	gchar              *reveal;    /* to select once it is listed */
+	AiReview           *review;    /* comments on lines, of every file */
+	gchar              *review_of; /* whose: a session's id */
+	GtkWidget          *notes;     /* what was collected, above the field */
+	GtkWidget          *pill;
+	gint                from;      /* the lines that are being commented on */
+	gint                to;
 } Files;
 
 static void doc_open(Files *self, const gchar *path, gint line);
 static void rows_make(Files *self);
+static void notes_make(Files *self);
+static void notes_load(Files *self);
+static void mark_lines(Files *self, Doc *doc);
 
 static const gchar *
 root_of(Files *self)
@@ -170,6 +179,8 @@ files_free(gpointer data)
 
 	g_free(self->soon);
 	g_free(self->reveal);
+	g_free(self->review_of);
+	g_clear_object(&self->review);
 	g_hash_table_unref(self->open);
 	g_hash_table_unref(self->children);
 	g_clear_pointer(&self->state, g_hash_table_unref);
@@ -445,6 +456,7 @@ on_refresh(AiGuiKit *kit)
 
 	if (!ai_gui_kit_need_session(kit))
 		return;
+	notes_load(self);
 	look = g_new0(Look, 1);
 	look->root = g_strdup(root_of(self));
 	look->folders = g_ptr_array_new_with_free_func(g_free);
@@ -730,6 +742,7 @@ doc_build(Files *self, Doc *doc)
 		}
 	}
 	g_signal_connect(doc->buffer, "modified-changed", G_CALLBACK(on_modified), doc->child);
+	mark_lines(self, doc);
 }
 
 /* Unsaved words go to the window when a file leaves the screen with the
@@ -1161,14 +1174,11 @@ act_attach(AiGuiKit *kit, AiGuiRow *row)
 		ai_gui_window_attach_files(ai_gui_kit_window(kit), paths);
 }
 
-static void
-act_quote(AiGuiKit *kit, AiGuiRow *row)
+/* The lines that are marked, whole, or the one with the cursor; from 1. */
+static gchar *
+lines_marked(Doc *doc, gint *first, gint *last)
 {
-	Doc *doc = doc_now(ai_gui_kit_state(kit));
 	GtkTextIter start, end;
-	g_autofree gchar *text = NULL;
-	g_autofree gchar *quote = NULL;
-	gint first, last;
 
 	if (!gtk_text_buffer_get_selection_bounds(doc->buffer, &start, &end))
 	{
@@ -1176,17 +1186,339 @@ act_quote(AiGuiKit *kit, AiGuiRow *row)
 		end = start;
 	}
 	gtk_text_iter_set_line_offset(&start, 0);
-	first = gtk_text_iter_get_line(&start) + 1;
+	*first = gtk_text_iter_get_line(&start) + 1;
 	if (gtk_text_iter_starts_line(&end) && gtk_text_iter_compare(&end, &start) > 0)
 		gtk_text_iter_backward_char(&end);
-	last = gtk_text_iter_get_line(&end) + 1;
+	*last = gtk_text_iter_get_line(&end) + 1;
 	if (!gtk_text_iter_ends_line(&end))
 		gtk_text_iter_forward_to_line_end(&end);
-	text = gtk_text_buffer_get_text(doc->buffer, &start, &end, FALSE);
+	return gtk_text_buffer_get_text(doc->buffer, &start, &end, FALSE);
+}
+
+static void
+act_quote(AiGuiKit *kit, AiGuiRow *row)
+{
+	Doc *doc = doc_now(ai_gui_kit_state(kit));
+	gint first, last;
+	g_autofree gchar *text = lines_marked(doc, &first, &last);
+	g_autofree gchar *quote = NULL;
+
 	quote = first == last ? g_strdup_printf("`%s:%d`\n~~~~~~\n%s\n~~~~~~\n", doc->document->path, first, text)
 		: g_strdup_printf("`%s:%d-%d`\n~~~~~~\n%s\n~~~~~~\n", doc->document->path, first, last, text);
 	if (ai_gui_kit_window(kit) != NULL)
 		ai_gui_window_compose(ai_gui_kit_window(kit), quote);
+}
+
+/* ---- comments on lines ------------------------------------------------------------------------------ */
+
+/* The file as the comments see it: every line of it is there. */
+static AiDiff *
+doc_lines(Doc *doc)
+{
+	g_autofree gchar *text = NULL;
+	GtkTextIter start, end;
+
+	gtk_text_buffer_get_bounds(doc->buffer, &start, &end);
+	text = gtk_text_buffer_get_text(doc->buffer, &start, &end, TRUE);
+	return ai_diff_new_from_texts(doc->document->path, "", text, 0, FALSE);
+}
+
+/* What was typed since may have moved the lines. */
+static void
+notes_follow(Files *self, Doc *doc)
+{
+	g_autoptr(AiDiff) lines = NULL;
+	guint i;
+
+	if (doc == NULL || doc->view == NULL || self->review == NULL)
+		return;
+	for (i = 0; i < ai_review_get_n_comments(self->review); i++)
+		if (strcmp(ai_review_comment_get_path(ai_review_get_comment(self->review, i)), doc->document->path) == 0)
+			break;
+	if (i == ai_review_get_n_comments(self->review))
+		return;
+	lines = doc_lines(doc);
+	if (ai_diff_get_n_files(lines) > 0)
+		ai_review_reanchor_file(self->review, ai_diff_get_file(lines, 0));
+}
+
+static void
+mark_lines(Files *self, Doc *doc)
+{
+	GtkTextIter start, end;
+	GtkTextTag *tag;
+	GdkRGBA colour;
+	guint i;
+
+	if (doc == NULL || doc->view == NULL || self->review == NULL)
+		return;
+	notes_follow(self, doc);
+	tag = gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(doc->buffer), "aip-commented");
+	if (tag == NULL)
+		tag = gtk_text_buffer_create_tag(doc->buffer, "aip-commented", NULL);
+	ai_gui_accent_colour(&colour);
+	colour.alpha = 0.18f;
+	g_object_set(tag, "paragraph-background-rgba", &colour, NULL);
+	gtk_text_buffer_get_bounds(doc->buffer, &start, &end);
+	gtk_text_buffer_remove_tag(doc->buffer, tag, &start, &end);
+	for (i = 0; i < ai_review_get_n_comments(self->review); i++)
+	{
+		AiReviewComment *comment = ai_review_get_comment(self->review, i);
+
+		if (strcmp(ai_review_comment_get_path(comment), doc->document->path) != 0 || ai_review_comment_get_is_outdated(comment))
+			continue;
+		gtk_text_buffer_get_iter_at_line(doc->buffer, &start, (gint)ai_review_comment_get_start(comment) - 1);
+		gtk_text_buffer_get_iter_at_line(doc->buffer, &end, (gint)ai_review_comment_get_end(comment) - 1);
+		gtk_text_iter_forward_line(&end);
+		gtk_text_buffer_apply_tag(doc->buffer, tag, &start, &end);
+	}
+}
+
+static void
+notes_changed(Files *self)
+{
+	guint i;
+
+	ai_review_save_async(self->review, NULL, NULL, NULL);
+	for (i = 0; i < (guint)adw_tab_view_get_n_pages(self->tabs); i++)
+		mark_lines(self, doc_of(adw_tab_view_get_nth_page(self->tabs, (gint)i)));
+	notes_make(self);
+	ai_gui_kit_update_acts(self->kit);
+}
+
+static void
+on_note_gone(GtkButton *button, gpointer user_data)
+{
+	Files *self = user_data;
+
+	if (ai_review_remove(self->review, g_object_get_data(G_OBJECT(button), "comment")))
+		notes_changed(self);
+}
+
+static void
+on_note_shown(GtkButton *button, gpointer user_data)
+{
+	Files *self = user_data;
+	guint i;
+
+	for (i = 0; i < ai_review_get_n_comments(self->review); i++)
+	{
+		AiReviewComment *comment = ai_review_get_comment(self->review, i);
+
+		if (g_strcmp0(ai_review_comment_get_id(comment), g_object_get_data(G_OBJECT(button), "comment")) == 0)
+		{
+			doc_open(self, ai_review_comment_get_path(comment), (gint)ai_review_comment_get_start(comment));
+			return;
+		}
+	}
+}
+
+/* One line for each, which goes to the place, and a way to take it back. */
+static void
+notes_make(Files *self)
+{
+	GtkWidget *box = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(self->notes));
+	GtkWidget *child;
+	guint n = self->review != NULL ? ai_review_get_n_comments(self->review) : 0;
+	guint i;
+
+	if (GTK_IS_VIEWPORT(box))
+		box = gtk_viewport_get_child(GTK_VIEWPORT(box));
+	while ((child = gtk_widget_get_first_child(box)) != NULL)
+		gtk_box_remove(GTK_BOX(box), child);
+	for (i = 0; i < n; i++)
+	{
+		AiReviewComment *comment = ai_review_get_comment(self->review, i);
+		g_autofree gchar *name = g_path_get_basename(ai_review_comment_get_path(comment));
+		g_autofree gchar *body = ai_gui_plain_line(ai_review_comment_get_body(comment));
+		g_autofree gchar *line = g_strdup_printf("%s:%u  %s%s", name, ai_review_comment_get_start(comment), body,
+			ai_review_comment_get_is_outdated(comment) ? _(" (the lines have changed)") : "");
+		GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+		GtkWidget *go = gtk_button_new();
+		GtkWidget *gone = gtk_button_new_from_icon_name("window-close-symbolic");
+		GtkWidget *label = gtk_label_new(line);
+
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+		gtk_button_set_child(GTK_BUTTON(go), label);
+		gtk_widget_add_css_class(go, "flat");
+		gtk_widget_add_css_class(go, "aip-note-line");
+		gtk_widget_set_hexpand(go, TRUE);
+		gtk_widget_set_tooltip_text(go, ai_review_comment_get_body(comment));
+		gtk_widget_add_css_class(gone, "flat");
+		gtk_widget_set_tooltip_text(gone, _("Delete this comment"));
+		g_object_set_data_full(G_OBJECT(go), "comment", g_strdup(ai_review_comment_get_id(comment)), g_free);
+		g_object_set_data_full(G_OBJECT(gone), "comment", g_strdup(ai_review_comment_get_id(comment)), g_free);
+		g_signal_connect(go, "clicked", G_CALLBACK(on_note_shown), self);
+		g_signal_connect(gone, "clicked", G_CALLBACK(on_note_gone), self);
+		gtk_box_append(GTK_BOX(row), go);
+		gtk_box_append(GTK_BOX(row), gone);
+		gtk_box_append(GTK_BOX(box), row);
+	}
+	gtk_widget_set_visible(self->notes, n > 0);
+}
+
+/* Of the conversation, and apart from those on its diff, which the changes
+ * panel writes. */
+static gchar *
+notes_id(const gchar *session)
+{
+	return g_strdup_printf("%s files", session);
+}
+
+static void
+on_notes(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiKit) kit = user_data;
+	Files *self = ai_gui_kit_state(kit);
+	AiReview *review = AI_REVIEW(source);
+	g_autofree gchar *id = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean read = ai_review_load_finish(review, result, &error);
+	guint i;
+
+	if (g_cancellable_is_cancelled(ai_gui_kit_get_cancellable(kit)))
+		return;
+	id = notes_id(self->review_of);
+	if (strcmp(ai_review_get_id(review), id) != 0)
+		return;     /* another conversation by now */
+	/* an unreadable one is not written over: comments are off until then */
+	if (!read)
+	{
+		ai_gui_kit_show_error(kit, error->message);
+		return;
+	}
+	g_set_object(&self->review, review);
+	for (i = 0; i < (guint)adw_tab_view_get_n_pages(self->tabs); i++)
+		mark_lines(self, doc_of(adw_tab_view_get_nth_page(self->tabs, (gint)i)));
+	notes_make(self);
+	ai_gui_kit_update_acts(kit);
+}
+
+static void
+notes_load(Files *self)
+{
+	g_autoptr(AiReview) review = NULL;
+	g_autofree gchar *id = NULL;
+	const gchar *session = ai_gui_kit_session_id(self->kit);
+
+	if (session == NULL || g_strcmp0(session, self->review_of) == 0)
+		return;
+	g_free(self->review_of);
+	self->review_of = g_strdup(session);
+	g_clear_object(&self->review);
+	gtk_widget_set_visible(self->pill, FALSE);
+	notes_make(self);
+	id = notes_id(session);
+	review = ai_review_new(id);
+	ai_review_load_async(review, ai_gui_kit_get_cancellable(self->kit), on_notes, g_object_ref(self->kit));
+}
+
+static void
+comment_leave(AiGuiKit *kit)
+{
+	Files *self = ai_gui_kit_state(kit);
+	Doc *doc = doc_now(self);
+
+	gtk_widget_set_visible(self->pill, FALSE);
+	if (doc != NULL && doc->view != NULL)
+		gtk_widget_grab_focus(doc->view);
+}
+
+static void
+on_comment(AiGuiKit *kit, const gchar *value, gpointer data)
+{
+	Files *self = ai_gui_kit_state(kit);
+	Doc *doc = doc_now(self);
+	g_autoptr(AiDiff) lines = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (doc == NULL || doc->view == NULL || self->review == NULL)
+		return;
+	lines = doc_lines(doc);
+	if (ai_diff_get_n_files(lines) == 0)
+	{
+		ai_gui_kit_say(kit, _("There is no line to comment on"));
+		return;
+	}
+	if (ai_review_add(self->review, ai_diff_get_file(lines, 0), AI_DIFF_SIDE_NEW, (guint)self->from, (guint)self->to, value, &error) == NULL)
+	{
+		ai_gui_kit_say(kit, "%s", error->message);
+		return;
+	}
+	comment_leave(kit);
+	notes_changed(self);
+}
+
+static void
+act_comment(AiGuiKit *kit, AiGuiRow *row)
+{
+	Files *self = ai_gui_kit_state(kit);
+	Doc *doc = doc_now(self);
+
+	g_free(lines_marked(doc, &self->from, &self->to));
+	gtk_widget_set_visible(self->pill, TRUE);
+	ai_gui_pill_set_text(self->pill, "");
+	ai_gui_pill_focus(self->pill);
+	if (self->from == self->to)
+		ai_gui_kit_say(kit, _("On line %d"), self->from);
+	else
+		ai_gui_kit_say(kit, _("On lines %d to %d"), self->from, self->to);
+}
+
+static gchar *
+why_comment(AiGuiKit *kit, AiGuiRow *row)
+{
+	Files *self = ai_gui_kit_state(kit);
+	Doc *doc = doc_now(self);
+
+	if (doc == NULL || doc->view == NULL)
+		return g_strdup("");
+	return self->review != NULL ? NULL : g_strdup(_("the comments are still being read"));
+}
+
+/* All of them as one message, which the person sends. */
+static void
+act_to_composer(AiGuiKit *kit, AiGuiRow *row)
+{
+	Files *self = ai_gui_kit_state(kit);
+	g_autofree gchar *prompt = NULL;
+	guint i;
+
+	for (i = 0; i < (guint)adw_tab_view_get_n_pages(self->tabs); i++)
+		notes_follow(self, doc_of(adw_tab_view_get_nth_page(self->tabs, (gint)i)));
+	prompt = ai_review_dup_prompt(self->review);
+	if (ai_gui_kit_window(kit) == NULL || prompt == NULL)
+		return;
+	ai_gui_window_compose(ai_gui_kit_window(kit), prompt);
+	ai_gui_kit_say(kit, _("The comments are in the message field. They stay here until you clear them."));
+}
+
+static void
+on_clear_comments(AiGuiKit *kit, const gchar *value, gpointer data)
+{
+	Files *self = ai_gui_kit_state(kit);
+
+	ai_review_clear(self->review);
+	notes_changed(self);
+}
+
+static void
+act_clear_comments(AiGuiKit *kit, AiGuiRow *row)
+{
+	Files *self = ai_gui_kit_state(kit);
+	g_autofree gchar *all = ai_review_dup_prompt(self->review);
+
+	ai_gui_kit_confirm(kit, _("Delete every comment on these files?"), all, _("Delete the comments"), TRUE,
+	                   on_clear_comments, NULL, NULL);
+}
+
+static gchar *
+why_comments(AiGuiKit *kit, AiGuiRow *row)
+{
+	Files *self = ai_gui_kit_state(kit);
+
+	return self->review == NULL || ai_review_get_n_comments(self->review) == 0 ? g_strdup("") : NULL;
 }
 
 /* ---- another editor ---------------------------------------------------------------------------------- */
@@ -1338,6 +1670,11 @@ on_typed(GtkEventControllerKey *controller, guint keyval, guint code, GdkModifie
 		ai_gui_kit_run_act(self->kit, "C-s");
 		return TRUE;
 	}
+	if ((state & GDK_ALT_MASK) && keyval == GDK_KEY_c && doc_now(self) != NULL)
+	{
+		ai_gui_kit_run_act(self->kit, "c");
+		return TRUE;
+	}
 	if (keyval == GDK_KEY_Escape)
 	{
 		/* Out of the text; on a narrow panel back to the files. */
@@ -1397,6 +1734,7 @@ on_switched(AiGuiKit *kit)
 	g_hash_table_remove_all(self->children);
 	g_clear_pointer(&self->all, g_ptr_array_unref);
 	rows_make(self);
+	notes_load(self);
 }
 
 static void
@@ -1414,6 +1752,9 @@ static const AiGuiAct ACTS[] = {
 	{ "p", N_("Read it as a page, or edit it"), "view-reveal-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_preview, why_preview },
 	{ "a", N_("Attach to the message"), "mail-attachment-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_attach, why_doc },
 	{ "q", N_("Quote these lines"), NULL, AI_GUI_ACT_PANEL, act_quote, why_text },
+	{ "c", N_("Comment on these lines"), "user-available-symbolic", AI_GUI_ACT_PANEL, act_comment, why_comment },
+	{ "S", N_("Put the comments in a message"), "mail-send-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_to_composer, why_comments },
+	{ "D", N_("Delete all comments"), NULL, AI_GUI_ACT_PANEL | AI_GUI_ACT_DANGER, act_clear_comments, why_comments },
 	{ "e", N_("Open in another editor"), NULL, AI_GUI_ACT_PANEL, act_editor, why_doc },
 	{ "x", N_("Close the file"), NULL, AI_GUI_ACT_PANEL, act_close, why_doc },
 	{ NULL, NULL, NULL, 0, NULL, NULL }
@@ -1480,6 +1821,22 @@ files_create(AiGuiWindow *window, const gchar *argument)
 	gtk_paned_set_shrink_start_child(GTK_PANED(self->paned), FALSE);
 	gtk_paned_set_shrink_end_child(GTK_PANED(self->paned), FALSE);
 	ai_gui_kit_set_content(self->kit, self->paned);
+	{
+		GtkWidget *below = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+		GtkWidget *lines = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+
+		self->notes = gtk_scrolled_window_new();
+		gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->notes), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+		gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(self->notes), TRUE);
+		gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(self->notes), 130);
+		gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->notes), lines);
+		gtk_widget_set_visible(self->notes, FALSE);
+		gtk_box_append(GTK_BOX(below), self->notes);
+		self->pill = ai_gui_kit_pill_new(self->kit, _("Comment on the lines marked"), _("Comment"), on_comment, comment_leave);
+		gtk_widget_set_visible(self->pill, FALSE);
+		gtk_box_append(GTK_BOX(below), self->pill);
+		ai_gui_kit_set_bottom(self->kit, below);
+	}
 	place(self);
 
 	ai_gui_kit_set_key_hook(self->kit, on_key);
@@ -1491,6 +1848,7 @@ files_create(AiGuiWindow *window, const gchar *argument)
 	ai_gui_kit_add_key_help(self->kit, "j k  h l", _("move, close and open a folder"));
 	ai_gui_kit_add_key_help(self->kit, "/", _("find a file"));
 	ai_gui_kit_add_key_help(self->kit, "] [", _("next and previous open file"));
+	ai_gui_kit_add_key_help(self->kit, "M-c", _("in the text: comment on these lines"));
 	ai_gui_kit_add_key_help(self->kit, "ESC", _("out of the text, back to the files"));
 	if (ai_gui_kit_session(self->kit) == NULL)
 		ai_gui_kit_need_session(self->kit);

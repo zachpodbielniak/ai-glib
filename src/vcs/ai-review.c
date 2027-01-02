@@ -736,6 +736,42 @@ ai_review_reanchor(AiReview *self, AiDiff *diff)
 	return outdated;
 }
 
+/**
+ * ai_review_reanchor_file:
+ * @self: a review
+ * @file: one file as it is now
+ *
+ * ai_review_reanchor() for the comments on that file, and no other: for
+ * comments on a file that is read and not on a diff, whose lines are those
+ * of `ai_diff_new_from_texts(path, "", text, 0, FALSE)`.
+ *
+ * Returns: how many of its comments are outdated
+ *
+ * Since: 0.32.0
+ */
+guint
+ai_review_reanchor_file(AiReview *self, AiDiffFile *file)
+{
+	guint i, outdated = 0;
+
+	g_return_val_if_fail(AI_IS_REVIEW(self), 0);
+	g_return_val_if_fail(AI_IS_DIFF_FILE(file), 0);
+	for (i = 0; i < self->comments->len; i++)
+	{
+		AiReviewComment *comment = g_ptr_array_index(self->comments, i);
+		guint start = comment->start;
+		gboolean was = comment->outdated;
+
+		if (g_strcmp0(comment->path, ai_diff_file_get_path(file)) != 0 || !ai_diff_file_get_is_loaded(file))
+			continue;
+		comment->outdated = !locate(comment, file);
+		outdated += comment->outdated;
+		if (was != comment->outdated || start != comment->start)
+			g_list_model_items_changed(G_LIST_MODEL(self), i, 1, 1);
+	}
+	return outdated;
+}
+
 /* A fence longer than any run of backticks inside. */
 static gchar *
 fence_for(const gchar *text)
@@ -780,7 +816,7 @@ ai_review_dup_prompt(AiReview *self)
 	g_return_val_if_fail(AI_IS_REVIEW(self), NULL);
 	if (self->comments->len == 0 && *self->summary == '\0')
 		return NULL;
-	text = g_string_new("Address this review of the changes.\n");
+	text = g_string_new("Address this review.\n");
 	if (*self->summary != '\0')
 		g_string_append_printf(text, "\n%s\n", self->summary);
 	sorted = g_ptr_array_new();

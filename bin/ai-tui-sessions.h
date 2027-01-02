@@ -634,6 +634,9 @@ session_bind_checkpoints(Session *s)
 	if (s->app->dump_loop != NULL || !s->app->running)
 		return;
 	s->checkpoints = ai_checkpoint_store_new(ai_conversation_get_working_directory(s->conversation), s->id);
+	/* On a worker. Nobody waits for it, and outside git it does nothing. */
+	if (!s->watching)
+		ai_checkpoint_store_tidy_async(s->checkpoints, s->app->config, s->app->cancel, NULL, NULL);
 }
 
 /* A conversation with everything of ours connected to it. */
@@ -742,7 +745,7 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 		ai_conversation_set_usage_ledger(s->conversation, app->ledger, s->id, work_field(work, "project"));
 		if (app->generator != NULL)
 			ai_conversation_set_text_generator(s->conversation, app->generator);
-		set_if_any(G_OBJECT(s->conversation), "suggest-prompts", GINT_TO_POINTER(TRUE));
+		ai_conversation_apply_config(s->conversation, app->config);
 		set_if_any(G_OBJECT(s->conversation), "history-tools", GINT_TO_POINTER(ai_conversation_get_local_tools(s->conversation)));
 	}
 	/* Nobody chose: with somebody to ask, and an engine that asks, ask. */
@@ -806,6 +809,89 @@ session_dup_block(AiThread *thread, guint index)
 	return ai_view_status_block_new(AI_VIEW_STATUS_INFO, text != NULL ? text : "");
 }
 
+/* A prompt as it is shown, without its last line that names the pictures;
+ * NULL when it had none. */
+static gchar *
+prompt_with_pictures(AiViewBlock *block)
+{
+	const gchar *text = ai_view_block_get_kind(block) == AI_VIEW_BLOCK_TURN
+		? ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)) : NULL;
+	const gchar *line = text != NULL ? strrchr(text, '\n') : NULL;
+
+	line = line != NULL ? line + 1 : text;
+	if (line == NULL || (!g_str_equal(line, "[Images attached]") && !g_str_has_prefix(line, "[Attached: ")))
+		return NULL;
+	return g_strstrip(g_strndup(text, (gsize)(line - text)));
+}
+
+/* The message may have more around it, such as an expanded command. */
+static gboolean
+prompt_is(const gchar *shown, const gchar *said)
+{
+	if (said == NULL || *said == '\0' || *shown == '\0')
+		return *shown == '\0' && (said == NULL || *said == '\0');
+	return strstr(said, shown) != NULL;
+}
+
+/*
+ * The transcript says that there were pictures and the messages have them,
+ * read back from the store's files.  A prompt that failed is on the screen
+ * and not among the messages, and a compaction takes messages away, so they
+ * are paired from the end: one for one when there are as many, else by what
+ * was written.
+ */
+static void
+session_restore_pictures(Session *s)
+{
+	AiTranscript *transcript = ai_conversation_get_transcript(s->conversation);
+	g_autoptr(GPtrArray) blocks = g_ptr_array_new();
+	g_autoptr(GPtrArray) texts = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) messages = g_ptr_array_new();
+	GList *l, *c;
+	guint i, k;
+
+	for (l = ai_thread_get_messages(s->thread); l != NULL; l = l->next)
+	{
+		if (ai_message_get_role(l->data) != AI_ROLE_USER)
+			continue;
+		for (c = ai_message_get_content_blocks(l->data); c != NULL && !AI_IS_IMAGE_CONTENT(c->data); c = c->next)
+			;
+		if (c != NULL)
+			g_ptr_array_add(messages, l->data);
+	}
+	if (messages->len == 0)
+		return;
+	for (i = 0; i < ai_transcript_get_n_blocks(transcript); i++)
+	{
+		gchar *text = prompt_with_pictures(ai_transcript_get_block(transcript, i));
+
+		if (text == NULL)
+			continue;
+		g_ptr_array_add(blocks, ai_transcript_get_block(transcript, i));
+		g_ptr_array_add(texts, text);
+	}
+	k = blocks->len;
+	for (i = messages->len; i > 0 && k > 0; i--)
+	{
+		AiMessage *message = g_ptr_array_index(messages, i - 1);
+		g_autofree gchar *said = ai_message_get_text(message);
+		g_autoptr(GList) images = NULL;
+		guint at = k;
+
+		if (blocks->len != messages->len)
+			while (at > 0 && !prompt_is(g_ptr_array_index(texts, at - 1), said))
+				at--;
+		if (at == 0)
+			continue;
+		k = at - 1;
+		for (c = ai_message_get_content_blocks(message); c != NULL; c = c->next)
+			if (AI_IS_IMAGE_CONTENT(c->data))
+				images = g_list_append(images, c->data);
+		ai_tui_block_set_images(g_ptr_array_index(blocks, k), images);
+		ai_view_block_changed(g_ptr_array_index(blocks, k));
+	}
+}
+
 /* What was said before, back into the conversation and on the screen. */
 static void
 session_restore(Session *s)
@@ -827,6 +913,7 @@ session_restore(Session *s)
 			ai_tui_composer_remember(&s->draft, ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)));
 	}
 	s->thread_blocks = ai_transcript_get_n_blocks(transcript);
+	session_restore_pictures(s);
 	if (s->watching)
 	{
 		title = ai_thread_get_field(s->thread, "title");
@@ -874,6 +961,7 @@ typedef struct
 	Claims         claims;
 	Session       *replace;      /* the same, as it was looked at */
 	gchar         *line;         /* to be sent once it is open */
+	AiProjectWorktree *made;     /* the worktree it starts in */
 } Open;
 
 static void
@@ -883,6 +971,7 @@ open_free(gpointer data)
 
 	g_clear_object(&open->thread);
 	g_clear_object(&open->work);
+	g_clear_object(&open->made);
 	claims_clear(&open->claims);
 	if (open->replace != NULL)
 		session_unref(open->replace);
@@ -1027,6 +1116,12 @@ session_opened(Open *open)
 		app_message(app, "%u queued message%s from before; Enter on an empty draft sends them",
 			ai_prompt_queue_get_length(s->queue), ai_prompt_queue_get_length(s->queue) == 1 ? "" : "s");
 	app_list_changed(app);
+	if (open->made != NULL)
+	{
+		g_autofree gchar *notice = ai_project_worktree_dup_notice(open->made);
+
+		scripts_tell(s, ai_project_worktree_get_runs(open->made), notice);
+	}
 }
 
 static void
@@ -1165,51 +1260,24 @@ session_fork(Session *s, guint n_messages, guint n_blocks)
 	open_go_on(open);
 }
 
-/* ---- in a worktree ---- */
-
-typedef struct
-{
-	Session     *session;
-	AiWorktrees *worktrees;
-} Worktree;
-
+/* In the worktree that was made for it, with what has to be said of that. */
 static void
-on_worktree_made(GObject *source, GAsyncResult *result, gpointer user_data)
+session_start_made(App *app, AiProjectWorktree *made)
 {
-	Session *s = user_data;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiWorktree) tree = ai_worktrees_create_finish(AI_WORKTREES(source), result, &error);
+	GObject *provider = ai_conversation_get_provider(app->s->conversation);
+	Open *open;
 
-	s->app->busy_work--;
-	if (tree == NULL)
+	if (app->opening)
 	{
-		if (s->app->running)
-			app_message(s->app, "No worktree: %s", error->message);
+		app_message(app, "The worktree is %s; another session is still being opened", ai_project_worktree_get_directory(made));
+		return;
 	}
-	else if (s->app->running)
-	{
-		if (ai_worktree_get_warning(tree) != NULL)
-			say(s, "The new worktree: %s", ai_worktree_get_warning(tree));
-		session_start(s->app, ai_worktree_get_path(tree), NULL);
-	}
-	session_unref(s);
-}
-
-static void
-session_start_in_worktree(Session *s, const gchar *branch)
-{
-	App *app = s->app;
-	g_autofree gchar *root = ai_config_dup_worktree_location(app->config);
-	g_autoptr(AiWorktrees) worktrees = g_object_new(AI_TYPE_WORKTREES,
-		"directory", ai_conversation_get_working_directory(s->conversation),
-		"root", root, "branch-prefix", ai_config_get_worktree_branch_prefix(app->config), NULL);
-	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
-
-	if (branch != NULL && *branch != '\0')
-		g_object_set(options, "branch", branch, NULL);
-	app_message(app, "Making a worktree...");
-	app->busy_work++;
-	ai_worktrees_create_async(worktrees, options, app->cancel, on_worktree_made, session_ref(s));
+	open = open_new(app);
+	open->directory = g_strdup(ai_project_worktree_get_directory(made));
+	open->made = g_object_ref(made);
+	open->provider = ai_provider_factory_dup_name(provider);
+	open->model = g_strdup(current_model_id(provider));
+	open_go_on(open);
 }
 
 /* ================================================================
@@ -1515,6 +1583,7 @@ session_reset(Session *s)
 		ai_conversation_set_usage_ledger(s->conversation, app->ledger, s->id, work_field(s->work, "project"));
 		if (app->generator != NULL)
 			ai_conversation_set_text_generator(s->conversation, app->generator);
+		ai_conversation_apply_config(s->conversation, app->config);
 	}
 	if (mode != AI_PERMISSION_MODE_DEFAULT)
 		session_set_mode(s, mode, NULL);
@@ -1789,6 +1858,8 @@ app_set_lifecycle(App *app, AiThread *thread, AiThreadLifecycle state, gint64 un
 	g_free(app->undo_id);
 	app->undo_id = g_strdup(ai_thread_get_id(thread));
 	app_save_thread(app, thread);
+	if (!back && state == AI_THREAD_SETTLED)
+		scripts_settle(app, thread);
 	{
 		g_autofree gchar *undo = how_to(app, "undo-session");
 

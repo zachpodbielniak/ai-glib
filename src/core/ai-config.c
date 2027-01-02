@@ -243,6 +243,7 @@ typedef enum
 	CONFIG_TEXT,          /* any text; nothing and null mean unset */
 	CONFIG_BOOLEAN,
 	CONFIG_NUMBER,        /* @min to @max */
+	CONFIG_SHARE,         /* a part of one: 0 to 1, with a point */
 	CONFIG_WORD,          /* one of @words */
 	CONFIG_NAME,          /* a theme's name: a word or a file's */
 	CONFIG_DIRECTORY,     /* absolute, or from the home directory */
@@ -313,6 +314,16 @@ static const ConfigSetting CONFIG_SETTINGS[] = {
 	{ "text-generation.provider", CONFIG_PROVIDER, FALSE, NULL, 0, 0, NULL },
 	{ "text-generation.model", CONFIG_TEXT, FALSE, NULL, 0, 0, NULL },
 	{ "text-generation.timeout", CONFIG_NUMBER, FALSE, NULL, 1, 600, NULL },
+	/* One more request after every turn, so a model for titles is not enough. */
+	{ "text-generation.suggest-prompts", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "false" },
+
+	/* AiConversation's properties. Both are requests nobody typed. */
+	{ "context.compact-at", CONFIG_SHARE, FALSE, NULL, 0, 0, "0" },
+	{ "context.compact-idle", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "false" },
+
+	/* For one session; 0 keeps them for ever. */
+	{ "checkpoints.keep", CONFIG_NUMBER, FALSE, NULL, 0, 1000000, "200" },
+	{ "checkpoints.keep-days", CONFIG_NUMBER, FALSE, NULL, 0, 36500, "30" },
 
 	{ "worktrees.location", CONFIG_DIRECTORY, FALSE, NULL, 0, 0, NULL },
 	{ "worktrees.branch-prefix", CONFIG_REF, FALSE, NULL, 0, 0, "ai/" },
@@ -399,6 +410,15 @@ config_check_value(const ConfigSetting *setting, const gchar *value, gchar **why
 		case CONFIG_NUMBER:
 			return g_ascii_string_to_unsigned(value, 10, setting->min, setting->max, &number, NULL) ||
 			       config_say(why, "%s is a number from %u to %u, not '%s'", name, setting->min, setting->max, value);
+		case CONFIG_SHARE:
+		{
+			gchar *end = NULL;
+			gdouble share = g_ascii_strtod(value, &end);
+
+			/* Written the other way round, so that "nan" is refused. */
+			return (g_ascii_isdigit(value[0]) && *end == '\0' && share >= 0.0 && share <= 1.0) ||
+			       config_say(why, "%s is a share from 0 to 1 such as 0.8, not '%s'", name, value);
+		}
 		case CONFIG_WORD:
 			if (!config_is_one_of(setting->words, value))
 			{
@@ -607,7 +627,7 @@ static gboolean
 config_yaml_validate_scope(yaml_document_t *document, gint scope, const gchar *where, gchar **why)
 {
 	static const gchar *const sections[] = {
-		"ui", "updates", "notifications", "text-generation", "worktrees", "agents"
+		"ui", "updates", "notifications", "text-generation", "worktrees", "agents", "context", "checkpoints"
 	};
 	guint i;
 
@@ -2600,6 +2620,7 @@ config_edit_text(const gchar *text, const gchar *app, const ConfigChange *change
 		else if (setting->kind == CONFIG_PROVIDER && value.scalar[0] == '\0')
 			value.scalar = "none";
 		value.literal = setting->kind == CONFIG_BOOLEAN || setting->kind == CONFIG_NUMBER ||
+		                setting->kind == CONFIG_SHARE ||
 		                setting->kind == CONFIG_WORD || setting->kind == CONFIG_WORDS;
 		next = ai_yaml_edit_set(edited, (const gchar *const *)path, &value, error);
 		if (next == NULL)
@@ -3201,7 +3222,7 @@ ai_config_get_theme(AiConfig *self, const gchar *app)
  * What sending does while a turn runs: `queue` sends it as the next turn,
  * `steer` puts it into the running one where the provider takes words
  * mid-turn, `interrupt` stops the turn and sends it. `apps.@app.ui.while-busy`,
- * else `ui.while-busy`.
+ * else `ui.while-busy`, which every frontend reads.
  *
  * Returns: (transfer none): one of the three words, `queue` by default
  *
@@ -3463,4 +3484,91 @@ ai_config_get_worktree_idle_days(AiConfig *self)
 {
 	g_return_val_if_fail(AI_IS_CONFIG(self), 14);
 	return config_get_number(self, NULL, "worktrees.idle-days");
+}
+
+/**
+ * ai_config_get_suggest_prompts:
+ * @self: an #AiConfig
+ *
+ * `text-generation.suggest-prompts`: whether the model under
+ * `text-generation:` is asked for a next prompt after every turn. Choosing a
+ * model for titles does not switch this on: it is a request for each turn.
+ *
+ * Returns: %FALSE unless somebody said yes
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_get_suggest_prompts(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	return config_get_boolean(self, "text-generation.suggest-prompts");
+}
+
+/**
+ * ai_config_get_compact_at:
+ * @self: an #AiConfig
+ *
+ * `context.compact-at`, for #AiConversation:compact-at.
+ * ai_conversation_apply_config() sets it.
+ *
+ * Returns: a share of the context window from 0 to 1; 0, which is never,
+ *   unless somebody said otherwise
+ *
+ * Since: 0.32.0
+ */
+gdouble
+ai_config_get_compact_at(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), 0.0);
+	return g_ascii_strtod(config_get_text(self, NULL, "context.compact-at"), NULL);
+}
+
+/**
+ * ai_config_get_compact_idle:
+ * @self: an #AiConfig
+ *
+ * `context.compact-idle`, for #AiConversation:compact-idle.
+ *
+ * Returns: %FALSE unless somebody said yes
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_get_compact_idle(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	return config_get_boolean(self, "context.compact-idle");
+}
+
+/**
+ * ai_config_get_checkpoints_keep:
+ * @self: an #AiConfig
+ *
+ * Returns: `checkpoints.keep`, how many checkpoints each session keeps; 0
+ *   for all, 200 when nothing says
+ *
+ * Since: 0.32.0
+ */
+guint
+ai_config_get_checkpoints_keep(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), 200);
+	return config_get_number(self, NULL, "checkpoints.keep");
+}
+
+/**
+ * ai_config_get_checkpoints_keep_days:
+ * @self: an #AiConfig
+ *
+ * Returns: `checkpoints.keep-days`, after how many days a checkpoint goes; 0
+ *   for never, 30 when nothing says
+ *
+ * Since: 0.32.0
+ */
+guint
+ai_config_get_checkpoints_keep_days(AiConfig *self)
+{
+	g_return_val_if_fail(AI_IS_CONFIG(self), 30);
+	return config_get_number(self, NULL, "checkpoints.keep-days");
 }

@@ -35,6 +35,7 @@ typedef struct
 	GString      *output;
 	gboolean      cut;
 	gboolean      running;
+	gboolean      stop_on_settle;
 	gint          status;
 	gint64        started;
 	gint64        ended;
@@ -165,6 +166,25 @@ ai_tui_scripts_stop_all(void)
 		run_stop(g_ptr_array_index(runs, i));
 }
 
+guint
+ai_tui_scripts_stop_on_settle(const gchar *directory)
+{
+	guint i, n = 0;
+
+	for (i = 0; runs != NULL && i < runs->len; i++)
+	{
+		Run *run = g_ptr_array_index(runs, i);
+		gsize length = strlen(run->root);
+
+		if (!run->running || !run->stop_on_settle || strncmp(directory, run->root, length) != 0 ||
+		    (directory[length] != '\0' && directory[length] != '/'))
+			continue;
+		run_stop(run);
+		n++;
+	}
+	return n;
+}
+
 void
 ai_tui_scripts_forget(void)
 {
@@ -275,11 +295,11 @@ build_script(ScriptsPage *self, AiProjectScript *script)
 		ai_tui_field(self, "In", AI_STYLE_TOOL_TARGET, ai_project_script_get_directory(script) != NULL
 		             ? ai_project_script_get_directory(script) : "the top of the repository");
 		if (ai_project_script_get_run_on_worktree_create(script))
-			ai_tui_note(self, AI_STYLE_DIM, "Meant to run in every new worktree.");
+			ai_tui_note(self, AI_STYLE_DIM, "Runs by itself in every new worktree, once it is allowed.");
 		if (ai_project_script_get_run_on_settle(script))
-			ai_tui_note(self, AI_STYLE_DIM, "Meant to run when a session is settled.");
+			ai_tui_note(self, AI_STYLE_DIM, "Runs by itself when a session is settled, once it is allowed.");
 		if (ai_project_script_get_stop_on_settle(script))
-			ai_tui_note(self, AI_STYLE_DIM, "Meant to be stopped when a session is settled.");
+			ai_tui_note(self, AI_STYLE_DIM, "Is stopped when the session is settled, if it was started from here.");
 		ai_tui_details_end(self);
 		self->base.table = table;
 	}
@@ -391,6 +411,7 @@ on_spawned(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
 		return;
 	}
 	run = run_new(ai_project_file_get_root(job->object), ai_project_script_get_name(job->other), command, *result);
+	run->stop_on_settle = ai_project_script_get_stop_on_settle(job->other);
 	if (servers != NULL && g_subprocess_get_identifier(*result) != NULL)
 		ai_dev_servers_add_process(servers, (gint)g_ascii_strtoll(g_subprocess_get_identifier(*result), NULL, 10));
 	key = g_strdup_printf("run %u", run->id);

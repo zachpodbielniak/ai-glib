@@ -93,7 +93,7 @@ g_list_free_full(hits, g_object_unref);
 | =ai_thread_store_list()= (=_async=) |  | Every thread, in the order of =ai_thread_compare()=, without their conversations |
 | =ai_thread_store_load()= (=_async=) | =id= | Reads a thread with its conversation |
 | =ai_thread_store_prune()= | =older_than_us= | Empties the trash of threads removed before =older_than_us=, for good, and deletes images no thread names any more |
-| =ai_thread_store_remove()= (=_async=) | =id= | Moves a thread to the store's trash, from where =ai_thread_store_restore()= brings it back until =ai_thread_store_prune()= empties it |
+| =ai_thread_store_remove()= (=_async=) | =id= | Moves a thread to the store's trash, from where =ai_thread_store_restore()= brings it back until =ai_thread_store_prune()= empties it, and deletes its checkpoints |
 | =ai_thread_store_restore()= | =id= | Takes a thread back out of the trash |
 | =ai_thread_store_save()= (=_async=) | =thread= | Writes what has changed |
 | =ai_thread_store_watch()= |  | Starts emitting =AiThreadStore::thread-changed= when a thread is written or removed, by this process or another |

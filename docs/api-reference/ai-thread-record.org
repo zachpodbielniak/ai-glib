@@ -37,7 +37,7 @@ if (asked != NULL)
 | =ai_thread_answer_words()= | =interaction=, =words=, =because= | Answers =interaction= with words. =allow=, =allow-session=, =always= and =deny= for a permission or a plan; one word for each question, with commas between several values; NAME=VALUE for each field of a form, or the form as one JSON object. =deny= declines any of them |
 | =ai_thread_claim()= | =store=, =id=, =wait_ms= | Takes the lock that says this process runs the thread's turns |
 | =ai_thread_configure()= | =store=, =id=, =name=, =value=, =now_us= | Changes one setting: at once when the thread is idle, and through its inbox when it is running, from its next message on |
-| =ai_thread_create_worktree()= | =record= | Gives the thread a worktree of its own (=AiWorktrees=) on a new branch from the current commit, and moves the record's directory to the same place inside it |
+| =ai_thread_create_worktree()= | =record= | Gives the thread a worktree of its own (=AiWorktrees=) on a new branch from the current commit, and moves the record's directory to the same place inside it. The project's approved scripts prepare it; =worktree-note= says what is missing |
 | =ai_thread_dup_holder()= | =store=, =id= | The program that has the thread open and runs its turns itself, such as =ai-gui= |
 | =ai_thread_find_program()= |  | The =ai= program that runs a thread: this process when it is =ai=, the =ai= installed beside it (so a build tree's ai-tui uses that tree's =ai=), or the one on =PATH= |
 | =ai_thread_is_running()= | =store=, =id= | whether a process holds the thread's claim |
@@ -51,7 +51,7 @@ if (asked != NULL)
 | =ai_thread_wait()= | =store=, =id=, =timeout_ms= | Waits until the thread has nothing left to do, or needs a person |
 
 ** AiThreadRecord
-- Properties: =allow-network=, =asked-us=, =branch=, =cost-micros=, =created-us= (read), =detail=, =directory=, =external-input=, =max-cost-micros=, =max-duration-us=, =max-turns=, =max-wait-us=, =model=, =permission=, =permission-note=, =pid=, =project=, =provider=, =question-id=, =resume-at-reset=, =resume-us=, =schedule-id=, =session-cost-micros=, =session-id=, =settled=, =steps=, =title=, =updated-us= (read), =waiting-input=, =waiting-kind=, =waiting-text=, =waiting-tool=, =work-session-id=, =worked-us=, =worktree=
+- Properties: =allow-network=, =asked-us=, =branch=, =cost-micros=, =created-us= (read), =detail=, =directory=, =external-input=, =max-cost-micros=, =max-duration-us=, =max-turns=, =max-wait-us=, =model=, =permission=, =permission-note=, =pid=, =project=, =provider=, =question-id=, =resume-at-reset=, =resume-us=, =schedule-id=, =session-cost-micros=, =session-id=, =settled=, =steps=, =title=, =updated-us= (read), =waiting-input=, =waiting-kind=, =waiting-text=, =waiting-tool=, =work-session-id=, =worked-us=, =worktree=, =worktree-note=
 - Read with =ai_thread_record_get_id()=, =ai_thread_record_get_n_messages()=, =ai_thread_record_get_reply()=, =ai_thread_record_get_thread()=
 
 | Function | Takes | What it does |

@@ -20,8 +20,11 @@
 #include "ai-gui-conversation.h"
 #include "ai-gui-hub.h"
 #include "ai-gui-hooks.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-interaction.h"
 #include "ai-gui-panel.h"
+#include "ai-gui-panel-model.h"
+#include "ai-gui-util.h"
 #include "ai-gui-voice.h"
 #include "ai-gui-window-private.h"
 
@@ -438,8 +441,8 @@ ACTION(act_steer)
 	if (argument != NULL)
 		ai_gui_composer_steer(composer, argument);
 	else
-		/* Into this turn, whatever Enter does. */
-		ai_gui_composer_send(composer, !ai_gui_composer_get_prefer_steer());
+		/* Into this turn where somebody takes words, whatever Enter does. */
+		ai_gui_composer_send_into_turn(composer);
 }
 
 ACTION(act_stash)
@@ -825,10 +828,157 @@ on_health(GObject *source, GAsyncResult *result, gpointer user_data)
 	adw_dialog_present(dialog, GTK_WIDGET(window));
 }
 
+/* ---- an ACP agent's own sign-in, in a terminal ---- */
+
+typedef struct
+{
+	AiGuiWindow *window;
+	gchar      **argv;
+	gchar      **env;        /* all of it: it can hold keys, and is not shown */
+	gchar      **added;      /* what the agent asks for, which is */
+} SignIn;
+
+static void
+sign_in_free(gpointer data, GClosure *closure)
+{
+	SignIn *job = data;
+
+	g_object_unref(job->window);
+	g_strfreev(job->argv);
+	g_strfreev(job->env);
+	g_strfreev(job->added);
+	g_free(job);
+}
+
+static void
+on_sign_in_answer(AdwAlertDialog *dialog, const gchar *response, gpointer user_data)
+{
+	SignIn *job = user_data;
+
+	if (g_str_equal(response, "run"))
+		ai_gui_terminal_run(job->window, (const gchar * const *)job->argv, (const gchar * const *)job->env);
+	else if (g_str_equal(response, "copy"))
+	{
+		g_autofree gchar *line = ai_gui_command_line((const gchar * const *)job->argv, (const gchar * const *)job->added);
+
+		gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(job->window)), line);
+		ai_gui_window_toast(job->window, "%s", _("Copied. Run it in a terminal, then send the message again."));
+	}
+}
+
+/* Of @env, what neither this process nor the person's settings have. */
+static gchar **
+sign_in_added(AiAcpClient *client, const gchar * const *env)
+{
+	const gchar * const *given = ai_cli_client_get_base_environ(AI_CLI_CLIENT(client));
+	g_auto(GStrv) base = given != NULL ? g_strdupv((gchar **)given) : g_get_environ();
+	GHashTable *set = ai_cli_client_get_environment(AI_CLI_CLIENT(client));
+	GPtrArray *added = g_ptr_array_new();
+	guint i;
+
+	for (i = 0; env[i] != NULL; i++)
+	{
+		const gchar *value = strchr(env[i], '=');
+		g_autofree gchar *name = value != NULL ? g_strndup(env[i], (gsize)(value - env[i])) : NULL;
+
+		if (name != NULL && g_strcmp0(value + 1, g_environ_getenv(base, name)) != 0 &&
+		    (set == NULL || g_strcmp0(value + 1, g_hash_table_lookup(set, name)) != 0))
+			g_ptr_array_add(added, g_strdup(env[i]));
+	}
+	g_ptr_array_add(added, NULL);
+	return (gchar **)g_ptr_array_free(added, FALSE);
+}
+
+/* The command is named first, whole.  The agent chose its words, and it is
+ * the program that is configured, not one that it names. */
+static void
+sign_in_ask(AiGuiWindow *window, AiAcpClient *client, guint which)
+{
+	SignIn *job;
+	AdwDialog *dialog;
+	GtkWidget *label;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *shown = NULL;
+	g_auto(GStrv) argv = NULL;
+	g_auto(GStrv) env = NULL;
+
+	if (!ai_acp_client_get_terminal_login(client, which, &name, &argv, &env))
+		return;
+	job = g_new0(SignIn, 1);
+	job->window = g_object_ref(window);
+	job->argv = g_steal_pointer(&argv);
+	job->env = g_steal_pointer(&env);
+	job->added = sign_in_added(client, (const gchar * const *)job->env);
+	line = ai_gui_command_line((const gchar * const *)job->argv, (const gchar * const *)job->added);
+	shown = ai_gui_plain_text(line);
+	title = ai_gui_plain_line(name);
+	dialog = adw_alert_dialog_new(title, ai_gui_terminal_is_built()
+		? _("This is run in a terminal here, where you answer what it asks:") : _("Run this in a terminal, then send the message again:"));
+	label = gtk_label_new(shown);
+	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	gtk_widget_set_focusable(label, FALSE);
+	gtk_widget_add_css_class(label, "ai-command");
+	gtk_widget_add_css_class(label, "ai-monospace");
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), label);
+	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", _("Cancel"));
+	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "copy", _("Copy it"));
+	if (ai_gui_terminal_is_built())
+		adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "run", _("Run it here"));
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "close");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "close");
+	g_signal_connect_data(dialog, "response", G_CALLBACK(on_sign_in_answer), job, sign_in_free, 0);
+	adw_dialog_present(dialog, GTK_WIDGET(window));
+}
+
+static void
+on_sign_in_chosen(const gchar *value, const AiCandidate *candidate, gpointer window)
+{
+	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
+	GObject *provider = session != NULL ? ai_gui_session_get_provider(session) : NULL;
+
+	if (candidate != NULL && provider != NULL && AI_IS_ACP_CLIENT(provider))
+		sign_in_ask(AI_GUI_WINDOW(window), AI_ACP_CLIENT(provider),
+			(guint)g_ascii_strtoull(ai_candidate_get_value(candidate), NULL, 10));
+}
+
+/* FALSE: this provider has no such program. */
+static gboolean
+sign_in_terminal(gpointer window, GObject *provider)
+{
+	GList *ways = NULL;
+	guint n = 0;
+	gchar *name = NULL;
+
+	if (provider == NULL || !AI_IS_ACP_CLIENT(provider))
+		return FALSE;
+	while (n < 32 && ai_acp_client_get_terminal_login(AI_ACP_CLIENT(provider), n, &name, NULL, NULL))
+	{
+		g_autofree gchar *value = g_strdup_printf("%u", n);
+		g_autofree gchar *title = ai_gui_plain_line(name);
+
+		ways = g_list_append(ways, ai_candidate_new(AI_CANDIDATE_PLAIN, title, NULL, value));
+		g_clear_pointer(&name, g_free);
+		n++;
+	}
+	if (n == 1)
+		sign_in_ask(AI_GUI_WINDOW(window), AI_ACP_CLIENT(provider), 0);
+	else if (n > 1)
+		ai_minibuffer_read(ai_gui_window_get_minibuffer(AI_GUI_WINDOW(window)), "sign-in", _("Sign in how:"), NULL, ways, TRUE,
+			on_sign_in_chosen, window, NULL);
+	g_list_free_full(ways, (GDestroyNotify)ai_candidate_free);
+	return n > 0;
+}
+
 ACTION(act_sign_in)
 {
 	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
 
+	if (session != NULL && sign_in_terminal(window, ai_gui_session_get_provider(session)))
+		return;
 	if (session != NULL)
 		ai_provider_health_check_async(ai_gui_session_get_provider(session), 8000, NULL, on_health, g_object_ref(window));
 }

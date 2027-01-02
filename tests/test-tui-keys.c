@@ -255,7 +255,7 @@ test_preview(void)
 static void
 test_list_keys(void)
 {
-	static const gchar * const ABSENT[] = { "attach-window-capture", "copy-prompt-link", NULL };
+	static const gchar * const ABSENT[] = { "attach-window-capture", NULL };
 	static const gchar * const PROFILES[] = { "none", "doom", "emacs", "vim" };
 	g_auto(GStrv) names = ai_action_list_names();
 	guint i, j;

@@ -26,6 +26,7 @@ AiWorktreeIsolation *ai_worktree_isolation_new(const gchar *directory, const gch
 
 AiWorktrees         *ai_worktree_isolation_get_worktrees(AiWorktreeIsolation *self);
 AiWorktree          *ai_worktree_isolation_ref_worktree(AiWorktreeIsolation *self, const gchar *agent_id);
+gchar               *ai_worktree_isolation_dup_setup_notice(AiWorktreeIsolation *self, const gchar *agent_id);
 gchar               *ai_worktree_isolation_dup_kept_reason(AiWorktreeIsolation *self, const gchar *agent_id);
 
 G_END_DECLS

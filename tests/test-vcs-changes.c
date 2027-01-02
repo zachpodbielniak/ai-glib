@@ -83,6 +83,95 @@ test_states(VcsFixture *f, gconstpointer data)
 	g_assert_cmpstr(index, ==, "");
 }
 
+/* Exactly the files that were named, each as it is listed, and all of it in
+ * a checkpoint that brings them back. */
+static void
+test_discard(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiGitChanges) changes = ai_git_changes_new(f->repo);
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) kept = NULL;
+	g_autoptr(AiCheckpointPlan) plan = NULL;
+	g_autoptr(AiCheckpointPlan) done = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *one = NULL;
+	GList *list;
+	GList *l;
+	GList *chosen = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	one = vcs_read(f->repo, "one.txt");
+	vcs_write(f->repo, "one.txt", "staged\n");
+	vcs_write(f->repo, "staged-new.txt", "new\n");
+	vcs_git(f->repo, "add", "one.txt", "staged-new.txt");
+	vcs_write(f->repo, "one.txt", "and more\n");
+	vcs_write(f->repo, "*.txt", "a star\n");
+	vcs_write(f->repo, "other.txt", "stays\n");
+	vcs_remove(f->repo, "dir/two.txt");
+
+	/* what is not staged goes back to what is */
+	list = ai_git_changes_list(changes, NULL, &error);
+	g_assert_no_error(error);
+	for (l = list; l != NULL; l = l->next)
+		if (!ai_git_change_get_staged(l->data) && g_strcmp0(ai_git_change_get_path(l->data), "one.txt") == 0)
+			chosen = g_list_append(chosen, l->data);
+	kept = ai_git_changes_discard(changes, chosen, "s1", NULL, &error);
+	g_assert_no_error(error);
+	vcs_assert_file(f->repo, "one.txt", "staged\n");
+	vcs_assert_file(f->repo, "*.txt", "a star\n");
+	g_assert_cmpstr(ai_checkpoint_get_label(kept), ==, "Before discarding one.txt");
+	g_clear_object(&kept);
+	g_clear_pointer(&chosen, g_list_free);
+	g_list_free_full(list, g_object_unref);
+
+	/* staged ones to the commit, an untracked one is deleted: and no other */
+	list = ai_git_changes_list(changes, NULL, &error);
+	for (l = list; l != NULL; l = l->next)
+		if (g_strcmp0(ai_git_change_get_path(l->data), "other.txt") != 0)
+			chosen = g_list_append(chosen, l->data);
+	kept = ai_git_changes_discard(changes, chosen, "s1", NULL, &error);
+	g_assert_no_error(error);
+	assert_listing(changes, "untracked other.txt\n");
+	vcs_assert_file(f->repo, "one.txt", one);
+	g_assert_false(vcs_exists(f->repo, "staged-new.txt"));
+	g_assert_false(vcs_exists(f->repo, "*.txt"));
+	g_assert_true(vcs_exists(f->repo, "dir/two.txt"));
+	g_list_free(chosen);
+	g_list_free_full(list, g_object_unref);
+
+	plan = ai_checkpoint_store_plan_restore(store, kept, NULL, &error);
+	g_assert_no_error(error);
+	done = ai_checkpoint_store_restore(store, plan, AI_CHECKPOINT_RESTORE_NONE, NULL, &error);
+	g_assert_no_error(error);
+	vcs_assert_file(f->repo, "one.txt", "staged\n");
+	vcs_assert_file(f->repo, "staged-new.txt", "new\n");
+	vcs_assert_file(f->repo, "*.txt", "a star\n");
+	g_assert_false(vcs_exists(f->repo, "dir/two.txt"));
+}
+
+/* No copy, no discarding. */
+static void
+test_discard_too_large(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiGitChanges) changes = ai_git_changes_new(f->repo);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = g_build_filename(f->repo, "big.bin", NULL);
+	GList *list;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_write(f->repo, "big.bin", "x");
+	g_assert_cmpint(truncate(path, 40 * 1024 * 1024), ==, 0);
+	list = ai_git_changes_list(changes, NULL, &error);
+	g_assert_cmpuint(g_list_length(list), ==, 1);
+	g_assert_null(ai_git_changes_discard(changes, list, "s1", NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+	g_assert_nonnull(strstr(error->message, "big.bin"));
+	g_assert_true(vcs_exists(f->repo, "big.bin"));
+	g_list_free_full(list, g_object_unref);
+}
+
 static void
 test_conflict(VcsFixture *f, gconstpointer data)
 {
@@ -234,6 +323,8 @@ main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 	ADD("states", test_states);
+	ADD("discard", test_discard);
+	ADD("discard-too-large", test_discard_too_large);
 	ADD("conflict", test_conflict);
 	ADD("diff", test_diff);
 	ADD("async", test_async);

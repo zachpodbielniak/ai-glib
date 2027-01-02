@@ -22,6 +22,7 @@
 #include "ai-gui-rail.h"
 #include "ai-gui-setup.h"
 #include "ai-gui-smoke.h"
+#include "ai-gui-project.h"
 #include "ai-gui-style.h"
 #include "ai-gui-uri.h"
 #include "ai-gui-voice.h"
@@ -866,6 +867,52 @@ ai_gui_window_new_session(AiGuiWindow *self, const gchar *directory, const gchar
 	return session;
 }
 
+AiGuiSession *
+ai_gui_window_find_native(AiGuiWindow *self, const gchar *provider, const gchar *native_id)
+{
+	AiGuiSessionStore *store;
+	guint i;
+
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), NULL);
+
+	store = ai_gui_hub_get_store(self->hub);
+	for (i = 0; native_id != NULL && i < ai_gui_session_store_get_n_sessions(store); i++)
+	{
+		AiGuiSession *session = ai_gui_session_store_get(store, i);
+
+		if (g_strcmp0(ai_gui_session_get_field(session, "native-session-id"), native_id) == 0 &&
+			g_strcmp0(ai_gui_session_get_provider_id(session), provider) == 0)
+			return session;
+	}
+	return NULL;
+}
+
+void
+ai_gui_window_adopt_thread(AiGuiWindow *self, AiThread *thread, gboolean show)
+{
+	g_autoptr(AiGuiOptions) options = NULL;
+	g_autoptr(AiGuiSession) session = NULL;
+
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+	g_return_if_fail(AI_IS_THREAD(thread));
+
+	options = ai_gui_options_new_conversation(ai_gui_hub_get_options(self->hub));
+	ai_thread_mark_seen(thread, g_get_real_time());
+	session = ai_gui_session_new_for_thread(thread, options);
+	ai_gui_session_store_add(ai_gui_hub_get_store(self->hub), session);
+	ai_gui_session_store_save(ai_gui_hub_get_store(self->hub), session);
+	if (show)
+		ai_gui_window_show_session(self, session, TRUE);
+}
+
+void
+ai_gui_window_go_to_session(AiGuiWindow *self, AiGuiSession *session)
+{
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+
+	ai_gui_window_show_session(self, session, TRUE);
+}
+
 void
 ai_gui_window_focus_pane(AiGuiWindow *self, AiGuiPane *pane)
 {
@@ -1533,7 +1580,11 @@ move_session(AiGuiWindow *self, const gchar *id, const gchar *key)
 	}
 	if (g_str_equal(key, "settled") || g_str_equal(key, "archived"))
 	{
+	{
 		ai_gui_session_set_lifecycle(session, g_str_equal(key, "settled") ? AI_THREAD_SETTLED : AI_THREAD_ARCHIVED, 0);
+		if (g_str_equal(key, "settled"))
+			ai_gui_project_settled(self, session);
+	}
 		return;
 	}
 	if (!g_path_is_absolute(key))
@@ -2346,18 +2397,16 @@ to_normal_state(gpointer keys, gpointer user_data)
 static void
 apply_talking(AiGuiHub *hub, gpointer user_data)
 {
+	AiGuiWindow *self = user_data;
 	const AiGuiSettings *settings = ai_gui_hub_get_settings(hub);
-	AiGuiSessionStore *store = ai_gui_hub_get_store(hub);
-	guint i;
 
-	ai_gui_composer_set_prefer_steer(settings->prefer_steer);
+	ai_gui_composer_set_while_busy(ai_config_get_while_busy(ai_gui_hub_get_config(hub), "ai-gui"));
 	ai_gui_voice_set_devices(settings->voice_input, settings->voice_output);
-	for (i = 0; i < ai_gui_session_store_get_n_sessions(store); i++)
+	/* Colours are in the labels: what is on screen is drawn again. */
+	if (self->semantic_colours != settings->semantic_colours)
 	{
-		AiGuiSession *session = ai_gui_session_store_get(store, i);
-
-		if (ai_gui_session_get_open(session))
-			g_object_set(ai_gui_session_get_conversation(session), "suggest-prompts", settings->suggest_prompts, NULL);
+		self->semantic_colours = settings->semantic_colours;
+		on_appearance_changed(self);
 	}
 }
 
@@ -2419,6 +2468,7 @@ build_window(AiGuiWindow *self)
 	g_signal_connect_object(self->hub, "config-changed", G_CALLBACK(on_config_changed), self, 0);
 	g_signal_connect_object(self->hub, "attention", G_CALLBACK(on_attention), self, 0);
 	g_signal_connect_object(self->hub, "settings-changed", G_CALLBACK(apply_talking), self, 0);
+	g_signal_connect_object(self->hub, "config-changed", G_CALLBACK(apply_talking), self, 0);
 	apply_talking(self->hub, self);
 	g_signal_connect_object(self->hub, "open-session", G_CALLBACK(on_open_session), self, 0);
 	ai_gui_style_add_changed(on_appearance_changed, self);

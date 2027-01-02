@@ -380,11 +380,20 @@ on_start_clicked(GtkButton *button, gpointer user_data)
 	g_autoptr(GString) text = g_string_new(NULL);
 	g_autofree gchar *verb = g_strdup_printf(ngettext_gui("Start %u run", "Start %u runs", self->targets->len), self->targets->len);
 	guint i;
+	guint away = 0;
 
 	for (i = 0; i < self->targets->len; i++)
-		g_string_append_printf(text, "%s\n", (const gchar *)g_ptr_array_index(self->targets, i));
+	{
+		g_autofree gchar *where = ai_gui_agents_dup_where(g_ptr_array_index(self->targets, i));
+		g_autofree gchar *machine = ai_gui_agents_dup_machine(g_ptr_array_index(self->targets, i));
+
+		away += machine != NULL;
+		g_string_append_printf(text, "%s\n", where);
+	}
 	g_string_append(text, self->isolate ? _("\nEach works in a worktree of its own; your files are not touched.\nWhat you have not committed they do not see.\n\n")
 	                : _("\nAll of them work in your folder at the same time.\n\n"));
+	if (away > 0)
+		g_string_append(text, _("One on another machine works in that machine's files, with its login and permissions, and the prompt is sent there.\n\n"));
 	g_string_append(text, self->prompt);
 	ai_gui_kit_confirm(self->kit, title, text->str, verb, FALSE, on_start, NULL, NULL);
 }
@@ -406,7 +415,11 @@ compose(Fanout *self)
 	                   G_CALLBACK(on_write_clicked), self);
 	card = ai_gui_card_new(page, _("Models"));
 	for (i = 0; i < self->targets->len; i++)
-		ai_gui_card_text(card, g_ptr_array_index(self->targets, i), TRUE, FALSE);
+	{
+		g_autofree gchar *where = ai_gui_agents_dup_where(g_ptr_array_index(self->targets, i));
+
+		ai_gui_card_text(card, where, TRUE, FALSE);
+	}
 	ai_gui_card_button(card, self->targets->len > 0 ? _("Choose others") : _("Choose them"), "list-add-symbolic", G_CALLBACK(on_choose_clicked), self);
 	card = ai_gui_card_new(page, _("Where they work"));
 	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);

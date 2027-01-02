@@ -540,6 +540,57 @@ test_diff_halves_are_tagged_apart(void)
 		==, AI_STYLE_REMOVED);
 }
 
+static AiStyleTag
+tag_of_text(AiRenderedText *rendered, const gchar *needle, guint offset)
+{
+	const gchar *at = strstr(ai_rendered_text_get_text(rendered), needle);
+
+	g_assert_nonnull(at);
+	return ai_rendered_text_get_tag_at(rendered, (guint)(at - ai_rendered_text_get_text(rendered)) + offset);
+}
+
+/* Inside a changed line, the words that changed: in an edit, in a patch, and
+ * not where nearly everything did. */
+static void
+test_changed_words_are_tagged(void)
+{
+	static const gchar *const inputs[] = {
+		"{\"file_path\": \"a.c\", \"old_string\": \"keep\\nreturn old_name(x, 1);\","
+		" \"new_string\": \"keep\\nreturn new_name(x, 1);\"}",
+		"{\"file_path\": \"a.c\", \"patch\": \"@@ -1,2 +1,2 @@\\n keep\\n-return old_name(x, 1);\\n+return new_name(x, 1);\"}"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(inputs); i++)
+	{
+		g_autoptr(AiViewBlock) block = ai_view_tool_block_new();
+		g_autoptr(AiRenderedText) rendered = NULL;
+
+		add_ok(AI_VIEW_TOOL_BLOCK(block), "t1", "Edit", inputs[i]);
+		g_object_set(block, "show-previews", TRUE, NULL);
+		ai_view_block_set_expanded(block, TRUE);
+		rendered = ai_view_block_render(block, 0);
+		g_assert_cmpint(tag_of_text(rendered, "old_name(x", 0), ==, AI_STYLE_REMOVED_WORD);
+		g_assert_cmpint(tag_of_text(rendered, "old_name(x", 7), ==, AI_STYLE_REMOVED_WORD);
+		g_assert_cmpint(tag_of_text(rendered, "old_name(x", 8), ==, AI_STYLE_DEFAULT);
+		g_assert_cmpint(tag_of_text(rendered, "new_name(x", 0), ==, AI_STYLE_ADDED_WORD);
+		g_assert_cmpint(tag_of_text(rendered, "return new_name", 0), ==, AI_STYLE_SYNTAX_KEYWORD);
+		g_assert_cmpint(tag_of_text(rendered, "keep", 0), ==, AI_STYLE_DEFAULT);
+	}
+	{
+		g_autoptr(AiViewBlock) block = ai_view_tool_block_new();
+		g_autoptr(AiRenderedText) rendered = NULL;
+
+		add_ok(AI_VIEW_TOOL_BLOCK(block), "t1", "Edit",
+			"{\"file_path\": \"a.c\", \"old_string\": \"alpha beta gamma\", \"new_string\": \"one two three\"}");
+		g_object_set(block, "show-previews", TRUE, NULL);
+		ai_view_block_set_expanded(block, TRUE);
+		rendered = ai_view_block_render(block, 0);
+		g_assert_cmpint(tag_of_text(rendered, "alpha", 0), ==, AI_STYLE_DEFAULT);
+		g_assert_cmpint(tag_of_text(rendered, "one two", 0), ==, AI_STYLE_DEFAULT);
+	}
+}
+
 /* ----------------------------------------------------------------
  * Call bookkeeping
  * ---------------------------------------------------------------- */
@@ -690,14 +741,15 @@ test_preview_diff_syntax(void)
 	g_autoptr(AiRenderedText) rendered = NULL;
 	g_autofree gchar *legacy = NULL;
 	const gchar *text;
-	const gchar *needles[] = { "static", "gint", "answer(", "/* note */", "\"hi\"", "42" };
+	const gchar *needles[] = { "static", "gint", "answer(", "/* note */", "\"hi\"", "1234", "41 +", "42 +" };
 	AiStyleTag tags[] = { AI_STYLE_SYNTAX_KEYWORD, AI_STYLE_SYNTAX_TYPE, AI_STYLE_SYNTAX_FUNCTION,
-		AI_STYLE_SYNTAX_COMMENT, AI_STYLE_SYNTAX_STRING, AI_STYLE_SYNTAX_NUMBER };
+		AI_STYLE_SYNTAX_COMMENT, AI_STYLE_SYNTAX_STRING, AI_STYLE_SYNTAX_NUMBER,
+		AI_STYLE_REMOVED_WORD, AI_STYLE_ADDED_WORD };
 	guint i;
 
 	add_ok(AI_VIEW_TOOL_BLOCK(block), "edit", "Edit",
-		"{\"file_path\":\"answer.c\",\"old_string\":\"static gint answer(void) { /* note */ const char *s = \\\"hi\\\"; return 41; }\\n\","
-		"\"new_string\":\"static gint answer(void) { /* note */ const char *s = \\\"hi\\\"; return 42; }\\n\"}");
+		"{\"file_path\":\"answer.c\",\"old_string\":\"static gint answer(void) { /* note */ const char *s = \\\"hi\\\"; return 41 + 1234; }\\n\","
+		"\"new_string\":\"static gint answer(void) { /* note */ const char *s = \\\"hi\\\"; return 42 + 1234; }\\n\"}");
 	legacy = ai_view_block_render_text(block, 0);
 	g_assert_null(strchr(legacy, '\n'));
 	g_object_set(block, "show-previews", TRUE, NULL);
@@ -970,6 +1022,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/tool-block/verb-target-tags",
 	                test_verb_and_target_are_tagged_apart);
 	g_test_add_func("/ai-glib/tool-block/diff-tags", test_diff_halves_are_tagged_apart);
+	g_test_add_func("/ai-glib/tool-block/word-tags", test_changed_words_are_tagged);
 
 	g_test_add_func("/ai-glib/tool-block/repeat-start", test_repeat_start_updates_not_duplicates);
 	g_test_add_func("/ai-glib/tool-block/no-id-no-merge",

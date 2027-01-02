@@ -12,6 +12,8 @@
  */
 
 #include "vcs/ai-issue-private.h"
+#include "vcs/ai-jira-tracker.h"
+#include "vcs/ai-linear-tracker.h"
 #include "vcs/ai-vcs-private.h"
 
 #include "core/ai-http-redirect-private.h"
@@ -363,6 +365,72 @@ ai_issue_link_is_gone(const gchar *text, GError **error)
 	return TRUE;
 }
 
+/* Linear's host is its own; every other /browse/ is somebody's Jira. */
+static gboolean
+link_is_linear(GUri *uri)
+{
+	return g_ascii_strcasecmp(g_uri_get_host(uri), "linear.app") == 0;
+}
+
+gchar *
+ai_issue_link_dup_key(const gchar *url)
+{
+	static GRegex *jira = NULL;
+	static GRegex *linear = NULL;
+	static gsize once = 0;
+	g_autoptr(GUri) uri = url != NULL ? g_uri_parse(url, G_URI_FLAGS_NONE, NULL) : NULL;
+	g_autoptr(GMatchInfo) match = NULL;
+
+	if (g_once_init_enter(&once))
+	{
+		jira = g_regex_new("^(?:/[^/]+)*/browse/([A-Za-z][A-Za-z0-9_]*-[1-9][0-9]*)/?$", G_REGEX_DOLLAR_ENDONLY, 0, NULL);
+		linear = g_regex_new("^/[^/]+/issue/([A-Za-z][A-Za-z0-9]*-[1-9][0-9]*)(?:/[^/]*)?$", G_REGEX_DOLLAR_ENDONLY, 0, NULL);
+		g_once_init_leave(&once, 1);
+	}
+	if (uri == NULL || g_uri_get_host(uri) == NULL ||
+	    !g_regex_match(link_is_linear(uri) ? linear : jira, g_uri_get_path(uri), 0, &match))
+		return NULL;
+	return g_match_info_fetch(match, 1);
+}
+
+AiIssue *
+ai_issue_link_read(const gchar *url, GCancellable *cancellable, GError **error)
+{
+	g_autofree gchar *key = ai_issue_link_dup_key(url);
+	g_autoptr(GUri) uri = key != NULL ? g_uri_parse(url, G_URI_FLAGS_NONE, NULL) : NULL;
+	g_autoptr(GObject) tracker = NULL;
+	const gchar *missing = NULL;
+
+	if (key == NULL)
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "This is not the address of a Jira or Linear issue");
+		return NULL;
+	}
+	if (link_is_linear(uri))
+	{
+		if (g_getenv("LINEAR_API_KEY") == NULL)
+			missing = "Connector unavailable: Linear needs LINEAR_API_KEY";
+		tracker = G_OBJECT(ai_linear_tracker_new(NULL, NULL));
+	}
+	else
+	{
+		g_autofree gchar *base = ai_issue_base_url(g_getenv("JIRA_URL"), NULL);
+		g_autofree gchar *site = base != NULL ? g_strconcat(base, "/browse/", NULL) : NULL;
+
+		if (site == NULL)
+			missing = "Connector unavailable: Jira needs JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN";
+		else if (g_ascii_strncasecmp(url, site, strlen(site)) != 0)
+			missing = "Connector unavailable: JIRA_URL is another site than this issue's";
+		tracker = G_OBJECT(ai_jira_tracker_new(NULL, NULL, NULL));
+	}
+	if (missing != NULL)
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, missing);
+		return NULL;
+	}
+	return ai_issue_tracker_get(AI_ISSUE_TRACKER(tracker), key, cancellable, error);
+}
+
 JsonObject *
 ai_issue_object(JsonNode *node)
 {
@@ -607,7 +675,8 @@ ai_issue_tracker_get(AiIssueTracker *self, const gchar *key, GCancellable *cance
 /**
  * ai_issue_tracker_search:
  * @self: a tracker
- * @query: what to look for: JQL for Jira, words elsewhere
+ * @query: (nullable): what to look for: words, or JQL for Jira; %NULL for
+ *   the open issues of whoever the credential belongs to
  * @limit: how many at most; 0 for 50
  * @cancellable: (nullable): cancellation
  * @error: return location for an error
@@ -625,9 +694,9 @@ ai_issue_tracker_search(AiIssueTracker *self, const gchar *query, guint limit, G
 
 	g_return_val_if_fail(AI_IS_ISSUE_TRACKER(self), NULL);
 	iface = AI_ISSUE_TRACKER_GET_IFACE(self);
-	if (!needs(query, "What to look for", error) || (iface->search == NULL && !unsupported(error)))
+	if (iface->search == NULL && !unsupported(error))
 		return NULL;
-	return iface->search(self, query, limit == 0 ? 50 : MIN(limit, 100), cancellable, error);
+	return iface->search(self, query != NULL && *query != '\0' ? query : NULL, limit == 0 ? 50 : MIN(limit, 100), cancellable, error);
 }
 
 /**
@@ -775,7 +844,7 @@ do_search(gpointer source, gpointer data, GCancellable *cancellable, GError **er
 /**
  * ai_issue_tracker_search_async:
  * @self: a tracker
- * @query: what to look for
+ * @query: (nullable): what to look for, as in ai_issue_tracker_search()
  * @limit: how many at most; 0 for 50
  * @cancellable: (nullable): cancellation
  * @callback: (scope async): called when done

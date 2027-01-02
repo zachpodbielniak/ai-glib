@@ -520,6 +520,12 @@ test_render_unified(void)
 	g_assert_cmpint(line_kind, ==, AI_DIFF_LINE_ADDED);
 	g_assert_cmpuint(length, ==, 1);
 	g_assert_cmpint(ai_rendered_text_get_text(text)[start], ==, '2');
+	/* A frontend with nothing but tags sees them too. */
+	g_assert_cmpint(ai_rendered_text_get_tag_at(text, start), ==, AI_STYLE_ADDED_WORD);
+	g_assert_cmpint(ai_rendered_text_get_tag_at(text, start - 1), ==, AI_STYLE_ADDED);
+	g_assert_cmpint(ai_rendered_text_get_tag_at(text, start + 1), ==, AI_STYLE_ADDED);
+	g_assert_true(ai_diff_rendering_get_emphasis(drawn, 0, &start, &length, NULL));
+	g_assert_cmpint(ai_rendered_text_get_tag_at(text, start), ==, AI_STYLE_REMOVED_WORD);
 	/* Spans are sorted, whole characters, and never overlap. */
 	for (i = 0; i < ai_rendered_text_get_n_spans(text); i++)
 	{
