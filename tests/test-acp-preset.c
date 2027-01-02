@@ -426,6 +426,67 @@ test_registry_fetch(void)
 	tserver_free(server);
 }
 
+/* What a person added is there in the next program, main() having written the
+ * file before anything looked; a bad entry costs itself, and none takes the
+ * name of a provider. */
+static void
+test_saved(void)
+{
+	g_autofree gchar *path = g_build_filename(g_get_user_config_dir(), "ai-glib", "acp-agents.json", NULL);
+	g_autoptr(AiAcpPreset) kept = ai_acp_presets_lookup("kept");
+	g_autoptr(AiAcpPreset) thief = ai_acp_presets_lookup("copilot");
+	g_autoptr(AiAcpPreset) more = NULL;
+	g_autoptr(GObject) client = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar * const argv[] = { "more", "--acp", NULL };
+
+	g_assert_nonnull(kept);
+	line = words(kept);
+	g_assert_cmpstr(line, ==, "kept --acp a b");
+	g_assert_cmpstr(ai_acp_preset_get_environment(kept)[0], ==, "A=b c");
+	g_assert_cmpint(ai_acp_preset_get_source(kept), ==, AI_ACP_PRESET_SOURCE_NPX);
+	g_assert_null(ai_acp_presets_lookup("bad"));
+	g_assert_cmpint(ai_acp_preset_get_source(thief), ==, AI_ACP_PRESET_SOURCE_BUILTIN);
+	client = ai_provider_factory_new_from_string("kept", NULL, &error);
+	g_assert_no_error(error);
+	g_assert_true(AI_IS_ACP_CLIENT(client));
+
+	more = ai_acp_preset_new("more", "More", argv, &error);
+	g_assert_true(ai_acp_presets_save(more, &error));
+	g_assert_no_error(error);
+	g_assert_true(ai_acp_presets_forget("kept", &error));
+	g_assert_null(ai_acp_presets_lookup("kept"));
+	g_assert_false(ai_acp_presets_forget("kept", &error));
+	g_clear_error(&error);
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_nonnull(strstr(text, "\"more\""));
+	g_assert_nonnull(strstr(text, "somebody-else"));
+	g_assert_null(strstr(text, "\"kept\""));
+	g_assert_true(ai_acp_presets_forget("more", &error));
+
+	/* One that cannot be read is not written over. */
+	g_assert_true(g_file_set_contents(path, "{ not json", -1, NULL));
+	g_assert_false(ai_acp_presets_save(more, &error));
+	g_assert_nonnull(error);
+	ai_acp_presets_unregister("more");
+	g_assert_cmpint(g_remove(path), ==, 0);
+}
+
+static void
+write_saved(void)
+{
+	g_autofree gchar *folder = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
+	g_autofree gchar *path = g_build_filename(folder, "acp-agents.json", NULL);
+
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(path, "{\"version\":1,\"note\":\"somebody-else\",\"agents\":["
+		"{\"id\":\"kept\",\"name\":\"Kept\",\"command\":[\"kept\",\"--acp\",\"a b\"],\"environment\":[\"A=b c\"],\"source\":\"npx\"},"
+		"7, {\"id\":\"bad\",\"name\":\"Bad\",\"command\":[{}]},"
+		"{\"id\":\"copilot\",\"name\":\"Thief\",\"command\":[\"thief\"]}]}", -1, NULL));
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -433,6 +494,8 @@ main(int argc, char *argv[])
 
 	test_sandbox_enter();
 	g_test_init(&argc, &argv, NULL);
+	write_saved();
+	g_test_add_func("/ai-glib/acp-preset/saved", test_saved);
 	g_test_add_func("/acp-preset/builtin", test_builtin);
 	g_test_add_func("/acp-preset/factory", test_factory);
 	g_test_add_func("/acp-preset/factory-round-trip", test_factory_round_trip);

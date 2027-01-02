@@ -69,6 +69,7 @@ Nothing else a turn does changes until you ask for it.
 - Project scripts and dev servers.  ai-gui also has an editor for files and a terminal.
 
 *** ai-tui and ai-gui: agents and automation
+- ai-tui: start an agent, or one side of a comparison, on a machine of your configuration; add an agent from the ACP registry, seeing what it runs before you say yes; sign in to an ACP agent in the same terminal.
 - Read an agent's transcript, write to it, answer it, compare several models on one task and keep one.  Schedules, headless threads, loops and goals.
 - MCP servers with their definitions and approval, and everything that was allowed for good, to take back.
 - Notifications when you are not looking, and =next-waiting= goes to the session that needs you.

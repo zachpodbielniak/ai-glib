@@ -33,10 +33,14 @@ None of these programs was on the machine this was written on. The rows are from
 - *fx:* a JSON viewer has the same name. =AiProviderHealth= tells them apart by =--version=.
 
 * Names and defaults
-A preset has no =AiProviderType=: it is =AI_PROVIDER_ACP= with a command. So =ai_provider_factory_resolve_defaults()=, which answers with a type, does not know presets; =ai_provider_factory_resolve_name()= answers with a name and does. A preset cannot be the configured default provider yet, because =config.yaml='s =default_provider= is a type.
+A preset has no =AiProviderType=: it is =AI_PROVIDER_ACP= with a command. So =ai_provider_factory_resolve_defaults()=, which answers with a type, does not know presets; =ai_provider_factory_resolve_name()= answers with a name and does.
 
 * The public registry
-=ai_acp_registry_parse()=, =ai_acp_registry_load_async()= (a file) and =ai_acp_registry_fetch_async()= (a URL, =AI_ACP_REGISTRY_URL= by default) read the [[https://github.com/agentclientprotocol/registry][ACP registry]] format into presets. Nothing in ai-glib fetches it by itself, and reading it registers nothing: a host shows the list and calls =ai_acp_presets_register()= with the one a person picked.
+=ai_acp_registry_parse()=, =ai_acp_registry_load_async()= (a file) and =ai_acp_registry_fetch_async()= (a URL, =AI_ACP_REGISTRY_URL= by default) read the [[https://github.com/agentclientprotocol/registry][ACP registry]] format into presets. Nothing in ai-glib fetches it by itself, and reading it registers nothing: a host shows the list and calls =ai_acp_presets_register()= with the one a person picked, or =ai_acp_presets_save()= to keep it.
+
+What is kept is in =$XDG_CONFIG_HOME/ai-glib/acp-agents.json=, an id, a name and a =command= (a list) for each, and every program that uses the library reads it at its first look at a preset. =ai_acp_presets_forget()= takes one out. It names programs that will be run, so it is the person's file and never a project's.
+
+ai-tui does this on its providers page: =A= fetches the official list or reads a file, each time only when asked, shows the whole command and variables of the one that is chosen, and adds it after a yes. What installs it is a question of its own. =D= forgets one.
 
 | Distribution | Command | Installing it |
 |--------------+---------+---------------|

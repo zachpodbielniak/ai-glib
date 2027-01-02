@@ -22,6 +22,7 @@
 #include "core/ai-error.h"
 #include "core/ai-http-redirect-private.h"
 #include "core/ai-json-util.h"
+#include "store/ai-store-private.h"
 
 /* Bounds on a registry document, which anybody may have written. */
 #define REGISTRY_MAX_BYTES (4 * 1024 * 1024)
@@ -626,6 +627,8 @@ static GMutex presets_lock;
 static GList *presets_builtin;      /* set once, in table order */
 static GList *presets_registered;   /* in the order they were registered */
 
+static void presets_load_saved(void);
+
 /* With presets_lock held. */
 static void
 presets_ensure(void)
@@ -655,6 +658,7 @@ presets_ensure(void)
 		preset->quirks = g_strdup(entry->quirks);
 		presets_builtin = g_list_prepend(presets_builtin, preset);
 	}
+	presets_load_saved();
 }
 
 static gboolean
@@ -829,6 +833,268 @@ ai_acp_presets_unregister(const gchar *id)
 	return item != NULL;
 }
 
+/* ── The person's own, kept ──────────────────────────────────────── */
+
+/* One line of it is what a program is started with, so it is their
+ * configuration and never a project's. */
+static gchar *
+saved_path(void)
+{
+	return g_build_filename(g_get_user_config_dir(), "ai-glib",
+	                        "acp-agents.json", NULL);
+}
+
+static gchar **
+read_words(JsonObject *from, const gchar *member)
+{
+	JsonArray *array = ai_json_get_array(from, member);
+	guint n = array != NULL ? json_array_get_length(array) : 0;
+	GPtrArray *words;
+	guint i;
+
+	if (n == 0 || n > REGISTRY_MAX_WORDS)
+		return NULL;
+	words = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; i < n; i++)
+	{
+		const gchar *word = ai_json_array_get_string(array, i, NULL);
+
+		if (word == NULL || strlen(word) > REGISTRY_MAX_TEXT)
+		{
+			g_ptr_array_unref(words);
+			return NULL;
+		}
+		g_ptr_array_add(words, g_strdup(word));
+	}
+	g_ptr_array_add(words, NULL);
+
+	return (gchar **)g_ptr_array_free(words, FALSE);
+}
+
+static gchar *
+plain_text(JsonObject *obj, const gchar *member)
+{
+	const gchar *text = ai_json_get_string(obj, member, NULL);
+
+	return text_is_plain(text) && text[0] != '\0' ? g_strdup(text) : NULL;
+}
+
+/* One that is not well formed costs itself. */
+static AiAcpPreset *
+saved_agent(JsonObject *from)
+{
+	g_auto(GStrv) argv = read_words(from, "command");
+	g_auto(GStrv) environment = read_words(from, "environment");
+	const gchar *source = ai_json_get_string(from, "source", NULL);
+	GEnumClass *klass;
+	GEnumValue *value;
+	AiAcpPreset *preset;
+	guint i;
+
+	for (i = 0; environment != NULL && environment[i] != NULL; i++)
+		if (strchr(environment[i], '=') == NULL || environment[i][0] == '=')
+			return NULL;
+	preset = ai_acp_preset_new(ai_json_get_string(from, "id", NULL),
+	                           ai_json_get_string(from, "name", NULL),
+	                           (const gchar * const *)argv, NULL);
+	if (preset == NULL)
+		return NULL;
+	preset->environment = g_steal_pointer(&environment);
+	preset->description = plain_text(from, "description");
+	preset->version = plain_text(from, "version");
+	preset->license = plain_text(from, "license");
+	preset->docs_url = plain_text(from, "docs");
+	preset->install_hint = plain_text(from, "install");
+	klass = g_type_class_ref(AI_TYPE_ACP_PRESET_SOURCE);
+	value = source != NULL ? g_enum_get_value_by_nick(klass, source) : NULL;
+	if (value != NULL && value->value != AI_ACP_PRESET_SOURCE_BUILTIN)
+		preset->source = (AiAcpPresetSource)value->value;
+	g_type_class_unref(klass);
+
+	return preset;
+}
+
+/* With presets_lock held, once: a name in config.yaml may be one of them. */
+static void
+presets_load_saved(void)
+{
+	g_autofree gchar *path = saved_path();
+	g_autoptr(JsonNode) root = NULL;
+	g_autoptr(GError) error = NULL;
+	JsonArray *agents;
+	guint i;
+
+	if (!g_file_test(path, G_FILE_TEST_EXISTS))
+		return;
+	root = ai_store_read_json(path, REGISTRY_MAX_BYTES, &error);
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+	{
+		g_message("%s was not read: %s", path,
+		          error != NULL ? error->message : "it is not an object");
+		return;
+	}
+	agents = ai_json_get_array(json_node_get_object(root), "agents");
+	for (i = 0; agents != NULL && i < json_array_get_length(agents) && i < REGISTRY_MAX_AGENTS; i++)
+	{
+		AiAcpPreset *preset = saved_agent(ai_json_array_get_object(agents, i));
+
+		if (preset != NULL && !is_provider_name(preset->id) &&
+		    find_preset(presets_builtin, preset->id) == NULL &&
+		    find_preset(presets_registered, preset->id) == NULL)
+			presets_registered = g_list_append(presets_registered, preset);
+		else
+		{
+			g_debug("%s: entry %u is not usable", path, i);
+			g_clear_pointer(&preset, ai_acp_preset_unref);
+		}
+	}
+}
+
+static void
+add_words(JsonObject *to, const gchar *member, gchar **words)
+{
+	JsonArray *array = json_array_new();
+	guint i;
+
+	for (i = 0; words != NULL && words[i] != NULL; i++)
+		json_array_add_string_element(array, words[i]);
+	json_object_set_array_member(to, member, array);
+}
+
+static void
+add_text(JsonObject *to, const gchar *member, const gchar *text)
+{
+	if (text != NULL)
+		json_object_set_string_member(to, member, text);
+}
+
+static JsonObject *
+saved_object(const AiAcpPreset *preset)
+{
+	JsonObject *object = json_object_new();
+	GEnumClass *klass = g_type_class_ref(AI_TYPE_ACP_PRESET_SOURCE);
+
+	add_text(object, "id", preset->id);
+	add_text(object, "name", preset->name);
+	add_words(object, "command", preset->argv);
+	if (preset->environment != NULL)
+		add_words(object, "environment", preset->environment);
+	add_text(object, "description", preset->description);
+	add_text(object, "version", preset->version);
+	add_text(object, "license", preset->license);
+	add_text(object, "docs", preset->docs_url);
+	add_text(object, "install", preset->install_hint);
+	add_text(object, "source", g_enum_get_value(klass, preset->source)->value_nick);
+	g_type_class_unref(klass);
+
+	return object;
+}
+
+/* The file again without @id, and with @preset when it is not NULL.  What is
+ * in an entry and not known here stays. */
+static gboolean
+saved_replace(const gchar *id, const AiAcpPreset *preset, gboolean *had, GError **error)
+{
+	g_autofree gchar *path = saved_path();
+	g_autofree gchar *folder = g_path_get_dirname(path);
+	g_autofree gchar *text = NULL;
+	g_autoptr(JsonNode) root = NULL;
+	JsonArray *old;
+	JsonArray *agents;
+	JsonObject *object;
+	guint i;
+
+	*had = FALSE;
+	if (g_file_test(path, G_FILE_TEST_EXISTS))
+	{
+		/* One that cannot be read is somebody's, and is not replaced. */
+		root = ai_store_read_json(path, REGISTRY_MAX_BYTES, error);
+		if (root == NULL)
+			return FALSE;
+	}
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+	{
+		g_clear_pointer(&root, json_node_unref);
+		root = json_node_new(JSON_NODE_OBJECT);
+		json_node_take_object(root, json_object_new());
+	}
+	object = json_node_get_object(root);
+	old = ai_json_get_array(object, "agents");
+	agents = json_array_new();
+	for (i = 0; old != NULL && i < json_array_get_length(old); i++)
+	{
+		if (g_strcmp0(ai_json_get_string(ai_json_array_get_object(old, i), "id", NULL), id) == 0)
+			*had = TRUE;
+		else
+			json_array_add_element(agents, json_array_dup_element(old, i));
+	}
+	if (preset != NULL)
+		json_array_add_object_element(agents, saved_object(preset));
+	json_object_set_int_member(object, "version", 1);
+	json_object_set_array_member(object, "agents", agents);
+	text = ai_store_json_text(root, TRUE);
+
+	return ai_store_make_directory(folder, error) &&
+	       ai_store_write_file(path, text, -1, error);
+}
+
+/**
+ * ai_acp_presets_save:
+ * @preset: an #AiAcpPreset
+ * @error: return location for a #GError
+ *
+ * ai_acp_presets_register(), and keeps it in
+ * `$XDG_CONFIG_HOME/ai-glib/acp-agents.json`, which every program that uses
+ * the library reads at its first look at a preset.  It is a command that
+ * will be run under that name: call it for a person's own yes, having shown
+ * ai_acp_preset_get_argv(), and for nothing else.  Writes a file.
+ *
+ * Returns: %TRUE when it is kept
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_acp_presets_save(AiAcpPreset *preset, GError **error)
+{
+	gboolean had;
+
+	g_return_val_if_fail(preset != NULL, FALSE);
+
+	return ai_acp_presets_register(preset, error) &&
+	       saved_replace(preset->id, preset, &had, error);
+}
+
+/**
+ * ai_acp_presets_forget:
+ * @id: the id of a preset that was kept
+ * @error: return location for a #GError
+ *
+ * Undoes ai_acp_presets_save().  Writes a file.
+ *
+ * Returns: %FALSE when there was none, or the file could not be written
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_acp_presets_forget(const gchar *id, GError **error)
+{
+	gboolean had = FALSE;
+
+	g_return_val_if_fail(id != NULL, FALSE);
+
+	if (!saved_replace(id, NULL, &had, error))
+		return FALSE;
+	if (!had)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		            "no agent called '%s' was added", id);
+		return FALSE;
+	}
+	ai_acp_presets_unregister(id);
+
+	return TRUE;
+}
+
 /* ── The public registry ─────────────────────────────────────────── */
 
 /*
@@ -991,14 +1257,6 @@ read_binary(AiAcpPreset *preset, GPtrArray *argv, JsonObject *from)
 		: g_strdup_printf("Download %s", archive);
 
 	return TRUE;
-}
-
-static gchar *
-plain_text(JsonObject *obj, const gchar *member)
-{
-	const gchar *text = ai_json_get_string(obj, member, NULL);
-
-	return text_is_plain(text) && text[0] != '\0' ? g_strdup(text) : NULL;
 }
 
 /* One agent, or NULL when it cannot run here or is not well formed. */

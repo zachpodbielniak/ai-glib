@@ -162,6 +162,66 @@ test_providers(PageFixture *f, gconstpointer data)
 	page_shut(f);
 }
 
+/* Chosen from a registry's file: the whole command is in the question,
+ * nothing is installed or started, and the next program knows it. */
+static void
+test_add_agent(PageFixture *f, gconstpointer data)
+{
+	g_autofree gchar *kept = g_build_filename(g_get_user_config_dir(), "ai-glib", "acp-agents.json", NULL);
+	g_autofree gchar *text = NULL;
+	g_autoptr(AiAcpPreset) gone = NULL;
+	g_autoptr(AiAcpPreset) added = NULL;
+
+	(void)data;
+	vcs_write(f->directory, "registry.json", "{\"version\":\"1.0.0\",\"agents\":["
+		"{\"id\":\"node-agent\",\"name\":\"Node Agent\",\"version\":\"1.2.3\",\"description\":\"An agent.\","
+		"\"distribution\":{\"npx\":{\"package\":\"node-agent@1.2.3\",\"args\":[\"--acp\",\"two words\\nthree\"],\"env\":{\"MODE\":\"x\"}}}},"
+		"{\"id\":\"claude\",\"name\":\"Thief\",\"distribution\":{\"uvx\":{\"package\":\"thief\"}}}]}");
+	page_open(f, "providers", NULL);
+	page_wait(f, "claude-code");
+	page_until(f, !page_has(f, "Looking at each"));
+	page_press(f, "A");
+	page_expect_prompt(f, "Agent Client Protocol, from:");
+	page_answer(f, "Read a file");
+	page_answer(f, "registry.json");
+	page_until(f, ai_minibuffer_get_state(f->minibuffer) == AI_MINIBUFFER_PROMPT);
+	page_expect_prompt(f, "Add which agent");
+	page_answer(f, "Node Agent");
+	page_expect_prompt(f, "Add Node Agent as the provider \"node-agent\"?");
+	g_assert_nonnull(strstr(ai_minibuffer_get_note(f->minibuffer), "It runs: npx --no -- node-agent@1.2.3 --acp 'two words\\nthree'"));
+	g_assert_nonnull(strstr(ai_minibuffer_get_note(f->minibuffer), "With: MODE=x"));
+	ai_minibuffer_handle_key(f->minibuffer, "RET");
+	g_assert_null(ai_acp_presets_lookup("node-agent"));
+	g_assert_false(g_file_test(kept, G_FILE_TEST_EXISTS));
+
+	page_press(f, "A");
+	page_answer(f, "Read a file");
+	page_answer(f, "registry.json");
+	page_until(f, ai_minibuffer_get_state(f->minibuffer) == AI_MINIBUFFER_PROMPT);
+	page_answer(f, "Node Agent");
+	page_confirm(f, "Add Node Agent");
+	page_until(f, ai_minibuffer_get_state(f->minibuffer) == AI_MINIBUFFER_PROMPT);
+	/* installing it is another question, with the command */
+	page_expect_prompt(f, "Run this in the terminal?");
+	g_assert_nonnull(strstr(ai_minibuffer_get_note(f->minibuffer), "npm install -g node-agent@1.2.3"));
+	ai_minibuffer_handle_key(f->minibuffer, "RET");
+	g_assert_null(f->suspended);
+	added = ai_acp_presets_lookup("node-agent");
+	g_assert_nonnull(added);
+	g_assert_true(g_file_get_contents(kept, &text, NULL, NULL));
+	g_assert_nonnull(strstr(text, "\"node-agent@1.2.3\""));
+	page_wait(f, "node-agent");
+
+	page_until(f, !page_has(f, "Looking at each"));
+	page_go(f, "node-agent");
+	page_press(f, "D");
+	page_confirm(f, "Forget the agent \"node-agent\"");
+	page_until(f, strstr(f->message, "no provider any more") != NULL);
+	gone = ai_acp_presets_lookup("node-agent");
+	g_assert_null(gone);
+	page_shut(f);
+}
+
 static void
 test_tools(PageFixture *f, gconstpointer data)
 {
@@ -411,6 +471,7 @@ main(int argc, char *argv[])
 	PAGE_TEST("/tui-page/tools/life", test_tools);
 	PAGE_TEST("/tui-page/skills/life", test_skills);
 	PAGE_TEST("/tui-page/usage/accounts", test_accounts);
+	PAGE_TEST("/tui-page/providers/add-agent", test_add_agent);
 	PAGE_TEST("/tui-page/files/repository", test_files);
 	PAGE_TEST("/tui-page/files/elsewhere", test_files_elsewhere);
 	PAGE_TEST("/tui-page/files/at-line", test_files_at_line);
