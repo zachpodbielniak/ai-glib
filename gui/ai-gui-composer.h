@@ -125,16 +125,10 @@ ai_gui_composer_take_stash(
 	guint          index
 );
 
-/* (transfer container) (element-type utf8): newest first.  For whoever
- * keeps the thread on disk; ::stashes-changed says when. */
+/* (transfer container) (element-type utf8): newest first, from the
+ * conversation's record. */
 GList *
 ai_gui_composer_list_stashes(AiGuiSession *session);
-
-void
-ai_gui_composer_add_stash(
-	AiGuiSession *session,
-	const gchar  *text
-);
 
 /* A quotation of an answer at the cursor, and room for a comment. */
 void

@@ -17,7 +17,7 @@
 #include "ai-gui-chat.h"
 #include "ai-gui-composer.h"
 #include "ai-gui-content.h"
-#include "ai-gui-controls.h"
+#include "ai-gui-conversation.h"
 #include "ai-gui-hooks.h"
 #include "ai-gui-interaction.h"
 #include "ai-gui-panel.h"
@@ -440,12 +440,6 @@ ACTION(act_steer)
 		ai_gui_composer_send(composer, !ai_gui_composer_get_prefer_steer());
 }
 
-ACTION(act_clear_draft)
-{
-	if (composer_of(window) != NULL)
-		ai_gui_composer_set_text(composer_of(window), "");
-}
-
 ACTION(act_stash)
 {
 	AiGuiComposer *composer = composer_of(window);
@@ -494,59 +488,6 @@ ACTION(act_pop_stash)
 	ai_minibuffer_read(ai_actions_get_minibuffer(actions), NULL, "Bring back:", NULL, candidates, TRUE,
 		on_stash_chosen, window, NULL);
 	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
-}
-
-static void
-attach_path(AiGuiComposer *composer, const gchar *value, const gchar *directory)
-{
-	g_autofree gchar *path = ai_minibuffer_expand_path(value, directory);
-	g_autoptr(GFile) file = g_file_new_for_path(path);
-
-	ai_gui_composer_attach_file(composer, file);
-}
-
-static void
-on_attach_chosen(const gchar *value, const AiCandidate *candidate, gpointer window)
-{
-	AiGuiComposer *composer = composer_of(window);
-	AiGuiSession *session = composer != NULL ? ai_gui_composer_get_session(composer) : NULL;
-	const gchar *directory = session != NULL ? ai_gui_session_get_working_directory(session) : NULL;
-	GList *answers;
-	GList *at;
-
-	if (value == NULL || composer == NULL)
-		return;
-	answers = ai_minibuffer_dup_answers(ai_gui_window_get_minibuffer(AI_GUI_WINDOW(window)));
-	if (answers == NULL)
-		attach_path(composer, value, directory);
-	for (at = answers; at != NULL; at = at->next)
-		attach_path(composer, ai_candidate_get_value(at->data), directory);
-	g_list_free_full(answers, (GDestroyNotify)ai_candidate_free);
-	ai_gui_composer_focus(composer);
-}
-
-ACTION(act_find_file)
-{
-	AiGuiComposer *composer = composer_of(window);
-	AiGuiSession *session = composer != NULL ? ai_gui_composer_get_session(composer) : NULL;
-	AiMinibuffer *minibuffer = ai_actions_get_minibuffer(actions);
-
-	if (session == NULL)
-		return;
-	if (argument != NULL)
-	{
-		attach_path(composer, argument, ai_gui_session_get_working_directory(session));
-		return;
-	}
-	ai_minibuffer_read_file(minibuffer, "find-file", "Attach:", NULL, ai_gui_session_get_working_directory(session),
-		FALSE, on_attach_chosen, window, NULL);
-	ai_minibuffer_set_multiple(minibuffer, TRUE);
-}
-
-ACTION(act_attach_clipboard)
-{
-	if (composer_of(window) != NULL)
-		ai_gui_composer_paste_image(composer_of(window));
 }
 
 static void
@@ -804,42 +745,6 @@ ACTION(act_edit_from_here)
 	g_list_free_full(blocks, g_object_unref);
 }
 
-static void
-on_compacted(GObject *source, GAsyncResult *result, gpointer user_data)
-{
-	g_autoptr(AiGuiWindow) window = user_data;
-	g_autofree gchar *words = NULL;
-	g_autoptr(GError) error = NULL;
-
-	ai_conversation_compact_finish(AI_CONVERSATION(source), result, &words, &error);
-	ai_gui_window_toast(window, "%s", error != NULL ? error->message : words != NULL ? words : "Done");
-}
-
-ACTION(act_compact)
-{
-	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
-	AiConversation *conversation;
-	g_autofree gchar *reason = NULL;
-	g_autoptr(GError) error = NULL;
-
-	if (session == NULL)
-		return;
-	conversation = ai_gui_session_get_conversation(session);
-	if (g_strcmp0(argument, "undo") == 0)
-	{
-		if (!ai_conversation_undo_compaction(conversation, &error))
-			ai_gui_window_toast(AI_GUI_WINDOW(window), "%s", error->message);
-		return;
-	}
-	if (ai_conversation_get_compact_method(conversation, &reason) == AI_COMPACT_NONE)
-	{
-		ai_gui_window_toast(AI_GUI_WINDOW(window), "%s", reason != NULL ? reason : "There is nothing to summarise.");
-		return;
-	}
-	say(actions, "Making room");
-	ai_conversation_compact_async(conversation, argument, NULL, on_compacted, g_object_ref(window));
-}
-
 /* ---- "How to sign in", from an error ---- */
 
 static void
@@ -877,7 +782,7 @@ ACTION(act_sign_in)
 }
 
 /* ================================================================
- * Answers and modes
+ * Answers
  * ================================================================ */
 
 ACTION(act_approve)
@@ -904,129 +809,6 @@ ACTION(act_answer)
 		say(actions, "Nothing is waiting for you");
 }
 
-static void
-apply_mode(gpointer window, AiPermissionMode mode)
-{
-	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
-	g_autofree gchar *words = session != NULL ? ai_gui_mode_apply(session, mode) : NULL;
-
-	if (words != NULL)
-		ai_gui_window_toast(AI_GUI_WINDOW(window), "%s", words);
-}
-
-static void
-on_mode_chosen(const gchar *value, const AiCandidate *candidate, gpointer window)
-{
-	AiPermissionMode mode;
-
-	if (candidate != NULL && ai_permission_mode_from_string(ai_candidate_get_value(candidate), &mode))
-		apply_mode(window, mode);
-}
-
-static const AiPermissionMode MODES[] = {
-	AI_PERMISSION_MODE_PLAN, AI_PERMISSION_MODE_SUPERVISED, AI_PERMISSION_MODE_ACCEPT_EDITS,
-	AI_PERMISSION_MODE_AUTO, AI_PERMISSION_MODE_FULL_ACCESS
-};
-
-ACTION(act_permission_mode)
-{
-	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
-	AiConversation *conversation = session != NULL ? ai_gui_session_get_conversation(session) : NULL;
-	AiPermissionMode mode;
-	GList *candidates = NULL;
-	guint i;
-
-	if (conversation == NULL)
-		return;
-	if (argument != NULL)
-	{
-		if (ai_permission_mode_from_string(argument, &mode))
-			apply_mode(window, mode);
-		else
-			ai_gui_window_toast(AI_GUI_WINDOW(window), "The modes are plan, supervised, accept-edits, auto and full-access.");
-		return;
-	}
-	for (i = 0; i < G_N_ELEMENTS(MODES); i++)
-	{
-		AiCandidate *candidate = ai_candidate_new(AI_CANDIDATE_SETTING, ai_permission_mode_get_label(MODES[i]),
-			ai_permission_mode_get_description(MODES[i]), ai_permission_mode_to_string(MODES[i]));
-		g_autofree gchar *reason = NULL;
-
-		if (!ai_conversation_supports_access_mode(conversation, MODES[i], &reason))
-			ai_candidate_set_disabled_reason(candidate, reason != NULL ? reason : "Not with this provider");
-		candidates = g_list_append(candidates, candidate);
-	}
-	ai_minibuffer_read(ai_actions_get_minibuffer(actions), "permission-mode", "Without asking:", NULL, candidates, TRUE,
-		on_mode_chosen, window, NULL);
-	ai_minibuffer_select(ai_actions_get_minibuffer(actions),
-		ai_permission_mode_to_string(ai_conversation_get_access_mode(conversation)));
-	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
-}
-
-ACTION(act_cycle_mode)
-{
-	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
-	AiConversation *conversation = session != NULL ? ai_gui_session_get_conversation(session) : NULL;
-	guint i;
-	guint step;
-
-	if (conversation == NULL)
-		return;
-	for (i = 0; i < G_N_ELEMENTS(MODES) && MODES[i] != ai_conversation_get_access_mode(conversation); i++);
-	for (step = 1; step <= G_N_ELEMENTS(MODES); step++)
-	{
-		AiPermissionMode next = MODES[(i + step) % G_N_ELEMENTS(MODES)];
-
-		/* Everything allowed is chosen, never come upon by pressing a key
-		 * once too often. */
-		if (next == AI_PERMISSION_MODE_FULL_ACCESS || !ai_conversation_supports_access_mode(conversation, next, NULL))
-			continue;
-		apply_mode(window, next);
-		say(actions, ai_permission_mode_get_label(ai_conversation_get_access_mode(conversation)));
-		return;
-	}
-}
-
-ACTION(act_plan_mode)
-{
-	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
-
-	if (session != NULL)
-		apply_mode(window, ai_conversation_get_access_mode(ai_gui_session_get_conversation(session)) ==
-			AI_PERMISSION_MODE_PLAN ? AI_PERMISSION_MODE_SUPERVISED : AI_PERMISSION_MODE_PLAN);
-}
-
-static void
-on_effort_chosen(const gchar *value, const AiCandidate *candidate, gpointer window)
-{
-	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
-
-	if (value != NULL && session != NULL && !ai_gui_effort_set(ai_gui_session_get_provider(session), value))
-		ai_gui_window_toast(AI_GUI_WINDOW(window), "This provider does not take that effort.");
-}
-
-ACTION(act_effort)
-{
-	static const gchar *const LEVELS[] = { "low", "medium", "high", "xhigh", "max" };
-	AiGuiSession *session = ai_gui_window_get_session(AI_GUI_WINDOW(window));
-	const gchar *now = session != NULL ? ai_gui_effort_get(ai_gui_session_get_provider(session)) : NULL;
-	GList *candidates = NULL;
-	guint i;
-
-	if (argument != NULL || session == NULL)
-	{
-		on_effort_chosen(argument, NULL, window);
-		return;
-	}
-	for (i = 0; i < G_N_ELEMENTS(LEVELS); i++)
-		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_SETTING, LEVELS[i], NULL, LEVELS[i]));
-	ai_minibuffer_read(ai_actions_get_minibuffer(actions), "switch-effort", "Effort:", NULL, candidates, TRUE,
-		on_effort_chosen, window, NULL);
-	if (now != NULL)
-		ai_minibuffer_select(ai_actions_get_minibuffer(actions), now);
-	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
-}
-
 /* ================================================================
  * The table
  * ================================================================ */
@@ -1035,58 +817,49 @@ typedef struct
 {
 	const gchar  *name;
 	AiActionFunc  func;
-	gboolean      spare;     /* only when the window has none of its own */
 } Handler;
 
 static const Handler HANDLERS[] = {
-	{ "select-next",           act_select_next, FALSE },
-	{ "select-previous",       act_select_previous, FALSE },
-	{ "select-first",          act_select_first, FALSE },
-	{ "select-last",           act_select_last, FALSE },
-	{ "select-none",           act_select_none, FALSE },
-	{ "next-turn",             act_next_turn, FALSE },
-	{ "previous-turn",         act_previous_turn, FALSE },
-	{ "goto-turn",             act_goto_turn, FALSE },
-	{ "follow-latest",         act_follow_latest, FALSE },
-	{ "scroll-half-down",      act_half_down, FALSE },
-	{ "scroll-half-up",        act_half_up, FALSE },
-	{ "scroll-line-down",      act_line_down, FALSE },
-	{ "scroll-line-up",        act_line_up, FALSE },
-	{ "toggle-block",          act_toggle_block, FALSE },
-	{ "block-actions",         act_block_actions, FALSE },
-	{ "copy-block",            act_copy_block, FALSE },
-	{ "copy-code",             act_copy_code, FALSE },
-	{ "copy-selection",        act_copy_selection, FALSE },
-	{ "quote-block",           act_quote_block, FALSE },
-	{ "read-aloud",            act_read_aloud, FALSE },
-	{ "expand",                act_expand, FALSE },
-	{ "search-transcript",     act_search, FALSE },
-	{ "search-next",           act_search_next, FALSE },
-	{ "search-previous",       act_search_previous, FALSE },
-	{ "send",                  act_send, FALSE },
-	{ "queue-message",         act_queue, FALSE },
-	{ "steer",                 act_steer, FALSE },
-	{ "retry",                 act_retry, FALSE },
-	{ "edit-from-here",        act_edit_from_here, FALSE },
-	{ "side-question",         act_side_question, FALSE },
-	{ "approve",               act_approve, FALSE },
-	{ "approve-always",        act_approve_always, FALSE },
-	{ "deny",                  act_deny, FALSE },
-	{ "answer-question",       act_answer, FALSE },
-	{ "review-plan",           act_answer, FALSE },
-	{ "clear-draft",           act_clear_draft, FALSE },
-	{ "stash-draft",           act_stash, FALSE },
-	{ "pop-stash",             act_pop_stash, FALSE },
-	{ "edit-in-editor",        act_edit_in_editor, FALSE },
-	{ "find-file",             act_find_file, FALSE },
-	{ "attach-clipboard",      act_attach_clipboard, FALSE },
-	{ "attach-window-capture", act_capture, FALSE },
-	{ "dictate",               act_dictate, FALSE },
-	{ "permission-mode",       act_permission_mode, TRUE },
-	{ "cycle-permission-mode", act_cycle_mode, TRUE },
-	{ "plan-mode",             act_plan_mode, TRUE },
-	{ "switch-effort",         act_effort, TRUE },
-	{ "compact",               act_compact, TRUE }
+	{ "select-next",           act_select_next },
+	{ "select-previous",       act_select_previous },
+	{ "select-first",          act_select_first },
+	{ "select-last",           act_select_last },
+	{ "select-none",           act_select_none },
+	{ "next-turn",             act_next_turn },
+	{ "previous-turn",         act_previous_turn },
+	{ "goto-turn",             act_goto_turn },
+	{ "follow-latest",         act_follow_latest },
+	{ "scroll-half-down",      act_half_down },
+	{ "scroll-half-up",        act_half_up },
+	{ "scroll-line-down",      act_line_down },
+	{ "scroll-line-up",        act_line_up },
+	{ "toggle-block",          act_toggle_block },
+	{ "block-actions",         act_block_actions },
+	{ "copy-block",            act_copy_block },
+	{ "copy-code",             act_copy_code },
+	{ "copy-selection",        act_copy_selection },
+	{ "quote-block",           act_quote_block },
+	{ "read-aloud",            act_read_aloud },
+	{ "expand",                act_expand },
+	{ "search-transcript",     act_search },
+	{ "search-next",           act_search_next },
+	{ "search-previous",       act_search_previous },
+	{ "send",                  act_send },
+	{ "queue-message",         act_queue },
+	{ "steer",                 act_steer },
+	{ "retry",                 act_retry },
+	{ "edit-from-here",        act_edit_from_here },
+	{ "side-question",         act_side_question },
+	{ "approve",               act_approve },
+	{ "approve-always",        act_approve_always },
+	{ "deny",                  act_deny },
+	{ "answer-question",       act_answer },
+	{ "review-plan",           act_answer },
+	{ "stash-draft",           act_stash },
+	{ "pop-stash",             act_pop_stash },
+	{ "edit-in-editor",        act_edit_in_editor },
+	{ "attach-window-capture", act_capture },
+	{ "dictate",               act_dictate }
 };
 
 void
@@ -1096,26 +869,30 @@ ai_gui_chat_register(AiGuiWindow *window)
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(HANDLERS); i++)
-		if (!HANDLERS[i].spare || !ai_actions_has(actions, HANDLERS[i].name))
-			ai_actions_register(actions, HANDLERS[i].name, NULL, NULL, HANDLERS[i].func, window, NULL);
+		ai_actions_register(actions, HANDLERS[i].name, NULL, NULL, HANDLERS[i].func, window, NULL);
 
 	/* Not one of the table: only a row with an error offers it. */
 	ai_actions_register(actions, "sign-in", "Show how to sign in to the provider", "Model and permissions",
 		act_sign_in, window, NULL);
 }
 
+/* ================================================================
+ * The seam (gui/ai-gui-conversation.h)
+ * ================================================================ */
+
 gchar *
-ai_gui_chat_dup_refusal(
-	AiGuiWindow *window,
-	const gchar *name
+ai_gui_conversation_dup_refusal(
+	const gchar   *name,
+	AiGuiChatView *chat,
+	AiGuiComposer *composer
 ){
 	static const gchar *const ANSWERS[] = {
 		"approve", "approve-always", "deny", "answer-question", "review-plan", NULL };
-	static const gchar *const AFTER[] = { "retry", "edit-from-here", "compact", NULL };
-	AiGuiSession *session = ai_gui_window_get_session(window);
+	static const gchar *const AFTER[] = { "retry", "edit-from-here", NULL };
+	AiGuiSession *session = chat != NULL ? ai_gui_chat_view_get_session(chat) : NULL;
 
-	if (g_strv_contains(ANSWERS, name) &&
-	    (dock_of(window) == NULL || ai_gui_interaction_dock_get_current(dock_of(window)) == NULL))
+	if (g_strv_contains(ANSWERS, name) && (composer == NULL || ai_gui_interaction_dock_get_current(
+		AI_GUI_INTERACTION_DOCK(ai_gui_composer_get_dock(composer))) == NULL))
 		return g_strdup("Nothing is waiting for you");
 	if (g_strv_contains(AFTER, name))
 	{
@@ -1129,4 +906,31 @@ ai_gui_chat_dup_refusal(
 	if (g_strcmp0(name, "dictate") == 0 && !ai_gui_voice_can_listen())
 		return g_strdup("No speech service is set up (voice.stt_url)");
 	return NULL;
+}
+
+gboolean
+ai_gui_conversation_quit(
+	AiGuiChatView *chat,
+	AiGuiComposer *composer
+){
+	if (composer != NULL && ai_gui_composer_quit(composer))
+		return TRUE;
+	if (ai_gui_voice_is_reading())
+	{
+		ai_gui_voice_stop_reading();
+		return TRUE;
+	}
+	if (chat == NULL)
+		return FALSE;
+	if (ai_gui_chat_view_get_searching(chat))
+	{
+		ai_gui_chat_view_set_search(chat, NULL);
+		return TRUE;
+	}
+	if (ai_gui_chat_view_get_selected(chat) != NULL)
+	{
+		ai_gui_chat_view_select(chat, NULL);
+		return TRUE;
+	}
+	return FALSE;
 }

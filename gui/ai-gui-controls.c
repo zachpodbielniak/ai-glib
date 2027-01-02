@@ -119,40 +119,6 @@ mode_icon(AiPermissionMode mode)
 	}
 }
 
-static gint
-mode_rank(AiPermissionMode mode)
-{
-	guint i;
-
-	for (i = 0; i < G_N_ELEMENTS(MODES); i++)
-		if (MODES[i] == mode)
-			return (gint)i;
-	return 1;
-}
-
-gchar *
-ai_gui_mode_apply(
-	AiGuiSession     *session,
-	AiPermissionMode  mode
-){
-	AiConversation *conversation;
-	AiPermissionMode before;
-	AiPermissionMode now;
-	g_autofree gchar *reason = NULL;
-
-	g_return_val_if_fail(AI_GUI_IS_SESSION(session), NULL);
-
-	conversation = ai_gui_session_get_conversation(session);
-	before = ai_conversation_get_access_mode(conversation);
-	now = ai_conversation_set_access_mode(conversation, mode, &reason);
-	if (reason != NULL)
-		return g_steal_pointer(&reason);
-	if (mode_rank(now) > mode_rank(before))
-		return g_strdup_printf("%s: %s", ai_permission_mode_get_label(now),
-			ai_permission_mode_get_description(now));
-	return NULL;
-}
-
 static void
 on_mode_chosen(
 	GtkButton *button,
@@ -160,15 +126,11 @@ on_mode_chosen(
 ){
 	Control *self = user_data;
 	AiPermissionMode mode = (AiPermissionMode)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "ai-mode"));
-	g_autofree gchar *words = NULL;
-	GtkRoot *root = gtk_widget_get_root(self->button);
+	g_autofree gchar *line = g_strdup_printf("permission-mode %s", ai_permission_mode_to_string(mode));
 
+	/* The action keeps the choice and says what loosening one means. */
 	gtk_menu_button_popdown(GTK_MENU_BUTTON(self->button));
-	if (self->session == NULL)
-		return;
-	words = ai_gui_mode_apply(self->session, mode);
-	if (words != NULL && AI_GUI_IS_WINDOW(root))
-		ai_gui_window_toast(AI_GUI_WINDOW(root), "%s", words);
+	run_action(self->button, line);
 	self->sync(self);
 }
 
@@ -413,32 +375,4 @@ ai_gui_control_set_session(
 		}
 	}
 	self->sync(self);
-}
-
-/* ================================================================
- * How hard it thinks
- * ================================================================ */
-
-const gchar *
-ai_gui_effort_get(GObject *provider)
-{
-	if (AI_IS_CLI_CLIENT(provider))
-		return ai_cli_client_get_effort_level(AI_CLI_CLIENT(provider));
-	if (AI_IS_CLIENT(provider))
-		return ai_client_get_effort_level(AI_CLIENT(provider));
-	return NULL;
-}
-
-gboolean
-ai_gui_effort_set(
-	GObject     *provider,
-	const gchar *level
-){
-	if (AI_IS_CLI_CLIENT(provider))
-		ai_cli_client_set_effort_level(AI_CLI_CLIENT(provider), level);
-	else if (AI_IS_CLIENT(provider))
-		ai_client_set_effort_level(AI_CLIENT(provider), level);
-	else
-		return FALSE;
-	return g_strcmp0(ai_gui_effort_get(provider), level) == 0;
 }

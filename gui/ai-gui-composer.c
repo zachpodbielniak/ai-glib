@@ -845,49 +845,72 @@ ai_gui_composer_focus(AiGuiComposer *self)
 }
 
 /* ================================================================
- * Stashes
+ * Stashes: in the conversation's record, attachments and all
  * ================================================================ */
 
 static void
-stashes_free(gpointer data)
+composer_record_changed(AiGuiComposer *self)
 {
-	g_list_free_full(data, g_free);
+	g_signal_emit_by_name(self->session, "save");
+	g_signal_emit(self, signals[SIGNAL_STASHES_CHANGED], 0);
+}
+
+/* What is attached, as the record keeps it. */
+static GList *
+composer_dup_blocks(AiGuiComposer *self)
+{
+	GList *blocks = NULL;
+	guint i;
+
+	for (i = 0; i < self->attachments->len; i++)
+	{
+		AiAttachment *attachment = g_ptr_array_index(self->attachments, i);
+		AiContentBlock *block = ai_attachment_to_content(attachment,
+			ai_attachment_get_kind(attachment) == AI_ATTACHMENT_IMAGE ? AI_ATTACHMENT_AS_IMAGE : AI_ATTACHMENT_AS_DOCUMENT);
+
+		if (block != NULL)
+			blocks = g_list_append(blocks, block);
+	}
+	return blocks;
 }
 
 GList *
 ai_gui_composer_list_stashes(AiGuiSession *session)
 {
-	return session != NULL ? g_list_copy(g_object_get_data(G_OBJECT(session), "ai-gui-stashes")) : NULL;
-}
+	AiThread *thread = session != NULL ? ai_gui_session_get_thread(session) : NULL;
+	GList *list = NULL;
+	guint i;
 
-void
-ai_gui_composer_add_stash(
-	AiGuiSession *session,
-	const gchar  *text
-){
-	GList *list;
+	for (i = 0; thread != NULL && i < ai_thread_get_n_stashes(thread); i++)
+	{
+		const gchar *text = NULL;
 
-	g_return_if_fail(AI_GUI_IS_SESSION(session));
-	g_return_if_fail(text != NULL);
-
-	list = g_object_steal_data(G_OBJECT(session), "ai-gui-stashes");
-	list = g_list_prepend(list, g_strdup(text));
-	g_object_set_data_full(G_OBJECT(session), "ai-gui-stashes", list, stashes_free);
+		if (ai_thread_get_stash(thread, i, NULL, &text, NULL, NULL))
+			list = g_list_prepend(list, (gpointer)text);
+	}
+	return list;
 }
 
 gboolean
 ai_gui_composer_stash(AiGuiComposer *self)
 {
 	g_autofree gchar *text = NULL;
+	g_autofree gchar *name = NULL;
+	GList *blocks;
 
 	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), FALSE);
 
 	text = ai_gui_composer_get_text(self);
-	if (self->session == NULL || *g_strstrip(text) == '\0')
+	g_strstrip(text);
+	if (self->session == NULL || (*text == '\0' && self->attachments->len == 0))
 		return FALSE;
-	ai_gui_composer_add_stash(self->session, text);
+	blocks = composer_dup_blocks(self);
+	name = ai_thread_add_stash(ai_gui_session_get_thread(self->session), NULL, text, blocks, g_get_real_time());
+	g_list_free_full(blocks, g_object_unref);
+	g_ptr_array_set_size(self->attachments, 0);
+	composer_rebuild_chips(self);
 	ai_gui_composer_set_text(self, "");
-	g_signal_emit(self, signals[SIGNAL_STASHES_CHANGED], 0);
+	composer_record_changed(self);
 	return TRUE;
 }
 
@@ -896,41 +919,31 @@ ai_gui_composer_take_stash(
 	AiGuiComposer *self,
 	guint          index
 ){
-	GList *list;
-	GList *link;
+	AiThread *thread;
+	g_autofree gchar *name = NULL;
 	g_autofree gchar *text = NULL;
-	gchar *draft;
+	const gchar *kept_name = NULL;
+	const gchar *kept_text = NULL;
+	GList *blocks = NULL;
+	guint n;
 
 	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), FALSE);
 
-	if (self->session == NULL)
+	thread = self->session != NULL ? ai_gui_session_get_thread(self->session) : NULL;
+	n = thread != NULL ? ai_thread_get_n_stashes(thread) : 0;
+	if (index >= n || !ai_thread_get_stash(thread, n - 1 - index, &kept_name, &kept_text, &blocks, NULL))
 		return FALSE;
-	list = g_object_steal_data(G_OBJECT(self->session), "ai-gui-stashes");
-	link = g_list_nth(list, index);
-	if (link == NULL)
-	{
-		if (list != NULL)
-			g_object_set_data_full(G_OBJECT(self->session), "ai-gui-stashes", list, stashes_free);
-		return FALSE;
-	}
-	text = link->data;
+	name = g_strdup(kept_name);
+	text = g_strdup(kept_text);
 
 	/* What is being written changes places with it, and is not lost. */
-	draft = ai_gui_composer_get_text(self);
-	if (*g_strstrip(draft) != '\0')
-	{
-		link->data = draft;
-	}
-	else
-	{
-		g_free(draft);
-		list = g_list_delete_link(list, link);
-	}
-	if (list != NULL)
-		g_object_set_data_full(G_OBJECT(self->session), "ai-gui-stashes", list, stashes_free);
+	ai_gui_composer_stash(self);
+	ai_thread_remove_stash(thread, name);
 	ai_gui_composer_set_text(self, text);
+	ai_gui_composer_attach_blocks(self, blocks);
+	g_list_free_full(blocks, g_object_unref);
 	gtk_widget_grab_focus(self->view);
-	g_signal_emit(self, signals[SIGNAL_STASHES_CHANGED], 0);
+	composer_record_changed(self);
 	return TRUE;
 }
 
@@ -943,25 +956,6 @@ ai_gui_composer_pop_stash(AiGuiComposer *self)
 /* ================================================================
  * Sending
  * ================================================================ */
-
-/* Who takes words during a turn: a program that can, or the loop that
- * runs the tools of a provider that cannot. */
-static AiSteerable *
-composer_steerable(AiGuiComposer *self)
-{
-	GObject *provider;
-	AiConversation *conversation;
-
-	if (self->session == NULL)
-		return NULL;
-	provider = ai_gui_session_get_provider(self->session);
-	if (AI_IS_STEERABLE(provider) && ai_steerable_can_steer(AI_STEERABLE(provider)))
-		return AI_STEERABLE(provider);
-	conversation = ai_gui_session_get_conversation(self->session);
-	if (ai_conversation_get_local_tools(conversation) && ai_conversation_get_executor(conversation) != NULL)
-		return AI_STEERABLE(ai_conversation_get_executor(conversation));
-	return NULL;
-}
 
 static AiGuiDraftAction
 composer_action(
@@ -977,7 +971,7 @@ composer_action(
 	state.has_files = self->attachments->len > 0 || self->loading > 0;
 	state.has_content = *text != '\0' || state.has_files;
 	state.is_command = *text == '/';
-	state.can_steer = self->busy && composer_steerable(self) != NULL;
+	state.can_steer = self->busy && ai_gui_session_can_steer(self->session);
 	state.prefer_steer = composer_prefer_steer;
 	state.alternate = alternate;
 	state.queued = queue != NULL ? ai_prompt_queue_get_length(queue) : 0;
@@ -1077,77 +1071,24 @@ composer_submit(AiGuiComposer *self)
 	g_list_free(files);
 }
 
-typedef struct
-{
-	AiGuiComposer *self;
-	AiGuiSession  *session;
-	gchar         *text;
-} Steer;
-
-static void
-steer_free(Steer *steer)
-{
-	g_object_unref(steer->self);
-	g_object_unref(steer->session);
-	g_free(steer->text);
-	g_free(steer);
-}
-
-static void
-on_steered(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	Steer *steer = user_data;
-	g_autoptr(GError) error = NULL;
-	AiSteerResult answer = ai_steerable_steer_finish(AI_STEERABLE(source), result, &error);
-
-	if (answer == AI_STEER_REFUSED)
-	{
-		/* Refused is the one answer that proves nothing arrived: only now
-		 * may the same words be sent again. */
-		if (!ai_gui_session_send(steer->session, steer->text, NULL, NULL))
-			ai_gui_composer_add_stash(steer->session, steer->text);
-		composer_notice(steer->self, "It cannot be told in the middle of this turn. Queued for after it.");
-	}
-	else
-	{
-		g_autoptr(AiViewBlock) said = ai_view_turn_block_new(steer->text);
-
-		ai_view_block_set_complete(said, TRUE);
-		ai_transcript_append(ai_gui_session_get_transcript(steer->session), said);
-		if (answer == AI_STEER_INDETERMINATE)
-			composer_notice(steer->self, "Sent, and not confirmed. It is not queued again, so that it is not done twice.");
-	}
-	steer_free(steer);
-}
-
 void
 ai_gui_composer_steer(
 	AiGuiComposer *self,
 	const gchar   *text
 ){
-	AiSteerable *target;
-	Steer *steer;
+	g_autoptr(GError) error = NULL;
 
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
 	g_return_if_fail(text != NULL);
 
 	if (self->session == NULL || *text == '\0')
 		return;
-	target = composer_steerable(self);
-	if (!self->busy || target == NULL || *text == '/')
-	{
-		if (!ai_gui_session_send(self->session, text, NULL, NULL))
-			composer_notice(self, "It could not be queued.");
-		return;
-	}
-	steer = g_new0(Steer, 1);
-	steer->self = g_object_ref(self);
-	steer->session = g_object_ref(self->session);
-	steer->text = g_strdup(text);
-	ai_steerable_steer_async(target, NULL, text, NULL, on_steered, steer);
+	/* A refusal is queued by the session, and nothing else is: an answer
+	 * that did not come is not a no. */
+	if (self->busy && *text != '/')
+		ai_gui_session_steer(self->session, text);
+	else if (!ai_gui_session_send(self->session, text, NULL, &error))
+		composer_notice(self, "%s", error != NULL ? error->message : "It could not be queued.");
 }
 
 static void
@@ -2343,8 +2284,7 @@ composer_sync_model_label(AiGuiComposer *self)
 	const gchar *provider = ai_gui_composer_get_selected_provider(self);
 	const gchar *model = ai_gui_composer_get_selected_model(self);
 	g_autofree gchar *tip = NULL;
-	const gchar *effort = self->session != NULL
-		? ai_gui_effort_get(ai_gui_session_get_provider(self->session)) : NULL;
+	const gchar *effort = self->session != NULL ? ai_gui_session_get_effort(self->session) : NULL;
 
 	gtk_label_set_text(GTK_LABEL(self->model_label),
 		model != NULL && *model != '\0' ? model : provider != NULL ? provider : "Model");
@@ -2372,8 +2312,12 @@ on_effort_toggled(
 
 	if (self->syncing || self->session == NULL || !gtk_toggle_button_get_active(button))
 		return;
-	if (!ai_gui_effort_set(ai_gui_session_get_provider(self->session), gtk_button_get_label(GTK_BUTTON(button))))
-		composer_notice(self, "This provider does not take that effort.");
+	{
+		g_autoptr(GError) error = NULL;
+
+		if (!ai_gui_session_set_effort(self->session, gtk_button_get_label(GTK_BUTTON(button)), &error))
+			composer_notice(self, "%s", error != NULL ? error->message : "This provider does not take that effort.");
+	}
 	composer_sync_model_label(self);
 }
 
@@ -2383,8 +2327,7 @@ on_model_open(
 	gpointer   user_data
 ){
 	AiGuiComposer *self = user_data;
-	const gchar *effort = self->session != NULL
-		? ai_gui_effort_get(ai_gui_session_get_provider(self->session)) : NULL;
+	const gchar *effort = self->session != NULL ? ai_gui_session_get_effort(self->session) : NULL;
 	GtkWidget *child;
 
 	self->syncing = TRUE;
@@ -2433,7 +2376,7 @@ on_queue_send_now(
 
 	if (text == NULL)
 		return;
-	if (self->busy && images == NULL && *text != '/' && composer_steerable(self) != NULL)
+	if (self->busy && images == NULL && *text != '/' && ai_gui_session_can_steer(self->session))
 	{
 		ai_prompt_queue_remove(queue, index);
 		ai_gui_composer_steer(self, text);

@@ -32,6 +32,7 @@
 #include "ai-gui-chat.h"
 #include "ai-gui-composer.h"
 #include "ai-gui-html.h"
+#include "ai-gui-hub.h"
 #include "ai-gui-interaction.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-minimap.h"
@@ -164,6 +165,7 @@ picture(GtkWidget *window, const gchar *name)
 
 typedef struct
 {
+	AiGuiHub       *hub;
 	GtkWidget      *window;
 	AiGuiSession   *session;
 	AiMockProvider *mock;
@@ -187,13 +189,16 @@ set_up(Fixture *f, gconstpointer data)
 	options->provider = g_strdup("ollama");
 	options->model = g_strdup("fixture-model");
 	options->max_tokens = 1024;
-	f->window = GTK_WIDGET(ai_gui_window_new(app, options));
+	f->hub = ai_gui_hub_new(options);
 	ai_gui_options_free(options);
+	f->window = GTK_WIDGET(ai_gui_window_new(app, f->hub));
 	gtk_window_set_default_size(GTK_WINDOW(f->window), 1280, 860);
 	gtk_window_present(GTK_WINDOW(f->window));
-	spin(300);
-	f->session = ai_gui_window_get_session(AI_GUI_WINDOW(f->window));
-	g_assert_nonnull(f->session);
+	ai_gui_hub_start(f->hub);
+	UNTIL(ai_gui_window_get_session(AI_GUI_WINDOW(f->window)) != NULL &&
+		ai_gui_session_get_open(ai_gui_window_get_session(AI_GUI_WINDOW(f->window))));
+	spin(200);
+	f->session = g_object_ref(ai_gui_window_get_session(AI_GUI_WINDOW(f->window)));
 	f->mock = ai_mock_provider_new();
 	g_assert_true(ai_conversation_set_provider(ai_gui_session_get_conversation(f->session), G_OBJECT(f->mock), NULL));
 	f->chat = AI_GUI_CHAT_VIEW(ai_gui_window_get_chat(AI_GUI_WINDOW(f->window)));
@@ -203,10 +208,23 @@ set_up(Fixture *f, gconstpointer data)
 }
 
 static void
+on_shut_down(GObject *source, GAsyncResult *result, gpointer done)
+{
+	ai_gui_hub_shutdown_finish(AI_GUI_HUB(source), result, NULL);
+	*(gboolean *)done = TRUE;
+}
+
+static void
 tear_down(Fixture *f, gconstpointer data)
 {
+	gboolean done = FALSE;
+
 	gtk_window_destroy(GTK_WINDOW(f->window));
 	spin(50);
+	g_clear_object(&f->session);
+	ai_gui_hub_shutdown_async(f->hub, on_shut_down, &done);
+	UNTIL(done);
+	g_clear_object(&f->hub);
 	g_clear_object(&f->mock);
 }
 

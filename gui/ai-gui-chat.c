@@ -1321,6 +1321,13 @@ ai_gui_chat_view_find(
 	g_signal_emit(self, signals[SIGNAL_SEARCH_CHANGED], 0);
 }
 
+gboolean
+ai_gui_chat_view_get_searching(AiGuiChatView *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_CHAT_VIEW(self), FALSE);
+	return self->needle != NULL;
+}
+
 gchar *
 ai_gui_chat_view_dup_search_note(AiGuiChatView *self)
 {

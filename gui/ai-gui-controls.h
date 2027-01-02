@@ -31,23 +31,4 @@ ai_gui_control_set_session(
 	AiGuiSession *session
 );
 
-/* Sets a mode and says what came of it.  Loosening one says what that
- * means.  (transfer full) (nullable): a sentence for the person. */
-gchar *
-ai_gui_mode_apply(
-	AiGuiSession     *session,
-	AiPermissionMode  mode
-);
-
-/* ---- how hard it thinks, whatever kind of client it is ---- */
-
-const gchar *
-ai_gui_effort_get(GObject *provider);
-
-gboolean
-ai_gui_effort_set(
-	GObject     *provider,
-	const gchar *level
-);
-
 G_END_DECLS
