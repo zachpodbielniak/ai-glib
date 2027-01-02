@@ -226,6 +226,18 @@ ai_config_get_notify_show_content(AiConfig *self);
 gchar **
 ai_config_dup_notify_command(AiConfig *self);
 
+gchar **
+ai_config_list_machines(AiConfig *self);
+
+gboolean
+ai_config_get_machine(
+	AiConfig     *self,
+	const gchar  *name,
+	gchar       **host,
+	gchar       **directory,
+	gchar       **program
+);
+
 const gchar *
 ai_config_get_text_generation_provider(AiConfig *self);
 

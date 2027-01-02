@@ -215,6 +215,7 @@ Every setting with a fixed name is one row of =CONFIG_SETTINGS= in =src/core/ai-
 | =worktrees.location= | a path that starts with =/= or =~/= | beside the repository | no |
 | =worktrees.branch-prefix= | the start of a branch's name | =ai/= | no |
 | =worktrees.cleanup= | a list of =merged=, =idle=, =settled=, or =off= | off: nothing is removed | no |
+| =agents.machines= | a section for each machine: =host=, =directory=, =program= | none | no |
 | =worktrees.idle-days= | 0 to 36500 | 14 | no |
 
 | Function | What it does |
@@ -408,3 +409,16 @@ g_autofree gchar *answer = ai_simple_prompt(ai, "Hello!", NULL, NULL);
 #+end_src
 
 See [[file:api-reference/ai-simple.org][AiSimple]] for the full API.
+
+
+** Other machines
+#+begin_src yaml
+agents:
+  machines:
+    buildbox:
+      host: zach@buildbox                    # as ssh takes it
+      directory: /srv/work                   # where an agent works there by default
+      program: /home/zach/.local/bin/ai      # when it is not on the path there
+#+end_src
+
+An agent can be told to work on one by its name, over ssh. An address is where a prompt is sent, so these come from your own configuration only and never from a project, a model chooses among the names and never gives an address, and any mistake in the section refuses the file. =ai_config_list_machines()= and =ai_config_get_machine()= read them, =ai_ssh_machines_add(brigade, config, &error)= gives them to a brigade. They are written in the file by hand; nothing saves them.
