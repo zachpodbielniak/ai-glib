@@ -30,7 +30,7 @@
 | 8 follow-ups to agents | done | =ai_brigade_send()=, =agent_send= | =test-agent-followup= |
 | 9 agents that survive | done | =src/agent/ai-file-agent-store.c= | =test-agent-store= |
 | 10 typed results | done | =src/agent/ai-json-schema.c= | =test-agent-schema= |
-| 11 one prompt to several models | done | =src/agent/ai-agent-group.c=; the comparison in both clients | =test-agent-group=, =/tui-page/agents/fan-out=; in ai-gui the start has no test |
+| 11 one prompt to several models | done | =src/agent/ai-agent-group.c=; the comparison in both clients | =test-agent-group=, =/tui-page/agents/fan-out=, =/gui/panels/machine= |
 | 12 other projects and machines | done; a person chooses a machine where agents and comparisons are started | =src/agent/ai-ssh-worker.c=, =ai-ssh-machines.c= | =test-agent-ssh=, =/tui-page/agents/machine= and ai-gui's tests with a scripted =ssh=; the two =agents-have-places= |
 | 45 open a background agent | done | =tui/ai-tui-page-agent.c=, =gui/ai-gui-panel-agent.c= | =/tui-page/agents/list-and-talk=, =/gui/panels/agent-message= |
 
