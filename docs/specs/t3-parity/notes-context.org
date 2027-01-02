@@ -1,0 +1,22 @@
+#+title: Notes: stream context
+#+description: What the frontends call for the context meter, compaction, limits, rewinding and restoring
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+Gaps 3, 5 and 22. The API in the headers is fixed from the first commit; what answers =AI_ERROR_NOT_SUPPORTED= "Not built yet" is filled in by the later ones.
+
+* Properties and signals that are coming on =AiConversation=
+| Name | What |
+|------+------|
+| =compact-at= (double, 0) | compact by itself when this share of the window is used; 0 is never |
+| =compact-idle= (boolean, FALSE) | compact before the provider's prompt cache expires |
+| =compact-idle-floor= (uint) | not below this many tokens |
+| =compact-keep-turns= (uint, 2) | the newest turns, kept word for word |
+| =cache-lifetime= (uint, seconds, 0) | the provider's cache; 0 is what ai-glib knows of it |
+| =pinned-facts= (string) | always in the summary |
+| =history-tools= (boolean, FALSE) | =history_search= and =history_read= for the model |
+| =suggest-prompts= (boolean, FALSE), =suggested-prompt= (string) | a next prompt after a turn |
+| =::history-changed (AiHistoryChange)= | the history was restored, compacted, rewound: save all of it again |
