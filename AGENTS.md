@@ -103,12 +103,12 @@ ai_client_chat_sync(
 
 ```c
 AiMessage *
-ai_message_new(AiRole role, const gchar *content)
+ai_message_new_user(const gchar *text)
 {
-    g_autoptr(AiMessage) self = g_object_new(AI_TYPE_MESSAGE, "role", role, NULL);
-    g_autoptr(AiTextContent) text_content = ai_text_content_new(content);
+    g_autoptr(AiMessage) self = g_object_new(AI_TYPE_MESSAGE, "role", AI_ROLE_USER, NULL);
+    g_autoptr(AiTextContent) content = ai_text_content_new(text);
 
-    ai_message_add_content_block(self, (AiContentBlock *)g_steal_pointer(&text_content));
+    ai_message_add_content_block(self, (AiContentBlock *)g_steal_pointer(&content));
     return (AiMessage *)g_steal_pointer(&self);
 }
 ```

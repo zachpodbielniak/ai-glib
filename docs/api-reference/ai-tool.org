@@ -91,8 +91,7 @@ ai_tool_add_enum_parameter(
     AiTool       *self,
     const gchar  *name,
     const gchar  *description,
-    const gchar **values,
-    gsize         n_values,
+    const gchar **enum_values,
     gboolean      required
 );
 #+end_src
@@ -104,8 +103,7 @@ Adds an enum parameter with allowed values.
 - =self=: an AiTool
 - =name=: parameter name
 - =description=: parameter description
-- =values=: array of allowed string values
-- =n_values=: number of values
+- =enum_values=: the allowed values, ending with =NULL=
 - =required=: whether the parameter is required
 
 --------------
@@ -161,10 +159,10 @@ ai_tool_add_parameter(get_weather, "unit", "string",
                       FALSE);  /* optional */
 
 /* Or use enum for constrained values */
-const gchar *units[] = { "celsius", "fahrenheit" };
+const gchar *units[] = { "celsius", "fahrenheit", NULL };
 ai_tool_add_enum_parameter(get_weather, "unit",
                            "Temperature unit",
-                           units, 2, FALSE);
+                           units, FALSE);
 
 /* Create a list of tools */
 GList *tools = NULL;

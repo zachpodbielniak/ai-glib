@@ -14,15 +14,14 @@ GObject
 *** ai_message_new
 #+begin_src C
 AiMessage *
-ai_message_new(AiRole role, const gchar *content);
+ai_message_new(AiRole role);
 #+end_src
 
-Creates a new message with the specified role and text content.
+Creates an empty message with the specified role. Add to it with =ai_message_add_text()= or =ai_message_add_content_block()=.
 
 *Parameters:*
 
 - =role=: the message role
-- =content=: the text content
 
 *Returns:* =(transfer full)=: a new AiMessage
 
