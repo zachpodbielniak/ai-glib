@@ -354,7 +354,9 @@ chat_sync_row(
 
 		footer = when != NULL ? g_date_time_format(when, "%H:%M") : NULL;
 	}
-	else if (turn >= 0)
+	/* A line that only says what was done needs no time under it. */
+	else if (turn >= 0 && !(AI_IS_VIEW_STATUS_BLOCK(block) &&
+		ai_view_status_block_get_status_kind(AI_VIEW_STATUS_BLOCK(block)) == AI_VIEW_STATUS_INFO))
 	{
 		AiTurn *at = ai_turn_index_get_turn(self->turns, (guint)turn);
 

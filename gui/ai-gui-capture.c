@@ -58,17 +58,6 @@ capture_finish(
 }
 
 static void
-on_deleted(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	/* It stays in the pictures folder then, which is where some portals
-	 * put it on purpose. */
-	g_file_delete_finish(G_FILE(source), result, NULL);
-}
-
-static void
 on_picture_read(
 	GObject      *source,
 	GAsyncResult *result,
@@ -78,8 +67,8 @@ on_picture_read(
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GBytes) bytes = g_file_load_bytes_finish(G_FILE(source), result, NULL, &error);
 
-	if (bytes != NULL)
-		g_file_delete_async(G_FILE(source), G_PRIORITY_LOW, NULL, on_deleted, NULL);
+	/* The file stays: where a desktop keeps its screenshots is the
+	 * person's folder, and nothing in it is ours to delete. */
 	capture_finish(self, bytes, error);
 }
 

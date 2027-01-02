@@ -33,6 +33,7 @@
 #include "ai-gui-composer.h"
 #include "ai-gui-html.h"
 #include "ai-gui-hub.h"
+#include "ai-gui-preview.h"
 #include "ai-gui-interaction.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-minimap.h"
@@ -962,6 +963,219 @@ test_completion(Fixture *f, gconstpointer data)
 	ai_gui_composer_set_text(f->composer, "");
 }
 
+/* A long text with a key in it is not a file until somebody said so. */
+static void
+paste(Fixture *f, const gchar *text)
+{
+	GtkWidget *view = find(GTK_WIDGET(f->composer), GTK_TYPE_TEXT_VIEW);
+
+	gdk_clipboard_set_text(gtk_widget_get_clipboard(view), text);
+	spin(50);
+	g_signal_emit_by_name(view, "paste-clipboard");
+}
+
+static void
+test_long_paste(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *filler = g_strnfill(AI_ATTACHMENT_PASTE_LIMIT + 100, 'a');
+	g_autofree gchar *clean = g_strconcat("log\n", filler, NULL);
+	g_autofree gchar *dirty = g_strconcat(clean, "\nTOKEN=ghp_", "16C7e42F292c6912E7710c838347Ae178B4a", "\n", NULL);
+	g_autofree gchar *sent = NULL;
+	guint calls;
+
+	paste(f, clean);
+	UNTIL(ai_gui_composer_get_n_attachments(f->composer) == 1);
+	g_assert_null(button(GTK_WIDGET(f->composer), "Redact"));
+
+	paste(f, dirty);
+	UNTIL(button(GTK_WIDGET(f->composer), "Redact") != NULL);
+	g_assert_cmpuint(ai_gui_composer_get_n_attachments(f->composer), ==, 1);
+
+	/* and nothing goes while that is open */
+	calls = ai_mock_provider_get_call_count(f->mock) + ai_mock_provider_get_stream_call_count(f->mock);
+	ai_gui_composer_set_text(f->composer, "look");
+	ai_gui_composer_send(f->composer, FALSE);
+	spin(150);
+	g_assert_cmpuint(ai_mock_provider_get_call_count(f->mock) + ai_mock_provider_get_stream_call_count(f->mock), ==, calls);
+
+	press(GTK_WIDGET(f->composer), "Redact");
+	g_assert_cmpuint(ai_gui_composer_get_n_attachments(f->composer), ==, 2);
+	picture(f->window, "attachments");
+	ai_mock_provider_push_text(f->mock, "looked");
+	ai_gui_composer_send(f->composer, FALSE);
+	UNTIL(label_has(GTK_WIDGET(f->chat), "looked"));
+	sent = ai_message_get_text(g_list_last(ai_mock_provider_get_last_messages(f->mock))->data);
+	g_assert_nonnull(strstr(sent, "TOKEN="));
+	g_assert_null(strstr(sent, "16C7e42F"));
+
+	/* called off */
+	paste(f, dirty);
+	UNTIL(button(GTK_WIDGET(f->composer), "Redact") != NULL);
+	g_assert_true(ai_gui_composer_quit(f->composer));
+	g_assert_cmpuint(ai_gui_composer_get_n_attachments(f->composer), ==, 0);
+}
+
+/* What is not seen is spelled out where somebody decides. */
+static void
+test_hidden(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiInteraction) ask = permission("rm -rf build\xe2\x80\xae # gnp.x");
+	AiViewBlock *tools = ai_view_tool_block_new();
+
+	g_assert_true(ai_interactive_offer(AI_INTERACTIVE(ai_gui_session_get_conversation(f->session)), ask));
+	UNTIL(label_has(GTK_WIDGET(f->composer), "rm -rf build<U+202E> # gnp.x"));
+	g_assert_false(label_has(GTK_WIDGET(f->composer), "\xe2\x80\xae"));
+
+	add_call(tools, "b1", "Bash", "{\"command\":\"ls \xe2\x80\x8b-l\"}", "a", FALSE);
+	ai_view_block_set_expanded(tools, TRUE);
+	add(f, tools, 0, 0);
+	UNTIL(label_has(GTK_WIDGET(f->chat), "ls <U+200B>-l"));
+}
+
+/* ---- a picture of a window, from a portal of our own on the private bus ---- */
+
+typedef struct
+{
+	guint32  response;
+	gchar   *uri;
+	gboolean interactive;
+	guint    asked;
+} Portal;
+
+static void
+on_portal_call(GDBusConnection *bus, const gchar *sender, const gchar *path, const gchar *interface,
+	const gchar *method, GVariant *parameters, GDBusMethodInvocation *invocation, gpointer user_data)
+{
+	Portal *portal = user_data;
+	g_autoptr(GVariant) options = g_variant_get_child_value(parameters, 1);
+	g_autofree gchar *who = g_strdup(sender + 1);
+	g_autofree gchar *request = NULL;
+	const gchar *token = "none";
+	GVariantBuilder results;
+
+	portal->asked++;
+	g_variant_lookup(options, "handle_token", "&s", &token);
+	g_variant_lookup(options, "interactive", "b", &portal->interactive);
+	g_strdelimit(who, ".", '_');
+	request = g_strdup_printf("/org/freedesktop/portal/desktop/request/%s/%s", who, token);
+	g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", request));
+	g_variant_builder_init(&results, G_VARIANT_TYPE_VARDICT);
+	if (portal->uri != NULL)
+		g_variant_builder_add(&results, "{sv}", "uri", g_variant_new_string(portal->uri));
+	g_dbus_connection_emit_signal(bus, sender, request, "org.freedesktop.portal.Request", "Response",
+		g_variant_new("(ua{sv})", portal->response, &results), NULL);
+}
+
+static void
+on_named(GDBusConnection *bus, const gchar *name, gpointer done)
+{
+	*(gboolean *)done = TRUE;
+}
+
+static void
+test_capture(Fixture *f, gconstpointer data)
+{
+	static const GDBusInterfaceVTable VTABLE = { on_portal_call, NULL, NULL, { 0 } };
+	g_autoptr(GDBusNodeInfo) info = g_dbus_node_info_new_for_xml("<node><interface name='org.freedesktop.portal.Screenshot'>"
+		"<method name='Screenshot'><arg type='s' direction='in'/><arg type='a{sv}' direction='in'/>"
+		"<arg type='o' direction='out'/></method></interface></node>", NULL);
+	AiActions *actions = ai_gui_window_get_actions(AI_GUI_WINDOW(f->window));
+	g_autoptr(GDBusConnection) bus = NULL;
+	g_autofree gchar *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+	g_autofree gchar *file = g_build_filename(g_get_tmp_dir(), "ai-gui-shot.png", NULL);
+	cairo_surface_t *shot = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 200);
+	cairo_t *cr = cairo_create(shot);
+	Portal portal = { 1, NULL, FALSE, 0 };
+	gboolean named = FALSE;
+	guint object;
+	guint name;
+
+	cairo_set_source_rgb(cr, 0.2, 0.4, 0.6);
+	cairo_paint(cr);
+	cairo_destroy(cr);
+	g_assert_cmpint(cairo_surface_write_to_png(shot, file), ==, CAIRO_STATUS_SUCCESS);
+	cairo_surface_destroy(shot);
+
+	/* a desktop without one says so */
+	ai_actions_run(actions, "attach-window-capture");
+	spin(300);
+	g_assert_cmpuint(ai_gui_composer_get_n_attachments(f->composer), ==, 0);
+
+	bus = g_dbus_connection_new_for_address_sync(address, G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
+		G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, NULL);
+	g_assert_nonnull(bus);
+	object = g_dbus_connection_register_object(bus, "/org/freedesktop/portal/desktop", info->interfaces[0], &VTABLE, &portal, NULL, NULL);
+	name = g_bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", G_BUS_NAME_OWNER_FLAGS_NONE, on_named, NULL, &named, NULL);
+	UNTIL(named);
+
+	/* called off */
+	ai_actions_run(actions, "attach-window-capture");
+	UNTIL(portal.asked == 1);
+	spin(200);
+	g_assert_true(portal.interactive);           /* the person chooses, always */
+	g_assert_cmpuint(ai_gui_composer_get_n_attachments(f->composer), ==, 0);
+
+	portal.response = 0;
+	portal.uri = g_filename_to_uri(file, NULL, NULL);
+	ai_actions_run(actions, "attach-window-capture");
+	UNTIL(ai_gui_composer_get_n_attachments(f->composer) == 1);
+	g_assert_true(g_file_test(file, G_FILE_TEST_EXISTS));   /* the person's, and still there */
+	picture(f->window, "captured");
+
+	g_bus_unown_name(name);
+	g_dbus_connection_unregister_object(bus, object);
+	g_free(portal.uri);
+	g_unlink(file);
+}
+
+static void
+on_marked(GBytes *png, gpointer user_data)
+{
+	*(gsize *)user_data = g_bytes_get_size(png);
+}
+
+/* Looked at, and drawn on. */
+static void
+test_look_at_picture(Fixture *f, gconstpointer data)
+{
+	cairo_surface_t *shot = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 900, 500);
+	cairo_t *cr = cairo_create(shot);
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(AiImageContent) image = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	g_autofree gchar *png = NULL;
+	gsize size = 0;
+	gsize marked = 0;
+	guint i;
+
+	cairo_set_source_rgb(cr, 0.96, 0.96, 0.97);
+	cairo_paint(cr);
+	for (i = 0; i < 9; i++)
+	{
+		cairo_set_source_rgb(cr, 0.3, 0.35, 0.4);
+		cairo_rectangle(cr, 40, 40 + i * 48, 240 + (i * 97) % 520, 18);
+		cairo_fill(cr);
+	}
+	cairo_destroy(cr);
+	g_assert_cmpint(cairo_surface_write_to_png(shot, "shot.png"), ==, CAIRO_STATUS_SUCCESS);
+	cairo_surface_destroy(shot);
+	g_assert_true(g_file_get_contents("shot.png", &png, &size, NULL));
+	bytes = g_bytes_new(png, size);
+	image = ai_image_content_new_from_bytes(bytes, "image/png");
+	texture = gdk_texture_new_from_bytes(bytes, NULL);
+
+	ai_gui_preview_present_image(f->window, image, "shot.png");
+	spin(700);
+	picture(f->window, "preview");
+	adw_dialog_force_close(adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(f->window)));
+	spin(400);
+	ai_gui_annotate_present(f->window, texture, on_marked, &marked);
+	spin(700);
+	picture(f->window, "annotate");
+	press(f->window, "Attach");
+	UNTIL(marked > 0);
+}
+
 /* ---- speaking and hearing, with GStreamer's own test sound ---- */
 
 static void
@@ -1231,6 +1445,10 @@ main(int argc, char **argv)
 		TEST("compact-and-again", test_compact_and_again);
 		TEST("secret", test_secret);
 		TEST("completion", test_completion);
+		TEST("long-paste", test_long_paste);
+		TEST("hidden", test_hidden);
+		TEST("capture", test_capture);
+		TEST("look-at-picture", test_look_at_picture);
 		TEST("voice", test_voice);
 		TEST("aside", test_aside);
 		TEST("page", test_page);

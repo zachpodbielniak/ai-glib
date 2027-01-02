@@ -86,6 +86,9 @@ struct _AiGuiComposer
 
 	AiGuiHistory *history;
 	gchar        *secret_passed; /* the text somebody said may go as it is */
+	gchar        *long_paste;    /* pasted and not attached: the bar asks */
+	gchar        *long_redacted;
+	gboolean      pasting;       /* one is being looked through */
 
 	GPtrArray    *completions;  /* Completion */
 	guint         completion_start;
@@ -513,6 +516,114 @@ on_clipboard_files(
 		ai_gui_composer_attach_file(self, files->data);
 }
 
+/* A long text on its way to being a file.  It is looked through first: a
+ * log or an .env is where a key is most likely to be, and nobody reads one
+ * before pasting it. */
+typedef struct
+{
+	gchar *text;
+	gchar *redacted;
+	guint  n_secrets;
+} LongPaste;
+
+static void
+long_paste_free(gpointer data)
+{
+	LongPaste *paste = data;
+
+	ai_secret_wipe(paste->text);
+	g_free(paste->redacted);
+	g_free(paste);
+}
+
+static void
+long_paste_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	LongPaste *paste = task_data;
+	GList *found = ai_secret_scan(paste->text);
+
+	paste->n_secrets = g_list_length(found);
+	if (found != NULL)
+		paste->redacted = ai_secret_redact(paste->text);
+	g_list_free_full(found, (GDestroyNotify)ai_secret_match_free);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+composer_attach_long(
+	AiGuiComposer *self,
+	const gchar   *text
+){
+	composer_take_attachment(self, ai_attachment_new_from_text(text, "pasted.txt"));
+	composer_notice(self, "That was long, so it is attached as a file.");
+}
+
+static void
+composer_drop_long(AiGuiComposer *self)
+{
+	g_clear_pointer(&self->long_paste, ai_secret_wipe);
+	g_clear_pointer(&self->long_redacted, g_free);
+	gtk_widget_set_visible(self->secret_bar, FALSE);
+}
+
+static void
+on_long_paste_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AiGuiComposer *self = AI_GUI_COMPOSER(source);
+	LongPaste *paste = g_task_get_task_data(G_TASK(result));
+
+	self->pasting = FALSE;
+	/* pasted into one conversation, and another is shown by now */
+	if (self->session == NULL || self->session != user_data)
+		return;
+	if (paste->n_secrets == 0)
+	{
+		composer_attach_long(self, paste->text);
+		return;
+	}
+	self->long_paste = g_steal_pointer(&paste->text);
+	self->long_redacted = g_steal_pointer(&paste->redacted);
+	{
+		g_autofree gchar *words = paste->n_secrets == 1
+			? g_strdup("The long text has something like a secret in it, and is not attached yet")
+			: g_strdup_printf("The long text has %u things like secrets in it, and is not attached yet", paste->n_secrets);
+
+		gtk_label_set_text(GTK_LABEL(self->secret_label), words);
+	}
+	gtk_widget_set_visible(self->secret_bar, TRUE);
+}
+
+static void
+composer_take_long_paste(
+	AiGuiComposer *self,
+	const gchar   *text
+){
+	LongPaste *paste;
+	g_autoptr(GTask) task = NULL;
+
+	if (self->pasting || self->long_paste != NULL)
+	{
+		composer_notice(self, "%s", "Say first what to do with the long text that was pasted before.");
+		return;
+	}
+	if (!composer_may_attach(self))
+		return;
+	paste = g_new0(LongPaste, 1);
+	paste->text = g_strdup(text);
+	self->pasting = TRUE;
+	/* The session is only compared, never used through this pointer. */
+	task = g_task_new(self, NULL, on_long_paste_read, self->session);
+	g_task_set_task_data(task, paste, long_paste_free);
+	g_task_run_in_thread(task, long_paste_thread);
+}
+
 static void
 on_clipboard_text(
 	GObject      *source,
@@ -528,11 +639,7 @@ on_clipboard_text(
 	if (strlen(text) > AI_ATTACHMENT_PASTE_LIMIT)
 	{
 		/* A log in the message box is a message box nobody can use. */
-		if (composer_may_attach(self))
-		{
-			composer_take_attachment(self, ai_attachment_new_from_text(text, "pasted.txt"));
-			composer_notice(self, "That was long, so it is attached as a file.");
-		}
+		composer_take_long_paste(self, text);
 		return;
 	}
 	gtk_text_buffer_begin_user_action(buffer);
@@ -576,6 +683,9 @@ composer_check_secrets(AiGuiComposer *self)
 	GList *found = NULL;
 	gboolean clear;
 
+	/* The bar is asking about a long text: that answer comes first. */
+	if (self->long_paste != NULL)
+		return FALSE;
 	if (self->secret_passed == NULL || strcmp(self->secret_passed, text) != 0)
 		found = ai_secret_scan(text);
 	clear = found == NULL;
@@ -609,6 +719,12 @@ on_secured(
 		composer_notice(self, "%s", error->message);
 		return;
 	}
+	if (self->long_paste != NULL)
+	{
+		composer_drop_long(self);
+		composer_attach_long(self, text);
+		return;
+	}
 	ai_gui_composer_set_text(self, text);
 	g_set_str(&self->secret_passed, text);
 	gtk_widget_set_visible(self->secret_bar, FALSE);
@@ -623,7 +739,8 @@ on_secret_secure(
 ){
 	AiGuiComposer *self = user_data;
 	g_autoptr(AiSecretVault) vault = ai_secret_vault_new(NULL);
-	g_autofree gchar *text = ai_gui_composer_get_text(self);
+	g_autofree gchar *text = self->long_paste != NULL
+		? g_strdup(self->long_paste) : ai_gui_composer_get_text(self);
 
 	gtk_widget_set_sensitive(self->secret_bar, FALSE);
 	ai_secret_vault_protect_async(vault, text, SECRET_TTL, self->cancellable, on_secured, g_object_ref(self));
@@ -635,9 +752,18 @@ on_secret_redact(
 	gpointer   user_data
 ){
 	AiGuiComposer *self = user_data;
-	g_autofree gchar *text = ai_gui_composer_get_text(self);
-	g_autofree gchar *redacted = ai_secret_redact(text);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *redacted = NULL;
 
+	if (self->long_paste != NULL)
+	{
+		redacted = g_steal_pointer(&self->long_redacted);
+		composer_drop_long(self);
+		composer_attach_long(self, redacted);
+		return;
+	}
+	text = ai_gui_composer_get_text(self);
+	redacted = ai_secret_redact(text);
 	ai_gui_composer_set_text(self, redacted);
 	gtk_widget_set_visible(self->secret_bar, FALSE);
 	gtk_widget_grab_focus(self->view);
@@ -650,6 +776,14 @@ on_secret_keep(
 ){
 	AiGuiComposer *self = user_data;
 
+	if (self->long_paste != NULL)
+	{
+		g_autofree gchar *text = g_steal_pointer(&self->long_paste);
+
+		composer_drop_long(self);
+		composer_attach_long(self, text);
+		return;
+	}
 	g_free(self->secret_passed);
 	self->secret_passed = ai_gui_composer_get_text(self);
 	gtk_widget_set_visible(self->secret_bar, FALSE);
@@ -1098,7 +1232,7 @@ composer_perform(
 ){
 	if (self->preparing)
 		return;
-	if (self->loading > 0)
+	if (self->loading > 0 || self->pasting)
 	{
 		composer_notice(self, "A file is still being read.");
 		return;
@@ -1903,6 +2037,12 @@ ai_gui_composer_quit(AiGuiComposer *self)
 		composer_hide_completion(self);
 		return TRUE;
 	}
+	if (self->long_paste != NULL)
+	{
+		composer_drop_long(self);
+		composer_notice(self, "%s", "The long text was not attached.");
+		return TRUE;
+	}
 	if (self->ghost_is_prompt && gtk_widget_get_visible(self->ghost))
 	{
 		self->ghost_dismissed = TRUE;
@@ -2473,6 +2613,7 @@ ai_gui_composer_set_session(
 		self->attachments = g_ptr_array_new_with_free_func(g_object_unref);
 	}
 	composer_hide_completion(self);
+	composer_drop_long(self);
 	g_set_object(&self->session, session);
 	self->ghost_dismissed = FALSE;
 	if (session != NULL)
@@ -2648,6 +2789,8 @@ ai_gui_composer_finalize(GObject *object)
 	ai_gui_history_free(self->history);
 	g_free(self->blocks_text);
 	g_free(self->secret_passed);
+	g_clear_pointer(&self->long_paste, ai_secret_wipe);
+	g_free(self->long_redacted);
 	g_free(self->requests_directory);
 	g_free(self->pending_model);
 	g_free(self->preedit);
