@@ -270,6 +270,10 @@ ai_gui_session_get_mcp(AiGuiSession *self);
 const gchar *
 ai_gui_session_get_read_only(AiGuiSession *self);
 
+/* (transfer full) (nullable): what it needs somebody for, in a line. */
+gchar *
+ai_gui_session_dup_waiting_text(AiGuiSession *self);
+
 /* Whether the other one is a process without a window, which
  * ai_gui_session_take_over() stops. */
 gboolean

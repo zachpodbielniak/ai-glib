@@ -2044,6 +2044,8 @@ ai_gui_window_describe(AiGuiWindow *self, JsonBuilder *builder)
 	ADD_TEXT("provider", session != NULL ? ai_gui_session_get_provider_id(session) : "");
 	ADD_TEXT("model", session != NULL && ai_gui_session_get_model(session) != NULL ? ai_gui_session_get_model(session) : "");
 	ADD_TEXT("mode", session != NULL ? ai_permission_mode_to_string(ai_gui_session_get_access_mode(session)) : "");
+	ADD_TEXT("read-only", session != NULL && ai_gui_session_get_read_only(session) != NULL
+		? ai_gui_session_get_read_only(session) : "");
 	ADD_TEXT("directory", session != NULL ? ai_gui_session_get_working_directory(session) : "");
 	ADD_TEXT("lifecycle", session != NULL && ai_gui_session_get_pinned(session) ? "pinned"
 		: session != NULL && ai_gui_session_get_lifecycle(session) == AI_THREAD_ARCHIVED ? "archived" : "");
