@@ -80,6 +80,10 @@ n_calls(VcsFixture *f)
 }
 
 #define SHA "1234567890123456789012345678901234567890"
+#define NEWER "ffffffffffffffffffffffffffffffffffffffff"
+#define PR_AT(sha) \
+	"{\"number\":7,\"title\":\"T\",\"state\":\"open\",\"head\":{\"ref\":\"topic\",\"sha\":\"" sha "\"}," \
+	"\"base\":{\"ref\":\"main\"}}"
 #define GITHUB_PR \
 	"{\"number\":7,\"title\":\"T\",\"body\":null,\"state\":\"open\",\"html_url\":\"https://github.com/o/r/pull/7\"," \
 	"\"draft\":true,\"merged_at\":null,\"user\":{\"login\":\"me\"},\"head\":{\"ref\":\"topic\",\"sha\":\"" SHA "\"}," \
@@ -311,10 +315,11 @@ test_github(VcsFixture *f, gconstpointer data)
 	g_assert_cmpuint(ai_forge_note_get_line(notes->next->data), ==, 3);
 
 	at = n_calls(f);
-	g_assert_true(ai_forge_review(forge, 7, AI_FORGE_REVIEW_REQUEST_CHANGES, review, NULL, &error));
-	reviewed = call(f, at);
+	g_assert_true(ai_forge_review_request(forge, made, AI_FORGE_REVIEW_REQUEST_CHANGES, review, NULL, &error));
+	g_assert_no_error(error);
+	reviewed = call(f, at + 1);
 	g_assert_cmpstr(reviewed, ==, "gh api --hostname github.com --method POST --input - repos/o/r/pulls/7/reviews\n"
-		"{\"event\":\"REQUEST_CHANGES\",\"body\":\"Overall\",\"comments\":["
+		"{\"event\":\"REQUEST_CHANGES\",\"commit_id\":\"" SHA "\",\"body\":\"Overall\",\"comments\":["
 		"{\"path\":\"a.c\",\"body\":\"both\",\"line\":3,\"side\":\"RIGHT\",\"start_line\":2,\"start_side\":\"RIGHT\"},"
 		"{\"path\":\"a.c\",\"body\":\"old one\",\"line\":1,\"side\":\"LEFT\"}]}");
 
@@ -324,12 +329,12 @@ test_github(VcsFixture *f, gconstpointer data)
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
 	g_clear_error(&error);
 	g_assert_cmpuint(n_calls(f), ==, at);
-	g_assert_false(ai_forge_merge(forge, 7, AI_FORGE_MERGE_SQUASH, "ffffffffffffffffffffffffffffffffffffffff", NULL, &error));
+	g_assert_false(ai_forge_merge(forge, 7, AI_FORGE_MERGE_SQUASH, NEWER, NULL, &error));
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
 	g_clear_error(&error);
-	g_assert_cmpuint(n_calls(f), ==, at + 1);
+	g_assert_cmpuint(n_calls(f), ==, at + 2);
 	g_assert_true(ai_forge_merge(forge, 7, AI_FORGE_MERGE_SQUASH, SHA, NULL, &error));
-	merged = call(f, at + 2);
+	merged = call(f, at + 3);
 	g_assert_cmpstr(merged, ==, "gh api --hostname github.com --method PUT --input - repos/o/r/pulls/7/merge\n"
 		"{\"merge_method\":\"squash\",\"sha\":\"" SHA "\"}");
 
@@ -337,6 +342,98 @@ test_github(VcsFixture *f, gconstpointer data)
 	diff = ai_forge_get_request_diff(forge, 7, NULL, &error);
 	g_assert_no_error(error);
 	g_assert_cmpuint(ai_diff_get_n_files(diff), ==, 1);
+}
+
+/* What was pushed after the person looked is not reviewed, nor merged. */
+static void
+test_moved(VcsFixture *f, gconstpointer data)
+{
+	static const struct { const gchar *compare; const gchar *says; } cases[] = {
+		{ "{\"ahead_by\":1,\"behind_by\":0}", "The branch has 1 new commit since you looked" },
+		{ "{\"ahead_by\":2,\"behind_by\":0}", "The branch has 2 new commits since you looked" },
+		{ "{\"ahead_by\":2,\"behind_by\":1}", "The branch was rewritten since you looked" },
+		{ "{\"ahead_by\":\"2\"}", "The branch is not at the commit you looked at any more" },
+		{ "[]", "The branch is not at the commit you looked at any more" },
+	};
+	g_autoptr(AiForge) forge = ai_forge_new(f->repo);
+	g_autoptr(AiForgeRequest) shown = NULL;
+	g_autoptr(AiForgeRequest) headless = NULL;
+	g_autoptr(AiReview) review = make_review();
+	g_autoptr(AiReview) lines = make_review();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *bin = g_build_filename(f->root, "bin", NULL);
+	g_autofree gchar *racing = NULL;
+	g_autofree gchar *posted = NULL;
+	guint at;
+	gsize i;
+
+	(void)data;
+	vcs_git(f->repo, "remote", "add", "origin", "https://github.com/o/r");
+	answer(f, "repos_o_r_pulls_7", GITHUB_PR);
+	shown = ai_forge_get_request(forge, 7, NULL, &error);
+	g_assert_no_error(error);
+
+	/* GitHub wants words for these, and only the lines have some. */
+	ai_review_set_summary(lines, " \n");
+	at = n_calls(f);
+	g_assert_true(ai_forge_review_request(forge, shown, AI_FORGE_REVIEW_COMMENT, lines, NULL, &error));
+	posted = call(f, at + 1);
+	g_assert_nonnull(strstr(posted, "\"body\":\"See the comments on the lines.\",\"comments\":[{"));
+	g_clear_pointer(&posted, g_free);
+	at = n_calls(f);
+	g_assert_true(ai_forge_review_request(forge, shown, AI_FORGE_REVIEW_APPROVE, NULL, NULL, &error));
+	posted = call(f, at + 1);
+	g_assert_true(g_str_has_suffix(posted, "{\"event\":\"APPROVE\",\"commit_id\":\"" SHA "\",\"comments\":[]}"));
+	at = n_calls(f);
+	g_assert_false(ai_forge_review_request(forge, shown, AI_FORGE_REVIEW_REQUEST_CHANGES, NULL, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+	g_assert_cmpuint(n_calls(f), ==, at);
+
+	answer(f, "repos_o_r_pulls_7", PR_AT(NEWER));
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		answer(f, "repos_o_r_compare_" SHA "..." NEWER "_per_page_1", cases[i].compare);
+		at = n_calls(f);
+		g_assert_false(ai_forge_review_request(forge, shown, AI_FORGE_REVIEW_APPROVE, review, NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+		g_assert_true(g_str_has_prefix(error->message, cases[i].says));
+		g_clear_error(&error);
+		g_assert_false(ai_forge_merge(forge, 7, AI_FORGE_MERGE_COMMIT, ai_forge_request_get_head_commit(shown), NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+		g_assert_true(g_str_has_prefix(error->message, cases[i].says));
+		g_clear_error(&error);
+		/* Asked twice each time, and nothing sent. */
+		g_assert_cmpuint(n_calls(f), ==, at + 4);
+		g_assert_null(ai_forge_diff_request(forge, shown, NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+		g_clear_error(&error);
+	}
+
+	/* Pushed between the question and the merge: GitHub refuses, and the
+	 * reason given is the one it had. */
+	answer(f, "repos_o_r_pulls_7", GITHUB_PR);
+	answer(f, "newer", PR_AT(NEWER));
+	answer(f, "repos_o_r_compare_" SHA "..." NEWER "_per_page_1", cases[1].compare);
+	racing = g_strdup_printf("#!/bin/sh\ncase \"$*\" in *pulls/7/merge*) "
+	                         "cp \"$HOME/answers/newer\" \"$HOME/answers/repos_o_r_pulls_7\"; "
+	                         "echo 'HTTP 409 ghp_SECRET' >&2; exit 1 ;; esac\n%s", stub + strlen("#!/bin/sh\n"));
+	vcs_write_script(bin, "gh", racing);
+	g_assert_false(ai_forge_merge(forge, 7, AI_FORGE_MERGE_COMMIT, SHA, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+	g_assert_cmpstr(error->message, ==, "The branch has 2 new commits since you looked; look at it again first");
+	g_clear_error(&error);
+
+	/* A request that came without its commit. */
+	answer(f, "repos_o_r_pulls_7", "{\"number\":7}");
+	headless = ai_forge_get_request(forge, 7, NULL, &error);
+	at = n_calls(f);
+	g_assert_false(ai_forge_review_request(forge, headless, AI_FORGE_REVIEW_APPROVE, NULL, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
+	g_assert_false(ai_forge_review(forge, 7, AI_FORGE_REVIEW_APPROVE, NULL, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_assert_cmpuint(n_calls(f), ==, at);
 }
 
 static void
@@ -351,6 +448,7 @@ test_gitlab(VcsFixture *f, gconstpointer data)
 	g_autofree gchar *c0 = NULL;
 	g_autofree gchar *note = NULL;
 	g_autofree gchar *approve = NULL;
+	g_autofree gchar *merged = NULL;
 	guint at;
 
 	(void)data;
@@ -375,25 +473,51 @@ test_gitlab(VcsFixture *f, gconstpointer data)
 	g_assert_cmpuint(g_list_length(checks), ==, 1);
 
 	at = n_calls(f);
-	g_assert_false(ai_forge_review(forge, 7, AI_FORGE_REVIEW_REQUEST_CHANGES, review, NULL, &error));
+	answer(f, "projects_group_2Fsub_2Fr_merge_requests_7", GITLAB_MR);
+	g_assert_false(ai_forge_review_request(forge, made, AI_FORGE_REVIEW_REQUEST_CHANGES, review, NULL, &error));
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
 	g_clear_error(&error);
 	g_assert_cmpuint(n_calls(f), ==, at);
-	g_assert_true(ai_forge_review(forge, 7, AI_FORGE_REVIEW_APPROVE, review, NULL, &error));
-	note = call(f, at);
+	g_assert_true(ai_forge_review_request(forge, made, AI_FORGE_REVIEW_APPROVE, review, NULL, &error));
+	note = call(f, at + 1);
 	g_assert_nonnull(strstr(note, "merge_requests/7/notes\n{\"body\":\"Overall\\n\\n**a.c:2**\\n\\nboth\\n\\n**a.c:1** (before the change)"));
-	approve = call(f, at + 1);
-	g_assert_true(g_str_has_suffix(approve, "projects/group%2Fsub%2Fr/merge_requests/7/approve"));
+	approve = call(f, at + 2);
+	g_assert_true(g_str_has_suffix(approve, "projects/group%2Fsub%2Fr/merge_requests/7/approve\n{\"sha\":\"" SHA "\"}"));
+
+	g_assert_true(ai_forge_merge(forge, 7, AI_FORGE_MERGE_SQUASH, SHA, NULL, &error));
+	merged = call(f, at + 4);
+	g_assert_true(g_str_has_suffix(merged, "merge_requests/7/merge\n{\"sha\":\"" SHA "\",\"squash\":true}"));
+
+	/* Pushed after the last look and before the approval: GitLab's own
+	 * check, and its words are not passed on. */
+	answer(f, "projects_group_2Fsub_2Fr_merge_requests_7_approve.fail", "409 SHA does not match HEAD glpat-SECRET");
+	g_assert_false(ai_forge_review_request(forge, made, AI_FORGE_REVIEW_APPROVE, review, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_assert_true(g_str_has_prefix(error->message, "The comments were posted, the approval was not: "));
+	g_assert_null(strstr(error->message, "SECRET"));
+	g_clear_error(&error);
+
+	/* Pushed since the request was shown: not even the note. */
+	answer(f, "projects_group_2Fsub_2Fr_merge_requests_7", "{\"iid\":7,\"state\":\"opened\",\"sha\":\"" NEWER "\"}");
+	answer(f, "projects_group_2Fsub_2Fr_repository_compare_from_" SHA "_to_" NEWER, "{\"commits\":[{},{},{}]}");
+	at = n_calls(f);
+	g_assert_false(ai_forge_review_request(forge, made, AI_FORGE_REVIEW_APPROVE, review, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+	g_assert_cmpstr(error->message, ==, "The branch has 3 new commits since you looked; look at it again first");
+	g_assert_cmpuint(n_calls(f), ==, at + 2);
 }
 
 static void
 test_gitea(VcsFixture *f, gconstpointer data)
 {
 	g_autoptr(AiForge) forge = ai_forge_new(f->repo);
+	g_autoptr(AiForgeRequest) shown = NULL;
 	g_autoptr(AiReview) review = make_review();
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *login = NULL;
 	g_autofree gchar *posted = NULL;
+	g_autofree gchar *merged = NULL;
+	guint at;
 
 	(void)data;
 	vcs_git(f->repo, "remote", "add", "origin", "ssh://git@codeberg.org:22/o/r.git");
@@ -401,14 +525,37 @@ test_gitea(VcsFixture *f, gconstpointer data)
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
 	g_clear_error(&error);
 	answer(f, "login", "[{\"name\":\"elsewhere\",\"url\":\"https://x.invalid\"},{\"name\":\"berg\",\"url\":\"https://codeberg.org\"}]");
-	g_assert_true(ai_forge_review(forge, 7, AI_FORGE_REVIEW_APPROVE, review, NULL, &error));
+	answer(f, "repos_o_r_pulls_7", PR_AT(SHA));
+	shown = ai_forge_get_request(forge, 7, NULL, &error);
 	g_assert_no_error(error);
 	login = call(f, 1);
 	g_assert_cmpstr(login, ==, "tea login list --output json");
-	posted = call(f, 2);
+	at = n_calls(f);
+	g_assert_true(ai_forge_review_request(forge, shown, AI_FORGE_REVIEW_APPROVE, review, NULL, &error));
+	g_assert_no_error(error);
+	posted = call(f, at + 2);
 	g_assert_cmpstr(posted, ==, "tea api --login berg --method POST --data @- repos/o/r/pulls/7/reviews\n"
-		"{\"event\":\"APPROVED\",\"body\":\"Overall\",\"comments\":["
+		"{\"event\":\"APPROVED\",\"commit_id\":\"" SHA "\",\"body\":\"Overall\",\"comments\":["
 		"{\"path\":\"a.c\",\"body\":\"both\",\"new_position\":3},{\"path\":\"a.c\",\"body\":\"old one\",\"old_position\":1}]}");
+	answer(f, "repos_o_r_pulls_7_merge", "");
+	at = n_calls(f);
+	g_assert_true(ai_forge_merge(forge, 7, AI_FORGE_MERGE_COMMIT, SHA, NULL, &error));
+	merged = call(f, at + 2);
+	g_assert_nonnull(strstr(merged, "pulls/7/merge\n{\"Do\":\"merge\",\"head_commit_id\":\"" SHA "\"}"));
+	answer(f, "repos_o_r_pulls_7_merge", "{\"message\":\"head out of date\"}");
+	g_assert_false(ai_forge_merge(forge, 7, AI_FORGE_MERGE_COMMIT, SHA, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+	g_clear_error(&error);
+	/* This API records the commit and refuses none, so it is asked first. */
+	answer(f, "repos_o_r_pulls_7", PR_AT(NEWER));
+	answer(f, "repos_o_r_compare_" SHA "..." NEWER, "{\"total_commits\":1}");
+	at = n_calls(f);
+	g_assert_false(ai_forge_review_request(forge, shown, AI_FORGE_REVIEW_APPROVE, NULL, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG);
+	g_assert_cmpstr(error->message, ==, "The branch has 1 new commit since you looked; look at it again first");
+	g_clear_error(&error);
+	g_assert_cmpuint(n_calls(f), ==, at + 3);
+
 	/* tea says 0 for a refusal and prints why. */
 	answer(f, "repos_o_r_issues_7_comments", "{\"message\":\"token abc is bad\"}");
 	g_assert_false(ai_forge_comment(forge, 7, "x", NULL, &error));
@@ -467,7 +614,9 @@ test_async(VcsFixture *f, gconstpointer data)
 {
 	g_autoptr(AiForge) forge = ai_forge_new(f->repo);
 	g_autoptr(AiReview) review = make_review();
+	g_autoptr(AiForgeRequest) shown = NULL;
 	g_autoptr(AiForgeStatus) status = NULL;
+	g_autoptr(AiDiff) diff = NULL;
 	g_autoptr(GAsyncResult) result = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autolist(AiForgeRequest) list = NULL;
@@ -480,14 +629,32 @@ test_async(VcsFixture *f, gconstpointer data)
 	(void)data;
 	vcs_git(f->repo, "remote", "add", "origin", "https://github.com/o/r");
 	vcs_write_script(bin, "gh", slow);
-	ai_forge_review_async(forge, 7, AI_FORGE_REVIEW_COMMENT, review, NULL, vcs_wait_done, &wait);
+	answer(f, "repos_o_r_pulls_7", GITHUB_PR);
+	shown = ai_forge_get_request(forge, 7, NULL, &error);
+	g_assert_no_error(error);
+	ai_forge_review_request_async(forge, shown, AI_FORGE_REVIEW_COMMENT, review, NULL, vcs_wait_done, &wait);
 	/* Copied when it was sent: writing on does not change it. */
 	ai_review_clear(review);
 	result = vcs_wait_run(&wait);
 	g_assert_cmpuint(wait.beats, >, 20);
-	g_assert_true(ai_forge_review_finish(forge, result, &error));
-	posted = call(f, 0);
+	g_assert_true(ai_forge_review_request_finish(forge, result, &error));
+	posted = call(f, 2);
 	g_assert_nonnull(strstr(posted, "old one"));
+	g_clear_object(&result);
+	/* The stub answers both requests with the same text, which is no patch. */
+	ai_forge_diff_request_async(forge, shown, NULL, vcs_wait_done, &wait);
+	result = vcs_wait_run(&wait);
+	g_assert_cmpuint(wait.beats, >, 20);
+	diff = ai_forge_diff_request_finish(forge, result, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(ai_diff_get_n_files(diff), ==, 0);
+	g_clear_object(&result);
+	/* A number says nothing about the commit, so nothing is posted. */
+	ai_forge_review_async(forge, 7, AI_FORGE_REVIEW_APPROVE, NULL, NULL, vcs_wait_done, &wait);
+	result = vcs_wait_run(&wait);
+	g_assert_false(ai_forge_review_finish(forge, result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
 	g_clear_object(&result);
 	answer(f, "repos_o_r_pulls_state_all_per_page_100", "[]");
 	ai_forge_list_requests_async(forge, "all", NULL, vcs_wait_done, &wait);
@@ -678,6 +845,7 @@ main(int argc, char **argv)
 	ADD("status-and-commit", test_status_and_commit);
 	ADD("push", test_push);
 	ADD("github", test_github);
+	ADD("moved", test_moved);
 	ADD("gitlab", test_gitlab);
 	ADD("gitea", test_gitea);
 	ADD("failures", test_failures);

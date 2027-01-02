@@ -6,8 +6,12 @@
  *
  * This file is part of ai-glib.
  *
- * REST API version 2, whose texts are plain: version 3 wants every body as a
- * document tree. developer.atlassian.com/cloud/jira/platform/rest/v2.
+ * REST API version 2, whose texts are strings: version 3 has the same
+ * operations and wants every body as a document tree. Atlassian's OpenAPI
+ * description of version 2 (dac-static.atlassian.com/cloud/jira/platform/
+ * swagger.v3.json, read 2027-01-01) has each call made here and marks none
+ * deprecated: GET issue, GET search/jql, POST comment, GET and POST
+ * transitions. Only the older "search" without /jql was withdrawn.
  */
 
 #include "vcs/ai-jira-tracker.h"

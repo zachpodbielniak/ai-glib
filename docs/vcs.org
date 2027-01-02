@@ -17,7 +17,7 @@
 | =AiWorktrees=, =AiWorktreeIsolation= | linked worktrees for sessions and agents |
 | =AiProjectFile= | the checked-in =.ai-glib.yaml=: [[file:vcs-project-file.org][The project file]] |
 | =AiForge= | commit, push, pull and merge requests: [[file:vcs-forge.org][Forges and issue trackers]] |
-| =AiIssueTracker= | Jira, Linear and Bitbucket: [[file:vcs-forge.org][Forges and issue trackers]] |
+| =AiIssueTracker= | Jira and Linear: [[file:vcs-forge.org][Forges and issue trackers]] |
 | =AiRepositorySet= | a project that is several repositories |
 | =AiDevServers= | what the session is serving on this machine |
 

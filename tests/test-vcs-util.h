@@ -143,7 +143,7 @@ vcs_set_up(VcsFixture *fixture, gconstpointer data)
 	static const gchar *const drop[] = {
 		"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_CONFIG_COUNT",
 		"GIT_CONFIG_PARAMETERS", "GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "JIRA_API_TOKEN", "JIRA_URL",
-		"JIRA_EMAIL", "LINEAR_API_KEY", "BITBUCKET_TOKEN", "BITBUCKET_USERNAME",
+		"JIRA_EMAIL", "LINEAR_API_KEY",
 	};
 	static gchar *root = NULL;
 	g_autofree gchar *config = NULL;

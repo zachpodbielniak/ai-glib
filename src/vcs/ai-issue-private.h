@@ -49,6 +49,12 @@ void ai_issue_wipe(gchar **secret);
 /* An http or https address without a trailing slash, query or user. */
 gchar *ai_issue_base_url(const gchar *url, GError **error);
 
+/*
+ * TRUE, with @error set, when @text is the address of an issue that no
+ * service keeps any more: Bitbucket Cloud's issues and their API are gone.
+ */
+gboolean ai_issue_link_is_gone(const gchar *text, GError **error);
+
 AiIssue *ai_issue_make(
 	const gchar *key,
 	const gchar *title,

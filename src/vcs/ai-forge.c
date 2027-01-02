@@ -33,6 +33,7 @@
 
 #define MAX_ANSWER (16 * 1024 * 1024)
 #define PAGE "100"
+#define NO_COMMIT "The review does not say which commit was looked at; post it with the request that was shown"
 
 /* ================================================================
  * AiForgeStatus
@@ -1946,6 +1947,88 @@ ai_forge_comment(AiForge *self, guint number, const gchar *body, GCancellable *c
 
 /* ---- reviews and merging -------------------------------------------------------- */
 
+/*
+ * How many commits @to has that @from has not, or -1 when the forge does
+ * not say. @rewritten is set when @from is known to be gone from the branch.
+ */
+static gint64
+count_unseen(const Place *place, const gchar *from, const gchar *to, gboolean *rewritten, GCancellable *cancellable)
+{
+	g_autoptr(JsonNode) answer = NULL;
+	g_autofree gchar *path = NULL;
+	JsonObject *object;
+	JsonArray *commits;
+
+	*rewritten = FALSE;
+	if (!ai_vcs_oid_is_valid(to))
+		return -1;
+	path = place->kind == AI_FORGE_GITLAB
+		? g_strdup_printf("repository/compare?from=%s&to=%s", from, to)
+		: g_strdup_printf("compare/%s...%s%s", from, to, place->kind == AI_FORGE_GITHUB ? "?per_page=1" : "");
+	if (!request(place, "GET", path, NULL, NULL, cancellable, &answer, NULL, NULL))
+		return -1;
+	object = node_object(answer);
+	if (place->kind == AI_FORGE_GITLAB)
+	{
+		commits = ai_json_get_array(object, "commits");
+		return commits != NULL ? (gint64)json_array_get_length(commits) : -1;
+	}
+	if (place->kind == AI_FORGE_GITEA)
+		return ai_json_get_int(object, "total_commits", -1);
+	*rewritten = ai_json_get_int(object, "behind_by", 0) > 0;
+	return ai_json_get_int(object, "ahead_by", -1);
+}
+
+/*
+ * Whether the newest commit of @number is still @commit, the one somebody
+ * looked at. Where the forge takes the commit too, this is for the words;
+ * where it does not, this is the check.
+ */
+static gboolean
+check_head(const Place *place, guint number, const gchar *commit, GCancellable *cancellable, GError **error)
+{
+	g_autoptr(AiForgeRequest) item = fetch_request(place, number, cancellable, error);
+	gboolean rewritten = FALSE;
+	gint64 n;
+
+	if (item == NULL)
+		return FALSE;
+	if (g_strcmp0(item->head_commit, commit) == 0)
+		return TRUE;
+	n = count_unseen(place, commit, item->head_commit, &rewritten, cancellable);
+	if (rewritten)
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
+		                    "The branch was rewritten since you looked; look at it again first");
+	else if (n > 0)
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
+		            n == 1 ? "The branch has %" G_GINT64_FORMAT " new commit since you looked; look at it again first"
+		                   : "The branch has %" G_GINT64_FORMAT " new commits since you looked; look at it again first", n);
+	else
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
+		                    "The branch is not at the commit you looked at any more; look at it again first");
+	return FALSE;
+}
+
+/*
+ * The forge refused. When that is because something was pushed after
+ * check_head(), say that and not what the connector made of it: its words
+ * are not shown, and the status alone does not tell.
+ */
+static void
+explain_refusal(const Place *place, guint number, const gchar *commit, GCancellable *cancellable, GError **error)
+{
+	g_autoptr(GError) moved = NULL;
+
+	if (error == NULL || g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+	    g_error_matches(*error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT))
+		return;
+	if (check_head(place, number, commit, cancellable, &moved) ||
+	    !g_error_matches(moved, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
+		return;
+	g_clear_error(error);
+	g_propagate_error(error, g_steal_pointer(&moved));
+}
+
 /* Everything a review says that cannot go on a line of its own. */
 static gchar *
 review_text(AiReview *review, gboolean lines_too)
@@ -2007,36 +2090,58 @@ review_lines(const Place *place, AiReview *review)
 }
 
 /**
- * ai_forge_review:
+ * ai_forge_review_request:
  * @self: a forge
- * @number: a request's number
+ * @shown: the request as it was shown, from ai_forge_get_request() or
+ *   ai_forge_list_requests()
  * @event: what it says
  * @review: (nullable): the summary and the comments
  * @cancellable: (nullable): cancellation
  * @error: return location for an error
  *
- * Posts a review as one. On GitHub and Gitea each comment is on its line.
- * On GitLab they are one note that names the lines, and approving is a
- * second step after it. Comments that are outdated go into the text. Call
- * it on the thread that owns @review, or use ai_forge_review_async().
+ * Posts a review of the commit that @shown was at when it was fetched.
+ * When something was pushed since, nothing is posted and the error is
+ * %G_IO_ERROR_WRONG_ETAG: what was not seen is not approved. Fetch the
+ * request again only to show it again.
+ *
+ * On GitHub and Gitea it is one review with each comment on its line. They
+ * are told the commit and record the review as one of that commit. On
+ * GitLab the comments are one note that names the lines, and approving is a
+ * second step after it, which GitLab refuses for any other commit.
+ *
+ * Comments that are outdated go into the text. Where a forge wants words
+ * and there are only comments on lines, the text says to see those. Call it
+ * on the thread that owns @review, or use ai_forge_review_request_async().
  * Blocks.
  *
  * Returns: whether it was posted
  */
 gboolean
-ai_forge_review(AiForge *self, guint number, AiForgeReviewEvent event, AiReview *review, GCancellable *cancellable,
-                GError **error)
+ai_forge_review_request(AiForge *self, AiForgeRequest *shown, AiForgeReviewEvent event, AiReview *review,
+                        GCancellable *cancellable, GError **error)
 {
 	static const gchar *const github[] = { "COMMENT", "APPROVE", "REQUEST_CHANGES" };
 	static const gchar *const gitea[] = { "COMMENT", "APPROVED", "REQUEST_CHANGES" };
 	g_auto(Place) place = { 0 };
 	g_autoptr(JsonNode) data = NULL;
 	g_autoptr(JsonNode) answer = NULL;
+	g_autoptr(GError) local = NULL;
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *path = NULL;
+	const gchar *commit;
+	gboolean silent;
+	guint number;
 
 	g_return_val_if_fail(AI_IS_FORGE(self), FALSE);
+	g_return_val_if_fail(AI_IS_FORGE_REQUEST(shown), FALSE);
 	g_return_val_if_fail(event <= AI_FORGE_REVIEW_REQUEST_CHANGES, FALSE);
+	number = shown->number;
+	commit = shown->head_commit;
+	if (!ai_vcs_oid_is_valid(commit))
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, NO_COMMIT);
+		return FALSE;
+	}
 	if (!find_place(self, &place, cancellable, error))
 		return FALSE;
 	/* Refused before anything is posted. */
@@ -2047,15 +2152,20 @@ ai_forge_review(AiForge *self, guint number, AiForgeReviewEvent event, AiReview 
 		return FALSE;
 	}
 	text = review_text(review, place.kind == AI_FORGE_GITLAB);
-	if (event != AI_FORGE_REVIEW_APPROVE && *text == '\0' && (review == NULL || ai_review_get_n_comments(review) == 0))
+	silent = text[strspn(text, " \t\r\n")] == '\0';
+	if (event != AI_FORGE_REVIEW_APPROVE && silent && (review == NULL || ai_review_get_n_comments(review) == 0))
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "The review says nothing");
 		return FALSE;
 	}
+	if (!check_head(&place, number, commit, cancellable, error))
+		return FALSE;
 	if (place.kind == AI_FORGE_GITLAB)
 	{
-		if (*text != '\0')
+		if (!silent)
 		{
+			/* A note has no commit. merge_request_diff_head_sha is not sent:
+			 * it only lets a "/merge" in the text merge. */
 			data = json_strings("body", text, NULL);
 			path = g_strdup_printf("merge_requests/%u/notes", number);
 			if (!request(&place, "POST", path, NULL, data, cancellable, &answer, NULL, error))
@@ -2064,21 +2174,67 @@ ai_forge_review(AiForge *self, guint number, AiForgeReviewEvent event, AiReview 
 		if (event == AI_FORGE_REVIEW_APPROVE)
 		{
 			g_autofree gchar *approve = g_strdup_printf("merge_requests/%u/approve", number);
+			g_autoptr(JsonNode) at = json_strings("sha", commit, NULL);
 
-			if (!request(&place, "POST", approve, NULL, NULL, cancellable, NULL, NULL, error))
+			if (!request(&place, "POST", approve, NULL, at, cancellable, NULL, NULL, &local))
 			{
-				if (*text != '\0')
-					g_prefix_error(error, "The comments were posted, the approval was not: ");
+				explain_refusal(&place, number, commit, cancellable, &local);
+				if (!silent)
+					g_prefix_error(&local, "The comments were posted, the approval was not: ");
+				g_propagate_error(error, g_steal_pointer(&local));
 				return FALSE;
 			}
 		}
 		return TRUE;
 	}
+	/* GitHub's documentation wants a body for both of these, and Gitea and
+	 * Forgejo refuse to request changes without one. */
+	if (silent && event != AI_FORGE_REVIEW_APPROVE)
+	{
+		g_free(text);
+		text = g_strdup("See the comments on the lines.");
+		silent = FALSE;
+	}
 	data = json_strings("event", place.kind == AI_FORGE_GITHUB ? github[event] : gitea[event],
-	                    "body", *text != '\0' ? text : NULL, NULL);
+	                    "commit_id", commit, "body", silent ? NULL : text, NULL);
 	json_object_set_array_member(json_node_get_object(data), "comments", review_lines(&place, review));
 	path = g_strdup_printf("pulls/%u/reviews", number);
-	return request(&place, "POST", path, NULL, data, cancellable, &answer, NULL, error);
+	if (!request(&place, "POST", path, NULL, data, cancellable, &answer, NULL, &local))
+	{
+		explain_refusal(&place, number, commit, cancellable, &local);
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/**
+ * ai_forge_review:
+ * @self: a forge
+ * @number: a request's number
+ * @event: what it says
+ * @review: (nullable): the summary and the comments
+ * @cancellable: (nullable): cancellation
+ * @error: return location for an error
+ *
+ * Posts nothing. A number does not say which commit was looked at, and a
+ * review of whatever is newest would approve what nobody saw, so this is
+ * always %G_IO_ERROR_INVALID_ARGUMENT. Use ai_forge_review_request() with
+ * the request that was shown.
+ *
+ * Returns: %FALSE
+ */
+gboolean
+ai_forge_review(AiForge *self, guint number, AiForgeReviewEvent event, AiReview *review, GCancellable *cancellable,
+                GError **error)
+{
+	g_return_val_if_fail(AI_IS_FORGE(self), FALSE);
+	(void)number;
+	(void)event;
+	(void)review;
+	(void)cancellable;
+	g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, NO_COMMIT);
+	return FALSE;
 }
 
 /**
@@ -2092,7 +2248,9 @@ ai_forge_review(AiForge *self, guint number, AiForgeReviewEvent event, AiReview 
  * @error: return location for an error
  *
  * Merges a request, if its newest commit still is @expected_head: nothing
- * that was pushed meanwhile is merged unseen. Blocks.
+ * that was pushed meanwhile is merged unseen. Each forge is told the commit
+ * and checks it once more. Otherwise the error is %G_IO_ERROR_WRONG_ETAG.
+ * Blocks.
  *
  * Returns: whether the forge merged it
  */
@@ -2103,8 +2261,11 @@ ai_forge_merge(AiForge *self, guint number, AiForgeMergeMethod method, const gch
 	static const gchar *const names[] = { "merge", "squash", "rebase" };
 	g_auto(Place) place = { 0 };
 	g_autoptr(JsonNode) data = NULL;
-	g_autoptr(AiForgeRequest) item = NULL;
+	g_autoptr(JsonNode) answer = NULL;
+	g_autoptr(GBytes) raw = NULL;
+	g_autoptr(GError) local = NULL;
 	g_autofree gchar *path = NULL;
+	gboolean gitea, merged;
 
 	g_return_val_if_fail(AI_IS_FORGE(self), FALSE);
 	g_return_val_if_fail(method <= AI_FORGE_MERGE_REBASE, FALSE);
@@ -2113,50 +2274,42 @@ ai_forge_merge(AiForge *self, guint number, AiForgeMergeMethod method, const gch
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Name the commit that was looked at");
 		return FALSE;
 	}
-	if (!find_place(self, &place, cancellable, error) ||
-	    (item = fetch_request(&place, number, cancellable, error)) == NULL)
+	if (!find_place(self, &place, cancellable, error))
 		return FALSE;
-	if (g_strcmp0(item->head_commit, expected_head) != 0)
+	gitea = place.kind == AI_FORGE_GITEA;
+	if (place.kind == AI_FORGE_GITLAB && method == AI_FORGE_MERGE_REBASE)
 	{
-		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG, "There are new commits since this was looked at");
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+		                    "On GitLab rebasing is the project's setting, not a choice here");
 		return FALSE;
 	}
+	if (!check_head(&place, number, expected_head, cancellable, error))
+		return FALSE;
 	path = g_strdup_printf("%s/%u/merge", request_path(&place), number);
-	/* Each forge checks the commit once more itself. */
 	if (place.kind == AI_FORGE_GITHUB)
 		data = json_strings("merge_method", names[method], "sha", expected_head, NULL);
-	else if (place.kind == AI_FORGE_GITEA)
+	else if (gitea)
 		data = json_strings("Do", names[method], "head_commit_id", expected_head, NULL);
 	else
 	{
-		if (method == AI_FORGE_MERGE_REBASE)
-		{
-			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-			                    "On GitLab rebasing is the project's setting, not a choice here");
-			return FALSE;
-		}
 		data = json_strings("sha", expected_head, NULL);
 		json_object_set_boolean_member(json_node_get_object(data), "squash", method == AI_FORGE_MERGE_SQUASH);
 	}
-	if (place.kind == AI_FORGE_GITEA)
+	merged = request(&place, gitea ? "POST" : "PUT", path, NULL, data, cancellable, gitea ? NULL : &answer,
+	                 gitea ? &raw : NULL, &local);
+	/* Nothing is Gitea's answer to a merge that worked, and tea says 0 for
+	 * one that did not. */
+	if (merged && gitea && g_bytes_get_size(raw) > 2)
 	{
-		g_autoptr(GBytes) raw = NULL;
-
-		/* Nothing is the answer to a merge that worked. */
-		if (!request(&place, "POST", path, NULL, data, cancellable, NULL, &raw, error))
-			return FALSE;
-		if (g_bytes_get_size(raw) > 2)
-		{
-			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "tea: the forge refused to merge");
-			return FALSE;
-		}
-		return TRUE;
+		g_set_error_literal(&local, G_IO_ERROR, G_IO_ERROR_FAILED, "tea: the forge refused to merge");
+		merged = FALSE;
 	}
+	if (!merged)
 	{
-		g_autoptr(JsonNode) answer = NULL;
-
-		return request(&place, "PUT", path, NULL, data, cancellable, &answer, NULL, error);
+		explain_refusal(&place, number, expected_head, cancellable, &local);
+		g_propagate_error(error, g_steal_pointer(&local));
 	}
+	return merged;
 }
 
 /**
@@ -2166,7 +2319,8 @@ ai_forge_merge(AiForge *self, guint number, AiForgeMergeMethod method, const gch
  * @cancellable: (nullable): cancellation
  * @error: return location for an error
  *
- * What a request changes, loaded, to read or to review with #AiReview.
+ * What a request changes now, loaded, to read or to review with #AiReview.
+ * ai_forge_diff_request() is the one to use before a review or a merge.
  * Blocks.
  *
  * Returns: (transfer full) (nullable): the diff
@@ -2198,6 +2352,37 @@ ai_forge_get_request_diff(AiForge *self, guint number, GCancellable *cancellable
 	return ai_diff_new_from_patch(data != NULL ? data : "", (gssize)length, error);
 }
 
+/**
+ * ai_forge_diff_request:
+ * @self: a forge
+ * @shown: the request as it was fetched
+ * @cancellable: (nullable): cancellation
+ * @error: return location for an error
+ *
+ * ai_forge_get_request_diff() for the commit that @shown names. The
+ * forges give the newest diff only, so when something was pushed since
+ * @shown was fetched this is %G_IO_ERROR_WRONG_ETAG: a diff that was read
+ * here is what ai_forge_review_request() and ai_forge_merge() are then
+ * about. Blocks.
+ *
+ * Returns: (transfer full) (nullable): the diff
+ */
+AiDiff *
+ai_forge_diff_request(AiForge *self, AiForgeRequest *shown, GCancellable *cancellable, GError **error)
+{
+	g_auto(Place) place = { 0 };
+	g_autoptr(AiDiff) diff = NULL;
+
+	g_return_val_if_fail(AI_IS_FORGE(self), NULL);
+	g_return_val_if_fail(AI_IS_FORGE_REQUEST(shown), NULL);
+	diff = ai_forge_get_request_diff(self, shown->number, cancellable, error);
+	/* Afterwards: a push between the two is seen then, and not before. */
+	if (diff == NULL || !find_place(self, &place, cancellable, error) ||
+	    !check_head(&place, shown->number, shown->head_commit, cancellable, error))
+		return NULL;
+	return g_steal_pointer(&diff);
+}
+
 /* ================================================================
  * Async
  * ================================================================ */
@@ -2207,6 +2392,7 @@ typedef struct
 	gchar    *text[4];
 	gchar   **list;
 	GObject  *object;
+	GObject  *request;
 	guint     number[3];
 } ForgeJob;
 
@@ -2220,6 +2406,7 @@ forgejob_free(gpointer data)
 		g_free(job->text[i]);
 	g_strfreev(job->list);
 	g_clear_object(&job->object);
+	g_clear_object(&job->request);
 	g_free(job);
 }
 
@@ -2703,6 +2890,114 @@ ai_forge_comment_finish(AiForge *self, GAsyncResult *result, GError **error)
 }
 
 static gpointer
+do_review_request(gpointer source, gpointer data, GCancellable *cancellable, GError **error)
+{
+	ForgeJob *job = data;
+
+	return GINT_TO_POINTER(ai_forge_review_request(source, (AiForgeRequest *)job->request,
+	                                               (AiForgeReviewEvent)job->number[0], (AiReview *)job->object,
+	                                               cancellable, error));
+}
+
+/**
+ * ai_forge_review_request_async:
+ * @self: a forge
+ * @shown: the request as it was shown
+ * @event: what it says
+ * @review: (nullable): the summary and the comments, copied now
+ * @cancellable: (nullable): cancellation
+ * @callback: (scope async): called when done
+ * @user_data: data for @callback
+ *
+ * ai_forge_review_request() on a worker.
+ */
+void
+ai_forge_review_request_async(
+	AiForge *self,
+	AiForgeRequest *shown,
+	AiForgeReviewEvent event,
+	AiReview *review,
+	GCancellable *cancellable,
+	GAsyncReadyCallback callback,
+	gpointer user_data
+){
+	ForgeJob *job;
+
+	g_return_if_fail(AI_IS_FORGE(self));
+	g_return_if_fail(AI_IS_FORGE_REQUEST(shown));
+	job = g_new0(ForgeJob, 1);
+	job->number[0] = (guint)event;
+	job->request = g_object_ref(G_OBJECT(shown));
+	job->object = (GObject *)(review != NULL ? ai_review_copy(review) : NULL);
+	ai_vcs_run_async(self, ai_forge_review_request_async, do_review_request, job, forgejob_free, NULL, cancellable,
+	                 callback, user_data);
+}
+
+/**
+ * ai_forge_review_request_finish:
+ * @self: a forge
+ * @result: the result
+ * @error: return location for an error
+ *
+ * Returns: whether it was posted
+ */
+gboolean
+ai_forge_review_request_finish(AiForge *self, GAsyncResult *result, GError **error)
+{
+	return ai_vcs_run_finish(self, ai_forge_review_request_async, result, error) != NULL;
+}
+
+static gpointer
+do_diff_request(gpointer source, gpointer data, GCancellable *cancellable, GError **error)
+{
+	ForgeJob *job = data;
+
+	return ai_forge_diff_request(source, (AiForgeRequest *)job->request, cancellable, error);
+}
+
+/**
+ * ai_forge_diff_request_async:
+ * @self: a forge
+ * @shown: the request as it was fetched
+ * @cancellable: (nullable): cancellation
+ * @callback: (scope async): called when done
+ * @user_data: data for @callback
+ *
+ * ai_forge_diff_request() on a worker.
+ */
+void
+ai_forge_diff_request_async(
+	AiForge *self,
+	AiForgeRequest *shown,
+	GCancellable *cancellable,
+	GAsyncReadyCallback callback,
+	gpointer user_data
+){
+	ForgeJob *job;
+
+	g_return_if_fail(AI_IS_FORGE(self));
+	g_return_if_fail(AI_IS_FORGE_REQUEST(shown));
+	job = g_new0(ForgeJob, 1);
+	job->request = g_object_ref(G_OBJECT(shown));
+	ai_vcs_run_async(self, ai_forge_diff_request_async, do_diff_request, job, forgejob_free, g_object_unref, cancellable,
+	                 callback, user_data);
+}
+
+/**
+ * ai_forge_diff_request_finish:
+ * @self: a forge
+ * @result: the result
+ * @error: return location for an error
+ *
+ * Returns: (transfer full) (nullable): the diff
+ */
+AiDiff *
+ai_forge_diff_request_finish(AiForge *self, GAsyncResult *result, GError **error)
+{
+	return ai_vcs_run_finish(self, ai_forge_diff_request_async, result, error);
+}
+
+static gpointer
 do_review(gpointer source, gpointer data, GCancellable *cancellable, GError **error)
 {
 	ForgeJob *job = data;
@@ -2720,7 +3015,8 @@ do_review(gpointer source, gpointer data, GCancellable *cancellable, GError **er
  * @callback: (scope async): called when done
  * @user_data: data for @callback
  *
- * ai_forge_review() on a worker.
+ * ai_forge_review(), which posts nothing. Use
+ * ai_forge_review_request_async().
  */
 void
 ai_forge_review_async(

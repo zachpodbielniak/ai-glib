@@ -302,6 +302,26 @@ void ai_forge_comment_async(
 );
 gboolean ai_forge_comment_finish(AiForge *self, GAsyncResult *result, GError **error);
 
+gboolean ai_forge_review_request(
+	AiForge *self,
+	AiForgeRequest *shown,
+	AiForgeReviewEvent event,
+	AiReview *review,
+	GCancellable *cancellable,
+	GError **error
+);
+void ai_forge_review_request_async(
+	AiForge *self,
+	AiForgeRequest *shown,
+	AiForgeReviewEvent event,
+	AiReview *review,
+	GCancellable *cancellable,
+	GAsyncReadyCallback callback,
+	gpointer user_data
+);
+gboolean ai_forge_review_request_finish(AiForge *self, GAsyncResult *result, GError **error);
+
+/* These three post nothing: they do not say which commit was looked at. */
 gboolean ai_forge_review(
 	AiForge *self,
 	guint number,
@@ -340,6 +360,21 @@ void ai_forge_merge_async(
 );
 gboolean ai_forge_merge_finish(AiForge *self, GAsyncResult *result, GError **error);
 
+AiDiff *ai_forge_diff_request(
+	AiForge *self,
+	AiForgeRequest *shown,
+	GCancellable *cancellable,
+	GError **error
+);
+void ai_forge_diff_request_async(
+	AiForge *self,
+	AiForgeRequest *shown,
+	GCancellable *cancellable,
+	GAsyncReadyCallback callback,
+	gpointer user_data
+);
+AiDiff *ai_forge_diff_request_finish(AiForge *self, GAsyncResult *result, GError **error);
+
 AiDiff *ai_forge_get_request_diff(
 	AiForge *self,
 	guint number,
@@ -354,4 +389,5 @@ void ai_forge_get_request_diff_async(
 	gpointer user_data
 );
 AiDiff *ai_forge_get_request_diff_finish(AiForge *self, GAsyncResult *result, GError **error);
+
 G_END_DECLS
