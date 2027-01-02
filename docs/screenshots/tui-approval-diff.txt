@@ -1,0 +1,34 @@
+  ai  edit it                                                         Claude Code / sonnet / medium
+  project  ~/source/project
+ │  YOU  21:22
+ │ > edit it
+
+   ○ claude: init
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭─ NEEDS YOU ────────────────────────────────────────────────────────────────────────────────────╮
+ │ Let Claude use Edit on this file?                                                              │
+ │ asked by claude-code                                                                           │
+ │ /etc/a.c (outside the working directory)                                                       │
+ │ in ~/source/project                                                                            │
+ │ -int b;                                                                                        │
+ │ +long b;                                                                                       │
+ │ y Allow once  s Allow for this session: Edit on /etc/a.c  a Always allow: Edit on /etc/a.c     │
+ │ n Deny  r Deny and say why  d stop  Esc later                                                  │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+ * Waiting for your answer... (0s, ^C to stop)
+ ╭─ DRAFT / waiting for turn ─────────────────────────────────────────────────────────────────────╮
+ │ Ask, build, investigate...  / commands  @ files                                                │
+ ╰─ Supervised  Shift+Tab ────────────────────────────────────────────────────────────────────────╯
+ Page Up/Down read all of it  Esc back to the draft

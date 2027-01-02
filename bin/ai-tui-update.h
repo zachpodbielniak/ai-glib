@@ -22,6 +22,8 @@
 
 #pragma once
 
+#include "ai-tui-app.h"
+
 #include "core/ai-updater.h"
 
 static void
@@ -89,7 +91,7 @@ tui_update_say_version(App *app)
 {
 	g_autofree gchar *summary = ai_build_info_dup_summary();
 
-	say(app, "ai-tui %s", summary);
+	say(app->s, "ai-tui %s", summary);
 }
 
 static void
@@ -105,18 +107,18 @@ tui_update_checked(GObject *source, GAsyncResult *res, gpointer data)
 	if (status == NULL)
 	{
 		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			say(app, "Update check failed: %s", error->message);
+			say(app->s, "Update check failed: %s", error->message);
 		return;
 	}
 	summary = ai_update_status_dup_summary(status);
-	say(app, "%s", summary);
+	say(app->s, "%s", summary);
 	app_schedule_redraw(app);
 }
 
 static void
 tui_update_on_step(AiUpdater *updater, const gchar *step, gpointer data)
 {
-	say(data, "==> %s", step);
+	say(((App *)data)->s, "==> %s", step);
 }
 
 static void
@@ -140,11 +142,11 @@ tui_update_run_detached(App *app)
 	g_signal_handler_disconnect(updater, step);
 	if (result == NULL)
 	{
-		say(app, "%s", error->message);
+		say(app->s, "%s", error->message);
 		return;
 	}
 	summary = ai_update_result_dup_summary(result);
-	say(app, "%s", summary);
+	say(app->s, "%s", summary);
 }
 
 /* /update on a terminal: hand it over, run, wait for Enter, take it back. */
@@ -158,12 +160,7 @@ tui_update_run_interactive(App *app)
 	gulong output;
 	gint c;
 
-	def_prog_mode();
-	fputs("\033[?2004l", stdout);
-	fflush(stdout);
-	tui_mouse_disable();
-	endwin();
-
+	term_leave(app);
 	g_print("\nUpdating ai-glib. ^C stops it; nothing is installed until the build succeeds.\n\n");
 	output = g_signal_connect(updater, "output", G_CALLBACK(tui_update_on_output), app);
 	result = ai_updater_run(updater, AI_UPDATE_RUN_INTERACTIVE, NULL, &error);
@@ -176,13 +173,8 @@ tui_update_run_interactive(App *app)
 	while (c != '\n' && c != EOF);
 	clearerr(stdin);
 
-	reset_prog_mode();
-	fputs("\033[?2004h", stdout);
-	fflush(stdout);
-	tui_mouse_enable();
-	on_resize(app);
-	clearok(curscr, TRUE);
-	say(app, "%s", summary);
+	term_return(app);
+	say(app->s, "%s", summary);
 }
 
 /*
@@ -207,10 +199,10 @@ tui_update_command(App *app, const gchar *arguments)
 			status = ai_updater_check(tui_update_updater(app), TRUE, NULL, &error);
 			summary = status != NULL ? ai_update_status_dup_summary(status)
 			                         : g_strdup(error->message);
-			say(app, "%s", summary);
+			say(app->s, "%s", summary);
 			return;
 		}
-		say(app, "Checking for updates…");
+		say(app->s, "Checking for updates…");
 		if (app->update_cancel == NULL)
 			app->update_cancel = g_cancellable_new();
 		app->update_pending++;
@@ -221,16 +213,16 @@ tui_update_command(App *app, const gchar *arguments)
 
 	if (args[0] != '\0')
 	{
-		say(app, "Usage: /update [status]");
+		say(app->s, "Usage: /update [status]");
 		return;
 	}
 
-	if (ai_conversation_get_busy(app->conversation) || app->update_pending > 0)
+	if (app_is_busy(app->s) || app->update_pending > 0)
 	{
 		g_autofree gchar *refusal = ai_update_status_dup_refusal(
-			NULL, ai_conversation_get_busy(app->conversation));
+			NULL, app_is_busy(app->s));
 
-		say(app, "%s", app->update_pending > 0 ? "An update check is running; try again in a moment."
+		say(app->s, "%s", app->update_pending > 0 ? "An update check is running; try again in a moment."
 		                                       : refusal);
 		return;
 	}

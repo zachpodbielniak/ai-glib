@@ -1500,6 +1500,9 @@ ai_minibuffer_set_preview_func(
 ){
 	g_return_if_fail(AI_IS_MINIBUFFER(self));
 	hook_set(self, &self->preview, G_CALLBACK(func), user_data, destroy);
+	/* The first candidate was selected before there was anybody to tell:
+	 * the next key tells it, also when that key selects the same one. */
+	g_clear_pointer(&self->shown_value, g_free);
 }
 
 /**

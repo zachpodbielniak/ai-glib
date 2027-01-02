@@ -4,6 +4,8 @@
 #define main ai_tui_program_main
 #include "../bin/ai-tui.c"
 #undef main
+#include <stdlib.h>
+#include "tui-sandbox.h"
 #include <glib/gstdio.h>
 #include <sys/stat.h>
 
@@ -126,274 +128,272 @@ test_formats(void)
 	}
 }
 
-/* Use actual Ctrl+V/Enter dispatch, then inspect the message retained by the
- * conversation. A second send while busy must leave the next draft intact. */
-static void
-test_queue_clipboard_pending(void)
+/* ai-tui with one session and no screen: what a key does, without the
+ * terminal it came from. */
+typedef struct
 {
-	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
-	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(mock));
-	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
-	g_autoptr(GString) input = g_string_new("unfinished draft");
-	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
-	g_autoptr(GTask) pasted = g_task_new(NULL, NULL, NULL, NULL);
-	App app = { .conversation = conversation, .send_queue = queue,
-	            .input = input, .clipboard_pending = TRUE, .dump_loop = loop,
-	            .cursor = 4, .history_pos = -1 };
-	g_autofree gchar *sent_text = NULL;
-	GList *blocks;
+	App        app;
+	Session   *s;
+	GMainLoop *loop;
+} Fixture;
 
-	ai_mock_provider_push_text(mock, "reply");
-	g_assert_true(ai_prompt_queue_push(queue, "follow-up", NULL, FALSE, NULL));
-	g_assert_true(app_flush_send_queue(&app));
-	g_assert_cmpuint(ai_prompt_queue_get_length(queue), ==, 0);
-	g_assert_true(app.clipboard_pending);
-	g_assert_cmpstr(input->str, ==, "unfinished draft");
-	g_assert_cmpuint(app.cursor, ==, 4);
-	g_task_return_pointer(pasted, png_image(), g_object_unref);
-	on_image_pasted(NULL, G_ASYNC_RESULT(pasted), &app);
-	g_main_loop_run(loop);
-	g_assert_false(app.sending);
-	g_assert_false(app.clipboard_pending);
-	g_assert_cmpuint(g_list_length(app.images), ==, 1);
-	g_assert_cmpstr(input->str, ==, "unfinished draft");
-	sent_text = ai_message_get_text(ai_conversation_get_messages(conversation)->data);
-	g_assert_cmpstr(sent_text, ==, "follow-up");
-	blocks = ai_message_get_content_blocks(ai_conversation_get_messages(conversation)->data);
-	g_assert_cmpuint(g_list_length(blocks), ==, 1);
-	g_clear_list(&app.images, g_object_unref);
-	g_clear_object(&app.cancellable);
+static void
+fixture_init(Fixture *f, GObject *provider)
+{
+	Claims none = { -1, -1, FALSE, FALSE };
+
+	app_init(&f->app);
+	f->loop = g_main_loop_new(NULL, FALSE);
+	f->app.loop = f->app.dump_loop = f->loop;
+	f->app.attachments = ai_attachment_store_new(NULL);
+	f->app.store = ai_thread_store_new(NULL);
+	f->app.transcript = rect(2, 1, 20, 78);
+	f->app.tiny = FALSE;
+	f->s = f->app.s = session_new(&f->app, provider, ai_work_session_new("/"), NULL, &none);
 }
 
 static void
-test_queue_provider_recovery(void)
+fixture_clear(Fixture *f)
 {
-	g_autoptr(AiGrokBuildClient) provider = ai_grok_build_client_new();
-	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(provider));
-	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
-	g_autoptr(AiCommandSet) commands = ai_command_set_new(NULL);
-	g_autoptr(GString) input = g_string_new("unsent draft");
-	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
-	g_autoptr(GPtrArray) history = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(AiImageContent) image = png_image();
-	g_autoptr(GList) images = g_list_append(NULL, image);
-	App app = { .conversation = conversation, .send_queue = queue,
-	            .input = input, .dump_loop = loop, .commands = commands,
-	            .history = history };
-	GList *blocks;
-
-	ai_conversation_set_command_set(conversation, commands);
-	g_assert_true(ai_prompt_queue_push(queue, "describe", images, FALSE, NULL));
-	g_assert_false(app_flush_send_queue(&app));
-	g_assert_cmpuint(ai_prompt_queue_get_length(queue), ==, 1);
-	g_string_assign(input, "/provider nonexistent-provider");
-	app_send(&app);
-	g_assert_true(app.sending);
-	g_main_loop_run(loop);
-	g_assert_true(ai_conversation_get_provider(conversation) == G_OBJECT(provider));
-	g_assert_cmpuint(ai_prompt_queue_get_length(queue), ==, 1);
-	g_string_assign(input, "/provider claude-code");
-	app_send(&app);
-	g_assert_true(app.sending);
-	g_main_loop_run(loop);
-	g_assert_true(AI_IS_CLAUDE_CODE_CLIENT(ai_conversation_get_provider(conversation)));
-	/* Interactive on_input_sent drains here; dump fixtures drive it explicitly. */
-	g_string_assign(input, "still editing");
-	g_assert_true(app_flush_send_queue(&app));
-	g_main_loop_run(loop);
-	g_assert_cmpuint(ai_prompt_queue_get_length(queue), ==, 0);
-	g_assert_cmpstr(input->str, ==, "still editing");
-	blocks = ai_message_get_content_blocks(ai_conversation_get_messages(conversation)->data);
-	g_assert_cmpuint(g_list_length(blocks), ==, 2);
-	g_assert_true(blocks->next->data == image);
-	g_clear_object(&app.cancellable);
+	interrupt_disarm(&f->app);
+	f->app.dump_loop = NULL;
+	finish(&f->app, FALSE);
+	g_assert_cmpuint(f->app.alive, ==, 0);
+	app_clear(&f->app);
+	g_main_loop_unref(f->loop);
 }
 
+static void
+press(Fixture *f, const gchar *bytes)
+{
+	g_autoptr(AiTuiInput) input = ai_tui_input_new();
+	AiTuiEvent event;
+
+	ai_tui_input_feed(input, bytes, strlen(bytes));
+	while (ai_tui_input_next(input, TRUE, &event))
+	{
+		if (event.kind == AI_TUI_EVENT_KEY)
+			app_key(&f->app, &event);
+		else if (event.kind == AI_TUI_EVENT_PASTE)
+			app_paste(&f->app, event.text);
+		ai_tui_event_clear(&event);
+	}
+}
+
+static void
+settle(Fixture *f)
+{
+	gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+	while ((app_is_busy(f->s) || f->s->attaching) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_false(app_is_busy(f->s));
+}
+
+static AiAttachment *
+png_attachment(const gchar *name)
+{
+	g_autoptr(GBytes) bytes = png_bytes();
+
+	return ai_attachment_new_from_bytes(bytes, name);
+}
+
+static guint
+count_images(AiConversation *conversation, guint message)
+{
+	GList *l;
+	guint n = 0;
+
+	for (l = ai_message_get_content_blocks(g_list_nth_data(ai_conversation_get_messages(conversation), message)); l != NULL; l = l->next)
+		n += AI_IS_IMAGE_CONTENT(l->data);
+	return n;
+}
+
+/* Ctrl+V, Enter: the picture goes with the message it was pasted into and
+ * with no other. */
 static void
 test_composer(void)
 {
 	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
-	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(mock));
-	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
-	FILE *input = tmpfile();
-	FILE *output = tmpfile();
-	SCREEN *screen = newterm("xterm", output, input);
-	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
-	g_autoptr(GPtrArray) sides = g_ptr_array_new_with_free_func(g_object_unref);
-	App app = { .send_queue = queue, .side_questions = sides };
-	GList *blocks;
-	guint i;
+	Fixture f;
 
-	g_assert_nonnull(screen);
-	app.conversation = conversation;
-	app.input = g_string_new("What is in this image?");
-	app.cursor = (guint)app.input->len;
-	app.input_win = newwin(5, 80, 0, 0);
-	nodelay(app.input_win, TRUE);
-	keypad(app.input_win, TRUE);
-	app.history = g_ptr_array_new_with_free_func(g_free);
-	app.dump_loop = loop;
-
-	unget_wch(22);
-	drain_keys(&app);
-	g_assert_true(app.clipboard_pending);
-	app_send(&app);
-	g_assert_cmpuint(app.input->len, >, 0);
-	while (app.clipboard_pending) g_main_context_iteration(NULL, TRUE);
-	g_assert_cmpuint(g_list_length(app.images), ==, 1);
-	for (i = 1; i < TUI_IMAGE_MAX_COUNT; i++)
-		app.images = g_list_append(app.images, png_image());
-	paste_image(&app);
-	g_assert_false(app.clipboard_pending);
-	g_assert_cmpuint(g_list_length(app.images), ==, TUI_IMAGE_MAX_COUNT);
-
+	fixture_init(&f, G_OBJECT(mock));
 	ai_mock_provider_push_text(mock, "A pixel");
 	ai_mock_provider_push_text(mock, "Another look");
-	unget_wch('\n');
-	drain_keys(&app);
-	g_assert_null(app.images);
-	g_assert_true(app.sending);
-	g_string_assign(app.input, "next draft");
-	app.images = g_list_append(NULL, png_image());
-	app_send(&app);
-	g_assert_cmpuint(app.input->len, ==, 0);
-	g_assert_null(app.images);
-	g_assert_cmpuint(ai_prompt_queue_get_length(app.send_queue), ==, 1);
-	g_main_loop_run(loop);
-	g_assert_true((ai_prompt_queue_get_length(app.send_queue) == 0));
-	blocks = ai_message_get_content_blocks(ai_conversation_get_messages(conversation)->data);
-	g_assert_cmpuint(g_list_length(blocks), ==, 5);
-	g_assert_true(AI_IS_IMAGE_CONTENT(blocks->next->data));
-	g_assert_cmpuint(g_list_length(ai_conversation_get_messages(conversation)), >=, 3);
-	g_assert_true(handle_interrupt(&app) == FALSE);
-	g_assert_null(app.images);
-	g_assert_cmpuint(app.input->len, ==, 0);
-	if (app.interrupt_id != 0)
-	{
-		g_source_remove(app.interrupt_id);
-		app.interrupt_id = 0;
-	}
+	press(&f, "What is in this image?\026");
+	g_assert_true(f.s->attaching);
+	/* Not without what is still being read. */
+	press(&f, "\r");
+	g_assert_cmpuint(f.s->draft.text->len, >, 0);
+	while (f.s->attaching)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(g_list_length(f.s->attachments), ==, 1);
+	f.s->attachments = g_list_append(f.s->attachments, png_attachment("two.png"));
+	press(&f, "\r");
+	g_assert_null(f.s->attachments);
+	g_assert_cmpuint(f.s->draft.text->len, ==, 0);
+	while (!app_is_busy(f.s))
+		g_main_context_iteration(NULL, TRUE);
 
-	/* Image-only messages and --no-expand use the same structured path. */
+	/* A second one during the turn waits with a picture of its own. */
+	press(&f, "next draft");
+	f.s->attachments = g_list_append(NULL, png_attachment("three.png"));
+	press(&f, "\r");
+	g_assert_null(f.s->attachments);
+	settle(&f);
+	g_assert_cmpuint(ai_prompt_queue_get_length(f.s->queue), ==, 0);
+	g_assert_cmpuint(count_images(f.s->conversation, 0), ==, 2);
+	g_assert_cmpuint(g_list_length(ai_conversation_get_messages(f.s->conversation)), ==, 4);
+	g_assert_cmpuint(count_images(f.s->conversation, 2), ==, 1);
+
+	/* A picture alone, and --no-expand, go the same way. */
 	opt_no_expand = TRUE;
-	app.images = g_list_append(NULL, png_image());
+	f.s->attachments = g_list_append(NULL, png_attachment("four.png"));
 	ai_mock_provider_push_text(mock, "Another pixel");
-	app_send(&app);
-	g_assert_true(app.sending);
-	g_main_loop_run(loop);
+	press(&f, "\r");
+	settle(&f);
 	opt_no_expand = FALSE;
-	g_assert_null(app.images);
-	g_clear_object(&app.cancellable);
-	app_clear_send_queue(&app);
-	g_string_free(app.input, TRUE);
-	g_ptr_array_unref(app.history);
-	delwin(app.input_win);
-	endwin();
-	delscreen(screen);
-	fclose(input);
-	fclose(output);
+	g_assert_cmpuint(count_images(f.s->conversation, 4), ==, 1);
+	fixture_clear(&f);
 }
 
-/* Two idle interrupts leave. CSI-u is how gst delivers Ctrl-C once
- * keyboard protocol is negotiated, and it must not be treated as Escape. */
+/* A queued message goes out without touching what is being written. */
 static void
-test_idle_double_interrupt_quits(void)
+test_queue_clipboard_pending(void)
 {
 	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
-	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(mock));
-	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
-	g_autoptr(GPtrArray) sides = g_ptr_array_new_with_free_func(g_object_unref);
-	App app = { .send_queue = queue, .side_questions = sides };
+	g_autofree gchar *sent = NULL;
+	Fixture f;
 
-	app.conversation = conversation;
-	app.input = g_string_new(NULL);
-	g_assert_false(handle_interrupt(&app));
-	g_assert_cmpuint(app.interrupt_id, !=, 0);
-	g_assert_true(handle_interrupt(&app));
-	g_string_free(app.input, TRUE);
+	fixture_init(&f, G_OBJECT(mock));
+	ai_mock_provider_push_text(mock, "reply");
+	press(&f, "unfinished draft");
+	f.s->draft.cursor = 4;
+	f.s->attachments = g_list_append(NULL, png_attachment("mine.png"));
+	g_assert_true(ai_prompt_queue_push(f.s->queue, "follow-up", NULL, FALSE, NULL));
+	g_assert_true(session_flush_queue(f.s));
+	g_assert_cmpuint(ai_prompt_queue_get_length(f.s->queue), ==, 0);
+	settle(&f);
+	g_assert_cmpstr(f.s->draft.text->str, ==, "unfinished draft");
+	g_assert_cmpuint(f.s->draft.cursor, ==, 4);
+	g_assert_cmpuint(g_list_length(f.s->attachments), ==, 1);
+	sent = ai_message_get_text(ai_conversation_get_messages(f.s->conversation)->data);
+	g_assert_cmpstr(sent, ==, "follow-up");
+	g_assert_cmpuint(count_images(f.s->conversation, 0), ==, 0);
+	fixture_clear(&f);
 }
 
+/* A picture for a CLI that takes none goes as a file it can open: it is
+ * neither refused nor lost, queued or not. */
 static void
-test_csi_u_ctrl_c_quits(void)
-{
-	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
-	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(mock));
-	FILE *input = tmpfile();
-	FILE *output = tmpfile();
-	SCREEN *screen = newterm("xterm", output, input);
-	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
-	g_autoptr(GPtrArray) sides = g_ptr_array_new_with_free_func(g_object_unref);
-	App app = { .send_queue = queue, .side_questions = sides };
-
-	g_assert_nonnull(screen);
-	app.conversation = conversation;
-	app.input = g_string_new(NULL);
-	app.input_win = newwin(5, 80, 0, 0);
-	app.loop = g_main_loop_new(NULL, FALSE);
-	nodelay(app.input_win, TRUE);
-	keypad(app.input_win, TRUE);
-	/* define_key() is covered by the tmux CSI-u case; here the decoded
-	 * keycode must take the same path as byte 3. */
-	ungetch(KEY_CTRL_C);
-	g_assert_cmpint(drain_keys(&app), ==, G_SOURCE_CONTINUE);
-	g_assert_cmpuint(app.interrupt_id, !=, 0);
-	g_assert_cmpuint(app.input->len, ==, 0);
-	ungetch(KEY_CTRL_C);
-	g_assert_cmpint(drain_keys(&app), ==, G_SOURCE_REMOVE);
-
-	g_main_loop_unref(app.loop);
-	g_string_free(app.input, TRUE);
-	delwin(app.input_win);
-	endwin();
-	delscreen(screen);
-	fclose(input);
-	fclose(output);
-}
-
-/* Unsupported wrappers preserve both parts of the draft, while local
- * commands still work so the user can switch provider without losing images. */
-static void
-test_draft_rejection(void)
+test_queue_provider_recovery(void)
 {
 	g_autoptr(AiGrokBuildClient) provider = ai_grok_build_client_new();
-	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(provider));
-	g_autoptr(AiCommandSet) commands = ai_command_set_new(NULL);
-	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
-	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
-	g_autoptr(GPtrArray) sides = g_ptr_array_new_with_free_func(g_object_unref);
-	App app = { .send_queue = queue, .side_questions = sides };
+	g_autoptr(AiImageContent) image = png_image();
+	g_autoptr(GList) images = g_list_append(NULL, image);
+	g_autofree gchar *sent = NULL;
+	Fixture f;
 
-	app.conversation = conversation;
-	app.input = g_string_new("describe");
-	app.images = g_list_append(NULL, png_image());
-	app.commands = commands;
-	app.history = g_ptr_array_new_with_free_func(g_free);
-	app.dump_loop = loop;
+	ai_cli_client_set_executable_path(AI_CLI_CLIENT(provider), "/bin/false");
+	fixture_init(&f, G_OBJECT(provider));
+	g_assert_true(ai_prompt_queue_push(f.s->queue, "describe", images, FALSE, NULL));
+	g_assert_true(session_flush_queue(f.s));
+	settle(&f);
+	g_assert_cmpuint(ai_prompt_queue_get_length(f.s->queue), ==, 0);
+	g_assert_cmpuint(count_images(f.s->conversation, 0), ==, 0);
+	sent = ai_view_block_render_text(ai_transcript_get_block(ai_conversation_get_transcript(f.s->conversation), 0), 0);
+	g_assert_nonnull(strstr(sent, "describe"));
+	g_assert_nonnull(strstr(sent, ".png"));
+	fixture_clear(&f);
+}
 
-	/* A provider switch can reject an attachment that was queued earlier. */
-	g_assert_true(ai_prompt_queue_push(queue, "queued image", app.images, FALSE, NULL));
-	g_assert_false(app_flush_send_queue(&app));
-	g_assert_cmpuint(ai_prompt_queue_get_length(queue), ==, 1);
-	g_assert_cmpstr(app.input->str, ==, "describe");
-	g_assert_cmpuint(g_list_length(app.images), ==, 1);
-	ai_prompt_queue_clear(queue);
-	ai_conversation_set_command_set(conversation, commands);
-	app_send(&app);
-	g_assert_false(app.sending);
-	g_assert_cmpstr(app.input->str, ==, "describe");
-	g_assert_nonnull(app.images);
-	g_assert_null(ai_conversation_get_messages(conversation));
-	g_string_assign(app.input, "/clear");
-	app_send(&app);
-	g_assert_true(app.sending);
-	g_main_loop_run(loop);
-	g_assert_nonnull(app.images);
-	g_assert_null(ai_conversation_get_messages(conversation));
-	g_clear_object(&app.cancellable);
-	g_clear_list(&app.images, g_object_unref);
-	app_clear_send_queue(&app);
-	g_string_free(app.input, TRUE);
-	g_ptr_array_unref(app.history);
+/* A command leaves the attachments in the draft. */
+static void
+test_draft_keeps_attachments(gconstpointer data)
+{
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	Fixture f;
+
+	fixture_init(&f, G_OBJECT(mock));
+	f.s->attachments = g_list_append(NULL, png_attachment("kept.png"));
+	if (GPOINTER_TO_INT(data) == 0)
+		press(&f, "/help\r");
+	else
+	{
+		/* Queued behind a turn, run when it is over. */
+		g_assert_true(ai_prompt_queue_push(f.s->queue, "/help", NULL, TRUE, NULL));
+		press(&f, "unsent");
+		session_flush_queue(f.s);
+		g_assert_cmpstr(f.s->draft.text->str, ==, "unsent");
+	}
+	g_assert_null(ai_conversation_get_messages(f.s->conversation));
+	g_assert_cmpuint(g_list_length(f.s->attachments), ==, 1);
+	g_assert_cmpuint(ai_transcript_get_n_blocks(ai_conversation_get_transcript(f.s->conversation)), ==, 1);
+	fixture_clear(&f);
+}
+
+/* Much text is a file beside the message; a pasted newline sends nothing. */
+static void
+test_large_paste(void)
+{
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	g_autofree gchar *big = g_strnfill(AI_ATTACHMENT_PASTE_LIMIT + 1, 'x');
+	g_autofree gchar *bytes = g_strconcat("\033[200~", big, "\033[201~", NULL);
+	Fixture f;
+
+	fixture_init(&f, G_OBJECT(mock));
+	press(&f, "\033[200~one\rtwo\033[201~");
+	g_assert_cmpstr(f.s->draft.text->str, ==, "one\ntwo");
+	g_assert_false(app_is_busy(f.s));
+	press(&f, bytes);
+	g_assert_cmpstr(f.s->draft.text->str, ==, "one\ntwo");
+	g_assert_cmpuint(g_list_length(f.s->attachments), ==, 1);
+	g_assert_cmpuint(ai_attachment_get_size(f.s->attachments->data), ==, strlen(big));
+	fixture_clear(&f);
+}
+
+/* A suggested prompt is taken by Right or Tab and by nothing else, and is
+ * never sent by that. */
+static void
+test_suggestion(void)
+{
+	static const gchar * const TAKE[] = { "\033[C", "\t" };
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	Fixture f;
+	guint i;
+
+	fixture_init(&f, G_OBJECT(mock));
+	for (i = 0; i < G_N_ELEMENTS(TAKE); i++)
+	{
+		f.s->draft.suggestion = g_strdup("run the tests");
+		press(&f, "\r");
+		g_assert_cmpuint(f.s->draft.text->len, ==, 0);
+		g_assert_false(app_is_busy(f.s));
+		press(&f, TAKE[i]);
+		g_assert_cmpstr(f.s->draft.text->str, ==, "run the tests");
+		g_assert_null(f.s->draft.suggestion);
+		g_assert_false(app_is_busy(f.s));
+		ai_tui_composer_set(&f.s->draft, NULL);
+	}
+	g_assert_null(ai_conversation_get_messages(f.s->conversation));
+	fixture_clear(&f);
+}
+
+/* Two idle interrupts leave, each encoding of Ctrl+C being one. */
+static void
+test_idle_double_interrupt_quits(gconstpointer data)
+{
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	Fixture f;
+
+	fixture_init(&f, G_OBJECT(mock));
+	f.app.running = TRUE;
+	press(&f, data);
+	g_assert_true(f.app.running);
+	g_assert_cmpuint(f.app.interrupt_id, !=, 0);
+	press(&f, data);
+	g_assert_false(f.app.running);
+	fixture_clear(&f);
 }
 
 static const gchar *
@@ -523,6 +523,16 @@ test_cli_event(gconstpointer data)
 	}
 }
 
+static void
+on_roundtrip(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(GError) error = NULL;
+
+	ai_conversation_send_images_finish(AI_CONVERSATION(source), result, &error);
+	g_assert_no_error(error);
+	*(gboolean *)user_data = TRUE;
+}
+
 /* The child fixture asserts that image bytes survive the actual subprocess
  * invocation, in both transport modes and again on session resume. */
 static void
@@ -532,24 +542,20 @@ test_cli_roundtrip(gconstpointer data)
 	g_autoptr(GObject) provider = variant / 2 == 0 ? G_OBJECT(ai_codex_cli_client_new()) :
 		variant / 2 == 1 ? G_OBJECT(ai_claude_code_client_new()) : G_OBJECT(ai_antigravity_client_new());
 	g_autoptr(AiConversation) conversation = ai_conversation_new(provider);
-	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
 	g_autoptr(AiImageContent) image = png_image();
 	g_autoptr(GList) images = g_list_append(NULL, image);
 	guint i;
-	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
-	g_autoptr(GPtrArray) sides = g_ptr_array_new_with_free_func(g_object_unref);
-	App app = { .send_queue = queue, .side_questions = sides };
+	gboolean done = FALSE;
 
-	app.conversation = conversation;
-	app.dump_loop = loop;
 	ai_conversation_set_stream(conversation, variant % 2);
 	for (i = 0; i < 2; i++)
 	{
 		g_autofree gchar *text = NULL;
 		GList *messages;
 
-		ai_conversation_send_images_async(conversation, NULL, "describe", images, NULL, on_sent, &app);
-		g_main_loop_run(loop);
+		ai_conversation_send_images_async(conversation, NULL, "describe", images, NULL, on_roundtrip, &done);
+		for (done = FALSE; !done;)
+			g_main_context_iteration(NULL, TRUE);
 		messages = ai_conversation_get_messages(conversation);
 		g_assert_cmpuint(g_list_length(messages), ==, (i + 1) * 2);
 		text = ai_message_get_text(g_list_last(messages)->data);
@@ -662,43 +668,6 @@ test_side_provider_settings(void)
 	g_assert_cmpstr(ai_cli_client_get_session_id(AI_CLI_CLIENT(parent)), ==, "parent-id");
 }
 
-static void
-test_queued_command_image_retained(gconstpointer data)
-{
-	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
-	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(mock));
-	g_autoptr(AiPromptQueue) queue = ai_prompt_queue_new();
-	g_autoptr(AiCommandSet) commands = ai_command_set_new(NULL);
-	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
-	g_autoptr(GString) input = g_string_new(GPOINTER_TO_INT(data) == 1 ? "/unknown-review-command" : "/help");
-	g_autoptr(GPtrArray) history = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(AiImageContent) image = png_image();
-	App app = { .conversation = conversation, .send_queue = queue,
-	            .commands = commands, .input = input, .history = history,
-	            .dump_loop = loop, .sending = TRUE };
-	ai_conversation_set_command_set(conversation, commands);
-	app.images = g_list_append(NULL, g_object_ref(image));
-	app_send(&app);
-	g_assert_cmpuint(ai_prompt_queue_get_length(queue), ==, 1);
-	if (GPOINTER_TO_INT(data) == 2) {
-		guint i;
-		for (i = 0; i < TUI_IMAGE_MAX_COUNT; i++)
-			app.images = g_list_append(app.images, png_image());
-	}
-	app.sending = FALSE;
-	g_string_assign(input, "unsent next question");
-	g_assert_true(app_flush_send_queue(&app));
-	g_main_loop_run(loop);
-	g_assert_null(ai_conversation_get_messages(conversation));
-	g_assert_cmpstr(input->str, ==, "unsent next question");
-	g_assert_nonnull(app.images);
-	g_assert_true(g_list_last(app.images)->data == image);
-	g_assert_cmpuint(g_list_length(app.images), ==,
-		GPOINTER_TO_INT(data) == 2 ? TUI_IMAGE_MAX_COUNT + 1 : 1);
-	g_clear_list(&app.images, g_object_unref);
-	g_clear_object(&app.cancellable);
-}
-
 int
 main(int argc, char **argv)
 {
@@ -735,6 +704,7 @@ main(int argc, char **argv)
 	g_setenv("XDG_CONFIG_HOME", directory, TRUE);
 	g_setenv("XDG_STATE_HOME", directory, TRUE);
 	setlocale(LC_ALL, "C.UTF-8");
+	tui_sandbox_enter();
 	g_test_init(&argc, &argv, NULL);
 	for (i = 0; i < G_N_ELEMENTS(modes); i++)
 	{
@@ -747,11 +717,12 @@ main(int argc, char **argv)
 	g_test_add_func("/tui-images/composer", test_composer);
 	g_test_add_func("/tui-images/queue-clipboard-pending", test_queue_clipboard_pending);
 	g_test_add_func("/tui-images/queue-provider-recovery", test_queue_provider_recovery);
-	g_test_add_func("/tui-images/idle-double-interrupt-quits",
-		test_idle_double_interrupt_quits);
-	g_test_add_func("/tui-images/csi-u-ctrl-c-quits",
-		test_csi_u_ctrl_c_quits);
-	g_test_add_func("/tui-images/draft-rejection", test_draft_rejection);
+	g_test_add_data_func("/tui-images/idle-double-interrupt-quits", "\003", test_idle_double_interrupt_quits);
+	g_test_add_data_func("/tui-images/csi-u-ctrl-c-quits", "\033[99;5u", test_idle_double_interrupt_quits);
+	g_test_add_data_func("/tui-images/draft-keeps-attachments", GINT_TO_POINTER(0), test_draft_keeps_attachments);
+	g_test_add_data_func("/tui-images/queued-command", GINT_TO_POINTER(1), test_draft_keeps_attachments);
+	g_test_add_func("/tui-images/large-paste", test_large_paste);
+	g_test_add_func("/tui-images/suggestion", test_suggestion);
 	g_test_add_func("/tui-images/codex-files", test_codex_files);
 	g_test_add_data_func("/tui-images/claude-event", GINT_TO_POINTER(1), test_cli_event);
 	g_test_add_data_func("/tui-images/agy-event", GINT_TO_POINTER(2), test_cli_event);
@@ -760,9 +731,6 @@ main(int argc, char **argv)
 		g_autofree gchar *name = g_strdup_printf("/tui-images/cli-roundtrip/%u", i);
 		g_test_add_data_func(name, GUINT_TO_POINTER(i), test_cli_roundtrip);
 	}
-	g_test_add_data_func("/tui-images/queued-command-image", GINT_TO_POINTER(0), test_queued_command_image_retained);
-	g_test_add_data_func("/tui-images/queued-resolution-error-image", GINT_TO_POINTER(1), test_queued_command_image_retained);
-	g_test_add_data_func("/tui-images/queued-command-full-draft", GINT_TO_POINTER(2), test_queued_command_image_retained);
 	result = g_test_run();
 	g_unlink(helper);
 	g_assert_cmpint(g_rmdir(directory), ==, 0);

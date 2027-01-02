@@ -1,0 +1,12 @@
+  ai  why does i…  Grok Build / grok-4…
+  project  ~/source/project
+       return 0;
+   }
+   See the docs.
+
+   1200 in / 300 out
+ Turn complete
+ ╭─ COMPOSE ──────────────────────────╮
+ │ still here                         │
+ ╰─ provider's default ───────────────╯
+ Enter send  Ctrl+P commands

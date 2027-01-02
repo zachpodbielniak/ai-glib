@@ -567,7 +567,7 @@ static const AiActionRow ACTIONS[] = {
 	  NULL, NULL, NULL, NULL, "x x", NULL },
 	{ "compact", "Context",
 	  "Summarise the history to free context",
-	  NULL, "[INSTRUCTIONS]", FALSE,
+	  "compact", "[INSTRUCTIONS|undo]", FALSE,
 	  NULL, NULL, NULL, NULL, "x c", NULL },
 	{ "usage", "Context",
 	  "Show usage and what is left of it",

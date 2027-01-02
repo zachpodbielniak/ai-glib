@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Private presentation helpers. Included after App and forward declarations. */
+/* The registry both dashboards read, tmux, and the dashboard's own screen.
+ * A part of ai-tui.c. */
+#pragma once
+
+#include "ai-tui-app.h"
 #include "core/ai-subprocess-util.h"
 #include <sys/file.h>
 #include <fcntl.h>
@@ -20,13 +24,6 @@ work_list(const gchar *directory, GError **error)
 	for (iter = sessions; iter != NULL; iter = iter->next)
 		g_ptr_array_add(rows, g_object_ref(iter->data));
 	return g_steal_pointer(&rows);
-}
-
-static const gchar *
-work_field(AiWorkSession *work, const gchar *name)
-{
-	const gchar *value = work != NULL ? ai_work_session_get_field(work, name) : NULL;
-	return value != NULL ? value : "";
 }
 
 /* No shell interpolation. All tmux requests have a bounded lifetime. */
@@ -225,74 +222,110 @@ work_title_done(GObject *source, GAsyncResult *result, gpointer data)
 	app->title_pending = FALSE;
 }
 
+/* The pane says what the session on screen does; with @release it gets its
+ * own title back. */
 static void
 work_title_update(App *app, gboolean release)
 {
 	g_autoptr(GTask) task = NULL;
 	g_autoptr(WorkTitle) job = NULL;
-	const gchar *state;
-	if (app->work == NULL || app->title_pending ||
-		!work_pane_valid(work_field(app->work, "pane")) || !*work_field(app->work, "socket")) return;
-	state = release ? "" : work_field(app->work, "status");
+	AiWorkSession *work = app->s->work;
+	const gchar *state, *title;
+
+	if (app->title_pending || !work_pane_valid(app->tmux_pane) || app->tmux_socket == NULL)
+		return;
+	state = release ? "" : work_field(work, "status");
+	title = *work_field(work, "title") ? work_field(work, "title") : "ai-tui";
 	job = g_new0(WorkTitle, 1);
-	job->socket = g_strdup(work_field(app->work, "socket"));
-	job->pane = g_strdup(work_field(app->work, "pane"));
+	job->socket = g_strdup(app->tmux_socket);
+	job->pane = g_strdup(app->tmux_pane);
 	job->state = g_strdup(state);
-	job->id = g_strdup(ai_work_session_get_id(app->work));
+	job->id = g_strdup(ai_work_session_get_id(work));
 	job->titles = !opt_no_tmux_titles;
-	job->title = release ? g_strdup(app->original_pane_title != NULL ? app->original_pane_title : "") :
-		g_strdup_printf("%s: %s", state, *work_field(app->work, "title") ? work_field(app->work, "title") : "ai-tui");
+	job->title = release ? g_strdup(app->original_pane_title != NULL ? app->original_pane_title : "")
+		: g_strdup_printf("%s: %s", state, title);
 	task = g_task_new(NULL, NULL, work_title_done, app);
 	g_task_set_task_data(task, g_steal_pointer(&job), (GDestroyNotify)work_title_free);
 	app->title_pending = TRUE;
 	g_task_run_in_thread(task, work_title_thread);
 }
 
+/* The pane belongs to the session on screen: another program's dashboard
+ * that switches to it must find that one. */
 static void
-work_publish(App *app)
+work_claim_pane(App *app, Session *s)
 {
+	guint i;
+
+	if (app->tmux_socket == NULL)
+		return;
+	for (i = 0; i < app->sessions->len; i++)
+	{
+		Session *each = g_ptr_array_index(app->sessions, i);
+
+		g_object_set(each->work, "socket", app->tmux_socket, "pane", each == s ? app->tmux_pane : "", NULL);
+	}
+	work_publish(s);
+}
+
+static void
+work_publish(Session *s)
+{
+	App *app = s->app;
 	GObject *provider;
 	g_autoptr(GList) agents = NULL;
+	AiToolExecutor *executor;
 	GList *iter;
-	guint active = 0, completed = 0, total = 0, todo_index;
-	gboolean attention = app->approval_prompt != NULL;
-	const gchar *model;
+	guint active = 0, completed = 0, total, i;
+	gboolean attention = asks_count(app, s) > 0;
+	g_autofree gchar *name = NULL;
 	g_autofree gchar *session = NULL;
 	g_autofree gchar *activity = NULL;
 	g_autoptr(GError) error = NULL;
-	if (app->work == NULL || !app->work_registered) return;
-	provider = ai_conversation_get_provider(app->conversation);
-	if (ai_conversation_get_brigade(app->conversation) != NULL)
-		agents = ai_brigade_list(ai_conversation_get_brigade(app->conversation));
+
+	if (!s->registered || s->closing)
+		return;
+	provider = ai_conversation_get_provider(s->conversation);
+	executor = ai_conversation_get_executor(s->conversation);
+	if (ai_conversation_get_brigade(s->conversation) != NULL)
+		agents = ai_brigade_list(ai_conversation_get_brigade(s->conversation));
 	for (iter = agents; iter != NULL; iter = iter->next)
 	{
 		AiAgentState state = ai_agent_get_state(iter->data);
-		if (state >= AI_AGENT_STATE_QUEUED && state <= AI_AGENT_STATE_BLOCKED) active++;
-		if (state == AI_AGENT_STATE_WAITING_INPUT) attention = TRUE;
+
+		if (state >= AI_AGENT_STATE_QUEUED && state <= AI_AGENT_STATE_BLOCKED)
+			active++;
+		if (state == AI_AGENT_STATE_WAITING_INPUT)
+			attention = TRUE;
 	}
-	active += app->side_questions != NULL ? app->side_questions->len : 0;
-	model = AI_IS_CLIENT(provider) ? ai_client_get_model(AI_CLIENT(provider)) : ai_cli_client_get_model(AI_CLI_CLIENT(provider));
+	active += s->side_questions->len;
 	if (g_object_class_find_property(G_OBJECT_GET_CLASS(provider), "session-id") != NULL)
 		g_object_get(provider, "session-id", &session, NULL);
-	total = ai_tool_executor_get_n_todos(ai_conversation_get_executor(app->conversation));
-	for (todo_index = 0; todo_index < total; todo_index++)
+	total = ai_tool_executor_get_n_todos(executor);
+	for (i = 0; i < total; i++)
 	{
 		const gchar *label = NULL;
 		AiTodoState state;
-		ai_tool_executor_get_todo_fields(ai_conversation_get_executor(app->conversation), todo_index, &label, &state);
-		if (state == AI_TODO_COMPLETED) completed++;
+
+		ai_tool_executor_get_todo_fields(executor, i, &label, &state);
+		if (state == AI_TODO_COMPLETED)
+			completed++;
 	}
-	activity = g_strdup_printf("%s%s%u background / %u/%u todos / %" G_GINT64_FORMAT "s", ai_conversation_get_activity(app->conversation) != NULL ?
-		ai_conversation_get_activity(app->conversation) : "Ready", " / ", active, completed, total, ai_conversation_get_activity_elapsed(app->conversation) / G_USEC_PER_SEC);
-	g_object_set(app->work, "provider", ai_provider_type_to_string(ai_provider_get_provider_type(AI_PROVIDER(provider))), "model", model,
+	activity = g_strdup_printf("%s / %u background / %u/%u todos / %" G_GINT64_FORMAT "s",
+		ai_conversation_get_activity(s->conversation) != NULL ? ai_conversation_get_activity(s->conversation) : "Ready",
+		active, completed, total, ai_conversation_get_activity_elapsed(s->conversation) / G_USEC_PER_SEC);
+	name = ai_provider_factory_dup_name(provider);
+	g_object_set(s->work, "provider", name, "model", current_model_id(provider),
 		"provider-session", session, "activity", activity, NULL);
-	ai_work_session_update(app->work, app->sending || ai_conversation_get_busy(app->conversation) ||
-		ai_prompt_queue_get_length(app->send_queue) != 0, attention, active, app->work_outcome);
-	if (!ai_work_session_save(app->work, app->work_directory, TRUE, &error))
+	ai_work_session_update(s->work, app_is_busy(s) || ai_prompt_queue_get_length(s->queue) != 0,
+		attention, active, s->outcome);
+	if (!ai_work_session_save(s->work, app->work_directory, TRUE, &error))
 	{
-		g_free(app->work_notice); app->work_notice = g_strdup(error->message);
+		g_free(app->work_notice);
+		app->work_notice = g_strdup(error->message);
 	}
-	work_title_update(app, FALSE);
+	if (s == app->s)
+		work_title_update(app, FALSE);
 }
 
 static void
@@ -317,7 +350,7 @@ work_refresh(App *app)
 
 typedef struct
 {
-	App *app;
+	Session *session;
 	guint generation;
 	gboolean assign;
 } WorkFetch;
@@ -326,55 +359,76 @@ static void
 work_link_fetched(GObject *source, GAsyncResult *result, gpointer data)
 {
 	g_autofree WorkFetch *fetch = data;
-	App *app = fetch->app;
+	Session *s = fetch->session;
+	App *app = s->app;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = ai_work_session_refresh_link_finish(AI_WORK_SESSION(source), result, &error);
-	app->link_pending--;
-	if (app->running && fetch->generation == app->link_generation)
+
+	s->link_pending--;
+	app->busy_work--;
+	if (app->running && !s->closing && fetch->generation == s->link_generation)
 	{
-		if (text != NULL && fetch->assign)
+		if (text != NULL && fetch->assign && ai_prompt_queue_push(s->queue, text, NULL, TRUE, &error))
 		{
-			if (ai_prompt_queue_push(app->send_queue, text, NULL, TRUE, &error))
-			{
-				g_auto(GStrv) first = g_strsplit(text, "\n", 2);
-				g_object_set(app->work, "title", first[0], NULL);
-				app_flush_send_queue(app);
-			}
+			g_auto(GStrv) first = g_strsplit(text, "\n", 2);
+
+			g_object_set(s->work, "title", first[0], NULL);
+			ai_thread_set_title(s->thread, first[0], AI_THREAD_TITLE_PROMPT);
+			session_queue_changed(s);
+			session_flush_queue(s);
 		}
 		g_free(app->work_notice);
 		app->work_notice = error != NULL ? g_strdup(error->message) : NULL;
-		work_publish(app);
+		work_publish(s);
 		app_schedule_redraw(app);
 	}
+	session_unref(s);
 }
 
 static void
-work_fetch_link(App *app, const gchar *url, gboolean assign)
+work_fetch_link(Session *s, const gchar *url, gboolean assign)
 {
-	g_autofree WorkFetch *fetch = g_new0(WorkFetch, 1);
-	fetch->app = app;
-	fetch->generation = app->link_generation;
+	WorkFetch *fetch = g_new0(WorkFetch, 1);
+
+	fetch->session = session_ref(s);
+	fetch->generation = s->link_generation;
 	fetch->assign = assign;
-	app->link_pending++;
-	ai_work_session_refresh_link_async(app->work, url, app->link_cancel, work_link_fetched, g_steal_pointer(&fetch));
+	s->link_pending++;
+	s->app->busy_work++;
+	ai_work_session_refresh_link_async(s->work, url, s->app->cancel, work_link_fetched, fetch);
 }
 
 static gboolean
 work_tick(gpointer data)
 {
 	App *app = data;
-	work_publish(app);
-	if (ai_quota_refresh(&app->usage, ai_conversation_get_provider(app->conversation),
-		app->running && app->details && !app->dashboard && COLS >= 110 && LINES >= 20))
-		app_schedule_redraw(app);
-	if (app->work_registered && app->link_pending == 0 &&
-		g_get_monotonic_time() - app->link_refreshed > 60 * G_USEC_PER_SEC)
+	gint64 now = g_get_monotonic_time();
+	guint i;
+
+	for (i = 0; i < app->sessions->len; i++)
 	{
-		g_auto(GStrv) links = ai_work_session_dup_links(app->work);
-		app->link_refreshed = g_get_monotonic_time();
-		if (links[0] != NULL) work_fetch_link(app, links[app->link_refresh_cursor++ % g_strv_length(links)], FALSE);
+		Session *s = g_ptr_array_index(app->sessions, i);
+
+		work_publish(s);
+		if (s->registered && s->link_pending == 0 && now - s->link_refreshed > 60 * G_USEC_PER_SEC)
+		{
+			g_auto(GStrv) links = ai_work_session_dup_links(s->work);
+
+			s->link_refreshed = now;
+			if (links[0] != NULL)
+				work_fetch_link(s, links[s->link_cursor++ % g_strv_length(links)], FALSE);
+		}
 	}
-	if (app->dashboard) { work_refresh(app); app_schedule_redraw(app); }
+	watch_tick(app);
+	app_look_elsewhere(app);
+	if (ai_quota_refresh(&app->usage, ai_conversation_get_provider(app->s->conversation),
+		app->running && app->panel.h > 0 && !app->dashboard))
+		app_schedule_redraw(app);
+	if (app->dashboard)
+	{
+		work_refresh(app);
+		app_schedule_redraw(app);
+	}
 	return G_SOURCE_CONTINUE;
 }
 
@@ -382,8 +436,13 @@ static void
 work_toggle(App *app)
 {
 	app->dashboard = !app->dashboard;
-	if (app->dashboard) work_refresh(app);
-	else app->work_registered = TRUE;
+	if (app->dashboard)
+		work_refresh(app);
+	else
+	{
+		app->s->registered = !app->s->watching;
+		work_publish(app->s);
+	}
 	clearok(curscr, TRUE);
 	app_schedule_redraw(app);
 }
@@ -414,14 +473,6 @@ work_draw(App *app)
 	guint i, n = app->work_rows != NULL ? app->work_rows->len : 0, first, selected_line = 0;
 	gint y = 3, avail = MAX(1, LINES - 7);
 	erase();
-	if (app->project_input != NULL) {
-		chrome_text(0, 1, COLS - 2, "OPEN PROJECT", A_BOLD);
-		chrome_text(2, 1, COLS - 2, "Directory (absolute, relative, or ~/path):", A_NORMAL);
-		chrome_text(4, 1, COLS - 2, app->project_input->str, A_REVERSE);
-		if (app->work_notice != NULL) chrome_text(6, 1, COLS - 2, app->work_notice, A_BOLD);
-		chrome_text(LINES - 1, 0, COLS, "Enter open | Backspace edit | Ctrl+U clear | Esc cancel", A_DIM);
-		curs_set(0); refresh(); return;
-	}
 	chrome_text(0, 1, COLS - 2, "PROJECT DASHBOARD", A_BOLD);
 	chrome_text(1, 1, COLS - 2, "State       Project / branch / task", A_DIM);
 	/* Display lines: -1 - k is the heading of the group starting at row k,
@@ -491,12 +542,11 @@ work_draw(App *app)
 		AiWorkSession *row = g_ptr_array_index(app->work_rows, app->work_selected);
 		g_auto(GStrv) links = ai_work_session_dup_links(row);
 		chrome_text(LINES - 4, 1, COLS - 2, work_field(row, "activity"), A_DIM);
-		if (links[0] != NULL) chrome_text(LINES - 3, 1, COLS - 2, links[app->work_link % g_strv_length(links)], A_UNDERLINE);
+		if (links[0] != NULL) chrome_text(LINES - 3, 1, COLS - 2, links[app->s->work_link % g_strv_length(links)], A_UNDERLINE);
 	}
 	if (app->work_notice != NULL) chrome_text(LINES - 2, 1, COLS - 2, app->work_notice, A_BOLD);
 	chrome_text(LINES - 1, 0, COLS, "Enter open | p project path | n new session | w worktree | o link | Tab next link | ^\\ back | q quit", A_DIM);
 	curs_set(0);
-	refresh();
 }
 
 static void work_launch(App *app, AiWorkSession *row, gboolean resume);
@@ -510,9 +560,11 @@ work_focus(App *app, AiWorkSession *row)
 		work_launch(app, row, FALSE); return;
 	}
 	const gchar *args[] = {"switch-client", "-t", pane, ";", "select-pane", "-t", pane, NULL};
-	if (g_str_equal(ai_work_session_get_id(row), ai_work_session_get_id(app->work)))
+	if (session_find(app, ai_work_session_get_id(row)) != NULL)
 	{
-		work_toggle(app); return;
+		session_switch(app, session_find(app, ai_work_session_get_id(row)));
+		work_toggle(app);
+		return;
 	}
 	if (work_pane_valid(pane) && !g_str_equal(work_field(row, "status"), "DISCONNECTED"))
 	{
@@ -735,7 +787,7 @@ work_launch_done(GObject *source, GAsyncResult *result, gpointer data)
 	g_free(app->work_notice);
 	app->work_notice = error != NULL ? g_strdup(error->message) : NULL;
 	if (app->running) {
-		if (!app->dashboard && error != NULL) say(app, "%s", error->message);
+		if (!app->dashboard && error != NULL) say(app->s, "%s", error->message);
 		app_schedule_redraw(app);
 	}
 }
@@ -749,23 +801,33 @@ work_launch_full(App *app, AiWorkSession *row, gboolean resume, gboolean worktre
 	{
 		g_free(app->work_notice); app->work_notice = g_strdup("Resume requires a disconnected session with a native provider session ID."); return;
 	}
-	if (!*work_field(app->work, "socket"))
+	if (app->tmux_socket == NULL)
 	{
-		g_free(app->work_notice); app->work_notice = g_strdup("Open ai-tui in tmux to start project sessions. ^\\ opens a prompt here."); return;
+		/* No tmux to put it in: it opens here, beside the others. */
+		if (resume)
+			session_open(app, ai_work_session_get_id(row));
+		else if (worktree)
+			session_start_in_worktree(app->s, NULL);
+		else
+			session_start(app, work_field(row, "directory"), NULL);
+		app->dashboard = FALSE;
+		app_schedule_redraw(app);
+		return;
 	}
 	job = g_new0(WorkLaunch, 1);
-	job->socket = g_strdup(work_field(app->work, "socket"));
+	job->socket = g_strdup(app->tmux_socket);
 	job->directory = g_strdup(work_field(row, "directory"));
 	job->executable = g_file_read_link("/proc/self/exe", NULL);
 	job->session = resume ? g_strdup(ai_work_session_get_id(row)) : NULL;
 	/* A startup dashboard has no registered work record. Use its configured
 	 * provider directly when opening a new/recent project. */
 	{
-		GObject *provider = ai_conversation_get_provider(app->conversation);
-		const gchar *model = AI_IS_CLIENT(provider) ? ai_client_get_model(AI_CLIENT(provider)) : ai_cli_client_get_model(AI_CLI_CLIENT(provider));
-		job->provider = g_strdup(*work_field(row, "provider") ? work_field(row, "provider") :
-			ai_provider_type_to_string(ai_provider_get_provider_type(AI_PROVIDER(provider))));
-		job->model = g_strdup(*work_field(row, "provider") ? work_field(row, "model") : model != NULL ? model : "");
+		GObject *provider = ai_conversation_get_provider(app->s->conversation);
+		gboolean known = *work_field(row, "provider") != '\0';
+		const gchar *model = known ? work_field(row, "model") : current_model_id(provider);
+
+		job->provider = known ? g_strdup(work_field(row, "provider")) : ai_provider_factory_dup_name(provider);
+		job->model = g_strdup(model != NULL ? model : "");
 	}
 	job->project = g_strdup(*work_field(row, "project") ? work_field(row, "project") : work_field(row, "directory"));
 	job->worktree = worktree;
@@ -782,7 +844,7 @@ work_launch_full(App *app, AiWorkSession *row, gboolean resume, gboolean worktre
 	}
 	if (job->executable == NULL) return;
 	app->launch_pending++;
-	task = g_task_new(NULL, app->link_cancel, work_launch_done, app);
+	task = g_task_new(NULL, app->cancel, work_launch_done, app);
 	g_task_set_task_data(task, g_steal_pointer(&job), (GDestroyNotify)work_launch_free);
 	g_task_run_in_thread(task, work_launch_thread);
 }
@@ -793,51 +855,81 @@ work_launch(App *app, AiWorkSession *row, gboolean resume)
 	work_launch_full(app, row, resume, FALSE);
 }
 
+/* To the pane another ai-tui shows session @id in, if it is in tmux. */
 static void
-work_key(App *app, gint ch)
+work_focus_id(App *app, const gchar *id)
 {
-	if (app->project_input != NULL) {
-		if (ch == 27) {
-			g_string_free(app->project_input, TRUE); app->project_input = NULL;
-		} else if (ch == 21) g_string_truncate(app->project_input, 0);
-		else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
-			gchar *last = g_utf8_find_prev_char(app->project_input->str, app->project_input->str + app->project_input->len);
-			if (last != NULL) g_string_truncate(app->project_input, last - app->project_input->str);
-		} else if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
-			g_autofree gchar *path = NULL;
-			const gchar *input = app->project_input->str;
-			if (g_str_has_prefix(input, "~/")) path = g_build_filename(g_get_home_dir(), input + 2, NULL);
-			else path = g_canonicalize_filename(input, work_field(app->work, "directory"));
-			if (*input && g_file_test(path, G_FILE_TEST_IS_DIR)) {
-				g_autoptr(AiWorkSession) project = g_object_new(AI_TYPE_WORK_SESSION, "directory", path, NULL);
-				work_launch(app, project, FALSE);
-				g_string_free(app->project_input, TRUE); app->project_input = NULL;
-			} else {
-				g_free(app->work_notice); app->work_notice = g_strdup("Choose an existing project directory.");
-			}
-		} else if (ch >= 32 && g_unichar_validate(ch) && !g_unichar_iscntrl(ch) && app->project_input->len < 4096) {
-			g_string_append_unichar(app->project_input, ch);
-		}
-		app_schedule_redraw(app); return;
-	}
-	AiWorkSession *row = app->work_rows != NULL && app->work_selected < app->work_rows->len ?
-		g_ptr_array_index(app->work_rows, app->work_selected) : NULL;
-	if (ch == 'p') { app->project_input = g_string_new(""); g_clear_pointer(&app->work_notice, g_free); }
-	else if (ch == KEY_UP && app->work_selected > 0) app->work_selected--;
-	else if (ch == KEY_DOWN && app->work_rows != NULL && app->work_selected + 1 < app->work_rows->len) app->work_selected++;
-	else if (ch == '\t') app->work_link++;
-	else if ((ch == '\n' || ch == '\r' || ch == KEY_ENTER) && row != NULL) work_focus(app, row);
-	else if (ch == 'r' && row != NULL) work_launch(app, row, TRUE);
-	else if (ch == 'w' && row != NULL) work_launch_full(app, row, FALSE, TRUE);
-	else if (ch == 'n')
+	guint i;
+
+	work_refresh(app);
+	for (i = 0; app->work_rows != NULL && i < app->work_rows->len; i++)
+		if (g_strcmp0(ai_work_session_get_id(g_ptr_array_index(app->work_rows, i)), id) == 0)
+			work_focus(app, g_ptr_array_index(app->work_rows, i));
+}
+
+static void
+on_project_chosen(const gchar *value, const AiCandidate *candidate, gpointer user_data)
+{
+	App *app = user_data;
+	g_autofree gchar *path = NULL;
+
+	if (value == NULL)
+		return;
+	path = ai_minibuffer_expand_path(value, work_field(app->s->work, "directory"));
+	if (*value != '\0' && g_file_test(path, G_FILE_TEST_IS_DIR))
 	{
-		work_launch(app, row != NULL ? row : app->work, FALSE);
+		g_autoptr(AiWorkSession) project = g_object_new(AI_TYPE_WORK_SESSION, "directory", path, NULL);
+
+		work_launch(app, project, FALSE);
 	}
-	else if (ch == 'o' && row != NULL)
+	else
+		app_message(app, "Choose an existing project directory.");
+}
+
+static void
+work_ask_project(App *app)
+{
+	ai_minibuffer_read_file(app->minibuffer, "open-project", "Open project:", NULL, work_field(app->s->work, "directory"),
+		TRUE, on_project_chosen, app, NULL);
+}
+
+/* The dashboard's keys.  FALSE for one that is not its own. */
+static gboolean
+work_key(App *app, const gchar *key)
+{
+	AiWorkSession *row = app->work_rows != NULL && app->work_selected < app->work_rows->len
+		? g_ptr_array_index(app->work_rows, app->work_selected) : NULL;
+	guint n = app->work_rows != NULL ? app->work_rows->len : 0;
+
+	if (g_str_equal(key, "Up") || g_str_equal(key, "k") || g_str_equal(key, "C-p"))
+		app->work_selected -= app->work_selected > 0;
+	else if (g_str_equal(key, "Down") || g_str_equal(key, "j") || g_str_equal(key, "C-n"))
+		app->work_selected += app->work_selected + 1 < n;
+	else if (g_str_equal(key, "p"))
+		work_ask_project(app);
+	else if (g_str_equal(key, "TAB"))
+		app->s->work_link++;
+	else if (g_str_equal(key, "RET") && row != NULL)
+		work_focus(app, row);
+	else if (g_str_equal(key, "r") && row != NULL)
+		work_launch(app, row, TRUE);
+	else if (g_str_equal(key, "w") && row != NULL)
+		work_launch_full(app, row, FALSE, TRUE);
+	else if (g_str_equal(key, "n"))
+		work_launch(app, row != NULL ? row : app->s->work, FALSE);
+	else if (g_str_equal(key, "o") && row != NULL)
 	{
 		g_auto(GStrv) links = ai_work_session_dup_links(row);
-		if (links[0] != NULL) work_open_url(app, links[app->work_link % g_strv_length(links)]);
+
+		if (links[0] != NULL)
+			work_open_url(app, links[app->s->work_link % g_strv_length(links)]);
 	}
-	else if (ch == 'q') { app->running = FALSE; ai_conversation_cancel(app->conversation); g_main_loop_quit(app->loop); }
+	else if (g_str_equal(key, "q"))
+		app_quit(app);
+	else if (g_str_equal(key, "ESC"))
+		work_toggle(app);
+	else
+		return FALSE;
 	app_schedule_redraw(app);
+	return TRUE;
 }

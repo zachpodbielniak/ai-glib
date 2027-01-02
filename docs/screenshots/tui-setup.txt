@@ -1,0 +1,34 @@
+  ai  New session                                                                  Claude / claude-sonnet-5-6
+  project  ~/source/project
+
+                                                                                SESSION
+                                                                                Claude
+                                                                                claude-sonnet-5-6
+                                                                                Project: project
+                                                                                Context unknown, of 1M
+                                                                                tokens
+   ▄▀█ █     AI / GLIB
+   █▀█ █     Your terminal. Your models. One conversation.                      ACCOUNT REMAINING
+                                                                                Unavailable
+   MAKE SOMETHING WORTH SHIPPING.                                               This provider has no account
+                                                                                report
+   Ask a question or give a task. @path brings a file, / a command.
+   Ctrl+P      every command, by name                                           TOOLS
+   Ctrl+X b    go to another session                                            Local tools disabled
+   Alt+M       choose the model                                                 provider's default
+   Ctrl+O      all commands and keys
+                                                                                THEME
+                                                                                catppuccin-mocha
+› Go on               what is installed here is listed below
+  Ollama              Ollama 0.40.21 answers at http://localhost:11434.  recommended
+  Grok Build          ~/source/project                   answered --version with something that is not a vers…
+  Claude Code         Claude Code is not installed: `claude` is not on PATH.  run: curl -fsSL https://claude.…
+  OpenCode            OpenCode is not installed: `opencode` is not on PATH.  run: curl -fsSL https://opencode…
+  Claude Code (tmux)  Claude Code (tmux) is not installed: `claude` is not on PATH.  run: curl -fsSL https://…
+  Antigravity         Antigravity is not installed: `agy` is not on PATH.
+  Codex               Codex is not installed: `codex` is not on PATH.  run: npm install -g @openai/codex
+  Cursor              Cursor is not installed: `cursor-agent` is not on PATH.  run: curl https://cursor.com/i…
+  The ACP agent       The ACP agent has no command: set its `command` property or AI_ACP_COMMAND.
+ What was found on this machine, and how to fix what was not.
+ Setup 1/7, Agents and services:
+ Enter accept   Tab complete   Up/Down move   Esc cancel

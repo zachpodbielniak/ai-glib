@@ -530,14 +530,22 @@ $(OUTDIR)/examples/tui-page-viewer: $(TUI_OBJECTS)
 $(OUTDIR)/examples/tui-page-viewer: CFLAGS += -Itui
 $(OUTDIR)/examples/tui-page-viewer: EXTRA_LINK_OBJECTS = $(TUI_OBJECTS)
 
+# The parts of ai-tui that need no terminal, tested without one.
+TUI_CORE_TESTS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(wildcard $(TESTDIR)/test-tui-core-*.c) $(TESTDIR)/test-tui-host.c)
+$(TUI_CORE_TESTS): $(TUI_OBJECTS)
+$(TUI_CORE_TESTS): EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
+$(TUI_CORE_TESTS): CFLAGS += -Itui
+
 # Target-specific, so only the one binary that needs a terminal library
 # links against one.
-$(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS)
-$(OUTDIR)/bin/ai-tui: LDFLAGS += $(NCURSES_LIBS) -lsqlite3
+$(OUTDIR)/bin/ai-tui: CFLAGS += $(NCURSES_CFLAGS) $(PIXBUF_CFLAGS)
+$(OUTDIR)/bin/ai-tui: LDFLAGS += $(NCURSES_LIBS) $(PIXBUF_LIBS) -lsqlite3
 $(OUTDIR)/tests/test-ai-defaults: LDFLAGS += -lsqlite3
 ifeq ($(HAVE_NCURSES),1)
-$(OUTDIR)/tests/test-tui-images: CFLAGS += $(NCURSES_CFLAGS)
-$(OUTDIR)/tests/test-tui-images: LDFLAGS += $(NCURSES_LIBS) -lsqlite3
+$(OUTDIR)/tests/test-tui-images: CFLAGS += $(NCURSES_CFLAGS) $(PIXBUF_CFLAGS) -Itui
+$(OUTDIR)/tests/test-tui-images: LDFLAGS += $(NCURSES_LIBS) $(PIXBUF_LIBS) -lsqlite3
+$(OUTDIR)/tests/test-tui-images: EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
+$(OUTDIR)/tests/test-tui-images: $(TUI_OBJECTS)
 $(OUTDIR)/tests/test-ai-tui-panel: CFLAGS += $(NCURSES_CFLAGS)
 $(OUTDIR)/tests/test-ai-tui-panel: LDFLAGS += $(NCURSES_LIBS)
 $(OUTDIR)/tests/test-ai-tui-panel: bin/ai-tui-panel.h

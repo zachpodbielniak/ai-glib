@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <ai-glib.h>
+#include <stdlib.h>
+#include "tui-sandbox.h"
 #include <glib/gstdio.h>
 #include "core/ai-subprocess-util.h"
 
@@ -57,6 +59,7 @@ main(int argc, char **argv)
 	/* Never check for, let alone install, a real update from a test. */
 	g_setenv("AI_GLIB_NO_UPDATE_CHECK", "1", TRUE);
 	g_setenv("AI_GLIB_SOURCE_DIR", "/nonexistent/ai-glib-test-checkout", TRUE);
+	tui_sandbox_enter();
 	g_test_init(&argc, &argv, NULL);
 	tui = g_build_filename(dir, "..", "bin", "ai-tui", NULL);
 	g_test_add_func("/linked-work/tui/resumed-provider-request", test_resumed_provider_request);

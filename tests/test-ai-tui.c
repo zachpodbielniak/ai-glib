@@ -22,6 +22,8 @@
 #include <gio/gio.h>
 #include <unistd.h>
 #include "ai-glib.h"
+#include <stdlib.h>
+#include "tui-sandbox.h"
 
 /* ----------------------------------------------------------------
  * Harness
@@ -479,6 +481,11 @@ tmux_wait_for(const gchar *session, const gchar *needle)
 		g_usleep(100 * 1000);
 	}
 
+	{
+		g_autofree gchar *pane = tmux_capture(session);
+
+		g_test_message("no \"%s\" on:\n%s", needle, pane != NULL ? pane : "(no screen)");
+	}
 	return FALSE;
 }
 
@@ -964,6 +971,13 @@ test_native_tool_activity(gconstpointer data)
 			/* These providers support external host control, not injection. */
 			if (external_only) args[8] = "--mcp-no-inject";
 		}
+		if (g_str_equal(test_case->provider, "claude-code"))
+		{
+			g_autofree gchar *script = g_strdup_printf(STUB_TEMPLATE, stub->dir, stub->dir);
+
+			g_assert_true(g_file_set_contents(stub->stub, script, -1, NULL));
+			g_assert_cmpint(g_chmod(stub->stub, 0700), ==, 0);
+		}
 		run = run_tui_in(stub->dir, args);
 		g_test_message("%s MCP=%u: %s", test_case->provider, mode, run->stderr_data);
 		g_assert_cmpint(run->status, ==, 0);
@@ -972,9 +986,22 @@ test_native_tool_activity(gconstpointer data)
 		run_free(run);
 
 		if (!tmux_available()) continue;
-		options = g_strdup_printf("--no-animation -p %s --set '%s' %s %s",
-			test_case->provider, property, mode != 0 ? "--mcp-tools todo_read" : "",
+		/* The fixture reads all of its input and then answers; codex's
+		 * server and claude's open input are in test-tui-sessions.c. */
+		options = g_strdup_printf("--no-animation -p %s --set '%s' %s %s %s",
+			test_case->provider, property,
+			g_str_equal(test_case->provider, "codex-cli") ? "--set transport=exec --set keep-process=false"
+				: "", mode != 0 ? "--mcp-tools todo_read" : "",
 			mode != 0 && external_only ? "--mcp-no-inject" : "");
+		if (g_str_equal(test_case->provider, "claude-code"))
+		{
+			/* With somebody to ask, claude's input stays open: one line is
+			 * the prompt, and waiting for the end would be for ever. */
+			g_autofree gchar *script = g_strdup_printf("#!/bin/sh\nread -r line\ncat '%s/stdout'\n", stub->dir);
+
+			g_assert_true(g_file_set_contents(stub->stub, script, -1, NULL));
+			g_assert_cmpint(g_chmod(stub->stub, 0700), ==, 0);
+		}
 		tmux_start_tui_with_options(NATIVE_TOOL_SESSION, stub->dir, NULL, NULL, options);
 		tmux_resize("140", "55");
 		for (turn = 0; turn < 3; turn++)
@@ -1001,12 +1028,16 @@ test_native_tool_activity(gconstpointer data)
 				g_clear_pointer(&pane, g_free);
 				g_clear_pointer(&answers, g_strfreev);
 				pane = tmux_capture(NATIVE_TOOL_SESSION);
+				g_clear_pointer(&summaries, g_strfreev);
 				answers = g_strsplit(pane, "Native complete", -1);
-				if (g_strv_length(answers) > expected) break;
+				/* A capture can fall in the middle of a frame. */
+				summaries = g_strsplit(pane, test_case->summary, -1);
+				if (g_strv_length(answers) == expected + 1 && g_strv_length(summaries) == expected + 1) break;
 				g_usleep(50 * 1000);
 			} while (g_get_monotonic_time() < deadline);
+			if (g_strv_length(summaries) != expected + 1 || g_strv_length(answers) != expected + 1)
+				g_test_message("turn %u:\n%s", turn, pane);
 			g_assert_cmpuint(g_strv_length(answers), ==, expected + 1);
-			summaries = g_strsplit(pane, test_case->summary, -1);
 			g_assert_cmpuint(g_strv_length(summaries), ==, expected + 1);
 		}
 		tmux_kill(NATIVE_TOOL_SESSION);
@@ -1794,8 +1825,7 @@ test_switch_command_enter(gconstpointer data)
 	else if (g_str_equal(command, "/effort"))
 		notice = "Effort:";
 	else
-		/* Its last line: the list is longer than the 24-row screen. */
-		notice = "To switch, type /provider";
+		notice = "Provider:";
 	Stub *stub;
 	g_autofree gchar *stdin_path = NULL;
 	/* /pro now also completes /project; use an unambiguous prefix. */
@@ -1918,7 +1948,9 @@ test_switch_context_delivery(gconstpointer data)
 	args_path = g_build_filename(stub->dir, "args.log", NULL);
 	stdin_path = g_build_filename(stub->dir, "stdin.log", NULL);
 	script = g_strdup_printf("#!/bin/bash\nprintf '%%s\\n' \"$@\" > '%s'\n"
-		"cat > '%s'\ncat '%s/stdout'\n", args_path, stdin_path, stub->dir);
+		/* claude's input stays open for steering: a line is the prompt. */
+		"if [[ \" $* \" == *' --input-format '* ]]; then IFS= read -r line; printf '%%s\\n' \"$line\" > '%s'; else cat > '%s'; fi\n"
+		"cat '%s/stdout'\n", args_path, stdin_path, stdin_path, stub->dir);
 	g_assert_true(g_file_set_contents(stub->stub, script, -1, NULL));
 
 	/* Only this sandbox's native Claude transcript can be harvested. */
@@ -2460,13 +2492,16 @@ test_permission_modes(gconstpointer data)
 	tmux_start_tui_with_options(TUI_SESSION, stub->dir, NULL, NULL,
 		initial_skip ? "--skip-permissions --no-animation" : "--no-animation");
 	g_assert_true(tmux_wait_for(TUI_SESSION, initial_skip
-		? "skip-permissions | S-TAB" : "read-only | S-TAB"));
+		? "Full access  Shift+Tab" : "provider's default  Shift+Tab"));
 
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < 5; i++)
 	{
-		guint mode = ((initial_skip ? 2 : 0) + i + 1) % 3;
-		const gchar *label = mode == 1 ? "plan | S-TAB" :
-			(mode == 2 ? "skip-permissions | S-TAB" : "read-only | S-TAB");
+		static const gchar * const LABELS[] = {
+			"Supervised  Shift+Tab", "Accept edits  Shift+Tab", "Auto  Shift+Tab", "Full access  Shift+Tab", "Plan  Shift+Tab"
+		};
+		guint at = ((initial_skip ? 4 : 0) + i) % 5;
+		guint mode = at == 4 ? 1 : at == 3 ? 2 : 0;
+		const gchar *label = LABELS[at];
 
 		/* A completion menu must not consume the new global composer key. */
 		tmux_send(TUI_SESSION, "/pro");
@@ -2946,8 +2981,10 @@ test_usage_sidebar(void)
 	g_assert_true(tmux_wait_for(TUI_SESSION, "75% remaining"));
 	g_assert_true(g_file_get_contents(queries, &log, NULL, NULL));
 	g_assert_cmpstr(log, ==, "query\n");
-	tmux_send(TUI_SESSION, "C-p");
-	tmux_send(TUI_SESSION, "C-p");
+	tmux_send(TUI_SESSION, "C-x");
+	tmux_send(TUI_SESSION, "p");
+	tmux_send(TUI_SESSION, "C-x");
+	tmux_send(TUI_SESSION, "p");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "75% remaining"));
 	g_clear_pointer(&log, g_free);
 	g_assert_true(g_file_get_contents(queries, &log, NULL, NULL));
@@ -3015,12 +3052,14 @@ test_themes_and_resizing(void)
 			g_assert_null(strstr(pane, "48;5;"));
 		}
 	}
-	tmux_send(TUI_SESSION, "C-p");
+	tmux_send(TUI_SESSION, "C-x");
+	tmux_send(TUI_SESSION, "p");
 	g_usleep(150000);
 	g_clear_pointer(&pane, g_free);
 	pane = tmux_capture(TUI_SESSION);
 	g_assert_null(strstr(pane, "SESSION"));
-	tmux_send(TUI_SESSION, "C-p");
+	tmux_send(TUI_SESSION, "C-x");
+	tmux_send(TUI_SESSION, "p");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "SESSION"));
 	tmux_send(TUI_SESSION, "retained-draft");
 	tmux_resize("40", "10");
@@ -3062,8 +3101,8 @@ test_unicode_and_search(void)
 	tmux_send(TUI_SESSION, "preserved-draft");
 	tmux_send(TUI_SESSION, "C-f");
 	tmux_send(TUI_SESSION, "the reply");
-	g_assert_true(tmux_wait_for(TUI_SESSION, "1 matching rows"));
-	tmux_send(TUI_SESSION, "Enter");
+	g_assert_true(tmux_wait_for(TUI_SESSION, "1 of 1 matching rows"));
+	tmux_send(TUI_SESSION, "Down");
 	tmux_send(TUI_SESSION, "Up");
 	tmux_send(TUI_SESSION, "C-u");
 	tmux_send(TUI_SESSION, "no-such-needle");
@@ -3105,8 +3144,11 @@ test_long_bracketed_paste(void)
 	pane = tmux_capture(TUI_SESSION);
 	g_assert_null(strstr(pane, "the reply"));
 	g_assert_null(strstr(pane, "draft-line-00"));
+	/* Once to the start of the line, again to the start of the draft. */
+	tmux_send(TUI_SESSION, "C-a");
 	tmux_send(TUI_SESSION, "C-a");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "draft-line-00"));
+	tmux_send(TUI_SESSION, "C-e");
 	tmux_send(TUI_SESSION, "C-e");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "final-draft-line"));
 	tmux_send(TUI_SESSION, "Enter");
@@ -3133,8 +3175,8 @@ test_composer_editing(void)
 		{ "word kill and yank", { "keep café中文　", "C-w", "replacement", "C-y", "Enter", NULL }, "keep replacementcafé中文　" },
 		{ "empty kills retain buffer", { "café", "C-w", "C-w", "C-k", "DC", "C-y", "Enter", NULL }, "café" },
 		{ "line suffix", { "ab中文", "C-a", "Right", "Right", "C-k", "X", "C-y", "Enter", NULL }, "abX中文" },
-		{ "multiline kill and yank", { "first", "M-Enter", "second", "C-a", "C-k", "Right", "C-y", "Enter", NULL }, "firstsecond" },
-		{ "newline kill", { "first", "M-Enter", "second", "C-a", "Right", "Right", "Right", "Right", "Right", "C-k", "Enter", NULL }, "firstsecond" },
+		{ "multiline kill and yank", { "first", "M-Enter", "second", "C-a", "C-a", "C-k", "Right", "C-y", "Enter", NULL }, "firstsecond" },
+		{ "newline kill", { "first", "M-Enter", "second", "C-a", "C-a", "Right", "Right", "Right", "Right", "Right", "C-k", "Enter", NULL }, "firstsecond" },
 		{ "latest kill wins", { "one two", "C-w", "C-w", "C-y", "Enter", NULL }, "one" },
 		{ "empty yank", { "C-y", "safe", "Enter", NULL }, "safe" }
 	};
@@ -3198,13 +3240,13 @@ static const CommandCase COMMAND_CASES[] = {
 	{ "pr", "No links." },
 	{ "work", "Use a full issue or PR URL" },
 	{ "btw", "Usage: /btw" },
-	{ "help", "clear the line" },
+	{ "help", "Use the next theme" },
 	{ "clear", NULL },
 	{ "reset", NULL },
 	{ "quit", NULL },
 	{ "exit", NULL },
 	{ "model", "Model:" },
-	{ "provider", "Provider: Grok Build" },
+	{ "provider", "Provider:" },
 	{ "effort", "Effort:" },
 	{ "tools", "local tools are off" },
 	{ "commands", "Commands from disk" },
@@ -3213,12 +3255,13 @@ static const CommandCase COMMAND_CASES[] = {
 	{ "reload", "Rescanned." },
 	{ "cwd", NULL },
 	{ "context", "No context carried" },
+	{ "compact", "There is no session to compact" },
 	{ "todos", "No todos." },
 	{ "running", "No background agents." },
 	{ "kill", "/kill needs an agent id" },
 	{ "expand", "/expand needs something to expand." },
 	{ "save", "/save needs a path." },
-	{ "export", "/export needs a format" },
+	{ "export", "Export as:" },
 	{ "loop", "No scheduled loops." },
 	{ "goal", "No goals." },
 	{ "update", "Checking for updates" }
@@ -3243,6 +3286,7 @@ test_builtin_enter(gconstpointer data)
 	g_autofree gchar *saved = NULL;
 	gboolean clears;
 	gboolean view_command;
+	gboolean asks;      /* answered in the minibuffer, not in the transcript */
 
 	if (!tmux_available()) { g_test_skip("tmux is not installed"); return; }
 	stub = stub_new(STUB_REPLY);
@@ -3258,16 +3302,26 @@ test_builtin_enter(gconstpointer data)
 			? g_strdup("/update status")
 			: g_strconcat("/", test_case->name, NULL);
 	view_command = g_str_equal(test_case->name, "dashboard") || g_str_equal(test_case->name, "project") || g_str_equal(test_case->name, "queue");
+	asks = g_str_equal(test_case->name, "provider") || g_str_equal(test_case->name, "effort") ||
+		g_str_equal(test_case->name, "export") || g_str_equal(test_case->name, "compact");
 	clears = g_str_equal(test_case->name, "clear") || g_str_equal(test_case->name, "reset");
 	tmux_start_tui(TUI_SESSION, stub->dir, NULL);
 	tmux_command("/expand command-audit-sentinel", "Would send:");
 	tmux_send(TUI_SESSION, command);
 	tmux_send(TUI_SESSION, "Enter");
+	if (asks)
+	{
+		g_assert_true(tmux_wait_for(TUI_SESSION, test_case->notice));
+		tmux_send(TUI_SESSION, "Escape");
+		g_usleep(150000);
+	}
 	if (view_command)
 	{
 		if (g_str_equal(test_case->name, "queue")) {
 			g_assert_true(tmux_wait_for(TUI_SESSION, "QUEUED MESSAGES"));
 			tmux_send(TUI_SESSION, "Escape");
+			/* A key that follows at once would be Alt and that key. */
+			g_usleep(150000);
 		} else {
 			g_assert_true(tmux_wait_for(TUI_SESSION, "PROJECT DASHBOARD"));
 			tmux_send(TUI_SESSION, "C-\\");
@@ -3288,7 +3342,7 @@ test_builtin_enter(gconstpointer data)
 		else
 		{
 			g_assert_nonnull(strstr(saved, "command-audit-sentinel"));
-			if (!view_command) g_assert_nonnull(strstr(saved, g_str_equal(test_case->name, "cwd") ?
+			if (!view_command && !asks) g_assert_nonnull(strstr(saved, g_str_equal(test_case->name, "cwd") ?
 				stub->dir : test_case->notice));
 		}
 	}
@@ -3694,6 +3748,8 @@ test_theme_fallbacks(void)
 		const gchar *capture[] = { "capture-pane", "-t", TUI_SESSION, "-p", "-e", NULL };
 		g_autofree gchar *pane = NULL;
 		tmux_start_tui_with_options(TUI_SESSION, stub->dir, NULL, cases[i].environment, cases[i].options);
+		/* The details say which theme it is. */
+		tmux_resize("120", "36");
 		g_assert_true(tmux_wait_for(TUI_SESSION, cases[i].name));
 		pane = tmux_run(capture);
 		g_assert_cmpint(strstr(pane, "38;5;") != NULL, ==, cases[i].extended);
@@ -3837,7 +3893,7 @@ test_control_shortcuts(void)
 	Stub *stub;
 	g_autofree gchar *pane = NULL;
 	guint i;
-	const gchar *old_keys[] = { "F1", "F2", "F3", "F4" };
+	const gchar *old_keys[] = { "F2", "F4" };
 
 	if (!tmux_available()) { g_test_skip("tmux is not installed"); return; }
 	stub = stub_new(STUB_REPLY);
@@ -3850,26 +3906,39 @@ test_control_shortcuts(void)
 	g_assert_nonnull(strstr(pane, "catppuccin-mocha"));
 	g_assert_nonnull(strstr(pane, "MAKE SOMETHING WORTH SHIPPING."));
 	g_assert_nonnull(strstr(pane, "SESSION"));
+	/* Typed, help is words in the transcript. */
+	tmux_send(TUI_SESSION, "/help");
+	tmux_send(TUI_SESSION, "Enter");
+	g_assert_true(tmux_wait_for(TUI_SESSION, "Use the next theme"));
 	tmux_send(TUI_SESSION, "/pro");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "List providers or switch"));
 	g_assert_true(tmux_wait_for(TUI_SESSION, "COMMANDS"));
 	tmux_send(TUI_SESSION, "C-o");
-	g_assert_true(tmux_wait_for(TUI_SESSION, "cycle theme"));
+	/* By its key it is a page, and the draft stays. */
+	g_assert_true(tmux_wait_for(TUI_SESSION, "Keys and actions"));
+	tmux_send(TUI_SESSION, "q");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "COMPOSE"));
+	/* The theme changes under an open search, which stays open. */
 	tmux_send(TUI_SESSION, "C-f");
-	tmux_send(TUI_SESSION, "cycle theme");
-	g_assert_true(tmux_wait_for(TUI_SESSION, "1 matching rows"));
+	tmux_send(TUI_SESSION, "the next theme");
+	g_assert_true(tmux_wait_for(TUI_SESSION, "1 of 1 matching rows"));
+	tmux_send(TUI_SESSION, "Enter");
 	tmux_send(TUI_SESSION, "C-t");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "catppuccin-latte"));
-	g_assert_true(tmux_wait_for(TUI_SESSION, "SEARCH / case sensitive"));
-	tmux_send(TUI_SESSION, "C-p");
+	tmux_send(TUI_SESSION, "C-x");
+	tmux_send(TUI_SESSION, "p");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "Panel hidden"));
 	tmux_send(TUI_SESSION, "C-l");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "Following latest output"));
 	g_assert_true(tmux_wait_for(TUI_SESSION, "COMPOSE"));
+	/* Ctrl+P is the palette: any action, by name. */
+	tmux_send(TUI_SESSION, "C-p");
+	g_assert_true(tmux_wait_for(TUI_SESSION, "Run:"));
+	tmux_send(TUI_SESSION, "toggle-panel");
+	tmux_send(TUI_SESSION, "Enter");
+	g_assert_true(tmux_wait_for(TUI_SESSION, "Panel shown"));
 	g_clear_pointer(&pane, g_free);
 	pane = tmux_capture(TUI_SESSION);
-	g_assert_null(strstr(pane, "SEARCH / case sensitive"));
 	g_assert_null(strstr(pane, "[scrolled]"));
 	g_assert_nonnull(strstr(pane, "/pro"));
 	tmux_kill(TUI_SESSION);
@@ -4160,6 +4229,7 @@ main(int argc, char *argv[])
 	g_unsetenv("LAYA_API_KEY");
 	g_unsetenv("OLLAMA_HOST");
 	g_unsetenv("OLLAMA_API_KEY");
+	tui_sandbox_enter();
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/ai-glib/ai-tui/decision/interactive", test_decision_interactive);
 	/* Never inherit the developer's tmux options or touch their sessions. */

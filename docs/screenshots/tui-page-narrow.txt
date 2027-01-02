@@ -1,0 +1,40 @@
+  ai  a question             Grok Build / grok-4.7 / medium
+  project on main  ~/source/project
+╭─ Repository ─────────────────────────────────────────────╮
+│   On main, not pushed yet                                │
+│   ▾ Not staged (1)                                       │
+│▌▌   ▸ modified  a.txt                                    │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰─ Tab diff  s stage  u unstage  c commit  P push  …───────╯
+ Turn complete                                           15
+ ╭─ COMPOSE ──────────────────────────────────────────────╮
+ │ half a thought                                         │
+ ╰─ provider's default  Shift+Tab ────────────────────────╯
+ Tab diff  s stage  u unstage  c commit  P push  r pull re…

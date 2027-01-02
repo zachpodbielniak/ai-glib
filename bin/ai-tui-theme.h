@@ -1,23 +1,24 @@
 /* Private terminal themes. SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The palettes themselves live in src/core/ai-theme.h, shared with the
- * GTK front-end. What is left here is the half only a terminal has:
- * turning an 0xRRGGBB into the nearest xterm cube entry, and colour
- * pairs.
+ * GTK front-end, and include the ones from files (AiThemeRegistry). What
+ * is left here is the half only a terminal has: turning an 0xRRGGBB into
+ * the nearest xterm cube entry, and colour pairs.
  */
 #pragma once
 
 #include "core/ai-theme.h"
 
-#define THEMES AI_THEMES
-typedef AiTheme TuiTheme;
-
-static guint theme_index;
 static gboolean theme_colour;
+static gboolean theme_off;             /* NO_COLOR, until somebody chooses a theme */
+static gboolean theme_has_surface;     /* enough pairs for text on panels */
+
 #define PAIR_SURFACE (AI_STYLE_N_TAGS + 1)
 #define PAIR_ACCENT (AI_STYLE_N_TAGS + 2)
 #define PAIR_SELECTION (AI_STYLE_N_TAGS + 3)
 #define PAIR_PANEL_ACCENT (AI_STYLE_N_TAGS + 4)
+#define PAIR_ON_SURFACE(tag) (AI_STYLE_N_TAGS + 5 + (gint)(tag))
+#define N_PAIRS (2 * AI_STYLE_N_TAGS + 5)
 
 /* Search only the stable xterm cube and grayscale, never assume the user
  * has left the first sixteen palette entries unmodified. */

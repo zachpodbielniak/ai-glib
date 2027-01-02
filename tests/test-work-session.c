@@ -343,11 +343,24 @@ test_prune(void)
 	remove_tree(dir);
 }
 
+/* Taken up again under its own id; a path is no id. */
+static void
+test_with_id(void)
+{
+	g_autoptr(AiWorkSession) same = ai_work_session_new_with_id("/", "0f7c-thread_1");
+	g_autoptr(AiWorkSession) other = ai_work_session_new_with_id("/", "../escape");
+
+	g_assert_cmpstr(ai_work_session_get_id(same), ==, "0f7c-thread_1");
+	g_assert_cmpstr(ai_work_session_get_id(other), !=, "../escape");
+	g_assert_true(g_uuid_string_is_valid(ai_work_session_get_id(other)));
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/work-session/prune", test_prune);
+	g_test_add_func("/work-session/with-id", test_with_id);
 	g_test_add_func("/work-session/states", test_states);
 	g_test_add_func("/work-session/project-identity", test_project_identity);
 	g_test_add_func("/work-session/failed-write", test_failed_write);
