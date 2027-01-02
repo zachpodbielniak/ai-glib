@@ -1399,6 +1399,8 @@ ai_gui_kit_ask(AiGuiKit *self, const gchar *name, const gchar *prompt, const gch
 	}
 	ai_minibuffer_read(minibuffer, name, prompt, initial, candidates, require_match, on_asked,
 	                   ask_new(self, 0, func, data, data_free), ask_free);
+	/* taken, and the minibuffer has copies */
+	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
 	if (note != NULL)
 		ai_minibuffer_set_note(minibuffer, note);
 }
@@ -1592,6 +1594,7 @@ ai_gui_kit_confirm_either(AiGuiKit *self, const gchar *title, const gchar *detai
 			candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, other, NULL, "other"));
 		ai_minibuffer_read(minibuffer, "panel-confirm", prompt, NULL, candidates, TRUE, on_asked,
 		                   ask_new(self, self->question->serial, NULL, NULL, NULL), ask_free);
+		g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
 	}
 }
 
