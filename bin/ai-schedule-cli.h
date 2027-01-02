@@ -46,7 +46,12 @@ static gboolean schedule_opt_no_worktree = FALSE;
 static gchar  **schedule_opt_filters = NULL;
 static gchar   *schedule_opt_dedupe = NULL;
 static gchar   *schedule_opt_signature_header = NULL;
+static gint     schedule_opt_tolerance = 0;
 static gchar   *schedule_opt_secret_file = NULL;
+static gboolean schedule_opt_allow_network = FALSE;
+static gboolean schedule_opt_resume = FALSE;
+static gboolean schedule_opt_no_resume = FALSE;
+static gboolean schedule_opt_no_allow_network = FALSE;
 static gboolean schedule_opt_unsigned = FALSE;
 static gchar   *schedule_opt_webhooks = NULL;
 static gboolean schedule_opt_notify = FALSE;
@@ -80,6 +85,13 @@ static GOptionEntry schedule_cli_entries[] = {
 	{ "max-time", 0, 0, G_OPTION_ARG_STRING, &schedule_opt_max_time, "Working time per run (default 1h)", "SPAN" },
 	{ "max-cost", 0, 0, G_OPTION_ARG_STRING, &schedule_opt_max_cost,
 	  "US dollars per run, where the provider reports its cost (default: no bound)", "USD" },
+	{ "resume-at-reset", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_resume,
+	  "A run that stops at a usage limit goes on by itself, once, when it is over", NULL },
+	{ "no-resume-at-reset", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_no_resume, "edit: no longer", NULL },
+	{ "allow-network", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_allow_network,
+	  "A run started by a webhook or a pull request keeps --permission; without this it asks before commands, the "
+	  "network and other directories", NULL },
+	{ "no-allow-network", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_no_allow_network, "edit: no longer", NULL },
 	{ "watch", 0, 0, G_OPTION_ARG_STRING, &schedule_opt_watch,
 	  "Also run when this pull or merge request changes; \"\" to stop", "URL" },
 	{ "filter", 0, 0, G_OPTION_ARG_STRING_ARRAY, &schedule_opt_filters,
@@ -88,6 +100,8 @@ static GOptionEntry schedule_cli_entries[] = {
 	  "Webhook: what names a delivery, header:NAME or body.path", "WHERE" },
 	{ "signature-header", 0, 0, G_OPTION_ARG_STRING, &schedule_opt_signature_header,
 	  "Webhook: the signature's header (default X-Hub-Signature-256)", "NAME" },
+	{ "signature-tolerance", 0, 0, G_OPTION_ARG_INT, &schedule_opt_tolerance,
+	  "Webhook: how old a signed time may be, where the sender signs one (Stripe, Slack; default 300)", "SECONDS" },
 	{ "secret-file", 0, 0, G_OPTION_ARG_FILENAME, &schedule_opt_secret_file,
 	  "hook enable: read the signing secret here, or - (default: make one)", "FILE" },
 	{ "unsigned", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_unsigned,
@@ -96,7 +110,7 @@ static GOptionEntry schedule_cli_entries[] = {
 	  "run: take webhooks on this port, on loopback unless an address is given", "[ADDRESS:]PORT" },
 	{ "notify", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_notify, "run: desktop notifications", NULL },
 	{ "notify-command", 0, 0, G_OPTION_ARG_STRING, &schedule_opt_notify_command,
-	  "run: start this with a kind and a title as arguments", "CMD" },
+	  "run: start this with a kind and a title as arguments (default: notifications.command)", "CMD" },
 	{ "notify-content", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_notify_content,
 	  "run: notifications say what was said too", NULL },
 	{ "once", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_once, "run: start what is due, wait for it, and end", NULL },
@@ -135,7 +149,10 @@ static const gchar SCHEDULE_CLI_RULES[] =
 	"\n"
 	"Each run is a thread (see `ai thread --help`). It is supervised unless you write\n"
 	"another --permission: when it needs an approval or asks something it waits for\n"
-	"`ai thread answer`.";
+	"`ai thread answer`. A run that a webhook or a pull request starts has somebody\n"
+	"else's text in it, which could tell it to send your files somewhere. It asks\n"
+	"before it runs a command, fetches a page or reads outside its directory, unless\n"
+	"you write --allow-network.";
 
 static const gchar SCHEDULE_CLI_EXAMPLES[] =
 	"Exit status: 0 fine, 1 failed, 2 (run --once) a run is waiting for you, 64 usage.\n"
@@ -220,6 +237,23 @@ schedule_cli_apply(AiSchedule *schedule, gint64 now, GError **error)
 
 	if (schedule_opt_worktree || schedule_opt_no_worktree)
 		g_object_set(schedule, "worktree", schedule_opt_worktree, NULL);
+
+	if (schedule_opt_allow_network || schedule_opt_no_allow_network)
+		g_object_set(schedule, "allow-network", schedule_opt_allow_network, NULL);
+
+	if (schedule_opt_resume || schedule_opt_no_resume)
+		g_object_set(schedule, "resume-at-reset", schedule_opt_resume, NULL);
+
+	if (schedule_opt_tolerance != 0)
+	{
+		if (schedule_opt_tolerance < 10 || schedule_opt_tolerance > 86400)
+		{
+			g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST, "--signature-tolerance is 10 to 86400 seconds");
+			return FALSE;
+		}
+
+		g_object_set(schedule, "hook-tolerance", (guint)schedule_opt_tolerance, NULL);
+	}
 
 	if (schedule_opt_missed != NULL)
 	{
@@ -756,6 +790,8 @@ schedule_cli_run(AiScheduler *scheduler, const gchar *id)
 {
 	g_autoptr(GMainLoop)  loop = NULL;
 	g_autoptr(AiNotifier) notifier = NULL;
+	g_autoptr(AiConfig)   config = NULL;
+	g_auto(GStrv)         command = NULL;
 	g_autoptr(AiWebhooks) server = NULL;
 	g_autoptr(GError)     error = NULL;
 	ScheduleRun           run = { NULL, NULL, FALSE, FALSE };
@@ -778,13 +814,20 @@ schedule_cli_run(AiScheduler *scheduler, const gchar *id)
 		return AUTOMATION_EXIT_FAILED;
 	}
 
-	if (schedule_opt_notify || schedule_opt_notify_command != NULL)
+	config = ai_config_new();
+	command = ai_config_dup_notify_command(config);
+
+	if (schedule_opt_notify || schedule_opt_notify_command != NULL || command[0] != NULL)
 	{
 		notifier = ai_notifier_new();
-		g_object_set(notifier, "app-name", "ai", "desktop", schedule_opt_notify,
-		             "include-content", schedule_opt_notify_content, NULL);
+		ai_notifier_configure(notifier, config);
+		g_object_set(notifier, "app-name", "ai", "desktop", schedule_opt_notify, NULL);
 
-		if (!ai_notifier_set_command(notifier, schedule_opt_notify_command, &error))
+		if (schedule_opt_notify_content)
+			g_object_set(notifier, "include-content", TRUE, NULL);
+
+		if (schedule_opt_notify_command != NULL &&
+		    !ai_notifier_set_command(notifier, schedule_opt_notify_command, &error))
 		{
 			close(claim);
 			return automation_cli_usage(error->message);

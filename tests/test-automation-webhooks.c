@@ -282,6 +282,64 @@ test_dedupe_and_filters(Fixture *f, gconstpointer data)
 	g_assert_cmpstr(f->heard->str, ==, "accepted;duplicate;accepted;");
 }
 
+/*
+ * Stripe and Slack sign the time with the body. A copy is known by it
+ * whatever its other headers say, and one that is old is refused even
+ * when nobody here has seen it.
+ */
+static void
+test_signed_time(Fixture *f, gconstpointer data)
+{
+	const gchar *const  SCHEMES[] = { "Stripe-Signature", "X-Slack-Signature" };
+	guint               i;
+
+	reload(f);
+
+	for (i = 0; i < G_N_ELEMENTS(SCHEMES); i++)
+	{
+		gboolean          slack = i == 1;
+		gint64            now = g_get_real_time() / G_USEC_PER_SEC;
+		const gint64      AT[] = { now, now, now - 1, now - 4000, now + 4000 };
+		const gchar      *EXPECT[] = { "accepted", "duplicate", "accepted", "bad-signature", "bad-signature" };
+		guint             n;
+
+		reload(f);
+		g_object_set(f->schedule, "hook-signature-header", SCHEMES[i], NULL);
+		save(f);
+		g_string_truncate(f->heard, 0);
+
+		for (n = 0; n < G_N_ELEMENTS(AT); n++)
+		{
+			g_autofree gchar *time = g_strdup_printf("%" G_GINT64_FORMAT, AT[n]);
+			g_autofree gchar *whole = g_strdup_printf(slack ? "v0:%s:{\"n\":%u}" : "%s.{\"n\":%u}", time, i);
+			g_autofree gchar *body = g_strdup_printf("{\"n\":%u}", i);
+			g_autofree gchar *hmac = g_compute_hmac_for_string(G_CHECKSUM_SHA256, (const guchar *)data, strlen(data), whole, -1);
+			g_autofree gchar *value = slack ? g_strdup_printf("v0=%s", hmac)
+				: g_strdup_printf("t=%s,v1=%064d,v1=%s", time, 0, hmac);
+			g_autofree gchar *name = g_strdup_printf("another-%u-%u", i, n);
+			const gchar      *headers[] = {
+				SCHEMES[i], value, "Idempotency-Key", name, slack ? "X-Slack-Request-Timestamp" : NULL, time, NULL
+			};
+
+			deliver(f, body, headers);
+			g_assert_nonnull(strstr(f->heard->str, EXPECT[n]));
+			g_assert_true(g_str_has_suffix(f->heard->str, n < 3 && n != 1 ? "accepted;" : n == 1 ? "duplicate;" : "bad-signature;"));
+		}
+
+		/* The time in the header is the one that was signed. */
+		{
+			g_autofree gchar *then = g_strdup_printf("%" G_GINT64_FORMAT, now - 4000);
+			g_autofree gchar *fresh = g_strdup_printf("%" G_GINT64_FORMAT, now);
+			g_autofree gchar *whole = g_strdup_printf(slack ? "v0:%s:{}" : "%s.{}", then);
+			g_autofree gchar *hmac = g_compute_hmac_for_string(G_CHECKSUM_SHA256, (const guchar *)data, strlen(data), whole, -1);
+			g_autofree gchar *value = slack ? g_strdup_printf("v0=%s", hmac) : g_strdup_printf("t=%s,v1=%s", fresh, hmac);
+			const gchar      *headers[] = { SCHEMES[i], value, slack ? "X-Slack-Request-Timestamp" : NULL, fresh, NULL };
+
+			g_assert_cmpuint(deliver(f, "{}", headers), ==, 401);
+		}
+	}
+}
+
 /* The signature is of the body: the delivery's name can be anybody's. */
 static void
 test_replay(Fixture *f, gconstpointer data)
@@ -508,6 +566,7 @@ main(int argc, char **argv)
 	g_test_add_func("/automation/webhooks/render", test_render);
 	ADD("accepted", NULL, test_accepted);
 	ADD("signature", SECRET, test_signature);
+	ADD("signed-time", SECRET, test_signed_time);
 	ADD("strangers", NULL, test_strangers);
 	ADD("dedupe-and-filters", NULL, test_dedupe_and_filters);
 	ADD("replay", SECRET, test_replay);
