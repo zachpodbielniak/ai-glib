@@ -222,7 +222,7 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 	g_object_get(schedule, "prompt", &prompt, NULL);
 	gtk_widget_add_css_class(ai_gui_card_text(card, row->title, FALSE, FALSE), "heading");
 	ai_gui_card_text(card, prompt, FALSE, FALSE);
-	ai_gui_card_text(ai_gui_card_new(page, _("Details")), details, FALSE, FALSE);
+	ai_gui_card_details(ai_gui_card_new(page, _("Details")), details);
 	if (n == 0)
 		return page;
 	card = ai_gui_card_new(page, _("Runs"));
@@ -470,8 +470,21 @@ act_threads(AiGuiKit *kit, AiGuiRow *row)
 		ai_gui_window_open_panel(ai_gui_kit_window(kit), "threads", NULL);
 }
 
+static gchar *
+why_pause(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && ai_schedule_get_state(row->data) == AI_SCHEDULE_STATE_ACTIVE ? NULL : g_strdup("");
+}
+
+static gchar *
+why_resume(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && ai_schedule_get_state(row->data) == AI_SCHEDULE_STATE_PAUSED ? NULL : g_strdup("");
+}
+
 static const AiGuiAct ACTS[] = {
-	{ "SPC", N_("Pause or resume"), NULL, AI_GUI_ACT_PRIMARY, act_pause, NULL },
+	{ "SPC", N_("Pause"), NULL, AI_GUI_ACT_PRIMARY, act_pause, why_pause },
+	{ "SPC", N_("Resume"), NULL, AI_GUI_ACT_PRIMARY, act_pause, why_resume },
 	{ "e", N_("Edit"), NULL, AI_GUI_ACT_PRIMARY, act_edit, NULL },
 	{ "R", N_("Run now"), NULL, AI_GUI_ACT_PRIMARY, act_run, NULL },
 	{ "x", N_("Delete"), NULL, AI_GUI_ACT_DANGER, act_remove, NULL },

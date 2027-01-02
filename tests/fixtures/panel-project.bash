@@ -123,6 +123,38 @@ git add -A
 git commit -q -m 'Spread the attempts of clients that failed together'
 git push -q -u origin retry-backoff 2>/dev/null
 
+# The forge is a stand-in; pushes go to the bare repository beside it.
+git remote set-url --push origin "${bin}/origin.git"
+git remote set-url origin https://github.com/ada/ferry.git
+head="$(git rev-parse HEAD)"
+pull='"user":{"login":"ada"},"base":{"ref":"main"},"draft":false'
+cat > "${answers}/repos_ada_ferry_pulls_state_open_per_page_100" <<EOF
+[{"number":41,"title":"Wait longer after each failure","body":"The wait doubles and is *capped at 30 s*.\n\n- clients spread out\n- \`retry_send()\` keeps its contract\n\nCloses #17","state":"open",
+  "html_url":"https://github.com/ada/ferry/pull/41","head":{"ref":"retry-backoff","sha":"${head}"},${pull}},
+ {"number":39,"title":"Read the relay from the configuration","body":"","state":"open","html_url":"https://github.com/ada/ferry/pull/39",
+  "head":{"ref":"relay-config","sha":"1111111111111111111111111111111111111111"},"user":{"login":"grace"},"base":{"ref":"main"},"draft":true}]
+EOF
+cat > "${answers}/repos_ada_ferry_pulls_41" <<EOF
+{"number":41,"title":"Wait longer after each failure","body":"The wait doubles.","state":"open",
+ "html_url":"https://github.com/ada/ferry/pull/41","head":{"ref":"retry-backoff","sha":"${head}"},${pull}}
+EOF
+cat > "${answers}/repos_ada_ferry_commits_${head}_check_runs_per_page_100" <<'EOF'
+{"check_runs":[{"name":"build (gcc)","status":"completed","conclusion":"success","html_url":"https://github.com/ada/ferry/runs/1"},
+ {"name":"tests with a sanitizer","status":"completed","conclusion":"failure","html_url":"https://github.com/ada/ferry/runs/2"},
+ {"name":"docs","status":"in_progress","html_url":"https://github.com/ada/ferry/runs/3"}]}
+EOF
+cat > "${answers}/repos_ada_ferry_issues_41_comments_per_page_100" <<'EOF'
+[{"body":"Could the cap be a **setting**?","user":{"login":"grace"},"created_at":"2026-12-30T10:00:00Z"}]
+EOF
+cat > "${answers}/repos_ada_ferry_pulls_41_comments_per_page_100" <<'EOF'
+[{"body":"This overflows for a large attempt.","path":"src/net/retry.c","line":7,"user":{"login":"grace"},"created_at":"2026-12-30T10:02:00Z"}]
+EOF
+cat > "${answers}/50" <<'EOF'
+[{"number":17,"title":"Clients retry in step after an outage","body":"All of them come back at once.","state":"OPEN",
+  "url":"https://github.com/ada/ferry/issues/17","author":{"login":"grace"},"labels":[{"name":"bug"},{"name":"network"}]},
+ {"number":12,"title":"Document the relay option","body":"","state":"OPEN","url":"https://github.com/ada/ferry/issues/12","author":{"login":"linus"},"labels":[]}]
+EOF
+
 # What is not committed: staged, changed, new, deleted.
 sed -i 's/g_usleep(delay_for(i) \* 1000);/g_usleep(jitter(delay_for(i)) * 1000);/' src/net/retry.c
 sed -i 's/"limit", NULL/"limit", "relay", NULL/' src/core/config.c

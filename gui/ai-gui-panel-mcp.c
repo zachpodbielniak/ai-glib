@@ -285,10 +285,25 @@ act_reload(AiGuiKit *kit, AiGuiRow *row)
 	ai_mcp_tools_load_async(tools, ai_gui_kit_get_cancellable(kit), on_loaded, ref);
 }
 
+static gchar *
+why_on(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && ai_mcp_server_get_state(row->data) == AI_MCP_SERVER_DISABLED ? NULL : g_strdup("");
+}
+
+static gchar *
+why_off(AiGuiKit *kit, AiGuiRow *row)
+{
+	AiMcpServerState state = row != NULL ? ai_mcp_server_get_state(row->data) : AI_MCP_SERVER_DISABLED;
+
+	return state == AI_MCP_SERVER_DISABLED || state == AI_MCP_SERVER_NEEDS_APPROVAL || state == AI_MCP_SERVER_DENIED ? g_strdup("") : NULL;
+}
+
 static const AiGuiAct ACTS[] = {
 	{ "a", N_("Answer"), NULL, AI_GUI_ACT_PRIMARY, act_answer, why_answer },
 	{ "R", N_("Start again"), NULL, AI_GUI_ACT_PRIMARY, act_restart, why_restart },
-	{ "SPC", N_("On or off"), NULL, AI_GUI_ACT_PRIMARY, act_enable, NULL },
+	{ "SPC", N_("Turn on"), NULL, AI_GUI_ACT_PRIMARY, act_enable, why_on },
+	{ "SPC", N_("Turn off"), NULL, AI_GUI_ACT_PRIMARY, act_enable, why_off },
 	{ "r", N_("Read the files again"), NULL, AI_GUI_ACT_PANEL, act_reload, NULL },
 	{ NULL, NULL, NULL, 0, NULL, NULL }
 };

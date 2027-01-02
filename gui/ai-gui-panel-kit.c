@@ -13,6 +13,7 @@
 #include "ai-gui-style.h"
 
 #include "core/ai-theme.h"
+#include "core/ai-visible-text-private.h"
 
 #include <string.h>
 
@@ -192,6 +193,7 @@ struct _AiGuiKit
 	GtkWidget       *page_button;
 	GtkWidget       *list;
 	GtkWidget       *list_scroll;
+	GtkWidget       *list_box;     /* the filter and the list */
 	GtkWidget       *paned;
 	GtkWidget       *detail_scroll;
 	GtkWidget       *content;
@@ -221,6 +223,10 @@ struct _AiGuiKit
 };
 
 G_DEFINE_TYPE(AiGuiKit, ai_gui_kit, GTK_TYPE_WIDGET)
+
+/* Being taken apart: children that go may still emit, and there is nothing
+ * to draw on any more. */
+#define GONE(self) g_cancellable_is_cancelled((self)->life)
 
 static void kit_show(AiGuiKit *self, const gchar *page);
 static void question_end(AiGuiKit *self, const gchar *verb);
@@ -495,6 +501,8 @@ on_stop_acting(GtkButton *button, gpointer user_data)
 static void
 kit_show(AiGuiKit *self, const gchar *page)
 {
+	if (GONE(self))
+		return;
 	/* A question stays in front of what arrives behind it. */
 	if (self->question != NULL && strcmp(page, "sheet") != 0)
 	{
@@ -502,8 +510,6 @@ kit_show(AiGuiKit *self, const gchar *page)
 		return;
 	}
 	gtk_stack_set_visible_child_name(GTK_STACK(self->stack), page);
-	gtk_widget_set_visible(self->filter, strcmp(page, "list") == 0 && !self->detail_open &&
-	                       g_object_get_data(G_OBJECT(self->filter), "on") != NULL);
 }
 
 static gboolean
@@ -526,6 +532,8 @@ ai_gui_kit_show_loading(AiGuiKit *self, const gchar *words)
 {
 	GtkWidget *spinner;
 
+	if (GONE(self))
+		return;
 	if (has_something(self))
 		return;
 	spinner = adw_spinner_new();
@@ -563,6 +571,8 @@ page_set(AiGuiKit *self, const gchar *icon, const gchar *title, const gchar *bod
 void
 ai_gui_kit_show_error(AiGuiKit *self, const gchar *message)
 {
+	if (GONE(self))
+		return;
 	if (has_something(self))
 	{
 		g_autofree gchar *line = ai_gui_plain_line(message);
@@ -587,6 +597,8 @@ rows_clear(AiGuiKit *self)
 void
 ai_gui_kit_show_empty(AiGuiKit *self, const gchar *icon, const gchar *title, const gchar *what_to_do)
 {
+	if (GONE(self))
+		return;
 	gtk_widget_set_visible(self->strip, FALSE);
 	rows_clear(self);
 	page_set(self, icon, title, what_to_do, FALSE);
@@ -596,6 +608,8 @@ ai_gui_kit_show_empty(AiGuiKit *self, const gchar *icon, const gchar *title, con
 void
 ai_gui_kit_show_content(AiGuiKit *self)
 {
+	if (GONE(self))
+		return;
 	gtk_widget_set_visible(self->strip, FALSE);
 	kit_show(self, "content");
 }
@@ -638,6 +652,8 @@ ai_gui_kit_set_caption(AiGuiKit *self, const gchar *caption)
 {
 	g_autofree gchar *line = ai_gui_plain_line(caption);
 
+	if (GONE(self))
+		return;
 	gtk_label_set_text(GTK_LABEL(self->caption), line);
 	gtk_widget_set_tooltip_text(self->caption, line);
 }
@@ -646,7 +662,7 @@ void
 ai_gui_kit_set_filter(AiGuiKit *self, gboolean filter)
 {
 	g_object_set_data(G_OBJECT(self->filter), "on", GINT_TO_POINTER(filter));
-	gtk_widget_set_visible(self->filter, filter && showing(self, "list") && !self->detail_open);
+	gtk_widget_set_visible(self->filter, filter);
 }
 
 /* ---- the list --------------------------------------------------------------- */
@@ -1017,7 +1033,7 @@ detail_place(AiGuiKit *self)
 	if (!on)
 		self->detail_open = FALSE;
 	gtk_widget_set_visible(self->detail_scroll, on && (self->wide || self->detail_open));
-	gtk_widget_set_visible(self->list_scroll, self->wide || !self->detail_open);
+	gtk_widget_set_visible(self->list_box, self->wide || !self->detail_open);
 	if (self->question == NULL && showing(self, "list"))
 		kit_show(self, "list");
 }
@@ -1039,6 +1055,8 @@ on_redetail(gpointer user_data)
 void
 ai_gui_kit_update_detail(AiGuiKit *self)
 {
+	if (GONE(self))
+		return;
 	later(&self->redetail, on_redetail, self);
 }
 
@@ -1213,6 +1231,8 @@ ai_gui_kit_update_acts(AiGuiKit *self)
 	const AiGuiAct *act;
 	guint buttons = 0, rest = 0, head_rest = 0;
 
+	if (GONE(self))
+		return;
 	box_clear(self->head_acts);
 	box_clear(self->bar);
 	for (act = self->acts; act != NULL && act->label != NULL; act++)
@@ -1477,7 +1497,6 @@ question_buttons(AiGuiKit *self, gboolean danger)
 	adw_wrap_box_append(ADW_WRAP_BOX(flow), yes);
 	gtk_box_append(GTK_BOX(self->sheet), flow);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->stack), "sheet");
-	gtk_widget_set_visible(self->filter, FALSE);
 	/* Never on the button that does it. */
 	gtk_widget_grab_focus(cancel);
 }
@@ -1494,7 +1513,13 @@ ai_gui_kit_confirm_either(AiGuiKit *self, const gchar *title, const gchar *detai
 		GtkWidget *page = ai_gui_card_page();
 		GtkWidget *card = ai_gui_card_new(page, NULL);
 
-		ai_gui_card_text(card, detail, FALSE, FALSE);
+		{
+			/* It is decided on by what it says: nothing in it may hide. */
+			g_autofree gchar *valid = g_utf8_make_valid(detail != NULL ? detail : "", -1);
+			g_autofree gchar *visible = ai_visible_text(valid, AI_VISIBLE_PROSE, NULL);
+
+			ai_gui_card_text(card, visible, FALSE, FALSE);
+		}
 		gtk_widget_set_margin_start(page, 2);
 		gtk_widget_set_margin_end(page, 2);
 		gtk_widget_set_margin_top(page, 2);
@@ -2294,7 +2319,6 @@ ai_gui_kit_init(AiGuiKit *self)
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_filter_key), self);
 	gtk_widget_add_controller(self->filter, keys);
-	gtk_box_append(GTK_BOX(self->root), self->filter);
 
 	self->top = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_set_visible(self->top, FALSE);
@@ -2324,7 +2348,11 @@ ai_gui_kit_init(AiGuiKit *self)
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->detail_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_widget_set_visible(self->detail_scroll, FALSE);
 	self->paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-	gtk_paned_set_start_child(GTK_PANED(self->paned), self->list_scroll);
+	gtk_widget_set_vexpand(self->list_scroll, TRUE);
+	self->list_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_append(GTK_BOX(self->list_box), self->filter);
+	gtk_box_append(GTK_BOX(self->list_box), self->list_scroll);
+	gtk_paned_set_start_child(GTK_PANED(self->paned), self->list_box);
 	gtk_paned_set_end_child(GTK_PANED(self->paned), self->detail_scroll);
 	gtk_paned_set_resize_start_child(GTK_PANED(self->paned), FALSE);
 	gtk_paned_set_shrink_start_child(GTK_PANED(self->paned), FALSE);
@@ -2470,6 +2498,31 @@ ai_gui_card_text(GtkWidget *card, const gchar *text, gboolean mono, gboolean dim
 		gtk_widget_add_css_class(label, "dim-label");
 	gtk_box_append(GTK_BOX(card), label);
 	return label;
+}
+
+/* "  Label   value" lines, as the library aligns them for a terminal. */
+void
+ai_gui_card_details(GtkWidget *card, const gchar *details)
+{
+	g_auto(GStrv) lines = g_strsplit(details != NULL ? details : "", "\n", -1);
+	guint i;
+
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		gchar *line = g_strstrip(lines[i]), *gap = strstr(line, "  ");
+
+		if (*line == '\0' || i == 0)
+			continue;   /* the first one names it, as the heading does */
+		if (gap == NULL)
+		{
+			ai_gui_card_text(card, line, FALSE, TRUE);
+			continue;
+		}
+		*gap = '\0';
+		if (g_str_has_suffix(line, ":"))
+			line[strlen(line) - 1] = '\0';
+		ai_gui_card_fact(card, line, g_strstrip(gap + 1), AI_GUI_TONE_NONE);
+	}
 }
 
 GtkWidget *

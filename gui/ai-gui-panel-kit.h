@@ -326,6 +326,10 @@ ai_gui_card_fact(GtkWidget *card, const gchar *label, const gchar *value, AiGuiT
 GtkWidget *
 ai_gui_card_text(GtkWidget *card, const gchar *text, gboolean mono, gboolean dim);
 
+/* The library's "label   value" lines as facts; the first line is left out. */
+void
+ai_gui_card_details(GtkWidget *card, const gchar *details);
+
 GtkWidget *
 ai_gui_card_button(GtkWidget *card, const gchar *label, const gchar *icon, GCallback clicked, gpointer data);
 

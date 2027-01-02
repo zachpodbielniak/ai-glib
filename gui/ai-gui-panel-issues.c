@@ -354,9 +354,22 @@ act_browser(AiGuiKit *kit, AiGuiRow *row)
 	ai_gui_kit_open_uri(kit, ((Issue *)row->data)->url);
 }
 
+static gchar *
+why_link(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && row->tag == ROW_OPEN ? NULL : g_strdup("");
+}
+
+static gchar *
+why_unlink(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && row->tag == ROW_LINKED ? NULL : g_strdup("");
+}
+
 static const AiGuiAct ACTS[] = {
 	{ "w", N_("Work on it"), NULL, AI_GUI_ACT_PRIMARY, act_work, NULL },
-	{ "SPC", N_("Link or unlink"), NULL, AI_GUI_ACT_PRIMARY, act_link, NULL },
+	{ "SPC", N_("Link to this conversation"), NULL, AI_GUI_ACT_PRIMARY, act_link, why_link },
+	{ "SPC", N_("Unlink"), NULL, AI_GUI_ACT_PRIMARY, act_link, why_unlink },
 	{ "o", N_("Open in the browser"), NULL, 0, act_browser, NULL },
 	{ "L", N_("Link an address"), "insert-link-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_add, NULL },
 	{ NULL, NULL, NULL, 0, NULL, NULL }

@@ -474,6 +474,24 @@ act_open(AiGuiKit *kit, AiGuiRow *row)
 }
 
 static gchar *
+why_stage(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && row->tag != ROW_STAGED && row->tag != ROW_REPOSITORY ? NULL : g_strdup("");
+}
+
+static gchar *
+why_unstage(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && row->tag == ROW_STAGED ? NULL : g_strdup("");
+}
+
+static gchar *
+why_repository(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && row->tag == ROW_REPOSITORY && ((Repo *)row->data)->error == NULL ? NULL : g_strdup("");
+}
+
+static gchar *
 why_file(AiGuiKit *kit, AiGuiRow *row)
 {
 	return g_strdup(row != NULL && row->tag == ROW_REPOSITORY ? "" : NULL);
@@ -872,7 +890,9 @@ act_request(AiGuiKit *kit, AiGuiRow *row)
 /* ---- the panel ---------------------------------------------------------------------------- */
 
 static const AiGuiAct ACTS[] = {
-	{ "SPC", N_("Stage or unstage"), "list-add-symbolic", AI_GUI_ACT_PRIMARY, act_stage, NULL },
+	{ "SPC", N_("Stage"), NULL, AI_GUI_ACT_PRIMARY, act_stage, why_stage },
+	{ "SPC", N_("Unstage"), NULL, AI_GUI_ACT_PRIMARY, act_stage, why_unstage },
+	{ "SPC", N_("Stage everything"), NULL, AI_GUI_ACT_PRIMARY, act_stage, why_repository },
 	{ "c", N_("Commit"), "object-select-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_commit, NULL },
 	{ "p", N_("Push"), "go-up-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_push, NULL },
 	{ "R", N_("Open a pull request"), "emblem-shared-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_request, NULL },

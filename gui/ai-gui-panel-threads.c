@@ -214,7 +214,7 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 	guint n = ai_thread_record_get_n_messages(record), i;
 
 	gtk_widget_add_css_class(ai_gui_card_text(card, row->title, FALSE, FALSE), "heading");
-	ai_gui_card_text(card, details, FALSE, TRUE);
+	ai_gui_card_details(card, details);
 	g_object_get(record, "waiting-text", &waits, "waiting-tool", &tool, "waiting-input", &input, NULL);
 	if (ai_thread_record_get_state(record) == AI_THREAD_STATE_WAITING)
 	{

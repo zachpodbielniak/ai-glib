@@ -369,6 +369,23 @@ spent_tile(GtkWidget *grid, gint column, const gchar *label, GList *sums)
 	tile(grid, column, label, value, note);
 }
 
+/* Projects by the name every list gives them. */
+static void
+name_projects(AiGuiChartData *data)
+{
+	guint i;
+
+	for (i = 0; i < data->labels->len; i++)
+	{
+		gchar *label = g_ptr_array_index(data->labels, i);
+
+		if (!g_path_is_absolute(label))
+			continue;
+		data->labels->pdata[i] = ai_project_label_for_path(label);
+		g_free(label);
+	}
+}
+
 /* The same numbers as words: for a screen reader, and to be sure. */
 static void
 table_card(GtkWidget *page, const gchar *title, GList *sums, AiUsageGroup group)
@@ -387,7 +404,11 @@ table_card(GtkWidget *page, const gchar *title, GList *sums, AiUsageGroup group)
 		g_autofree gchar *value = g_strdup_printf(_("%s \xc2\xb7 %s tokens \xc2\xb7 %" G_GUINT64_FORMAT " turns"), cost, tokens,
 		                                          ai_usage_summary_get_turns(l->data));
 
-		ai_gui_card_fact(card, label != NULL ? label : _("(not recorded)"), value, AI_GUI_TONE_NONE);
+		{
+			g_autofree gchar *name = label != NULL && g_path_is_absolute(label) ? ai_project_label_for_path(label) : g_strdup(label);
+
+			ai_gui_card_fact(card, name != NULL ? name : _("(not recorded)"), value, AI_GUI_TONE_NONE);
+		}
 	}
 	gtk_expander_set_child(GTK_EXPANDER(expander), card);
 	gtk_widget_add_css_class(expander, "ai-table");
@@ -436,6 +457,7 @@ on_summed(AiGuiKit *kit, gpointer result, const GError *error)
 	card = ai_gui_card_new(self->spent, title);
 	ai_gui_card_append(card, ai_gui_chart_new(data, FALSE, title));
 	data = ai_gui_chart_data_by_label(sums->by_project, AI_USAGE_GROUP_PROJECT, kind, 8);
+	name_projects(data);
 	card = ai_gui_card_new(self->spent, self->money ? _("Cost by project") : _("Tokens by project"));
 	if (data->labels->len > 0)
 		ai_gui_card_append(card, ai_gui_chart_new(data, TRUE, _("By project")));

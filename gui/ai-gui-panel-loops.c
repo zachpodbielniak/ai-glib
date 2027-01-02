@@ -144,7 +144,7 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 	gtk_widget_add_css_class(ai_gui_card_text(card, row->tag ? _("Goal") : _("Loop"), FALSE, FALSE), "heading");
 	ai_gui_card_text(card, row->tag ? ai_loop_schedule_get_condition(schedule, (guint)index) : ai_loop_schedule_get_prompt(schedule, (guint)index),
 	                 FALSE, FALSE);
-	ai_gui_card_text(ai_gui_card_new(page, _("Details")), details, FALSE, FALSE);
+	ai_gui_card_details(ai_gui_card_new(page, _("Details")), details);
 	return page;
 }
 
@@ -336,8 +336,29 @@ act_edit(AiGuiKit *kit, AiGuiRow *row)
 	ai_gui_kit_ask(kit, "panel-loop-field", _("Change"), NULL, candidates, TRUE, NULL, on_edit_field, g_strdup(row->id), g_free);
 }
 
+static gboolean
+is_in(AiGuiKit *kit, AiGuiRow *row, AiLoopState state)
+{
+	gint index = index_of(kit, row);
+
+	return index >= 0 && ai_loop_schedule_get_state(ai_loop_runner_get_schedule(runner_of(kit)), (guint)index) == state;
+}
+
+static gchar *
+why_pause(AiGuiKit *kit, AiGuiRow *row)
+{
+	return is_in(kit, row, AI_LOOP_STATE_ACTIVE) ? NULL : g_strdup("");
+}
+
+static gchar *
+why_resume(AiGuiKit *kit, AiGuiRow *row)
+{
+	return is_in(kit, row, AI_LOOP_STATE_PAUSED) ? NULL : g_strdup("");
+}
+
 static const AiGuiAct ACTS[] = {
-	{ "SPC", N_("Pause or resume"), NULL, AI_GUI_ACT_PRIMARY, act_pause, NULL },
+	{ "SPC", N_("Pause"), NULL, AI_GUI_ACT_PRIMARY, act_pause, why_pause },
+	{ "SPC", N_("Resume"), NULL, AI_GUI_ACT_PRIMARY, act_pause, why_resume },
 	{ "e", N_("Edit"), NULL, AI_GUI_ACT_PRIMARY, act_edit, NULL },
 	{ "R", N_("Run now"), NULL, AI_GUI_ACT_PRIMARY, act_now, why_loop },
 	{ "x", N_("Delete"), NULL, AI_GUI_ACT_DANGER, act_remove, NULL },

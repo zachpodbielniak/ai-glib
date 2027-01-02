@@ -689,10 +689,23 @@ act_state(AiGuiKit *kit, AiGuiRow *row)
 	ai_gui_kit_refresh(kit);
 }
 
+static gchar *
+why_watch(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && !is_watched(kit, row->data) ? why_open(kit, row) : g_strdup("");
+}
+
+static gchar *
+why_unwatch(AiGuiKit *kit, AiGuiRow *row)
+{
+	return row != NULL && is_watched(kit, row->data) ? NULL : g_strdup("");
+}
+
 static const AiGuiAct ACTS[] = {
 	{ "v", N_("Review"), NULL, AI_GUI_ACT_PRIMARY, act_review, NULL },
 	{ "M", N_("Merge"), NULL, AI_GUI_ACT_PRIMARY, act_merge, why_open },
-	{ "w", N_("Watch"), NULL, AI_GUI_ACT_PRIMARY, act_watch, NULL },
+	{ "w", N_("Watch"), NULL, AI_GUI_ACT_PRIMARY, act_watch, why_watch },
+	{ "w", N_("Stop watching"), NULL, AI_GUI_ACT_PRIMARY, act_watch, why_unwatch },
 	{ "a", N_("Approve"), NULL, 0, act_approve, why_open },
 	{ "c", N_("Comment"), NULL, 0, act_comment, NULL },
 	{ "L", N_("Link to this conversation"), NULL, 0, act_link, NULL },

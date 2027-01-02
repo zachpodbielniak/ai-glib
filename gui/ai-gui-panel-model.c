@@ -430,6 +430,9 @@ ai_gui_chart_data_by_day(GList *summaries, AiUsageGroup series, const gchar *kin
 	 * a model and must not change because another was used more today.
 	 */
 	totals = named_totals(summaries, series, kind);
+	/* One that has nothing to draw has no place in the key either. */
+	while (totals->len > 1 && ((Named *)g_ptr_array_index(totals, totals->len - 1))->total <= 0.0)
+		g_ptr_array_set_size(totals, (gint)totals->len - 1);
 	self->other = totals->len > AI_GUI_CHART_MAX_SERIES;
 	kept = self->other ? AI_GUI_CHART_MAX_SERIES - 1 : totals->len;
 	for (i = 0; i < kept; i++)
@@ -448,6 +451,8 @@ ai_gui_chart_data_by_day(GList *summaries, AiUsageGroup series, const gchar *kin
 		guint row = GPOINTER_TO_UINT(g_hash_table_lookup(at, summary_label(l->data, series)));
 
 		if (column == 0)
+			continue;
+		if (row == 0 && !self->other)
 			continue;
 		if (row == 0)
 			row = self->names->len;

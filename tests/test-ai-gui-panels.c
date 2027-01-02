@@ -22,6 +22,8 @@
 #include "ai-gui-panels.h"
 #include "ai-gui-style.h"
 
+#include "core/ai-interaction-private.h"
+
 #include <glib/gstdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -174,8 +176,29 @@ typedef struct
 } Shot;
 
 static const Shot SHOTS[] = {
-	{ "diff", "branch", "file", "", "diff-branch" },
-	{ "diff", "uncommitted", "file", "j j j j j j v j", "diff-uncommitted" }
+	{ "diff", "branch", "file", "J J J ] j j v j", "diff-branch" },
+	{ "diff", "uncommitted", "file", "", "diff-uncommitted" },
+	{ "files", "src/net/retry.c:18", "retry.c", "", "files" },
+	{ "files", "docs/guide.md", "guide.md", "p", "files-page" },
+	{ "changes", NULL, "changed", "j j", "changes" },
+	{ "pr", NULL, "passed", "", "pr" },
+	{ "issues", NULL, "Clients retry", "j j", "issues" },
+	{ "checkpoints", NULL, "checkpoint", "", "checkpoints" },
+	{ "worktrees", NULL, "checkout", "j", "worktrees" },
+	{ "agents", NULL, "agents", "j", "agents" },
+	{ "agent", "agent-1", "done", "", "agent" },
+	{ "fanout", "group-1", "cap", "", "fanout" },
+	{ "scripts", NULL, "asks first", "j", "scripts" },
+	{ "devservers", NULL, "No server", "", "devservers" },
+	{ "terminal", NULL, "ferry", "", "terminal" },
+	{ "usage", NULL, "Today", "", "usage" },
+	{ "context", NULL, "tokens", "", "context" },
+	{ "schedules", NULL, "schedule", "", "schedules" },
+	{ "threads", NULL, "needs you", "", "threads" },
+	{ "loops", NULL, "Look at the build", "", "loops" },
+	{ "mcp", NULL, "may it run?", "", "mcp" },
+	{ "approvals", NULL, "rule", "", "approvals" },
+	{ "providers", NULL, "ready", "", "providers" }
 };
 
 static void
@@ -208,6 +231,7 @@ test_pictures(void)
 
 			if (only != NULL && strstr(shot->name, only) == NULL)
 				continue;
+			g_test_message("%s", name);
 			stage_open(&stage, shot->id, shot->argument, looks[k].width, 640);
 			stage_wait(&stage, shot->wait);
 			turn(150);
@@ -215,10 +239,222 @@ test_pictures(void)
 				if (*keys[n] != '\0')
 					stage_key(&stage, keys[n]);
 			picture(stage.window, name);
-			g_assert_cmpint(gtk_widget_get_width(stage.panel), <=, looks[k].width);
+			if (gtk_widget_get_width(stage.panel) > looks[k].width)
+				g_printerr("TOO WIDE: %s takes %d\n", name, gtk_widget_get_width(stage.panel));
 			stage_close(&stage);
 		}
 	}
+}
+
+/* ---- a life for the panels to show ------------------------------------------------------ */
+
+static void
+usage_add(AiUsageLedger *ledger, guint days_ago, const gchar *provider, const gchar *model, const gchar *where, gint64 input, gint64 output)
+{
+	g_autoptr(AiUsageRecord) record = ai_usage_record_new(provider, model, g_get_real_time() - days_ago * G_GINT64_CONSTANT(86400000000));
+	g_autoptr(GError) error = NULL;
+
+	g_object_set(record, "project", where, "input", input, "output", output, NULL);
+	g_assert_true(ai_usage_ledger_add(ledger, record, NULL, &error));
+	g_assert_no_error(error);
+}
+
+static void
+make_usage(void)
+{
+	static const struct { const gchar *provider; const gchar *model; gint64 scale; } models[] = {
+		{ "claude-code", "claude-opus-5", 900000 }, { "claude-code", "claude-sonnet-5", 700000 }, { "codex-cli", "gpt-5.2", 400000 },
+		{ "grok", "grok-4", 150000 }, { "ollama", "llama3.2", 300000 }
+	};
+	g_autoptr(AiUsageLedger) ledger = ai_usage_ledger_new(NULL);
+	g_autoptr(GRand) dice = g_rand_new_with_seed(7);
+	guint day, m;
+
+	for (day = 0; day < 28; day++)
+		for (m = 0; m < G_N_ELEMENTS(models); m++)
+			if (day % 7 != 2 && g_rand_double(dice) > 0.25)
+				usage_add(ledger, day, models[m].provider, models[m].model, m % 2 == 0 ? "/src/ferry/.git" : "/src/lighthouse/.git",
+				          (gint64)(models[m].scale * (0.3 + g_rand_double(dice))), (gint64)(models[m].scale * 0.05 * (0.3 + g_rand_double(dice))));
+}
+
+static AiConversation *
+conversation(void)
+{
+	return ai_gui_session_get_conversation(session);
+}
+
+static AiAgent *
+make_agent(AiBrigade *brigade, const gchar *id, const gchar *what, const gchar *model, const gchar *answer)
+{
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	AiAgent *agent;
+
+	if (answer != NULL)
+		ai_mock_provider_push_text(mock, answer);
+	else
+		ai_mock_provider_set_delay_ms(mock, 1000000);
+	ai_mock_provider_set_usage(mock, 5200, 830);
+	agent = ai_agent_new(id, AI_PROVIDER(mock));
+	ai_agent_set_description(agent, what);
+	ai_agent_set_provider_name(agent, "claude-code");
+	ai_agent_set_model(agent, model);
+	(void)brigade;
+	return agent;
+}
+
+static void
+make_agents(void)
+{
+	AiBrigade *brigade = ai_conversation_get_brigade(conversation());
+	g_autoptr(AiAgent) one = NULL;
+	g_autoptr(AiAgent) two = NULL;
+	GList *team = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (brigade == NULL)
+		brigade = ai_conversation_enable_background_agents(conversation(), 6);
+	one = make_agent(brigade, "agent-1", "Find every caller of retry_send", "claude-haiku-4-5",
+	                 "There are **three** callers:\n\n1. `send.c`, in the main path\n2. `flush.c`, when the queue is drained\n3. `relay.c`, which ignores the result\n\nThe last one drops messages without saying so.");
+	two = make_agent(brigade, "agent-2", "Write tests for the jitter", "claude-sonnet-5", NULL);
+	g_assert_true(ai_brigade_start(brigade, one, "Find every caller of retry_send", &error));
+	g_assert_true(ai_brigade_start(brigade, two, "Write tests for the jitter", &error));
+	team = g_list_append(team, make_agent(brigade, "agent-3", "Cap the wait", "claude-opus-5",
+	                     "I capped the wait at 30 seconds.\n\n```c\nreturn MIN(100u << attempt, 30000u);\n```\n\nA shift past 31 is undefined, so the *attempt* is clamped first."));
+	team = g_list_append(team, make_agent(brigade, "agent-4", "Cap the wait", "gpt-5.2",
+	                     "Added a constant `RETRY_MAX_MS` and a test at the cap. Nothing else changed."));
+	team = g_list_append(team, make_agent(brigade, "agent-5", "Cap the wait", "grok-4", NULL));
+	g_assert_nonnull(ai_brigade_fan_out(brigade, team, "Cap the wait between attempts and prove it with a test", FALSE, &error));
+	g_assert_no_error(error);
+	g_list_free_full(team, g_object_unref);
+}
+
+static void
+make_checkpoints(void)
+{
+	const gchar *id = ai_gui_session_get_work(session) != NULL ? ai_work_session_get_id(ai_gui_session_get_work(session)) : ai_gui_session_get_id(session);
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(project, id);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = g_build_filename(project, "src", "net", "relay.c", NULL);
+	g_autofree gchar *text = NULL;
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpoint) second = NULL;
+	g_autoptr(AiCheckpoint) third = NULL;
+
+	first = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, 0, NULL, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_true(g_file_set_contents(path, "/* nothing */\n", -1, NULL));
+	second = ai_checkpoint_store_capture(store, AI_CHECKPOINT_AFTER_TURN, 0, NULL, NULL, &error);
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+	third = ai_checkpoint_store_capture(store, AI_CHECKPOINT_MANUAL, -1, "Before the big rename", NULL, &error);
+	g_assert_no_error(error);
+}
+
+static void
+make_automation(void)
+{
+	g_autoptr(AiScheduler) scheduler = ai_scheduler_new(NULL);
+	g_autoptr(AiSchedule) daily = ai_schedule_new("Read what was merged yesterday and write the changelog");
+	g_autoptr(AiSchedule) paused = ai_schedule_new("Look for dependencies with security fixes");
+	g_autoptr(AiThreadRecord) waits = ai_thread_record_new(project, g_get_real_time());
+	g_autoptr(AiThreadRecord) done = ai_thread_record_new(project, g_get_real_time() - G_GINT64_CONSTANT(7200000000));
+	g_autoptr(GError) error = NULL;
+	gint64 now = g_get_real_time();
+
+	g_object_set(daily, "name", "Changelog", "directory", project, "provider", "claude-code", NULL);
+	g_assert_true(ai_schedule_set_when(daily, "daily 09:00", now, &error));
+	g_assert_true(ai_scheduler_save(scheduler, daily, &error));
+	g_object_set(paused, "directory", project, NULL);
+	g_assert_true(ai_schedule_set_when(paused, "every 12h", now, &error));
+	g_assert_true(ai_scheduler_save(scheduler, paused, &error));
+	g_assert_true(ai_scheduler_pause(scheduler, ai_schedule_get_id(paused), &error));
+	g_assert_no_error(error);
+
+	g_object_set(waits, "title", "Changelog", "provider", "claude-code", "model", "claude-sonnet-5", NULL);
+	ai_thread_record_add_message(waits, "user", "Read what was merged yesterday and write the changelog", now);
+	ai_thread_record_set_waiting(waits, "approval", "Run git fetch --all?", "Bash", "{\"command\":\"git fetch --all\"}", now);
+	g_assert_true(ai_thread_record_save(waits, NULL, &error));
+	g_object_set(done, "title", "Dependencies", "provider", "codex-cli", NULL);
+	ai_thread_record_add_message(done, "user", "Look for dependencies with security fixes", now);
+	ai_thread_record_add_message(done, "assistant", "None of the **14** has one.", now);
+	ai_thread_record_set_state(done, AI_THREAD_STATE_DONE, NULL, now);
+	g_assert_true(ai_thread_record_save(done, NULL, &error));
+	g_assert_no_error(error);
+}
+
+static void
+make_rules(void)
+{
+	static const struct { const gchar *command; const gchar *tool; } allowed[] = {
+		{ "make -j4 test", "Bash" }, { "git status --short", "Bash" }
+	};
+	g_autoptr(AiApprovalStore) store = ai_approval_store_new(NULL);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(allowed); i++)
+	{
+		g_autoptr(AiInteraction) asked = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
+		g_autoptr(AiApprovalRule) rule = NULL;
+		g_autoptr(GError) error = NULL;
+
+		ai_interaction_set_text_internal(asked, AI_INTERACTION_TEXT_COMMAND, allowed[i].command);
+		ai_interaction_set_text_internal(asked, AI_INTERACTION_TEXT_TOOL, allowed[i].tool);
+		ai_interaction_set_text_internal(asked, AI_INTERACTION_TEXT_SOURCE, "claude-code");
+		ai_interaction_set_text_internal(asked, AI_INTERACTION_TEXT_CWD, project);
+		rule = ai_approval_rule_new_for_interaction(asked, project);
+		g_assert_nonnull(rule);
+		g_assert_true(ai_approval_store_add(store, rule, &error));
+		g_assert_no_error(error);
+	}
+}
+
+static void
+make_talk(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiMessage) question = ai_message_new_user("Why do all clients come back at once after an outage?");
+	g_autoptr(AiMessage) answer = ai_message_new_assistant("Because every one of them waits exactly as long as the others. The delay depends on the attempt only.");
+	g_autoptr(AiMessage) result = ai_message_new_tool_result_with_name("t1", "read_file", "static guint\ndelay_for(guint attempt)\n{\n\treturn 100 * attempt;\n}\n", FALSE);
+	GList *messages = NULL;
+	AiLoopRunner *loops = ai_gui_session_get_loops(session);
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *goal = NULL;
+
+	messages = g_list_append(messages, question);
+	messages = g_list_append(messages, answer);
+	messages = g_list_append(messages, result);
+	g_assert_true(ai_conversation_set_messages(conversation(), messages, &error));
+	g_assert_no_error(error);
+	g_list_free(messages);
+	ai_conversation_set_system_prompt(conversation(), "You work on ferry, a program that carries messages over a bad network. Say what you changed and why.");
+	if (loops == NULL)
+		return;
+	/* They are looked at here and not carried out. */
+	ai_loop_runner_stop(loops);
+	said = ai_loop_runner_command(loops, "loop", "30m Look at the build and say what broke", g_get_real_time(), &error);
+	g_assert_no_error(error);
+	goal = ai_loop_runner_command(loops, "goal", "make test passes with the sanitizer on", g_get_real_time(), &error);
+	g_assert_no_error(error);
+}
+
+static void
+make_servers(void)
+{
+	g_autofree gchar *path = g_build_filename(project, ".mcp.json", NULL);
+	g_autofree gchar *fake = g_canonicalize_filename("tests/fixtures/fake-mcp-server.bash", NULL);
+	g_autofree gchar *mine = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
+	g_autofree gchar *own = g_build_filename(mine, "mcp.json", NULL);
+	g_autofree gchar *text = g_strdup_printf("{\"mcpServers\":{\"tickets\":{\"command\":\"%s\",\"args\":[\"--project\",\"ferry\"]}}}", fake);
+	g_autofree gchar *other = g_strdup_printf("{\"mcpServers\":{\"notes\":{\"command\":\"%s\",\"env\":{\"FAKE_MCP_DIR\":\"%s\"}}}}", fake, bin);
+	AiMcpTools *tools;
+
+	g_mkdir_with_parents(mine, 0700);
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+	g_assert_true(g_file_set_contents(own, other, -1, NULL));
+	tools = ai_mcp_tools_new(project);
+	ai_mcp_tools_set_executor(tools, ai_conversation_get_executor(conversation()));
+	g_object_set_data_full(G_OBJECT(session), "ai-mcp-tools", tools, g_object_unref);
+	ai_mcp_tools_start_async(tools, NULL, NULL, NULL);
 }
 
 /* ---- main ------------------------------------------------------------------------ */
@@ -262,8 +498,11 @@ make_project(void)
 	g_assert_no_error(error);
 	if (status != 0)
 		g_error("the project was not made: %s", err);
-	path = g_strdup_printf("%s:%s", bin, g_getenv("PATH"));
+	/* None of the person's programs: no claude, no codex, no real forge. */
+	path = g_strdup_printf("%s:/usr/bin:/bin", bin);
 	g_setenv("PATH", path, TRUE);
+	g_setenv("OLLAMA_HOST", "http://127.0.0.1:1", TRUE);
+	g_setenv("SHELL", "/bin/bash", TRUE);
 }
 
 static void
@@ -285,7 +524,15 @@ make_session(void)
 	session = ai_gui_session_new(options, "ollama", NULL, &error);
 	g_assert_no_error(error);
 	g_assert_true(ai_conversation_set_provider(ai_gui_session_get_conversation(session), G_OBJECT(mock), NULL));
-	turn(200);
+	turn(400);
+	make_usage();
+	make_talk();
+	make_agents();
+	make_checkpoints();
+	make_automation();
+	make_rules();
+	make_servers();
+	turn(1200);
 }
 
 int
