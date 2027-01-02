@@ -1020,6 +1020,22 @@ test_project_denied(Fixture *f, gconstpointer data)
 	g_assert_null(ai_tool_executor_get_tools(f->executor));
 }
 
+/* What the person is asked to approve reads as it runs. */
+static void
+test_definition_hides_nothing(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiMcpServer) pending = NULL;
+	(void)data;
+
+	write_project(f, ",\"args\":[\"\\u202egnp.sh\"]");
+	start(f);
+	pending = only_pending(f);
+	g_assert_nonnull(strstr(ai_mcp_server_get_definition(pending), "\"<U+202E>gnp.sh\""));
+	g_assert_null(strstr(ai_mcp_server_get_definition(pending), "\342\200\256"));
+	g_assert_null(strstr(ai_mcp_server_get_summary(pending), "\342\200\256"));
+	g_assert_true(g_str_has_suffix(ai_mcp_server_get_summary(pending), " (with FAKE_MCP_DIR set)"));
+}
+
 /* An approval is for one project. */
 static void
 test_approval_is_per_project(Fixture *f, gconstpointer data)
@@ -1151,7 +1167,7 @@ test_variables(Fixture *f, gconstpointer data)
 	/* One pass: a value is never expanded again. */
 	assert_call(f, "set__environment", "{}", "t-${SERVER}-$HOME");
 	set = server_named(f, "set");
-	g_assert_cmpstr(ai_mcp_server_get_summary(set), ==, "${SERVER}");
+	g_assert_cmpstr(ai_mcp_server_get_summary(set), ==, "${SERVER} (with FAKE_MCP_DIR, FAKE_TOKEN set)");
 	unset = server_named(f, "unset");
 	g_assert_cmpint(ai_mcp_server_get_state(unset), ==, AI_MCP_SERVER_SKIPPED);
 	g_assert_nonnull(strstr(ai_mcp_server_get_error(unset), "NOT_SET_ANYWHERE is not set"));
@@ -1363,6 +1379,7 @@ main(int argc, char *argv[])
 	ADD("project/needs-approval", test_project_needs_approval);
 	ADD("project/denied", test_project_denied);
 	ADD("project/decision-survives-shutdown", test_project_decision_survives_shutdown);
+	ADD("project/definition-hides-nothing", test_definition_hides_nothing);
 	ADD("project/per-project", test_approval_is_per_project);
 	ADD("project/shadows-user", test_project_shadows_user);
 	ADD("enabled", test_enabled_and_overrides);
