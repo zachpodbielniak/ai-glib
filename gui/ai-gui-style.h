@@ -18,6 +18,8 @@
 
 #include <ai-glib.h>
 
+#include "ai-gui-settings.h"
+
 G_BEGIN_DECLS
 
 /**
@@ -159,5 +161,19 @@ ai_gui_style_tag_colour(
 	AiStyleTag  tag,
 	GdkRGBA    *out_rgba
 );
+
+/* Fonts, size, zoom, density, motion, transparency, and the theme for
+ * light or dark when there is one for each. Again after a change, and when
+ * the desktop's own preference changes. */
+void
+ai_gui_style_apply_settings(const AiGuiSettings *settings);
+
+/* Whether it would be dark if no theme said otherwise. */
+gboolean
+ai_gui_style_get_wants_dark(void);
+
+/* For a new window, before it is shown. */
+void
+ai_gui_style_decorate(GtkWidget *window);
 
 G_END_DECLS

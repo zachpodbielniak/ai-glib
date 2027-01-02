@@ -129,7 +129,7 @@ $(OUTDIR)/bin: | $(OUTDIR)
 # LIB_SOURCES may see a toolkit header.
 $(OBJDIR)/gui/%.o: $(GUIDIR)/%.c $(BUILD_FLAGS_STAMP) | $(OBJDIR) $(OUTDIR)/config.h $(OUTDIR)/ai-version.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(GTK_CFLAGS) -I$(GUIDIR) $(DEPFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_GUI_LOCALEDIR='"$(PREFIX)/share/locale"' -I$(GUIDIR) $(DEPFLAGS) -c $< -o $@
 
 # Statically linked against ai-glib for the reason the `ai` rule gives:
 # the installed binary then has no runtime dependency on the shared

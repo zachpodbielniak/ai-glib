@@ -9,7 +9,10 @@
 
 #include <string.h>
 
+#include "ai-gui-agents.h"
 #include "ai-gui-commands.h"
+#include "ai-gui-loops.h"
+#include "ai-gui-queue.h"
 #include "ai-gui-work.h"
 
 void
@@ -112,8 +115,8 @@ commands_help(AiGuiSession *session)
 	g_list_free_full(list, g_object_unref);
 	g_string_append_printf(text, "\n%s\n", ai_loop_help_text());
 	g_string_append(text,
-		"\n@path mentions a file. Ctrl+backslash opens the dashboard; "
-		"Ctrl+Shift+L shows this session's loops and goals.");
+		"\n@path mentions a file. Every command, button and menu item is an action as well: "
+		"M-x, or Ctrl+Shift+P, runs one by name, and F1 lists the keys.");
 	ai_gui_commands_say(session, "%s", text->str);
 }
 
@@ -205,39 +208,6 @@ commands_todos(AiGuiSession *session)
 	if (n == 0)
 		g_string_append(text, "  (the model has not written a plan)");
 
-	ai_gui_commands_say(session, "%s", text->str);
-}
-
-static void
-commands_running(AiGuiSession *session)
-{
-	AiBrigade *brigade =
-		ai_conversation_get_brigade(ai_gui_session_get_conversation(session));
-	g_autoptr(GString) text = g_string_new("Background agents\n");
-	GList *list;
-	GList *iter;
-
-	if (brigade == NULL)
-	{
-		ai_gui_commands_say(session,
-			"Background agents are off for this session.");
-		return;
-	}
-
-	list = ai_brigade_list(brigade);
-
-	for (iter = list; iter != NULL; iter = iter->next)
-	{
-		g_string_append_printf(text, "  %s — %s, %" G_GINT64_FORMAT "s\n",
-			ai_agent_get_id(iter->data),
-			ai_agent_state_to_string(ai_agent_get_state(iter->data)),
-			ai_agent_get_elapsed_ms(iter->data) / 1000);
-	}
-
-	if (list == NULL)
-		g_string_append(text, "  (none started)");
-
-	g_list_free(list);
 	ai_gui_commands_say(session, "%s", text->str);
 }
 
@@ -443,17 +413,11 @@ void
 ai_gui_commands_handle(
 	AiGuiWindow     *window,
 	AiGuiSession    *session,
-	AiCommandResult *command
+	const gchar     *name,
+	const gchar     *arguments
 ){
-	const gchar *name;
-	const gchar *arguments;
-
 	g_return_if_fail(AI_GUI_IS_WINDOW(window));
 	g_return_if_fail(AI_GUI_IS_SESSION(session));
-	g_return_if_fail(command != NULL);
-
-	name = ai_command_result_get_name(command);
-	arguments = ai_command_result_get_arguments(command);
 
 	if (name == NULL)
 		return;
@@ -469,7 +433,7 @@ ai_gui_commands_handle(
 	else if (g_strcmp0(name, "todos") == 0)
 		commands_todos(session);
 	else if (g_strcmp0(name, "running") == 0)
-		commands_running(session);
+		ai_gui_agents_present(GTK_WIDGET(window), session);
 	else if (g_strcmp0(name, "kill") == 0)
 		commands_kill(session, arguments);
 	else if (g_strcmp0(name, "decide") == 0)
@@ -481,10 +445,6 @@ ai_gui_commands_handle(
 		ai_gui_window_cancel_decision(window);
 		ai_gui_session_clear(session);
 		ai_gui_commands_say(session, "Conversation cleared.");
-	}
-	else if (g_strcmp0(name, "quit") == 0 || g_strcmp0(name, "exit") == 0)
-	{
-		gtk_window_close(GTK_WINDOW(window));
 	}
 	else if (g_strcmp0(name, "reload") == 0)
 	{
@@ -595,56 +555,24 @@ ai_gui_commands_handle(
 	}
 	else if (g_strcmp0(name, "queue") == 0)
 	{
-		gtk_widget_activate_action(GTK_WIDGET(window), "win.queue", NULL);
+		ai_gui_queue_present(GTK_WIDGET(window), session);
 	}
-	else if (g_strcmp0(name, "dashboard") == 0)
+	else if (g_strcmp0(name, "save") == 0)
 	{
-		ai_gui_window_show_dashboard(window,
-			!ai_gui_window_get_dashboard(window));
-	}
-	else if (g_strcmp0(name, "project") == 0)
-	{
-		if (arguments == NULL || *arguments == '\0')
-		{
-			ai_gui_window_show_dashboard(window, TRUE);
-		}
-		else
-		{
-			g_autofree gchar *path = commands_resolve_path(session, arguments);
+		g_autofree gchar *line = g_strdup_printf("text %s", arguments != NULL ? arguments : "");
 
-			if (path != NULL && g_file_test(path, G_FILE_TEST_IS_DIR))
-				ai_gui_window_open_project(window, path);
-			else
-				commands_error(session, "No such directory: %s", arguments);
-		}
-	}
-	else if (g_strcmp0(name, "save") == 0 || g_strcmp0(name, "export") == 0)
-	{
-		ai_gui_window_export(window, arguments);
-	}
-	else if (g_strcmp0(name, "model") == 0 || g_strcmp0(name, "provider") == 0 ||
-	         g_strcmp0(name, "effort") == 0)
-	{
-		/*
-		 * The pickers below the composer are how these are chosen here,
-		 * and the preferences dialog is where effort lives. Saying so is
-		 * more use than reimplementing a list somebody would then have
-		 * to type an exact id into.
-		 */
-		ai_gui_commands_say(session,
-			"Provider and model are the two menus under the message box; "
-			"they apply to your next question. Effort and every other "
-			"provider setting are in Preferences (Ctrl+comma). "
-			"This session: %s · %s",
-			ai_gui_session_get_provider_id(session),
-			ai_gui_session_get_model(session) != NULL
-				? ai_gui_session_get_model(session) : "default");
+		ai_gui_window_export(window, line);
 	}
 	else if (g_strcmp0(name, "btw") == 0)
 	{
 		ai_gui_commands_say(session,
 			"/btw is an ai-tui feature. Open a second session (Ctrl+N) to "
 			"ask something alongside this one.");
+	}
+	else if ((g_strcmp0(name, "loop") == 0 || g_strcmp0(name, "goal") == 0) &&
+		(arguments == NULL || *arguments == '\0'))
+	{
+		ai_gui_loops_present(GTK_WIDGET(window), session);
 	}
 	else if (g_strcmp0(name, "loop") == 0 || g_strcmp0(name, "goal") == 0)
 	{

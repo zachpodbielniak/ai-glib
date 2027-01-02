@@ -12,13 +12,20 @@
  */
 
 #include <errno.h>
+#include <libintl.h>
+#include <locale.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 #include "ai-gui.h"
+#include "ai-gui-hub.h"
+#include "ai-gui-i18n.h"
+#include "ai-gui-panel.h"
 #include "ai-gui-settings.h"
+#include "ai-gui-session.h"
 #include "ai-gui-smoke.h"
 #include "ai-gui-style.h"
+#include "ai-gui-uri.h"
 
 #include "core/ai-theme.h"
 
@@ -42,6 +49,8 @@ static gchar    *opt_theme = NULL;
 static gchar    *opt_color_scheme = NULL;
 static gboolean  opt_list_themes = FALSE;
 static gchar   **opt_attach = NULL;
+static gchar    *opt_permission_mode = NULL;
+static gchar   **opt_rest = NULL;
 static gboolean  opt_version = FALSE;
 static gboolean  opt_license = FALSE;
 
@@ -82,6 +91,9 @@ static const GOptionEntry option_entries[] = {
 	{ "no-dashboard", 0, 0, G_OPTION_ARG_NONE, &opt_no_dashboard,
 	  "Open a conversation even when the saved preference says otherwise",
 	  NULL },
+	{ "permission-mode", 0, 0, G_OPTION_ARG_STRING, &opt_permission_mode,
+	  "What new conversations may do without asking: plan, supervised, "
+	  "accept-edits, auto, full-access", "MODE" },
 	{ "attach", 'a', 0, G_OPTION_ARG_FILENAME_ARRAY, &opt_attach,
 	  "Attach a file to the first message (repeatable)", "FILE" },
 	{ "theme", 0, 0, G_OPTION_ARG_STRING, &opt_theme,
@@ -94,6 +106,8 @@ static const GOptionEntry option_entries[] = {
 	  "Print the version and exit", NULL },
 	{ "license", 0, 0, G_OPTION_ARG_NONE, &opt_license,
 	  "Print licensing information and exit", NULL },
+	{ G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_STRING_ARRAY, &opt_rest,
+	  NULL, "[ai-glib://new?prompt=... | DIRECTORY]" },
 	{ NULL, 0, 0, 0, NULL, NULL, NULL }
 };
 
@@ -122,10 +136,16 @@ static const gchar *description_text =
 	"  ai-gui --theme nord\n"
 	"  ai-gui --theme terminal --color-scheme dark\n"
 	"\n"
-	"Sessions are kept under $XDG_DATA_HOME/ai-glib/gui/sessions and\n"
-	"restored on the next start. A restored transcript is a record to\n"
-	"read; where the provider keeps its own session, that session is\n"
-	"resumed and carries the context.\n";
+	"  # A link: a draft to read and send, never sent by itself\n"
+	"  ai-gui 'ai-glib://new?prompt=Review%20this&provider=claude-code'\n"
+	"\n"
+	"  # Another project in the window that is open\n"
+	"  ai-gui ~/src/other\n"
+	"\n"
+	"Conversations are kept under $XDG_STATE_HOME/ai-glib/threads, the same\n"
+	"ones ai-tui has, and go on where they were. What an older ai-gui kept in\n"
+	"$XDG_DATA_HOME/ai-glib/gui/sessions is taken over and left as it is.\n"
+	"Keys, themes and the rest: docs/gui.org and docs/keys.org.\n";
 
 static const gchar *license_text =
 	"ai-gui, part of ai-glib.\n"
@@ -156,22 +176,28 @@ static const gchar *license_text =
 static gchar *startup_theme;
 static gchar *startup_color_scheme;
 
+static AiGuiHub *hub;
+
 /*
- * --theme beats AI_GUI_THEME beats the saved choice beats the default,
- * and NO_COLOR only gets a say when none of the three above spoke. That
- * is the order ai-tui uses, including the part where naming a theme
- * explicitly overrides NO_COLOR: somebody who typed `--theme nord`
- * asked for colour.
+ * --theme beats AI_GUI_THEME beats the choice made in the window beats
+ * ui.theme beats the default, and NO_COLOR only gets a say when neither
+ * of the first two spoke. That is the order ai-tui uses, including the
+ * part where naming a theme explicitly overrides NO_COLOR: somebody who
+ * typed `--theme nord` asked for colour.
  */
 static void
 resolve_appearance(void)
 {
-	g_autoptr(AiGuiSettings) saved = ai_gui_settings_load(NULL);
-	const gchar *requested = opt_theme != NULL ? opt_theme
-		: g_getenv("AI_GUI_THEME");
+	AiGuiSettings *saved = ai_gui_hub_get_settings(hub);
+	const gchar *configured = ai_config_get_theme(ai_gui_hub_get_config(hub), "ai-gui");
+	const gchar *requested = opt_theme != NULL ? opt_theme : g_getenv("AI_GUI_THEME");
+	gboolean asked = requested != NULL && *requested != '\0';
 
-	if (requested != NULL && *requested != '\0' &&
-	    ai_theme_find(requested, NULL) == NULL)
+	if (!asked && g_getenv("NO_COLOR") != NULL)
+		requested = "monochrome";
+	else if (!asked)
+		requested = saved->theme_chosen || configured == NULL ? saved->theme : configured;
+	if (ai_theme_find(requested, NULL) == NULL)
 	{
 		/*
 		 * g_message, not a failure: the window still opens. Refusing to
@@ -179,55 +205,137 @@ resolve_appearance(void)
 		 * line is printed so the misspelling is not a mystery.
 		 */
 		g_message("ai-gui: unknown theme '%s'; use --list-themes", requested);
-		requested = NULL;
+		requested = saved->theme;
+		asked = FALSE;
 	}
-
-	if (requested == NULL || *requested == '\0')
-	{
-		requested = g_getenv("NO_COLOR") != NULL ? "monochrome"
-			: saved->theme;
-	}
-
 	startup_theme = g_strdup(requested);
 	startup_color_scheme = g_strdup(opt_color_scheme != NULL
 		? opt_color_scheme : saved->color_scheme);
+	/* a theme for this run is one theme, by day and by night */
+	if (asked)
+		saved->follow_scheme = FALSE;
 }
 
 static void
-on_activate(
-	GApplication *app,
-	gpointer      user_data
-){
-	AiGuiOptions *options = user_data;
-	GtkWindow *existing = gtk_application_get_active_window(
-		GTK_APPLICATION(app));
+on_desktop_scheme(GObject *settings, GParamSpec *pspec, gpointer user_data)
+{
+	ai_gui_style_apply_settings(ai_gui_hub_get_settings(hub));
+}
 
-	/*
-	 * A second launch raises the window that is already open rather than
-	 * opening another. Two windows would each hold their own store and
-	 * write over each other's session files at shutdown.
-	 */
-	if (existing != NULL)
-	{
-		gtk_window_present(existing);
-		return;
-	}
+static void
+on_themes_changed(AiThemeRegistry *registry, gpointer user_data)
+{
+	g_autofree gchar *current = g_strdup(ai_gui_style_get_theme());
+
+	/* the same name may have other colours now */
+	ai_gui_style_set_theme(current);
+}
+
+/*
+ * The window there is, or a new one. A second launch raises the one that
+ * is open: this process has the sessions.
+ */
+static AiGuiWindow *
+main_window(GApplication *app)
+{
+	GtkSettings *settings = gtk_settings_get_default();
+	AiGuiWindow *window;
+	GList *iter;
+
+	for (iter = gtk_application_get_windows(GTK_APPLICATION(app)); iter != NULL; iter = iter->next)
+		if (AI_GUI_IS_WINDOW(iter->data))
+			return AI_GUI_WINDOW(iter->data);
 
 	ai_gui_style_init(startup_theme, startup_color_scheme);
+	ai_gui_style_apply_settings(ai_gui_hub_get_settings(hub));
+	if (g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme") != NULL)
+		g_signal_connect(settings, "notify::gtk-interface-color-scheme", G_CALLBACK(on_desktop_scheme), NULL);
+	g_signal_connect(ai_theme_registry_get_default(), "changed", G_CALLBACK(on_themes_changed), NULL);
+	ai_theme_registry_set_watching(ai_theme_registry_get_default(), TRUE);
 
+	window = ai_gui_window_new(ADW_APPLICATION(app), hub);
+	ai_gui_style_decorate(GTK_WIDGET(window));
+	gtk_window_present(GTK_WINDOW(window));
+	ai_gui_smoke_start(GTK_APPLICATION(app));
+	ai_gui_hub_start(hub);
+	return window;
+}
+
+/* A file or a link goes into a conversation, so it waits for the list. */
+typedef struct
+{
+	AiGuiWindow *window;
+	gchar       *address;     /* NULL: what --attach names */
+} Arrival;
+
+static gboolean
+on_arrival(gpointer user_data)
+{
+	Arrival *arrival = user_data;
+	AiGuiWindow *window = arrival->window;
+	AiGuiSession *session = ai_gui_window_get_session(window);
+
+	if (session == NULL || !ai_gui_session_get_open(session))
+		return gtk_widget_get_visible(GTK_WIDGET(window)) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+	if (arrival->address == NULL)
+		ai_gui_window_attach_files(window, (const gchar * const *)opt_attach);
+	else if (ai_gui_uri_is_ours(arrival->address))
+		ai_gui_window_open_uri(window, arrival->address);
+	else
+		ai_gui_window_open_project(window, arrival->address);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+arrival_free(gpointer data)
+{
+	Arrival *arrival = data;
+
+	g_object_unref(arrival->window);
+	g_free(arrival->address);
+	g_free(arrival);
+}
+
+static void
+arrive(AiGuiWindow *window, const gchar *address)
+{
+	Arrival *arrival = g_new0(Arrival, 1);
+
+	arrival->window = g_object_ref(window);
+	arrival->address = g_strdup(address);
+	g_timeout_add_full(G_PRIORITY_DEFAULT, 60, on_arrival, arrival, arrival_free);
+}
+
+static void
+on_activate(GApplication *app, gpointer user_data)
+{
+	gboolean first = gtk_application_get_windows(GTK_APPLICATION(app)) == NULL;
+	AiGuiWindow *window = main_window(app);
+
+	gtk_window_present(GTK_WINDOW(window));
+	/*
+	 * Attached after the window is up, so a file that cannot be read
+	 * reports itself in the window rather than on a terminal nobody
+	 * launched this from.
+	 */
+	if (first && opt_attach != NULL)
+		arrive(window, NULL);
+}
+
+/* ai-gui ADDRESS, from here or from a second start of it. */
+static void
+on_open(GApplication *app, GFile **files, gint n_files, const gchar *hint, gpointer user_data)
+{
+	AiGuiWindow *window = main_window(app);
+	gint i;
+
+	gtk_window_present(GTK_WINDOW(window));
+	for (i = 0; i < n_files; i++)
 	{
-		AiGuiWindow *window = ai_gui_window_new(ADW_APPLICATION(app), options);
+		g_autofree gchar *uri = g_file_get_uri(files[i]);
+		g_autofree gchar *path = g_file_get_path(files[i]);
 
-		gtk_window_present(GTK_WINDOW(window));
-		ai_gui_smoke_start(GTK_APPLICATION(app));
-
-		/*
-		 * Attached after the window is up, so a file that cannot be
-		 * read reports itself in the window rather than on a terminal
-		 * nobody launched this from.
-		 */
-		ai_gui_window_attach_files(window,
-		                           (const gchar * const *)opt_attach);
+		arrive(window, ai_gui_uri_is_ours(uri) || path == NULL ? uri : path);
 	}
 }
 
@@ -259,6 +367,12 @@ main(
 	g_autoptr(AiGuiOptions) options = NULL;
 	gint status;
 
+	setlocale(LC_ALL, "");
+	bindtextdomain(AI_GUI_GETTEXT_DOMAIN, AI_GUI_LOCALEDIR);
+	bind_textdomain_codeset(AI_GUI_GETTEXT_DOMAIN, "UTF-8");
+	/* what ai-tui and ai thread say has a conversation open */
+	g_set_prgname("ai-gui");
+
 	context = g_option_context_new("- a desktop front-end for ai-glib");
 	g_option_context_add_main_entries(context, option_entries, NULL);
 	g_option_context_set_description(context, description_text);
@@ -282,6 +396,9 @@ main(
 		g_print("%s", license_text);
 		return 0;
 	}
+
+	/* Before anything asks for a theme by name. */
+	ai_theme_registry_load(ai_theme_registry_get_default());
 
 	if (opt_list_themes)
 	{
@@ -312,6 +429,17 @@ main(
 	options->approve_all = opt_yes;
 	options->expand = !opt_no_expand;
 	options->agents = !opt_no_agents;
+	if (opt_permission_mode != NULL)
+	{
+		AiPermissionMode mode;
+
+		if (!ai_permission_mode_from_string(opt_permission_mode, &mode))
+		{
+			g_printerr("ai-gui: --permission-mode takes plan, supervised, accept-edits, auto or full-access\n");
+			return 2;
+		}
+		options->permission_mode = g_strdup(opt_permission_mode);
+	}
 
 	/*
 	 * The saved preference applies only to a bare launch.
@@ -340,17 +468,30 @@ main(
 			 !opt_no_dashboard && !explicit_session);
 	}
 
+	hub = ai_gui_hub_new(options);
 	resolve_appearance();
 
-	app = adw_application_new(AI_GUI_APP_ID, G_APPLICATION_DEFAULT_FLAGS);
-	g_signal_connect(app, "activate", G_CALLBACK(on_activate), options);
+	app = adw_application_new(AI_GUI_APP_ID, G_APPLICATION_HANDLES_OPEN);
+	g_signal_connect(app, "activate", G_CALLBACK(on_activate), NULL);
+	g_signal_connect(app, "open", G_CALLBACK(on_open), NULL);
 
 	/*
 	 * Options are parsed here rather than handed to GApplication, so the
-	 * argv the toolkit sees is empty. A leftover word would otherwise be
-	 * treated as a file to open, which this application does not do.
+	 * argv the toolkit sees has only what is to be opened: links and
+	 * directories, which an ai-gui that is already running gets instead.
 	 */
-	status = g_application_run(G_APPLICATION(app), 0, NULL);
+	{
+		g_autoptr(GPtrArray) rest = g_ptr_array_new();
+		guint i;
+
+		g_ptr_array_add(rest, argv[0]);
+		for (i = 0; opt_rest != NULL && opt_rest[i] != NULL; i++)
+			g_ptr_array_add(rest, opt_rest[i]);
+		g_ptr_array_add(rest, NULL);
+		status = g_application_run(G_APPLICATION(app), (gint)rest->len - 1, (gchar **)rest->pdata);
+	}
+	g_clear_object(&app);
+	g_clear_object(&hub);
 
 	g_free(opt_provider);
 	g_free(opt_model);
@@ -360,6 +501,8 @@ main(
 	g_free(opt_theme);
 	g_free(opt_color_scheme);
 	g_strfreev(opt_attach);
+	g_strfreev(opt_rest);
+	g_free(opt_permission_mode);
 	g_free(startup_theme);
 	g_free(startup_color_scheme);
 	g_strfreev(opt_set);

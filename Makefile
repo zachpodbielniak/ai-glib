@@ -492,6 +492,7 @@ endif
 # the reason none of them does. A test that needed a display would pass
 # or fail by whose machine ran it.
 GUI_MODEL_SOURCES = \
+	$(GUIDIR)/ai-gui-claim.c \
 	$(GUIDIR)/ai-gui-content.c \
 	$(GUIDIR)/ai-gui-settings.c \
 	$(GUIDIR)/ai-gui-session.c \
