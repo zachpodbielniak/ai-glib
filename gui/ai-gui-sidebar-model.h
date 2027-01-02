@@ -21,42 +21,42 @@ G_BEGIN_DECLS
 
 typedef enum
 {
-	AI_GUI_ROW_HEADING,
-	AI_GUI_ROW_SESSION
-} AiGuiRowKind;
+	AI_GUI_SIDEBAR_HEADING,
+	AI_GUI_SIDEBAR_SESSION
+} AiGuiSidebarRowKind;
 
-#define AI_GUI_TYPE_ROW (ai_gui_row_get_type())
-G_DECLARE_FINAL_TYPE(AiGuiRow, ai_gui_row, AI_GUI, ROW, GObject)
+#define AI_GUI_TYPE_SIDEBAR_ROW (ai_gui_sidebar_row_get_type())
+G_DECLARE_FINAL_TYPE(AiGuiSidebarRow, ai_gui_sidebar_row, AI_GUI, SIDEBAR_ROW, GObject)
 
-AiGuiRowKind
-ai_gui_row_get_kind(AiGuiRow *self);
+AiGuiSidebarRowKind
+ai_gui_sidebar_row_get_kind(AiGuiSidebarRow *self);
 
 /* NULL for a heading. */
 AiGuiSession *
-ai_gui_row_get_session(AiGuiRow *self);
+ai_gui_sidebar_row_get_session(AiGuiSidebarRow *self);
 
 /* A heading's words, its key ("pinned", "archived", or the project) and
  * how many sessions are under it. */
 const gchar *
-ai_gui_row_get_title(AiGuiRow *self);
+ai_gui_sidebar_row_get_title(AiGuiSidebarRow *self);
 
 const gchar *
-ai_gui_row_get_key(AiGuiRow *self);
+ai_gui_sidebar_row_get_key(AiGuiSidebarRow *self);
 
 guint
-ai_gui_row_get_count(AiGuiRow *self);
+ai_gui_sidebar_row_get_count(AiGuiSidebarRow *self);
 
 gboolean
-ai_gui_row_get_collapsed(AiGuiRow *self);
+ai_gui_sidebar_row_get_collapsed(AiGuiSidebarRow *self);
 
 /* Whether the key is a project's path. */
 gboolean
-ai_gui_row_get_is_project(AiGuiRow *self);
+ai_gui_sidebar_row_get_is_project(AiGuiSidebarRow *self);
 
 #define AI_GUI_TYPE_SIDEBAR_MODEL (ai_gui_sidebar_model_get_type())
 G_DECLARE_FINAL_TYPE(AiGuiSidebarModel, ai_gui_sidebar_model, AI_GUI, SIDEBAR_MODEL, GObject)
 
-/* A #GListModel of #AiGuiRow. */
+/* A #GListModel of #AiGuiSidebarRow. */
 AiGuiSidebarModel *
 ai_gui_sidebar_model_new(AiGuiSessionStore *store);
 

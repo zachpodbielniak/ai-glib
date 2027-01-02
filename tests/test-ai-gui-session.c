@@ -617,10 +617,20 @@ test_interaction(Fixture *fixture, gconstpointer data)
 
 /* ---- The loop ---- */
 
+typedef struct
+{
+	gint64 last;
+	gint64 longest;
+} Beat;
+
 static gboolean
 on_beat(gpointer user_data)
 {
-	(*(guint *)user_data)++;
+	Beat *beat = user_data;
+	gint64 now = g_get_monotonic_time();
+
+	beat->longest = MAX(beat->longest, now - beat->last);
+	beat->last = now;
 	return G_SOURCE_CONTINUE;
 }
 
@@ -630,7 +640,7 @@ test_loading_keeps_beating(Fixture *fixture, gconstpointer data)
 {
 	g_autoptr(AiThreadStore) threads = ai_thread_store_new(fixture->sessions);
 	g_autoptr(AiGuiSessionStore) store = NULL;
-	guint beats = 0;
+	Beat beat = { 0, 0 };
 	guint source;
 	guint i;
 
@@ -643,12 +653,14 @@ test_loading_keeps_beating(Fixture *fixture, gconstpointer data)
 		ai_thread_append_text_block(thread, AI_VIEW_BLOCK_TURN, "hello", g_get_real_time());
 		g_assert_true(ai_thread_store_save(threads, thread, NULL, NULL));
 	}
-	source = g_timeout_add(2, on_beat, &beats);
+	beat.last = g_get_monotonic_time();
+	source = g_timeout_add(2, on_beat, &beat);
 	store = load_store(fixture);
 	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, 500);
-	g_assert_cmpuint(beats, >, 2);
 	open_session(store, ai_gui_session_store_get(store, 250));
 	g_source_remove(source);
+	/* a worker may take as long as it likes; the loop may not */
+	g_assert_cmpint(beat.longest, <, 400 * 1000);
 	close_store(store);
 }
 

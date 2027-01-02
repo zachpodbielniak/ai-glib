@@ -537,6 +537,12 @@ ai_gui_session_export(
 	AiExportFormat  format
 );
 
+/* For a queue that connects to the conversation's own ::interaction
+ * (gui/ai-gui-waiting.h): call this first, and the session knows that it
+ * waits without taking the request. */
+void
+ai_gui_session_note_interactions(AiGuiSession *self);
+
 /* Whether anything is scheduled here. */
 gboolean
 ai_gui_session_has_loops(AiGuiSession *self);

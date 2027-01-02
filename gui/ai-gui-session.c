@@ -70,6 +70,8 @@ struct _AiGuiSession
 	gulong agent_id;
 	gulong interaction_id;
 	gulong mode_id;
+	gulong history_id;
+	gulong noting_id;
 
 	AiWorkSession *work;
 	gchar         *project;
@@ -143,6 +145,7 @@ static void session_drop_live(AiGuiSession *self);
 static void session_ask_title(AiGuiSession *self, const gchar *text);
 static void session_check_state(AiGuiSession *self);
 static void session_record_links(AiGuiSession *self);
+static void session_connect_context(AiGuiSession *self);
 
 /* ================================================================
  * The record
@@ -510,7 +513,7 @@ on_approval_requested(
 	/* Somebody shows the library's own requests (::interaction): this one
 	 * becomes one of them, with the access mode and what was allowed
 	 * before taken into account. */
-	if (g_signal_has_handler_pending(self, signals[SIGNAL_INTERACTION], 0, FALSE))
+	if (ai_interactive_has_handler(AI_INTERACTIVE(conversation)))
 		return AI_TOOL_APPROVAL_DEFAULT;
 
 	/*
@@ -614,6 +617,36 @@ on_interaction(AiConversation *conversation, AiInteraction *interaction, gpointe
 		ai_gui_session_publish_work(self);
 	}
 	return taken;
+}
+
+static gboolean
+on_noted(gpointer user_data)
+{
+	AiGuiSession *self = user_data;
+
+	session_check_state(self);
+	ai_gui_session_publish_work(self);
+	return G_SOURCE_REMOVE;
+}
+
+/* Sees a request on its way to whoever takes it, and takes nothing. */
+static gboolean
+on_interaction_passing(AiConversation *conversation, AiInteraction *interaction, gpointer user_data)
+{
+	g_signal_connect_object(interaction, "resolved", G_CALLBACK(on_interaction_resolved), user_data,
+		G_CONNECT_AFTER);
+	g_idle_add_full(G_PRIORITY_DEFAULT, on_noted, g_object_ref(user_data), g_object_unref);
+	return FALSE;
+}
+
+void
+ai_gui_session_note_interactions(AiGuiSession *self)
+{
+	g_return_if_fail(AI_GUI_IS_SESSION(self));
+
+	if (self->open && self->noting_id == 0)
+		self->noting_id = g_signal_connect(self->conversation, "interaction",
+			G_CALLBACK(on_interaction_passing), self);
 }
 
 /*
@@ -1339,6 +1372,7 @@ session_configure(AiGuiSession *self, AiResourceRegistry *registry)
 
 	session_build_harness(self, registry);
 	session_connect_conversation(self);
+	session_connect_context(self);
 	if (self->approvals != NULL)
 		ai_conversation_set_approval_store(self->conversation, self->approvals,
 			ai_gui_session_get_project(self));
@@ -1363,19 +1397,74 @@ session_restore_messages(AiGuiSession *self)
 {
 	GObject *provider = ai_conversation_get_provider(self->conversation);
 	g_autofree gchar *native = NULL;
+	g_autoptr(GError) error = NULL;
 
 	if (g_object_class_find_property(G_OBJECT_GET_CLASS(provider), "session-id") != NULL)
 		g_object_get(provider, "session-id", &native, NULL);
 	if (native != NULL && *native != '\0')
 		return;
+	if (ai_thread_get_n_messages(self->thread) > 0 &&
+		ai_conversation_set_messages(self->conversation, ai_thread_get_messages(self->thread), &error))
+		return;
+	if (error != NULL)
+		g_debug("ai-gui: the history was not restored: %s", error->message);
 	if (ai_thread_get_n_blocks(self->thread) > 0)
 		session_note(self, AI_VIEW_STATUS_INFO,
 			"Restored for reading. The model has not been told about it.", FALSE);
 }
 
+/*
+ * The history is not what it was with a turn added: it was compacted,
+ * rewound or emptied. What the record holds of it is replaced. The
+ * transcript stays whole after a compaction, and is cut after a rewind.
+ */
+static void
+on_history_changed(AiConversation *conversation, AiHistoryChange change, gpointer user_data)
+{
+	AiGuiSession *self = user_data;
+	AiTranscript *transcript = ai_conversation_get_transcript(conversation);
+	GList *messages = ai_conversation_get_messages(conversation);
+	guint n_blocks;
+	guint i;
+
+	if (self->loading || change == AI_HISTORY_RESTORED)
+		return;
+	if (change == AI_HISTORY_REWOUND || change == AI_HISTORY_CLEARED)
+	{
+		n_blocks = 0;
+		for (i = 0; i < ai_transcript_get_n_blocks(transcript); i++)
+			if (g_object_get_data(G_OBJECT(ai_transcript_get_block(transcript, i)), "ai-gui-note") == NULL)
+				n_blocks++;
+		ai_thread_truncate(self->thread, ai_thread_get_n_messages(self->thread),
+			MIN(n_blocks, ai_thread_get_n_blocks(self->thread)));
+		self->blocks_done = ai_transcript_get_n_blocks(transcript);
+	}
+	ai_thread_set_messages(self->thread, messages, g_get_real_time());
+	self->messages_done = g_list_length(messages);
+	session_save(self);
+}
+
+/* What the conversation does by itself after a turn: writes down what was
+ * used, and says how full the context is. */
+static void
+session_connect_context(AiGuiSession *self)
+{
+	if (g_signal_lookup("history-changed", AI_TYPE_CONVERSATION) != 0)
+		self->history_id = g_signal_connect(self->conversation, "history-changed",
+			G_CALLBACK(on_history_changed), self);
+	if (self->catalog != NULL)
+		ai_conversation_set_model_catalog(self->conversation, self->catalog);
+	if (self->ledger != NULL)
+		ai_conversation_set_usage_ledger(self->conversation, self->ledger, ai_thread_get_id(self->thread),
+			ai_gui_session_get_project(self));
+	if (self->generator != NULL)
+		ai_conversation_set_text_generator(self->conversation, self->generator);
+}
+
 static void
 session_drop_context(AiGuiSession *self)
 {
+	g_clear_signal_handler(&self->history_id, self->conversation);
 }
 
 static void
@@ -1815,6 +1904,7 @@ session_drop_live(AiGuiSession *self)
 	g_clear_signal_handler(&self->activity_id, self->conversation);
 	g_clear_signal_handler(&self->mode_id, self->conversation);
 	g_clear_signal_handler(&self->interaction_id, self->conversation);
+	g_clear_signal_handler(&self->noting_id, self->conversation);
 	session_drop_context(self);
 
 	/* First: nothing scheduled may start on a session being torn down. */
@@ -2009,7 +2099,7 @@ on_send_ready(
 	g_autoptr(GError) error = NULL;
 	gboolean ok;
 
-	ok = ai_conversation_send_input_images_finish(AI_CONVERSATION(source),
+	ok = ai_conversation_send_input_blocks_finish(AI_CONVERSATION(source),
 	                                              result, &command, &error);
 	/* closed meanwhile, without waiting for this */
 	if (self->conversation != AI_CONVERSATION(source))
@@ -2018,6 +2108,21 @@ on_send_ready(
 		return;
 	}
 	session_turn_done(self, ok, command, error);
+}
+
+static void
+on_send_verbatim_ready(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	AiGuiSession *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = ai_conversation_send_blocks_finish(AI_CONVERSATION(source), result, &error);
+
+	if (self->conversation != AI_CONVERSATION(source))
+	{
+		g_object_unref(self);
+		return;
+	}
+	session_turn_done(self, ok, NULL, error);
 }
 
 /* ---- Checkpoints ---- */
@@ -2145,13 +2250,13 @@ session_send_now(Dispatch *dispatch)
 	session_connect_interactions(self);
 
 	if (self->options->expand && dispatch->expand)
-		ai_conversation_send_input_images_async(self->conversation, dispatch->text,
+		ai_conversation_send_input_blocks_async(self->conversation, dispatch->text,
 		                                        dispatch->images, self->cancellable,
 		                                        on_send_ready, self);
 	else
-		ai_conversation_send_images_async(self->conversation, dispatch->text, dispatch->text,
+		ai_conversation_send_blocks_async(self->conversation, dispatch->text, dispatch->text,
 		                                  dispatch->images, self->cancellable,
-		                                  on_send_ready, self);
+		                                  on_send_verbatim_ready, self);
 
 	/*
 	 * The attachments, kept beside the turn block the conversation just
@@ -2661,6 +2766,8 @@ ai_gui_session_set_text_generator(AiGuiSession *self, AiTextGenerator *generator
 {
 	g_return_if_fail(AI_GUI_IS_SESSION(self));
 	g_set_object(&self->generator, generator);
+	if (self->open && generator != NULL)
+		ai_conversation_set_text_generator(self->conversation, generator);
 }
 
 /* ---- Another conversation from this one ---- */

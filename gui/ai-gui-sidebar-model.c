@@ -15,11 +15,11 @@
  * A row
  * ================================================================ */
 
-struct _AiGuiRow
+struct _AiGuiSidebarRow
 {
 	GObject parent_instance;
 
-	AiGuiRowKind  kind;
+	AiGuiSidebarRowKind  kind;
 	AiGuiSession *session;
 	gchar        *title;
 	gchar        *key;
@@ -28,76 +28,76 @@ struct _AiGuiRow
 	gboolean      project;
 };
 
-G_DEFINE_FINAL_TYPE(AiGuiRow, ai_gui_row, G_TYPE_OBJECT)
+G_DEFINE_FINAL_TYPE(AiGuiSidebarRow, ai_gui_sidebar_row, G_TYPE_OBJECT)
 
 static void
-ai_gui_row_finalize(GObject *object)
+ai_gui_sidebar_row_finalize(GObject *object)
 {
-	AiGuiRow *self = AI_GUI_ROW(object);
+	AiGuiSidebarRow *self = AI_GUI_SIDEBAR_ROW(object);
 
 	g_clear_object(&self->session);
 	g_free(self->title);
 	g_free(self->key);
-	G_OBJECT_CLASS(ai_gui_row_parent_class)->finalize(object);
+	G_OBJECT_CLASS(ai_gui_sidebar_row_parent_class)->finalize(object);
 }
 
 static void
-ai_gui_row_class_init(AiGuiRowClass *klass)
+ai_gui_sidebar_row_class_init(AiGuiSidebarRowClass *klass)
 {
-	G_OBJECT_CLASS(klass)->finalize = ai_gui_row_finalize;
+	G_OBJECT_CLASS(klass)->finalize = ai_gui_sidebar_row_finalize;
 }
 
 static void
-ai_gui_row_init(AiGuiRow *self)
+ai_gui_sidebar_row_init(AiGuiSidebarRow *self)
 {
 }
 
-AiGuiRowKind
-ai_gui_row_get_kind(AiGuiRow *self)
+AiGuiSidebarRowKind
+ai_gui_sidebar_row_get_kind(AiGuiSidebarRow *self)
 {
-	g_return_val_if_fail(AI_GUI_IS_ROW(self), AI_GUI_ROW_HEADING);
+	g_return_val_if_fail(AI_GUI_IS_SIDEBAR_ROW(self), AI_GUI_SIDEBAR_HEADING);
 	return self->kind;
 }
 
 AiGuiSession *
-ai_gui_row_get_session(AiGuiRow *self)
+ai_gui_sidebar_row_get_session(AiGuiSidebarRow *self)
 {
-	g_return_val_if_fail(AI_GUI_IS_ROW(self), NULL);
+	g_return_val_if_fail(AI_GUI_IS_SIDEBAR_ROW(self), NULL);
 	return self->session;
 }
 
 const gchar *
-ai_gui_row_get_title(AiGuiRow *self)
+ai_gui_sidebar_row_get_title(AiGuiSidebarRow *self)
 {
-	g_return_val_if_fail(AI_GUI_IS_ROW(self), NULL);
+	g_return_val_if_fail(AI_GUI_IS_SIDEBAR_ROW(self), NULL);
 	return self->title;
 }
 
 const gchar *
-ai_gui_row_get_key(AiGuiRow *self)
+ai_gui_sidebar_row_get_key(AiGuiSidebarRow *self)
 {
-	g_return_val_if_fail(AI_GUI_IS_ROW(self), NULL);
+	g_return_val_if_fail(AI_GUI_IS_SIDEBAR_ROW(self), NULL);
 	return self->key;
 }
 
 guint
-ai_gui_row_get_count(AiGuiRow *self)
+ai_gui_sidebar_row_get_count(AiGuiSidebarRow *self)
 {
-	g_return_val_if_fail(AI_GUI_IS_ROW(self), 0);
+	g_return_val_if_fail(AI_GUI_IS_SIDEBAR_ROW(self), 0);
 	return self->count;
 }
 
 gboolean
-ai_gui_row_get_collapsed(AiGuiRow *self)
+ai_gui_sidebar_row_get_collapsed(AiGuiSidebarRow *self)
 {
-	g_return_val_if_fail(AI_GUI_IS_ROW(self), FALSE);
+	g_return_val_if_fail(AI_GUI_IS_SIDEBAR_ROW(self), FALSE);
 	return self->collapsed;
 }
 
 gboolean
-ai_gui_row_get_is_project(AiGuiRow *self)
+ai_gui_sidebar_row_get_is_project(AiGuiSidebarRow *self)
 {
-	g_return_val_if_fail(AI_GUI_IS_ROW(self), FALSE);
+	g_return_val_if_fail(AI_GUI_IS_SIDEBAR_ROW(self), FALSE);
 	return self->project;
 }
 
@@ -137,7 +137,7 @@ static guint signals[N_SIGNALS];
 static GType
 model_get_item_type(GListModel *model)
 {
-	return AI_GUI_TYPE_ROW;
+	return AI_GUI_TYPE_SIDEBAR_ROW;
 }
 
 static guint
@@ -257,12 +257,12 @@ matches(AiGuiSidebarModel *self, AiGuiSession *session)
 	return TRUE;
 }
 
-static AiGuiRow *
+static AiGuiSidebarRow *
 new_heading(AiGuiSidebarModel *self, const gchar *title, const gchar *key, gboolean project)
 {
-	AiGuiRow *row = g_object_new(AI_GUI_TYPE_ROW, NULL);
+	AiGuiSidebarRow *row = g_object_new(AI_GUI_TYPE_SIDEBAR_ROW, NULL);
 
-	row->kind = AI_GUI_ROW_HEADING;
+	row->kind = AI_GUI_SIDEBAR_HEADING;
 	row->title = g_strdup(title);
 	row->key = g_strdup(key);
 	row->project = project;
@@ -273,7 +273,7 @@ new_heading(AiGuiSidebarModel *self, const gchar *title, const gchar *key, gbool
 }
 
 static gboolean
-same_row(AiGuiRow *a, AiGuiRow *b)
+same_row(AiGuiSidebarRow *a, AiGuiSidebarRow *b)
 {
 	return a->kind == b->kind && a->session == b->session && a->count == b->count &&
 		a->collapsed == b->collapsed && g_strcmp0(a->key, b->key) == 0 && g_strcmp0(a->title, b->title) == 0;
@@ -284,7 +284,7 @@ build_rows(AiGuiSidebarModel *self)
 {
 	GPtrArray *rows = g_ptr_array_new_with_free_func(g_object_unref);
 	g_autoptr(GPtrArray) sessions = g_ptr_array_new();
-	AiGuiRow *heading = NULL;
+	AiGuiSidebarRow *heading = NULL;
 	guint i;
 
 	for (i = 0; i < ai_gui_session_store_get_n_sessions(self->store); i++)
@@ -307,7 +307,7 @@ build_rows(AiGuiSidebarModel *self)
 		AiGuiSession *session = g_ptr_array_index(sessions, i);
 		guint group = group_of(session);
 		const gchar *key = group == 1 ? ai_gui_session_get_project(session) : keys[group];
-		AiGuiRow *row;
+		AiGuiSidebarRow *row;
 
 		if (heading == NULL || g_strcmp0(heading->key, key) != 0)
 		{
@@ -319,8 +319,8 @@ build_rows(AiGuiSidebarModel *self)
 		heading->count++;
 		if (heading->collapsed)
 			continue;
-		row = g_object_new(AI_GUI_TYPE_ROW, NULL);
-		row->kind = AI_GUI_ROW_SESSION;
+		row = g_object_new(AI_GUI_TYPE_SIDEBAR_ROW, NULL);
+		row->kind = AI_GUI_SIDEBAR_SESSION;
 		row->session = g_object_ref(session);
 		g_ptr_array_add(rows, row);
 	}
@@ -562,7 +562,7 @@ ai_gui_sidebar_model_find(AiGuiSidebarModel *self, AiGuiSession *session)
 	g_return_val_if_fail(AI_GUI_IS_SIDEBAR_MODEL(self), -1);
 
 	for (i = 0; session != NULL && i < self->rows->len; i++)
-		if (((AiGuiRow *)g_ptr_array_index(self->rows, i))->session == session)
+		if (((AiGuiSidebarRow *)g_ptr_array_index(self->rows, i))->session == session)
 			return (gint)i;
 	return -1;
 }
@@ -582,7 +582,7 @@ ai_gui_sidebar_model_step(AiGuiSidebarModel *self, AiGuiSession *from, gint dire
 		at = 0;
 	for (i = 0; i < self->rows->len; i++)
 	{
-		AiGuiRow *row;
+		AiGuiSidebarRow *row;
 
 		at = (at + (direction < 0 ? -1 : 1) + (gint)self->rows->len) % (gint)self->rows->len;
 		row = g_ptr_array_index(self->rows, (guint)at);
