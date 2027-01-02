@@ -184,6 +184,7 @@ static void session_connect_context(AiGuiSession *self);
 static void session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GError *error);
 static void session_follow_begin(AiGuiSession *self);
 static void session_follow_end(AiGuiSession *self);
+void ai_gui_html_watch_servers(AiMcpTools *tools) __attribute__((weak));
 static void session_release_claim(AiGuiSession *self);
 static void session_offer_asked(AiGuiSession *self);
 static void session_count_end(AiGuiSession *self);
@@ -1360,6 +1361,9 @@ session_start_mcp(AiGuiSession *self)
 	self->mcp = ai_mcp_tools_new(self->working_directory);
 	g_signal_connect_object(self->mcp, "tools-changed", G_CALLBACK(on_mcp_tools_changed), self, 0);
 	ai_mcp_tools_set_executor(self->mcp, ai_conversation_get_executor(self->conversation));
+	/* gui/ai-gui-html.c, where there is one: pages a server may show */
+	if (ai_gui_html_watch_servers != NULL)
+		ai_gui_html_watch_servers(self->mcp);
 	ai_mcp_tools_start_async(self->mcp, self->open_cancellable, on_mcp_started, g_object_ref(self));
 }
 

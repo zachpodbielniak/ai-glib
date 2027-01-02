@@ -479,6 +479,125 @@ test_images_ride_with_their_block(void)
 	g_assert_true(read_back->data == (gpointer)image);
 }
 
+/* ================================================================
+ * What a tool call was about
+ * ================================================================ */
+
+static void
+test_location(void)
+{
+	static const struct { const gchar *text; const gchar *path; guint line; } CASES[] = {
+		{ "src/a.c", "src/a.c", 0 },
+		{ "src/a.c:12", "src/a.c", 12 },
+		{ "src/a.c:12:3", "src/a.c", 12 },
+		{ "src/a.c:12-20", "src/a.c", 12 },
+		{ "src/a.c#L7", "src/a.c", 7 },
+		{ "a:b", "a:b", 0 },
+		{ ":12", ":12", 0 },
+		{ "", "", 0 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(CASES); i++)
+	{
+		guint line = 99;
+		g_autofree gchar *path = ai_gui_content_split_location(CASES[i].text, &line);
+
+		g_assert_cmpstr(path, ==, CASES[i].path);
+		g_assert_cmpuint(line, ==, CASES[i].line);
+	}
+}
+
+static void
+test_hits(void)
+{
+	g_autoptr(GPtrArray) hits = NULL;
+	guint more = 0;
+	AiGuiHit *hit;
+
+	hits = ai_gui_content_parse_hits("src/a.c:3:int x;\nsrc/b c.h:14:  /* y:2 */\nREADME.org\n", 2, &more);
+	g_assert_nonnull(hits);
+	g_assert_cmpuint(hits->len, ==, 2);
+	g_assert_cmpuint(more, ==, 1);
+	hit = g_ptr_array_index(hits, 0);
+	g_assert_cmpstr(hit->path, ==, "src/a.c");
+	g_assert_cmpuint(hit->line, ==, 3);
+	g_assert_cmpstr(hit->text, ==, "int x;");
+
+	/* prose is not a list of files */
+	g_assert_null(ai_gui_content_parse_hits("No matches found", 10, NULL));
+	g_assert_null(ai_gui_content_parse_hits("It took 3 tries: bad luck.\nAnd more.", 10, NULL));
+	g_assert_null(ai_gui_content_parse_hits("", 10, NULL));
+	g_assert_null(ai_gui_content_parse_hits(NULL, 10, NULL));
+}
+
+static AiToolCall *
+call_of(const gchar *name, const gchar *json)
+{
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autoptr(AiToolUse) use = NULL;
+
+	g_assert_true(json_parser_load_from_data(parser, json, -1, NULL));
+	use = ai_tool_use_new("t1", name, json_parser_get_root(parser));
+	return ai_tool_call_new(use);
+}
+
+static void
+test_call_diff(void)
+{
+	static const struct { const gchar *name; const gchar *json; gint added; gint removed; } CASES[] = {
+		{ "Edit", "{\"file_path\":\"a.c\",\"old_string\":\"one\\ntwo\",\"new_string\":\"one\\n2\\n3\"}", 2, 1 },
+		{ "MultiEdit", "{\"file_path\":\"a.c\",\"edits\":[{\"old_string\":\"a\",\"new_string\":\"b\"},7,{\"old_string\":\"c\",\"new_string\":\"d\"}]}", 2, 2 },
+		{ "Write", "{\"file_path\":\"a.c\",\"content\":\"x\\ny\\n\"}", 2, 0 },
+		{ "Bash", "{\"command\":\"ls\",\"content\":\"x\"}", -1, 0 },
+		{ "Edit", "{\"file_path\":\"a.c\",\"old_string\":4,\"new_string\":{}}", -1, 0 },
+		{ "Edit", "{\"edits\":{\"a\":1}}", -1, 0 },
+		{ "Edit", "{}", -1, 0 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(CASES); i++)
+	{
+		g_autoptr(AiToolCall) call = call_of(CASES[i].name, CASES[i].json);
+		g_autoptr(AiDiff) diff = ai_gui_content_call_diff(call);
+
+		if (CASES[i].added < 0)
+		{
+			g_assert_null(diff);
+			continue;
+		}
+		g_assert_nonnull(diff);
+		g_assert_cmpint((gint)ai_diff_get_additions(diff), ==, CASES[i].added);
+		g_assert_cmpint((gint)ai_diff_get_deletions(diff), ==, CASES[i].removed);
+	}
+}
+
+static void
+test_links(void)
+{
+	static const struct { const gchar *target; AiGuiLinkKind kind; } CASES[] = {
+		{ "https://example.org/a", AI_GUI_LINK_WEB },
+		{ "HTTP://example.org", AI_GUI_LINK_WEB },
+		{ "mailto:a@example.org", AI_GUI_LINK_WEB },
+		{ "src/a.c:12", AI_GUI_LINK_FILE },
+		{ "a.c:12", AI_GUI_LINK_FILE },
+		{ "file:///etc/hosts", AI_GUI_LINK_FILE },
+		{ "file://elsewhere/etc/hosts", AI_GUI_LINK_REFUSED },
+		{ "#intro", AI_GUI_LINK_ANCHOR },
+		{ "javascript:alert(1)", AI_GUI_LINK_REFUSED },
+		{ "data:text/html,x", AI_GUI_LINK_REFUSED },
+		{ "https://good.org/\xe2\x80\xaemoc", AI_GUI_LINK_REFUSED },
+		{ "https://good.org/\n.evil.org", AI_GUI_LINK_REFUSED },
+		{ "https://good.org\xe2\x80\x8b.evil.org", AI_GUI_LINK_REFUSED },
+		{ "", AI_GUI_LINK_REFUSED },
+		{ NULL, AI_GUI_LINK_REFUSED }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(CASES); i++)
+		g_assert_cmpint(ai_gui_content_link_kind(CASES[i].target), ==, CASES[i].kind);
+}
+
 gint
 main(
 	gint   argc,
@@ -506,5 +625,9 @@ main(
 	g_test_add("/ai-gui/content/resolve-path", Fixture, NULL,
 	           fixture_set_up, test_resolve_path, fixture_tear_down);
 
+	g_test_add_func("/ai-gui/content/location", test_location);
+	g_test_add_func("/ai-gui/content/hits", test_hits);
+	g_test_add_func("/ai-gui/content/call-diff", test_call_diff);
+	g_test_add_func("/ai-gui/content/links", test_links);
 	return g_test_run();
 }

@@ -81,6 +81,17 @@ GTK_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(GTK_PKG_DEPS))
 GTK_LIBS   := $(shell $(PKG_CONFIG) --libs $(GTK_PKG_DEPS))
 endif
 
+# webkitgtk-6.0, for the pages an agent may show in ai-gui
+# (gui/ai-gui-html.c). Optional: without it a page is its text.
+# HAVE_WEBKIT=0 builds without it even where it is installed.
+WEBKIT_PKG_DEPS = webkitgtk-6.0
+HAVE_WEBKIT ?= $(shell $(PKG_CONFIG) --exists $(WEBKIT_PKG_DEPS) && echo 1 || echo 0)
+
+ifeq ($(HAVE_GTK)$(HAVE_WEBKIT),11)
+GTK_CFLAGS += $(shell $(PKG_CONFIG) --cflags $(WEBKIT_PKG_DEPS)) -DAI_GUI_HAVE_WEBKIT
+GTK_LIBS   += $(shell $(PKG_CONFIG) --libs $(WEBKIT_PKG_DEPS))
+endif
+
 # onnxruntime, for AiOnnxSpeakerEmbedder: speaker voiceprints computed in
 # process instead of by a service.
 #
