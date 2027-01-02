@@ -303,6 +303,20 @@ ai_gui_content_parse_hits(
 AiDiff *
 ai_gui_content_call_diff(AiToolCall *call);
 
+/* What went wrong, as far as it decides which button to offer.  The
+ * words are the library's own sentences and the servers' usual ones. */
+typedef enum
+{
+	AI_GUI_ERROR_OTHER = 0,      /* try again */
+	AI_GUI_ERROR_LIMIT,          /* continue when the limit resets */
+	AI_GUI_ERROR_SIGN_IN,        /* sign in */
+	AI_GUI_ERROR_CONTEXT,        /* make room */
+	AI_GUI_ERROR_CANCELLED       /* somebody stopped it: nothing is wrong */
+} AiGuiErrorKind;
+
+AiGuiErrorKind
+ai_gui_content_error_kind(const gchar *text);
+
 typedef enum
 {
 	AI_GUI_LINK_REFUSED = 0,     /* not opened at all */

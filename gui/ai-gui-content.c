@@ -777,3 +777,43 @@ ai_gui_content_link_path(const gchar *target)
 	}
 	return g_strdup(target);
 }
+
+AiGuiErrorKind
+ai_gui_content_error_kind(const gchar *text)
+{
+	static const struct
+	{
+		const gchar    *words;
+		AiGuiErrorKind  kind;
+	} WORDS[] = {
+		{ "session usage limit",     AI_GUI_ERROR_LIMIT },
+		{ "usage limit",             AI_GUI_ERROR_LIMIT },
+		{ "rate limit",              AI_GUI_ERROR_LIMIT },
+		{ "quota",                   AI_GUI_ERROR_LIMIT },
+		{ "too many requests",       AI_GUI_ERROR_LIMIT },
+		{ "context length",          AI_GUI_ERROR_CONTEXT },
+		{ "context window",          AI_GUI_ERROR_CONTEXT },
+		{ "prompt is too long",      AI_GUI_ERROR_CONTEXT },
+		{ "maximum context",         AI_GUI_ERROR_CONTEXT },
+		{ "api key",                 AI_GUI_ERROR_SIGN_IN },
+		{ "not logged in",           AI_GUI_ERROR_SIGN_IN },
+		{ "not signed in",           AI_GUI_ERROR_SIGN_IN },
+		{ "log in",                  AI_GUI_ERROR_SIGN_IN },
+		{ "login",                   AI_GUI_ERROR_SIGN_IN },
+		{ "sign in",                 AI_GUI_ERROR_SIGN_IN },
+		{ "unauthorized",            AI_GUI_ERROR_SIGN_IN },
+		{ "authentication",          AI_GUI_ERROR_SIGN_IN },
+		{ "cancelled",               AI_GUI_ERROR_CANCELLED },
+		{ "interrupted",             AI_GUI_ERROR_CANCELLED }
+	};
+	g_autofree gchar *folded = NULL;
+	guint i;
+
+	if (text == NULL)
+		return AI_GUI_ERROR_OTHER;
+	folded = g_ascii_strdown(text, -1);
+	for (i = 0; i < G_N_ELEMENTS(WORDS); i++)
+		if (strstr(folded, WORDS[i].words) != NULL)
+			return WORDS[i].kind;
+	return AI_GUI_ERROR_OTHER;
+}
