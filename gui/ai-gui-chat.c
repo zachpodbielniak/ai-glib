@@ -117,7 +117,7 @@ chat_run(
 	GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(self));
 	AiActions *actions = AI_GUI_IS_WINDOW(root) ? ai_gui_window_get_actions(AI_GUI_WINDOW(root)) : NULL;
 
-	if (self->session == NULL && !g_str_has_prefix(line, "view-file"))
+	if (self->session == NULL)
 	{
 		if (g_str_has_prefix(line, "copy-block") && self->selected != NULL)
 		{
@@ -242,11 +242,20 @@ on_file_resolved(
 		return;
 	}
 	/* The files panel when there is one, and a look at it otherwise. */
-	if (chat_has_action(self, "view-file"))
+	if (ai_gui_panel_find("files") != NULL && AI_GUI_IS_WINDOW(gtk_widget_get_root(GTK_WIDGET(self))))
 	{
-		line = g_strdup_printf("view-file %s:%u", path, open->line);
-		chat_run(self, line);
-		return;
+		const gchar *shown = path;
+
+		/* It counts from the project's folder. */
+		if (self->directory != NULL && g_str_has_prefix(path, self->directory) &&
+		    path[strlen(self->directory)] == '/')
+			shown = path + strlen(self->directory) + 1;
+		if (!g_path_is_absolute(shown))
+		{
+			line = g_strdup_printf("%s:%u", shown, MAX(open->line, 1));
+			ai_gui_window_open_panel(AI_GUI_WINDOW(gtk_widget_get_root(GTK_WIDGET(self))), "files", line);
+			return;
+		}
 	}
 	ai_gui_preview_present_file_at(GTK_WIDGET(self), path, open->line);
 }
@@ -1121,9 +1130,22 @@ chat_popup_menu(
 		menu_add(self, turn, "Send again", "retry");
 		menu_add(self, turn, "Edit from here", "edit-from-here");
 	}
-	menu_add(self, turn, "What this turn changed", "diff-turn");
-	menu_add(self, turn, "Put the files back to here", "rewind-files");
-	menu_add(self, turn, "Branch from here", "fork-session");
+	{
+		/* Turns as the checkpoints count them: from one, by what was sent. */
+		gint position = chat_position_of(self, block);
+		g_autofree gchar *changed = NULL;
+		guint number = 0;
+		gint i;
+
+		for (i = 0; i <= position; i++)
+			if (AI_IS_VIEW_TURN_BLOCK(ai_transcript_get_block(self->transcript, (guint)i)))
+				number++;
+		changed = g_strdup_printf("diff-turn %u", number);
+		if (number > 0)
+			menu_add(self, turn, "What this turn changed", changed);
+	}
+	menu_add(self, turn, "Put files back\xe2\x80\xa6", "rewind-files");
+	menu_add(self, turn, "Branch after this turn", "fork-from-here");
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(copy));
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(use));
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(turn));

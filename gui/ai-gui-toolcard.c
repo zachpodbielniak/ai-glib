@@ -101,6 +101,43 @@ ai_gui_diff_text_init(AiGuiDiffText *self)
 	gtk_widget_set_parent(self->label, GTK_WIDGET(self));
 }
 
+typedef struct
+{
+	const gchar *text;
+	GdkRGBA      added;
+	GdkRGBA      removed;
+} DiffInk;
+
+static gboolean
+same_ink(
+	const PangoColor *a,
+	const GdkRGBA    *b
+){
+	return ABS(a->red / 65535.0 - b->red) < 0.01 && ABS(a->green / 65535.0 - b->green) < 0.01 &&
+	       ABS(a->blue / 65535.0 - b->blue) < 0.01;
+}
+
+/* The tint behind a line says what it is.  Green on green would only be
+ * harder to read, so of the colour no more than the sign keeps it. */
+static gboolean
+keep_only_sign(
+	PangoAttribute *attribute,
+	gpointer        user_data
+){
+	const DiffInk *ink = user_data;
+	const PangoColor *colour;
+
+	if (attribute->klass->type != PANGO_ATTR_FOREGROUND)
+		return FALSE;
+	colour = &((PangoAttrColor *)attribute)->color;
+	if (!same_ink(colour, &ink->added) && !same_ink(colour, &ink->removed))
+		return FALSE;
+	if (ink->text[attribute->start_index] != '+' && ink->text[attribute->start_index] != '-')
+		return TRUE;
+	attribute->end_index = attribute->start_index + 1;
+	return FALSE;
+}
+
 GtkWidget *
 ai_gui_diff_text_new(AiDiff *diff)
 {
@@ -111,6 +148,19 @@ ai_gui_diff_text_new(AiDiff *diff)
 	guint n = ai_diff_rendering_get_n_emphasis(drawn);
 	guint skip = G_MAXUINT;
 	guint i;
+
+	{
+		DiffInk ink;
+		PangoAttrList *taken;
+
+		ink.text = ai_rendered_text_get_text(text);
+		if (ai_gui_style_tag_colour(AI_STYLE_ADDED, &ink.added) &&
+		    ai_gui_style_tag_colour(AI_STYLE_REMOVED, &ink.removed))
+		{
+			taken = pango_attr_list_filter(attributes, keep_only_sign, &ink);
+			g_clear_pointer(&taken, pango_attr_list_unref);
+		}
+	}
 
 	/* Lines are indices here, and -1 is "not on this side". */
 	for (i = 0; i < ai_diff_rendering_get_n_rows(drawn); i++)

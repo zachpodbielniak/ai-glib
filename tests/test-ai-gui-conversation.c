@@ -905,6 +905,36 @@ test_compact_and_again(Fixture *f, gconstpointer data)
 	g_assert_null(button(GTK_WIDGET(f->chat), "Undo"));
 }
 
+/* A session of its own after the first turn, with that turn and no more. */
+static void
+test_branch(Fixture *f, gconstpointer data)
+{
+	AiActions *actions = ai_gui_window_get_actions(AI_GUI_WINDOW(f->window));
+	AiGuiSession *fork;
+	guint i;
+
+	for (i = 0; i < 3; i++)
+	{
+		g_autofree gchar *question = g_strdup_printf("question %u", i);
+		g_autofree gchar *answer = g_strdup_printf("answer %u", i);
+
+		ai_mock_provider_push_text(f->mock, answer);
+		ai_gui_composer_set_text(f->composer, question);
+		ai_gui_composer_send(f->composer, FALSE);
+		UNTIL(label_has(GTK_WIDGET(f->chat), answer) && !ai_gui_session_get_busy(f->session));
+	}
+	ai_actions_run(actions, "select-first");
+	ai_actions_run(actions, "fork-from-here");
+	UNTIL(ai_gui_window_get_session(AI_GUI_WINDOW(f->window)) != f->session &&
+		ai_gui_session_get_open(ai_gui_window_get_session(AI_GUI_WINDOW(f->window))));
+	fork = ai_gui_window_get_session(AI_GUI_WINDOW(f->window));
+	g_assert_cmpuint(ai_conversation_get_n_turns(ai_gui_session_get_conversation(fork)), ==, 1);
+	g_assert_cmpuint(g_list_length(ai_conversation_get_messages(ai_gui_session_get_conversation(fork))), ==, 2);
+	UNTIL(label_has(ai_gui_window_get_chat(AI_GUI_WINDOW(f->window)), "answer 0"));
+	g_assert_false(label_has(ai_gui_window_get_chat(AI_GUI_WINDOW(f->window)), "question 1"));
+	g_assert_cmpuint(ai_conversation_get_n_turns(ai_gui_session_get_conversation(f->session)), ==, 3);
+}
+
 static void
 test_secret(Fixture *f, gconstpointer data)
 {
@@ -1479,6 +1509,7 @@ main(int argc, char **argv)
 		TEST("queue", test_queue);
 		TEST("send", test_send);
 		TEST("compact-and-again", test_compact_and_again);
+		TEST("branch", test_branch);
 		TEST("secret", test_secret);
 		TEST("completion", test_completion);
 		TEST("long-paste", test_long_paste);

@@ -18,10 +18,12 @@
 #include "ai-gui-composer.h"
 #include "ai-gui-content.h"
 #include "ai-gui-conversation.h"
+#include "ai-gui-hub.h"
 #include "ai-gui-hooks.h"
 #include "ai-gui-interaction.h"
 #include "ai-gui-panel.h"
 #include "ai-gui-voice.h"
+#include "ai-gui-window-private.h"
 
 #define ACTION(name) \
 	static void name(AiActions *actions, const gchar *argument, gpointer window)
@@ -745,6 +747,54 @@ ACTION(act_edit_from_here)
 	g_list_free_full(blocks, g_object_unref);
 }
 
+/* Everything up to and with the turn the cursor is in, in a conversation
+ * of its own. */
+ACTION(act_fork_here)
+{
+	AiGuiChatView *chat = chat_of(window);
+	AiGuiSession *session = idle_session(window);
+	AiConversation *conversation;
+	AiTranscript *transcript;
+	g_autoptr(AiGuiSession) fork = NULL;
+	AiViewBlock *block = NULL;
+	AiMessage *message = NULL;
+	guint n_messages = G_MAXUINT;
+	guint n_blocks = G_MAXUINT;
+	gint turn;
+	guint i;
+
+	if (session == NULL)
+		return;
+	conversation = ai_gui_session_get_conversation(session);
+	transcript = ai_gui_session_get_transcript(session);
+	turn = turn_of(chat, conversation);
+	if (turn < 0)
+	{
+		say(actions, "There is no turn to branch after");
+		return;
+	}
+	/* To where the next one begins; the last turn is all there is. */
+	if (ai_conversation_get_turn(conversation, (guint)turn + 1, &block, &message))
+	{
+		gint at = g_list_index(ai_conversation_get_messages(conversation), message);
+
+		for (i = 0; i < ai_transcript_get_n_blocks(transcript); i++)
+			if (ai_transcript_get_block(transcript, i) == block)
+				break;
+		if (at < 0 || i == ai_transcript_get_n_blocks(transcript))
+		{
+			say(actions, "That turn is in a summary by now, and cannot be branched from");
+			return;
+		}
+		n_messages = (guint)at;
+		n_blocks = i;
+	}
+	fork = ai_gui_session_fork(session, n_messages, n_blocks);
+	ai_gui_session_store_add(ai_gui_hub_get_store(ai_gui_window_get_hub(AI_GUI_WINDOW(window))), fork);
+	ai_gui_window_show_session(AI_GUI_WINDOW(window), fork, TRUE);
+	say(actions, "A new session that goes on after this turn. The other one stays as it is.");
+}
+
 /* ---- "How to sign in", from an error ---- */
 
 static void
@@ -874,6 +924,8 @@ ai_gui_chat_register(AiGuiWindow *window)
 	/* Not one of the table: only a row with an error offers it. */
 	ai_actions_register(actions, "sign-in", "Show how to sign in to the provider", "Model and permissions",
 		act_sign_in, window, NULL);
+	ai_actions_register(actions, "fork-from-here", "Branch a new session after this turn", "Turns",
+		act_fork_here, window, NULL);
 }
 
 /* ================================================================
@@ -888,7 +940,7 @@ ai_gui_conversation_dup_refusal(
 ){
 	static const gchar *const ANSWERS[] = {
 		"approve", "approve-always", "deny", "answer-question", "review-plan", NULL };
-	static const gchar *const AFTER[] = { "retry", "edit-from-here", NULL };
+	static const gchar *const AFTER[] = { "retry", "edit-from-here", "fork-from-here", NULL };
 	AiGuiSession *session = chat != NULL ? ai_gui_chat_view_get_session(chat) : NULL;
 
 	if (g_strv_contains(ANSWERS, name) && (composer == NULL || ai_gui_interaction_dock_get_current(
