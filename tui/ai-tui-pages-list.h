@@ -1,0 +1,18 @@
+/*
+ * ai-tui-pages-list.h - The pages, for the table that registers them
+ *
+ * Copyright (C) 2027
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of ai-glib.
+ */
+
+#pragma once
+
+#include "ai-tui-page.h"
+
+G_BEGIN_DECLS
+
+extern const AiTuiPageClass ai_tui_page_diff;
+
+G_END_DECLS

@@ -7,10 +7,11 @@
  * This file is part of ai-glib.
  */
 
-#include "ai-tui-page.h"
+#include "ai-tui-pages-list.h"
 
 /* This table is the registration: a page is one line here. */
 static const AiTuiPageClass * const PAGES[] = {
+	&ai_tui_page_diff,
 	NULL
 };
 

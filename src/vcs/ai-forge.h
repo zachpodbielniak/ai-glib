@@ -14,6 +14,7 @@
 #endif
 
 #include "vcs/ai-diff.h"
+#include "vcs/ai-issue-tracker.h"
 #include "vcs/ai-review.h"
 
 G_BEGIN_DECLS
@@ -354,4 +355,34 @@ void ai_forge_get_request_diff_async(
 	gpointer user_data
 );
 AiDiff *ai_forge_get_request_diff_finish(AiForge *self, GAsyncResult *result, GError **error);
+GList *ai_forge_list_issues(
+	AiForge *self,
+	const gchar *state,
+	GCancellable *cancellable,
+	GError **error
+);
+void ai_forge_list_issues_async(
+	AiForge *self,
+	const gchar *state,
+	GCancellable *cancellable,
+	GAsyncReadyCallback callback,
+	gpointer user_data
+);
+GList *ai_forge_list_issues_finish(AiForge *self, GAsyncResult *result, GError **error);
+
+AiIssue *ai_forge_get_issue(
+	AiForge *self,
+	guint number,
+	GCancellable *cancellable,
+	GError **error
+);
+void ai_forge_get_issue_async(
+	AiForge *self,
+	guint number,
+	GCancellable *cancellable,
+	GAsyncReadyCallback callback,
+	gpointer user_data
+);
+AiIssue *ai_forge_get_issue_finish(AiForge *self, GAsyncResult *result, GError **error);
+
 G_END_DECLS

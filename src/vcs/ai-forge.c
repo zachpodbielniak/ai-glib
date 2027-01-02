@@ -22,6 +22,7 @@
 
 #include "vcs/ai-forge.h"
 #include "vcs/ai-vcs-private.h"
+#include "vcs/ai-issue-private.h"
 
 #include "core/ai-json-util.h"
 
@@ -2030,6 +2031,146 @@ ai_forge_get_request_diff(AiForge *self, guint number, GCancellable *cancellable
 	return ai_diff_new_from_patch(data != NULL ? data : "", (gssize)length, error);
 }
 
+/* ---- issues -------------------------------------------------------------- */
+
+static AiIssue *
+read_issue(const Place *place, JsonObject *object)
+{
+	gboolean gitlab = place->kind == AI_FORGE_GITLAB;
+	gint64 number = ai_json_get_int(object, gitlab ? "iid" : "number", 0);
+	const gchar *state = ai_json_get_string(object, "state", "");
+	g_autofree gchar *key = NULL;
+	JsonArray *labels;
+	AiIssue *issue;
+	guint i;
+
+	/* GitHub lists pull requests among the issues. */
+	if (number <= 0 || number > G_MAXINT32 || ai_json_get_object(object, "pull_request") != NULL)
+		return NULL;
+	key = g_strdup_printf("%d", (gint)number);
+	issue = ai_issue_make(key, ai_json_get_string(object, "title", ""),
+	                      ai_json_get_string(object, gitlab ? "description" : "body", ""),
+	                      g_str_equal(state, "opened") ? "open" : state,
+	                      ai_json_get_string(object, gitlab ? "web_url" : "html_url", ""),
+	                      ai_json_get_string(ai_json_get_object(object, "assignee"), gitlab ? "username" : "login", NULL));
+	labels = ai_json_get_array(object, "labels");
+	for (i = 0; labels != NULL && i < json_array_get_length(labels); i++)
+	{
+		JsonNode *node = json_array_get_element(labels, i);
+
+		if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING)
+			ai_issue_add_label(issue, json_node_get_string(node));
+		else
+			ai_issue_add_label(issue, ai_json_get_string(ai_json_array_get_object(labels, i), "name", NULL));
+	}
+	return issue;
+}
+
+/**
+ * ai_forge_list_issues:
+ * @self: a forge
+ * @state: (nullable): open, closed or all; %NULL for open
+ * @cancellable: (nullable): cancellation
+ * @error: return location for an error
+ *
+ * The issues kept beside the code. For Jira, Linear and Bitbucket see
+ * #AiIssueTracker. Blocks.
+ *
+ * Returns: (transfer full) (element-type AiIssue) (nullable): the newest
+ *   hundred at most, without their comments
+ */
+GList *
+ai_forge_list_issues(AiForge *self, const gchar *state, GCancellable *cancellable, GError **error)
+{
+	static const gchar *const states[] = { "open", "closed", "all", NULL };
+	g_auto(Place) place = { 0 };
+	g_autoptr(JsonNode) answer = NULL;
+	g_autofree gchar *path = NULL;
+	JsonArray *array;
+	GList *list = NULL;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_FORGE(self), NULL);
+	if (state == NULL)
+		state = "open";
+	if (!g_strv_contains(states, state))
+	{
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "There is no state %s", state);
+		return NULL;
+	}
+	if (!find_place(self, &place, cancellable, error))
+		return NULL;
+	if (place.kind == AI_FORGE_GITLAB && g_str_equal(state, "open"))
+		state = "opened";
+	path = g_strdup_printf("issues?state=%s&%s=" PAGE, state,
+	                       place.kind == AI_FORGE_GITEA ? "type=issues&limit" : "per_page");
+	if (!request(&place, "GET", path, NULL, NULL, cancellable, &answer, NULL, error))
+		return NULL;
+	array = node_array(answer);
+	for (i = 0; array != NULL && i < json_array_get_length(array); i++)
+	{
+		AiIssue *issue = read_issue(&place, ai_json_array_get_object(array, i));
+
+		if (issue != NULL)
+			list = g_list_prepend(list, issue);
+	}
+	return g_list_reverse(list);
+}
+
+/**
+ * ai_forge_get_issue:
+ * @self: a forge
+ * @number: the issue's number
+ * @cancellable: (nullable): cancellation
+ * @error: return location for an error
+ *
+ * One issue with what people wrote under it. Blocks.
+ *
+ * Returns: (transfer full) (nullable): the issue
+ */
+AiIssue *
+ai_forge_get_issue(AiForge *self, guint number, GCancellable *cancellable, GError **error)
+{
+	g_auto(Place) place = { 0 };
+	g_autoptr(JsonNode) answer = NULL;
+	g_autoptr(JsonNode) notes = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *under = NULL;
+	AiIssue *issue;
+	GList *comments;
+	GList *l;
+
+	g_return_val_if_fail(AI_IS_FORGE(self), NULL);
+	if (!find_place(self, &place, cancellable, error))
+		return NULL;
+	path = g_strdup_printf("issues/%u", number);
+	if (!request(&place, "GET", path, NULL, NULL, cancellable, &answer, NULL, error))
+		return NULL;
+	issue = read_issue(&place, node_object(answer));
+	if (issue == NULL)
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "The answer is not an issue");
+		return NULL;
+	}
+	under = place.kind == AI_FORGE_GITLAB
+		? g_strdup_printf("issues/%u/notes?sort=asc&per_page=" PAGE, number)
+		: g_strdup_printf("issues/%u/comments?%s=" PAGE, number, place.kind == AI_FORGE_GITEA ? "limit" : "per_page");
+	if (!request(&place, "GET", under, NULL, NULL, cancellable, &notes, NULL, error))
+	{
+		g_object_unref(issue);
+		return NULL;
+	}
+	comments = g_list_reverse(add_comments(NULL, &place, node_array(notes)));
+	for (l = comments; l != NULL; l = l->next)
+	{
+		AiForgeNote *note = l->data;
+
+		ai_issue_add_comment(issue, note->author, note->body, note->created);
+	}
+	g_list_free_full(comments, g_object_unref);
+	return issue;
+}
+
 /* ================================================================
  * Async
  * ================================================================ */
@@ -2691,4 +2832,109 @@ AiDiff *
 ai_forge_get_request_diff_finish(AiForge *self, GAsyncResult *result, GError **error)
 {
 	return ai_vcs_run_finish(self, ai_forge_get_request_diff_async, result, error);
+}
+
+static gpointer
+do_list_issues(gpointer source, gpointer data, GCancellable *cancellable, GError **error)
+{
+	ForgeJob *job = data;
+	GError *local = NULL;
+	GList *list = ai_forge_list_issues(source, job->text[0], cancellable, &local);
+
+	if (local != NULL)
+	{
+		g_propagate_error(error, local);
+		return NULL;
+	}
+	return ai_vcs_list_new(list);
+}
+
+/**
+ * ai_forge_list_issues_async:
+ * @self: a forge
+ * @state: (nullable): open, closed or all
+ * @cancellable: (nullable): cancellation
+ * @callback: (scope async): called when done
+ * @user_data: data for @callback
+ *
+ * ai_forge_list_issues() on a worker.
+ */
+void
+ai_forge_list_issues_async(
+	AiForge *self,
+	const gchar *state,
+	GCancellable *cancellable,
+	GAsyncReadyCallback callback,
+	gpointer user_data
+){
+	ForgeJob *job;
+
+	g_return_if_fail(AI_IS_FORGE(self));
+	job = g_new0(ForgeJob, 1);
+	job->text[0] = g_strdup(state);
+	ai_vcs_run_async(self, ai_forge_list_issues_async, do_list_issues, job, forgejob_free, ai_vcs_list_free_objects, cancellable,
+	                 callback, user_data);
+}
+
+/**
+ * ai_forge_list_issues_finish:
+ * @self: a forge
+ * @result: the result
+ * @error: return location for an error
+ *
+ * Returns: (transfer full) (element-type AiIssue) (nullable): them
+ */
+GList *
+ai_forge_list_issues_finish(AiForge *self, GAsyncResult *result, GError **error)
+{
+	return ai_vcs_list_steal(ai_vcs_run_finish(self, ai_forge_list_issues_async, result, error));
+}
+
+static gpointer
+do_get_issue(gpointer source, gpointer data, GCancellable *cancellable, GError **error)
+{
+	ForgeJob *job = data;
+
+	return ai_forge_get_issue(source, job->number[0], cancellable, error);
+}
+
+/**
+ * ai_forge_get_issue_async:
+ * @self: a forge
+ * @number: the issue's number
+ * @cancellable: (nullable): cancellation
+ * @callback: (scope async): called when done
+ * @user_data: data for @callback
+ *
+ * ai_forge_get_issue() on a worker.
+ */
+void
+ai_forge_get_issue_async(
+	AiForge *self,
+	guint number,
+	GCancellable *cancellable,
+	GAsyncReadyCallback callback,
+	gpointer user_data
+){
+	ForgeJob *job;
+
+	g_return_if_fail(AI_IS_FORGE(self));
+	job = g_new0(ForgeJob, 1);
+	job->number[0] = number;
+	ai_vcs_run_async(self, ai_forge_get_issue_async, do_get_issue, job, forgejob_free, g_object_unref, cancellable,
+	                 callback, user_data);
+}
+
+/**
+ * ai_forge_get_issue_finish:
+ * @self: a forge
+ * @result: the result
+ * @error: return location for an error
+ *
+ * Returns: (transfer full) (nullable): the issue
+ */
+AiIssue *
+ai_forge_get_issue_finish(AiForge *self, GAsyncResult *result, GError **error)
+{
+	return ai_vcs_run_finish(self, ai_forge_get_issue_async, result, error);
 }

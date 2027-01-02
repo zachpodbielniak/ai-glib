@@ -196,6 +196,7 @@
 #include "vcs/ai-worktree-isolation.h"
 #include "vcs/ai-project-file.h"
 #include "vcs/ai-forge.h"
+#include "vcs/ai-git-changes.h"
 #include "vcs/ai-issue-tracker.h"
 #include "vcs/ai-jira-tracker.h"
 #include "vcs/ai-linear-tracker.h"
