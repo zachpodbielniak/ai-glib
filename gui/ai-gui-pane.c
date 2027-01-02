@@ -14,6 +14,8 @@
 #include "ai-gui-pane.h"
 #include "ai-gui-panel.h"
 
+gpointer ai_gui_waiting_get_default(void) __attribute__((weak));
+
 /* How often what is being typed is written down. */
 #define PANE_DRAFT_SECONDS (2)
 /* Opening is usually quicker than a page that says so. */
@@ -41,6 +43,7 @@ struct _AiGuiPane
 	GtkWidget *reading;        /* in place of the composer */
 	GtkWidget *reading_text;
 	GtkWidget *take_over;
+	GtkWidget *cards;          /* what it waits for, or NULL in a build without */
 	GtkWidget *strip;
 	GtkWidget *strip_title;
 	GtkWidget *stack;
@@ -264,6 +267,12 @@ sync_read_only(AiGuiPane *self)
 	gtk_label_set_text(GTK_LABEL(self->reading_text), reason != NULL ? reason : "");
 	gtk_widget_set_visible(self->reading, reason != NULL);
 	gtk_widget_set_visible(self->composer, reason == NULL);
+	if (self->cards != NULL)
+	{
+		/* the composer has its own, and is not there now */
+		ai_gui_interaction_dock_set_owner(self->cards, reason != NULL ? G_OBJECT(self->session) : NULL);
+		gtk_widget_set_visible(self->cards, reason != NULL);
+	}
 	gtk_widget_set_visible(self->take_over, self->session != NULL && ai_gui_session_can_take_over(self->session));
 }
 
@@ -564,6 +573,13 @@ ai_gui_pane_new(AiGuiWindow *window, AiGuiHub *hub)
 	self->composer = ai_gui_composer_new();
 	gtk_widget_add_css_class(self->composer, "ai-pane-composer");
 	gtk_box_append(GTK_BOX(chat_page), self->composer);
+	if (ai_gui_interaction_dock_new != NULL && ai_gui_waiting_get_default != NULL)
+	{
+		self->cards = ai_gui_interaction_dock_new(ai_gui_waiting_get_default());
+		gtk_widget_add_css_class(self->cards, "ai-pane-composer");
+		gtk_widget_set_visible(self->cards, FALSE);
+		gtk_box_append(GTK_BOX(chat_page), self->cards);
+	}
 	self->reading = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 	gtk_widget_add_css_class(self->reading, "ai-card");
 	gtk_widget_add_css_class(self->reading, "ai-pane-composer");
