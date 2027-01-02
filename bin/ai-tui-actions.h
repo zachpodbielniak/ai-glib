@@ -2169,7 +2169,8 @@ static const struct
 	const gchar *why;
 } NOT_HERE[] = {
 	{ "attach-window-capture", "a terminal cannot picture another window" },
-	{ "copy-prompt-link", "nothing opens such a link yet" }
+	{ "copy-prompt-link", "nothing opens such a link yet" },
+	{ "import-sessions", "ai-tui -p PROVIDER -c goes on with the latest one of a program" }
 };
 
 /*

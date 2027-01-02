@@ -48,6 +48,7 @@ extern const AiGuiPanelClass ai_gui_panel_usage;
 extern const AiGuiPanelClass ai_gui_panel_context;
 extern const AiGuiPanelClass ai_gui_panel_schedules;
 extern const AiGuiPanelClass ai_gui_panel_threads;
+extern const AiGuiPanelClass ai_gui_panel_import;
 extern const AiGuiPanelClass ai_gui_panel_loops;
 extern const AiGuiPanelClass ai_gui_panel_mcp;
 extern const AiGuiPanelClass ai_gui_panel_approvals;

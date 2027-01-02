@@ -866,6 +866,52 @@ ai_gui_window_new_session(AiGuiWindow *self, const gchar *directory, const gchar
 	return session;
 }
 
+AiGuiSession *
+ai_gui_window_find_native(AiGuiWindow *self, const gchar *provider, const gchar *native_id)
+{
+	AiGuiSessionStore *store;
+	guint i;
+
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), NULL);
+
+	store = ai_gui_hub_get_store(self->hub);
+	for (i = 0; native_id != NULL && i < ai_gui_session_store_get_n_sessions(store); i++)
+	{
+		AiGuiSession *session = ai_gui_session_store_get(store, i);
+
+		if (g_strcmp0(ai_gui_session_get_field(session, "native-session-id"), native_id) == 0 &&
+			g_strcmp0(ai_gui_session_get_provider_id(session), provider) == 0)
+			return session;
+	}
+	return NULL;
+}
+
+void
+ai_gui_window_adopt_thread(AiGuiWindow *self, AiThread *thread, gboolean show)
+{
+	g_autoptr(AiGuiOptions) options = NULL;
+	g_autoptr(AiGuiSession) session = NULL;
+
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+	g_return_if_fail(AI_IS_THREAD(thread));
+
+	options = ai_gui_options_new_conversation(ai_gui_hub_get_options(self->hub));
+	ai_thread_mark_seen(thread, g_get_real_time());
+	session = ai_gui_session_new_for_thread(thread, options);
+	ai_gui_session_store_add(ai_gui_hub_get_store(self->hub), session);
+	ai_gui_session_store_save(ai_gui_hub_get_store(self->hub), session);
+	if (show)
+		ai_gui_window_show_session(self, session, TRUE);
+}
+
+void
+ai_gui_window_go_to_session(AiGuiWindow *self, AiGuiSession *session)
+{
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+
+	ai_gui_window_show_session(self, session, TRUE);
+}
+
 void
 ai_gui_window_focus_pane(AiGuiWindow *self, AiGuiPane *pane)
 {

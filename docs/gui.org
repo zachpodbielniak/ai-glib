@@ -60,6 +60,8 @@ These are ai-gui's own, in every profile: =C-M-f= filter the list, =F11=, =S-F11
 *** Where they are
 Conversations are =AiThreadStore= records under =$XDG_STATE_HOME/ai-glib/threads=, the same that ai-tui and =ai thread= have: one list, one search, one history; see [[file:store.org][the store]]. What an older ai-gui kept in =$XDG_DATA_HOME/ai-glib/gui/sessions= is taken over at the first start and left as it is. What is being typed, queued messages and stashes are kept as well, and are there after a crash. A new conversation that has nothing in it is not kept.
 
+=import-sessions= (/Sessions of other programs/ in the menu) lists what Claude Code, Codex, Grok Build, OpenCode, Cursor and Antigravity keep of this project, or of every one with =a=, and shows the end of each. =i= makes a conversation of it, or of several that are marked; with the same program it goes on in its own session, with another one on what was said. Their files are only read. See [[file:native-session.org][native sessions]].
+
 A row in the list is a record and nothing else. The session is opened, with its provider, servers and agents, when it is shown, or at the start when it has a loop or a goal. =close-session= ends what runs for one and keeps the record.
 
 *** One program at a time

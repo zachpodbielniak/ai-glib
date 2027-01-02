@@ -2452,6 +2452,7 @@ ai_gui_window_build_menu(void)
 	menu_add(section, _("New session in a worktree…"), "new-session-worktree");
 	menu_add(section, _("Open a folder…"), "choose-folder");
 	menu_add(section, _("Fork this session"), "fork-session");
+	menu_add(section, _("Sessions of other programs…"), "import-sessions");
 	section = menu_next(menu, section);
 	menu_add(section, _("Split right…"), "split-right");
 	menu_add(section, _("Split below…"), "split-below");

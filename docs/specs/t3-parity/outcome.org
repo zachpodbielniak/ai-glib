@@ -51,7 +51,7 @@
 | 20 search in messages | done | =src/store/ai-thread-index.c= | =test-store-index=, =/tui/sessions/search= |
 | 21 saved queue | done | =ai_thread_set_queue()= | =/tui/turns/queue-kept=, =/ai-gui/session/round-trip= |
 | 22 history after a switch | partly: a wrapped program has no history tools | =history_search=, =history_read= | =test-conversation-context= |
-| 23 OpenCode, Cursor, Antigravity sessions | partly: read at a provider switch and with =ai-tui -c=; no client lists what there is to import | =src/core/ai-native-session.c= | =test-native-session=; constructed fixtures |
+| 23 OpenCode, Cursor, Antigravity sessions | done in ai-gui: a list with a preview, of this project or all; ai-tui goes on with the latest one (=-c=) | =src/core/ai-native-session.c=, =gui/ai-gui-panel-import.c= | =test-native-session=, =/gui/panels/import=; constructed fixtures |
 | 24 snooze, settle, archive | done | =src/store/ai-thread.c= | =/tui/sessions/lifecycle=, =/ai-gui/session/lifecycle= |
 
 ** Git and projects

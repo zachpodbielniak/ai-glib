@@ -74,6 +74,28 @@ ai_gui_window_close_panel(AiGuiWindow *self, GtkWidget *panel);
 void
 ai_gui_window_panel_changed(AiGuiWindow *self, GtkWidget *panel, const gchar *title);
 
+/* The conversation that goes on with a session of the program @provider. */
+AiGuiSession *
+ai_gui_window_find_native(
+	AiGuiWindow *self,
+	const gchar *provider,
+	const gchar *native_id
+);
+
+/* Into the list and the store; with @show it is opened as well. */
+void
+ai_gui_window_adopt_thread(
+	AiGuiWindow *self,
+	AiThread    *thread,
+	gboolean     show
+);
+
+void
+ai_gui_window_go_to_session(
+	AiGuiWindow  *self,
+	AiGuiSession *session
+);
+
 /* A new conversation in a worktree of its own, linked to @url and with
  * @draft in its box; the branch is named after @title. */
 void

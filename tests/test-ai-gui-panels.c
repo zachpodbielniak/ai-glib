@@ -990,6 +990,91 @@ test_trackers(void)
 }
 
 static void
+native_session(const gchar *directory, const gchar *id, const gchar *question, const gchar *answer)
+{
+	g_autofree gchar *name = g_strdup(directory);
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *file = g_strdup_printf("%s.jsonl", id);
+	g_autofree gchar *text = g_strdup_printf(
+		"{\"type\":\"user\",\"cwd\":\"%s\",\"sessionId\":\"%s\",\"timestamp\":\"2026-12-30T08:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"%s\"}}\n"
+		"{\"type\":\"assistant\",\"cwd\":\"%s\",\"sessionId\":\"%s\",\"timestamp\":\"2026-12-30T08:01:00Z\",\"message\":{\"role\":\"assistant\",\"content\":"
+		"[{\"type\":\"text\",\"text\":\"%s\"}]}}\n", directory, id, question, directory, id, answer);
+	gchar *p;
+
+	for (p = name; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p))
+			*p = '-';
+	folder = g_build_filename(g_get_home_dir(), ".claude", "projects", name, NULL);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
+	put(folder, file, text);
+}
+
+/* Another program's conversation: seen before it is taken, taken once, and
+ * left as it is over there. */
+static void
+test_import(void)
+{
+	Stage stage;
+	AiGuiSession *taken;
+	AiGuiSessionStore *store = ai_gui_hub_get_store(hub);
+	guint before = ai_gui_session_store_get_n_sessions(store);
+
+	native_session(project, "0aa1", "Why does the relay wait twice?", "Because `retry()` is called in **both** places.");
+	native_session("/srv/gone/harbour", "0bb2", "Rename the harbour module", "Done.");
+
+	stage_open(&stage, "import", NULL, 900, 640);
+	stage_wait(&stage, "1 session of this project");
+	stage_wait(&stage, "Why does the relay wait twice?");
+	stage_wait(&stage, "is called in both places");
+	picture(stage.window, "import.png");
+	stage_key(&stage, "a");
+	stage_wait(&stage, "2 sessions of every project");
+	stage_wait(&stage, "harbour");
+	stage_key(&stage, "a");
+	stage_wait(&stage, "1 session of this project");
+	stage_key(&stage, "i");
+	stage_wait(&stage, "here");
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, before + 1);
+	taken = ai_gui_window_find_native(window, "claude-code", "0aa1");
+	g_assert_nonnull(taken);
+	g_assert_cmpstr(ai_gui_session_get_title(taken), ==, "Why does the relay wait twice?");
+	g_assert_cmpstr(ai_gui_session_get_working_directory(taken), ==, project);
+	g_assert_cmpuint(ai_thread_get_n_messages(ai_gui_session_get_thread(taken)), ==, 2);
+	/* again: it goes there and makes no second one */
+	stage_key(&stage, "i");
+	turn(200);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, before + 1);
+	g_assert_true(ai_gui_window_get_session(window) == taken);
+
+	/* one whose folder has gone goes on here, with the words */
+	stage_key(&stage, "a");
+	stage_wait(&stage, "2 sessions of every project");
+	stage_key(&stage, "G");
+	stage_key(&stage, "g");
+	{
+		guint i;
+
+		for (i = 0; i < ai_gui_kit_get_n_rows(AI_GUI_KIT(stage.panel)); i++)
+		{
+			AiGuiRow *row = ai_gui_kit_get_row(AI_GUI_KIT(stage.panel), i);
+
+			if (strstr(row->title, "harbour") != NULL)
+				g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), row->id));
+		}
+	}
+	stage_key(&stage, "i");
+	{
+		guint i;
+
+		for (i = 0; i < 200 && ai_gui_session_store_get_n_sessions(store) != before + 2; i++)
+			turn(25);
+	}
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, before + 2);
+	g_assert_null(ai_gui_window_find_native(window, "claude-code", "0bb2"));
+	stage_close(&stage);
+}
+
+static void
 test_agent_message(void)
 {
 	Stage stage;
@@ -1417,6 +1502,7 @@ main(int argc, char **argv)
 	g_test_add_func("/gui/panels/large-diff", test_large_diff);
 	g_test_add_func("/gui/panels/agent-message", test_agent_message);
 	g_test_add_func("/gui/panels/trackers", test_trackers);
+	g_test_add_func("/gui/panels/import", test_import);
 	if (listing)
 		return g_test_run();
 	g_assert_true(gtk_init_check());

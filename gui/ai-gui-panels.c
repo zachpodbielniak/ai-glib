@@ -31,6 +31,7 @@ static const AiGuiPanelClass * const PANELS[] = {
 	&ai_gui_panel_loops,
 	&ai_gui_panel_schedules,
 	&ai_gui_panel_threads,
+	&ai_gui_panel_import,
 	&ai_gui_panel_mcp,
 	&ai_gui_panel_approvals,
 	&ai_gui_panel_providers,
@@ -80,6 +81,7 @@ static const struct
 	{ "schedules",        "schedules",   NULL },
 	{ "mcp-servers",      "mcp",         NULL },
 	{ "threads",          "threads",     NULL },
+	{ "import-sessions",  "import",      NULL },
 	{ "approvals",        "approvals",   NULL },
 	{ "providers",        "providers",   NULL }
 };
