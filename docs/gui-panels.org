@@ -71,7 +71,7 @@ Scripts come from the repository's =.ai-glib.yaml=. One runs after you have seen
 * Usage and context (=usage=, =context=)
 Usage has what is left in the account, what was used today and over 7, 30 or 90 days, a chart by day and bars by project. =c= switches between cost and tokens, =b= between models, providers and projects, =e= writes a CSV file, =i= reads what Claude Code and Codex wrote down by themselves. =≥= means that some of it has no known price. Point at a day, or use the arrow keys, for its numbers.
 
-Context shows what fills the window. =c= compacts, =u= takes that back until the next turn, =D= drops what was carried over from another provider, =w= goes on by itself when a usage limit is over.
+Context shows what fills the window. =c= compacts, =u= takes that back until the next turn (the preferences have when it happens by itself), =D= drops what was carried over from another provider, =w= goes on by itself when a usage limit is over.
 
 [[file:screenshots/gui-panel-usage-light-wide.png]]
 

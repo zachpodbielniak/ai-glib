@@ -478,6 +478,71 @@ test_checkpoints(Fixture *fixture, gconstpointer data)
 	g_assert_cmpuint(ai_thread_get_n_checkpoints(ai_gui_session_get_thread(session)), ==, 1);
 }
 
+/* What the configuration says of every conversation: how many checkpoints
+ * stay, when it is compacted, whether a next prompt is asked for. */
+static void
+test_configured(Fixture *fixture, gconstpointer data)
+{
+	g_autofree gchar *path = g_build_filename(g_get_user_config_dir(), "ai-glib", "config.yaml", NULL);
+	g_autofree gchar *parent = g_path_get_dirname(path);
+	g_autofree gchar *file = g_build_filename(fixture->cwd, "a.txt", NULL);
+	g_autoptr(AiGuiSession) session = NULL;
+	g_autoptr(AiCheckpointStore) store = NULL;
+	g_autoptr(GError) error = NULL;
+	gdouble compact_at = 0.0;
+	gboolean idle = FALSE;
+	gboolean suggest = TRUE;
+	guint i;
+	guint left = 0;
+	gboolean done = FALSE;
+
+	g_assert_true(g_file_set_contents(file, "0\n", -1, NULL));
+	run_git(fixture, "init -q");
+	run_git(fixture, "add a.txt");
+	run_git(fixture, "commit -qm first");
+	session = mock_session(fixture, NULL);
+	g_object_get(ai_gui_session_get_conversation(session), "suggest-prompts", &suggest, "compact-at", &compact_at, NULL);
+	g_assert_false(suggest);
+	g_assert_cmpfloat(compact_at, ==, 0.0);
+	ai_gui_session_close_async(session, 2000, flag_done, &done);
+	WAIT_FOR(done);
+	store = ai_checkpoint_store_new(fixture->cwd, ai_gui_session_get_id(session));
+	for (i = 1; i <= 5; i++)
+	{
+		g_autofree gchar *text = g_strdup_printf("%u\n", i);
+		g_autoptr(AiCheckpoint) made = NULL;
+
+		g_assert_true(g_file_set_contents(file, text, -1, NULL));
+		made = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, i, NULL, NULL, &error);
+		g_assert_no_error(error);
+	}
+
+	g_assert_cmpint(g_mkdir_with_parents(parent, 0700), ==, 0);
+	g_file_set_contents(path, "checkpoints:\n  keep: 2\ncontext:\n  compact-at: 0.8\n  compact-idle: true\ntext-generation:\n  suggest-prompts: true\n", -1, &error);
+	g_assert_no_error(error);
+	done = FALSE;
+	ai_gui_session_open_async(session, NULL, NULL, flag_done, &done);
+	WAIT_FOR(done);
+	g_object_get(ai_gui_session_get_conversation(session), "suggest-prompts", &suggest, "compact-at", &compact_at,
+	             "compact-idle", &idle, NULL);
+	g_assert_true(suggest);
+	g_assert_true(idle);
+	g_assert_cmpfloat_with_epsilon(compact_at, 0.8, 0.001);
+	for (i = 0; i < 500; i++)
+	{
+		GList *list = ai_checkpoint_store_list(store, NULL, NULL);
+
+		left = g_list_length(list);
+		g_list_free_full(list, g_object_unref);
+		if (left <= 2)
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(10000);
+	}
+	g_assert_cmpuint(left, ==, 2);
+	g_unlink(path);
+}
+
 /* Outside a repository there are none, and no line about it. */
 static void
 test_no_checkpoints(Fixture *fixture, gconstpointer data)
@@ -1318,6 +1383,7 @@ main(
 	ADD("session/lifecycle", test_lifecycle);
 	ADD("session/checkpoints", test_checkpoints);
 	ADD("session/no-checkpoints", test_no_checkpoints);
+	ADD("session/configured", test_configured);
 	ADD("session/fork", test_fork);
 	ADD("session/steer-falls-back", test_steer_falls_back);
 	ADD("session/keep-process", test_keep_process);

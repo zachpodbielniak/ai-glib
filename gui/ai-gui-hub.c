@@ -61,10 +61,6 @@ void ai_gui_waiting_watch(gpointer waiting, AiInteractive *source, GObject *owne
 static void
 on_open_changed(AiGuiSession *session, GParamSpec *pspec, gpointer user_data)
 {
-	AiGuiHub *self = user_data;
-
-	if (ai_gui_session_get_open(session))
-		g_object_set(ai_gui_session_get_conversation(session), "suggest-prompts", self->settings->suggest_prompts, NULL);
 	if (!ai_gui_session_get_open(session) || ai_gui_waiting_get_default == NULL || ai_gui_waiting_watch == NULL)
 		return;
 	/* before the first turn: that is when an agent is told it may ask */
@@ -264,12 +260,20 @@ on_config_read(GObject *source, GAsyncResult *result, gpointer user_data)
 {
 	g_autoptr(AiGuiHub) self = user_data;
 	g_autoptr(AiConfig) config = g_task_propagate_pointer(G_TASK(result), NULL);
+	guint i;
 
 	if (config == NULL || self->down)
 		return;
 	g_set_object(&self->config, config);
 	hub_configure_notifier(self);
 	hub_make_generator(self);
+	for (i = 0; i < ai_gui_session_store_get_n_sessions(self->store); i++)
+	{
+		AiGuiSession *session = ai_gui_session_store_get(self->store, i);
+
+		if (ai_gui_session_get_open(session))
+			ai_conversation_apply_config(ai_gui_session_get_conversation(session), config);
+	}
 	g_signal_emit(self, signals[SIGNAL_CONFIG_CHANGED], 0);
 }
 

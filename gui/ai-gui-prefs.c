@@ -423,6 +423,15 @@ on_max_tokens(GObject *row, GParamSpec *pspec, gpointer user_data)
 }
 
 static void
+on_compact_at(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+	g_autofree gchar *value = g_strdup_printf("%d.%02d", (gint)adw_spin_row_get_value(ADW_SPIN_ROW(row)) / 100,
+		(gint)adw_spin_row_get_value(ADW_SPIN_ROW(row)) % 100);
+
+	save(user_data, TRUE, "context.compact-at", value);
+}
+
+static void
 on_stream(GObject *row, GParamSpec *pspec, gpointer user_data)
 {
 	Prefs *prefs = user_data;
@@ -490,8 +499,6 @@ build_general(Prefs *prefs)
 
 	{
 		AiGuiSettings *settings = ai_gui_hub_get_settings(prefs->hub);
-		GtkWidget *row;
-
 		const gchar *busy_labels[] = { _("Waits for the end of it"), _("Goes into it"), _("Stops it"), NULL };
 		static const gchar *busy_values[] = { "queue", "steer", "interrupt", NULL };
 
@@ -499,11 +506,28 @@ build_general(Prefs *prefs)
 		config_combo(prefs, group, _("What is sent during a turn"),
 			_("With Enter; Alt+Enter does the other thing. Where the provider takes no words in the middle of a turn, they wait."),
 			"ui.while-busy", FALSE, busy_labels, busy_values, ai_config_get_while_busy(config, "ai-gui"));
-		row = switch_row(group, _("Suggest what to ask next"),
-			_("A request to the provider after every turn, which most of them charge for"), settings->suggest_prompts);
-		own_row(prefs, row, "notify::active", G_CALLBACK(on_own_switch), &settings->suggest_prompts);
 		device_row(prefs, group, _("Microphone"), FALSE, &settings->voice_input);
 		device_row(prefs, group, _("Loudspeaker"), TRUE, &settings->voice_output);
+	}
+
+	{
+		gdouble compact_at = ai_config_get_compact_at(config);
+		GtkWidget *row;
+
+		group = add_group(page, _("Long conversations"),
+			_("In config.yaml, for every ai-glib program. A compaction puts a summary in place of the older turns; it is a request, and is undone with \"compact undo\" until the next turn."));
+		row = spin_row(group, _("Compact before a turn when it is this full"), _("Percent of the context window; 0 is never"),
+			0, 100, 5, (gint)(compact_at * 100.0 + 0.5));
+		g_signal_connect(row, "notify::value", G_CALLBACK(on_compact_at), prefs);
+		config_switch(prefs, group, _("Compact one nobody goes on with"), _("Before the provider's prompt cache expires, which makes the next turn dearer"),
+			"context.compact-idle", TRUE, ai_config_get_compact_idle(config));
+
+		group = add_group(page, _("Checkpoints"),
+			_("The files as they were before and after every turn, in each git repository. In config.yaml, for every ai-glib program."));
+		config_spin(prefs, group, _("Keep at most"), _("For each conversation; 0 keeps all"), "checkpoints.keep", TRUE, 0, 1000000, 10,
+			(gint)ai_config_get_checkpoints_keep(config));
+		config_spin(prefs, group, _("For so many days"), _("0 keeps them for ever. The newest always stays, and what undoes the last restore."),
+			"checkpoints.keep-days", TRUE, 0, 36500, 1, (gint)ai_config_get_checkpoints_keep_days(config));
 	}
 
 	if (prefs->session != NULL)
@@ -1649,6 +1673,10 @@ build_writing(Prefs *prefs)
 	g_list_free_full(names, g_free);
 	config_entry(prefs, group, _("Model (empty for the provider's own)"), "text-generation.model", TRUE,
 		ai_config_get_text_generation_model(config));
+	group = add_group(page, _("After a turn"), NULL);
+	config_switch(prefs, group, _("Suggest what to ask next"),
+		_("In grey in the message box, until Tab takes it. A request to the provider of the conversation, or the one above, after every turn."),
+		"text-generation.suggest-prompts", TRUE, ai_config_get_suggest_prompts(config));
 	return page;
 }
 

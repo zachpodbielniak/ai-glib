@@ -2348,8 +2348,6 @@ apply_talking(AiGuiHub *hub, gpointer user_data)
 {
 	AiGuiWindow *self = user_data;
 	const AiGuiSettings *settings = ai_gui_hub_get_settings(hub);
-	AiGuiSessionStore *store = ai_gui_hub_get_store(hub);
-	guint i;
 
 	ai_gui_composer_set_while_busy(ai_config_get_while_busy(ai_gui_hub_get_config(hub), "ai-gui"));
 	ai_gui_voice_set_devices(settings->voice_input, settings->voice_output);
@@ -2358,13 +2356,6 @@ apply_talking(AiGuiHub *hub, gpointer user_data)
 	{
 		self->semantic_colours = settings->semantic_colours;
 		on_appearance_changed(self);
-	}
-	for (i = 0; i < ai_gui_session_store_get_n_sessions(store); i++)
-	{
-		AiGuiSession *session = ai_gui_session_store_get(store, i);
-
-		if (ai_gui_session_get_open(session))
-			g_object_set(ai_gui_session_get_conversation(session), "suggest-prompts", settings->suggest_prompts, NULL);
 	}
 }
 

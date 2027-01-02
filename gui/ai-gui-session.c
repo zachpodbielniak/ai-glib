@@ -1522,6 +1522,11 @@ session_configure(AiGuiSession *self, AiResourceRegistry *registry)
 		ai_conversation_set_approval_store(self->conversation, self->approvals,
 			ai_gui_session_get_project(self));
 	config = ai_config_new();
+	ai_conversation_apply_config(self->conversation, config);
+	/* On a worker; outside git it does nothing. */
+	if (self->checkpoints == NULL)
+		self->checkpoints = ai_checkpoint_store_new(self->working_directory, ai_thread_get_id(self->thread));
+	ai_checkpoint_store_tidy_async(self->checkpoints, config, self->open_cancellable, NULL, NULL);
 	session_start_mode(self, config);
 	session_start_agents(self, config);
 	session_start_mcp(self);

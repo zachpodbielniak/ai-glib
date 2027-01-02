@@ -71,7 +71,6 @@ typedef struct
 	gboolean  show_archived;
 	gboolean  keep_process;     /* a wrapped CLI stays between turns */
 	gboolean  semantic_colours; /* code in an answer, by a language server */
-	gboolean  suggest_prompts;  /* after a turn; a request each time */
 	gchar    *voice_input;      /* a device's name, or NULL for the usual one */
 	gchar    *voice_output;
 	gboolean  set_up;           /* the welcome page was finished or skipped */

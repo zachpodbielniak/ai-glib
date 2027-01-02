@@ -279,6 +279,19 @@ test_hub(Fixture *fixture, gconstpointer data)
 	/* and not for ai-tui */
 	g_assert_cmpstr(ai_config_get_keymap(ai_gui_hub_get_config(hub), "ai-tui"), !=, "doom");
 
+	/* what is said of every conversation reaches one that is open */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(AiGuiSession) session = ai_gui_session_new(options, "ollama", NULL, &error);
+		const gchar *suggest[] = { "text-generation.suggest-prompts=true", NULL };
+		gboolean on = FALSE;
+
+		g_assert_no_error(error);
+		ai_gui_session_store_add(ai_gui_hub_get_store(hub), session);
+		ai_gui_hub_save_settings_async(hub, TRUE, suggest, NULL, NULL);
+		WAIT_FOR((g_object_get(ai_gui_session_get_conversation(session), "suggest-prompts", &on, NULL), on));
+	}
+
 	ai_gui_hub_get_settings(hub)->zoom = 120;
 	ai_gui_hub_settings_changed(hub);
 	done = FALSE;

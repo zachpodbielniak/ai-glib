@@ -17,10 +17,10 @@
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
 | 1 live approvals and questions | done | =src/core/ai-interaction.c=, =src/providers/ai-claude-interact.c=; =bin/ai-tui-asks.h=, =gui/ai-gui-interaction.c= | =test-interactions=, =test-tui-asks=, =test-ai-gui-conversation=; scripted claude, codex and ACP agent |
-| 2 checkpoints and rewind | partly: neither client removes old checkpoints, nor those of a deleted session | =src/vcs/ai-checkpoint-store.c=; both clients around each turn | =test-vcs-checkpoint=, =/tui/turns/go-back=, =/ai-gui/session/checkpoints=; real git |
+| 2 checkpoints and rewind | done; old ones go by =checkpoints.keep= and =keep-days= | =src/vcs/ai-checkpoint-store.c=; both clients around each turn | =test-vcs-checkpoint=, =/tui/turns/go-back=, =/ai-gui/session/checkpoints=, =configured=; real git |
 | 3 usage-limit recovery | done | =src/harness/ai-limit-recovery.c=, =ai-loop-runner.c= | =test-limit-recovery=, =test-ai-loop-runner= |
 | 4 a worktree for each agent | done; ai-gui did not set it until this check | =src/vcs/ai-worktree-isolation.c= | =test-vcs-worktrees=, =/ai-gui/session/agents-have-places=, =/tui/turns/agents-have-places= |
-| 5 context meter and compaction | partly: compaction by itself (=compact-at=, =compact-idle=) is a property that no client or setting turns on | =src/view/ai-context-meter.c=, =ai-conversation-history.c= | =test-conversation-context=; mock provider |
+| 5 context meter and compaction | done; by itself with =context.compact-at= and =compact-idle=, off at first | =src/view/ai-context-meter.c=, =ai-conversation-history.c= | =test-conversation-context=; mock provider |
 | 6 events that wake a session | done; a watch started in a client ends with it, a schedule's does not | =src/automation/ai-watch.c=, =ai-webhooks.c=, =ai-notifier.c= | =test-automation-watch=, =-webhooks=, =-notifier=; stand-in =gh=, loopback, private bus |
 
 ** Agents
@@ -173,7 +173,6 @@ Each once, with the real program. What was read from a protocol's documentation 
 - A turn that is not streamed is in the ledger and not in the numbers on a session's card in ai-gui.
 
 ** Version control and forges
-- *Checkpoints are never removed by a client*: =ai_checkpoint_store_prune_async()= and =_delete_all_async()= are there and nobody calls them. They are objects and refs in the person's repository.
 - Submodules, empty directories, permissions of directories and hard links are not in a checkpoint. A file larger than 32 MiB that git does not track is named and not stored.
 - Staging is by file, not by hunk. There is no discard, no switching of branches, no pull.
 - A GitLab note cannot carry a commit, so a push between the check and the note is not noticed; approving and merging are checked by GitLab. GitLab's threads are shown as comments.

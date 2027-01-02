@@ -100,7 +100,6 @@ static const Setting SETTINGS[] = {
 	FIELD("show-archived",  BOOL, show_archived, 0, 0),
 	FIELD("keep-process",   BOOL, keep_process, 0, 0),
 	FIELD("semantic-colours", BOOL, semantic_colours, 0, 0),
-	FIELD("suggest-prompts", BOOL, suggest_prompts, 0, 0),
 	FIELD("voice-input",    TEXT, voice_input, 0, 0),
 	FIELD("voice-output",   TEXT, voice_output, 0, 0),
 	FIELD("set-up",         BOOL, set_up, 0, 0),
