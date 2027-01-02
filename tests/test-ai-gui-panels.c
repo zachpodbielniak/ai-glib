@@ -589,7 +589,9 @@ test_commit(void)
 		g_assert_nonnull(strstr(shown, "Push to origin retry-backoff?"));
 	}
 	press(&stage, "Cancel");
-	g_assert_nonnull(strstr(git_says("log", "--oneline", "@{push}..HEAD"), "Keep a name"));
+	g_clear_pointer(&still, g_free);
+	still = git_says("log", "--oneline", "@{push}..HEAD");
+	g_assert_nonnull(strstr(still, "Keep a name"));
 	stage_close(&stage);
 }
 
