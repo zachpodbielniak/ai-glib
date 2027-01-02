@@ -9,6 +9,8 @@
 
 #include "config.h"
 
+#include <string.h>
+
 #include "core/ai-interaction-private.h"
 #include "view/ai-interaction-desk.h"
 
@@ -184,12 +186,49 @@ on_desk_resolved(AiInteraction *interaction, gpointer user_data)
 	ai_interaction_invoke_internal(item->context, desk_settled, item, NULL);
 }
 
+/*
+ * The look-up found where the file, or the directory, really is.  The rule
+ * is made again with that in it, and a file that is a link to another
+ * place says so: the name alone would be read as the file it looks like.
+ */
+static void
+desk_say_where(DeskItem *item)
+{
+	AiInteraction *interaction = item->interaction;
+	const gchar *real = ai_interaction_real_internal(interaction);
+	const gchar *target = ai_interaction_get_target(interaction);
+	const gchar *cwd = ai_interaction_get_cwd(interaction);
+	g_autofree gchar *text = NULL;
+	const gchar *rest;
+
+	if (item->rule == NULL || real == NULL)
+		return;
+	g_object_unref(item->rule);
+	item->rule = ai_approval_rule_new_for_interaction(interaction, item->desk->project);
+	if (target == NULL || ai_interaction_get_command(interaction) != NULL)
+		return;
+
+	/* A link above the project, /home for one, is the same file. */
+	rest = cwd != NULL && g_str_has_prefix(target, cwd) && target[strlen(cwd)] == '/'
+		? target + strlen(cwd) : strrchr(target, '/');
+	if (rest == NULL || g_str_has_suffix(real, rest))
+		return;
+	text = g_strdup_printf("%s%sIt is a link to %s.",
+		ai_interaction_get_detail(interaction) != NULL
+			? ai_interaction_get_detail(interaction) : "",
+		ai_interaction_get_detail(interaction) != NULL ? "\n\n" : "",
+		*real != '\0' ? real : "nowhere");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DETAIL, text);
+}
+
 /* Nobody allowed it before: ask. */
 static void
 desk_present(DeskItem *item)
 {
 	AiInteractionDesk *desk = item->desk;
 	g_autoptr(AiInteraction) interaction = g_object_ref(item->interaction);
+
+	desk_say_where(item);
 
 	if (desk->front == NULL)
 	{
@@ -225,7 +264,10 @@ on_rule_looked_up(GObject *source, GAsyncResult *result, gpointer user_data)
 		/* Not read is not allowed: they are asked. */
 		g_debug("approvals: %s", error->message);
 
-	if (rule != NULL && desk->front != NULL)
+	/* Only as an answer it takes: an agent may offer no "once", and then
+	 * the person is asked rather than nobody. */
+	if (rule != NULL && desk->front != NULL &&
+	    ai_interaction_has_option(item->interaction, AI_INTERACTION_CHOICE_ALLOW_ONCE))
 	{
 		g_autofree gchar *what = ai_approval_rule_dup_description(rule);
 		g_autofree gchar *text = g_strdup_printf("Allowed before: %s", what);
