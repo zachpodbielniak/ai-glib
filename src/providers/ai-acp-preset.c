@@ -234,7 +234,7 @@ preset_alloc(const gchar *id, const gchar *name, AiAcpPresetSource source)
  *
  * Returns: (transfer full) (nullable): the preset, or %NULL on error
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiAcpPreset *
 ai_acp_preset_new(
@@ -271,7 +271,7 @@ ai_acp_preset_new(
  *
  * Returns: (transfer full): @self
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiAcpPreset *
 ai_acp_preset_ref(AiAcpPreset *self)
@@ -285,7 +285,7 @@ ai_acp_preset_ref(AiAcpPreset *self)
  * ai_acp_preset_unref:
  * @self: (transfer full): an #AiAcpPreset
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_acp_preset_unref(AiAcpPreset *self)
@@ -301,7 +301,7 @@ ai_acp_preset_unref(AiAcpPreset *self)
  *
  * Returns: (transfer none): the provider name
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_id(const AiAcpPreset *self)
@@ -316,7 +316,7 @@ ai_acp_preset_get_id(const AiAcpPreset *self)
  *
  * Returns: (transfer none): the name to show
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_name(const AiAcpPreset *self)
@@ -331,7 +331,7 @@ ai_acp_preset_get_name(const AiAcpPreset *self)
  *
  * Returns: (transfer none) (nullable): what the registry says it is
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_description(const AiAcpPreset *self)
@@ -347,7 +347,7 @@ ai_acp_preset_get_description(const AiAcpPreset *self)
  * Returns: (transfer none) (array zero-terminated=1): the command line,
  *   without a model or an effort; see ai_acp_preset_dup_argv()
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar * const *
 ai_acp_preset_get_argv(const AiAcpPreset *self)
@@ -363,7 +363,7 @@ ai_acp_preset_get_argv(const AiAcpPreset *self)
  * Returns: (transfer none) (array zero-terminated=1) (nullable): the
  *   variables the agent needs, as `NAME=value`
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar * const *
 ai_acp_preset_get_environment(const AiAcpPreset *self)
@@ -378,7 +378,7 @@ ai_acp_preset_get_environment(const AiAcpPreset *self)
  *
  * Returns: (transfer none) (nullable): how a person signs in, as sentences
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_auth_hint(const AiAcpPreset *self)
@@ -394,7 +394,7 @@ ai_acp_preset_get_auth_hint(const AiAcpPreset *self)
  * Returns: (transfer none) (nullable): the command a person runs to sign in.
  *   ai-glib never runs it.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_auth_command(const AiAcpPreset *self)
@@ -409,7 +409,7 @@ ai_acp_preset_get_auth_command(const AiAcpPreset *self)
  *
  * Returns: (transfer none) (nullable): the page that documents the agent
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_docs_url(const AiAcpPreset *self)
@@ -428,7 +428,7 @@ ai_acp_preset_get_docs_url(const AiAcpPreset *self)
  *
  * Returns: (transfer none) (nullable): a sentence or a command
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_install_hint(const AiAcpPreset *self)
@@ -444,7 +444,7 @@ ai_acp_preset_get_install_hint(const AiAcpPreset *self)
  * Returns: (transfer none) (nullable): what is unusual about it, as
  *   sentences
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_quirks(const AiAcpPreset *self)
@@ -459,7 +459,7 @@ ai_acp_preset_get_quirks(const AiAcpPreset *self)
  *
  * Returns: (transfer none) (nullable): the version the registry lists
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_version(const AiAcpPreset *self)
@@ -475,7 +475,7 @@ ai_acp_preset_get_version(const AiAcpPreset *self)
  * Returns: (transfer none) (nullable): the licence the registry lists.
  *   Many of these agents are proprietary.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_acp_preset_get_license(const AiAcpPreset *self)
@@ -490,7 +490,7 @@ ai_acp_preset_get_license(const AiAcpPreset *self)
  *
  * Returns: where the preset came from
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiAcpPresetSource
 ai_acp_preset_get_source(const AiAcpPreset *self)
@@ -505,7 +505,7 @@ ai_acp_preset_get_source(const AiAcpPreset *self)
  *
  * Returns: whether the command line can name a model
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_acp_preset_takes_model(const AiAcpPreset *self)
@@ -520,7 +520,7 @@ ai_acp_preset_takes_model(const AiAcpPreset *self)
  *
  * Returns: whether the command line can name a reasoning effort
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_acp_preset_takes_effort(const AiAcpPreset *self)
@@ -540,7 +540,7 @@ ai_acp_preset_takes_effort(const AiAcpPreset *self)
  *
  * Returns: (transfer full) (array zero-terminated=1): the command line
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_acp_preset_dup_argv(
@@ -585,7 +585,7 @@ ai_acp_preset_dup_argv(
  *
  * Returns: (transfer full): a new #AiAcpClient
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiAcpClient *
 ai_acp_preset_create_client(
@@ -696,7 +696,7 @@ copy_preset(gconstpointer preset, gpointer data)
  *
  * Returns: (transfer full) (element-type AiAcpPreset): the presets
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_acp_presets_list(void)
@@ -720,7 +720,7 @@ ai_acp_presets_list(void)
  * Returns: (transfer full) (nullable): the preset, or %NULL when nothing
  *   has that name
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiAcpPreset *
 ai_acp_presets_lookup(const gchar *name)
@@ -766,7 +766,7 @@ is_provider_name(const gchar *name)
  *
  * Returns: %TRUE when it was registered
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_acp_presets_register(AiAcpPreset *preset, GError **error)
@@ -809,7 +809,7 @@ ai_acp_presets_register(AiAcpPreset *preset, GError **error)
  *
  * Returns: %TRUE when there was one
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_acp_presets_unregister(const gchar *id)
@@ -1071,7 +1071,7 @@ free_presets(gpointer data)
  *   presets in the registry's order, or %NULL on error (an empty registry
  *   is %NULL with no error set)
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_acp_registry_parse(const gchar *json, gssize length, GError **error)
@@ -1212,7 +1212,7 @@ load_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
  * Reads a registry document from a file, on a worker thread.  See
  * ai_acp_registry_parse().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_acp_registry_load_async(
@@ -1239,7 +1239,7 @@ ai_acp_registry_load_async(
  * Returns: (transfer full) (element-type AiAcpPreset) (nullable): the
  *   presets; see ai_acp_registry_parse()
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_acp_registry_load_finish(GAsyncResult *result, GError **error)
@@ -1291,7 +1291,7 @@ fetch_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancella
  * a person asks for the list; nothing in ai-glib calls it by itself.  See
  * ai_acp_registry_parse().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_acp_registry_fetch_async(
@@ -1318,7 +1318,7 @@ ai_acp_registry_fetch_async(
  * Returns: (transfer full) (element-type AiAcpPreset) (nullable): the
  *   presets; see ai_acp_registry_parse()
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_acp_registry_fetch_finish(GAsyncResult *result, GError **error)
@@ -1529,7 +1529,7 @@ kept_write(GList *presets, GError **error)
  *
  * Returns: %FALSE when there is a file and it cannot be read
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_acp_presets_load_kept(GError **error)
@@ -1589,7 +1589,7 @@ kept_change(const gchar *id, AiAcpPreset *preset, GError **error)
  *
  * Returns: whether it is registered and written
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_acp_presets_keep(AiAcpPreset *preset, GError **error)
@@ -1608,7 +1608,7 @@ ai_acp_presets_keep(AiAcpPreset *preset, GError **error)
  *
  * Returns: whether it is not in the file any more
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_acp_presets_forget(const gchar *id, GError **error)

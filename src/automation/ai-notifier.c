@@ -518,7 +518,7 @@ ai_notifier_set_command(AiNotifier *self, const gchar *command, GError **error)
  * ai_notifier_set_command() with the words already apart, as
  * `notifications.command` in the configuration has them.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_notifier_set_command_argv(AiNotifier *self, const gchar *const *argv)
@@ -538,7 +538,7 @@ ai_notifier_set_command_argv(AiNotifier *self, const gchar *const *argv)
  * terminal to show them on is the caller's to know; see :desktop and
  * :terminal.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_notifier_configure(AiNotifier *self, AiConfig *config)

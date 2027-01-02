@@ -142,7 +142,7 @@ struct _AiGitChanges
  * The files of a worktree that differ from its last commit, which of them
  * are staged, and staging them.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 G_DEFINE_TYPE(AiGitChanges, ai_git_changes, G_TYPE_OBJECT)
 
@@ -404,7 +404,7 @@ discard_run(AiVcsRepo *repo, GPtrArray *argv, guint words, GCancellable *cancell
  *
  * Returns: (transfer full) (nullable): the checkpoint that has them
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiCheckpoint *
 ai_git_changes_discard(AiGitChanges *self, GList *changes, const gchar *session, GCancellable *cancellable, GError **error)
@@ -715,7 +715,7 @@ do_discard(gpointer source, gpointer data, GCancellable *cancellable, GError **e
  *
  * ai_git_changes_discard() on a worker.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_git_changes_discard_async(
@@ -746,7 +746,7 @@ ai_git_changes_discard_async(
  *
  * Returns: (transfer full) (nullable): the checkpoint that has what is gone
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiCheckpoint *
 ai_git_changes_discard_finish(AiGitChanges *self, GAsyncResult *result, GError **error)

@@ -252,7 +252,7 @@ ai_minibuffer_state_get_type(void)
  *
  * Returns: (transfer full): a candidate
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiCandidate *
 ai_candidate_new(
@@ -278,7 +278,7 @@ ai_candidate_new(
  *
  * Returns: (transfer full): a copy
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiCandidate *
 ai_candidate_copy(const AiCandidate *self)
@@ -296,7 +296,7 @@ ai_candidate_copy(const AiCandidate *self)
  * ai_candidate_free:
  * @self: (nullable): an #AiCandidate
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_candidate_free(AiCandidate *self)
@@ -317,7 +317,7 @@ ai_candidate_free(AiCandidate *self)
  *
  * Returns: what it stands for
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiCandidateKind
 ai_candidate_get_kind(const AiCandidate *self)
@@ -332,7 +332,7 @@ ai_candidate_get_kind(const AiCandidate *self)
  *
  * Returns: the label
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_candidate_get_label(const AiCandidate *self)
@@ -347,7 +347,7 @@ ai_candidate_get_label(const AiCandidate *self)
  *
  * Returns: (nullable): the detail
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_candidate_get_detail(const AiCandidate *self)
@@ -362,7 +362,7 @@ ai_candidate_get_detail(const AiCandidate *self)
  *
  * Returns: the value it answers with
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_candidate_get_value(const AiCandidate *self)
@@ -381,7 +381,7 @@ ai_candidate_get_value(const AiCandidate *self)
  * A frontend that can draw pictures shows it small; the others show the
  * label alone, or a glyph by the candidate's kind.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_candidate_set_icon(
@@ -407,7 +407,7 @@ ai_candidate_set_icon(
  *
  * Returns: (nullable): its picture, or %NULL
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_candidate_get_icon(const AiCandidate *self)
@@ -426,7 +426,7 @@ ai_candidate_get_icon(const AiCandidate *self)
  * something exists and why it is off is worth more than not finding it.
  * Choosing it says @reason and leaves the prompt open.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_candidate_set_disabled_reason(
@@ -446,7 +446,7 @@ ai_candidate_set_disabled_reason(
  *
  * Returns: (nullable): why it cannot be chosen now, or %NULL when it can
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_candidate_get_disabled_reason(const AiCandidate *self)
@@ -692,7 +692,7 @@ ai_minibuffer_class_init(AiMinibufferClass *klass)
 	 * follow are listed (`ui.which-key-delay`); the keys typed so far show
 	 * at once. 0, the default, lists them at once too.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_WHICH_KEY_DELAY] = g_param_spec_uint(
 		"which-key-delay", "Which-key delay", "Milliseconds before the keys that may follow are listed",
@@ -706,7 +706,7 @@ ai_minibuffer_class_init(AiMinibufferClass *klass)
 	 *
 	 * Anything shown changed: draw it again from the getters.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                       0, NULL, NULL, NULL, G_TYPE_NONE, 0);
@@ -720,7 +720,7 @@ ai_minibuffer_class_init(AiMinibufferClass *klass)
 	 * up elsewhere starts here and answers with
 	 * ai_minibuffer_set_candidates().
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_INPUT_CHANGED] = g_signal_new("input-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                             0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
@@ -733,7 +733,7 @@ ai_minibuffer_class_init(AiMinibufferClass *klass)
 	 *
 	 * Another candidate is selected.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_SELECTION_CHANGED] = g_signal_new("selection-changed", G_TYPE_FROM_CLASS(klass),
 	                                                 G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
@@ -757,7 +757,7 @@ ai_minibuffer_init(AiMinibuffer *self)
  *
  * Returns: (transfer full): an empty minibuffer (one per window)
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiMinibuffer *
 ai_minibuffer_new(void)
@@ -1098,7 +1098,7 @@ history_move(
  * Returns: (transfer full) (element-type utf8): what was answered to the
  *   prompts of that name, the newest first
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_minibuffer_dup_history(
@@ -1125,7 +1125,7 @@ ai_minibuffer_dup_history(
  *
  * Puts back a history saved with ai_minibuffer_dup_history().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_history(
@@ -1167,7 +1167,7 @@ compare_names(
  * Returns: (transfer full) (array zero-terminated=1): the prompt names
  *   that have a history, to save them all
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_minibuffer_list_histories(AiMinibuffer *self)
@@ -1257,7 +1257,7 @@ take_candidates(
  * ai_minibuffer_set_action_func(), ai_minibuffer_set_note(),
  * ai_minibuffer_select().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_read(
@@ -1299,7 +1299,7 @@ ai_minibuffer_read(
  * with nothing typed brings the last search back. The caller says how far
  * it is with ai_minibuffer_set_note() ("3 of 17").
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_read_search(
@@ -1329,7 +1329,7 @@ ai_minibuffer_read_search(
  * Says who searches. When the prompt started with something typed, @func
  * is called for that at once.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_search_func(
@@ -1355,7 +1355,7 @@ ai_minibuffer_set_search_func(
  *
  * Has the open prompt's candidates computed again on every key.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_completer(
@@ -1400,7 +1400,7 @@ refresh_keeping_selection(AiMinibuffer *self)
  * candidate the user moved to stays selected while it is still there.
  * Does nothing without an open prompt.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_candidates(
@@ -1438,7 +1438,7 @@ ai_minibuffer_set_candidates(
  * candidate the user moved to stays selected while it is still there.
  * Does nothing without an open prompt.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_refresh(AiMinibuffer *self)
@@ -1461,7 +1461,7 @@ ai_minibuffer_refresh(AiMinibuffer *self)
  * older sessions too): RET on one calls @func, and the prompt stays open
  * with the typed words. Forgotten when the prompt closes.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_action_func(
@@ -1489,7 +1489,7 @@ ai_minibuffer_set_action_func(
  * cancelled after a preview, @func is called with %NULL: put things back.
  * When it is answered it is not; the answer says what to do.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_preview_func(
@@ -1514,7 +1514,7 @@ ai_minibuffer_set_preview_func(
  * ai_minibuffer_dup_answers() in the prompt's callback, whose value is
  * the first one.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_multiple(
@@ -1536,7 +1536,7 @@ ai_minibuffer_set_multiple(
  *
  * Returns: whether the open prompt takes several answers
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_minibuffer_get_multiple(AiMinibuffer *self)
@@ -1570,7 +1570,7 @@ marked_index(
  *
  * Returns: whether the @index'th match is marked
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_minibuffer_is_marked(
@@ -1587,7 +1587,7 @@ ai_minibuffer_is_marked(
  *
  * Returns: how many candidates are marked, those not matching now included
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_minibuffer_get_n_marked(AiMinibuffer *self)
@@ -1623,7 +1623,7 @@ toggle_mark(
  * Marks or unmarks a match, as C-SPC on it would: a Ctrl+click on its
  * row. Does nothing in a prompt that takes one answer.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_toggle_mark(
@@ -1648,7 +1648,7 @@ ai_minibuffer_toggle_mark(
  * Returns: (transfer full) (element-type AiCandidate): the candidates;
  *   %NULL when the prompt was cancelled, or answered with the input
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_minibuffer_dup_answers(AiMinibuffer *self)
@@ -1671,7 +1671,7 @@ ai_minibuffer_dup_answers(AiMinibuffer *self)
  * help (a command line, a new branch's name): RET takes the input, unless
  * the user moved to a candidate. TAB completes as ever.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_prefer_input(
@@ -1692,7 +1692,7 @@ ai_minibuffer_set_prefer_input(
  * back a search reached, "3 of 17"). It shows until the prompt closes or
  * the note is replaced.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_note(
@@ -1713,7 +1713,7 @@ ai_minibuffer_set_note(
  *
  * Returns: (nullable): the open prompt's note (plain text)
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_minibuffer_get_note(AiMinibuffer *self)
@@ -1729,7 +1729,7 @@ ai_minibuffer_get_note(AiMinibuffer *self)
  * Returns: %TRUE when what is typed only narrows the list down; %FALSE
  *   when it can be the answer, and without a prompt
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_minibuffer_get_require_match(AiMinibuffer *self)
@@ -1801,7 +1801,7 @@ finish(
  *
  * Returns: whether there is such a candidate
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_minibuffer_select(
@@ -1822,7 +1822,7 @@ ai_minibuffer_select(
  *
  * Closes an open prompt without an answer (its callback gets %NULL).
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_cancel(AiMinibuffer *self)
@@ -1903,7 +1903,7 @@ insert(
  *
  * Types text into the open prompt, as a paste does.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_insert(
@@ -2033,7 +2033,7 @@ accept(AiMinibuffer *self)
  *
  * Chooses a match as RET on it would: a click on its row.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_choose(
@@ -2140,7 +2140,7 @@ move_key(
  * Returns: whether the key was the minibuffer's: every key is while a
  *   prompt is open, except C-y (the frontend pastes); none otherwise
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_minibuffer_handle_key(
@@ -2228,7 +2228,7 @@ on_echo_timeout(gpointer user_data)
  * #AiMinibuffer:which-key-delay. Once they show, the next key's list
  * follows without a delay.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_echo(
@@ -2264,7 +2264,7 @@ ai_minibuffer_echo(
  *
  * Returns: #AiMinibuffer:which-key-delay
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_minibuffer_get_which_key_delay(AiMinibuffer *self)
@@ -2280,7 +2280,7 @@ ai_minibuffer_get_which_key_delay(AiMinibuffer *self)
  *
  * Sets #AiMinibuffer:which-key-delay.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_which_key_delay(
@@ -2300,7 +2300,7 @@ ai_minibuffer_set_which_key_delay(
  * keys; "RET", "C-g" and "C-j" for the others. Every key works either way.
  * #AiActions sets it from the profile of its keymap.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_set_plain_keys(
@@ -2333,7 +2333,7 @@ on_message_timeout(gpointer user_data)
  * second C-g dismisses the message, as the user does not want to wait it
  * out.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_message(
@@ -2362,7 +2362,7 @@ ai_minibuffer_message(
  *
  * Returns: what to show: a prompt, else the echo area, else a message
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiMinibufferState
 ai_minibuffer_get_state(AiMinibuffer *self)
@@ -2383,7 +2383,7 @@ ai_minibuffer_get_state(AiMinibuffer *self)
  *
  * Returns: (nullable): the open prompt's name
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_minibuffer_get_name(AiMinibuffer *self)
@@ -2398,7 +2398,7 @@ ai_minibuffer_get_name(AiMinibuffer *self)
  *
  * Returns: (nullable): the open prompt's question
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_minibuffer_get_prompt(AiMinibuffer *self)
@@ -2413,7 +2413,7 @@ ai_minibuffer_get_prompt(AiMinibuffer *self)
  *
  * Returns: what is typed
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_minibuffer_get_input(AiMinibuffer *self)
@@ -2428,7 +2428,7 @@ ai_minibuffer_get_input(AiMinibuffer *self)
  *
  * Returns: the cursor, in characters into the input
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_minibuffer_get_cursor(AiMinibuffer *self)
@@ -2444,7 +2444,7 @@ ai_minibuffer_get_cursor(AiMinibuffer *self)
  * Returns: whether the open prompt is a search
  *   (ai_minibuffer_read_search()): it has no list to leave room for
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_minibuffer_get_searching(AiMinibuffer *self)
@@ -2459,7 +2459,7 @@ ai_minibuffer_get_searching(AiMinibuffer *self)
  *
  * Returns: how many candidates match the input
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_minibuffer_get_n_matches(AiMinibuffer *self)
@@ -2475,7 +2475,7 @@ ai_minibuffer_get_n_matches(AiMinibuffer *self)
  *
  * Returns: (transfer none) (nullable): the @index'th match, best first
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const AiCandidate *
 ai_minibuffer_get_match(
@@ -2497,7 +2497,7 @@ ai_minibuffer_get_match(
  *   character offsets the input matched, ascending, to highlight; %NULL
  *   when there are none
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint *
 ai_minibuffer_dup_match_positions(
@@ -2528,7 +2528,7 @@ ai_minibuffer_dup_match_positions(
  *
  * Returns: the selected match, or -1
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint
 ai_minibuffer_get_selected(AiMinibuffer *self)
@@ -2547,7 +2547,7 @@ ai_minibuffer_get_selected(AiMinibuffer *self)
  *
  * Returns: the number of actions
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_minibuffer_get_n_actions(AiMinibuffer *self)
@@ -2565,7 +2565,7 @@ ai_minibuffer_get_n_actions(AiMinibuffer *self)
  * Returns: the first match to show so the selection is in view, near the
  *   middle when it can be
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_minibuffer_get_first_visible(
@@ -2591,7 +2591,7 @@ ai_minibuffer_get_first_visible(
  * Returns: (nullable): the half-typed keys the echo area shows, to draw
  *   as they are ("C-x-" from ai_actions_handle_key())
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_minibuffer_get_sequence(AiMinibuffer *self)
@@ -2618,7 +2618,7 @@ add_hint(
  *
  * Returns: (transfer full) (element-type AiKeyHint): the hints, or %NULL
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_minibuffer_dup_hints(AiMinibuffer *self)
@@ -2662,7 +2662,7 @@ ai_minibuffer_dup_hints(AiMinibuffer *self)
  *
  * Returns: (nullable): the message shown, or %NULL
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_minibuffer_get_message(AiMinibuffer *self)
@@ -2795,7 +2795,7 @@ file_candidates(
  * Returns: (transfer full): the absolute path, "~" expanded and "." and
  *   ".." folded; a trailing '/' is gone
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_minibuffer_expand_path(
@@ -2833,7 +2833,7 @@ ai_minibuffer_expand_path(
  *
  * Returns: (transfer full) (element-type AiCandidate): the entries
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_minibuffer_complete_files(
@@ -2982,7 +2982,7 @@ complete_files_async(
  * candidates. The answer need not exist: M-RET answers with what is
  * typed.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_minibuffer_read_file(

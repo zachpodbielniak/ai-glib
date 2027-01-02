@@ -26,7 +26,7 @@ G_BEGIN_DECLS
  *
  * What became of a plan that was put to somebody.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {

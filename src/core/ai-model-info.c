@@ -67,7 +67,7 @@ ai_model_origin_get_type(void)
  *
  * Returns: (transfer none): the word models.yaml uses for it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_model_status_to_string(AiModelStatus status)
@@ -192,7 +192,7 @@ info_clear(gpointer data)
  *
  * Returns: (transfer full): @self
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiModelInfo *
 ai_model_info_ref(AiModelInfo *self)
@@ -206,7 +206,7 @@ ai_model_info_ref(AiModelInfo *self)
  * ai_model_info_unref:
  * @self: (transfer full): an #AiModelInfo
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_model_info_unref(AiModelInfo *self)
@@ -222,7 +222,7 @@ ai_model_info_unref(AiModelInfo *self)
  *
  * Returns: (transfer none): the provider's canonical name
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_model_info_get_provider(const AiModelInfo *self)
@@ -237,7 +237,7 @@ ai_model_info_get_provider(const AiModelInfo *self)
  *
  * Returns: (transfer none): the id to send
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_model_info_get_id(const AiModelInfo *self)
@@ -252,7 +252,7 @@ ai_model_info_get_id(const AiModelInfo *self)
  *
  * Returns: (transfer none): the name to show; the id when it has no other
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_model_info_get_name(const AiModelInfo *self)
@@ -268,7 +268,7 @@ ai_model_info_get_name(const AiModelInfo *self)
  * Returns: (transfer none) (array zero-terminated=1) (nullable): other names
  *   the provider takes for it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar * const *
 ai_model_info_get_aliases(const AiModelInfo *self)
@@ -284,7 +284,7 @@ ai_model_info_get_aliases(const AiModelInfo *self)
  * Returns: how many tokens the model can have in context, or 0 when
  *   nothing states it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_model_info_get_context_window(const AiModelInfo *self)
@@ -300,7 +300,7 @@ ai_model_info_get_context_window(const AiModelInfo *self)
  * Returns: how many tokens it can write in one answer, or 0 when nothing
  *   states it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_model_info_get_max_output(const AiModelInfo *self)
@@ -316,7 +316,7 @@ ai_model_info_get_max_output(const AiModelInfo *self)
  * Returns: (transfer none) (array zero-terminated=1) (nullable): `text`,
  *   `image`, `audio`, `video`, `document`; %NULL when nothing states them
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar * const *
 ai_model_info_get_input_modalities(const AiModelInfo *self)
@@ -332,7 +332,7 @@ ai_model_info_get_input_modalities(const AiModelInfo *self)
  * Returns: (transfer none) (array zero-terminated=1) (nullable): what it
  *   writes; %NULL when nothing states it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar * const *
 ai_model_info_get_output_modalities(const AiModelInfo *self)
@@ -349,7 +349,7 @@ ai_model_info_get_output_modalities(const AiModelInfo *self)
  *   reasoning efforts it takes, lowest first, in the provider's own words;
  *   %NULL when nothing states them
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar * const *
 ai_model_info_get_efforts(const AiModelInfo *self)
@@ -364,7 +364,7 @@ ai_model_info_get_efforts(const AiModelInfo *self)
  *
  * Returns: (transfer none) (nullable): the effort used when none is sent
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_model_info_get_default_effort(const AiModelInfo *self)
@@ -379,7 +379,7 @@ ai_model_info_get_default_effort(const AiModelInfo *self)
  *
  * Returns: where the model is in its life
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiModelStatus
 ai_model_info_get_status(const AiModelInfo *self)
@@ -395,7 +395,7 @@ ai_model_info_get_status(const AiModelInfo *self)
  * Returns: (transfer none) (nullable): the model its provider says to use
  *   instead
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_model_info_get_replacement(const AiModelInfo *self)
@@ -411,7 +411,7 @@ ai_model_info_get_replacement(const AiModelInfo *self)
  * Returns: (transfer none) (nullable): the page or program the figures are
  *   from
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_model_info_get_source(const AiModelInfo *self)
@@ -427,7 +427,7 @@ ai_model_info_get_source(const AiModelInfo *self)
  * Returns: whether the provider is used with this model when none is
  *   named
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_model_info_get_is_default(const AiModelInfo *self)
@@ -442,7 +442,7 @@ ai_model_info_get_is_default(const AiModelInfo *self)
  *
  * Returns: which source first named it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiModelOrigin
 ai_model_info_get_origin(const AiModelInfo *self)
@@ -458,7 +458,7 @@ ai_model_info_get_origin(const AiModelInfo *self)
  * Returns: whether the provider's own list has it: %AI_TRI_UNSET until that
  *   list was read with ai_model_catalog_refresh_async()
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTriState
 ai_model_info_get_listed(const AiModelInfo *self)
@@ -475,7 +475,7 @@ ai_model_info_get_listed(const AiModelInfo *self)
  * Returns: whether the model reads @modality; %AI_TRI_UNSET when nothing
  *   says
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTriState
 ai_model_info_takes_input(const AiModelInfo *self, const gchar *modality)

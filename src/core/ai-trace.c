@@ -760,7 +760,7 @@ ai_trace_class_init(AiTraceClass *klass)
 	 *
 	 * The file finished spans are appended to.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_PATH] =
 		g_param_spec_string("path", "Path", "The file of spans", NULL, fixed);
@@ -769,7 +769,7 @@ ai_trace_class_init(AiTraceClass *klass)
 	 *
 	 * The most the file and the one before it hold together.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_MAX_BYTES] =
 		g_param_spec_int64("max-bytes", "Max bytes",
@@ -781,7 +781,7 @@ ai_trace_class_init(AiTraceClass *klass)
 	 * How long a watched main loop may go without running before that is a
 	 * span of its own; 0 never watches.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_STALL_THRESHOLD_MS] =
 		g_param_spec_uint("stall-threshold-ms", "Stall threshold",
@@ -794,7 +794,7 @@ ai_trace_class_init(AiTraceClass *klass)
 	 * `http://127.0.0.1:4318`.  `/v1/traces` is added.  %NULL, the default,
 	 * exports nothing.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_OTLP_ENDPOINT] =
 		g_param_spec_string("otlp-endpoint", "OTLP endpoint",
@@ -804,7 +804,7 @@ ai_trace_class_init(AiTraceClass *klass)
 	 *
 	 * The `service.name` an export carries.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_SERVICE_NAME] =
 		g_param_spec_string("service-name", "Service name",
@@ -832,7 +832,7 @@ ai_trace_init(AiTrace *self)
  *
  * Returns: (transfer full): a new #AiTrace
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTrace *
 ai_trace_new(const gchar *path)
@@ -850,7 +850,7 @@ ai_trace_new(const gchar *path)
  *
  * Returns: (transfer full): the path
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_trace_default_path(void)
@@ -887,7 +887,7 @@ ai_trace_init_from_environment(void)
  *
  * Returns: (transfer none) (nullable): the default trace
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTrace *
 ai_trace_get_default(void)
@@ -909,7 +909,7 @@ ai_trace_get_default(void)
  * Sets the trace the library reports to.  Call it on the main thread, and
  * not in the middle of a turn: a span open in the old trace is lost.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_trace_set_default(AiTrace *self)
@@ -949,7 +949,7 @@ trace_current(void)
  *
  * Returns: (transfer none): the file of spans
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_trace_get_path(AiTrace *self)
@@ -1010,7 +1010,7 @@ trace_begin_at(AiTrace *self, const gchar *name, guint64 parent, gint64 began)
  *
  * Returns: its number, for the other calls
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint64
 ai_trace_begin(AiTrace *self, const gchar *name, guint64 parent)
@@ -1045,7 +1045,7 @@ trace_set(AiTrace *self, guint64 id, const gchar *name, const gchar *text, gint6
  * Says something about a span: a model, a tool's name.  Not what was asked
  * or answered; spans leave the machine when an export is configured.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_trace_set_text(
@@ -1070,7 +1070,7 @@ ai_trace_set_text(
  *
  * Says a number about a span.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_trace_set_number(
@@ -1094,7 +1094,7 @@ ai_trace_set_number(
  * Closes a span and queues it for the file.  A span closed twice was
  * closed the first time.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_trace_end(AiTrace *self, guint64 span, const gchar *failure)
@@ -1151,7 +1151,7 @@ ai_trace_end(AiTrace *self, guint64 span, const gchar *failure)
  *
  * Returns: %FALSE if it was not done in time
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_trace_flush(AiTrace *self, guint timeout_ms)
@@ -1215,7 +1215,7 @@ watch_tick_free(gpointer data)
  * Returns: a number for ai_trace_unwatch_loop(), or 0 when the threshold
  *   is 0
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_trace_watch_loop(AiTrace *self, GMainContext *context)
@@ -1260,7 +1260,7 @@ ai_trace_watch_loop(AiTrace *self, GMainContext *context)
  *
  * Stops watching.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_trace_unwatch_loop(AiTrace *self, guint watch)
@@ -2001,7 +2001,7 @@ seen_append_span(
  *
  * Returns: (transfer full) (nullable): the text
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_trace_dup_waterfall(

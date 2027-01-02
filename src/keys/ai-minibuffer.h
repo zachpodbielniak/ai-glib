@@ -42,7 +42,7 @@ G_BEGIN_DECLS
  *
  * What a candidate stands for, for its icon or colour. Append-only.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -75,7 +75,7 @@ ai_candidate_kind_get_type(void);
  * One choice in a prompt: a label, a dimmed detail, the value it answers
  * with, its kind.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef struct _AiCandidate AiCandidate;
 
@@ -139,7 +139,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AiCandidate, ai_candidate_free)
  *
  * What the minibuffer shows.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -169,7 +169,7 @@ ai_minibuffer_state_get_type(void);
  * Returns: (transfer full) (element-type AiCandidate): the candidates, in
  *   the order they show before anything is typed
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef GList *(*AiCompleter)(
 	const gchar  *input,
@@ -187,7 +187,7 @@ typedef GList *(*AiCompleter)(
  * A prompt finished. It is closed already, so this may open the next one.
  * For a prompt that takes several answers see ai_minibuffer_dup_answers().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef void (*AiPromptDoneFunc)(
 	const gchar       *value,
@@ -203,7 +203,7 @@ typedef void (*AiPromptDoneFunc)(
  * A prompt action was chosen; the prompt is still open, with what was
  * typed.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef void (*AiPromptActionFunc)(
 	const AiCandidate *candidate,
@@ -220,7 +220,7 @@ typedef void (*AiPromptActionFunc)(
  * Shows what choosing @candidate would do (a theme, a session), or puts
  * back what was there before when it is %NULL.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef void (*AiPromptPreviewFunc)(
 	const AiCandidate *candidate,
@@ -236,7 +236,7 @@ typedef void (*AiPromptPreviewFunc)(
  *
  * A search prompt (ai_minibuffer_read_search()) changed.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef void (*AiPromptSearchFunc)(
 	const gchar *input,

@@ -7,7 +7,7 @@
 #+version: 1
 
 * What it is
-=AiModelCatalog= knows, for each provider, which models there are and what each can do: context window, longest answer, what it reads and writes, reasoning efforts, aliases, and whether it is current, a preview, deprecated or retired. Since 0.32.0.
+=AiModelCatalog= knows, for each provider, which models there are and what each can do: context window, longest answer, what it reads and writes, reasoning efforts, aliases, and whether it is current, a preview, deprecated or retired. Since 0.33.0.
 
 #+begin_src c
 g_autoptr(AiModelCatalog) catalog = ai_model_catalog_new();

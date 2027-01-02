@@ -424,7 +424,7 @@ wire_redact(GPtrArray *literals, const gchar *text)
  *
  * Returns: (transfer full): @text with those replaced
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_wire_log_redact(
@@ -1931,7 +1931,7 @@ ai_wire_log_class_init(AiWireLogClass *klass)
 	 * Where recordings go, one file per client.  Created with mode 0700
 	 * if it does not exist; each file has mode 0600.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_DIRECTORY] =
 		g_param_spec_string("directory", "Directory", "Where recordings go", NULL,
@@ -1944,7 +1944,7 @@ ai_wire_log_class_init(AiWireLogClass *klass)
 	 * #AiWireLog:directory.  It must not exist yet.  Use it for a log
 	 * attached to a single client.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_FILE] =
 		g_param_spec_string("file", "File", "The one file to record to", NULL,
@@ -1956,7 +1956,7 @@ ai_wire_log_class_init(AiWireLogClass *klass)
 	 * The version of the CLI being recorded, for the header.  The log does
 	 * not ask for it: that would be another process.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_CLI_VERSION] =
 		g_param_spec_string("cli-version", "CLI version",
@@ -1968,7 +1968,7 @@ ai_wire_log_class_init(AiWireLogClass *klass)
 	 * The size at which one recording stops, with a last record that says
 	 * so.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_MAX_BYTES] =
 		g_param_spec_int64("max-bytes", "Max bytes",
@@ -1983,7 +1983,7 @@ ai_wire_log_class_init(AiWireLogClass *klass)
 	 * nothing more is recorded: old recordings are somebody's evidence, so
 	 * they are never removed to make room.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_MAX_FILES] =
 		g_param_spec_uint("max-files", "Max files",
@@ -2012,7 +2012,7 @@ ai_wire_log_init(AiWireLog *self)
  *
  * Returns: (transfer full): a new #AiWireLog
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiWireLog *
 ai_wire_log_new(const gchar *directory)
@@ -2030,7 +2030,7 @@ ai_wire_log_new(const gchar *directory)
  *
  * Returns: (transfer full): a new #AiWireLog
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiWireLog *
 ai_wire_log_new_for_file(const gchar *path)
@@ -2048,7 +2048,7 @@ ai_wire_log_new_for_file(const gchar *path)
  *
  * Returns: (transfer none) (nullable): the default log
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiWireLog *
 ai_wire_log_get_default(void)
@@ -2073,7 +2073,7 @@ static gint wire_attached = 0;
  * Sets the log for every client without one of its own.  A client that has
  * begun recording goes on in the file it has.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_wire_log_set_default(AiWireLog *self)
@@ -2095,7 +2095,7 @@ ai_wire_log_set_default(AiWireLog *self)
  *
  * Records everything @client exchanges from its next turn on.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_wire_log_attach(AiWireLog *self, GObject *client)
@@ -2120,7 +2120,7 @@ ai_wire_log_attach(AiWireLog *self, GObject *client)
  *
  * Returns: (transfer none) (nullable): the directory
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_wire_log_get_directory(AiWireLog *self)
@@ -2140,7 +2140,7 @@ ai_wire_log_get_directory(AiWireLog *self)
  *
  * Returns: (transfer full) (nullable): the path, or %NULL before that
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_wire_log_dup_path(AiWireLog *self, GObject *client)
@@ -2171,7 +2171,7 @@ ai_wire_log_dup_path(AiWireLog *self, GObject *client)
  * provider made of it, so a recording without this can be read but its
  * requests cannot be checked when it is replayed.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_wire_log_note_turn(
@@ -2211,7 +2211,7 @@ ai_wire_log_note_turn(
  *
  * Returns: %FALSE if it was not done in time
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_wire_log_flush(AiWireLog *self, guint timeout_ms)
@@ -2238,7 +2238,7 @@ static const gchar *const wire_kind_names[] = {
  *
  * Returns: (transfer none): the word
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_wire_kind_to_string(AiWireKind kind)
@@ -2390,7 +2390,7 @@ wire_read_file(const gchar *path, gsize *length, GError **error)
  *
  * Returns: (transfer full) (nullable): the recording
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiWireRecording *
 ai_wire_recording_new_from_file(const gchar *path, GError **error)
@@ -2491,7 +2491,7 @@ ai_wire_recording_new_from_file(const gchar *path, GError **error)
  *
  * Returns: (transfer none): the provider
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_wire_recording_get_provider(AiWireRecording *self)
@@ -2508,7 +2508,7 @@ ai_wire_recording_get_provider(AiWireRecording *self)
  *
  * Returns: (transfer none) (nullable): its value
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_wire_recording_get_header(AiWireRecording *self, const gchar *name)
@@ -2528,7 +2528,7 @@ ai_wire_recording_get_header(AiWireRecording *self, const gchar *name)
  *
  * Returns: (transfer full) (element-type utf8): the settings
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_wire_recording_dup_settings(AiWireRecording *self)
@@ -2563,7 +2563,7 @@ ai_wire_recording_dup_settings(AiWireRecording *self)
  *
  * Returns: how many records there are
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_wire_recording_get_n_records(AiWireRecording *self)
@@ -2579,7 +2579,7 @@ ai_wire_recording_get_n_records(AiWireRecording *self)
  *
  * Returns: how many processes or requests there are
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_wire_recording_get_n_exchanges(AiWireRecording *self)
@@ -2604,7 +2604,7 @@ ai_wire_recording_get_n_exchanges(AiWireRecording *self)
  *
  * Returns: %FALSE if there is no such record
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_wire_recording_get_record(
@@ -2642,7 +2642,7 @@ ai_wire_recording_get_record(
  *
  * Returns: (transfer none) (nullable): that member, when it is a string
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_wire_recording_get_record_field(
@@ -2670,7 +2670,7 @@ ai_wire_recording_get_record_field(
  *
  * Returns: that member; 1 and 0 for a boolean
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_wire_recording_get_record_number(
@@ -2708,7 +2708,7 @@ ai_wire_recording_get_record_number(
  *
  * Returns: how many records changed, the header included
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_wire_recording_sanitize(
@@ -2751,7 +2751,7 @@ ai_wire_recording_sanitize(
  *
  * Returns: %TRUE on success
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_wire_recording_save(
@@ -2796,7 +2796,7 @@ ai_wire_recording_save(
  *
  * Returns: (transfer full): the text
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_wire_recording_dup_description(AiWireRecording *self)

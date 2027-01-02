@@ -160,7 +160,7 @@ choice_clear(gpointer data)
  *
  * Returns: (transfer full): @self
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiSetupChoice *
 ai_setup_choice_ref(AiSetupChoice *self)
@@ -174,7 +174,7 @@ ai_setup_choice_ref(AiSetupChoice *self)
  * ai_setup_choice_unref:
  * @self: (transfer full): an #AiSetupChoice
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_setup_choice_unref(AiSetupChoice *self)
@@ -190,7 +190,7 @@ ai_setup_choice_unref(AiSetupChoice *self)
  *
  * Returns: (transfer none): what ai_setup_plan_choose() takes
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_setup_choice_get_value(const AiSetupChoice *self)
@@ -205,7 +205,7 @@ ai_setup_choice_get_value(const AiSetupChoice *self)
  *
  * Returns: (transfer none): what to show
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_setup_choice_get_label(const AiSetupChoice *self)
@@ -220,7 +220,7 @@ ai_setup_choice_get_label(const AiSetupChoice *self)
  *
  * Returns: (transfer none) (nullable): a sentence about it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_setup_choice_get_detail(const AiSetupChoice *self)
@@ -236,7 +236,7 @@ ai_setup_choice_get_detail(const AiSetupChoice *self)
  * Returns: (transfer none) (nullable): the command that makes it usable, for
  *   a person to run
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_setup_choice_get_fix_command(const AiSetupChoice *self)
@@ -252,7 +252,7 @@ ai_setup_choice_get_fix_command(const AiSetupChoice *self)
  * Returns: whether it can be used now; %AI_HEALTH_OK for a choice that is
  *   not a provider
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiHealthState
 ai_setup_choice_get_state(const AiSetupChoice *self)
@@ -267,7 +267,7 @@ ai_setup_choice_get_state(const AiSetupChoice *self)
  *
  * Returns: whether it is the one to start on
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_setup_choice_get_recommended(const AiSetupChoice *self)
@@ -282,7 +282,7 @@ ai_setup_choice_get_recommended(const AiSetupChoice *self)
  *
  * Returns: whether the plan has chosen it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_setup_choice_get_selected(const AiSetupChoice *self)
@@ -318,7 +318,7 @@ ai_setup_plan_class_init(AiSetupPlanClass *klass)
 	 *
 	 * A choice, the step or what is known about the providers changed.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
@@ -343,7 +343,7 @@ ai_setup_plan_init(AiSetupPlan *self)
  *
  * Returns: (transfer full): a new #AiSetupPlan
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiSetupPlan *
 ai_setup_plan_new(AiModelCatalog *catalog)
@@ -391,7 +391,7 @@ copy_answer(gconstpointer answer, gpointer data)
  *
  * Says what is installed.  Call it again as answers arrive.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_setup_plan_set_health(AiSetupPlan *self, GList *answers)
@@ -425,7 +425,7 @@ find_answer(AiSetupPlan *self, const gchar *provider)
  *
  * Returns: (transfer none): the step's heading
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_setup_plan_get_step_title(AiSetupPlan *self, AiSetupStep step)
@@ -443,7 +443,7 @@ ai_setup_plan_get_step_title(AiSetupPlan *self, AiSetupStep step)
  *
  * Returns: (transfer none): a sentence under the heading
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_setup_plan_get_step_help(AiSetupPlan *self, AiSetupStep step)
@@ -593,7 +593,7 @@ list_models(AiSetupPlan *self)
  *
  * Returns: (transfer full) (element-type AiSetupChoice): the choices
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_setup_plan_list_choices(AiSetupPlan *self, AiSetupStep step)
@@ -677,7 +677,7 @@ is_offered(AiSetupPlan *self, AiSetupStep step, const gchar *value)
  *
  * Returns: %TRUE when @value is one the step takes
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_setup_plan_choose(
@@ -743,7 +743,7 @@ ai_setup_plan_choose(
  * Returns: (transfer none) (nullable): what was chosen, or %NULL when
  *   nothing was
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_setup_plan_get_choice(AiSetupPlan *self, AiSetupStep step)
@@ -779,7 +779,7 @@ can_be_saved(const gchar *provider)
  * Returns: (transfer full) (nullable): the sentence, or %NULL when nothing
  *   is wrong
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_setup_plan_dup_problem(AiSetupPlan *self, AiSetupStep step)
@@ -831,7 +831,7 @@ ai_setup_plan_dup_problem(AiSetupPlan *self, AiSetupStep step)
  *
  * Returns: the step a person is on
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiSetupStep
 ai_setup_plan_get_step(AiSetupPlan *self)
@@ -869,7 +869,7 @@ check_provider(AiSetupPlan *self, GError **error)
  * Returns: %TRUE when the step changed; %FALSE with no error set on the last
  *   one
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_setup_plan_next(AiSetupPlan *self, GError **error)
@@ -894,7 +894,7 @@ ai_setup_plan_next(AiSetupPlan *self, GError **error)
  *
  * Returns: %TRUE when the step changed
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_setup_plan_back(AiSetupPlan *self)
@@ -915,7 +915,7 @@ ai_setup_plan_back(AiSetupPlan *self)
  *
  * Returns: (transfer full): every answer, a line each
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_setup_plan_dup_summary(AiSetupPlan *self)
@@ -944,7 +944,7 @@ ai_setup_plan_dup_summary(AiSetupPlan *self)
  *   `default_model=...` when a provider was chosen, then
  *   `ui.permission-mode=...`, `ui.keymap=...` and `ui.theme=...`
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_setup_plan_list_settings(AiSetupPlan *self)
@@ -1003,7 +1003,7 @@ dup_settings(AiSetupPlan *self)
  *
  * Returns: %TRUE when they were saved
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_setup_plan_save(
@@ -1068,7 +1068,7 @@ save_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
  * ai_setup_plan_save() on a worker thread.  No #AiConfig the caller holds
  * changes: make a new one to see what was saved.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_setup_plan_save_async(
@@ -1106,7 +1106,7 @@ ai_setup_plan_save_async(
  *
  * Returns: %TRUE when they were saved
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_setup_plan_save_finish(

@@ -244,6 +244,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/core/ai-cli-tools-off.c \
 	$(SRCDIR)/core/ai-http-error.c \
 	$(SRCDIR)/core/ai-http-redirect.c \
+	$(SRCDIR)/core/ai-http-body.c \
 	$(SRCDIR)/core/ai-enums.c \
 	$(SRCDIR)/core/ai-config.c \
 	$(SRCDIR)/core/ai-yaml-edit.c \

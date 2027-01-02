@@ -4,10 +4,10 @@
 #+categories: ai-glib docs keys
 #+created: 2027-01-01T00:00:00-05:00
 #+updated: 2027-01-01T00:00:00-05:00
-#+version: 0.32.0
+#+version: 0.33.0
 
 * Overview
-Since 0.32.0 ai-glib binds key /sequences/, as Emacs does: =C-x C-f= is Ctrl+x then Ctrl+f, =SPC b b= is Space, b, b. While a sequence is half typed, the /minibuffer/ at the bottom shows the keys so far and every key that may follow (which-key). Actions that ask for something ask there, with fuzzy completion. =M-x= runs any action by name.
+Since 0.33.0 ai-glib binds key /sequences/, as Emacs does: =C-x C-f= is Ctrl+x then Ctrl+f, =SPC b b= is Space, b, b. While a sequence is half typed, the /minibuffer/ at the bottom shows the keys so far and every key that may follow (which-key). Actions that ask for something ask there, with fuzzy completion. =M-x= runs any action by name.
 
 Everything but the drawing is in the library, toolkit-free and tested without a display, so ai-tui, ai-gui and Emacs have the same keys and the same names. It is a port of lattice's =src/keys/=, redesigned for an agent client.
 

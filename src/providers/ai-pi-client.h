@@ -31,7 +31,7 @@ G_DECLARE_FINAL_TYPE(AiPiClient, ai_pi_client, AI, PI_CLIENT, AiCliClient)
  * settings.  Pi runs models of many services, so any other default would
  * be a guess about which of them the user signed in to.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_PI_DEFAULT_MODEL "default"
 

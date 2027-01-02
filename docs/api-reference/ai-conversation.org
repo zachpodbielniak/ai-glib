@@ -256,7 +256,7 @@ on exit, provider replacement, or destruction. Provider switches and forks retai
 planning intent. See [[file:../tui.org][the TUI guide]] for native mappings and limits.
 
 * Asking, records and companions
-Since 0.32.0.
+Since 0.33.0.
 
 | Function | What it does |
 |----------+--------------|
@@ -272,7 +272,7 @@ See [[file:ai-interaction.org][Interactions]], [[file:ai-context-meter.org][the 
 
 * The context window, rewinding and restoring
 
-[[file:../context.org][The context window]] has these with examples. All are since 0.32.0.
+[[file:../context.org][The context window]] has these with examples. All are since 0.33.0.
 
 | Function or property | What |
 |----------------------+------|

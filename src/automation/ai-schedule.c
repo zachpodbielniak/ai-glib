@@ -583,7 +583,7 @@ ai_schedule_class_init(AiScheduleClass *klass)
 	 * For a sender that signs the time too (`Stripe-Signature`,
 	 * `X-Slack-Signature`): how many seconds that time may be from now.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_HOOK_TOLERANCE] = g_param_spec_uint("hook-tolerance", "Hook tolerance",
 		"How old a signed time may be, in seconds", 10, 86400, 300, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
@@ -598,7 +598,7 @@ ai_schedule_class_init(AiScheduleClass *klass)
 	 * somewhere. It is the schedule's owner who sets this; nothing that
 	 * arrives can.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_ALLOW_NETWORK] = g_param_spec_boolean("allow-network", "Allow network",
 		"Whether runs started by text from outside keep the permission mode", FALSE,
@@ -610,7 +610,7 @@ ai_schedule_class_init(AiScheduleClass *klass)
 	 * Whether a run that stops at the account's usage limit goes on by
 	 * itself, once, when it is over; see #AiThreadRecord:resume-at-reset.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_RESUME_AT_RESET] = g_param_spec_boolean("resume-at-reset", "Resume at reset",
 		"Whether a run goes on by itself when a usage limit is over", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);

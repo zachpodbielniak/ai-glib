@@ -32,7 +32,7 @@ G_BEGIN_DECLS
  *
  * One vocabulary for what every wrapped CLI spells its own way.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {

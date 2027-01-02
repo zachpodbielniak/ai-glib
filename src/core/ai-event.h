@@ -28,7 +28,7 @@ G_BEGIN_DECLS
  * The most bytes one %AI_EVENT_TOOL_OUTPUT_DELTA carries.  A longer piece
  * keeps its end, which is what a live view shows.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_EVENT_TOOL_OUTPUT_MAX (65536)
 
@@ -63,10 +63,10 @@ G_BEGIN_DECLS
  *   use id says which, the text is the piece, always whole characters, and
  *   ai_event_get_stream() says where it wrote it.  For showing while it
  *   runs: the result in %AI_EVENT_TOOL_FINISHED is what counts, and it
- *   replaces this.  Since: 0.32.0
+ *   replaces this.  Since: 0.33.0
  * @AI_EVENT_PLAN_PROPOSED: the agent wrote or updated a plan,
  *   ai_event_get_plan().  One with the id of an earlier one replaces it.
- *   Since: 0.32.0
+ *   Since: 0.33.0
  *
  * What an #AiEvent describes.
  *

@@ -3681,7 +3681,7 @@ ai_loop_schedule_reap(AiLoopSchedule *self, gint64 now_us)
  *
  * Returns: (transfer full): a line to show
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_loop_schedule_hold(
@@ -3738,7 +3738,7 @@ ai_loop_schedule_hold(
  *
  * Returns: %TRUE while a usage limit holds the schedule
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_loop_schedule_get_hold(AiLoopSchedule *self, gint64 *out_until_us)
@@ -3763,7 +3763,7 @@ ai_loop_schedule_get_hold(AiLoopSchedule *self, gint64 *out_until_us)
  * Returns: (transfer full) (nullable): a line to show, or %NULL when
  *   nothing held the schedule
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_loop_schedule_release_hold(AiLoopSchedule *self, gint64 now_us)

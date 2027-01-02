@@ -79,7 +79,7 @@ The same sessions, keys and actions are in the terminal: [[file:docs/screenshots
 - *AGPLv3 Licensed*: Free and open source
 
 ** What has not been tried
-Everything is tested with stand-ins: scripted programs, loopback servers and mocks. What came with 0.32.0 has not run against a real provider account, model, forge (GitHub, GitLab, Forgejo, Gitea), tracker (Jira, Linear), webhook sender or ssh host, and the agents behind =copilot=, =kiro=, =muse-code= and =fx= have never been started from here. No screen reader, no microphone and no picture-drawing terminal was used either. [[file:docs/specs/t3-parity/outcome.org::*To try by hand][What to try by hand]] and [[file:docs/specs/t3-parity/outcome.org::*Known limits][the known limits]] are lists.
+Everything is tested with stand-ins: scripted programs, loopback servers and mocks. What came with 0.33.0 has not run against a real provider account, model, forge (GitHub, GitLab, Forgejo, Gitea), tracker (Jira, Linear), webhook sender or ssh host, and the agents behind =copilot=, =kiro=, =muse-code= and =fx= have never been started from here. No screen reader, no microphone and no picture-drawing terminal was used either. [[file:docs/specs/t3-parity/outcome.org::*To try by hand][What to try by hand]] and [[file:docs/specs/t3-parity/outcome.org::*Known limits][the known limits]] are lists.
 
 ** Requirements
 - GLib, GObject and GIO >= 2.56

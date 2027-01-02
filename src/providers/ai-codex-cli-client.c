@@ -4508,7 +4508,7 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
      * twice.  Needs #AiCliClient:session-persistence and the app-server
      * transport.  Off by default.
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_KEEP_PROCESS] = g_param_spec_boolean("keep-process", "Keep Process",
         "Keep app-server running between turns", FALSE,
@@ -4519,7 +4519,7 @@ ai_codex_cli_client_class_init(AiCodexCliClientClass *klass)
      * How long a kept app-server waits for another turn, in milliseconds;
      * 0 is no limit.
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_KEEP_PROCESS_IDLE_MS] = g_param_spec_uint("keep-process-idle-ms",
         "Keep Process Idle (ms)", "How long a kept app-server waits for another turn",

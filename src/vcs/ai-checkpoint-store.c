@@ -2762,7 +2762,7 @@ ai_checkpoint_store_prune(AiCheckpointStore *self, GCancellable *cancellable, GE
  * Returns: (transfer full) (element-type AiCheckpoint) (nullable): those
  *   checkpoints, oldest first; %NULL for none, or with @error set
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_checkpoint_store_plan_prune(AiCheckpointStore *self, GCancellable *cancellable, GError **error)
@@ -2789,7 +2789,7 @@ ai_checkpoint_store_plan_prune(AiCheckpointStore *self, GCancellable *cancellabl
  * Sets #AiCheckpointStore:max-count and #AiCheckpointStore:max-age-days from
  * `checkpoints.keep` and `checkpoints.keep-days`. Nothing is removed yet.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_checkpoint_store_apply_config(AiCheckpointStore *self, AiConfig *config)
@@ -3087,7 +3087,7 @@ ai_checkpoint_store_prune_async(AiCheckpointStore *self, GCancellable *cancellab
  * has to wait for it: outside a git worktree there is nothing to remove and
  * the error says so.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_checkpoint_store_tidy_async(AiCheckpointStore *self, AiConfig *config, GCancellable *cancellable,
@@ -3107,7 +3107,7 @@ ai_checkpoint_store_tidy_async(AiCheckpointStore *self, AiConfig *config, GCance
  *
  * Returns: how many were removed, or -1 with @error set
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint
 ai_checkpoint_store_tidy_finish(AiCheckpointStore *self, GAsyncResult *result, GError **error)

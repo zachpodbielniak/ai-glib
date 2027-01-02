@@ -29,7 +29,7 @@ G_DECLARE_INTERFACE(AiInteractive, ai_interactive, AI, INTERACTIVE, GObject)
  *   kind to a person; %NULL means it never does
  * @refusal: why it does not, as a sentence for a person
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 struct _AiInteractiveInterface
 {

@@ -1,4 +1,4 @@
-#+title: 0.32.0: the two clients
+#+title: 0.33.0: the two clients
 #+description: How ai-tui and ai-gui show the new library, who owns which file, and what both must keep
 #+authors: ai-glib contributors
 #+categories: ai-glib specs

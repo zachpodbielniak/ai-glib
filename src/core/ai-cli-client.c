@@ -1202,7 +1202,7 @@ ai_cli_client_class_init(AiCliClientClass *klass)
      * and grok-build already have a property of that name, with the CLI's
      * own words in it.
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_ACCESS_MODE] =
         g_param_spec_enum("access-mode",
@@ -5570,7 +5570,7 @@ ai_cli_client_notify(GObject *object, GParamSpec *pspec)
  *
  * Returns: whether ai_cli_client_set_access_mode() would take @mode as it is
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_cli_client_supports_access_mode(
@@ -5611,7 +5611,7 @@ ai_cli_client_supports_access_mode(
  * Returns: the mode in force; %AI_PERMISSION_MODE_DEFAULT when the
  *   provider's own settings decide
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPermissionMode
 ai_cli_client_get_access_mode(AiCliClient *self)
@@ -5640,7 +5640,7 @@ ai_cli_client_get_access_mode(AiCliClient *self)
  *
  * Returns: the mode now in force
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPermissionMode
 ai_cli_client_set_access_mode(

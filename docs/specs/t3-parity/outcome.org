@@ -1,4 +1,4 @@
-#+title: 0.32.0: what became of the 66 gaps
+#+title: 0.33.0: what became of the 66 gaps
 #+description: Each gap against t3code: its state, where it lives and how it was tested; what to try by hand, and the known limits
 #+authors: ai-glib contributors
 #+categories: ai-glib specs
@@ -180,7 +180,7 @@ Each once, with the real program. What was read from a protocol's documentation 
 - Lists from a forge are one page of a hundred. =fj= is not supported.
 - Keeping an agent's work takes its contents, not its commits; the branch stays.
 - Agents' worktrees are made from the directory the session started in, also after =/cwd=.
-- A worktree from before 0.32.0 has no owner and is never cleaned up.
+- A worktree from before 0.33.0 has no owner and is never cleaned up.
 
 ** Agents and automation
 - A run that is a wrapped program without a schema flag here (codex, grok-build, opencode, cursor, ACP) is asked for JSON in words, and checked.

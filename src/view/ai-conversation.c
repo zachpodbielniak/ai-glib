@@ -1323,7 +1323,7 @@ conversation_go(AiConversation *self)
  *
  * Complete with ai_conversation_send_blocks_finish().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_conversation_send_blocks_async(
@@ -1996,7 +1996,7 @@ conversation_interactive_init(AiInteractiveInterface *iface)
  * Returns: how much the agent may do unasked; %AI_PERMISSION_MODE_DEFAULT
  *   when nobody chose
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPermissionMode
 ai_conversation_get_access_mode(AiConversation *self)
@@ -2017,7 +2017,7 @@ ai_conversation_get_access_mode(AiConversation *self)
  *
  * Returns: whether ai_conversation_set_access_mode() would take it as it is
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_supports_access_mode(
@@ -2059,7 +2059,7 @@ ai_conversation_supports_access_mode(
  *
  * Returns: the mode now in force
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPermissionMode
 ai_conversation_set_access_mode(
@@ -2116,7 +2116,7 @@ ai_conversation_set_access_mode(
  *
  * Returns: (transfer none) (nullable): where "always" answers are kept
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiApprovalStore *
 ai_conversation_get_approval_store(AiConversation *self)
@@ -2139,7 +2139,7 @@ ai_conversation_get_approval_store(AiConversation *self)
  * without asking.  Not in plan mode, which changes nothing whatever was
  * allowed before.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_conversation_set_approval_store(
@@ -2163,7 +2163,7 @@ ai_conversation_set_approval_store(
  *
  * Returns: (transfer full) (element-type AiInteraction): the interactions
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_conversation_list_interactions(AiConversation *self)
@@ -2684,7 +2684,7 @@ ai_conversation_class_init(AiConversationClass *klass)
 	 * ai_conversation_set_access_mode(), which also says why a mode was
 	 * not taken.  %AI_PERMISSION_MODE_PLAN is #AiConversation:plan-mode.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_ACCESS_MODE] = g_param_spec_enum("access-mode", "Access Mode",
 		"How much the agent may do unasked", AI_TYPE_PERMISSION_MODE,
@@ -4080,7 +4080,7 @@ ai_conversation_send_input_async(
  * Local built-ins send nothing; frontends should keep those attachments
  * in the draft. Complete with ai_conversation_send_input_blocks_finish().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_conversation_send_input_blocks_async(

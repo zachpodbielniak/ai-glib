@@ -51,7 +51,7 @@ struct _AiProjectRun
  *
  * What became of one of a project's scripts.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 G_DEFINE_TYPE(AiProjectRun, ai_project_run, G_TYPE_OBJECT)
 
@@ -88,7 +88,7 @@ ai_project_run_init(AiProjectRun *self)
  *
  * Returns: (transfer none): the project file
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProjectFile *
 ai_project_run_get_file(AiProjectRun *self)
@@ -103,7 +103,7 @@ ai_project_run_get_file(AiProjectRun *self)
  *
  * Returns: (transfer none): the script
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProjectScript *
 ai_project_run_get_script(AiProjectRun *self)
@@ -118,7 +118,7 @@ ai_project_run_get_script(AiProjectRun *self)
  *
  * Returns: what became of it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProjectRunState
 ai_project_run_get_state(AiProjectRun *self)
@@ -134,7 +134,7 @@ ai_project_run_get_state(AiProjectRun *self)
  * Returns: its exit status; -1 when it was not started or did not exit by
  *   itself
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint
 ai_project_run_get_exit_status(AiProjectRun *self)
@@ -153,7 +153,7 @@ ai_project_run_get_exit_status(AiProjectRun *self)
  *
  * Returns: (transfer none): the text, "" for none
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_project_run_get_output(AiProjectRun *self)
@@ -168,7 +168,7 @@ ai_project_run_get_output(AiProjectRun *self)
  *
  * Returns: whether it had printed more than ai_project_run_get_output() has
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_project_run_get_is_truncated(AiProjectRun *self)
@@ -205,7 +205,7 @@ last_line(const gchar *text)
  *   ended, the command when it waits for them, and the last thing it said
  *   when it failed
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_project_run_dup_summary(AiProjectRun *self)
@@ -246,7 +246,7 @@ ai_project_run_dup_summary(AiProjectRun *self)
  * Returns: (transfer full) (nullable): what a person has to be told of them,
  *   one line for each that did not simply run; %NULL when all did
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_project_runs_dup_notice(GList *runs)
@@ -344,7 +344,7 @@ follow(AiProjectRun *self, GSubprocess *child, GCancellable *cancellable)
  *
  * Returns: (transfer full): what became of it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProjectRun *
 ai_project_run_script(AiProjectFile *file, AiProjectScript *script, guint timeout, GCancellable *cancellable)
@@ -393,7 +393,7 @@ ai_project_run_script(AiProjectFile *file, AiProjectScript *script, guint timeou
  *   project file or nothing in it is marked; %NULL with @error when the file
  *   is not valid, and then nothing ran
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_project_run_event(const gchar *directory, AiProjectEvent event, guint timeout, GCancellable *cancellable,
@@ -468,7 +468,7 @@ do_script(gpointer source, gpointer data, GCancellable *cancellable, GError **er
  *
  * ai_project_run_script() on a worker.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_project_run_script_async(AiProjectFile *file, AiProjectScript *script, guint timeout, GCancellable *cancellable,
@@ -493,7 +493,7 @@ ai_project_run_script_async(AiProjectFile *file, AiProjectScript *script, guint 
  *
  * Returns: (transfer full) (nullable): what became of it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProjectRun *
 ai_project_run_script_finish(GAsyncResult *result, GError **error)
@@ -528,7 +528,7 @@ do_event(gpointer source, gpointer data, GCancellable *cancellable, GError **err
  *
  * ai_project_run_event() on a worker.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_project_run_event_async(const gchar *directory, AiProjectEvent event, guint timeout, GCancellable *cancellable,
@@ -553,7 +553,7 @@ ai_project_run_event_async(const gchar *directory, AiProjectEvent event, guint t
  * Returns: (transfer full) (element-type AiProjectRun) (nullable): as
  *   ai_project_run_event()
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_project_run_event_finish(GAsyncResult *result, GError **error)

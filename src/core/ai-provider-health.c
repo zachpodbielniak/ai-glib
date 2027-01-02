@@ -220,7 +220,7 @@ ai_health_state_get_type(void)
  *
  * Returns: (transfer none): `unknown`, `ok`, `warning` or `error`
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_health_state_to_string(AiHealthState state)
@@ -259,7 +259,7 @@ health_clear(gpointer data)
  *
  * Returns: (transfer full): @self
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProviderHealth *
 ai_provider_health_ref(AiProviderHealth *self)
@@ -273,7 +273,7 @@ ai_provider_health_ref(AiProviderHealth *self)
  * ai_provider_health_unref:
  * @self: (transfer full): an #AiProviderHealth
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_provider_health_unref(AiProviderHealth *self)
@@ -289,7 +289,7 @@ ai_provider_health_unref(AiProviderHealth *self)
  *
  * Returns: (transfer none): the provider's canonical name, as the factory takes it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_provider(const AiProviderHealth *self)
@@ -304,7 +304,7 @@ ai_provider_health_get_provider(const AiProviderHealth *self)
  *
  * Returns: (transfer none): the name to show
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_name(const AiProviderHealth *self)
@@ -319,7 +319,7 @@ ai_provider_health_get_name(const AiProviderHealth *self)
  *
  * Returns: the one-word answer
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiHealthState
 ai_provider_health_get_state(const AiProviderHealth *self)
@@ -335,7 +335,7 @@ ai_provider_health_get_state(const AiProviderHealth *self)
  * Returns: (transfer none): one or two sentences for a person: what is the
  *   matter, or that nothing is
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_message(const AiProviderHealth *self)
@@ -351,7 +351,7 @@ ai_provider_health_get_message(const AiProviderHealth *self)
  * Returns: (transfer none) (nullable): the exact command that fixes
  *   what the message says, for a person to run.  ai-glib never runs it.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_fix_command(const AiProviderHealth *self)
@@ -367,7 +367,7 @@ ai_provider_health_get_fix_command(const AiProviderHealth *self)
  * Returns: whether the provider is a program on this machine rather than an
  *   HTTP API
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_provider_health_get_is_program(const AiProviderHealth *self)
@@ -382,7 +382,7 @@ ai_provider_health_get_is_program(const AiProviderHealth *self)
  *
  * Returns: whether the program was found; %AI_TRI_UNSET for an HTTP API
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTriState
 ai_provider_health_get_installed(const AiProviderHealth *self)
@@ -397,7 +397,7 @@ ai_provider_health_get_installed(const AiProviderHealth *self)
  *
  * Returns: (transfer none) (nullable): where the program is
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_executable(const AiProviderHealth *self)
@@ -413,7 +413,7 @@ ai_provider_health_get_executable(const AiProviderHealth *self)
  * Returns: (transfer none) (nullable): the version the program or the
  *   server says it is
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_version(const AiProviderHealth *self)
@@ -429,7 +429,7 @@ ai_provider_health_get_version(const AiProviderHealth *self)
  * Returns: (transfer none) (nullable): the oldest version that can
  *   work, where that is known
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_minimum_version(const AiProviderHealth *self)
@@ -445,7 +445,7 @@ ai_provider_health_get_minimum_version(const AiProviderHealth *self)
  * Returns: (transfer none) (nullable): the newest version ai-glib was
  *   checked against.  Another one is no fault.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_checked_version(const AiProviderHealth *self)
@@ -461,7 +461,7 @@ ai_provider_health_get_checked_version(const AiProviderHealth *self)
  * Returns: (transfer none) (nullable): the newest version the program
  *   itself has noted
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_latest_version(const AiProviderHealth *self)
@@ -478,7 +478,7 @@ ai_provider_health_get_latest_version(const AiProviderHealth *self)
  *   is asked over the network, so this is %AI_TRI_UNSET for
  *   most.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTriState
 ai_provider_health_get_update_available(const AiProviderHealth *self)
@@ -493,7 +493,7 @@ ai_provider_health_get_update_available(const AiProviderHealth *self)
  *
  * Returns: (transfer none) (nullable): the command that updates it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_update_command(const AiProviderHealth *self)
@@ -509,7 +509,7 @@ ai_provider_health_get_update_command(const AiProviderHealth *self)
  * Returns: whether the program has a login, by its own word;
  *   %AI_TRI_UNSET when it has no way to say
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTriState
 ai_provider_health_get_signed_in(const AiProviderHealth *self)
@@ -526,7 +526,7 @@ ai_provider_health_get_signed_in(const AiProviderHealth *self)
  *   the program names it.  This may be an e-mail address: show it to the
  *   user, and to nobody else.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_account(const AiProviderHealth *self)
@@ -541,7 +541,7 @@ ai_provider_health_get_account(const AiProviderHealth *self)
  *
  * Returns: (transfer none) (nullable): the command that signs in
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_login_command(const AiProviderHealth *self)
@@ -557,7 +557,7 @@ ai_provider_health_get_login_command(const AiProviderHealth *self)
  * Returns: (transfer none) (nullable): the variable that holds an API
  *   key, or `config`.  Never the key.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_api_key_source(const AiProviderHealth *self)
@@ -572,7 +572,7 @@ ai_provider_health_get_api_key_source(const AiProviderHealth *self)
  *
  * Returns: (transfer none) (nullable): scheme, host and port of the API
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_provider_health_get_endpoint(const AiProviderHealth *self)
@@ -588,7 +588,7 @@ ai_provider_health_get_endpoint(const AiProviderHealth *self)
  * Returns: whether a local server answered; %AI_TRI_UNSET for one
  *   that is not local
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTriState
 ai_provider_health_get_reachable(const AiProviderHealth *self)
@@ -603,7 +603,7 @@ ai_provider_health_get_reachable(const AiProviderHealth *self)
  *
  * Returns: when this was found out, in seconds since the epoch
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_provider_health_get_checked_at(const AiProviderHealth *self)
@@ -618,7 +618,7 @@ ai_provider_health_get_checked_at(const AiProviderHealth *self)
  *
  * Returns: whether an API key is set.  It is not known whether it works.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_provider_health_get_has_api_key(const AiProviderHealth *self)
@@ -1491,7 +1491,7 @@ prepare_api(HealthJob *job, AiClient *client, AiProviderType type)
  * local server is connected to.  No model is run, nothing is signed in to,
  * and no API key is sent anywhere.  It all happens on a worker thread.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_provider_health_check_async(
@@ -1543,7 +1543,7 @@ ai_provider_health_check_async(
  * Returns: (transfer full) (nullable): the answer, or %NULL when the check
  *   was cancelled
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProviderHealth *
 ai_provider_health_check_finish(GAsyncResult *result, GError **error)
@@ -1669,7 +1669,7 @@ ai_provider_health_monitor_class_init(AiProviderHealthMonitorClass *klass)
 	 *
 	 * What the providers it builds for itself are configured with.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_CONFIG] = g_param_spec_object("config", "Config",
 		"Configuration for the providers it builds", AI_TYPE_CONFIG,
@@ -1679,7 +1679,7 @@ ai_provider_health_monitor_class_init(AiProviderHealthMonitorClass *klass)
 	 *
 	 * How long a program has for each answer.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_TIMEOUT_MS] = g_param_spec_uint("timeout-ms", "Timeout",
 		"How long a program has for each answer, in milliseconds",
@@ -1690,7 +1690,7 @@ ai_provider_health_monitor_class_init(AiProviderHealthMonitorClass *klass)
 	 *
 	 * Whether a check is running.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_CHECKING] = g_param_spec_boolean("checking", "Checking",
 		"Whether a check is running", FALSE,
@@ -1706,7 +1706,7 @@ ai_provider_health_monitor_class_init(AiProviderHealthMonitorClass *klass)
 	 * answer.  Emitted for each one as it arrives, before the whole of
 	 * ai_provider_health_monitor_check_all_async() is done.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
@@ -1730,7 +1730,7 @@ ai_provider_health_monitor_init(AiProviderHealthMonitor *self)
  * Returns: (transfer full): a new #AiProviderHealthMonitor, which checks
  *   nothing until it is asked to
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProviderHealthMonitor *
 ai_provider_health_monitor_new(AiConfig *config)
@@ -1749,7 +1749,7 @@ ai_provider_health_monitor_new(AiConfig *config)
  * Checks this client when @name is checked: one with an account directory
  * or an executable of its own, say.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_provider_health_monitor_set_provider(
@@ -1776,7 +1776,7 @@ ai_provider_health_monitor_set_provider(
  * Returns: (transfer full) (nullable): the last answer, or %NULL when @name
  *   was not checked yet
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProviderHealth *
 ai_provider_health_monitor_get(AiProviderHealthMonitor *self, const gchar *name)
@@ -1798,7 +1798,7 @@ ai_provider_health_monitor_get(AiProviderHealthMonitor *self, const gchar *name)
  * Returns: (transfer full) (element-type AiProviderHealth): the last answer
  *   for every provider checked so far, in the factory's order
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_provider_health_monitor_list(AiProviderHealthMonitor *self)
@@ -1828,7 +1828,7 @@ ai_provider_health_monitor_list(AiProviderHealthMonitor *self)
  *
  * Returns: whether a check is running
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_provider_health_monitor_is_checking(AiProviderHealthMonitor *self)
@@ -1912,7 +1912,7 @@ monitor_start_next(AiProviderHealthMonitor *self)
  * Checks one provider; see ai_provider_health_check_async().  At most four
  * are checked at once, and the others wait their turn.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_provider_health_monitor_check_async(
@@ -1943,7 +1943,7 @@ ai_provider_health_monitor_check_async(
  * Returns: (transfer full) (nullable): the answer, or %NULL when there is
  *   no such provider or the check was cancelled
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProviderHealth *
 ai_provider_health_monitor_check_finish(
@@ -1983,7 +1983,7 @@ on_one_of_all(GObject *source, GAsyncResult *result, gpointer user_data)
  * `acp` is one of them, and says that it needs a command.
  * #AiProviderHealthMonitor::changed brings each answer as it arrives.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_provider_health_monitor_check_all_async(
@@ -2021,7 +2021,7 @@ ai_provider_health_monitor_check_all_async(
  *   answers, as ai_provider_health_monitor_list(), or %NULL when it was
  *   cancelled
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_provider_health_monitor_check_all_finish(

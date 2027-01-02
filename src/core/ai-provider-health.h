@@ -31,7 +31,7 @@ G_BEGIN_DECLS
  *
  * The one-word answer.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {

@@ -341,7 +341,7 @@ ai_transcript_clear(AiTranscript *self)
  * Removes the blocks from position @n_blocks to the end: what a rewind
  * takes back.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_transcript_truncate(

@@ -28,7 +28,7 @@ G_BEGIN_DECLS
  *
  * What an #AiApprovalRule covers.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -47,7 +47,7 @@ ai_approval_rule_kind_get_type(void) G_GNUC_CONST;
  *
  * One thing that is allowed without asking again.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_TYPE_APPROVAL_RULE (ai_approval_rule_get_type())
 G_DECLARE_FINAL_TYPE(AiApprovalRule, ai_approval_rule, AI, APPROVAL_RULE, GObject)
@@ -91,7 +91,7 @@ ai_approval_rule_dup_description(AiApprovalRule *self);
  * The rules somebody said "always" to, in a file of their own, or for one
  * conversation in memory.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_TYPE_APPROVAL_STORE (ai_approval_store_get_type())
 G_DECLARE_FINAL_TYPE(AiApprovalStore, ai_approval_store, AI, APPROVAL_STORE, GObject)

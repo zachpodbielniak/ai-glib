@@ -801,7 +801,7 @@ answer_questions(AiInteraction *interaction, const gchar *const *words, GError *
  *
  * Returns: whether it was answered; on an error it is still open
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_thread_answer_words(

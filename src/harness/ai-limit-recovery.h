@@ -29,7 +29,7 @@ G_BEGIN_DECLS
  *
  * Where a recovery stands.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {

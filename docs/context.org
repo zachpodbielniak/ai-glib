@@ -6,7 +6,7 @@
 #+updated: 2027-01-01T00:00:00-05:00
 #+version: 1
 
-Everything here is on =AiConversation=, so ai-tui, ai-gui and an application of your own do and say the same. Since 0.32.0.
+Everything here is on =AiConversation=, so ai-tui, ai-gui and an application of your own do and say the same. Since 0.33.0.
 
 * How full it is
 =ai_conversation_get_context_meter()= is an =AiContextMeter=: the tokens in use, the window, and where each number came from.

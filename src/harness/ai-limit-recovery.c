@@ -118,7 +118,7 @@ ai_limit_recovery_state_get_type(void)
  *
  * Returns: %TRUE for a usage limit
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_limit_read_error(
@@ -156,7 +156,7 @@ ai_limit_read_error(
  * Returns: (transfer full): such as "Usage limit reached; it resets in 2h
  *   5m, at 18:50."
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_limit_format(
@@ -392,7 +392,7 @@ ai_limit_recovery_class_init(AiLimitRecoveryClass *klass)
 	 *
 	 * Where it stands.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_STATE] = g_param_spec_enum("state", "State", "Where it stands",
 		AI_TYPE_LIMIT_RECOVERY_STATE, AI_LIMIT_RECOVERY_NONE,
@@ -405,7 +405,7 @@ ai_limit_recovery_class_init(AiLimitRecoveryClass *klass)
 	 *
 	 * Draw it again: ai_limit_recovery_dup_text().
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
@@ -419,7 +419,7 @@ ai_limit_recovery_class_init(AiLimitRecoveryClass *klass)
 	 * Returns: %TRUE while the conversation is busy or a draft is being
 	 *   sent; it is asked again a second later
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_SHOULD_WAIT] = g_signal_new("should-wait", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, g_signal_accumulator_true_handled, NULL, NULL,
@@ -436,7 +436,7 @@ ai_limit_recovery_class_init(AiLimitRecoveryClass *klass)
 	 *
 	 * Returns: %TRUE if ai_limit_recovery_checked() will be called
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_CHECK] = g_signal_new("check", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, g_signal_accumulator_true_handled, NULL, NULL,
@@ -452,7 +452,7 @@ ai_limit_recovery_class_init(AiLimitRecoveryClass *klass)
 	 * Returns: %TRUE if a turn was started; otherwise it is tried again in
 	 *   a minute
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_RESUME] = g_signal_new("resume", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, g_signal_accumulator_true_handled, NULL, NULL,
@@ -477,7 +477,7 @@ ai_limit_recovery_init(AiLimitRecovery *self)
  *
  * Returns: (transfer full): a new #AiLimitRecovery
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiLimitRecovery *
 ai_limit_recovery_new(
@@ -525,7 +525,7 @@ load_in_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancel
  * Reads what was decided before the program was closed.  One that should
  * have gone on more than twelve hours ago is offered again instead.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_limit_recovery_load_async(
@@ -557,7 +557,7 @@ ai_limit_recovery_load_async(
  *
  * Returns: %FALSE when there is a file that cannot be read
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_limit_recovery_load_finish(
@@ -619,7 +619,7 @@ ai_limit_recovery_load_finish(
  *
  * Waits for what was decided to be on disk: before quitting.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_limit_recovery_flush_async(
@@ -646,7 +646,7 @@ ai_limit_recovery_flush_async(
  *
  * Returns: %FALSE when the last of it could not be written
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_limit_recovery_flush_finish(
@@ -666,7 +666,7 @@ ai_limit_recovery_flush_finish(
  *
  * Returns: where it stands
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiLimitRecoveryState
 ai_limit_recovery_get_state(AiLimitRecovery *self)
@@ -682,7 +682,7 @@ ai_limit_recovery_get_state(AiLimitRecovery *self)
  *
  * Returns: (nullable): whose limit it is, as note_error() was told
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_limit_recovery_get_provider(AiLimitRecovery *self)
@@ -698,7 +698,7 @@ ai_limit_recovery_get_provider(AiLimitRecovery *self)
  *
  * Returns: when the limit is over, or 0 when nobody said
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_limit_recovery_get_reset_us(AiLimitRecovery *self)
@@ -715,7 +715,7 @@ ai_limit_recovery_get_reset_us(AiLimitRecovery *self)
  * Returns: when it goes on, which is a little after the reset, or 0 when it
  *   does not
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_limit_recovery_get_resume_us(AiLimitRecovery *self)
@@ -733,7 +733,7 @@ ai_limit_recovery_get_resume_us(AiLimitRecovery *self)
  * Returns: whether "go on when it resets" can be offered: a limit was
  *   reached and it said when it is over
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_limit_recovery_can_accept(AiLimitRecovery *self)
@@ -759,7 +759,7 @@ ai_limit_recovery_can_accept(AiLimitRecovery *self)
  *   ai_limit_recovery_dup_text(), and the offer when
  *   ai_limit_recovery_can_accept()
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_limit_recovery_note_error(
@@ -809,7 +809,7 @@ ai_limit_recovery_note_error(
  *
  * Returns: %FALSE when there is nothing to accept, or no time to wait for
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_limit_recovery_accept(
@@ -844,7 +844,7 @@ ai_limit_recovery_accept(
  *
  * Declines the offer, or takes back an acceptance.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_limit_recovery_cancel(AiLimitRecovery *self)
@@ -949,7 +949,7 @@ recovery_claim(AiLimitRecovery *self)
  * time, or ten minutes without one, and is offered again rather than asked
  * for ever.  Without a question open it does nothing.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_limit_recovery_checked(
@@ -994,7 +994,7 @@ ai_limit_recovery_checked(
  * Returns: (transfer full) (nullable): the line to show, or %NULL when there
  *   is nothing to say
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_limit_recovery_dup_text(
@@ -1036,7 +1036,7 @@ ai_limit_recovery_dup_text(
  *
  * Returns: %TRUE if it was time
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_limit_recovery_tick(
@@ -1096,7 +1096,7 @@ on_recovery_tick(gpointer user_data)
  *
  * Looks at the clock once a second, on the thread-default context.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_limit_recovery_start(AiLimitRecovery *self)
@@ -1116,7 +1116,7 @@ ai_limit_recovery_start(AiLimitRecovery *self)
  *
  * Nothing goes on by itself after this.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_limit_recovery_stop(AiLimitRecovery *self)

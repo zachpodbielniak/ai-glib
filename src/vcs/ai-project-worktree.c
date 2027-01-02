@@ -36,7 +36,7 @@ struct _AiProjectWorktree
  * What ai_project_worktree_create() made, and what became of the scripts
  * that prepare it.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 G_DEFINE_TYPE(AiProjectWorktree, ai_project_worktree, G_TYPE_OBJECT)
 
@@ -72,7 +72,7 @@ ai_project_worktree_init(AiProjectWorktree *self)
  *   place inside as the directory it was made from, when that exists there,
  *   else the top
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_project_worktree_get_directory(AiProjectWorktree *self)
@@ -87,7 +87,7 @@ ai_project_worktree_get_directory(AiProjectWorktree *self)
  *
  * Returns: (transfer none): the worktree; the first, where there are several
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiWorktree *
 ai_project_worktree_get_worktree(AiProjectWorktree *self)
@@ -103,7 +103,7 @@ ai_project_worktree_get_worktree(AiProjectWorktree *self)
  * Returns: (transfer none) (element-type AiWorktree): all of them, one for
  *   each repository with #AiWorktreeOptions:all-repositories
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_project_worktree_get_worktrees(AiProjectWorktree *self)
@@ -121,7 +121,7 @@ ai_project_worktree_get_worktrees(AiProjectWorktree *self)
  *   about one that is %AI_PROJECT_RUN_WAITING, approve it with its
  *   ai_project_run_get_file() and run it with ai_project_run_script_async()
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_project_worktree_get_runs(AiProjectWorktree *self)
@@ -136,7 +136,7 @@ ai_project_worktree_get_runs(AiProjectWorktree *self)
  *
  * Returns: how many scripts wait for the person's approval
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_project_worktree_get_n_waiting(AiProjectWorktree *self)
@@ -166,7 +166,7 @@ add_problem(AiProjectWorktree *self, const gchar *text)
  *   project file that is not valid, submodules that did not come; %NULL when
  *   everything is as it should be
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_project_worktree_dup_notice(AiProjectWorktree *self)
@@ -209,7 +209,7 @@ same_place(const gchar *from, const gchar *top, const gchar *made)
  * Returns: (transfer full) (nullable): what was made; show
  *   ai_project_worktree_dup_notice(). On an error nothing is left behind
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProjectWorktree *
 ai_project_worktree_create(AiWorktrees *worktrees, AiWorktreeOptions *options, GCancellable *cancellable,
@@ -321,7 +321,7 @@ do_create(gpointer source, gpointer data, GCancellable *cancellable, GError **er
  *
  * ai_project_worktree_create() on a worker.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_project_worktree_create_async(AiWorktrees *worktrees, AiWorktreeOptions *options, GCancellable *cancellable,
@@ -341,7 +341,7 @@ ai_project_worktree_create_async(AiWorktrees *worktrees, AiWorktreeOptions *opti
  *
  * Returns: (transfer full) (nullable): what was made
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiProjectWorktree *
 ai_project_worktree_create_finish(GAsyncResult *result, GError **error)

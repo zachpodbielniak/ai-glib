@@ -597,7 +597,7 @@ ai_worktree_options_class_init(AiWorktreeOptionsClass *klass)
 	 * the project (#AiRepositorySet) in one folder, on branches of the same
 	 * name, and not only of the one the directory is in.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	option_properties[OPTION_ALL_REPOSITORIES] = g_param_spec_boolean("all-repositories", "All repositories",
 	                                                                  "Whether every repository gets one", FALSE, flags);
@@ -607,7 +607,7 @@ ai_worktree_options_class_init(AiWorktreeOptionsClass *klass)
 	 * For ai_project_worktree_create(): whether to run the project's
 	 * approved scripts that prepare a new worktree.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	option_properties[OPTION_RUN_SCRIPTS] = g_param_spec_boolean("run-scripts", "Run scripts",
 	                                                             "Whether to prepare it", TRUE, flags);
@@ -637,7 +637,7 @@ ai_worktree_options_new(void)
  *
  * Returns: (transfer full): a copy
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiWorktreeOptions *
 ai_worktree_options_copy(AiWorktreeOptions *from)

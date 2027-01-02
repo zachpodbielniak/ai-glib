@@ -30,7 +30,7 @@ G_BEGIN_DECLS
  *
  * A complete style of keys (`ui.keymap`). Append-only.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -54,7 +54,7 @@ ai_keymap_profile_get_type(void);
  *
  * Where the keys are typed.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -75,7 +75,7 @@ ai_keymap_frontend_get_type(void);
  *
  * When a binding's keys work.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -100,7 +100,7 @@ ai_keymap_state_get_type(void);
  *
  * What ai_keymap_feed() made of a key.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -139,7 +139,7 @@ ai_key_result_get_type(void);
  * What a key does in a list or grid of the frontend's own (the dashboard,
  * a file tree, a diff's file list): ai_keymap_feed_picker(). Append-only.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -172,7 +172,7 @@ ai_picker_move_get_type(void);
  * One key that may follow a half-typed sequence (the which-key list), or
  * one binding (ai_keymap_list_bindings()).
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef struct _AiKeyHint AiKeyHint;
 

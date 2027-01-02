@@ -1088,7 +1088,7 @@ start_read(
  *
  * Use one context from one thread only.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_completion_context_query_async(
@@ -1150,7 +1150,7 @@ ai_completion_context_query_async(
  * Returns: (transfer full) (nullable): what
  *   ai_completion_context_query() returns, or %NULL with @error set
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiCompletionResult *
 ai_completion_context_query_finish(

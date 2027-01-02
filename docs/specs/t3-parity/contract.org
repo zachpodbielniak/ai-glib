@@ -1,4 +1,4 @@
-#+title: 0.32.0: the t3code gap list and the minibuffer
+#+title: 0.33.0: the t3code gap list and the minibuffer
 #+description: What each work stream builds, which files it owns, and the rules all of them keep
 #+authors: ai-glib contributors
 #+categories: ai-glib specs
@@ -9,7 +9,7 @@
 /This is the plan as it was. What became of it is in [[file:outcome.org][outcome.org]]; the notes of each stream that it speaks of were folded into that page and deleted./
 
 * Goal
-Close gaps 1-66 from the comparison with t3code, and give ai-tui and ai-gui lattice's key sequences, which-key and fuzzy minibuffer. Library first: everything a frontend decides is decided in =src/=, tested headless; =bin/= and =gui/= draw it. One minor release, 0.32.0.
+Close gaps 1-66 from the comparison with t3code, and give ai-tui and ai-gui lattice's key sequences, which-key and fuzzy minibuffer. Library first: everything a frontend decides is decided in =src/=, tested headless; =bin/= and =gui/= draw it. One minor release, 0.33.0.
 
 * Rules for every stream
 - Read =AGENTS.md= first and keep every rule in it: gnu89, tabs, =/* */= comments, =g_autoptr=, gir annotations above the implementation only, =ai-json-util.h= for JSON, =ai-http-redirect-private.h= for HTTP, held =GSource *= on the thread-default context, log levels, nothing blocking on the loop, no toolkit in =LIB_SOURCES=.

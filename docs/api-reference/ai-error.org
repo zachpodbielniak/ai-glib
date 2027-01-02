@@ -147,7 +147,7 @@ Configuration is invalid or incomplete.
 | =AI_ERROR_CLI_NOT_FOUND= | The program is not installed, or the path given for it is wrong |
 | =AI_ERROR_CLI_EXECUTION= | It ran and failed |
 | =AI_ERROR_CLI_PARSE_ERROR= | It said something that could not be read |
-| =AI_ERROR_INVALID_API_KEY= | Its login is gone; since 0.32.0 for Claude Code too, which used to be =AI_ERROR_CLI_EXECUTION= |
+| =AI_ERROR_INVALID_API_KEY= | Its login is gone; since 0.33.0 for Claude Code too, which used to be =AI_ERROR_CLI_EXECUTION= |
 | =AI_ERROR_SESSION_LIMIT= | The account's usage limit is reached, and every turn will be refused until it resets. Its time is in the message; [[file:ai-context-meter.org][AiLimitRecovery]] waits for it, and =ai_limit_read_error()= reads it |
 | =AI_ERROR_SESSION_NOT_FOUND= | The session to resume is not in the CLI's store. Clear the id and run again |
 

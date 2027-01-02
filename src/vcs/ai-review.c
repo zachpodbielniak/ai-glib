@@ -747,7 +747,7 @@ ai_review_reanchor(AiReview *self, AiDiff *diff)
  *
  * Returns: how many of its comments are outdated
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_review_reanchor_file(AiReview *self, AiDiffFile *file)

@@ -25,7 +25,7 @@ G_BEGIN_DECLS
  *
  * How far one step of an #AiPlan has got.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -48,7 +48,7 @@ ai_plan_step_status_to_string(AiPlanStepStatus status);
  * A plan as data: the text the agent wrote, and the steps it listed, with
  * how far each has got.  Either may be empty.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_TYPE_PLAN (ai_plan_get_type())
 G_DECLARE_FINAL_TYPE(AiPlan, ai_plan, AI, PLAN, GObject)

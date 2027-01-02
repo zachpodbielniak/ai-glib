@@ -4535,7 +4535,7 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	 * file requests #AiAcpClient:client-fs serves, which v2 has no place
 	 * for.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_PROTOCOL_VERSION] = g_param_spec_uint("protocol-version",
 		"Protocol Version", "The ACP version to ask for (1, or the preview 2)",
@@ -4550,7 +4550,7 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	 * agent that does not have it fails the turn before the prompt is
 	 * sent: a mode is often there to hold it back.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_SESSION_MODE] = g_param_spec_string("session-mode",
 		"Session Mode", "The agent's own mode to run turns in",
@@ -4564,7 +4564,7 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	 * ("model", "thought_level") stands for the option of that category.
 	 * One the agent does not take fails the turn before the prompt.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_CONFIG_OPTIONS] = g_param_spec_string("config-options",
 		"Config Options", "The agent's session options to set (id=value,...)",
@@ -4578,7 +4578,7 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	 * #AiInteractive::interaction is asked; with none, the turn fails as
 	 * signed out.  Nothing is ever signed in unasked.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_AUTH_METHOD] = g_param_spec_string("auth-method",
 		"Auth Method", "The agent's sign-in method to use when it asks for one",
@@ -4594,7 +4594,7 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	 * when a turn ends as %AI_ERROR_INVALID_API_KEY, and runs it after a
 	 * yes.  Leave it off for an agent on another machine.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_TERMINAL_AUTH] = g_param_spec_boolean("terminal-auth",
 		"Terminal Auth", "Whether the host can run a sign-in in a terminal",
@@ -4609,7 +4609,7 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	 * prompt goes in, and not kept after a turn that failed or left
 	 * something running.  Off by default.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_KEEP_PROCESS] = g_param_spec_boolean("keep-process",
 		"Keep Process", "Keep the agent running between turns",
@@ -4621,7 +4621,7 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 	 * How long a kept agent waits for another turn, in milliseconds; 0 is
 	 * no limit.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_KEEP_PROCESS_IDLE_MS] = g_param_spec_uint("keep-process-idle-ms",
 		"Keep Process Idle (ms)", "How long a kept agent waits for another turn",
@@ -4953,7 +4953,7 @@ ai_acp_client_set_shutdown_timeout_ms(AiAcpClient *self, guint timeout_ms)
  * Returns: (transfer full) (nullable): the JSON, or %NULL before the
  *   first session
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_acp_client_dup_session_settings(AiAcpClient *self)
@@ -4985,7 +4985,7 @@ ai_acp_client_dup_session_settings(AiAcpClient *self)
  *
  * Returns: %FALSE when there is no such method
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_acp_client_get_terminal_login(AiAcpClient *self, guint index_, gchar **out_name,

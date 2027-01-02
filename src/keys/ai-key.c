@@ -140,7 +140,7 @@ is_bare_modifier(const gchar *named)
  * Returns: (transfer full) (nullable): the name, or %NULL for a key that
  *   names nothing (a bare modifier, no character and no name)
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_key_name(
@@ -205,7 +205,7 @@ ai_key_name(
  *
  * Returns: (transfer full) (nullable): the name
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_key_name_from_terminal(
@@ -313,7 +313,7 @@ normalize_key(const gchar *key)
  * Returns: (transfer full) (nullable): the sequence, or %NULL when it is
  *   not one to eight keys
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_key_sequence_normalize(const gchar *sequence)
@@ -352,7 +352,7 @@ ai_key_sequence_normalize(const gchar *sequence)
  * Returns: whether @sequence is one to eight keys, spelled the way
  *   ai_key_name() spells them
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_key_sequence_is_valid(const gchar *sequence)
@@ -411,7 +411,7 @@ key_is_terminal_safe(const gchar *key)
  *
  * Returns: whether every key of @sequence survives a terminal
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_key_sequence_is_terminal_safe(const gchar *sequence)
@@ -440,7 +440,7 @@ ai_key_sequence_is_terminal_safe(const gchar *sequence)
  *
  * Returns: (transfer full): the keys, written out
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_key_sequence_describe(const gchar *sequence)
@@ -623,7 +623,7 @@ compare_guint(
  *
  * Returns: whether every term matches
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_fuzzy_match(

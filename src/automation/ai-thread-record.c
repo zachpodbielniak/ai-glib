@@ -372,7 +372,7 @@ ai_thread_record_class_init(AiThreadRecordClass *klass)
 	 * in every mode, unless :allow-network. It is never taken back, and
 	 * every later message is under it.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_EXTERNAL_INPUT] = g_param_spec_boolean("external-input", "External input",
 		"Whether text somebody else wrote has reached it", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
@@ -384,7 +384,7 @@ ai_thread_record_class_init(AiThreadRecordClass *klass)
 	 * permission mode all the same. Only a schedule's owner does
 	 * (#AiSchedule:allow-network), and nothing that arrives can.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_ALLOW_NETWORK] = g_param_spec_boolean("allow-network", "Allow network",
 		"Whether external input does not make it ask more", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
@@ -396,7 +396,7 @@ ai_thread_record_class_init(AiThreadRecordClass *klass)
 	 * by itself, once, when the limit is over (#AiLimitRecovery). Nothing
 	 * does unless somebody said so.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_RESUME_AT_RESET] = g_param_spec_boolean("resume-at-reset", "Resume at reset",
 		"Whether it goes on by itself when a usage limit is over", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
@@ -473,7 +473,7 @@ ai_thread_record_new(const gchar *directory, gint64 now_us)
  *
  * Returns: (transfer full): the record
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiThreadRecord *
 ai_thread_record_new_for_thread(AiThread *thread)
@@ -490,7 +490,7 @@ ai_thread_record_new_for_thread(AiThread *thread)
  * Returns: (transfer none): the thread in the store: its messages, blocks,
  *   usage, links, and whether it is pinned or unread
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiThread *
 ai_thread_record_get_thread(AiThreadRecord *self)
@@ -666,7 +666,7 @@ ai_thread_record_set_request_json(AiThreadRecord *self, JsonNode *request, gint6
  * be shown is kept, so that it can be answered from another program, or
  * after this one has ended: ai_thread_record_dup_interaction().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_thread_record_set_request(AiThreadRecord *self, AiInteraction *interaction, gint64 now_us)
@@ -697,7 +697,7 @@ ai_thread_record_get_request(AiThreadRecord *self)
  * Returns: (transfer full) (nullable): the request, or %NULL when the
  *   thread asks nothing
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiInteraction *
 ai_thread_record_dup_interaction(AiThreadRecord *self)
@@ -895,7 +895,7 @@ ai_thread_record_start_fresh(AiThreadRecord *self)
  * Returns: (transfer full) (element-type AiMessage): the messages, oldest
  *   first
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_thread_record_list_history(AiThreadRecord *self)

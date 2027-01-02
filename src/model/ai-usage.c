@@ -225,7 +225,7 @@ ai_usage_get_cache_write_tokens(const AiUsage *self)
  * turn used, and a turn that called tools made several requests, each with
  * nearly all of the context in it: their sum says nothing about its size.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_usage_set_context(
@@ -246,7 +246,7 @@ ai_usage_set_context(
  * Returns: how many tokens were in the context after the last request, or
  *   -1 when the provider did not say
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_usage_get_context_tokens(const AiUsage *self)
@@ -263,7 +263,7 @@ ai_usage_get_context_tokens(const AiUsage *self)
  * Returns: how many tokens the context can have, or -1 when the provider
  *   did not say
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_usage_get_context_window(const AiUsage *self)

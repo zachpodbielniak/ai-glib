@@ -5762,7 +5762,7 @@ ai_tool_executor_class_init (AiToolExecutorClass *klass)
      * loop it is called on can do it; anything else runs the command the
      * old way.
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_LIVE_OUTPUT] =
         g_param_spec_boolean ("live-output", "Live output",

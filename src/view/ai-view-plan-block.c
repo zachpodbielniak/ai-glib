@@ -145,7 +145,7 @@ ai_view_plan_block_init(AiViewPlanBlock *self)
  *
  * Returns: (transfer full): a new #AiViewBlock
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiViewBlock *
 ai_view_plan_block_new(AiPlan *plan)
@@ -165,7 +165,7 @@ ai_view_plan_block_new(AiPlan *plan)
  * Replaces the plan in place: an agent sends its checklist again each
  * time a step moves on.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_view_plan_block_set_plan(
@@ -185,7 +185,7 @@ ai_view_plan_block_set_plan(
  *
  * Returns: (transfer none): the plan
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPlan *
 ai_view_plan_block_get_plan(AiViewPlanBlock *self)
@@ -202,7 +202,7 @@ ai_view_plan_block_get_plan(AiViewPlanBlock *self)
  *
  * Says what became of the plan, and draws it again.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_view_plan_block_set_state(
@@ -223,7 +223,7 @@ ai_view_plan_block_set_state(
  *
  * Returns: what became of it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiViewPlanState
 ai_view_plan_block_get_state(AiViewPlanBlock *self)

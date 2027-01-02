@@ -29,7 +29,7 @@ G_BEGIN_DECLS
  * @AI_VIEW_BLOCK_TODO: the current todo list
  * @AI_VIEW_BLOCK_AGENT: background agents and what they are doing
  * @AI_VIEW_BLOCK_PLAN: a plan the agent wrote, or the steps it is working
- *   through.  Since: 0.32.0
+ *   through.  Since: 0.33.0
  *
  * What a block is, for a frontend that would rather switch than downcast.
  */

@@ -1332,7 +1332,7 @@ ai_config_class_init(AiConfigClass *klass)
      * `emacs` or `vim`. Anything else set here is `none`. An application's
      * own is ai_config_get_keymap().
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_KEYMAP] = g_param_spec_string(
         "keymap", "Keymap", "The style of keys: none, doom, emacs or vim",
@@ -1344,7 +1344,7 @@ ai_config_class_init(AiConfigClass *klass)
      * The user's own keys in every application (`ui.bindings`), as
      * ai_keymap_bind_from_string() takes them: "C-c t = next-theme".
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_BINDINGS] = g_param_spec_boxed(
         "bindings", "Bindings", "The user's own keys, SEQUENCE = ACTION",
@@ -1356,7 +1356,7 @@ ai_config_class_init(AiConfigClass *klass)
      * Milliseconds a half-typed key sequence waits before the keys that
      * may follow are listed (`ui.which-key-delay`).
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_WHICH_KEY_DELAY] = g_param_spec_uint(
         "which-key-delay", "Which-key delay", "Milliseconds before the keys that may follow are listed",
@@ -1371,7 +1371,7 @@ ai_config_class_init(AiConfigClass *klass)
      * here changes nothing. An application's own is
      * ai_config_get_permission_mode().
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_PERMISSION_MODE] = g_param_spec_string(
         "permission-mode", "Permission mode", "How much an agent may do without asking",
@@ -1383,7 +1383,7 @@ ai_config_class_init(AiConfigClass *klass)
      * The colours of every application (`ui.theme`), or %NULL when nobody
      * chose. An application's own is ai_config_get_theme().
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_THEME] = g_param_spec_string(
         "theme", "Theme", "The colours", NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
@@ -2237,7 +2237,7 @@ ai_config_get_default_provider(AiConfig *self)
  * Returns: (transfer full) (nullable): the canonical name, or %NULL if the
  *   effective environment override is not a provider
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_config_dup_default_provider_name(AiConfig *self)
@@ -2277,7 +2277,7 @@ ai_config_set_default_provider(
  *
  * Returns: %FALSE, and nothing changed, when @name is not a provider
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_set_default_provider_name(AiConfig *self, const gchar *name)
@@ -2385,7 +2385,7 @@ ai_config_get_app_provider(AiConfig *self, const gchar *app)
  *
  * Returns: (transfer full): the canonical name; `claude` when absent
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_config_dup_app_provider_name(AiConfig *self, const gchar *app)
@@ -2751,7 +2751,7 @@ config_save(AiConfig *self, const gchar *app, const ConfigChange *changes, guint
  * Returns: %TRUE when they were written; @self then has the new values, and
  *   otherwise it is unchanged
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_save_settings(
@@ -2805,7 +2805,7 @@ ai_config_save_settings(
  *
  * Returns: %TRUE when it was written
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_save_setting_list(
@@ -2885,7 +2885,7 @@ ai_config_save_defaults(
  *
  * Returns: %TRUE on success, %FALSE on validation or I/O failure
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_save_default_provider(
@@ -2946,7 +2946,7 @@ ai_config_save_update_check(
  *
  * Returns: %TRUE on success; @self then has the new value
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_save_keymap(
@@ -2980,7 +2980,7 @@ ai_config_save_keymap(
  *
  * Returns: %TRUE on success; @self then has the new entries
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_save_bindings(
@@ -3007,7 +3007,7 @@ ai_config_save_bindings(
  *
  * Returns: %TRUE when @name takes @value
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_set_setting(
@@ -3057,7 +3057,7 @@ ai_config_set_setting(
  *
  * Returns: %TRUE when @name takes @items
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_set_setting_list(
@@ -3106,7 +3106,7 @@ ai_config_set_setting_list(
  * Returns: (transfer none): `none`, `doom`, `emacs` or `vim`; `none` when
  *   nothing says
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_config_get_keymap(AiConfig *self, const gchar *app)
@@ -3126,7 +3126,7 @@ ai_config_get_keymap(AiConfig *self, const gchar *app)
  *
  * Returns: (transfer full) (array zero-terminated=1): the entries
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_config_dup_bindings(AiConfig *self, const gchar *app)
@@ -3161,7 +3161,7 @@ ai_config_dup_bindings(AiConfig *self, const gchar *app)
  * Returns: milliseconds (#AiMinibuffer:which-key-delay); 0 when nothing
  *   says
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_config_get_which_key_delay(AiConfig *self, const gchar *app)
@@ -3183,7 +3183,7 @@ ai_config_get_which_key_delay(AiConfig *self, const gchar *app)
  *   `full-access` or `plan`; %NULL when nobody chose, and a provider's own
  *   settings decide
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_config_get_permission_mode(AiConfig *self, const gchar *app)
@@ -3204,7 +3204,7 @@ ai_config_get_permission_mode(AiConfig *self, const gchar *app)
  *
  * Returns: (transfer none) (nullable): the name, or %NULL when nobody chose
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_config_get_theme(AiConfig *self, const gchar *app)
@@ -3226,7 +3226,7 @@ ai_config_get_theme(AiConfig *self, const gchar *app)
  *
  * Returns: (transfer none): one of the three words, `queue` by default
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_config_get_while_busy(AiConfig *self, const gchar *app)
@@ -3244,7 +3244,7 @@ ai_config_get_while_busy(AiConfig *self, const gchar *app)
  * Returns: whether a person wants to be told; %TRUE when nothing says, and
  *   %FALSE for a kind there is no setting for
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_get_notify(AiConfig *self, const gchar *kind)
@@ -3270,7 +3270,7 @@ ai_config_get_notify(AiConfig *self, const gchar *kind)
  *
  * Returns: %FALSE unless somebody said yes
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_get_notify_show_content(AiConfig *self)
@@ -3289,7 +3289,7 @@ ai_config_get_notify_show_content(AiConfig *self)
  * Returns: (transfer full) (array zero-terminated=1): the words; empty when
  *   there is no such program
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_config_dup_notify_command(AiConfig *self)
@@ -3309,7 +3309,7 @@ ai_config_dup_notify_command(AiConfig *self)
  *
  * Returns: (transfer full) (array zero-terminated=1): their names
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_config_list_machines(AiConfig *self)
@@ -3340,7 +3340,7 @@ ai_config_list_machines(AiConfig *self)
  *
  * Returns: %FALSE when there is no such machine
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_get_machine(
@@ -3386,7 +3386,7 @@ ai_config_get_machine(
  * Returns: (transfer none) (nullable): a provider's or preset's name, or
  *   %NULL to ask nobody
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_config_get_text_generation_provider(AiConfig *self)
@@ -3402,7 +3402,7 @@ ai_config_get_text_generation_provider(AiConfig *self)
  * Returns: (transfer none) (nullable): `text-generation.model`, or %NULL for
  *   the provider's own
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_config_get_text_generation_model(AiConfig *self)
@@ -3421,7 +3421,7 @@ ai_config_get_text_generation_model(AiConfig *self)
  * Returns: (transfer full) (nullable): an absolute path, or %NULL for the
  *   usual place beside the repository
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_config_dup_worktree_location(AiConfig *self)
@@ -3442,7 +3442,7 @@ ai_config_dup_worktree_location(AiConfig *self)
  * Returns: (transfer none): `worktrees.branch-prefix`, how a new branch's
  *   name starts; `ai/` when nothing says
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_config_get_worktree_branch_prefix(AiConfig *self)
@@ -3461,7 +3461,7 @@ ai_config_get_worktree_branch_prefix(AiConfig *self)
  * Returns: (transfer full) (array zero-terminated=1): the words; empty, which
  *   is off, unless somebody said otherwise
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_config_dup_worktree_cleanup(AiConfig *self)
@@ -3477,7 +3477,7 @@ ai_config_dup_worktree_cleanup(AiConfig *self)
  * Returns: `worktrees.idle-days`, after how many days `idle` applies; 14
  *   when nothing says
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_config_get_worktree_idle_days(AiConfig *self)
@@ -3496,7 +3496,7 @@ ai_config_get_worktree_idle_days(AiConfig *self)
  *
  * Returns: %FALSE unless somebody said yes
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_get_suggest_prompts(AiConfig *self)
@@ -3515,7 +3515,7 @@ ai_config_get_suggest_prompts(AiConfig *self)
  * Returns: a share of the context window from 0 to 1; 0, which is never,
  *   unless somebody said otherwise
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gdouble
 ai_config_get_compact_at(AiConfig *self)
@@ -3532,7 +3532,7 @@ ai_config_get_compact_at(AiConfig *self)
  *
  * Returns: %FALSE unless somebody said yes
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_config_get_compact_idle(AiConfig *self)
@@ -3548,7 +3548,7 @@ ai_config_get_compact_idle(AiConfig *self)
  * Returns: `checkpoints.keep`, how many checkpoints each session keeps; 0
  *   for all, 200 when nothing says
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_config_get_checkpoints_keep(AiConfig *self)
@@ -3564,7 +3564,7 @@ ai_config_get_checkpoints_keep(AiConfig *self)
  * Returns: `checkpoints.keep-days`, after how many days a checkpoint goes; 0
  *   for never, 30 when nothing says
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_config_get_checkpoints_keep_days(AiConfig *self)

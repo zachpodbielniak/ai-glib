@@ -1507,7 +1507,7 @@ ai_agent_get_unpriced_internal (AiAgent *self)
  *
  * Returns: %TRUE when it did
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_agent_get_limit (

@@ -4,7 +4,7 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
-* 0.32.0 - 2027-01-02
+* 0.33.0 - 2027-01-02
 
 A conversation with any provider can now ask, be gone back on, be kept and found again, and go on without a window.  ai-tui and ai-gui are new programs on top of that, with the same sessions, keys and actions in both.  Nothing of it has run against a real provider account, forge or tracker: =docs/specs/t3-parity/outcome.org= says what was tested how, and what to try by hand.  Public classes and interfaces keep their sizes, and enumerations grew at their ends only; rebuild anyway, since =AI_STYLE_N_TAGS= and =AI_TOOL_FEATURE_*= are compiled into programs.
 
@@ -168,6 +168,11 @@ Nothing else a turn does changes until you ask for it.
 - Tool groups in a transcript are marked complete.
 - Higgsfield answers, and a relevance judge's reason, whose members have the wrong type no longer raise a critical, which ends a program that runs with fatal warnings.
 - A CLI that exits before it reads the usage question is reported as that, not as a broken pipe.
+
+* 0.32.0 - 2027-01-02
+
+** Added
+- =AiClient:max-response-bytes= (default 64 MiB, 0 for no cap) bounds one chat-provider HTTP body after decompression.  Past the cap the call fails with =AI_ERROR_RESPONSE_TOO_LARGE=.  Streaming counts the body, each line or event, and the collected text the same way.  Chat requests are not redirected, and a 401 is not read by libsoup's auth manager, so an oversized redirect or challenge body is not buffered.
 
 * 0.31.5 - 2026-12-31
 

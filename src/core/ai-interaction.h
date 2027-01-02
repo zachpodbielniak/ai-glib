@@ -24,7 +24,7 @@ G_BEGIN_DECLS
  *
  * The error domain of an answer that was not taken.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_INTERACTION_ERROR (ai_interaction_error_quark())
 
@@ -37,7 +37,7 @@ G_BEGIN_DECLS
  *
  * Why an answer to an #AiInteraction was not taken.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -59,7 +59,7 @@ ai_interaction_error_quark(void);
  *
  * What is being asked.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -83,7 +83,7 @@ typedef enum
  * The answers a permission or a plan offers.  Only the ones an interaction
  * lists (ai_interaction_get_option()) are taken.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -105,7 +105,7 @@ typedef enum
  *
  * Where an interaction has got to.  It leaves PENDING once and for good.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -133,7 +133,7 @@ ai_interaction_state_get_type(void) G_GNUC_CONST;
  *
  * A request an agent made of a person, and the one answer it gets.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_TYPE_INTERACTION (ai_interaction_get_type())
 G_DECLARE_FINAL_TYPE(AiInteraction, ai_interaction, AI, INTERACTION, GObject)

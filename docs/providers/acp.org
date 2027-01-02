@@ -82,7 +82,7 @@ Every answer is also a status event ("ACP agent asked permission for Write notes
 | =agent_thought_chunk= (text) | =AI_EVENT_THINKING_DELTA= (not part of the response) |
 | =tool_call=                 | =AI_EVENT_TOOL_STARTED=, named =acp_<kind>= (=acp_execute=, =acp_edit=, ...), input ={title, kind, name, rawInput, locations}= |
 | =tool_call_update=          | merged into the call; new content of a running call is =AI_EVENT_TOOL_OUTPUT_DELTA=; started again when its title or =rawInput= arrives late; =AI_EVENT_TOOL_FINISHED= at =completed= or =failed= (failed is an error result), output from its text content, a line per diff or terminal, else =rawOutput= |
-| =plan=, =plan_update=       | =AI_EVENT_PLAN_PROPOSED=, a checklist or a text (a status line before 0.32) |
+| =plan=, =plan_update=       | =AI_EVENT_PLAN_PROPOSED=, a checklist or a text (a status line before 0.33) |
 | =usage_update=              | its =cost= when in USD becomes the response's session total (=ai_response_get_session_cost_micros()=): ACP defines it as the session's cumulative cost, so the turn's own cost stays -1 |
 | anything else               | dropped (user message chunks, commands, modes, session info) |
 

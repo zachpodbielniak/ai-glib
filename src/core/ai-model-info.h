@@ -29,7 +29,7 @@ G_BEGIN_DECLS
  *
  * Where a model is in its life.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -54,7 +54,7 @@ ai_model_status_to_string(AiModelStatus status);
  *
  * Which source first named a model.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {

@@ -26,7 +26,7 @@ G_BEGIN_DECLS
  *
  * The name of a catalog file in any of the directories one is read from.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_MODEL_CATALOG_FILENAME "models.yaml"
 

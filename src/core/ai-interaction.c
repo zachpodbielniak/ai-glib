@@ -107,7 +107,7 @@ G_DEFINE_TYPE(AiInteraction, ai_interaction, G_TYPE_OBJECT)
  *
  * Returns: the quark
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 G_DEFINE_QUARK(ai-interaction-error-quark, ai_interaction_error)
 
@@ -313,7 +313,7 @@ ai_interaction_class_init(AiInteractionClass *klass)
 	 *
 	 * What is being asked.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_KIND] = g_param_spec_enum("kind", "Kind",
 		"What is being asked", AI_TYPE_INTERACTION_KIND,
@@ -325,7 +325,7 @@ ai_interaction_class_init(AiInteractionClass *klass)
 	 *
 	 * A name for it, unique in this process.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_ID] = g_param_spec_string("id", "Id",
 		"A name for it, unique in this process", NULL,
@@ -336,7 +336,7 @@ ai_interaction_class_init(AiInteractionClass *klass)
 	 *
 	 * What is asked, in one line.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_TITLE] = g_param_spec_string("title", "Title",
 		"What is asked, in one line", NULL,
@@ -347,7 +347,7 @@ ai_interaction_class_init(AiInteractionClass *klass)
 	 *
 	 * Whether it still waits for an answer.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_STATE] = g_param_spec_enum("state", "State",
 		"Whether it still waits for an answer", AI_TYPE_INTERACTION_STATE,
@@ -364,7 +364,7 @@ ai_interaction_class_init(AiInteractionClass *klass)
 	 * thread that did so; #AiInteraction:state says which.  What is
 	 * showing it takes it down.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_RESOLVED] = g_signal_new("resolved",
 		G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
@@ -743,7 +743,7 @@ ai_interaction_withdraw_internal(AiInteraction *self)
  *
  * Returns: whether the answer was taken
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_allow(
@@ -778,7 +778,7 @@ ai_interaction_allow(
  *
  * Returns: whether the answer was taken
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_deny(
@@ -812,7 +812,7 @@ ai_interaction_deny(
  *
  * Returns: whether @values fits the question
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_set_answer(
@@ -876,7 +876,7 @@ ai_interaction_set_answer(
  * Returns: whether they were taken; on %AI_INTERACTION_ERROR_INVALID it is
  *   still open
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_submit(
@@ -1043,7 +1043,7 @@ form_check(JsonObject *schema, JsonObject *form, GError **error)
  * Returns: whether it was taken; on %AI_INTERACTION_ERROR_INVALID it is
  *   still open
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_submit_form(
@@ -1098,7 +1098,7 @@ ai_interaction_submit_form(
  *
  * Returns: whether it was still open
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_cancel(
@@ -1122,7 +1122,7 @@ ai_interaction_cancel(
  *
  * Returns: whether it was still open
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_dismiss(AiInteraction *self)
@@ -1140,7 +1140,7 @@ ai_interaction_dismiss(AiInteraction *self)
  *
  * Returns: what is being asked
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiInteractionKind
 ai_interaction_get_kind(AiInteraction *self)
@@ -1156,7 +1156,7 @@ ai_interaction_get_kind(AiInteraction *self)
  *
  * Returns: (transfer none): a name for it, unique in this process
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_id(AiInteraction *self)
@@ -1174,7 +1174,7 @@ ai_interaction_get_id(AiInteraction *self)
  *
  * Returns: (transfer none): the line, never %NULL
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_title(AiInteraction *self)
@@ -1195,7 +1195,7 @@ ai_interaction_get_title(AiInteraction *self)
  *
  * Returns: (transfer none) (nullable): the text
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_detail(AiInteraction *self)
@@ -1213,7 +1213,7 @@ ai_interaction_get_detail(AiInteraction *self)
  *   canonical name ("codex-cli", "claude-code"), or "local" for a tool
  *   ai-glib runs itself
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_source(AiInteraction *self)
@@ -1230,7 +1230,7 @@ ai_interaction_get_source(AiInteraction *self)
  * Returns: (transfer none) (nullable): which subagent asks; %NULL for the
  *   conversation's own
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_agent(AiInteraction *self)
@@ -1246,7 +1246,7 @@ ai_interaction_get_agent(AiInteraction *self)
  *
  * Returns: (transfer none) (nullable): the tool, as the engine names it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_tool(AiInteraction *self)
@@ -1263,7 +1263,7 @@ ai_interaction_get_tool(AiInteraction *self)
  * Returns: (transfer none) (nullable): the id of the tool call it is
  *   about, as its events carry it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_tool_use_id(AiInteraction *self)
@@ -1280,7 +1280,7 @@ ai_interaction_get_tool_use_id(AiInteraction *self)
  * Returns: (transfer none) (nullable): the command line it wants to run,
  *   whole
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_command(AiInteraction *self)
@@ -1297,7 +1297,7 @@ ai_interaction_get_command(AiInteraction *self)
  * Returns: (transfer none) (nullable): the file, page or host it is about;
  *   one per line when there are several
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_target(AiInteraction *self)
@@ -1313,7 +1313,7 @@ ai_interaction_get_target(AiInteraction *self)
  *
  * Returns: (transfer none) (nullable): the directory it would run in
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_cwd(AiInteraction *self)
@@ -1330,7 +1330,7 @@ ai_interaction_get_cwd(AiInteraction *self)
  * Returns: (transfer none) (nullable): what it would change, as a unified
  *   diff or the nearest the engine gives
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_diff(AiInteraction *self)
@@ -1349,7 +1349,7 @@ ai_interaction_get_diff(AiInteraction *self)
  *
  * Returns: (transfer none) (nullable): the address
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_url(AiInteraction *self)
@@ -1365,7 +1365,7 @@ ai_interaction_get_url(AiInteraction *self)
  *
  * Returns: (transfer none) (nullable): the plan put forward, for kind plan
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPlan *
 ai_interaction_get_plan(AiInteraction *self)
@@ -1384,7 +1384,7 @@ ai_interaction_get_plan(AiInteraction *self)
  *
  * Returns: (transfer full) (nullable): the schema as JSON
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_interaction_dup_schema(AiInteraction *self)
@@ -1400,7 +1400,7 @@ ai_interaction_dup_schema(AiInteraction *self)
  *
  * Returns: how many answers a permission or a plan offers
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_interaction_get_n_options(AiInteraction *self)
@@ -1420,7 +1420,7 @@ ai_interaction_get_n_options(AiInteraction *self)
  *
  * Returns: whether there is such an option
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_get_option(
@@ -1450,7 +1450,7 @@ ai_interaction_get_option(
  *
  * Returns: whether @choice is on offer
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_has_option(
@@ -1468,7 +1468,7 @@ ai_interaction_has_option(
  *
  * Returns: how many questions it asks
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_interaction_get_n_questions(AiInteraction *self)
@@ -1490,7 +1490,7 @@ ai_interaction_get_n_questions(AiInteraction *self)
  *
  * Returns: whether there is such a question
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_get_question(
@@ -1529,7 +1529,7 @@ ai_interaction_get_question(
  *
  * Returns: how many choices it lists
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_interaction_get_n_question_choices(
@@ -1555,7 +1555,7 @@ ai_interaction_get_n_question_choices(
  *
  * Returns: whether there is such a choice
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interaction_get_question_choice(
@@ -1587,7 +1587,7 @@ ai_interaction_get_question_choice(
  *
  * Returns: whether it still waits, and if not, how it ended
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiInteractionState
 ai_interaction_get_state(AiInteraction *self)
@@ -1609,7 +1609,7 @@ ai_interaction_get_state(AiInteraction *self)
  * Returns: what was chosen; %AI_INTERACTION_CHOICE_NONE while it waits and
  *   when it was never answered
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiInteractionChoice
 ai_interaction_get_choice(AiInteraction *self)
@@ -1630,7 +1630,7 @@ ai_interaction_get_choice(AiInteraction *self)
  *
  * Returns: (transfer none) (nullable): what was said with a refusal
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interaction_get_feedback(AiInteraction *self)

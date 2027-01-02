@@ -379,7 +379,7 @@ ai_event_new_draft_refused(const gchar *feedback)
  *
  * Returns: (transfer full): a new #AiEvent
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiEvent *
 ai_event_new_tool_output_delta(
@@ -413,7 +413,7 @@ ai_event_new_tool_output_delta(
  *
  * Returns: (transfer full): a new #AiEvent
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiEvent *
 ai_event_new_plan_proposed(AiPlan *plan)
@@ -597,7 +597,7 @@ ai_event_get_cost_micros(const AiEvent *self)
  * Returns: (transfer none) (nullable): "stdout" or "stderr" for an
  *   %AI_EVENT_TOOL_OUTPUT_DELTA whose engine tells them apart
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_event_get_stream(const AiEvent *self)
@@ -614,7 +614,7 @@ ai_event_get_stream(const AiEvent *self)
  * Returns: (transfer none) (nullable): the plan of an
  *   %AI_EVENT_PLAN_PROPOSED
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPlan *
 ai_event_get_plan(const AiEvent *self)

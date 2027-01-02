@@ -283,7 +283,7 @@ ai_provider_factory_new_from_string(
  *
  * Returns: (transfer full) (nullable): the provider, or %NULL on error
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GObject *
 ai_provider_factory_new_with_model(
@@ -334,7 +334,7 @@ ai_provider_factory_new_with_model(
  *
  * Returns: (transfer full): the name
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_provider_factory_dup_name(GObject *provider)
@@ -363,7 +363,7 @@ ai_provider_factory_dup_name(GObject *provider)
  *
  * Returns: (transfer full) (element-type utf8): the names
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_provider_factory_list_names(void)
@@ -401,7 +401,7 @@ ai_provider_factory_list_names(void)
  *
  * Returns: %TRUE if selection succeeded, %FALSE on invalid configuration
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_provider_factory_resolve_name(

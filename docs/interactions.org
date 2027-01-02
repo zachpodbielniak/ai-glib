@@ -17,7 +17,7 @@ A wrapped agent can need an answer while it works: may I run this, which of thes
 * The rule everything here keeps
 *Only an explicit yes is a yes.* No handler, a handler that does not take it, a closed dialog, a cancelled turn, a dead process, an answer that arrives too late, a request that cannot be read, a file that cannot be parsed: each is a refusal. Nothing times out into consent, because nothing times out: the process deadline and =background-wait-ms= stop while somebody is being asked and go on with what they had left afterwards.
 
-With nobody connected when a turn starts, the agent is started exactly as before 0.32: it is told not to ask.
+With nobody connected when a turn starts, the agent is started exactly as before 0.33: it is told not to ask.
 
 * Asking and answering
 #+begin_src c

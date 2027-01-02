@@ -70,7 +70,7 @@ ai_permission_mode_get_type(void)
  *
  * Returns: (transfer none): the name; "default" for an unknown value
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_permission_mode_to_string(AiPermissionMode mode)
@@ -89,7 +89,7 @@ ai_permission_mode_to_string(AiPermissionMode mode)
  *
  * Returns: whether @text named one
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_permission_mode_from_string(
@@ -117,7 +117,7 @@ ai_permission_mode_from_string(
  *
  * Returns: (transfer none): two words at most for a menu
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_permission_mode_get_label(AiPermissionMode mode)
@@ -132,7 +132,7 @@ ai_permission_mode_get_label(AiPermissionMode mode)
  *
  * Returns: (transfer none): one sentence on what @mode allows
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_permission_mode_get_description(AiPermissionMode mode)

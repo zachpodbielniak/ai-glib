@@ -527,7 +527,7 @@ ai_tool_call_get_result(AiToolCall *self)
  * and ai_tool_call_finish() drops them for the result.  A call that has
  * finished already takes no more.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_tool_call_append_output(
@@ -556,7 +556,7 @@ ai_tool_call_append_output(
  * Returns: (transfer none) (nullable): the end of what it has printed so
  *   far; %NULL when it has printed nothing, or is done
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_tool_call_get_live_output(AiToolCall *self)

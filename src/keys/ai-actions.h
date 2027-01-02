@@ -32,7 +32,7 @@ G_DECLARE_FINAL_TYPE(AiActions, ai_actions, AI, ACTIONS, GObject)
  *
  * Carries out an action.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef void (*AiActionFunc)(
 	AiActions   *actions,
@@ -52,7 +52,7 @@ typedef void (*AiActionFunc)(
  * Returns: (transfer full) (nullable): why not, for a person ("Nothing is
  *   running"), or %NULL when it can
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef gchar *(*AiActionEnabledFunc)(
 	AiActions   *actions,

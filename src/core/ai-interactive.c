@@ -37,13 +37,13 @@ ai_interactive_default_init(AiInteractiveInterface *iface)
 	 *
 	 * When nobody takes it, it is refused the way a headless run refuses.
 	 * With no handler connected at all when a turn starts, the engine is
-	 * told not to ask in the first place, exactly as before 0.32.
+	 * told not to ask in the first place, exactly as before 0.33.
 	 *
 	 * Emitted on the thread that drives the turn.
 	 *
 	 * Returns: %TRUE to take it
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_INTERACTION] = g_signal_new("interaction",
 		G_TYPE_FROM_INTERFACE(iface), G_SIGNAL_RUN_LAST, 0,
@@ -62,7 +62,7 @@ ai_interactive_default_init(AiInteractiveInterface *iface)
  *
  * Returns: %TRUE if it would
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interactive_can_ask(
@@ -84,7 +84,7 @@ ai_interactive_can_ask(
  * Returns: (transfer none) (nullable): why it asks nobody, as a sentence
  *   for a person; %NULL when it does ask
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_interactive_get_refusal(AiInteractive *self)
@@ -106,7 +106,7 @@ ai_interactive_get_refusal(AiInteractive *self)
  *
  * Returns: whether anybody listens to #AiInteractive::interaction
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interactive_has_handler(AiInteractive *self)
@@ -126,7 +126,7 @@ ai_interactive_has_handler(AiInteractive *self)
  *
  * Returns: whether a handler took it; if not, the caller refuses it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_interactive_offer(

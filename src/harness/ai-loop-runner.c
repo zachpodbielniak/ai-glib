@@ -697,7 +697,7 @@ runner_hold(AiLoopRunner *self, gint64 reset_us, gint64 now_us)
  * neither a failure nor one of a goal's turns; a cancelled turn is
  * ai_loop_runner_turn_cancelled()'s, and is passed on to it.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_loop_runner_turn_failed(

@@ -179,7 +179,7 @@ approval_path_is_plain(const gchar *path)
  *   be remembered: a compound command line, several files, a request that
  *   grants more than it shows, or anything that is not a permission
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiApprovalRule *
 ai_approval_rule_new_for_interaction(
@@ -264,7 +264,7 @@ ai_approval_rule_new_for_interaction(
  *
  * Returns: (transfer none): what ai_approval_store_revoke() takes
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_approval_rule_get_id(AiApprovalRule *self)
@@ -280,7 +280,7 @@ ai_approval_rule_get_id(AiApprovalRule *self)
  *
  * Returns: (transfer none): the project it is for
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_approval_rule_get_project(AiApprovalRule *self)
@@ -296,7 +296,7 @@ ai_approval_rule_get_project(AiApprovalRule *self)
  *
  * Returns: (transfer none): the provider it is for
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_approval_rule_get_provider(AiApprovalRule *self)
@@ -312,7 +312,7 @@ ai_approval_rule_get_provider(AiApprovalRule *self)
  *
  * Returns: (transfer none): the tool it is for
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_approval_rule_get_tool(AiApprovalRule *self)
@@ -328,7 +328,7 @@ ai_approval_rule_get_tool(AiApprovalRule *self)
  *
  * Returns: what it covers
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiApprovalRuleKind
 ai_approval_rule_get_kind(AiApprovalRule *self)
@@ -344,7 +344,7 @@ ai_approval_rule_get_kind(AiApprovalRule *self)
  *
  * Returns: (transfer none): the command line, the file, or the tool
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_approval_rule_get_value(AiApprovalRule *self)
@@ -361,7 +361,7 @@ ai_approval_rule_get_value(AiApprovalRule *self)
  * Returns: (transfer none) (nullable): the directory a command was allowed
  *   in
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_approval_rule_get_cwd(AiApprovalRule *self)
@@ -377,7 +377,7 @@ ai_approval_rule_get_cwd(AiApprovalRule *self)
  *
  * Returns: when it was allowed, in seconds since 1970
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_approval_rule_get_created_at(AiApprovalRule *self)
@@ -396,7 +396,7 @@ ai_approval_rule_get_created_at(AiApprovalRule *self)
  *
  * Returns: (transfer full): the text
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_approval_rule_dup_description(AiApprovalRule *self)
@@ -758,7 +758,7 @@ ai_approval_store_init(AiApprovalStore *self)
  *
  * Returns: (transfer full): a new #AiApprovalStore
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiApprovalStore *
 ai_approval_store_new(const gchar *path)
@@ -779,7 +779,7 @@ ai_approval_store_new(const gchar *path)
  *
  * Returns: (transfer full): a new #AiApprovalStore
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiApprovalStore *
 ai_approval_store_new_in_memory(void)
@@ -793,7 +793,7 @@ ai_approval_store_new_in_memory(void)
  *
  * Returns: (transfer none) (nullable): the file, or %NULL for one in memory
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_approval_store_get_path(AiApprovalStore *self)
@@ -832,7 +832,7 @@ approval_snapshot(AiApprovalStore *self, GError **error)
  *
  * Returns: whether it is remembered now
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_approval_store_add(
@@ -910,7 +910,7 @@ ai_approval_store_add(
  *   no error when none does, and with one when the file could not be read,
  *   which means "ask"
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiApprovalRule *
 ai_approval_store_match(
@@ -993,7 +993,7 @@ approval_add_worker(
  *
  * ai_approval_store_add() off the main loop.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_approval_store_add_async(
@@ -1025,7 +1025,7 @@ ai_approval_store_add_async(
  *
  * Returns: whether the rule is remembered
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_approval_store_add_finish(
@@ -1069,7 +1069,7 @@ approval_match_worker(
  *
  * ai_approval_store_match() off the main loop.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_approval_store_match_async(
@@ -1103,7 +1103,7 @@ ai_approval_store_match_async(
  *
  * Returns: (transfer full) (nullable): the rule that allows it, or %NULL
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiApprovalRule *
 ai_approval_store_match_finish(
@@ -1127,7 +1127,7 @@ ai_approval_store_match_finish(
  * Returns: (transfer full) (element-type AiApprovalRule) (nullable): the
  *   rules; %NULL is none, unless @error is set
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_approval_store_list(
@@ -1232,7 +1232,7 @@ approval_remove(
  *
  * Returns: whether it was there and is gone
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_approval_store_revoke(
@@ -1267,7 +1267,7 @@ ai_approval_store_revoke(
  *
  * Returns: whether they are gone
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_approval_store_clear(

@@ -28,7 +28,7 @@ G_BEGIN_DECLS
  *
  * The modifiers a frontend saw with a key.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum /*< flags >*/
 {

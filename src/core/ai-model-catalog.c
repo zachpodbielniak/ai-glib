@@ -812,7 +812,7 @@ ai_model_catalog_class_init(AiModelCatalogClass *klass)
 	 * The installed copy of the shipped table, used instead of the one
 	 * compiled in when its date is later.  %NULL for none.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_INSTALLED_FILE] = g_param_spec_string("installed-file",
 		"Installed File", "The installed models.yaml", NULL,
@@ -822,7 +822,7 @@ ai_model_catalog_class_init(AiModelCatalogClass *klass)
 	 *
 	 * The machine's additions.  %NULL for none.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_ADMIN_FILE] = g_param_spec_string("admin-file",
 		"Admin File", "The machine's models.yaml", NULL,
@@ -832,7 +832,7 @@ ai_model_catalog_class_init(AiModelCatalogClass *klass)
 	 *
 	 * The user's additions, which win over the machine's.  %NULL for none.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_USER_FILE] = g_param_spec_string("user-file",
 		"User File", "The user's models.yaml", NULL,
@@ -843,7 +843,7 @@ ai_model_catalog_class_init(AiModelCatalogClass *klass)
 	 * Where the providers' own lists are kept between runs.  %NULL keeps
 	 * them in memory only.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_CACHE_FILE] = g_param_spec_string("cache-file",
 		"Cache File", "Where live lists are kept", NULL,
@@ -856,7 +856,7 @@ ai_model_catalog_class_init(AiModelCatalogClass *klass)
 	 *
 	 * A file was loaded or a provider's list arrived.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
@@ -898,7 +898,7 @@ ai_model_catalog_init(AiModelCatalog *self)
  *
  * Returns: (transfer full): a new #AiModelCatalog
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiModelCatalog *
 ai_model_catalog_new(void)
@@ -1009,7 +1009,7 @@ load_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
  * thread, replacing what an earlier call read.  A file that does not exist
  * is not an error.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_model_catalog_load_async(
@@ -1047,7 +1047,7 @@ ai_model_catalog_load_async(
  *
  * Returns: %TRUE when every file that exists was used
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_model_catalog_load_finish(
@@ -1113,7 +1113,7 @@ ai_model_catalog_load_finish(
  *
  * Returns: %TRUE when the document was one
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_model_catalog_add_data(
@@ -1148,7 +1148,7 @@ ai_model_catalog_add_data(
  * Returns: (transfer none) (nullable): the date (YYYY-MM-DD) the shipped
  *   table's facts were checked
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_model_catalog_get_updated(AiModelCatalog *self)
@@ -1165,7 +1165,7 @@ ai_model_catalog_get_updated(AiModelCatalog *self)
  * Returns: (transfer full) (element-type utf8): the providers it has models
  *   of, in the order it has them
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_model_catalog_list_providers(AiModelCatalog *self)
@@ -1197,7 +1197,7 @@ ai_model_catalog_list_providers(AiModelCatalog *self)
  *
  * Returns: (transfer full) (element-type AiModelInfo): the models
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_model_catalog_list(
@@ -1312,7 +1312,7 @@ vendor_provider(const gchar *name, const gchar **rest)
  *
  * Returns: (transfer full) (nullable): the model, or %NULL
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiModelInfo *
 ai_model_catalog_lookup(
@@ -1385,7 +1385,7 @@ ai_model_catalog_lookup(
  * Returns: (transfer full) (nullable): the model the provider is used with
  *   when none is named, or %NULL when nothing says
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiModelInfo *
 ai_model_catalog_get_default(AiModelCatalog *self, const gchar *provider)
@@ -1421,7 +1421,7 @@ ai_model_catalog_get_default(AiModelCatalog *self, const gchar *provider)
  * Returns: how many tokens the model can have in context, or 0 when that
  *   is not known
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_model_catalog_get_context_window(
@@ -1620,7 +1620,7 @@ on_provider_listed(GObject *source, GAsyncResult *result, gpointer user_data)
  * not say that one is gone: ai_model_info_get_listed() stays unknown for
  * what it lacks.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_model_catalog_refresh_async(
@@ -1699,7 +1699,7 @@ ai_model_catalog_refresh_async(
  *
  * Returns: %TRUE when the list is there; on %FALSE the catalog is as it was
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_model_catalog_refresh_finish(
@@ -1721,7 +1721,7 @@ ai_model_catalog_refresh_finish(
  * Returns: how many seconds ago the provider's own list was read, or -1
  *   when it never was
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_model_catalog_get_age(AiModelCatalog *self, const gchar *provider)

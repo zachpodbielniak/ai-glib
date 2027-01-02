@@ -16,7 +16,7 @@ g_signal_connect(monitor, "changed", G_CALLBACK(on_provider_checked), view);   /
 ai_provider_health_monitor_check_all_async(monitor, NULL, on_all_checked, view);
 #+end_src
 
-=ai_provider_health_check_async()= checks one client without a monitor. Since 0.32.0.
+=ai_provider_health_check_async()= checks one client without a monitor. Since 0.33.0.
 
 * What it does not do
 - It never signs in, runs a model, or starts a project's hooks or MCP servers. Programs run in =/=, where there is no project.

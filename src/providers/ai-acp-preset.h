@@ -26,7 +26,7 @@ G_BEGIN_DECLS
  * The public ACP registry (agentclientprotocol.com/get-started/registry).
  * Nothing here fetches it unasked; see ai_acp_registry_fetch_async().
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_ACP_REGISTRY_URL \
 	"https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
@@ -41,7 +41,7 @@ G_BEGIN_DECLS
  *
  * Where an #AiAcpPreset came from, and so how its program is installed.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {

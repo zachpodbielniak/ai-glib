@@ -40,7 +40,7 @@ G_BEGIN_DECLS
  *
  * How ai_conversation_compact_async() goes about it.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -61,7 +61,7 @@ typedef enum
  *
  * What ai_conversation_rewind_to_turn() did about the provider's session.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -81,7 +81,7 @@ typedef enum
  *
  * Why the history is no longer what it was with a turn added.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {

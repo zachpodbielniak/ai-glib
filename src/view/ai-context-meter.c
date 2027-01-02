@@ -86,7 +86,7 @@ ai_context_source_get_type(void)
  *
  * Returns: a word for it, such as a style class
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_context_level_to_string(AiContextLevel level)
@@ -107,7 +107,7 @@ ai_context_level_to_string(AiContextLevel level)
  *
  * Returns: where a number came from, in words
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_context_source_to_string(AiContextSource source)
@@ -162,7 +162,7 @@ ai_context_meter_class_init(AiContextMeterClass *klass)
 	 *
 	 * How many tokens are in the context, or -1 when that is not known.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_TOKENS] = g_param_spec_int64("tokens", "Tokens", "Tokens in use, or -1",
 		-1, G_MAXINT64, -1, G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
@@ -171,7 +171,7 @@ ai_context_meter_class_init(AiContextMeterClass *klass)
 	 *
 	 * How many the model can have, or -1 when that is not known.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_WINDOW] = g_param_spec_int64("window", "Window", "The context window, or -1",
 		-1, G_MAXINT64, -1, G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
@@ -180,7 +180,7 @@ ai_context_meter_class_init(AiContextMeterClass *klass)
 	 *
 	 * The part of the window in use, from 0 to 1, or -1.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_SHARE] = g_param_spec_double("share", "Share", "Part in use, or -1",
 		-1.0, 1.0, -1.0, G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
@@ -189,7 +189,7 @@ ai_context_meter_class_init(AiContextMeterClass *klass)
 	 *
 	 * How worried to look.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_LEVEL] = g_param_spec_enum("level", "Level", "How full it is",
 		AI_TYPE_CONTEXT_LEVEL, AI_CONTEXT_UNKNOWN,
@@ -200,7 +200,7 @@ ai_context_meter_class_init(AiContextMeterClass *klass)
 	 * The share at which the history is compacted, for a mark on the
 	 * meter, or 0 for none.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_THRESHOLD] = g_param_spec_double("threshold", "Threshold",
 		"Where compaction begins, or 0", 0.0, 1.0, 0.0,
@@ -210,7 +210,7 @@ ai_context_meter_class_init(AiContextMeterClass *klass)
 	 *
 	 * ai_context_meter_dup_text().
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_TEXT] = g_param_spec_string("text", "Text", "The line to show",
 		NULL, G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
@@ -222,7 +222,7 @@ ai_context_meter_class_init(AiContextMeterClass *klass)
 	 *
 	 * Draw it again.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	changed_signal = g_signal_new("changed", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
@@ -243,7 +243,7 @@ ai_context_meter_init(AiContextMeter *self)
  *
  * Returns: (transfer full): a new #AiContextMeter
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiContextMeter *
 ai_context_meter_new(void)
@@ -269,7 +269,7 @@ meter_changed(AiContextMeter *self)
  *
  * Returns: how many tokens are in the context, or -1 for unknown
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_context_meter_get_tokens(AiContextMeter *self)
@@ -285,7 +285,7 @@ ai_context_meter_get_tokens(AiContextMeter *self)
  *
  * Returns: where the number of tokens came from
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiContextSource
 ai_context_meter_get_tokens_source(AiContextMeter *self)
@@ -303,7 +303,7 @@ ai_context_meter_get_tokens_source(AiContextMeter *self)
  *
  * Says how many tokens are in the context, and who says so.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_context_meter_set_tokens(
@@ -331,7 +331,7 @@ ai_context_meter_set_tokens(
  *
  * Returns: how many tokens the model can have, or -1 for unknown
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_context_meter_get_window(AiContextMeter *self)
@@ -347,7 +347,7 @@ ai_context_meter_get_window(AiContextMeter *self)
  *
  * Returns: where the window came from
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiContextSource
 ai_context_meter_get_window_source(AiContextMeter *self)
@@ -365,7 +365,7 @@ ai_context_meter_get_window_source(AiContextMeter *self)
  *
  * Says how many tokens the model can have in context, and who says so.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_context_meter_set_window(
@@ -393,7 +393,7 @@ ai_context_meter_set_window(
  *
  * Returns: the share at which the history is compacted, or 0 for none
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gdouble
 ai_context_meter_get_threshold(AiContextMeter *self)
@@ -411,7 +411,7 @@ ai_context_meter_get_threshold(AiContextMeter *self)
  * Says at which share of the window the history is compacted, for the text
  * to name it.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_context_meter_set_threshold(
@@ -434,7 +434,7 @@ ai_context_meter_set_threshold(
  * Returns: the part of the window in use, never more than 1, or -1 when
  *   either number is unknown
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gdouble
 ai_context_meter_get_share(AiContextMeter *self)
@@ -452,7 +452,7 @@ ai_context_meter_get_share(AiContextMeter *self)
  *
  * Returns: how many tokens still fit, or -1 when that is not known
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint64
 ai_context_meter_get_remaining(AiContextMeter *self)
@@ -470,7 +470,7 @@ ai_context_meter_get_remaining(AiContextMeter *self)
  *
  * Returns: how worried to look
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiContextLevel
 ai_context_meter_get_level(AiContextMeter *self)
@@ -526,7 +526,7 @@ format_share(gdouble share)
  * Returns: (transfer full): "42k of 200k tokens (21%)"; "about 42k" for an
  *   estimate; "42k tokens, window unknown"; or "Context unknown"
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_context_meter_dup_text(AiContextMeter *self)
@@ -563,7 +563,7 @@ ai_context_meter_dup_text(AiContextMeter *self)
  *
  * Returns: (transfer full) (nullable): the text, or %NULL to show nothing
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_context_meter_dup_short_text(AiContextMeter *self)
@@ -589,7 +589,7 @@ ai_context_meter_dup_short_text(AiContextMeter *self)
  *
  * Returns: (transfer full): a few lines
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_context_meter_dup_details(AiContextMeter *self)

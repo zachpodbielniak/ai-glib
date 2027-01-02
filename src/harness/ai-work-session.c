@@ -183,7 +183,7 @@ id_is_plain(const gchar *id)
  *
  * Returns: (transfer full): a new session
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiWorkSession *
 ai_work_session_new_with_id(const gchar *directory, const gchar *id)
@@ -223,7 +223,7 @@ ai_work_session_get_id(AiWorkSession *self)
  *
  * Returns: %FALSE when @id is not a UUID; nothing is changed then
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_work_session_set_id(AiWorkSession *self, const gchar *id)

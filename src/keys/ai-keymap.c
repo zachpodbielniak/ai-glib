@@ -233,7 +233,7 @@ ai_picker_move_get_type(void)
  *
  * Returns: (transfer full): a hint
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeyHint *
 ai_key_hint_new(
@@ -259,7 +259,7 @@ ai_key_hint_new(
  *
  * Returns: (transfer full): a copy
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeyHint *
 ai_key_hint_copy(const AiKeyHint *self)
@@ -276,7 +276,7 @@ ai_key_hint_copy(const AiKeyHint *self)
  * ai_key_hint_free:
  * @self: (nullable): an #AiKeyHint
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_key_hint_free(AiKeyHint *self)
@@ -295,7 +295,7 @@ ai_key_hint_free(AiKeyHint *self)
  *
  * Returns: the key that may follow ("C-f"), or a binding's whole sequence
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_key_hint_get_key(const AiKeyHint *self)
@@ -311,7 +311,7 @@ ai_key_hint_get_key(const AiKeyHint *self)
  * Returns: (nullable): the action it runs ("find-file"), with its
  *   argument when the binding has one, or %NULL for a prefix
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_key_hint_get_action(const AiKeyHint *self)
@@ -327,7 +327,7 @@ ai_key_hint_get_action(const AiKeyHint *self)
  * Returns: (nullable): what the key does, in words ("Attach a file"), or
  *   a prefix's label ("+file")
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_key_hint_get_description(const AiKeyHint *self)
@@ -342,7 +342,7 @@ ai_key_hint_get_description(const AiKeyHint *self)
  *
  * Returns: whether the key starts a longer sequence
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_key_hint_get_is_prefix(const AiKeyHint *self)
@@ -357,7 +357,7 @@ ai_key_hint_get_is_prefix(const AiKeyHint *self)
  *
  * Returns: for a binding, when its keys work
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeymapState
 ai_key_hint_get_state(const AiKeyHint *self)
@@ -689,7 +689,7 @@ ai_keymap_class_init(AiKeymapClass *klass)
 	 * The style of keys. Setting it swaps the profile's own bindings; the
 	 * frontend's and the user's stay.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_PROFILE] = g_param_spec_enum(
 		"profile", "Profile", "The style of keys",
@@ -701,7 +701,7 @@ ai_keymap_class_init(AiKeymapClass *klass)
 	 *
 	 * Where the keys are typed: a terminal cannot send all of them.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_FRONTEND] = g_param_spec_enum(
 		"frontend", "Frontend", "Where the keys are typed",
@@ -717,7 +717,7 @@ ai_keymap_class_init(AiKeymapClass *klass)
 	 * A binding, or the profile, changed: menus that show keys beside
 	 * their entries read them again.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                       0, NULL, NULL, NULL, G_TYPE_NONE, 0);
@@ -741,7 +741,7 @@ ai_keymap_init(AiKeymap *self)
  *
  * Returns: (transfer full): a keymap with @profile's bindings
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeymap *
 ai_keymap_new(
@@ -766,7 +766,7 @@ ai_keymap_new(
  *
  * Returns: (transfer full): a keymap
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeymap *
 ai_keymap_new_from_config(
@@ -796,7 +796,7 @@ ai_keymap_new_from_config(
  *
  * Returns: the profile; none (the default) for anything else
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeymapProfile
 ai_keymap_profile_from_string(const gchar *value)
@@ -816,7 +816,7 @@ ai_keymap_profile_from_string(const gchar *value)
  *
  * Returns: its name, as `ui.keymap` spells it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_keymap_profile_to_string(AiKeymapProfile profile)
@@ -845,7 +845,7 @@ ai_keymap_profile_to_string(AiKeymapProfile profile)
  *
  * Returns: %TRUE for doom and vim
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_keymap_profile_is_modal(AiKeymapProfile profile)
@@ -859,7 +859,7 @@ ai_keymap_profile_is_modal(AiKeymapProfile profile)
  *
  * Returns: whether its profile is modal (ai_keymap_profile_is_modal())
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_keymap_is_modal(AiKeymap *self)
@@ -874,7 +874,7 @@ ai_keymap_is_modal(AiKeymap *self)
  *
  * Returns: the profile in use
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeymapProfile
 ai_keymap_get_profile(AiKeymap *self)
@@ -890,7 +890,7 @@ ai_keymap_get_profile(AiKeymap *self)
  *
  * Swaps the profile's own bindings; the frontend's and the user's stay.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_keymap_set_profile(
@@ -913,7 +913,7 @@ ai_keymap_set_profile(
  *
  * Returns: where its keys are typed
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeymapFrontend
 ai_keymap_get_frontend(AiKeymap *self)
@@ -991,7 +991,7 @@ bind_in(
  *
  * Returns: %FALSE for a malformed sequence or action name
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_keymap_bind(
@@ -1058,7 +1058,7 @@ bind_line(
  *
  * Returns: whether ai_keymap_bind_from_string() would take it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_keymap_binding_is_valid(
@@ -1081,7 +1081,7 @@ ai_keymap_binding_is_valid(
  *
  * Returns: %FALSE for a malformed line
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_keymap_bind_from_string(
@@ -1108,7 +1108,7 @@ ai_keymap_bind_from_string(
  * Returns: (transfer full) (element-type utf8): what was wrong, a
  *   sentence per entry left out; %NULL when nothing was
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_keymap_set_user_bindings(
@@ -1141,7 +1141,7 @@ ai_keymap_set_user_bindings(
  *
  * Names a group of keys in the which-key list.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_keymap_set_prefix_label(
@@ -1194,7 +1194,7 @@ scan_one(
  * Returns: (transfer none) (nullable): the action bound to @sequence in
  *   @state, with its argument when the binding has one, or %NULL
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_keymap_lookup(
@@ -1254,7 +1254,7 @@ key_is_chord(const gchar *key)
  *
  * Returns: the outcome
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeyResult
 ai_keymap_feed(
@@ -1315,7 +1315,7 @@ ai_keymap_feed(
  * Returns: (transfer none) (nullable): the half-typed sequence ("C-x"),
  *   or %NULL
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_keymap_get_pending(AiKeymap *self)
@@ -1330,7 +1330,7 @@ ai_keymap_get_pending(AiKeymap *self)
  *
  * Forgets a half-typed sequence (focus moved, a click, a dialog opened).
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_keymap_reset(AiKeymap *self)
@@ -1442,7 +1442,7 @@ compare_hints(
  * Returns: (transfer full) (element-type AiKeyHint): the keys, by name;
  *   %NULL when nothing is pending
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_keymap_dup_continuations(
@@ -1483,7 +1483,7 @@ list_one(
  * Returns: (transfer full) (element-type AiKeyHint): the bindings: the
  *   key is the whole sequence
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_keymap_list_bindings(AiKeymap *self)
@@ -1507,7 +1507,7 @@ ai_keymap_list_bindings(AiKeymap *self)
  * Returns: (transfer full) (element-type utf8): a sentence each; %NULL
  *   when there are none
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_keymap_dup_conflicts(AiKeymap *self)
@@ -1566,7 +1566,7 @@ where_one(
  * Returns: (transfer full) (array zero-terminated=1): every sequence that
  *   runs @action, those that work while typing first
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_keymap_dup_keys(
@@ -1599,7 +1599,7 @@ ai_keymap_dup_keys(
  *
  * Returns: (transfer full): the text
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_keymap_dup_shown(
@@ -1621,7 +1621,7 @@ ai_keymap_dup_shown(
  *   @action in a menu, one that works while typing if there is one, or
  *   %NULL when no key runs it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_keymap_where_is(
@@ -1723,7 +1723,7 @@ static const struct
  * Returns: what to do; %AI_PICKER_MOVE_PASS for a key that is not the
  *   picker's
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPickerMove
 ai_keymap_feed_picker(
@@ -1764,7 +1764,7 @@ ai_keymap_feed_picker(
  *
  * Returns: (transfer full) (element-type AiKeyHint): the hints
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_keymap_dup_picker_hints(

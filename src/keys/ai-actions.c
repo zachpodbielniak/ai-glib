@@ -258,7 +258,7 @@ ai_actions_class_init(AiActionsClass *klass)
 	 *
 	 * Where prompts, half-typed keys and messages show, or %NULL.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_MINIBUFFER] = g_param_spec_object(
 		"minibuffer", "Minibuffer", "Where prompts and messages show",
@@ -269,7 +269,7 @@ ai_actions_class_init(AiActionsClass *klass)
 	 *
 	 * The keys that run the actions, or %NULL.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	properties[PROP_KEYMAP] = g_param_spec_object(
 		"keymap", "Keymap", "The keys that run the actions",
@@ -285,7 +285,7 @@ ai_actions_class_init(AiActionsClass *klass)
 	 *
 	 * An action is about to be carried out.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_ACTION_RUN] = g_signal_new("action-run", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                          0, NULL, NULL, NULL, G_TYPE_NONE, 2, G_TYPE_STRING, G_TYPE_STRING);
@@ -307,7 +307,7 @@ ai_actions_init(AiActions *self)
  * Returns: (transfer full): a registry with the actions about keys
  *   themselves, and nothing else yet
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiActions *
 ai_actions_new(
@@ -342,7 +342,7 @@ say(
  *
  * Adds an action, or replaces the handler of one that is there.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_actions_register(
@@ -380,7 +380,7 @@ ai_actions_register(
  *
  * Forgets an action. Does nothing when it is not registered.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_actions_unregister(
@@ -403,7 +403,7 @@ ai_actions_unregister(
  * An action that cannot be done is listed with the reason, and says it
  * when it is asked for, rather than doing nothing.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_actions_set_enabled_func(
@@ -432,7 +432,7 @@ ai_actions_set_enabled_func(
  *
  * Returns: whether @name is registered
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_actions_has(
@@ -452,7 +452,7 @@ ai_actions_has(
  *
  * Returns: whether @name is registered and can be done now
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_actions_is_enabled(
@@ -485,7 +485,7 @@ ai_actions_is_enabled(
  * Returns: (transfer none) (nullable): what it does, or %NULL when it is
  *   not registered
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_actions_get_description(
@@ -508,7 +508,7 @@ ai_actions_get_description(
  * Returns: (transfer none) (nullable): the heading it is listed under, or
  *   %NULL when it is not registered
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_actions_get_group(
@@ -599,7 +599,7 @@ run_action(
  *
  * Returns: whether an action ran
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_actions_run(
@@ -631,7 +631,7 @@ ai_actions_run(
  * Returns: %FALSE when the command is not an action: a skill, a command
  *   from a file, or one the wrapped program knows
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_actions_run_slash(
@@ -703,7 +703,7 @@ first_possible(
  *
  * Returns: whether an action ran
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_actions_run_command_line(
@@ -802,7 +802,7 @@ close_echo(AiActions *self)
  * Forgets half-typed keys and a count: the focus moved, a click, a dialog
  * opened. An open prompt is not touched.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_actions_reset(AiActions *self)
@@ -873,7 +873,7 @@ describe(
  * Returns: %FALSE when the key is the frontend's own: it types, or C-y
  *   pastes into the open prompt
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_actions_handle_key(
@@ -963,7 +963,7 @@ ai_actions_handle_key(
  *
  * Returns: (transfer full): what they do, one sentence
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_actions_describe_key(
@@ -1039,7 +1039,7 @@ compare_actions(
  *
  * Returns: (transfer full) (element-type AiCandidate): the actions
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_actions_list(AiActions *self)
@@ -1087,7 +1087,7 @@ ai_actions_list(AiActions *self)
  * Returns: (transfer full) (element-type AiCandidate): the keys, the
  *   user's own first
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_actions_list_bindings(AiActions *self)
@@ -1157,7 +1157,7 @@ compare_hits(
  *   description as the label, its name as the detail and a key as the
  *   value
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 GList *
 ai_actions_search_keys(
@@ -1219,7 +1219,7 @@ to_strv(GPtrArray *names)
  * Returns: (transfer full) (array zero-terminated=1): their names, in the
  *   table's order
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_actions_dup_missing(AiActions *self)
@@ -1250,7 +1250,7 @@ ai_actions_dup_missing(AiActions *self)
  * Returns: (transfer full) (array zero-terminated=1): their names, once
  *   each
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_actions_dup_unhandled(AiActions *self)
@@ -1283,7 +1283,7 @@ ai_actions_dup_unhandled(AiActions *self)
  * Returns: (transfer full) (array zero-terminated=1): the actions chosen
  *   in M-x, the last one first, to save them
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_actions_dup_recent(AiActions *self)
@@ -1306,7 +1306,7 @@ ai_actions_dup_recent(AiActions *self)
  *
  * Puts back what ai_actions_dup_recent() gave, so M-x lists them first.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_actions_set_recent(
@@ -1331,7 +1331,7 @@ ai_actions_set_recent(
  *
  * Returns: (transfer none) (nullable): the minibuffer
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiMinibuffer *
 ai_actions_get_minibuffer(AiActions *self)
@@ -1346,7 +1346,7 @@ ai_actions_get_minibuffer(AiActions *self)
  *
  * Returns: (transfer none) (nullable): the keymap
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiKeymap *
 ai_actions_get_keymap(AiActions *self)

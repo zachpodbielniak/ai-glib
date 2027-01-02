@@ -14,7 +14,7 @@ g_autoptr(GObject) agent = ai_provider_factory_new_from_string("copilot", config
 g_autofree gchar *name = ai_provider_factory_dup_name(agent);   /* "copilot", to store with a session */
 #+end_src
 
-Since 0.32.0.
+Since 0.33.0.
 
 * The built-in ones
 | Id (aliases) | Command | Model, effort | Sign in | Source |

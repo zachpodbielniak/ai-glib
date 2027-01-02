@@ -690,7 +690,7 @@ ai_action_table_leader_labels(gsize *n_labels)
  *
  * Returns: (transfer full) (array zero-terminated=1): the names
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_action_list_names(void)
@@ -709,7 +709,7 @@ ai_action_list_names(void)
  *
  * Returns: whether @name is a canonical action
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_action_is_known(const gchar *name)
@@ -724,7 +724,7 @@ ai_action_is_known(const gchar *name)
  * Returns: (transfer none) (nullable): what it does, one line, or %NULL
  *   when @name is not a canonical action
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_action_get_description(const gchar *name)
@@ -741,7 +741,7 @@ ai_action_get_description(const gchar *name)
  * Returns: (transfer none) (nullable): the heading it is listed under
  *   ("Sessions"), or %NULL when @name is not a canonical action
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_action_get_group(const gchar *name)
@@ -758,7 +758,7 @@ ai_action_get_group(const gchar *name)
  * Returns: (transfer none) (nullable): what may follow the name
  *   ("[NAME]"; no brackets: it is needed), or %NULL for nothing
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_action_get_argument_hint(const gchar *name)
@@ -775,7 +775,7 @@ ai_action_get_argument_hint(const gchar *name)
  * Returns: (transfer full) (array zero-terminated=1): the slash commands
  *   that mean the same, without the slash; empty when there is none
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar **
 ai_action_dup_slash_names(const gchar *name)
@@ -796,7 +796,7 @@ ai_action_dup_slash_names(const gchar *name)
  *
  * Returns: %TRUE when a count means something to it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_action_takes_count(const gchar *name)
@@ -827,7 +827,7 @@ list_has(
  * Returns: (transfer none) (nullable): the action that does the same, or
  *   %NULL when the command is not one of the built-in ones
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_action_from_slash(const gchar *slash)
@@ -858,7 +858,7 @@ ai_action_from_slash(const gchar *slash)
  *
  * Returns: whether the name is well formed
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_action_name_is_valid(const gchar *name)

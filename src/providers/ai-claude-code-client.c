@@ -4388,7 +4388,7 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
      * anything by it, and with no effect once that fork was made.  See
      * #AiClaudeCodeClient:last-message-id for where the id comes from.
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_RESUME_SESSION_AT] =
         g_param_spec_string("resume-session-at", "Resume session at",
@@ -4400,7 +4400,7 @@ ai_claude_code_client_class_init(AiClaudeCodeClientClass *klass)
      *
      * The id of the last message of the last turn, or %NULL.
      *
-     * Since: 0.32.0
+     * Since: 0.33.0
      */
     properties[PROP_LAST_MESSAGE_ID] =
         g_param_spec_string("last-message-id", "Last message",

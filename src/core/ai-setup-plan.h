@@ -34,7 +34,7 @@ G_BEGIN_DECLS
  *
  * The steps of an #AiSetupPlan, in order.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -55,7 +55,7 @@ GType ai_setup_step_get_type(void);
  *
  * How many steps there are.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 #define AI_SETUP_N_STEPS (7)
 

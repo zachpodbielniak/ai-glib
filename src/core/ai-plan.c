@@ -69,7 +69,7 @@ ai_plan_step_status_get_type(void)
  *
  * Returns: (transfer none): "pending", "in-progress" or "completed"
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_plan_step_status_to_string(AiPlanStepStatus status)
@@ -138,7 +138,7 @@ plan_bounded(const gchar *text, gsize max)
  *
  * Returns: (transfer full): a new #AiPlan
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPlan *
 ai_plan_new(
@@ -163,7 +163,7 @@ ai_plan_new(
  * Adds a step at the end.  For whoever builds the plan, before it is
  * published; past 200 steps the rest are left out.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_plan_add_step(
@@ -189,7 +189,7 @@ ai_plan_add_step(
  *
  * Returns: (transfer none) (nullable): the engine's id for it
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_plan_get_id(AiPlan *self)
@@ -206,7 +206,7 @@ ai_plan_get_id(AiPlan *self)
  * Returns: (transfer none): the plan's own words; empty when it is only
  *   a list of steps
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_plan_get_text(AiPlan *self)
@@ -223,7 +223,7 @@ ai_plan_get_text(AiPlan *self)
  * Returns: whether it is put to the person before work begins, rather
  *   than a checklist the agent keeps as it goes
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_plan_get_proposal(AiPlan *self)
@@ -239,7 +239,7 @@ ai_plan_get_proposal(AiPlan *self)
  *
  * Returns: how many steps it lists
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_plan_get_n_steps(AiPlan *self)
@@ -258,7 +258,7 @@ ai_plan_get_n_steps(AiPlan *self)
  *
  * Returns: whether there is such a step
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_plan_get_step(
@@ -290,7 +290,7 @@ ai_plan_get_step(
  *
  * Returns: (transfer full): markdown
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_plan_to_markdown(AiPlan *self)

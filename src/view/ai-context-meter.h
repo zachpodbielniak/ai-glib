@@ -26,7 +26,7 @@ G_BEGIN_DECLS
  *
  * How worried to look.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {
@@ -46,7 +46,7 @@ typedef enum
  *
  * Where a number came from.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 typedef enum
 {

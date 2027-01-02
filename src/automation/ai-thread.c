@@ -168,7 +168,7 @@ other_holder(const gchar *store, const gchar *id)
  * Returns: (transfer full) (nullable): its name, or %NULL when there is
  *   none or it is the thread's own background process
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_thread_dup_holder(const gchar *store, const gchar *id)
@@ -241,7 +241,7 @@ add_attachments(JsonBuilder *builder, const gchar *const *paths, const gchar *di
  *
  * Returns: %TRUE once it is stored
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_thread_post_files(
@@ -386,7 +386,7 @@ ai_thread_post(
  *
  * Returns: %TRUE once it is stored
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_thread_answer(const gchar *store, const gchar *id, AiInteraction *interaction, gint64 now_us, GError **error)
@@ -689,7 +689,7 @@ ai_thread_launch(const gchar *store, const gchar *id, const gchar *program, GErr
  *
  * Returns: %TRUE once it is started
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_thread_start_files(

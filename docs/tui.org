@@ -121,7 +121,7 @@ The terminal raises no signal for =C-c=, =C-\=, =C-v= and =C-s= here; the progra
 | =C-o= | every key and action |
 | =PgUp= / =PgDn= | half a page |
 
-*Changed in 0.32:* =C-p= was the details panel and is the palette now, as in other programs; the panel is =C-x p=. =C-o= opens a page of keys; =/help= still writes the list into the transcript. =/model=, =/provider= and =/effort= without a name ask in the minibuffer.
+*Changed in 0.33:* =C-p= was the details panel and is the palette now, as in other programs; the panel is =C-x p=. =C-o= opens a page of keys; =/help= still writes the list into the transcript. =/model=, =/provider= and =/effort= without a name ask in the minibuffer.
 
 Keys are recognised as gst, kitty, tmux and xterm send them: the plain bytes, CSI u and =modifyOtherKeys=. A terminal that sends nothing different for =Shift-Enter= leaves =Alt-Enter=.
 

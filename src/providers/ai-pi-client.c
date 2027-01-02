@@ -846,7 +846,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 * The service whose model to use (`--provider`), when
 	 * #AiCliClient:model does not name it itself as "provider/model".
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_string(PROP_MODEL_PROVIDER, "model-provider", "Model Provider",
 	               "The service the model belongs to (--provider)");
@@ -856,7 +856,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 * The only tools Pi may use, comma-separated (`--tools`); %NULL for
 	 * Pi's default set.  `read,grep,find,ls` is read-only.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_string(PROP_TOOLS, "tools", "Tools",
 	               "Comma-separated allowlist of tools (--tools)");
@@ -865,7 +865,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 *
 	 * Comma-separated skill files or directories to load (`--skill`).
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_string(PROP_SKILLS, "skills", "Skills",
 	               "Comma-separated skill paths (--skill)");
@@ -874,7 +874,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 *
 	 * Comma-separated extension files to load (`--extension`).
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_string(PROP_EXTENSIONS, "extensions", "Extensions",
 	               "Comma-separated extension files (--extension)");
@@ -883,7 +883,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 *
 	 * Where Pi keeps its sessions (`--session-dir`).
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_string(PROP_SESSION_DIR, "session-dir", "Session Directory",
 	               "Directory sessions are stored in (--session-dir)");
@@ -892,7 +892,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 *
 	 * Whether extension discovery is off (`--no-extensions`).
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_boolean(PROP_NO_EXTENSIONS, "no-extensions", "No Extensions",
 	                "Do not discover extensions (--no-extensions)");
@@ -901,7 +901,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 *
 	 * Whether skill discovery is off (`--no-skills`).
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_boolean(PROP_NO_SKILLS, "no-skills", "No Skills",
 	                "Do not discover skills (--no-skills)");
@@ -911,7 +911,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 * Whether AGENTS.md and CLAUDE.md are left unread
 	 * (`--no-context-files`).
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_boolean(PROP_NO_CONTEXT_FILES, "no-context-files", "No Context Files",
 	                "Do not read AGENTS.md or CLAUDE.md (--no-context-files)");
@@ -921,7 +921,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 * Whether Pi skips its own network work at startup, such as update
 	 * checks (`--offline`).  Model calls still go out.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_boolean(PROP_OFFLINE, "offline", "Offline",
 	                "Skip network work at startup (--offline)");
@@ -931,7 +931,7 @@ ai_pi_client_class_init(AiPiClientClass *klass)
 	 * Continue the newest session of the working directory (`--continue`).
 	 * An explicit #AiCliClient:session-id wins over it.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	install_boolean(PROP_CONTINUE_SESSION, "continue-session", "Continue Session",
 	                "Continue the most recent session (--continue)");
@@ -1242,7 +1242,7 @@ ai_pi_client_streamable_init(AiStreamableInterface *iface)
  *
  * Returns: (transfer full): a new #AiPiClient
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPiClient *
 ai_pi_client_new(void)
@@ -1258,7 +1258,7 @@ ai_pi_client_new(void)
  *
  * Returns: (transfer full): a new #AiPiClient
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiPiClient *
 ai_pi_client_new_with_config(AiConfig *config)

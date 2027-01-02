@@ -590,7 +590,7 @@ compact_boundary(AiConversation *self, GList *messages)
  *
  * Returns: how the history would be compacted now
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiCompactMethod
 ai_conversation_get_compact_method(
@@ -1078,7 +1078,7 @@ on_compact_done(AiConversation *self, const gchar *message, GError *error)
  * costs. The conversation is #AiConversation:busy meanwhile and
  * ai_conversation_cancel() stops it. When it fails everything is as it was.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_conversation_compact_async(
@@ -1127,7 +1127,7 @@ ai_conversation_compact_async(
  *
  * Returns: whether the history was compacted
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_compact_finish(
@@ -1158,7 +1158,7 @@ ai_conversation_compact_finish(
  * Returns: whether the last compaction can still be undone: until the next
  *   turn is sent
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_can_undo_compaction(AiConversation *self)
@@ -1177,7 +1177,7 @@ ai_conversation_can_undo_compaction(AiConversation *self)
  *
  * Returns: whether it was undone
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_undo_compaction(
@@ -1618,7 +1618,7 @@ ai_conversation_history_cleared(AiConversation *self)
  *
  * Returns: whether they were taken
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_set_messages(
@@ -1708,7 +1708,7 @@ ai_conversation_set_messages(
  *
  * Returns: how many turns of this conversation the transcript shows
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_conversation_get_n_turns(AiConversation *self)
@@ -1734,7 +1734,7 @@ ai_conversation_get_n_turns(AiConversation *self)
  *
  * Returns: %FALSE when there is no such turn
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_get_turn(
@@ -1773,7 +1773,7 @@ ai_conversation_get_turn(
  *
  * Returns: the turn @block belongs to, or -1
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint
 ai_conversation_find_turn(
@@ -1849,7 +1849,7 @@ rewind_session(AiConversation *self, TurnPoint *point, gboolean keeps)
  *
  * Returns: whether it was rewound
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_rewind_to_turn(
@@ -2295,7 +2295,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * compacted by itself, before the next turn is sent, or 0, the default,
 	 * for never. It needs #AiContextMeter to know both numbers.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_COMPACT_AT,
 		g_param_spec_double("compact-at", "Compact at",
@@ -2312,7 +2312,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * #AiConversation::hold-compaction says so. Off by default: it is a
 	 * request nobody asked for.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_COMPACT_IDLE,
 		g_param_spec_boolean("compact-idle", "Compact when idle",
@@ -2325,7 +2325,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * #AiConversation:compact-idle leaves a conversation with fewer tokens
 	 * than this alone.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_COMPACT_IDLE_FLOOR,
 		g_param_spec_uint("compact-idle-floor", "Idle floor",
@@ -2337,7 +2337,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 *
 	 * How many of the newest turns a summary leaves as they are.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_COMPACT_KEEP_TURNS,
 		g_param_spec_uint("compact-keep-turns", "Kept turns",
@@ -2352,7 +2352,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * for Claude Code, and nothing for the others, which are then not
 	 * compacted when idle.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_CACHE_LIFETIME,
 		g_param_spec_uint("cache-lifetime", "Cache lifetime",
@@ -2365,7 +2365,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * What every summary has to say, beside the linked work and the todo
 	 * list, which are always in it.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_PINNED_FACTS,
 		g_param_spec_string("pinned-facts", "Pinned facts",
@@ -2379,7 +2379,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * look up messages of this conversation that it is no longer sent. They
 	 * need #AiConversation:local-tools.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_HISTORY_TOOLS,
 		g_param_spec_boolean("history-tools", "History tools",
@@ -2392,7 +2392,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * Whether to have ai_conversation_get_text_generator() write a next
 	 * prompt after each turn that went well.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_SUGGEST_PROMPTS,
 		g_param_spec_boolean("suggest-prompts", "Suggest prompts",
@@ -2405,7 +2405,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * What could be asked next, or %NULL. It goes when a turn is sent.
 	 * Offer it; never send it unasked.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	g_object_class_install_property(object_class, PROP_SUGGESTED_PROMPT,
 		g_param_spec_string("suggested-prompt", "Suggested prompt",
@@ -2420,7 +2420,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * ai_conversation_get_messages() is not what it was with something
 	 * added: save all of it again. A turn's own messages do not emit this.
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_HISTORY_CHANGED] = g_signal_new("history-changed",
 		G_OBJECT_CLASS_TYPE(object_class), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
@@ -2435,7 +2435,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
 	 * Returns: %TRUE while something is about to be sent, such as a queue
 	 *   that is not empty or a loop that is due
 	 *
-	 * Since: 0.32.0
+	 * Since: 0.33.0
 	 */
 	signals[SIGNAL_HOLD_COMPACTION] = g_signal_new("hold-compaction",
 		G_OBJECT_CLASS_TYPE(object_class), G_SIGNAL_RUN_LAST, 0,
@@ -2448,7 +2448,7 @@ ai_conversation_history_class_init(GObjectClass *object_class)
  *
  * Returns: (transfer none): how full the context is
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiContextMeter *
 ai_conversation_get_context_meter(AiConversation *self)
@@ -2464,7 +2464,7 @@ ai_conversation_get_context_meter(AiConversation *self)
  *
  * Returns: (transfer none) (nullable): where context windows are looked up
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiModelCatalog *
 ai_conversation_get_model_catalog(AiConversation *self)
@@ -2482,7 +2482,7 @@ ai_conversation_get_model_catalog(AiConversation *self)
  *
  * Call it again when a list was refreshed, and the window is looked up anew.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_conversation_set_model_catalog(
@@ -2503,7 +2503,7 @@ ai_conversation_set_model_catalog(
  *
  * Returns: whether the turn succeeded
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_send_blocks_finish(
@@ -2524,7 +2524,7 @@ ai_conversation_send_blocks_finish(
  *
  * Returns: whether the turn or the command's resolution succeeded
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gboolean
 ai_conversation_send_input_blocks_finish(
@@ -2545,7 +2545,7 @@ ai_conversation_send_input_blocks_finish(
  *
  * Files one record for each turn in a ledger from now on.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_conversation_set_usage_ledger(
@@ -2569,7 +2569,7 @@ ai_conversation_set_usage_ledger(
  *
  * Returns: (transfer none) (nullable): where usage is written
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiUsageLedger *
 ai_conversation_get_usage_ledger(AiConversation *self)
@@ -2586,7 +2586,7 @@ ai_conversation_get_usage_ledger(AiConversation *self)
  *
  * Says who suggests the next prompt.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_conversation_set_text_generator(
@@ -2604,7 +2604,7 @@ ai_conversation_set_text_generator(
  *
  * Returns: (transfer none) (nullable): who suggests the next prompt
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiTextGenerator *
 ai_conversation_get_text_generator(AiConversation *self)
@@ -2620,7 +2620,7 @@ ai_conversation_get_text_generator(AiConversation *self)
  *
  * Returns: (transfer none) (nullable): what could be asked next
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 const gchar *
 ai_conversation_get_suggested_prompt(AiConversation *self)
@@ -2643,7 +2643,7 @@ ai_conversation_get_suggested_prompt(AiConversation *self)
  * Call it when a conversation is made and when the configuration was read
  * again.
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 void
 ai_conversation_apply_config(

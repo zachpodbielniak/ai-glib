@@ -24,7 +24,7 @@
  * Returns: how many there are, or -1 when one could not be used; the ones
  *   before it are there
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gint
 ai_ssh_machines_add(AiBrigade *brigade, AiConfig *config, GError **error)

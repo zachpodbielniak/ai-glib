@@ -306,7 +306,7 @@ text_render(AiViewBlock *block)
  *
  * Returns: (transfer full) (nullable): the rendering, or %NULL past the end
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 AiRenderedText *
 ai_view_text_block_render_part(AiViewTextBlock *self, AiMarkupDoc *doc, guint index_)
@@ -330,7 +330,7 @@ ai_view_text_block_render_part(AiViewTextBlock *self, AiMarkupDoc *doc, guint in
  * Returns: 0 while there are no colours of a language server, and another
  *   number each time they are others
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 guint
 ai_view_text_block_get_colours(AiViewTextBlock *self)

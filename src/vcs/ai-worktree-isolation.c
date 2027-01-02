@@ -760,7 +760,7 @@ ai_worktree_isolation_dup_kept_reason(AiWorktreeIsolation *self, const gchar *ag
  * Returns: (transfer full) (nullable): which of them wait for the person's
  *   approval or failed, for that agent's worktree; %NULL when it is ready
  *
- * Since: 0.32.0
+ * Since: 0.33.0
  */
 gchar *
 ai_worktree_isolation_dup_setup_notice(AiWorktreeIsolation *self, const gchar *agent_id)

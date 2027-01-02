@@ -15,7 +15,7 @@ ai -p pi -m anthropic/claude-sonnet-5-6 --set effort-level=high "Fix the failing
 ai -p pi --set tools=read,grep,find,ls "Review src/"        # read-only
 #+end_src
 
-Since 0.32.0. Written from Pi's documentation (=docs/json.md=, =docs/session-format.md=, =pi --help=) and checked end to end with pi 0.73.1 against a loopback stand-in for a model server: a turn, a tool call, resume, fork and tools off.
+Since 0.33.0. Written from Pi's documentation (=docs/json.md=, =docs/session-format.md=, =pi --help=) and checked end to end with pi 0.73.1 against a loopback stand-in for a model server: a turn, a tool call, resume, fork and tools off.
 
 * Three things to know
 - *The exit status says nothing.* In JSON mode a refused request exits 0; the failure is =stopReason: "error"= with an =errorMessage= on the assistant message. ai-glib reads that.

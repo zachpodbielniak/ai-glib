@@ -12,6 +12,7 @@
 #include "core/ai-client.h"
 #include "core/ai-error.h"
 #include "core/ai-http-error.h"
+#include "core/ai-http-body-private.h"
 #include "core/ai-client-private.h"
 #include "core/ai-wire-log-private.h"
 #include "core/ai-event-source.h"
@@ -28,6 +29,7 @@ typedef struct
     gint         max_tokens;
     gdouble      temperature;
     gchar       *effort_level;  /* NULL: the provider's own default */
+    guint64      max_response_bytes;
 } AiClientPrivate;
 
 /*
@@ -51,6 +53,7 @@ enum
     PROP_TEMPERATURE,
     PROP_SYSTEM_PROMPT,
     PROP_EFFORT_LEVEL,
+    PROP_MAX_RESPONSE_BYTES,
     N_PROPS
 };
 
@@ -101,6 +104,9 @@ ai_client_get_property(
         case PROP_EFFORT_LEVEL:
             g_value_set_string(value, priv->effort_level);
             break;
+        case PROP_MAX_RESPONSE_BYTES:
+            g_value_set_uint64(value, priv->max_response_bytes);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
@@ -139,6 +145,9 @@ ai_client_set_property(
             break;
         case PROP_EFFORT_LEVEL:
             ai_client_set_effort_level(self, g_value_get_string(value));
+            break;
+        case PROP_MAX_RESPONSE_BYTES:
+            ai_client_set_max_response_bytes(self, g_value_get_uint64(value));
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -269,6 +278,29 @@ ai_client_class_init(AiClientClass *klass)
                             G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY |
                             G_PARAM_STATIC_STRINGS);
 
+    /**
+     * AiClient:max-response-bytes:
+     *
+     * The most of one HTTP response body to keep, counted after
+     * decompression.  A larger body fails with
+     * %AI_ERROR_RESPONSE_TOO_LARGE instead of being buffered.  0
+     * disables the cap, but a body that is not streamed is never longer
+     * than 2 GiB.  The default is 64 MiB.
+     *
+     * Streaming counts the same way: a single line or event, and the
+     * text collected from the stream, stop at this many bytes.
+     *
+     * Since: 0.32.0
+     */
+    properties[PROP_MAX_RESPONSE_BYTES] =
+        g_param_spec_uint64("max-response-bytes",
+                            "Max Response Bytes",
+                            "The most of one decompressed HTTP response to buffer, or 0 for no cap",
+                            0, G_MAXUINT64,
+                            (guint64) 64 * 1024 * 1024,
+                            G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY |
+                            G_PARAM_STATIC_STRINGS);
+
     g_object_class_install_properties(object_class, N_PROPS, properties);
 }
 
@@ -283,6 +315,7 @@ ai_client_init(AiClient *self)
     priv->system_prompt = NULL;
     priv->max_tokens = 4096;
     priv->temperature = 1.0;
+    priv->max_response_bytes = (guint64) 64 * 1024 * 1024;
 }
 
 /**
@@ -385,6 +418,56 @@ ai_client_set_max_tokens(
     priv->max_tokens = max_tokens;
 
     g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_MAX_TOKENS]);
+}
+
+/**
+ * ai_client_get_max_response_bytes:
+ * @self: an #AiClient
+ *
+ * Gets #AiClient:max-response-bytes.
+ *
+ * Returns: the cap in bytes, or 0 when the body is not capped
+ *
+ * Since: 0.32.0
+ */
+guint64
+ai_client_get_max_response_bytes(AiClient *self)
+{
+    AiClientPrivate *priv;
+
+    g_return_val_if_fail(AI_IS_CLIENT(self), (guint64) 64 * 1024 * 1024);
+
+    priv = ai_client_get_instance_private(self);
+    return priv->max_response_bytes;
+}
+
+/**
+ * ai_client_set_max_response_bytes:
+ * @self: an #AiClient
+ * @max_response_bytes: the cap, or 0 for none
+ *
+ * Sets #AiClient:max-response-bytes.  The next response is counted
+ * against it after decompression.  A body one byte past the cap fails
+ * the call; the bytes past the cap are not kept.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_client_set_max_response_bytes(
+    AiClient *self,
+    guint64   max_response_bytes
+){
+    AiClientPrivate *priv;
+
+    g_return_if_fail(AI_IS_CLIENT(self));
+
+    priv = ai_client_get_instance_private(self);
+
+    if (priv->max_response_bytes == max_response_bytes)
+        return;
+
+    priv->max_response_bytes = max_response_bytes;
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_MAX_RESPONSE_BYTES]);
 }
 
 /**
@@ -614,8 +697,14 @@ ai_client_chat_sync(
         ai_wire_http_request(G_OBJECT(self), msg, body_bytes);
     }
 
-    /* Send request */
-    response_bytes = soup_session_send_and_read(priv->session, msg, cancellable, error);
+    /*
+     * Synchronous on purpose: this is the blocking API.  Async chat goes
+     * through the providers' _async paths, which read with
+     * ai_http_read_bounded_async() and do not sit on the main loop.
+     */
+    response_bytes = ai_http_read_bounded_sync(priv->session, msg,
+                                               priv->max_response_bytes,
+                                               cancellable, error);
     ai_wire_http_response(msg, response_bytes);
     if (response_bytes == NULL)
     {
