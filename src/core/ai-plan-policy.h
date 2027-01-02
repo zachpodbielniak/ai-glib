@@ -9,7 +9,8 @@ static inline gboolean
 ai_plan_tool_is_read_only(const gchar *name)
 {
 	static const gchar * const allowed[] = {
-		"read", "ls", "glob", "grep", "web_fetch", "web_search", NULL
+		"read", "ls", "glob", "grep", "web_fetch", "web_search",
+		"history_search", "history_read", NULL
 	};
 	return name != NULL && g_strv_contains(allowed, name);
 }

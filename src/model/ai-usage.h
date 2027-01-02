@@ -71,6 +71,19 @@ ai_usage_get_cache_read_tokens(const AiUsage *self);
 gint
 ai_usage_get_cache_write_tokens(const AiUsage *self);
 
+void
+ai_usage_set_context(
+    AiUsage *self,
+    gint64   tokens,
+    gint64   window
+);
+
+gint64
+ai_usage_get_context_tokens(const AiUsage *self);
+
+gint64
+ai_usage_get_context_window(const AiUsage *self);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AiUsage, ai_usage_free)
 
 G_END_DECLS
