@@ -1,0 +1,76 @@
+#+title: Notes: tuipages
+#+description: What the pages of ai-tui need from bin/ai-tui.c, rules, changelog, what is missing
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+User documentation: [[file:../../tui-pages.org][docs/tui-pages.org]].
+
+* For stream tui
+=tui/ai-tui-page.h= is as it was. =AiTuiPageClass.click= takes the line and column of the rendering, before scrolling.
+
+** What the host must keep
+- It outlives its pages and the conversation: a pull request watch copies the =AiTuiHost= and lives with the conversation.
+- =open_page()= and =compose()= may close the calling page from inside the call.
+- =suspend()= runs an argument vector and waits for it. It gets =$EDITOR=, =xdg-open URL=, and =sh -c COMMAND= for a provider's fix command.
+- =message()= gets one clean line.
+- A page whose =key()= answers =FALSE= for =j= has nothing for the cursor: scroll it. =cursor_line= is then left alone.
+- A page takes letters, =TAB=, =S-TAB=, =RET=, =M-n=, =M-p=, =Home=, =End=, =F5=, =C-n=, =C-p= and =C-SPC=. It never takes =q=, =ESC=, =C-g= or paging.
+
+** What to lend
+=ai_tui_share(conversation, name, object, free)= (=ai-tui-page-util.h=), once for each conversation. Without one a page makes its own where it can.
+
+| Name | Type | Without it |
+|------+------+------------|
+| =mcp-tools= | =AiMcpTools= | the servers page has nothing to show |
+| =loop-runner= | =AiLoopRunner= | the loops page says loops are off |
+| =quota= | =AiQuota *= | the usage page asks the CLI itself, once a minute while it is open |
+| =dev-servers= | =AiDevServers= | only what has =AI_GLIB_SESSION= is found, and scripts started from a page are not added |
+| =thread-store= | =AiThreadStore=, watched | the threads page looks every five seconds |
+| =ledger=, =health=, =models= | =AiUsageLedger=, =AiProviderHealthMonitor=, =AiModelCatalog= | the conversation's, else new ones |
+| =text-generator= | =AiTextGenerator= | made from the configuration when somebody asks for a text |
+| =issue-trackers= | =GPtrArray= of =AiIssueTracker= | Jira and Linear when their variables are set |
+
+Share =NULL= to take one back before it is freed.
+
+** At quit
+=ai_tui_scripts_count_running()= and =ai_tui_scripts_stop_all()= (=ai-tui-page-scripts.h=): scripts outlive their page and not the program.
+
+** Actions a page runs when they are registered
+=reload=, =switch-model PROVIDER/MODEL=, =switch-provider NAME=, =permission-mode=, =next-waiting=, =resume-at-reset=, =work-on-issue URL=, =new-session-worktree URL=, =open-project PATH=, =change-directory PATH=.
+
+=threads= and =approvals= have no action in =ai-action-table.c=; both want one (=src/keys= is not this stream's).
+
+* Added to the library
+- =AiGitChanges= (=src/vcs/ai-git-changes.*=): nothing listed files with their staged state or staged one.
+- =ai_forge_list_issues()= and =ai_forge_get_issue()=: =AiForge= had no issues.
+- =Makefile=, =rules.mk=: page tests and the viewer link =tui/*.o=.
+
+* For AGENTS.md
+Suggested section, "Pages (=tui/=)":
+- *A page is toolkit-free and =build()= does no I/O.* It says what is there; =ai-tui-page-util.c= lays it out. One writer puts down every character: do not append to the output beside it, or widths and control characters are the page's problem again.
+- *An act asks with the thing in the question* and the answer uses the job copied when it asked, never the cursor. "No" is first. A prompt that is cancelled calls nothing.
+- *Loads end with the page, acts do not.* =ai_tui_act()= says what came of it through the minibuffer, which the base holds, when the page is gone.
+- *What =build()= starts must be remembered as started*: it runs again before the answer, and a second load cancels the first, for ever.
+- *Never edit an object that is on the page* in place: a worker may read it, and the page shows what was not saved. Load it anew on the worker, change that, save that.
+- *Kept comments are read before new ones are taken* (=review_read=), or the load replaces what was just typed.
+- =/tui-page/every-page= and =page_text()= are the standing checks.
+
+* Changelog
+- ai-tui has pages beside the conversation: diffs with comments that go to the agent or to a pull request, the repository (stage, commit, push, pull request), pull requests, issues, checkpoints, worktrees, agents, comparisons, schedules, threads, loops and goals, usage, context, MCP servers, approvals, project scripts, dev servers, providers, tools, skills, files and keys.
+- =AiGitChanges=: the staged and unstaged files of a repository, and staging by file.
+- =ai_forge_list_issues()=, =ai_forge_get_issue()=.
+
+* Not done, and why
+- Not run inside ai-tui: =bin/ai-tui.c= does not open pages yet. They were looked at with =examples/tui-page-viewer=.
+- Changed words inside a changed line are not marked: there is no style tag for them (=notes-vcs.org=, "For stream view"), and =AiRenderedText= is all a page returns.
+- Staging is by file, not by hunk. There is no discard, no branch switching and no pull.
+- A minibuffer question is one line, with a second above it. A long command is cut there by the program that draws it; the page under it shows it whole.
+- Comments on a forge's issues and closing them: =AiForge= cannot.
+- A watch on a pull request ends with the program.
+- A secret that a thread asks for is not taken here: it would be readable on the screen. =ai thread answer= takes it.
+- Loop commands write their file on the main loop, as =AiLoopRunner= does everywhere.
+- The context page's shares count text this program sent, in bytes. They are shares and not tokens on purpose.
+- No forge, tracker, CLI or model was asked: all of it ran against stand-ins, mocks and loopback servers.
