@@ -117,7 +117,7 @@
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
 | 65 clickable rows | done | =bin/ai-tui-keys.h=, =tui/ai-tui-core-rows.c= | =/tui/turns/mouse= |
-| 66 pictures | partly: those of a saved conversation are not drawn again | =bin/ai-tui-graphics.h= | =test-tui-core-graphics=: the sequences; no terminal has shown one |
+| 66 pictures | done, those of a saved conversation too; what an MCP tool returned is not kept | =bin/ai-tui-graphics.h= | =test-tui-core-graphics=: the sequences; =/tui-images/restored=; no terminal has shown one |
 
 The minibuffer of lattice is in both clients (=src/keys/ai-minibuffer.c=, =test-minibuffer=, =test-tui-keys=, =make gui-smoke=).
 

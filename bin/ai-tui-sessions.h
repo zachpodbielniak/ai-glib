@@ -809,6 +809,89 @@ session_dup_block(AiThread *thread, guint index)
 	return ai_view_status_block_new(AI_VIEW_STATUS_INFO, text != NULL ? text : "");
 }
 
+/* A prompt as it is shown, without its last line that names the pictures;
+ * NULL when it had none. */
+static gchar *
+prompt_with_pictures(AiViewBlock *block)
+{
+	const gchar *text = ai_view_block_get_kind(block) == AI_VIEW_BLOCK_TURN
+		? ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)) : NULL;
+	const gchar *line = text != NULL ? strrchr(text, '\n') : NULL;
+
+	line = line != NULL ? line + 1 : text;
+	if (line == NULL || (!g_str_equal(line, "[Images attached]") && !g_str_has_prefix(line, "[Attached: ")))
+		return NULL;
+	return g_strstrip(g_strndup(text, (gsize)(line - text)));
+}
+
+/* The message may have more around it, such as an expanded command. */
+static gboolean
+prompt_is(const gchar *shown, const gchar *said)
+{
+	if (said == NULL || *said == '\0' || *shown == '\0')
+		return *shown == '\0' && (said == NULL || *said == '\0');
+	return strstr(said, shown) != NULL;
+}
+
+/*
+ * The transcript says that there were pictures and the messages have them,
+ * read back from the store's files.  A prompt that failed is on the screen
+ * and not among the messages, and a compaction takes messages away, so they
+ * are paired from the end: one for one when there are as many, else by what
+ * was written.
+ */
+static void
+session_restore_pictures(Session *s)
+{
+	AiTranscript *transcript = ai_conversation_get_transcript(s->conversation);
+	g_autoptr(GPtrArray) blocks = g_ptr_array_new();
+	g_autoptr(GPtrArray) texts = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) messages = g_ptr_array_new();
+	GList *l, *c;
+	guint i, k;
+
+	for (l = ai_thread_get_messages(s->thread); l != NULL; l = l->next)
+	{
+		if (ai_message_get_role(l->data) != AI_ROLE_USER)
+			continue;
+		for (c = ai_message_get_content_blocks(l->data); c != NULL && !AI_IS_IMAGE_CONTENT(c->data); c = c->next)
+			;
+		if (c != NULL)
+			g_ptr_array_add(messages, l->data);
+	}
+	if (messages->len == 0)
+		return;
+	for (i = 0; i < ai_transcript_get_n_blocks(transcript); i++)
+	{
+		gchar *text = prompt_with_pictures(ai_transcript_get_block(transcript, i));
+
+		if (text == NULL)
+			continue;
+		g_ptr_array_add(blocks, ai_transcript_get_block(transcript, i));
+		g_ptr_array_add(texts, text);
+	}
+	k = blocks->len;
+	for (i = messages->len; i > 0 && k > 0; i--)
+	{
+		AiMessage *message = g_ptr_array_index(messages, i - 1);
+		g_autofree gchar *said = ai_message_get_text(message);
+		g_autoptr(GList) images = NULL;
+		guint at = k;
+
+		if (blocks->len != messages->len)
+			while (at > 0 && !prompt_is(g_ptr_array_index(texts, at - 1), said))
+				at--;
+		if (at == 0)
+			continue;
+		k = at - 1;
+		for (c = ai_message_get_content_blocks(message); c != NULL; c = c->next)
+			if (AI_IS_IMAGE_CONTENT(c->data))
+				images = g_list_append(images, c->data);
+		ai_tui_block_set_images(g_ptr_array_index(blocks, k), images);
+		ai_view_block_changed(g_ptr_array_index(blocks, k));
+	}
+}
+
 /* What was said before, back into the conversation and on the screen. */
 static void
 session_restore(Session *s)
@@ -830,6 +913,7 @@ session_restore(Session *s)
 			ai_tui_composer_remember(&s->draft, ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)));
 	}
 	s->thread_blocks = ai_transcript_get_n_blocks(transcript);
+	session_restore_pictures(s);
 	if (s->watching)
 	{
 		title = ai_thread_get_field(s->thread, "title");
