@@ -33,5 +33,7 @@ extern const AiTuiPageClass ai_tui_page_scripts;
 extern const AiTuiPageClass ai_tui_page_devservers;
 extern const AiTuiPageClass ai_tui_page_providers;
 extern const AiTuiPageClass ai_tui_page_tools;
+extern const AiTuiPageClass ai_tui_page_skills;
+extern const AiTuiPageClass ai_tui_page_help;
 
 G_END_DECLS

@@ -31,6 +31,8 @@ static const AiTuiPageClass * const PAGES[] = {
 	&ai_tui_page_devservers,
 	&ai_tui_page_providers,
 	&ai_tui_page_tools,
+	&ai_tui_page_skills,
+	&ai_tui_page_help,
 	NULL
 };
 
