@@ -613,6 +613,84 @@ test_commit(void)
 	stage_close(&stage);
 }
 
+/* Several files at once, and one that is thrown away: named whole, kept
+ * first, and no other with it. */
+static void
+test_several(void)
+{
+	static const gchar *const NAMES[] = { "mark-a.txt", "mark-b.txt", "mark-c.txt" };
+	Stage stage;
+	g_autofree gchar *staged = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(NAMES); i++)
+		put(project, NAMES[i], "mine\n");
+	stage_open(&stage, "changes", NULL, 320, 640);
+	stage_wait(&stage, "mark-c.txt");
+	for (i = 0; i < 2; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("%s\n4\n%s", project, NAMES[i]);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+		stage_key(&stage, "m");
+	}
+	g_assert_cmpuint(ai_gui_kit_get_n_marked(AI_GUI_KIT(stage.panel)), ==, 2);
+	picture(stage.window, "changes-marked.png");
+	stage_key(&stage, "SPC");
+	for (i = 0; i < 200; i++)
+	{
+		g_free(staged);
+		staged = git_says("diff", "--cached", "--name-only");
+		if (strstr(staged, "mark-b.txt") != NULL)
+			break;
+		turn(25);
+	}
+	g_assert_nonnull(strstr(staged, "mark-a.txt"));
+	g_assert_null(strstr(staged, "mark-c.txt"));
+	g_assert_cmpuint(ai_gui_kit_get_n_marked(AI_GUI_KIT(stage.panel)), ==, 0);
+	turn(400);
+
+	{
+		g_autofree gchar *id = g_strdup_printf("%s\n4\n%s", project, NAMES[2]);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+	}
+	stage_key(&stage, "x");
+	stage_wait(&stage, "Discard the changes of mark-c.txt?");
+	{
+		g_autofree gchar *shown = words(stage.panel);
+		g_autofree gchar *whole = g_build_filename(project, NAMES[2], NULL);
+
+		g_assert_nonnull(strstr(shown, whole));
+		g_assert_nonnull(strstr(shown, "is deleted"));
+	}
+	picture(stage.window, "changes-discard.png");
+	press(&stage, "Cancel");
+	until(project, NAMES[2], "mine\n");
+	stage_key(&stage, "x");
+	stage_wait(&stage, "Discard the changes of mark-c.txt?");
+	press_class(&stage, "destructive-action");
+	until(project, NAMES[2], NULL);
+	until(project, NAMES[0], "mine\n");
+	{
+		g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(project,
+			ai_gui_kit_session_id(AI_GUI_KIT(stage.panel)));
+		GList *list;
+		GList *l;
+		gboolean kept = FALSE;
+
+		turn(300);
+		list = ai_checkpoint_store_list(store, NULL, NULL);
+		for (l = list; l != NULL; l = l->next)
+			kept = kept || g_strcmp0(ai_checkpoint_get_label(l->data), "Before discarding mark-c.txt") == 0;
+		g_list_free_full(list, g_object_unref);
+		g_assert_true(kept);
+	}
+	stage_close(&stage);
+	g_free(git_says("rm", "-fq", "mark-a.txt"));
+	g_free(git_says("rm", "-fq", "mark-b.txt"));
+}
+
 static void
 test_checkpoint(void)
 {
@@ -641,6 +719,17 @@ test_checkpoint(void)
 	stage_wait(&stage, "src/net/relay.c");
 	press_class(&stage, "destructive-action");
 	until(project, "src/net/relay.c", mine);
+	stage_close(&stage);
+
+	/* From the menu of a turn: its own plan at once, and a word when it
+	 * has none. */
+	stage_open(&stage, "checkpoints", "turn 1", 900, 600);
+	stage_wait(&stage, "Go back to");
+	stage_wait(&stage, "src/net/relay.c");
+	press(&stage, "Cancel");
+	stage_close(&stage);
+	stage_open(&stage, "checkpoints", "turn 99", 320, 600);
+	stage_wait(&stage, "no checkpoint from before turn 99");
 	stage_close(&stage);
 }
 
@@ -680,6 +769,60 @@ test_editing(void)
 	/* Outside: read, and no more. */
 	stage_open(&stage, "files", "outside-link", 900, 600);
 	stage_wait(&stage, "Outside the project");
+	stage_close(&stage);
+}
+
+/* Comments on lines of a file: they follow the lines, are there again, and
+ * go into the message and nowhere by themselves. */
+static void
+test_file_comments(void)
+{
+	AiGuiComposer *composer = AI_GUI_COMPOSER(ai_gui_window_get_composer(window));
+	Stage stage;
+
+	put(project, "notes.txt", "alpha\nbeta\ngamma\ndelta\n");
+	stage_open(&stage, "files", "notes.txt:3", 900, 640);
+	stage_wait(&stage, "notes.txt");
+	turn(500);
+	stage_key(&stage, "c");
+	{
+		g_autoptr(GPtrArray) views = g_ptr_array_new();
+		guint i;
+
+		/* the field, not the text */
+		collect(stage.panel, GTK_TYPE_TEXT_VIEW, views);
+		for (i = 0; i < views->len; i++)
+			if (gtk_widget_get_mapped(g_ptr_array_index(views, i)) && !gtk_widget_has_css_class(g_ptr_array_index(views, i), "aip-editor"))
+				gtk_text_buffer_set_text(gtk_text_view_get_buffer(g_ptr_array_index(views, i)), "why not epsilon?", -1);
+	}
+	press_class(&stage, "circular");
+	stage_wait(&stage, "notes.txt:3  why not epsilon?");
+	picture(stage.window, "files-comments.png");
+	type(&stage, "new first line\nalpha\nbeta\ngamma\ndelta\n");
+	stage_key(&stage, "S");
+	{
+		g_autofree gchar *draft = ai_gui_composer_get_text(composer);
+
+		g_assert_nonnull(strstr(draft, "1. notes.txt:4\n```\ngamma\n```\nwhy not epsilon?"));
+	}
+	ai_gui_composer_set_text(composer, "");
+	turn(300);
+	stage_close(&stage);
+
+	/* kept for the next time, and deleted when that is said */
+	stage_open(&stage, "files", NULL, 900, 640);
+	stage_wait(&stage, "why not epsilon?");
+	stage_key(&stage, "D");
+	stage_wait(&stage, "Delete every comment");
+	press_class(&stage, "destructive-action");
+	turn(300);
+	{
+		g_autofree gchar *shown = words(stage.panel);
+		g_autofree gchar *path = g_build_filename(project, "notes.txt", NULL);
+
+		g_assert_null(strstr(shown, "why not epsilon?"));
+		g_unlink(path);
+	}
 	stage_close(&stage);
 }
 
@@ -1049,6 +1192,7 @@ make_checkpoints(void)
 	g_autofree gchar *text = NULL;
 	g_autoptr(AiCheckpoint) first = NULL;
 	g_autoptr(AiCheckpoint) second = NULL;
+	g_autoptr(AiCheckpoint) next = NULL;
 	g_autoptr(AiCheckpoint) third = NULL;
 
 	first = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, 0, NULL, NULL, &error);
@@ -1056,6 +1200,7 @@ make_checkpoints(void)
 	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
 	g_assert_true(g_file_set_contents(path, "/* nothing */\n", -1, NULL));
 	second = ai_checkpoint_store_capture(store, AI_CHECKPOINT_AFTER_TURN, 0, NULL, NULL, &error);
+	next = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, 1, NULL, NULL, &error);
 	g_assert_true(g_file_set_contents(path, text, -1, NULL));
 	third = ai_checkpoint_store_capture(store, AI_CHECKPOINT_MANUAL, -1, "Before the big rename", NULL, &error);
 	g_assert_no_error(error);
@@ -1264,8 +1409,10 @@ main(int argc, char **argv)
 	g_test_add_func("/gui/panels/confirm", test_confirm);
 	g_test_add_func("/gui/panels/review-refused", test_review_refused);
 	g_test_add_func("/gui/panels/commit", test_commit);
+	g_test_add_func("/gui/panels/several", test_several);
 	g_test_add_func("/gui/panels/checkpoint", test_checkpoint);
 	g_test_add_func("/gui/panels/editing", test_editing);
+	g_test_add_func("/gui/panels/file-comments", test_file_comments);
 	g_test_add_func("/gui/panels/script", test_script);
 	g_test_add_func("/gui/panels/large-diff", test_large_diff);
 	g_test_add_func("/gui/panels/agent-message", test_agent_message);

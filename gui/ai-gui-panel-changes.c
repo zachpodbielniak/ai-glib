@@ -373,10 +373,12 @@ row_repo(AiGuiKit *kit, AiGuiRow *row)
 	return row->tag == ROW_REPOSITORY ? row->data : ((File *)row->data)->repo;
 }
 
+/* What is done in one repository, and to which of its files. */
 typedef struct
 {
 	gchar    *directory;
-	gchar   **paths;
+	GList    *changes;      /* AiGitChange */
+	gchar    *session;      /* whose checkpoint: to discard */
 	gboolean  stage;
 } Stage;
 
@@ -386,17 +388,58 @@ stage_free(gpointer data)
 	Stage *stage = data;
 
 	g_free(stage->directory);
-	g_strfreev(stage->paths);
+	g_free(stage->session);
+	g_list_free_full(stage->changes, g_object_unref);
 	g_free(stage);
+}
+
+static GPtrArray *
+stages_new(void)
+{
+	return g_ptr_array_new_with_free_func(stage_free);
+}
+
+static Stage *
+stage_for(GPtrArray *stages, Repo *repo, gboolean on)
+{
+	Stage *stage;
+	guint i;
+
+	for (i = 0; i < stages->len; i++)
+		if (strcmp(((Stage *)g_ptr_array_index(stages, i))->directory, repo->path) == 0)
+			return g_ptr_array_index(stages, i);
+	stage = g_new0(Stage, 1);
+	stage->directory = g_strdup(repo->path);
+	stage->stage = on;
+	g_ptr_array_add(stages, stage);
+	return stage;
 }
 
 static gpointer
 do_stage(gpointer input, GCancellable *cancellable, GError **error)
 {
-	Stage *stage = input;
-	g_autoptr(AiGitChanges) changes = ai_git_changes_new(stage->directory);
+	GPtrArray *stages = input;
+	guint i;
 
-	return GINT_TO_POINTER(ai_git_changes_stage(changes, (const gchar *const *)stage->paths, stage->stage, cancellable, error));
+	for (i = 0; i < stages->len; i++)
+	{
+		Stage *stage = g_ptr_array_index(stages, i);
+		g_autoptr(AiGitChanges) changes = ai_git_changes_new(stage->directory);
+		g_autoptr(GPtrArray) paths = g_ptr_array_new();
+		GList *l;
+
+		for (l = stage->changes; l != NULL; l = l->next)
+		{
+			g_ptr_array_add(paths, (gpointer)ai_git_change_get_path(l->data));
+			/* Of a rename both names, or half of it stays behind. */
+			if (ai_git_change_get_old_path(l->data) != NULL && strcmp(ai_git_change_get_state(l->data), "renamed") == 0)
+				g_ptr_array_add(paths, (gpointer)ai_git_change_get_old_path(l->data));
+		}
+		g_ptr_array_add(paths, NULL);
+		if (!ai_git_changes_stage(changes, (const gchar *const *)paths->pdata, stage->stage, cancellable, error))
+			return NULL;
+	}
+	return NULL;
 }
 
 static void
@@ -407,47 +450,89 @@ on_changed(AiGuiKit *kit, gpointer result, const GError *error)
 	ai_gui_kit_refresh(kit);
 }
 
-/* The changes of @repo that are (not) staged, or @only. */
+/* Everything of @repo that is (not) staged. */
 static void
-stage_files(AiGuiKit *kit, Repo *repo, AiGitChange *only, gboolean on)
+stage_all(AiGuiKit *kit, Repo *repo, gboolean on)
 {
-	g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
-	g_autofree gchar *doing = NULL;
-	Stage *stage;
+	GPtrArray *stages = stages_new();
 	guint i;
 
 	for (i = 0; i < repo->files->len; i++)
 	{
 		AiGitChange *change = g_ptr_array_index(repo->files, i);
+		Stage *stage;
 
-		if (only != NULL ? change != only : ai_git_change_get_staged(change) == on || part_of(change) == ROW_CONFLICT)
+		if (ai_git_change_get_staged(change) == on || part_of(change) == ROW_CONFLICT)
 			continue;
-		g_ptr_array_add(paths, g_strdup(ai_git_change_get_path(change)));
-		/* Of a rename both names, or half of it stays behind. */
-		if (ai_git_change_get_old_path(change) != NULL && strcmp(ai_git_change_get_state(change), "renamed") == 0)
-			g_ptr_array_add(paths, g_strdup(ai_git_change_get_old_path(change)));
+		stage = stage_for(stages, repo, on);
+		stage->changes = g_list_append(stage->changes, g_object_ref(change));
 	}
-	if (paths->len == 0)
+	if (stages->len == 0)
 	{
 		ai_gui_kit_say(kit, "%s", on ? _("Everything is staged") : _("Nothing is staged"));
+		g_ptr_array_unref(stages);
 		return;
 	}
-	g_ptr_array_add(paths, NULL);
-	stage = g_new0(Stage, 1);
-	stage->directory = g_strdup(repo->path);
-	stage->paths = g_strdupv((gchar **)paths->pdata);
-	stage->stage = on;
-	doing = g_strdup_printf("%s %s", on ? _("Staging") : _("Unstaging"), only != NULL ? ai_git_change_get_path(only) : _("everything"));
-	ai_gui_kit_act(kit, doing, do_stage, stage, stage_free, on_changed, NULL);
+	ai_gui_kit_act(kit, on ? _("Staging everything") : _("Unstaging everything"), do_stage, stages,
+	               (GDestroyNotify)g_ptr_array_unref, on_changed, NULL);
+}
+
+/* The files that are marked, or the one under the cursor. */
+static GPtrArray *
+chosen_files(AiGuiKit *kit)
+{
+	GPtrArray *rows = ai_gui_kit_dup_marked(kit);
+	guint i;
+
+	for (i = rows->len; i > 0; i--)
+		if (((AiGuiRow *)g_ptr_array_index(rows, i - 1))->tag == ROW_REPOSITORY)
+			g_ptr_array_remove_index(rows, i - 1);
+	return rows;
 }
 
 static void
 act_stage(AiGuiKit *kit, AiGuiRow *row)
 {
-	if (row->tag == ROW_REPOSITORY)
-		stage_files(kit, row->data, NULL, TRUE);
+	g_autoptr(GPtrArray) rows = NULL;
+	g_autofree gchar *doing = NULL;
+	GPtrArray *stages;
+	gboolean on = FALSE;
+	guint i, n = 0;
+
+	if (ai_gui_kit_get_n_marked(kit) == 0 && row->tag == ROW_REPOSITORY)
+	{
+		stage_all(kit, row->data, TRUE);
+		return;
+	}
+	/* Of several, all go in as long as one of them is not in yet. */
+	rows = chosen_files(kit);
+	for (i = 0; i < rows->len; i++)
+		on = on || ((AiGuiRow *)g_ptr_array_index(rows, i))->tag != ROW_STAGED;
+	stages = stages_new();
+	for (i = 0; i < rows->len; i++)
+	{
+		AiGuiRow *each = g_ptr_array_index(rows, i);
+		File *file = each->data;
+		Stage *stage;
+
+		if (on && each->tag == ROW_STAGED)
+			continue;
+		stage = stage_for(stages, file->repo, on);
+		stage->changes = g_list_append(stage->changes, g_object_ref(file->change));
+		n++;
+	}
+	if (n == 1)
+		doing = g_strdup_printf(on ? _("Staging %s") : _("Unstaging %s"),
+			ai_git_change_get_path(((Stage *)g_ptr_array_index(stages, 0))->changes->data));
 	else
-		stage_files(kit, ((File *)row->data)->repo, ((File *)row->data)->change, row->tag != ROW_STAGED);
+		doing = g_strdup_printf(on ? _("Staging %u files") : _("Unstaging %u files"), n);
+	if (n == 0)
+	{
+		g_ptr_array_unref(stages);
+		return;
+	}
+	ai_gui_kit_unmark_all(kit);
+	ai_gui_kit_act(kit, doing, do_stage, stages, (GDestroyNotify)g_ptr_array_unref, on_changed, NULL);
 }
 
 static void
@@ -456,7 +541,112 @@ act_unstage_all(AiGuiKit *kit, AiGuiRow *row)
 	Repo *repo = row_repo(kit, row);
 
 	if (repo != NULL && repo->files != NULL)
-		stage_files(kit, repo, NULL, FALSE);
+		stage_all(kit, repo, FALSE);
+}
+
+/* ---- discarding ------------------------------------------------------------------- */
+
+/* Gives the number of the last checkpoint, for the word about it. */
+static gpointer
+do_discard(gpointer input, GCancellable *cancellable, GError **error)
+{
+	GPtrArray *stages = input;
+	guint number = 0;
+	guint i;
+
+	for (i = 0; i < stages->len; i++)
+	{
+		Stage *stage = g_ptr_array_index(stages, i);
+		g_autoptr(AiGitChanges) changes = ai_git_changes_new(stage->directory);
+		g_autoptr(AiCheckpoint) kept = ai_git_changes_discard(changes, stage->changes, stage->session, cancellable, error);
+
+		if (kept == NULL)
+			return NULL;
+		number = ai_checkpoint_get_number(kept);
+	}
+	return GUINT_TO_POINTER(number);
+}
+
+static void
+on_discarded(AiGuiKit *kit, gpointer result, const GError *error)
+{
+	if (error != NULL)
+		ai_gui_kit_show_error(kit, error->message);
+	else
+		ai_gui_kit_say(kit, _("Discarded. Checkpoint %u has what it was: rewind-files %u brings it back."),
+		               GPOINTER_TO_UINT(result), GPOINTER_TO_UINT(result));
+	ai_gui_kit_refresh(kit);
+}
+
+static void
+on_discard(AiGuiKit *kit, const gchar *verb, gpointer data)
+{
+	GPtrArray *stages = data;
+
+	ai_gui_kit_unmark_all(kit);
+	ai_gui_kit_act(kit, _("Discarding"), do_discard, g_ptr_array_ref(stages), (GDestroyNotify)g_ptr_array_unref, on_discarded, NULL);
+}
+
+static void
+act_discard(AiGuiKit *kit, AiGuiRow *row)
+{
+	g_autoptr(GPtrArray) rows = chosen_files(kit);
+	g_autoptr(GString) text = g_string_new(NULL);
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *verb = NULL;
+	GPtrArray *stages;
+	guint i;
+
+	if (rows->len == 0)
+		return;
+	stages = stages_new();
+	for (i = 0; i < rows->len; i++)
+	{
+		AiGuiRow *each = g_ptr_array_index(rows, i);
+		File *file = each->data;
+		const gchar *path = ai_git_change_get_path(file->change);
+		const gchar *old = ai_git_change_get_old_path(file->change);
+		Stage *stage = stage_for(stages, file->repo, FALSE);
+
+		if (each->tag == ROW_CONFLICT)
+		{
+			ai_gui_kit_say(kit, _("%s is in conflict: settle that first"), path);
+			g_ptr_array_unref(stages);
+			return;
+		}
+		if (stage->session == NULL)
+			stage->session = g_strdup(ai_gui_kit_session_id(kit));
+		stage->changes = g_list_append(stage->changes, g_object_ref(file->change));
+		g_string_append_printf(text, "%s/%s\n", file->repo->path, path);
+		if (each->tag == ROW_NEW || strcmp(ai_git_change_get_state(file->change), "new") == 0)
+			g_string_append(text, _("    is deleted\n"));
+		else if (each->tag == ROW_STAGED && old != NULL)
+			g_string_append_printf(text, _("    is %s again, as in the last commit\n"), old);
+		else if (each->tag == ROW_STAGED)
+			g_string_append(text, _("    goes back to the last commit, with what was changed since it was staged\n"));
+		else
+			g_string_append(text, _("    goes back to what is staged, or to the last commit\n"));
+	}
+	g_string_append(text, _("\nAll of it is kept as a checkpoint first, so this can be undone."));
+	if (rows->len == 1)
+	{
+		const gchar *path = ai_git_change_get_path(((File *)((AiGuiRow *)g_ptr_array_index(rows, 0))->data)->change);
+
+		title = g_strdup_printf(_("Discard the changes of %s?"), path);
+		verb = g_strdup(_("Discard them"));
+	}
+	else
+	{
+		title = g_strdup_printf(_("Discard the changes of %u files?"), rows->len);
+		verb = g_strdup_printf(_("Discard %u files"), rows->len);
+	}
+	ai_gui_kit_confirm(kit, title, text->str, verb, TRUE, on_discard, stages, (GDestroyNotify)g_ptr_array_unref);
+}
+
+static gchar *
+why_discard(AiGuiKit *kit, AiGuiRow *row)
+{
+	return ai_gui_kit_get_n_marked(kit) > 0 || (row != NULL && row->tag != ROW_REPOSITORY) ? NULL : g_strdup("");
 }
 
 static void
@@ -479,19 +669,21 @@ act_open(AiGuiKit *kit, AiGuiRow *row)
 static gchar *
 why_stage(AiGuiKit *kit, AiGuiRow *row)
 {
+	if (ai_gui_kit_get_n_marked(kit) > 0)
+		return NULL;
 	return row != NULL && row->tag != ROW_STAGED && row->tag != ROW_REPOSITORY ? NULL : g_strdup("");
 }
 
 static gchar *
 why_unstage(AiGuiKit *kit, AiGuiRow *row)
 {
-	return row != NULL && row->tag == ROW_STAGED ? NULL : g_strdup("");
+	return ai_gui_kit_get_n_marked(kit) == 0 && row != NULL && row->tag == ROW_STAGED ? NULL : g_strdup("");
 }
 
 static gchar *
 why_repository(AiGuiKit *kit, AiGuiRow *row)
 {
-	return row != NULL && row->tag == ROW_REPOSITORY && ((Repo *)row->data)->error == NULL ? NULL : g_strdup("");
+	return ai_gui_kit_get_n_marked(kit) == 0 && row != NULL && row->tag == ROW_REPOSITORY && ((Repo *)row->data)->error == NULL ? NULL : g_strdup("");
 }
 
 static gchar *
@@ -906,6 +1098,7 @@ static const AiGuiAct ACTS[] = {
 	{ "d", N_("See the changes"), NULL, AI_GUI_ACT_PRIMARY, act_diff, NULL },
 	{ "RET", N_("Open the file"), NULL, 0, act_open, why_file },
 	{ "u", N_("Unstage everything"), NULL, 0, act_unstage_all, NULL },
+	{ "x", N_("Discard"), NULL, AI_GUI_ACT_DANGER, act_discard, why_discard },
 	{ NULL, NULL, NULL, 0, NULL, NULL }
 };
 
@@ -929,6 +1122,7 @@ changes_create(AiGuiWindow *window, const gchar *argument)
 
 	self->soon = g_strdup(argument);
 	ai_gui_kit_set_filter(kit, TRUE);
+	ai_gui_kit_set_marks(kit, TRUE);
 	ai_gui_kit_set_refresh(kit, on_refresh);
 	ai_gui_kit_set_go(kit, "changes", on_go);
 	ai_gui_kit_refresh(kit);

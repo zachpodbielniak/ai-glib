@@ -106,7 +106,7 @@
 | 56 side chats | done | =gui/ai-gui-sidechat.c= | =/ai-gui/conversation/aside= |
 | 57 splits and windows | done | =gui/ai-gui-window.c= | =make gui-smoke= |
 | 58 drafts kept | done | =ai_thread_set_draft()= | =/ai-gui/session/round-trip= |
-| 59 files and an editor | partly: no comments on a file, only on a diff; marked lines can be quoted | =gui/ai-gui-panel-files.c= | =/gui/panels/editing=, =/gui/panel-model/document= |
+| 59 files and an editor | done | =gui/ai-gui-panel-files.c= | =/gui/panels/editing=, =file-comments=, =several=, =/gui/panel-model/document= |
 | 60 first run | done, in ai-tui too | =src/core/ai-setup-plan.c= | =test-setup-plan=, =/tui/screens/first-run= |
 | 61 semantic code colours | done, by a language server that is installed; the file editor has GtkSourceView's colours | =src/view/ai-lsp.c=, =gui/ai-gui-markdown.c= | =test-ai-lsp=, =/ai-gui/conversation/colours=; a stand-in server |
 | 62 terminal | done | =gui/ai-gui-panel-terminal.c= | =/gui/panels/every-panel= |
@@ -174,7 +174,7 @@ Each once, with the real program. What was read from a protocol's documentation 
 
 ** Version control and forges
 - Submodules, empty directories, permissions of directories and hard links are not in a checkpoint. A file larger than 32 MiB that git does not track is named and not stored.
-- Staging is by file, not by hunk. There is no discard, no switching of branches, no pull.
+- Staging is by file, not by hunk. There is no switching of branches and no pull, and only ai-gui discards.
 - A GitLab note cannot carry a commit, so a push between the check and the note is not noticed; approving and merging are checked by GitLab. GitLab's threads are shown as comments.
 - Lists from a forge are one page of a hundred. =fj= is not supported.
 - Keeping an agent's work takes its contents, not its commits; the branch stays.

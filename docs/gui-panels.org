@@ -33,7 +33,7 @@ Sources are the latest turn, a turn of your choice (=t=), what is not committed,
 [[file:screenshots/gui-panel-diff-branch-light-narrow.png]]
 
 ** Repository (=git-commit=)
-Every repository of the project with its branch, and its files in four parts: in conflict, staged, not staged, untracked. =SPC= stages or unstages a file, or everything of a repository. =c= commits with a message typed here or written by the model set up for texts; =p= pushes and names the ref and the remote; =R= opens a pull request, as a draft if you like. With nothing staged, a commit takes everything and says so.
+Every repository of the project with its branch, and its files in four parts: in conflict, staged, not staged, untracked. =SPC= stages or unstages a file, or everything of a repository; =m=, or Ctrl and a click, marks several for it. =x= discards: the sheet names each file whole and says what becomes of it, and all of it is kept as a checkpoint first. A file too large for one is not discarded. =c= commits with a message typed here or written by the model set up for texts; =p= pushes and names the ref and the remote; =R= opens a pull request, as a draft if you like. With nothing staged, a commit takes everything and says so.
 
 [[file:screenshots/gui-panel-changes-light-narrow.png]]
 
@@ -45,10 +45,12 @@ The forge is asked through =gh=, =glab= or =tea= with the login those have; the 
 [[file:screenshots/gui-panel-pr-open-dark-narrow.png]]
 
 ** Checkpoints and worktrees (=rewind-files=, =worktrees=)
-=RET= on a checkpoint shows the plan, file by file: =+= comes back, =~= is overwritten, =−= is deleted, and an equals sign means that it stays. What is there now is kept as a checkpoint first, and =u= undoes the restore. Worktrees says what is in each, what cleaning up would take and why it keeps the others.
+=RET= on a checkpoint shows the plan, file by file: =+= comes back, =~= is overwritten, =−= is deleted, and an equals sign means that it stays. What is there now is kept as a checkpoint first, and =u= undoes the restore. /Put the files back as before this turn/ in the menu of a turn opens its plan at once; =rewind-files 12= that of a checkpoint by its number. Worktrees says what is in each, what cleaning up would take and why it keeps the others.
 
 * Files (=open-file=)
 The project's tree with what git says about each file; =/= finds one by part of its name. A file opens in an editor (GtkSourceView when it was there at build time), an image as an image, Markdown as a page with =p=. =C-s= saves. When the file changed on disk since it was read, nothing is written until you have said which of the two to keep. =a= attaches, =q= quotes the marked lines, =e= opens another editor.
+
+=c=, or =M-c= while you type, comments on the marked lines. Comments are listed below the files, follow their lines while you edit, and are there again the next time; =S= puts them in the message, as those on a diff.
 
 Nothing outside the project is written. A symbolic link that leads out of it is shown, read-only.
 
@@ -89,4 +91,4 @@ MCP servers has their state and tools. A server that the project brought is aske
 =vte-2.91-gtk4= (Fedora: =vte291-gtk4-devel=) and =gtksourceview-5= (=gtksourceview5-devel=) are optional. =make HAVE_VTE=0 HAVE_GTKSOURCE=0= builds without them.
 
 * Working on them
-One file each, =gui/ai-gui-panel-NAME.c=, and a row in =gui/ai-gui-panels.c=. The list, the filter, the details, the acts, the sheets and the workers are in =gui/ai-gui-panel-kit.h=; what can be worked out without a display is in =gui/ai-gui-panel-model.h= and tested by =tests/test-ai-gui-panel-model.c=. =tests/test-ai-gui-panels.c= runs the panels under a headless compositor over a repository of its own (=tests/fixtures/panel-project.bash=) with stand-ins for the forge programs. =AI_GUI_SHOTS=DIR build/release/tests/test-ai-gui-panels -p /gui/panels/pictures= takes a picture of each in four looks, and =AI_GUI_SHOT= names one.
+One file each, =gui/ai-gui-panel-NAME.c=, and a row in =gui/ai-gui-panels.c=. The list, the filter, the marks, the details, the acts, the sheets and the workers are in =gui/ai-gui-panel-kit.h=; what can be worked out without a display is in =gui/ai-gui-panel-model.h= and tested by =tests/test-ai-gui-panel-model.c=. =tests/test-ai-gui-panels.c= runs the panels under a headless compositor over a repository of its own (=tests/fixtures/panel-project.bash=) with stand-ins for the forge programs. =AI_GUI_SHOTS=DIR build/release/tests/test-ai-gui-panels -p /gui/panels/pictures= takes a picture of each in four looks, and =AI_GUI_SHOT= names one.

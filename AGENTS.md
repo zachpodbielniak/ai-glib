@@ -1485,6 +1485,8 @@ terminal is in `tui/`: `ai-tui-core-*` and the pages. `docs/tui.org`, `docs/tui-
   `/ai-gui/conversation/hostile`.
 - **A command hides nothing**: every invisible character is spelled out.
   `/ai-gui/conversation/hidden`.
+- **Discarding goes through `ai_git_changes_discard()`**, which keeps a checkpoint first
+  and refuses what it cannot keep. `/vcs/changes/discard`, `discard-too-large`.
 - **A link, a panel or a file makes a draft.** Nothing from outside sends or chooses a
   mode. `/ai-gui/uri/*`. Full access is chosen, never reached by pressing a key again.
 - **A page has no network** without a yes (`ai_gui_html_without_network()`).

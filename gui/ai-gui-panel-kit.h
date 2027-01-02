@@ -77,6 +77,8 @@ struct _AiGuiRow
 	gboolean       mono;      /* the title is a command, a path, a hash */
 	guint          depth;
 	gint           tag;       /* the panel's own */
+	gboolean       marked;    /* the kit's; see ai_gui_kit_set_marks() */
+	GtkWidget     *box;       /* the kit's: where it is drawn, or NULL */
 	gpointer       data;
 	GDestroyNotify data_free;
 };
@@ -235,6 +237,25 @@ ai_gui_kit_get_selected(AiGuiKit *self);
 
 gboolean
 ai_gui_kit_select(AiGuiKit *self, const gchar *id);
+
+/* Several rows at once: m marks one and goes on to the next, Ctrl and a
+ * click marks as well, ESC ends it. */
+void
+ai_gui_kit_set_marks(AiGuiKit *self, gboolean marks);
+
+/* (transfer container): the marked rows in their order, or the selected
+ * one when none is; empty for neither. */
+GPtrArray *
+ai_gui_kit_dup_marked(AiGuiKit *self);
+
+guint
+ai_gui_kit_get_n_marked(AiGuiKit *self);
+
+void
+ai_gui_kit_mark(AiGuiKit *self, AiGuiRow *row, gboolean marked);
+
+void
+ai_gui_kit_unmark_all(AiGuiKit *self);
 
 guint
 ai_gui_kit_get_n_rows(AiGuiKit *self);

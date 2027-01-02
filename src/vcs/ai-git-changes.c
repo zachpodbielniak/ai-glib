@@ -7,7 +7,8 @@
  * This file is part of ai-glib.
  *
  * The one part of src/vcs that writes the person's index, because that is
- * what staging is, and only for the files they named.  Names reach git as
+ * what staging is, and only for the files they named.  Discarding writes the
+ * files too, after a checkpoint that has them.  Names reach git as
  * literal paths and come back NUL-separated.
  */
 
@@ -332,6 +333,141 @@ ai_git_changes_stage(AiGitChanges *self, const gchar * const *paths, gboolean st
 	return ai_vcs_git(&run, (const gchar *const *)argv->pdata, cancellable, &out, error);
 }
 
+/* ---- discarding ------------------------------------------------------------- */
+
+static gboolean
+discard_is_allowed(AiGitChange *change, GError **error)
+{
+	if (!ai_vcs_path_is_safe(change->path))
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME, "A path is inside the worktree");
+	else if (g_str_equal(change->state, "conflict"))
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "%s is in conflict: settle that first", change->path);
+	else if (g_str_has_suffix(change->path, "/"))
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "%s is a repository of its own", change->path);
+	else
+		return TRUE;
+	return FALSE;
+}
+
+/* What the checkpoint does not have cannot be brought back. */
+static gboolean
+discard_is_kept(AiCheckpoint *checkpoint, GList *changes, GError **error)
+{
+	guint i;
+
+	for (i = 0; i < ai_checkpoint_get_n_skipped(checkpoint); i++)
+	{
+		const gchar *path = NULL;
+		const gchar *reason = NULL;
+		GList *l;
+
+		ai_checkpoint_get_skipped(checkpoint, i, &path, &reason, NULL);
+		for (l = changes; l != NULL; l = l->next)
+			if (g_strcmp0(path, ((AiGitChange *)l->data)->path) == 0)
+			{
+				g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+				            "No copy of %s can be kept (%s), so nothing was discarded", path, reason);
+				return FALSE;
+			}
+	}
+	return TRUE;
+}
+
+static gboolean
+discard_run(AiVcsRepo *repo, GPtrArray *argv, guint words, GCancellable *cancellable, GError **error)
+{
+	g_auto(AiVcsOutput) out = { 0 };
+	AiVcsRun run = { 0 };
+
+	if (argv->len == words)
+		return TRUE;
+	g_ptr_array_add(argv, NULL);
+	run.cwd = repo->root;
+	return ai_vcs_git(&run, (const gchar *const *)argv->pdata, cancellable, &out, error);
+}
+
+/**
+ * ai_git_changes_discard:
+ * @self: what changed
+ * @changes: (element-type AiGitChange): which of it
+ * @session: whose checkpoint it is, as ai_checkpoint_store_new() takes it
+ * @cancellable: (nullable): cancellation
+ * @error: return location for an error
+ *
+ * Throws changes away. A staged file goes back to the last commit, with what
+ * was changed since it was staged; another one goes back to what is staged,
+ * or to the last commit; an untracked one is deleted. Names are names and
+ * never patterns.
+ *
+ * Everything is kept as a checkpoint first, and when a file cannot be, for
+ * its size, nothing is discarded. A file in conflict is refused. Blocks.
+ *
+ * Returns: (transfer full) (nullable): the checkpoint that has them
+ *
+ * Since: 0.32.0
+ */
+AiCheckpoint *
+ai_git_changes_discard(AiGitChanges *self, GList *changes, const gchar *session, GCancellable *cancellable, GError **error)
+{
+	static const gchar *const back[] = { "restore", "--source=HEAD", "--staged", "--worktree", "--" };
+	static const gchar *const undo[] = { "restore", "--worktree", "--" };
+	static const gchar *const clean[] = { "clean", "-f", "-q", "--" };
+	g_autoptr(GPtrArray) committed = g_ptr_array_new();
+	g_autoptr(GPtrArray) staged = g_ptr_array_new();
+	g_autoptr(GPtrArray) gone = g_ptr_array_new();
+	g_autoptr(GHashTable) whole = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autoptr(AiVcsRepo) repo = NULL;
+	g_autoptr(AiCheckpointStore) store = NULL;
+	g_autoptr(AiCheckpoint) checkpoint = NULL;
+	g_autofree gchar *label = NULL;
+	GList *l;
+	gsize i;
+
+	g_return_val_if_fail(AI_IS_GIT_CHANGES(self), NULL);
+	g_return_val_if_fail(changes != NULL, NULL);
+	g_return_val_if_fail(session != NULL, NULL);
+	repo = ai_vcs_repo_open(self->directory, cancellable, error);
+	if (repo == NULL)
+		return NULL;
+	for (i = 0; i < G_N_ELEMENTS(back); i++)
+		g_ptr_array_add(committed, (gpointer)back[i]);
+	for (i = 0; i < G_N_ELEMENTS(undo); i++)
+		g_ptr_array_add(staged, (gpointer)undo[i]);
+	for (i = 0; i < G_N_ELEMENTS(clean); i++)
+		g_ptr_array_add(gone, (gpointer)clean[i]);
+	for (l = changes; l != NULL; l = l->next)
+	{
+		AiGitChange *change = l->data;
+
+		if (!discard_is_allowed(change, error))
+			return NULL;
+		if (!change->staged)
+			continue;
+		g_hash_table_add(whole, change->path);
+		g_ptr_array_add(committed, change->path);
+		if (change->old_path != NULL && g_str_equal(change->state, "renamed"))
+			g_ptr_array_add(committed, change->old_path);
+	}
+	for (l = changes; l != NULL; l = l->next)
+	{
+		AiGitChange *change = l->data;
+
+		if (!change->staged && !g_hash_table_contains(whole, change->path))
+			g_ptr_array_add(g_str_equal(change->state, "untracked") ? gone : staged, change->path);
+	}
+
+	label = changes->next == NULL ? g_strdup_printf("Before discarding %s", ((AiGitChange *)changes->data)->path)
+		: g_strdup_printf("Before discarding %u files", g_list_length(changes));
+	store = ai_checkpoint_store_new(repo->root, session);
+	checkpoint = ai_checkpoint_store_capture(store, AI_CHECKPOINT_MANUAL, -1, label, cancellable, error);
+	if (checkpoint == NULL || !discard_is_kept(checkpoint, changes, error) ||
+	    !discard_run(repo, committed, G_N_ELEMENTS(back), cancellable, error) ||
+	    !discard_run(repo, staged, G_N_ELEMENTS(undo), cancellable, error) ||
+	    !discard_run(repo, gone, G_N_ELEMENTS(clean), cancellable, error))
+		return NULL;
+	return g_steal_pointer(&checkpoint);
+}
+
 /**
  * ai_git_changes_diff:
  * @self: what changed
@@ -445,6 +581,8 @@ typedef struct
 	gchar       **paths;
 	gboolean      stage;
 	AiGitChange  *change;
+	GList        *changes;
+	gchar        *session;
 } ChangesJob;
 
 static void
@@ -454,6 +592,8 @@ changesjob_free(gpointer data)
 
 	g_strfreev(job->paths);
 	g_clear_object(&job->change);
+	g_list_free_full(job->changes, g_object_unref);
+	g_free(job->session);
 	g_free(job);
 }
 
@@ -554,6 +694,64 @@ gboolean
 ai_git_changes_stage_finish(AiGitChanges *self, GAsyncResult *result, GError **error)
 {
 	return GPOINTER_TO_INT(ai_vcs_run_finish(self, ai_git_changes_stage_async, result, error));
+}
+
+static gpointer
+do_discard(gpointer source, gpointer data, GCancellable *cancellable, GError **error)
+{
+	ChangesJob *job = data;
+
+	return ai_git_changes_discard(source, job->changes, job->session, cancellable, error);
+}
+
+/**
+ * ai_git_changes_discard_async:
+ * @self: what changed
+ * @changes: (element-type AiGitChange): which of it
+ * @session: whose checkpoint it is
+ * @cancellable: (nullable): cancellation
+ * @callback: (scope async): called when done
+ * @user_data: data for @callback
+ *
+ * ai_git_changes_discard() on a worker.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_git_changes_discard_async(
+	AiGitChanges         *self,
+	GList                *changes,
+	const gchar          *session,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+){
+	ChangesJob *job;
+
+	g_return_if_fail(AI_IS_GIT_CHANGES(self));
+	g_return_if_fail(changes != NULL);
+	g_return_if_fail(session != NULL);
+	job = g_new0(ChangesJob, 1);
+	job->changes = g_list_copy_deep(changes, (GCopyFunc)(gpointer)g_object_ref, NULL);
+	job->session = g_strdup(session);
+	ai_vcs_run_async(self, ai_git_changes_discard_async, do_discard, job, changesjob_free, g_object_unref, cancellable,
+	                 callback, user_data);
+}
+
+/**
+ * ai_git_changes_discard_finish:
+ * @self: what changed
+ * @result: the result
+ * @error: return location for an error
+ *
+ * Returns: (transfer full) (nullable): the checkpoint that has what is gone
+ *
+ * Since: 0.32.0
+ */
+AiCheckpoint *
+ai_git_changes_discard_finish(AiGitChanges *self, GAsyncResult *result, GError **error)
+{
+	return ai_vcs_run_finish(self, ai_git_changes_discard_async, result, error);
 }
 
 static gpointer
