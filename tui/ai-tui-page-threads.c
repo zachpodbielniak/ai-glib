@@ -1,36 +1,58 @@
 /*
- * ai-tui-page-threads.c - Conversations without a window
+ * ai-tui-page-threads.c - Every thread, and the ones that work by themselves
  *
  * Copyright (C) 2027
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This file is part of ai-glib.
  *
- * A thread runs in a process of its own (`ai thread`).  This page reads
- * their records, answers what they ask and tells them more; only the
- * process that holds a thread writes its record.
+ * Threads are one list for ai-tui, ai-gui and `ai thread`.  The ones that
+ * run in a process of their own are answered, told more and stopped from
+ * here; one that another program has open is that program's, and the page
+ * says whose.  Only the holder of a thread writes its record.
  */
 
-#include "ai-tui-page-util.h"
+#include "ai-tui-page-answer.h"
 #include "ai-tui-pages-list.h"
 
 #include <string.h>
+
+#define MAX_THREADS (300)
+#define HOLDER_KEY "ai-tui-holder"
 
 enum { ROW_THREAD = 1 };
 
 typedef struct
 {
-	AiTuiBase   base;
-	GPtrArray  *threads;
-	gboolean    settled;      /* show those too */
+	AiTuiBase      base;
+	AiThreadStore *store;
+	GPtrArray     *threads;      /* AiThreadRecord, without their messages */
+	GHashTable    *full;         /* id -> AiThreadRecord, with them */
+	gboolean       settled;      /* show those too */
+	gboolean       more;
 } ThreadsPage;
+
+typedef struct
+{
+	GPtrArray *threads;
+	gboolean   more;
+} Loaded;
+
+static void
+loaded_free(gpointer data)
+{
+	Loaded *loaded = data;
+
+	g_clear_pointer(&loaded->threads, g_ptr_array_unref);
+	g_free(loaded);
+}
 
 static gpointer
 load_threads(AiTuiJob *job, GCancellable *cancellable, GError **error)
 {
 	GError *local = NULL;
 	GList *list = ai_thread_record_list(NULL, &local);
-	GPtrArray *threads;
+	Loaded *loaded;
 	GList *l;
 
 	(void)job;
@@ -39,44 +61,122 @@ load_threads(AiTuiJob *job, GCancellable *cancellable, GError **error)
 		g_propagate_error(error, local);
 		return NULL;
 	}
-	threads = g_ptr_array_new_with_free_func(g_object_unref);
+	loaded = g_new0(Loaded, 1);
+	loaded->threads = g_ptr_array_new_with_free_func(g_object_unref);
 	for (l = list; l != NULL && !g_cancellable_is_cancelled(cancellable); l = l->next)
 	{
-		/* corrects for a process that died without saying so */
-		AiThreadRecord *now = ai_thread_peek(NULL, ai_thread_record_get_id(l->data), g_get_real_time(), NULL);
+		AiThreadRecord *record = g_object_ref(l->data);
+		AiThreadState state = ai_thread_record_get_state(record);
 
-		g_ptr_array_add(threads, now != NULL ? now : g_object_ref(l->data));
+		if (loaded->threads->len >= MAX_THREADS)
+		{
+			g_object_unref(record);
+			loaded->more = TRUE;
+			break;
+		}
+		/* one that says it works may have died without a word */
+		if (state == AI_THREAD_STATE_WORKING || state == AI_THREAD_STATE_QUEUED)
+		{
+			AiThreadRecord *now = ai_thread_peek(NULL, ai_thread_record_get_id(record), g_get_real_time(), NULL);
+
+			if (now != NULL)
+			{
+				g_object_unref(record);
+				record = now;
+			}
+		}
+		g_object_set_data_full(G_OBJECT(record), HOLDER_KEY, ai_thread_dup_holder(NULL, ai_thread_record_get_id(record)), g_free);
+		g_ptr_array_add(loaded->threads, record);
 	}
 	g_list_free_full(list, g_object_unref);
-	return threads;
+	return loaded;
+}
+
+static gpointer
+load_full(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	(void)cancellable;
+	return ai_thread_record_load(NULL, job->text, error);
+}
+
+static void
+on_full(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	if (error == NULL)
+		g_hash_table_insert(((ThreadsPage *)page)->full, g_strdup(job->text), g_steal_pointer(result));
+}
+
+static void
+read_full(ThreadsPage *self, const gchar *id)
+{
+	AiTuiJob job = { 0 };
+
+	job.text = id;
+	job.number = (gint64)g_str_hash(id);
+	ai_tui_load(self, "the thread", &job, load_full, g_object_unref, on_full);
 }
 
 static void
 on_threads(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
 {
 	ThreadsPage *self = page;
+	Loaded *loaded = *result;
+	guint i;
 
 	(void)job;
 	if (error != NULL)
 		return;
 	g_clear_pointer(&self->threads, g_ptr_array_unref);
-	self->threads = g_steal_pointer(result);
+	self->threads = g_steal_pointer(&loaded->threads);
+	self->more = loaded->more;
+	/* what is open is read again, quietly */
+	self->base.quiet = TRUE;
+	for (i = 0; i < self->threads->len; i++)
+	{
+		const gchar *id = ai_thread_record_get_id(g_ptr_array_index(self->threads, i));
+		g_autofree gchar *key = g_strconcat("thread ", id, NULL);
+
+		if (ai_tui_get_open(self, key, FALSE))
+			read_full(self, id);
+	}
+	self->base.quiet = FALSE;
 }
 
 static void
 threads_load(gpointer page)
 {
-	ai_tui_load(page, "the threads", NULL, load_threads, (GDestroyNotify)g_ptr_array_unref, on_threads);
+	ai_tui_load(page, "the threads", NULL, load_threads, loaded_free, on_threads);
+}
+
+static void
+on_store_changed(gpointer page, const gchar *id)
+{
+	AiTuiBase *b = page;
+	gboolean quiet = b->quiet;
+
+	(void)id;
+	b->quiet = TRUE;
+	threads_load(page);
+	b->quiet = quiet;
 }
 
 static void
 threads_start(gpointer page, const gchar *argument)
 {
+	ThreadsPage *self = page;
+	AiThreadStore *shared = ai_tui_shared(self, "thread-store");
 	g_autofree gchar *key = argument != NULL ? g_strconcat("thread ", argument, NULL) : NULL;
 
+	self->full = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	/* a program that watches its store tells at once; the timer is for the rest */
+	if (shared != NULL)
+	{
+		self->store = g_object_ref(shared);
+		ai_tui_connect(self, self->store, "thread-changed", G_CALLBACK(on_store_changed));
+	}
 	if (key != NULL)
 	{
-		((ThreadsPage *)page)->settled = TRUE;
+		self->settled = TRUE;
 		ai_tui_set_open(page, key, TRUE);
 		ai_tui_select(page, key);
 	}
@@ -85,7 +185,11 @@ threads_start(gpointer page, const gchar *argument)
 static void
 threads_clear(gpointer page)
 {
-	g_clear_pointer(&((ThreadsPage *)page)->threads, g_ptr_array_unref);
+	ThreadsPage *self = page;
+
+	g_clear_object(&self->store);
+	g_clear_pointer(&self->threads, g_ptr_array_unref);
+	g_clear_pointer(&self->full, g_hash_table_unref);
 }
 
 /* ---- building -------------------------------------------------------------------- */
@@ -104,26 +208,41 @@ state_tag(AiThreadState state)
 	}
 }
 
+static const gchar *
+holder_of(AiThreadRecord *thread)
+{
+	return g_object_get_data(G_OBJECT(thread), HOLDER_KEY);
+}
+
 static void
 build_thread(ThreadsPage *self, AiThreadRecord *thread)
 {
-	AiThreadState state = ai_thread_record_get_state(thread);
-	g_autofree gchar *details = ai_thread_record_dup_details(thread);
-	g_autofree gchar *waiting = NULL;
-	g_autofree gchar *input = NULL;
-	g_autofree gchar *tool = NULL;
-	guint n = ai_thread_record_get_n_messages(thread);
-	guint i;
+	AiThreadRecord *full = g_hash_table_lookup(self->full, ai_thread_record_get_id(thread));
+	guint n, i;
 
-	g_object_get(thread, "waiting-text", &waiting, "waiting-input", &input, "waiting-tool", &tool, NULL);
-	if (state == AI_THREAD_STATE_WAITING)
+	if (holder_of(thread) != NULL)
+		ai_tui_note(self, AI_STYLE_STATUS, "%s has it open. Go on there, or close it there first.", holder_of(thread));
+	if (full == NULL)
 	{
-		ai_tui_field(self, "It asks", AI_STYLE_STRONG, waiting);
-		ai_tui_field(self, "Tool", AI_STYLE_TOOL_NAME, tool);
-		ai_tui_field(self, "With", AI_STYLE_CODE, input);
-		ai_tui_note(self, AI_STYLE_STATUS, "a answers it.");
+		ai_tui_note(self, AI_STYLE_DIM, "Reading...");
+		return;
 	}
-	ai_tui_text(self, AI_STYLE_DIM, details, 30);
+	if (ai_thread_record_get_state(full) == AI_THREAD_STATE_WAITING)
+	{
+		g_autoptr(AiInteraction) asked = ai_thread_record_dup_interaction(full);
+
+		if (asked != NULL)
+		{
+			ai_tui_build_question(self, asked);
+			ai_tui_note(self, AI_STYLE_STATUS, "a answers it.");
+		}
+	}
+	{
+		g_autofree gchar *details = ai_thread_record_dup_details(full);
+
+		ai_tui_text(self, AI_STYLE_DIM, details, 0);
+	}
+	n = ai_thread_record_get_n_messages(full);
 	if (n > 6)
 		ai_tui_note(self, AI_STYLE_DIM, "%u earlier messages", n - 6);
 	for (i = n > 6 ? n - 6 : 0; i < n; i++)
@@ -132,7 +251,7 @@ build_thread(ThreadsPage *self, AiThreadRecord *thread)
 		gint64 at;
 		g_autofree gchar *when = NULL;
 
-		ai_thread_record_get_message(thread, i, &role, &text, &at);
+		ai_thread_record_get_message(full, i, &role, &text, &at);
 		when = ai_tui_ago(at);
 		ai_tui_note(self, AI_STYLE_MENTION, "%s, %s", strcmp(role, "user") == 0 ? "You" : role, when);
 		ai_tui_markdown(self, text, 80);
@@ -140,67 +259,94 @@ build_thread(ThreadsPage *self, AiThreadRecord *thread)
 }
 
 static void
+build_row(ThreadsPage *self, AiThreadRecord *record)
+{
+	AiThread *thread = ai_thread_record_get_thread(record);
+	AiThreadState state = ai_thread_record_get_state(record);
+	g_autofree gchar *key = g_strconcat("thread ", ai_thread_record_get_id(record), NULL);
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *directory = NULL;
+	g_autofree gchar *provider = NULL;
+	g_autofree gchar *when = ai_tui_ago(ai_thread_get_updated(thread));
+	g_autofree gchar *where = NULL;
+	gboolean settled = FALSE, outside = FALSE;
+	guint table = self->base.table;
+	gboolean open;
+
+	g_object_get(record, "settled", &settled, "title", &title, "directory", &directory, "provider", &provider,
+	             "external-input", &outside, NULL);
+	where = directory != NULL ? g_path_get_basename(directory) : NULL;
+	open = ai_tui_row(self, key, ROW_THREAD, g_object_ref(record), g_object_unref, TRUE);
+	ai_tui_cell(self, AI_TUI_CELL_LEFT, settled ? AI_STYLE_DIM : state_tag(state),
+	            state == AI_THREAD_STATE_WAITING ? "needs you" : ai_thread_state_to_string(state));
+	ai_tui_cell(self, AI_TUI_CELL_FLEX, ai_thread_get_unread(thread) ? AI_STYLE_STRONG : AI_STYLE_DEFAULT,
+	            title != NULL && *title != '\0' ? title : "(no title)");
+	ai_tui_cell(self, AI_TUI_CELL_DROP_3, AI_STYLE_DIM, when);
+	/* somebody else's words have reached it, so what it wants deserves a second look */
+	ai_tui_cell(self, AI_TUI_CELL_DROP_3, AI_STYLE_STATUS, outside ? "outside text" : "");
+	ai_tui_cellf(self, AI_TUI_CELL_DROP_2, AI_STYLE_STATUS, "%s%s", holder_of(record) != NULL ? "in " : "",
+	             holder_of(record) != NULL ? holder_of(record) : "");
+	ai_tui_cell(self, AI_TUI_CELL_DROP_2, AI_STYLE_TOOL_TARGET, where);
+	ai_tui_cell(self, AI_TUI_CELL_DROP_1, AI_STYLE_DIM, provider);
+	if (open)
+	{
+		ai_tui_details(self);
+		build_thread(self, record);
+		ai_tui_details_end(self);
+		self->base.table = table;
+	}
+}
+
+static guint
+part_of(AiThreadRecord *record)
+{
+	AiThreadState state = ai_thread_record_get_state(record);
+
+	return state == AI_THREAD_STATE_WAITING ? 0 : state == AI_THREAD_STATE_WORKING || state == AI_THREAD_STATE_QUEUED ? 1 : 2;
+}
+
+static void
 threads_build(gpointer page)
 {
+	static const gchar *const titles[] = { "Need you", "Working", "The rest" };
 	ThreadsPage *self = page;
-	gint64 now = g_get_real_time();
-	guint i, hidden = 0;
+	guint i, part, hidden = 0;
 
 	if (self->threads == NULL)
 		return;
-	for (i = 0; i < self->threads->len; i++)
+	for (part = 0; part < G_N_ELEMENTS(titles); part++)
 	{
-		AiThreadRecord *thread = g_ptr_array_index(self->threads, i);
-		g_autofree gchar *key = g_strconcat("thread ", ai_thread_record_get_id(thread), NULL);
-		g_autofree gchar *title = NULL;
-		g_autofree gchar *directory = NULL;
-		g_autofree gchar *provider = NULL;
-		g_autofree gchar *when = NULL;
-		g_autofree gchar *where = NULL;
-		AiThreadState state = ai_thread_record_get_state(thread);
-		const gchar *first = NULL;
-		gboolean settled = FALSE;
-		gint64 updated = 0;
-		guint n = ai_thread_record_get_n_messages(thread);
-		gboolean open;
+		guint n = 0;
 
-		g_object_get(thread, "settled", &settled, "title", &title, "directory", &directory, "provider", &provider, NULL);
-		if (settled && !self->settled)
+		for (i = 0; i < self->threads->len; i++)
 		{
-			hidden++;
-			continue;
+			AiThreadRecord *record = g_ptr_array_index(self->threads, i);
+			gboolean settled = FALSE;
+
+			g_object_get(record, "settled", &settled, NULL);
+			if (part_of(record) != part)
+				continue;
+			if (settled && !self->settled)
+			{
+				hidden++;
+				continue;
+			}
+			if (n++ == 0)
+				ai_tui_section(self, titles[part], TRUE, "%s", titles[part]);
+			build_row(self, record);
 		}
 		if (n > 0)
-		{
-			ai_thread_record_get_message(thread, 0, NULL, &first, NULL);
-			ai_thread_record_get_message(thread, n - 1, NULL, NULL, &updated);
-		}
-		when = ai_tui_ago(MIN(updated, now));
-		where = directory != NULL ? g_path_get_basename(directory) : NULL;
-		open = ai_tui_row(self, key, ROW_THREAD, g_object_ref(thread), g_object_unref, TRUE);
-		ai_tui_cell(self, AI_TUI_CELL_LEFT, settled ? AI_STYLE_DIM : state_tag(state),
-		            state == AI_THREAD_STATE_WAITING ? "needs you" : ai_thread_state_to_string(state));
-		ai_tui_cell(self, AI_TUI_CELL_FLEX, AI_STYLE_DEFAULT, title != NULL && *title != '\0' ? title : first);
-		ai_tui_cell(self, AI_TUI_CELL_DROP_3, AI_STYLE_DIM, when);
-		ai_tui_cell(self, AI_TUI_CELL_DROP_2, AI_STYLE_TOOL_TARGET, where);
-		ai_tui_cell(self, AI_TUI_CELL_DROP_1, AI_STYLE_DIM, provider);
-		if (open)
-		{
-			guint table = self->base.table;
-
-			ai_tui_details(self);
-			build_thread(self, thread);
-			ai_tui_details_end(self);
-			self->base.table = table;
-		}
+			ai_tui_section_end(self);
 	}
 	if (self->threads->len == 0)
 	{
 		ai_tui_note(self, AI_STYLE_DEFAULT, "No threads.");
 		ai_tui_note(self, AI_STYLE_DIM, "n starts one that works without this window. Schedules start them too.");
 	}
-	else if (hidden > 0)
+	if (hidden > 0)
 		ai_tui_note(self, AI_STYLE_DIM, "%u settled ones are hidden; Z shows them.", hidden);
+	if (self->more)
+		ai_tui_note(self, AI_STYLE_DIM, "Only the newest %u are listed.", MAX_THREADS);
 }
 
 /* ---- acting --------------------------------------------------------------------------- */
@@ -233,55 +379,47 @@ post(AiTuiJob *job, GCancellable *cancellable, GError **error)
 	return GINT_TO_POINTER(ai_thread_launch(NULL, job->text, NULL, error));
 }
 
-static void
-on_answer(gpointer page, const gchar *value, AiTuiJob *job)
+/* The answer names its question: when the thread asks something else by
+ * then, the library refuses and says what. */
+static gpointer
+send_answer(AiTuiJob *job, GCancellable *cancellable, GError **error)
 {
-	AiTuiJob next = *job;
+	(void)cancellable;
+	if (!ai_thread_answer(NULL, job->text, job->object, g_get_real_time(), error))
+		return NULL;
+	return GINT_TO_POINTER(ai_thread_launch(NULL, job->text, NULL, error));
+}
 
-	if (*value == '\0' || strcmp(value, "-") == 0)
-		return;
-	next.text2 = value;
-	next.number = AI_THREAD_POST_ANSWER;
-	ai_tui_act(page, "Answering", "Answered", &next, post, NULL, reload);
+static void
+on_answered(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	(void)value;
+	ai_tui_act(page, "Answering", "Answered", job, send_answer, NULL, reload);
+}
+
+static gboolean
+is_held(gpointer page, AiThreadRecord *thread)
+{
+	if (holder_of(thread) == NULL)
+		return FALSE;
+	ai_tui_say(page, "%s has this thread open; go on there, or close it there first", holder_of(thread));
+	return TRUE;
 }
 
 static void
 do_answer(gpointer page)
 {
 	AiThreadRecord *thread = current(page);
-	g_autofree gchar *kind = NULL;
-	g_autofree gchar *text = NULL;
-	g_autofree gchar *input = NULL;
-	g_autofree gchar *tool = NULL;
-	g_autofree gchar *prompt = NULL;
-	AiTuiJob job = { 0 };
-	GList *list = NULL;
+	g_autoptr(AiInteraction) asked = NULL;
 
-	if (thread == NULL)
+	if (thread == NULL || is_held(page, thread))
 		return;
-	if (ai_thread_record_get_state(thread) != AI_THREAD_STATE_WAITING)
-	{
+	if (ai_thread_record_get_state(thread) == AI_THREAD_STATE_WAITING)
+		asked = ai_thread_record_dup_interaction(thread);
+	if (asked == NULL)
 		ai_tui_say(page, "It asks nothing; m tells it something");
-		return;
-	}
-	g_object_get(thread, "waiting-kind", &kind, "waiting-text", &text, "waiting-input", &input, "waiting-tool", &tool, NULL);
-	job.text = ai_thread_record_get_id(thread);
-	if (g_strcmp0(kind, "approval") != 0)
-	{
-		prompt = g_strdup_printf("Answer:\n%s", text);
-		ai_tui_ask(page, "thread-answer", prompt, NULL, &job, on_answer);
-		return;
-	}
-	prompt = g_strdup_printf("%s\n%s", text, input != NULL ? input : "");
-	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Leave it open", NULL, "-"));
-	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Allow this once", NULL, "allow"));
-	{
-		g_autofree gchar *always = g_strdup_printf("Always allow %s in this thread", tool != NULL ? tool : "it");
-
-		list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, always, "whatever its arguments are", "always"));
-	}
-	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "No", NULL, "deny"));
-	ai_tui_choose(page, NULL, prompt, list, &job, on_answer);
+	else
+		ai_tui_answer(page, asked, ai_thread_record_get_id(thread), on_answered);
 }
 
 static void
@@ -302,7 +440,7 @@ do_send(gpointer page)
 	AiThreadState state;
 	AiTuiJob job = { 0 };
 
-	if (thread == NULL)
+	if (thread == NULL || is_held(page, thread))
 		return;
 	state = ai_thread_record_get_state(thread);
 	if (state == AI_THREAD_STATE_WAITING)
@@ -491,7 +629,37 @@ do_new(gpointer page)
 	ai_tui_ask(page, "thread-prompt", "What should it do:", NULL, NULL, on_prompt);
 }
 
+static void
+threads_open(gpointer page, AiTuiRow *row)
+{
+	ThreadsPage *self = page;
+	g_autofree gchar *key = g_strdup(row->key);
+
+	ai_tui_set_open(page, key, !ai_tui_get_open(page, key, FALSE));
+	if (ai_tui_get_open(page, key, FALSE))
+		read_full(self, ai_thread_record_get_id(row->item));
+}
+
+/* TAB reads too, or an opened row would stay empty until the next look. */
+static void
+do_toggle(gpointer page)
+{
+	AiTuiRow *row = ai_tui_current(page);
+
+	if (row == NULL)
+		return;
+	if (row->kind == ROW_THREAD)
+		threads_open(page, row);
+	else if (row->kind == 0)
+	{
+		g_autofree gchar *key = g_strdup(row->key);
+
+		ai_tui_set_open(page, key, !ai_tui_get_open(page, key, TRUE));
+	}
+}
+
 static const AiTuiCommand COMMANDS[] = {
+	{ "TAB", "read it", do_toggle },
 	{ "n", "start one that works without this window", do_new },
 	{ "a", "answer what it asks", do_answer },
 	{ "m", "tell it something", do_send },
@@ -503,7 +671,7 @@ static const AiTuiCommand COMMANDS[] = {
 };
 
 static const AiTuiKind KIND = {
-	sizeof(ThreadsPage), COMMANDS, threads_start, threads_load, threads_build, NULL, threads_clear, NULL, threads_load, 5
+	sizeof(ThreadsPage), COMMANDS, threads_start, threads_load, threads_build, threads_open, threads_clear, NULL, threads_load, 5
 };
 
 AI_TUI_DEFINE_PAGE(ai_tui_page_threads, "threads", "Threads", NULL, KIND,

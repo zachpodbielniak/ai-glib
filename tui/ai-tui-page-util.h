@@ -485,7 +485,8 @@ ai_tui_directory(gpointer page);
  * (AiLoopRunner), "quota" (AiQuota *), "dev-servers" (AiDevServers),
  * "issue-trackers" (GPtrArray of AiIssueTracker), "health"
  * (AiProviderHealthMonitor), "models" (AiModelCatalog), "ledger"
- * (AiUsageLedger), "text-generator" (AiTextGenerator), "context-meter".  A page makes its own where that is
+ * (AiUsageLedger), "text-generator" (AiTextGenerator),
+ * "thread-store" (AiThreadStore, watched).  A page makes its own where that is
  * possible and says what is missing where it is not.
  */
 void

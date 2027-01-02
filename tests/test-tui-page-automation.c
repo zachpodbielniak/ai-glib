@@ -12,6 +12,8 @@
 
 #include "tui-page-test.h"
 
+#include "core/ai-interaction-private.h"
+
 static void
 set_up_program(PageFixture *f)
 {
@@ -82,6 +84,16 @@ test_schedules(PageFixture *f, gconstpointer data)
 
 	page_press(f, "RET");
 	page_wait(f, "It has not run yet");
+	page_press(f, "e");
+	page_answer(f, "allow-network");
+	page_expect_prompt(f, "somebody else's text starts work without asking?");
+	g_assert_nonnull(strstr(ai_minibuffer_get_note(f->minibuffer), "send a file somewhere"));
+	page_answer(f, "Yes");
+	page_wait(f, "allowed, also when text from outside starts a run");
+	page_press(f, "e");
+	page_answer(f, "resume-at-reset");
+	page_answer(f, "Yes");
+	page_wait(f, "goes on once after a usage limit");
 	page_press(f, "x");
 	page_expect_prompt(f, "Run it once now?");
 	g_assert_nonnull(strstr(ai_minibuffer_get_note(f->minibuffer), "Nothing runs schedules"));
@@ -124,10 +136,66 @@ test_schedule_conflict(PageFixture *f, gconstpointer data)
 	page_wait(f, "mine");
 }
 
+static AiInteraction *
+request_for(const gchar *command)
+{
+	AiInteraction *asks = ai_interaction_new_internal(AI_INTERACTION_PERMISSION);
+
+	ai_interaction_set_text_internal(asks, AI_INTERACTION_TEXT_TITLE, "Run this command?");
+	ai_interaction_set_text_internal(asks, AI_INTERACTION_TEXT_TOOL, "bash");
+	ai_interaction_set_text_internal(asks, AI_INTERACTION_TEXT_COMMAND, command);
+	ai_interaction_add_option_internal(asks, AI_INTERACTION_CHOICE_ALLOW_ONCE, "Allow this once", NULL);
+	ai_interaction_add_option_internal(asks, AI_INTERACTION_CHOICE_DENY, "Deny", NULL);
+	return asks;
+}
+
+/* Somebody else's text is marked, and a stale answer goes nowhere. */
+static void
+test_thread_marks(PageFixture *f, gconstpointer data)
+{
+	g_autoptr(AiThreadRecord) record = ai_thread_record_new(f->directory, g_get_real_time());
+	g_autoptr(AiInteraction) first = request_for("make first");
+	g_autoptr(AiInteraction) second = request_for("make second");
+	g_autoptr(GError) error = NULL;
+	gint claim;
+
+	(void)data;
+	set_up_program(f);
+	g_object_set(record, "title", "from a webhook", "external-input", TRUE, NULL);
+	ai_thread_record_set_request(record, first, g_get_real_time());
+	g_assert_true(ai_thread_record_save(record, NULL, &error));
+	page_open(f, "threads", ai_thread_record_get_id(record));
+	page_wait(f, "make first");
+	g_assert_true(page_has(f, "outside text"));
+	g_assert_true(page_has(f, "it asks before commands, the network"));
+	page_press(f, "a");
+	page_expect_prompt(f, "Run this command?");
+	ai_thread_record_set_request(record, second, g_get_real_time());
+	g_assert_true(ai_thread_record_save(record, NULL, &error));
+	page_answer(f, "Allow this once");
+	page_wait(f, "Answering failed");
+	g_assert_false(vcs_exists(f->vcs.root, "ai.log"));
+	page_wait(f, "make second");
+
+	/* this process has it open now */
+	g_set_prgname("other-program");
+	claim = ai_thread_claim(NULL, ai_thread_record_get_id(record), 250, &error);
+	g_assert_no_error(error);
+	page_press(f, "g");
+	page_wait(f, "other-program has it open");
+	page_go(f, "from a webhook");
+	page_press(f, "a");
+	g_assert_nonnull(strstr(f->message, "other-program has this thread open"));
+	page_press(f, "m");
+	g_assert_cmpint(ai_minibuffer_get_state(f->minibuffer), !=, AI_MINIBUFFER_PROMPT);
+	close(claim);
+}
+
 static void
 test_threads(PageFixture *f, gconstpointer data)
 {
 	g_autoptr(AiThreadRecord) asks = ai_thread_record_new(f->directory, g_get_real_time());
+	g_autoptr(AiInteraction) request = request_for("rm -r build");
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *log = NULL;
 	GList *list;
@@ -137,7 +205,7 @@ test_threads(PageFixture *f, gconstpointer data)
 	page_open(f, "threads", NULL);
 	page_wait(f, "No threads");
 	ai_thread_record_add_message(asks, "user", "tidy the \xe2\x80\xaerepo", g_get_real_time());
-	ai_thread_record_set_waiting(asks, "approval", "Use bash?", "bash", "{\"command\":\"rm -r build\"}", g_get_real_time());
+	ai_thread_record_set_request(asks, request, g_get_real_time());
 	g_assert_true(ai_thread_record_save(asks, NULL, &error));
 	page_press(f, "g");
 	page_wait(f, "needs you");
@@ -146,7 +214,7 @@ test_threads(PageFixture *f, gconstpointer data)
 
 	/* RET leaves it open; only a choice answers */
 	page_press(f, "a");
-	page_expect_prompt(f, "Use bash?");
+	page_expect_prompt(f, "Run this command?");
 	g_assert_nonnull(strstr(ai_minibuffer_get_note(f->minibuffer), "rm -r build"));
 	ai_minibuffer_handle_key(f->minibuffer, "RET");
 	page_spin();
@@ -236,6 +304,7 @@ main(int argc, char *argv[])
 	PAGE_TEST("/tui-page/schedules/life", test_schedules);
 	PAGE_TEST("/tui-page/schedules/conflict", test_schedule_conflict);
 	PAGE_TEST("/tui-page/threads/life", test_threads);
+	PAGE_TEST("/tui-page/threads/marks", test_thread_marks);
 	PAGE_TEST("/tui-page/loops/life", test_loops);
 	return g_test_run();
 }

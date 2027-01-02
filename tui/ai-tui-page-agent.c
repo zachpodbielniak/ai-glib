@@ -12,6 +12,7 @@
  */
 
 #include "ai-tui-page-agents.h"
+#include "ai-tui-page-answer.h"
 #include "ai-tui-pages-list.h"
 
 #include <string.h>
@@ -98,13 +99,7 @@ build_question(AgentPage *self, AiAgent *agent)
 	ai_tui_section(self, "question", TRUE, "It waits for you");
 	if (question != NULL)
 	{
-		ai_tui_note(self, AI_STYLE_STRONG, "%s", ai_interaction_get_title(question));
-		ai_tui_field(self, "Command", AI_STYLE_CODE, ai_interaction_get_command(question));
-		ai_tui_field(self, "On", AI_STYLE_TOOL_TARGET, ai_interaction_get_target(question));
-		ai_tui_field(self, "In", AI_STYLE_DIM, ai_interaction_get_cwd(question));
-		ai_tui_field(self, "Note", AI_STYLE_STATUS, ai_interaction_get_detail(question));
-		if (ai_interaction_get_diff(question) != NULL)
-			ai_tui_text(self, AI_STYLE_DEFAULT, ai_interaction_get_diff(question), 200);
+		ai_tui_build_question(self, question);
 		ai_tui_note(self, AI_STYLE_STATUS, "a answers it.");
 	}
 	else
@@ -227,33 +222,11 @@ do_keep(gpointer page)
 }
 
 static void
-on_reason(gpointer page, const gchar *value, AiTuiJob *job)
+on_answered(gpointer page, const gchar *value, AiTuiJob *job)
 {
-	g_autoptr(GError) error = NULL;
-
-	if (!ai_interaction_deny(job->object, *value != '\0' ? value : NULL, &error))
-		ai_tui_say(page, "%s", error->message);
-}
-
-static void
-on_choice(gpointer page, const gchar *value, AiTuiJob *job)
-{
-	AiInteractionChoice choice = (AiInteractionChoice)g_ascii_strtoll(value, NULL, 10);
-	g_autoptr(GError) error = NULL;
-	gboolean ok = TRUE;
-
-	if (choice == AI_INTERACTION_CHOICE_NONE)
-		return;
-	if (choice == AI_INTERACTION_CHOICE_DENY_FEEDBACK)
-	{
-		ai_tui_ask(page, "deny-reason", "No, and tell it why:", NULL, job, on_reason);
-		return;
-	}
-	if (choice == AI_INTERACTION_CHOICE_DENY)
-		ok = ai_interaction_deny(job->object, NULL, &error);
-	else
-		ok = ai_interaction_allow(job->object, choice, &error);
-	ai_tui_say(page, "%s", ok ? "Answered" : error->message);
+	(void)value;
+	(void)job;
+	ai_tui_say(page, "Answered");
 }
 
 static void
@@ -262,34 +235,12 @@ do_answer(gpointer page)
 	AgentPage *self = page;
 	AiInteraction *question = its_question(self);
 	AiActions *actions = self->base.host->get_actions(self->base.host->data);
-	g_autofree gchar *prompt = NULL;
-	AiTuiJob job = { 0 };
-	GList *list = NULL;
-	guint i;
 
-	if (question == NULL || ai_interaction_get_n_options(question) == 0)
-	{
-		/* a question with answers of its own, or a local tool's: the program has the card */
-		if (!ai_actions_has(actions, "next-waiting") || !ai_actions_run(actions, "next-waiting"))
-			ai_tui_say(self, "It asks nothing");
-		return;
-	}
-	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Leave it open", NULL, "0"));
-	for (i = 0; i < ai_interaction_get_n_options(question); i++)
-	{
-		AiInteractionChoice choice;
-		const gchar *label;
-		g_autofree gchar *value = NULL;
-
-		ai_interaction_get_option(question, i, &choice, &label);
-		value = g_strdup_printf("%d", (gint)choice);
-		list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, label, NULL, value));
-	}
-	job.object = question;
-	prompt = g_strdup_printf("%s\n%s", ai_interaction_get_title(question),
-	                         ai_interaction_get_command(question) != NULL ? ai_interaction_get_command(question) :
-	                         ai_interaction_get_target(question) != NULL ? ai_interaction_get_target(question) : "");
-	ai_tui_choose(self, NULL, prompt, list, &job, on_choice);
+	if (question != NULL)
+		ai_tui_answer(self, question, self->id, on_answered);
+	/* a local tool's may have its card in the conversation only */
+	else if (!ai_actions_has(actions, "next-waiting") || !ai_actions_run(actions, "next-waiting"))
+		ai_tui_say(self, "It asks nothing");
 }
 
 static void

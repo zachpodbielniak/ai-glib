@@ -439,6 +439,8 @@ edit_schedule(AiTuiJob *job, GCancellable *cancellable, GError **error)
 		if (!ai_schedule_set_bounds(schedule, (guint)g_ascii_strtoull(job->text3, NULL, 10), duration, cost, error))
 			return NULL;
 	}
+	else if (strcmp(job->text, "allow-network") == 0 || strcmp(job->text, "resume-at-reset") == 0)
+		g_object_set(schedule, job->text, strcmp(job->text3, "yes") == 0, NULL);
 	else
 		g_object_set(schedule, job->text, *job->text3 != '\0' ? job->text3 : NULL, NULL);
 	return GINT_TO_POINTER(ai_scheduler_save(job->object, schedule, error));
@@ -457,6 +459,28 @@ on_edit_value(gpointer page, const gchar *value, AiTuiJob *job)
 	ai_tui_act(page, "Changing the schedule", "Changed", &next, edit_schedule, NULL, reload);
 }
 
+/* A switch: what it means is in the question, off is always one of the two. */
+static void
+ask_switch(gpointer page, const AiTuiJob *job)
+{
+	gboolean network = strcmp(job->text, "allow-network") == 0;
+	GList *list = NULL;
+
+	if (network)
+	{
+		list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_SETTING, "No, let such a run ask", "the default", "no"));
+		list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_SETTING, "Yes, it keeps the permission mode", NULL, "yes"));
+		ai_tui_choose(page, NULL,
+			"May runs that somebody else's text starts work without asking?\n"
+			"A webhook or a pull request can tell the model to send a file somewhere. Without this such a run asks before it runs a "
+			"command, uses the network or reads outside its directory.", list, job, on_edit_value);
+		return;
+	}
+	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_SETTING, "No, it stops there", "the default", "no"));
+	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_SETTING, "Yes, it goes on once by itself", NULL, "yes"));
+	ai_tui_choose(page, NULL, "When a run stops at the account's usage limit, may it go on when that is over?", list, job, on_edit_value);
+}
+
 static void
 on_edit_field(gpointer page, const gchar *value, AiTuiJob *job)
 {
@@ -468,6 +492,11 @@ on_edit_field(gpointer page, const gchar *value, AiTuiJob *job)
 	if (strcmp(value, "permission") == 0)
 	{
 		ai_tui_choose(page, "schedule-mode", "What may it do with nobody there:", mode_candidates(), &next, on_edit_value);
+		return;
+	}
+	if (strcmp(value, "allow-network") == 0 || strcmp(value, "resume-at-reset") == 0)
+	{
+		ask_switch(page, &next);
 		return;
 	}
 	if (strcmp(value, "when") == 0)
@@ -495,7 +524,8 @@ do_edit(gpointer page)
 	static const gchar *const fields[][2] = {
 		{ "when", "the time or the span" }, { "prompt", "what is asked" }, { "permission", "what it may do" }, { "name", "a short label" },
 		{ "directory", "where it works" }, { "provider", "empty: the saved default" }, { "model", "empty: the provider's own" },
-		{ "time-zone", "what its times are in" }, { "max-turns", "when a run is stopped" }
+		{ "time-zone", "what its times are in" }, { "max-turns", "when a run is stopped" }, { "allow-network", "whether outside text may make it act without asking" },
+		{ "resume-at-reset", "whether it goes on when a usage limit is over" }
 	};
 	AiSchedule *schedule = current(page);
 	AiTuiJob job = { 0 };
