@@ -26,6 +26,7 @@
 
 #include "core/ai-theme.h"
 
+#include "ai-gui-palette.h"
 #include "ai-gui-settings.h"
 
 /* ================================================================
@@ -382,6 +383,92 @@ test_settings_survive_a_bad_file(
 	g_assert_cmpstr(settings->color_scheme, ==, "system");
 }
 
+/*
+ * Every built-in theme can be read: text, the quiet text and every hue on
+ * the page, the list, a card and a menu, and what is written on a button.
+ * The hues of the terminal's table are moved until they can.
+ */
+static void
+test_palette_contrast(void)
+{
+	guint i;
+	guint checked = 0;
+
+	for (i = 0; i < ai_theme_count(); i++)
+	{
+		const gchar *name = ai_theme_get(i)->name;
+		AiGuiPalette palette;
+		guint grounds[4];
+		guint inks[6];
+		guint g;
+		guint k;
+
+		if (!ai_gui_palette_for_theme(name, &palette))
+			continue;
+		grounds[0] = palette.window_bg;
+		grounds[1] = palette.sidebar_bg;
+		grounds[2] = palette.card_bg;
+		grounds[3] = palette.popover_bg;
+		inks[0] = palette.window_fg;
+		inks[1] = palette.muted;
+		inks[2] = palette.accent;
+		inks[3] = palette.success;
+		inks[4] = palette.warning;
+		inks[5] = palette.error;
+		for (g = 0; g < G_N_ELEMENTS(grounds); g++)
+			for (k = 0; k < G_N_ELEMENTS(inks); k++)
+				if (ai_gui_palette_contrast(inks[k], grounds[g]) < AI_GUI_CONTRAST_TEXT - 0.15)
+				{
+					g_test_message("%s: #%06x on #%06x is %.2f", name, inks[k], grounds[g],
+						ai_gui_palette_contrast(inks[k], grounds[g]));
+					g_test_fail();
+				}
+		g_assert_cmpfloat(ai_gui_palette_contrast(palette.accent_fg, palette.accent), >=, AI_GUI_CONTRAST_TEXT - 0.15);
+		g_assert_cmpfloat(ai_gui_palette_contrast(palette.warning_fg, palette.warning), >=, AI_GUI_CONTRAST_TEXT - 0.15);
+		g_assert_cmpfloat(ai_gui_palette_contrast(palette.error_fg, palette.error), >=, AI_GUI_CONTRAST_TEXT - 0.15);
+		g_assert_cmpfloat(ai_gui_palette_contrast(palette.success_fg, palette.success), >=, AI_GUI_CONTRAST_TEXT - 0.15);
+		checked++;
+	}
+	g_assert_cmpuint(checked, >=, 10);
+	g_assert_false(ai_gui_palette_for_theme("terminal", &(AiGuiPalette){ 0 }));
+	/* the known ends of the scale */
+	g_assert_cmpfloat_with_epsilon(ai_gui_palette_contrast(0x000000, 0xffffff), 21.0, 0.01);
+	g_assert_cmpfloat_with_epsilon(ai_gui_palette_contrast(0x777777, 0xffffff), 4.48, 0.02);
+	g_assert_cmpuint(ai_gui_palette_mix(0x000000, 0xff8040, 0.5), ==, 0x804020);
+}
+
+/* Fonts, sizes and the rest survive, and a bad value is the default. */
+static void
+test_settings_all(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSettings) saved = ai_gui_settings_load(fixture->directory);
+	g_autoptr(AiGuiSettings) again = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_cmpint(saved->zoom, ==, 100);
+	saved->zoom = 130;
+	saved->compact = TRUE;
+	saved->opaque = TRUE;
+	saved->follow_scheme = TRUE;
+	g_set_str(&saved->light_theme, "solarized-light");
+	g_set_str(&saved->dark_theme, "nord");
+	g_set_str(&saved->font, "Cantarell");
+	g_set_str(&saved->motion, "reduced");
+	g_assert_true(ai_gui_settings_save(saved, fixture->directory, &error));
+	g_assert_no_error(error);
+	again = ai_gui_settings_load(fixture->directory);
+	g_assert_cmpint(again->zoom, ==, 130);
+	g_assert_true(again->compact && again->opaque && again->follow_scheme);
+	g_assert_cmpstr(again->font, ==, "Cantarell");
+	g_assert_cmpstr(again->motion, ==, "reduced");
+	g_assert_cmpstr(ai_gui_settings_get_theme_for(again, TRUE), ==, "nord");
+	g_assert_cmpstr(ai_gui_settings_get_theme_for(again, FALSE), ==, "solarized-light");
+	g_assert_cmpint(ai_gui_settings_step_zoom(100, 1), ==, 110);
+	g_assert_cmpint(ai_gui_settings_step_zoom(50, -1), ==, 50);
+	g_assert_cmpint(ai_gui_settings_step_zoom(300, 1), ==, 300);
+	g_assert_cmpint(ai_gui_settings_step_zoom(170, 0), ==, 100);
+}
+
 gint
 main(
 	gint   argc,
@@ -409,5 +496,7 @@ main(
 	           fixture_set_up, test_settings_survive_a_bad_file,
 	           fixture_tear_down);
 
+	g_test_add_func("/ai-gui/theme/contrast", test_palette_contrast);
+	g_test_add("/ai-gui/settings/all", Fixture, NULL, fixture_set_up, test_settings_all, fixture_tear_down);
 	return g_test_run();
 }
