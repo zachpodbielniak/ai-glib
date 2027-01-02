@@ -47,6 +47,7 @@ The argument is what follows the page's action, or what =ai_tui_page_find(id)->c
 | =context= | =context= | | what fills the context window |
 | =servers= | =mcp-servers= | | MCP servers, their definitions and tools |
 | =approvals= | =approvals= | | what was allowed for good |
+| =import= | =import-sessions= | =all= | what other programs have of this directory, to go on with here |
 | =scripts= | =project-scripts= | a name | =.ai-glib.yaml='s scripts, and the output of the ones that run |
 | =devservers= | =dev-servers= | | what this session serves on this machine |
 | =providers= | =providers= | a name | each provider's health, the command that puts it right, its models. =A= adds an agent from the [[file:providers/acp-presets.org][ACP registry]], =D= forgets one |

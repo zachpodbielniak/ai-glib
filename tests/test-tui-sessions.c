@@ -223,6 +223,60 @@ test_search(void)
 	drive_end();
 }
 
+/* What Claude Code has of this directory: listed, looked at, gone on with,
+ * and the second time the session that was made of it. */
+static void
+test_import(void)
+{
+	g_autofree gchar *projects = NULL;
+	g_autofree gchar *real = NULL;
+	g_autofree gchar *mine = NULL;
+	g_autofree gchar *other = NULL;
+	g_autofree gchar *count = NULL;
+
+	drive_begin();
+	real = g_strchomp(drive_sh("pwd -P"));
+	projects = g_strchomp(drive_sh("d=$HOME/.claude/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g'); mkdir -p \"$d\" \"$HOME/.claude/projects/-elsewhere\"; echo \"$d\""));
+	mine = g_strdup_printf("{\"type\":\"user\",\"cwd\":\"%s\",\"sessionId\":\"native-1\",\"message\":{\"role\":\"user\",\"content\":\"where is the parser\"}}\n"
+		"{\"type\":\"assistant\",\"cwd\":\"%s\",\"sessionId\":\"native-1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"It is in parse.c, as ever\"}]}}\n", real, real);
+	other = g_strdup("{\"type\":\"user\",\"cwd\":\"/elsewhere\",\"sessionId\":\"native-2\",\"message\":{\"role\":\"user\",\"content\":\"another project\"}}\n");
+	{
+		g_autofree gchar *first = g_build_filename(projects, "native-1.jsonl", NULL);
+		g_autofree gchar *second = g_build_filename(projects, "..", "-elsewhere", "native-2.jsonl", NULL);
+
+		drive_write(first, mine, 0600);
+		drive_write(second, other, 0600);
+	}
+	g_setenv("CLAUDE_CODE_PATH", "/bin/false", TRUE);
+	drive_start_sized("a", 100, 34, NULL);
+	drive_run("a", "import-sessions");
+	drive_see("a", "Of this directory (1)");
+	drive_see("a", "where is the parser");
+	drive_gone("a", "another project");
+	drive_keys("a", "j Tab");
+	drive_see("a", "It is in parse.c, as ever");
+	drive_shot("a", "tui-import");
+	drive_keys("a", "A");
+	drive_see("a", "another project");
+	drive_keys("a", "A");
+	drive_see("a", "Of this directory (1)");
+	g_usleep(300000);
+	drive_keys("a", "o");
+	drive_see("a", "> where is the parser");
+	drive_see("a", "Claude Code");
+	drive_run("a", "import-sessions");
+	drive_see("a", "Of this directory (1)");
+	drive_see("a", "  here  ");
+	g_usleep(300000);
+	drive_keys("a", "j o");
+	drive_gone("a", "Of this directory");
+	count = drive_sh("ls \"$XDG_STATE_HOME/ai-glib/threads\"/*.json | wc -l");
+	g_assert_cmpint(atoi(count), ==, 1);
+	drive_quit("a");
+	g_unsetenv("CLAUDE_CODE_PATH");
+	drive_end();
+}
+
 static gchar *
 only_thread(void)
 {
@@ -382,6 +436,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/tui/sessions/worktree", test_worktree);
 	g_test_add_func("/tui/sessions/project-scripts", test_project_scripts);
 	g_test_add_func("/tui/sessions/search", test_search);
+	g_test_add_func("/tui/sessions/import", test_import);
 	g_test_add_func("/tui/sessions/two-programs", test_two_programs);
 	g_test_add_func("/tui/sessions/beside-headless", test_beside_headless);
 	g_test_add_func("/tui/sessions/outside-text", test_outside_text);

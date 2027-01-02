@@ -28,6 +28,7 @@ static const AiTuiPageClass * const PAGES[] = {
 	&ai_tui_page_servers,
 	&ai_tui_page_approvals,
 	&ai_tui_page_scripts,
+	&ai_tui_page_import,
 	&ai_tui_page_devservers,
 	&ai_tui_page_providers,
 	&ai_tui_page_tools,
