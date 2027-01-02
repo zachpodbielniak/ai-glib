@@ -13,6 +13,7 @@
 |------+------|
 | =AiCheckpointStore= | snapshots a worktree without touching it, and goes back to one |
 | =AiDiff=, =AiDiffSource=, =AiDiffRendering= | what changed, loaded per file, and one way to draw it |
+| =AiGitChanges= | what is staged and what is not, and staging by file |
 | =AiReview= | comments on a diff, as a prompt or as a pull request review |
 | =AiWorktrees=, =AiWorktreeIsolation= | linked worktrees for sessions and agents |
 | =AiProjectFile= | the checked-in =.ai-glib.yaml=: [[file:vcs-project-file.org][The project file]] |
@@ -109,6 +110,9 @@ An =AiDiff= is a =GListModel= of =AiDiffFile=. The list has names, renames, mode
 - =ai_diff_rendering_get_emphasis()= gives the changed words as ranges of that text, to draw stronger over the span.
 
 Tabs are expanded, wrapped rows keep their line, and control characters and text direction marks are drawn as pictures: a file cannot drive the terminal.
+
+* Staging
+=AiGitChanges= lists every file that is staged, changed, untracked or in conflict, with one word for what happened to it; a file that is staged and was changed again is there twice. =ai_git_changes_stage_async()= puts files into the index or takes them out again, by name and never by pattern, and leaves the files themselves alone. =ai_git_changes_diff_async()= is what the next commit takes of a staged file, or what it does not take yet of another. This is the one part of =src/vcs= that writes the person's index.
 
 * Reviews
 #+begin_src c
