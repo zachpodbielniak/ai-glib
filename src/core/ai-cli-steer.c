@@ -38,6 +38,14 @@ typedef struct
     gchar  *ack_key;     /* what the engine will echo, or NULL */
     guint   ack_timeout_ms;
     gboolean secret;     /* somebody's password: never recorded */
+
+    /*
+     * The engine's answer, when it came before the write was seen to be
+     * done.  The two arrive on different sources, in either order.
+     */
+    gboolean       answered;
+    AiSteerResult  answer;
+    GError        *answer_error;
 } SteerWrite;
 
 /* A steer that is in the pipe and waiting for the engine to say so. */
@@ -225,6 +233,7 @@ steer_write_free(SteerWrite *write)
     explicit_bzero(write->data, write->length);
     g_free(write->data);
     g_free(write->ack_key);
+    g_clear_error(&write->answer_error);
     g_clear_object(&write->task);
     g_free(write);
 }
@@ -446,6 +455,13 @@ channel_sent(AiCliSteerChannel *channel, SteerWrite *write)
     if (write->task == NULL)
         return;
 
+    if (write->answered)
+    {
+        ai_steer_task_return(write->task, write->answer,
+                             g_steal_pointer(&write->answer_error));
+        return;
+    }
+
     if (write->ack_key == NULL || channel->ended)
     {
         ai_steer_task_return(write->task,
@@ -493,7 +509,9 @@ on_channel_write(GObject *source, GAsyncResult *result, gpointer user_data)
          * the engine may have read a torn line, or may yet -- not ours
          * to call refused.
          */
-        if (write->task != NULL)
+        if (write->answered)
+            channel_sent(channel, write);
+        else if (write->task != NULL)
         {
             if (write->offset == 0)
                 ai_steer_task_return(write->task, AI_STEER_REFUSED,
@@ -668,10 +686,27 @@ ai_cli_steer_channel_resolve(
         return;
     }
 
-    /* Not ours (the prompt's own echo, say), or already answered. */
     wait = g_hash_table_lookup(channel->awaiting, ack_key);
     if (wait == NULL)
     {
+        SteerWrite *write = channel->writing
+            ? g_queue_peek_head(&channel->writes) : NULL;
+
+        /*
+         * The engine has read it and answered, and the write's own
+         * callback has yet to run.  Dropping the answer here left the
+         * steer, and with it the turn, waiting for what had come.
+         */
+        if (write != NULL && write->task != NULL && !write->answered &&
+            g_strcmp0(write->ack_key, ack_key) == 0)
+        {
+            write->answered = TRUE;
+            write->answer = result;
+            write->answer_error = error;
+            return;
+        }
+
+        /* Not ours (the prompt's own echo, say), or already answered. */
         g_clear_error(&error);
         return;
     }

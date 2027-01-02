@@ -159,6 +159,7 @@ Nothing else a turn does changes until you ask for it.
 
 ** Fixed
 - =make uninstall= removes =ai=, =ai-tui=, =ai-call= and =ai-voiceprint-server=, which it left behind, and nothing that =make install= did not put there.
+- A steered message that a CLI answered before the write of it was seen to be done is delivered, and the turn ends.  The answer was dropped, and the turn stayed open until its deadline, which by default there is none of.
 - =AiConversation= shows the results of local tools; it never did.
 - An agent that inherited the conversation's provider shared the object, so the conversation's words turned up in the agent's output.
 - =agent_wait= dropped an agent that was still queued, before it ran.

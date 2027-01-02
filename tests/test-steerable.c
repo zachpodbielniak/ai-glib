@@ -28,6 +28,7 @@
 
 #include "ai-glib.h"
 #include "core/ai-steerable.h"
+#include "core/ai-cli-steer-private.h"
 #include "providers/ai-claude-tmux-client-internal.h"
 
 /* ================================================================
@@ -1206,6 +1207,106 @@ test_tmux_steer_refused_after_settle(void)
     tmux_teardown(&fx);
 }
 
+/* ------------------------------------------------------------------ */
+/* An answer that is quicker than our own write                        */
+/* ------------------------------------------------------------------ */
+
+/* Everything is in the pipe at once; that it is, is said when told to. */
+typedef struct { GOutputStream parent; GTask *write; gsize count; } LateStream;
+typedef struct { GOutputStreamClass parent; } LateStreamClass;
+GType late_stream_get_type(void);
+G_DEFINE_TYPE(LateStream, late_stream, G_TYPE_OUTPUT_STREAM)
+
+static gssize
+late_stream_write(GOutputStream *stream, const void *data, gsize count,
+                  GCancellable *cancellable, GError **error)
+{
+    return (gssize)count;
+}
+
+static void
+late_stream_write_async(GOutputStream *stream, const void *data, gsize count,
+                        int priority, GCancellable *cancellable,
+                        GAsyncReadyCallback callback, gpointer user_data)
+{
+    LateStream *self = (LateStream *)stream;
+
+    g_assert_null(self->write);
+    self->write = g_task_new(stream, NULL, callback, user_data);
+    self->count = count;
+}
+
+static gssize
+late_stream_write_finish(GOutputStream *stream, GAsyncResult *result,
+                         GError **error)
+{
+    return g_task_propagate_int(G_TASK(result), error);
+}
+
+static void
+late_stream_class_init(LateStreamClass *klass)
+{
+    GOutputStreamClass *stream = G_OUTPUT_STREAM_CLASS(klass);
+
+    stream->write_fn = late_stream_write;
+    stream->write_async = late_stream_write_async;
+    stream->write_finish = late_stream_write_finish;
+}
+
+static void
+late_stream_init(LateStream *self)
+{
+}
+
+static gchar *
+late_build(AiCliClient *client, AiCliSteerChannel *channel, const gchar *text,
+           gchar **ack_key, GError **error)
+{
+    *ack_key = g_strdup("the-key");
+    return g_strconcat(text, "\n", NULL);
+}
+
+static void
+late_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    *(gint *)user_data = ai_cli_steer_finish(AI_CLI_CLIENT(source), result, NULL);
+}
+
+/* @data: NULL for an answer that says yes, else one that refuses. */
+static void
+test_answer_before_write_is_done(gconstpointer data)
+{
+    g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+    g_autoptr(GOutputStream) stream = g_object_new(late_stream_get_type(), NULL);
+    LateStream *late = (LateStream *)stream;
+    AiCliSteerChannel *channel;
+    AiSteerResult want = data == NULL ? AI_STEER_DELIVERED : AI_STEER_REFUSED;
+    gint how = -1;
+
+    channel = ai_cli_steer_channel_new(AI_CLI_CLIENT(client), stream, NULL, NULL, NULL);
+    ai_cli_steer_async(AI_CLI_CLIENT(client), NULL, "and this", late_build, 0,
+                       NULL, late_done, &how);
+    while (late->write == NULL)
+        g_main_context_iteration(NULL, TRUE);
+
+    ai_cli_steer_channel_resolve(channel, "the-key", want,
+        data == NULL ? NULL : g_error_new_literal(AI_STEER_ERROR,
+            AI_STEER_ERROR_NO_ACTIVE_TURN, "too late"));
+    ai_cli_steer_channel_settle(channel);
+    g_assert_cmpint(how, ==, -1);
+
+    g_task_return_int(late->write, (gssize)late->count);
+    g_clear_object(&late->write);
+    while (g_main_context_iteration(NULL, FALSE))
+        ;
+    g_assert_cmpint(how, ==, want);
+    /* and nothing holds the turn open any more */
+    g_assert_true(g_output_stream_is_closed(stream));
+
+    ai_cli_steer_channel_end(channel);
+    ai_cli_steer_channel_unref(channel);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1216,6 +1317,10 @@ main(int argc, char **argv)
     g_test_add_func("/ai-glib/steerable/cannot-steer-refuses",
                     test_cannot_steer_refuses);
     g_test_add_func("/ai-glib/steerable/result-names", test_result_names);
+    g_test_add_data_func("/ai-glib/steerable/answer-before-write/delivered",
+                         NULL, test_answer_before_write_is_done);
+    g_test_add_data_func("/ai-glib/steerable/answer-before-write/refused",
+                         "refused", test_answer_before_write_is_done);
 
     g_test_add_func("/ai-glib/steerable/claude-code/streams-with-open-input",
                     test_claude_code_streams_with_open_input);
