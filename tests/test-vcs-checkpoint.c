@@ -901,6 +901,341 @@ test_concurrent(VcsFixture *f, gconstpointer data)
 	}
 }
 
+/* Programs the repository names in its configuration or hooks directory. */
+static void
+test_runs_nothing(VcsFixture *f, gconstpointer data)
+{
+	static const gchar *const events[] = { "reference-transaction", "post-index-change", "pre-auto-gc" };
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpointPlan) done = NULL;
+	g_autofree gchar *command = g_strdup_printf("touch '%s/ran'; false", f->root);
+	g_autofree gchar *script = g_strdup_printf("#!/bin/sh\n%s\n", command);
+	g_autofree gchar *hooks = g_build_filename(f->repo, ".git", "hooks", NULL);
+	g_autofree gchar *monitor = g_build_filename(hooks, "post-index-change", NULL);
+	gsize i;
+
+	(void)data;
+	vcs_seed(f->repo);
+	for (i = 0; i < G_N_ELEMENTS(events); i++)
+	{
+		vcs_git(f->repo, "config", "--add", "hook.mine.event", events[i]);
+		vcs_write_script(hooks, events[i], script);
+	}
+	vcs_git(f->repo, "config", "hook.mine.command", command);
+	vcs_git(f->repo, "config", "core.fsmonitor", monitor);
+	g_free(vcs_run(f->root, NULL, (const gchar *const[]){ "rm", "-f", "ran", NULL }));
+
+	first = capture(store, AI_CHECKPOINT_BEFORE_TURN, 1);
+	vcs_write(f->repo, "one.txt", "changed\n");
+	done = restore(store, first);
+	g_assert_cmpuint(ai_checkpoint_plan_get_n_failed(done), ==, 0);
+	g_assert_cmpint(ai_checkpoint_store_delete_all(store, NULL, NULL), >, 0);
+	vcs_assert_file(f->repo, "one.txt", "first\nsecond\nthird\n");
+	g_assert_false(vcs_exists(f->root, "ran"));
+}
+
+/* core.worktree may name the files of somebody else's repository. */
+static void
+test_other_worktree(VcsFixture *f, gconstpointer data)
+{
+	g_autofree gchar *other = g_build_filename(f->root, "work", "other", NULL);
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *refs = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	g_mkdir_with_parents(other, 0755);
+	vcs_git(other, "init", "-q");
+	vcs_seed(other);
+	vcs_git(f->repo, "config", "core.worktree", other);
+	g_assert_null(ai_checkpoint_store_capture(store, AI_CHECKPOINT_MANUAL, -1, NULL, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+	refs = vcs_git_out(other, "for-each-ref", "refs/ai-glib");
+	g_assert_cmpstr(refs, ==, "");
+}
+
+/* What could not be looked at proves nothing about what was in it. */
+static void
+test_closed_directory(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpointPlan) plan = NULL;
+	g_autofree gchar *closed = g_build_filename(f->repo, "private", NULL);
+	g_autofree gchar *tracked = g_build_filename(f->repo, "dir", NULL);
+	g_autofree gchar *text = NULL;
+
+	(void)data;
+	if (geteuid() == 0)
+	{
+		g_test_skip("root can read every directory");
+		return;
+	}
+	vcs_seed(f->repo);
+	vcs_write(f->repo, "private/key", "secret\n");
+	g_assert_cmpint(g_chmod(closed, 0), ==, 0);
+	g_assert_cmpint(g_chmod(tracked, 0), ==, 0);
+	first = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	g_assert_cmpuint(ai_checkpoint_get_n_skipped(first), >, 0);
+	g_assert_cmpint(g_chmod(closed, 0755), ==, 0);
+	g_assert_cmpint(g_chmod(tracked, 0755), ==, 0);
+	plan = plan_for(store, first);
+	text = describe(plan);
+	g_assert_cmpstr(text, ==, "keep dir/two.txt\nkeep private/key\n");
+}
+
+/* Git does not say what lies where a submodule would be checked out. */
+static void
+test_submodule_place(VcsFixture *f, gconstpointer data)
+{
+	g_autofree gchar *other = g_build_filename(f->root, "work", "library", NULL);
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpointPlan) plan = NULL;
+	g_autofree gchar *text = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	g_mkdir_with_parents(other, 0755);
+	vcs_git(other, "init", "-q");
+	vcs_seed(other);
+	vcs_git(f->repo, "submodule", "-q", "add", other, "sub");
+	vcs_git(f->repo, "commit", "-qm", "sub");
+	vcs_git(f->repo, "submodule", "-q", "deinit", "-f", "sub");
+	vcs_write(f->repo, "sub/mine", "work\n");
+	first = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	g_assert_cmpuint(ai_checkpoint_get_n_skipped(first), ==, 1);
+	vcs_git(f->repo, "rm", "-q", "--cached", "sub");
+	plan = plan_for(store, first);
+	text = describe(plan);
+	g_assert_cmpstr(text, ==, "keep sub/mine\n");
+}
+
+/* hash-object ends a name at "\r\n", and would read "f" for "f\r". */
+static void
+test_carriage_return(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpointPlan) done = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_write(f->repo, "f", "one file\n");
+	vcs_write(f->repo, "f\r", "another\n");
+	first = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	vcs_remove(f->repo, "f\r");
+	done = restore(store, first);
+	vcs_assert_file(f->repo, "f\r", "another\n");
+}
+
+/* A repository copied from another system says that case does not matter. */
+static void
+test_case_rename(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpointPlan) done = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_git(f->repo, "config", "core.ignorecase", "true");
+	vcs_git(f->repo, "mv", "one.txt", "two.txt");
+	vcs_git(f->repo, "commit", "-qm", "renamed");
+	g_free(vcs_run(f->repo, NULL, (const gchar *const[]){ "mv", "two.txt", "TWO.txt", NULL }));
+	vcs_write(f->repo, "TWO.txt", "mine\n");
+	first = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	vcs_write(f->repo, "TWO.txt", "the agent's\n");
+	done = restore(store, first);
+	vcs_assert_file(f->repo, "TWO.txt", "mine\n");
+	g_assert_false(vcs_exists(f->repo, "two.txt"));
+}
+
+/* `git replace` shows another object under the same id. */
+static void
+test_replaced_object(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpointPlan) done = NULL;
+	g_autofree gchar *real = NULL;
+	g_autofree gchar *shown = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	first = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	real = vcs_git_out(f->repo, "hash-object", "one.txt");
+	shown = vcs_git_out(f->repo, "hash-object", "-w", ".gitignore");
+	vcs_git(f->repo, "replace", real, shown);
+	vcs_write(f->repo, "one.txt", "changed\n");
+	done = restore(store, first);
+	vcs_assert_file(f->repo, "one.txt", "first\nsecond\nthird\n");
+}
+
+/* A newer checkpoint that cannot be read holds its number, and one whose
+ * list of skipped files is enormous must not cost the whole history. */
+static void
+test_odd_neighbours(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpoint) second = NULL;
+	g_autoptr(AiCheckpoint) third = NULL;
+	g_autoptr(AiCheckpointPlan) plan = NULL;
+	g_autofree gchar *name = g_strnfill(240, 'x');
+	g_autofree gchar *many = g_build_filename(f->repo, "many", NULL);
+	gint dir;
+	guint i;
+
+	(void)data;
+	vcs_seed(f->repo);
+	first = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	vcs_git(f->repo, "update-ref", "refs/ai-glib/checkpoints/s1/7", "HEAD");
+	vcs_write(f->repo, "one.txt", "changed\n");
+	second = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	g_assert_cmpuint(ai_checkpoint_get_number(second), ==, 8);
+
+	g_mkdir_with_parents(many, 0755);
+	dir = open(many, O_RDONLY | O_DIRECTORY);
+	for (i = 0; i < 64000; i++)
+	{
+		g_autofree gchar *leaf = g_strdup_printf("%s%06u", name, i);
+
+		close(openat(dir, leaf, O_WRONLY | O_CREAT, 0644));
+	}
+	close(dir);
+	g_object_set(store, "max-untracked-files", 1, NULL);
+	third = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	g_assert_cmpuint(ai_checkpoint_get_n_skipped(third), >, 0);
+	/* One of them that is there now may have been among the unnamed. */
+	vcs_delete_tree(many);
+	vcs_write(f->repo, "many/z", "one of them\n");
+	plan = plan_for(store, third);
+	g_assert_cmpuint(ai_checkpoint_plan_count(plan, AI_CHECKPOINT_ACTION_DELETE), ==, 0);
+	g_clear_object(&plan);
+	plan = plan_for(store, first);
+	g_assert_cmpuint(ai_checkpoint_plan_count(plan, AI_CHECKPOINT_ACTION_OVERWRITE), ==, 1);
+}
+
+typedef struct
+{
+	gchar *path;
+	guint  failed;
+} Writer;
+
+static gpointer
+capture_often(gpointer data)
+{
+	Writer *writer = data;
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(writer->path, "s1");
+	guint i;
+
+	for (i = 0; i < 12; i++)
+	{
+		g_autofree gchar *text = g_strdup_printf("%s %u\n", writer->path, i);
+		g_autoptr(AiCheckpoint) item = NULL;
+
+		vcs_write(writer->path, "one.txt", text);
+		item = ai_checkpoint_store_capture(store, AI_CHECKPOINT_MANUAL, -1, NULL, NULL, NULL);
+		writer->failed += item == NULL;
+	}
+	return NULL;
+}
+
+/* A session and its agent have one list of checkpoints and two worktrees,
+ * each with a lock of its own. */
+static void
+test_two_worktrees(VcsFixture *f, gconstpointer data)
+{
+	Writer writers[2] = { { NULL, 0 }, { NULL, 0 } };
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autolist(AiCheckpoint) list = NULL;
+	GThread *thread;
+
+	(void)data;
+	vcs_seed(f->repo);
+	writers[0].path = g_strdup(f->repo);
+	writers[1].path = g_build_filename(f->root, "work", "second", NULL);
+	vcs_git(f->repo, "worktree", "add", "-q", "-b", "second", writers[1].path);
+	thread = g_thread_new("second", capture_often, &writers[1]);
+	capture_often(&writers[0]);
+	g_thread_join(thread);
+	g_assert_cmpuint(writers[0].failed + writers[1].failed, ==, 0);
+	list = ai_checkpoint_store_list(store, NULL, NULL);
+	g_assert_cmpuint(g_list_length(list), ==, 24);
+	g_free(writers[0].path);
+	g_free(writers[1].path);
+}
+
+static gint stop_churning = 0;
+
+static gpointer
+churn(gpointer data)
+{
+	guint i;
+
+	for (i = 0; g_atomic_int_get(&stop_churning) == 0; i++)
+	{
+		g_autofree gchar *name = g_strdup_printf("z-temporary-%u", i % 40);
+
+		if (i / 40 % 2 == 0)
+			vcs_write(data, name, "x\n");
+		else
+			vcs_remove(data, name);
+	}
+	return NULL;
+}
+
+/* A build that writes and deletes files is no reason to have no checkpoint. */
+static void
+test_while_changing(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	GThread *thread;
+	guint i;
+
+	(void)data;
+	vcs_seed(f->repo);
+	g_atomic_int_set(&stop_churning, 0);
+	thread = g_thread_new("churn", churn, f->repo);
+	for (i = 0; i < 10; i++)
+	{
+		g_autofree gchar *text = g_strdup_printf("%u\n", i);
+		g_autoptr(AiCheckpoint) item = NULL;
+
+		vcs_write(f->repo, "one.txt", text);
+		item = capture(store, AI_CHECKPOINT_MANUAL, -1);
+	}
+	g_atomic_int_set(&stop_churning, 1);
+	g_thread_join(thread);
+}
+
+/* `git status` is told not to look at these two; a diff of the disk does. */
+static void
+test_hidden_from_git(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiDiffSource) source = ai_diff_source_new(f->repo, NULL);
+	g_autoptr(AiDiff) diff = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_git(f->repo, "update-index", "--skip-worktree", "one.txt");
+	vcs_git(f->repo, "update-index", "--assume-unchanged", "dir/two.txt");
+	vcs_write(f->repo, "one.txt", "mine\n");
+	vcs_write(f->repo, "dir/two.txt", "mine\n");
+	before = git_state(f->repo);
+	diff = ai_diff_source_load(source, AI_DIFF_KIND_UNCOMMITTED, NULL, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(ai_diff_get_n_files(diff), ==, 2);
+	after = git_state(f->repo);
+	g_assert_cmpstr(before, ==, after);
+}
+
 #define ADD(path, func) g_test_add("/vcs/checkpoint/" path, VcsFixture, NULL, vcs_set_up, func, vcs_tear_down)
 
 int
@@ -931,5 +1266,16 @@ main(int argc, char **argv)
 	ADD("concurrent", test_concurrent);
 	ADD("not-a-repository", test_not_a_repository);
 	ADD("async", test_async);
+	ADD("runs-nothing", test_runs_nothing);
+	ADD("other-worktree", test_other_worktree);
+	ADD("closed-directory", test_closed_directory);
+	ADD("submodule-place", test_submodule_place);
+	ADD("carriage-return", test_carriage_return);
+	ADD("case-rename", test_case_rename);
+	ADD("replaced-object", test_replaced_object);
+	ADD("odd-neighbours", test_odd_neighbours);
+	ADD("two-worktrees", test_two_worktrees);
+	ADD("while-changing", test_while_changing);
+	ADD("hidden-from-git", test_hidden_from_git);
 	return g_test_run();
 }
