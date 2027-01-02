@@ -207,6 +207,8 @@ Agents stream, so the transcript fills in as they write and an engine that takes
 
 =ai_agent_get_pending_approval()= is the tool call of this agent's that somebody is being asked about, and =AiBrigade::agent-changed= says when it appears and goes. The agent is =AI_AGENT_STATE_WAITING_INPUT= meanwhile. A call that is decided without asking anybody changes neither. The answer is given where the question was asked, in the conversation's =approval-requested= handler.
 
+An agent that is a wrapped CLI asks through its own client. =AiLocalWorker= passes that on as an =AiInteractive= itself, with the agent's description as the one who asks, and a conversation with a handler for =interaction= listens to it: the request joins the same queue. With no handler the CLI is not told to ask, and refuses by its own rules. An agent that stopped at the account's usage limit says so with =ai_agent_get_limit()=, and the model that started it is told when it resets.
+
 ** From the terminal
 
 : /running        what the background agents are doing
