@@ -1,5 +1,19 @@
 * ai-glib
-A GLib/GObject-based C library for interacting with AI providers.
+A GLib/GObject-based C library for interacting with AI providers, and four programs on it: =ai= for the command line and scripts, =ai-tui= for the terminal, =ai-gui= for the desktop and =ai-call= for voice.
+
+[[file:docs/screenshots/gui-window.png]]
+
+/ai-gui: what each session needs, and a conversation./
+
+[[file:docs/screenshots/gui-chat-requests-dark.png]]
+
+/An agent asks; nothing is allowed by default./
+
+[[file:docs/screenshots/gui-panel-diff-branch-mocha-wide.png]]
+
+/What a branch changed, to be commented on./
+
+The same sessions, keys and actions are in the terminal: [[file:docs/screenshots/tui-sessions.txt][the session list]], [[file:docs/screenshots/tui-approval-diff.txt][a request with its difference]], [[file:docs/screenshots/tui-plan.txt][a plan]].
 
 ** Features
 - *Media jobs*: =AiMediaGenerator= submits, polls, prices, cancels and downloads queued image and video jobs; =AiHiggsfieldClient= implements it for Higgsfield's hosted API (see [[file:docs/providers/higgsfield.org][guide]]), =AiComfyuiClient= for a self-hosted ComfyUI running your own workflow (see [[file:docs/providers/comfyui.org][guide]]), =AiMeshyClient= for Meshy's 3D models, rigging and animation (see [[file:docs/providers/meshy.org][guide]]) and =AiPixellabClient= for PixelLab's pixel-art sprites, characters and tilesets (see [[file:docs/providers/pixellab.org][guide]])
@@ -58,17 +72,21 @@ A GLib/GObject-based C library for interacting with AI providers.
   and Antigravity in =ai --usage= and both front-ends (see [[file:docs/cli-reporting.org][docs/cli-reporting.org]])
 - *GObject Introspection*: Use from Python, JavaScript, etc.
 - *CLI*: an =ai= command-line front-end for every provider (see [[file:docs/cli.org][docs/cli.org]])
-- *TUI*: =ai-tui=, a terminal agent harness over any provider (see [[file:docs/tui.org][docs/tui.org]])
+- *TUI*: =ai-tui=, a terminal client for any provider: several sessions at once, key profiles and a minibuffer, 23 pages for changes, pull requests, agents, usage and the rest (see [[file:docs/tui.org][docs/tui.org]] and [[file:docs/tui-pages.org][its pages]])
+- *GUI*: =ai-gui=, the same for the desktop with GTK 4: splits, panels, an editor and a terminal, your own themes (see [[file:docs/gui.org][docs/gui.org]], [[file:docs/gui-conversation.org][the conversation]] and [[file:docs/gui-panels.org][the panels]])
 - *Herdr*: automatic native pane lifecycle reporting in =ai-tui=, including tool approval waits (see [[file:docs/herdr.org][integration guide]])
 - *Environment Variables*: Standard env var configuration
 - *AGPLv3 Licensed*: Free and open source
+
+** What has not been tried
+Everything is tested with stand-ins: scripted programs, loopback servers and mocks. What came with 0.32.0 has not run against a real provider account, model, forge (GitHub, GitLab, Forgejo, Gitea), tracker (Jira, Linear), webhook sender or ssh host, and the agents behind =copilot=, =kiro=, =muse-code= and =fx= have never been started from here. No screen reader, no microphone and no picture-drawing terminal was used either. [[file:docs/specs/t3-parity/outcome.org::*To try by hand][What to try by hand]] and [[file:docs/specs/t3-parity/outcome.org::*Known limits][the known limits]] are lists.
 
 ** Requirements
 - GLib, GObject and GIO >= 2.56
 - libsoup >= 3.0, json-glib >= 1.6, libxml2, libdex, libyaml
 - GStreamer 1.0 with its app library (voice)
 - GCC with gnu89 support
-- Optional: GObject introspection (=make GIR=1=), ncursesw (ai-tui), GTK 4 and libadwaita (ai-gui), sqlite3 (full-text search, opencode's sessions), onnxruntime (voiceprints). Without one, what needs it is left out with a notice; the library's API stays the same
+- Optional: GObject introspection (=make GIR=1=), ncursesw (ai-tui), gdk-pixbuf (its pictures), GTK 4 and libadwaita (ai-gui), VTE, GtkSourceView 5 and WebKitGTK 6 (its terminal, editor colours and pages), sqlite3 (full-text search, opencode's sessions), onnxruntime (voiceprints). Without one, what needs it is left out with a notice; the library's API stays the same
 
 *** Fedora
 #+begin_src sh
@@ -78,6 +96,9 @@ dnf install gcc make pkgconf-pkg-config glib2-devel libsoup3-devel \
 # optional: bindings, ai-tui, ai-gui, search and opencode's sessions, voiceprints
 dnf install gobject-introspection-devel ncurses-devel gtk4-devel \
             libadwaita-devel sqlite-devel onnxruntime-devel
+# optional: pictures in ai-tui; a terminal, editor colours and pages in ai-gui
+dnf install gdk-pixbuf2-devel vte291-gtk4-devel gtksourceview5-devel \
+            webkitgtk6.0-devel
 #+end_src
 
 *** Ubuntu/Debian
@@ -87,7 +108,8 @@ apt install build-essential pkg-config libglib2.0-dev libsoup-3.0-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 # optional, as above
 apt install gobject-introspection libgirepository1.0-dev libncurses-dev \
-            libgtk-4-dev libadwaita-1-dev libsqlite3-dev
+            libgtk-4-dev libadwaita-1-dev libsqlite3-dev libgdk-pixbuf-2.0-dev \
+            libvte-2.91-gtk4-dev libgtksourceview-5-dev libwebkitgtk-6.0-dev
 #+end_src
 
 ** Building
@@ -169,6 +191,8 @@ See the [[file:docs/]] directory for full documentation:
 - [[file:docs/commands.org][Authoring commands, skills and agents]]
 - [[file:docs/tools.org][The built-in tools]]
 - [[file:docs/projects.org][Projects]]
+- [[file:docs/tui.org][ai-tui]] and [[file:docs/tui-pages.org][its pages]]
+- [[file:docs/gui.org][ai-gui]], [[file:docs/gui-conversation.org][its conversation]] and [[file:docs/gui-panels.org][its panels]]
 - [[file:docs/keys.org][Keys and the minibuffer]]
 - [[file:docs/mcp.org][MCP]]
 - [[file:docs/models.org][Models]] and [[file:docs/provider-health.org][provider health]]

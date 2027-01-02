@@ -70,7 +70,7 @@ Whoever runs a conversation's turns holds its claim (=ai_thread_claim()=): this 
 A conversation that text from outside started, such as a pull request or a webhook, is marked, and has no mode in which commands or the network are not asked about; see [[file:threads.org][threads]].
 
 *** Turns
-Before and after every turn in a git worktree the files are kept as a checkpoint, so that a turn can be looked at and undone; see [[file:vcs.org][checkpoints]]. =fork-session= goes on from here in a second session, =new-session-worktree= makes a branch and a worktree for a new one, and =steer= puts words into a turn that runs, or behind it when the provider cannot.
+Before and after every turn in a git worktree the files are kept as a checkpoint, so that a turn can be looked at and undone; see [[file:vcs.org][checkpoints]]. They are hidden refs of the repository, and nothing removes old ones yet. =fork-session= goes on from here in a second session, =new-session-worktree= makes a branch and a worktree for a new one, and =steer= puts words into a turn that runs, or behind it when the provider cannot.
 
 What runs without asking is one of five modes, next to the model: plan, supervised, accept edits, auto, full access. =S-TAB= goes through the first four; full access is only chosen from the list. A looser mode says what it means.
 
@@ -148,11 +148,11 @@ Links appear as a globe in the header bar whenever the session has any. Each row
 
 =/loop= and =/goal= work in the message box exactly as in ai-tui -- the same =AiLoopRunner= drives both. See [[file:loops-and-goals.org][Loops and goals]].
 
-- *Loops and goals…* in the menu, or =Ctrl+Shift+L=, opens a view of the current session's entries: each one's text, id and state in the library's words, with buttons to pause or resume, run now, edit, stop a goal, and delete. An expired goal offers *Raise the bounds*. A line at the bottom takes a new =/loop …= or =/goal …=.
+- *Loops and goals…* in the menu, or =Ctrl+Shift+L=, opens [[file:gui-panels.org][the panel]] of the current session's entries: each one's text, id and state in the library's words, with buttons to pause or resume, run now, edit, stop a goal, and delete. An expired goal offers *Raise the bounds*. A line at the bottom takes a new =/loop …= or =/goal …=.
 - *Edit* fills in the current interval and prompt, or the condition and bounds, and applies only the fields that changed -- as a =/loop edit= or =/goal edit= line, so the window cannot accept what the command would refuse.
 - *The sidebar* shows =2 loops, 1 goal, next in 4m= under any session with a schedule, refreshed on the three-second heartbeat so "next in" never goes stale. *The dashboard* shows the same line for every session on the machine, read from each session's schedule file.
 
-Four things about how the window runs them:
+How the window runs them:
 
 - *The schedule is keyed by the session's own id*, which survives a restart, so a session's loops and goals come back when ai-gui is opened again. What was missed while it was closed fires once.
 - *A second window on that session starts without its loops* and says so in the transcript. The first window holds the lock; both firing the same schedule would send every prompt twice.
@@ -180,7 +180,7 @@ After a successful install the button becomes *Restart now*: it saves every sess
 
 
 ** Building
-Fedora packages: =gtk4-devel=, =libadwaita-devel=. =make gui= builds =build/release/bin/ai-gui=; =make= includes it, and leaves it out with a notice when a package is missing. Nothing in the library links GTK, and no object of it ever sees a GTK header: =$(GTK_CFLAGS)= is in one rule of =rules.mk=.
+Fedora packages: =gtk4-devel=, =libadwaita-devel=; for more, =vte291-gtk4-devel= (the terminal), =gtksourceview5-devel= (colours in the editor) and =webkitgtk6.0-devel= (pages of agents). =make gui= builds =build/release/bin/ai-gui=; =make= includes it, and leaves it out with a notice when a package is missing. Nothing in the library links GTK, and no object of it ever sees a GTK header: =$(GTK_CFLAGS)= is in one rule of =rules.mk=.
 
 ** Layout of the sources
 | File | What |
@@ -204,5 +204,7 @@ Without GTK, and tested without a display: =ai-gui-session.c=, =ai-gui-session-s
 - =test-ai-gui-shell=: the list's rows, links, what windows share. =test-ai-gui-theme=: settings, tags, contrast. =test-ai-gui-loops=: loops and goals across a restart.
 - =make gui-smoke=: ai-gui on a headless mutter of its own with a session bus of its own, keys through the compositor in all four profiles, a stub CLI and invented conversations. It needs =mutter=, =dbus-daemon= and =python3-gobject=, takes about two minutes, and is not part of =make test=.
 - =make gui-shots=: pictures in several sizes and themes, in =build/release/shots=.
+
+No real provider, notification server, screen reader or input method beside GTK's own was used; [[file:specs/t3-parity/outcome.org::*Desktop][what to try by hand]] has the list, and [[file:specs/t3-parity/outcome.org::*ai-gui][the known limits]] theirs.
 
 =tools/ai-gui-headless.sh= is the only way any of them starts ai-gui: it has its own home, runtime directory and bus, and no provider's key reaches it.

@@ -180,6 +180,8 @@ Steering needs a provider that takes words in the middle of a turn (claude-code,
 
 =M-q= shows the queue: =Enter= edits, =K= and =J= move, =s= sends now, =d= removes. Nothing is sent while it is open. A queue is saved with the session and waits after a restart until an empty =Enter=. [[file:message-queue.org][Queued follow-ups]] has the rules for commands and pictures. =/btw QUESTION= asks beside the conversation.
 
+After a turn that went well, an empty draft shows a suggested next prompt; =Tab= takes it, and nothing sends it. It is written by the model under =text-generation:=, one request for each turn; without one set there, there are no suggestions.
+
 ** Going back
 | Action | What it does |
 |--------+--------------|
@@ -187,7 +189,7 @@ Steering needs a provider that takes words in the middle of a turn (claude-code,
 | =edit-from-here= | the selected prompt into the draft, and everything after it gone |
 | =rewind-files= | only the files, as they were before the selected prompt; without a selection, the page of all checkpoints |
 
-In a git repository the files are stored before and after every turn ([[file:vcs.org::*Checkpoints][checkpoints]]). Going back shows first which files would change, come back or be deleted, and what would be lost that is in no snapshot. The state before going back is stored as well, so =rewind-files= with its number undoes it.
+In a git repository the files are stored before and after every turn ([[file:vcs.org::*Checkpoints][checkpoints]]). Going back shows first which files would change, come back or be deleted, and what would be lost that is in no snapshot. The state before going back is stored as well, so =rewind-files= with its number undoes it. Snapshots are hidden refs of the repository, and nothing removes old ones yet.
 
 ** Blocks
 Select one with =C-n= or a click (=j= / =k= with a count in doom and vim). =Enter= lists what can be done: =copy-block=, =copy-code=, =quote-block= into the draft, =toggle-block=, =fork-session=, =retry=, =read-aloud=, and for a turn its changes. =goto-turn= goes to one by its number or words.
@@ -811,7 +813,7 @@ The rest runs in a terminal: =tests/tui-drive.h= starts it on a private tmux ser
 | =test-tui-screens= | sizes from 40x12 to 250x60, wide and hidden characters, no colours, the first start |
 | =test-tui-core-*= | the parts that need no terminal |
 
-=TUI_SHOTS=DIR= in the environment keeps the screens they saw.
+=TUI_SHOTS=DIR= in the environment keeps the screens they saw. No real program, desktop, microphone or picture-drawing terminal was used; [[file:specs/t3-parity/outcome.org::*Terminal][what to try by hand]] has the list.
 
 It is also the right thing to reach for in a script:
 
