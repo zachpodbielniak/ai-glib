@@ -209,6 +209,7 @@ struct _AiGuiKit
 	GListStore      *shown;
 	GtkSingleSelection *selection;
 	gboolean         taking;       /* the list is being replaced */
+	gboolean         helping;      /* the keys are on screen */
 	gboolean         in_act;       /* what an action did is being told */
 	gboolean         sticky;       /* the strip stays until somebody read it */
 	gboolean         wide;
@@ -275,6 +276,12 @@ gpointer
 ai_gui_kit_state(AiGuiKit *self)
 {
 	return self->state;
+}
+
+const AiGuiAct *
+ai_gui_kit_get_acts(AiGuiKit *self)
+{
+	return self->acts;
 }
 
 AiGuiWindow *
@@ -528,7 +535,7 @@ kit_show(AiGuiKit *self, const gchar *page)
 	if (GONE(self))
 		return;
 	/* A question stays in front of what arrives behind it. */
-	if (self->question != NULL && strcmp(page, "sheet") != 0)
+	if ((self->question != NULL && strcmp(page, "sheet") != 0) || (self->helping && strcmp(page, "help") != 0))
 	{
 		self->before = page;
 		return;
@@ -546,7 +553,7 @@ showing(AiGuiKit *self, const gchar *page)
 static gboolean
 has_something(AiGuiKit *self)
 {
-	const gchar *page = self->question != NULL ? self->before : gtk_stack_get_visible_child_name(GTK_STACK(self->stack));
+	const gchar *page = self->question != NULL || self->helping ? self->before : gtk_stack_get_visible_child_name(GTK_STACK(self->stack));
 
 	return g_strcmp0(page, "content") == 0 || (g_strcmp0(page, "page") != 0 && self->rows->len > 0);
 }
@@ -1351,7 +1358,9 @@ on_asked(const gchar *value, const AiCandidate *candidate, gpointer user_data)
 			             : g_strcmp0(value, "other") == 0 ? self->question->other : NULL);
 		return;
 	}
-	ask->func(self, value, ask->data);
+	/* NULL: the person left without an answer. */
+	if (value != NULL)
+		ask->func(self, value, ask->data);
 }
 
 static Ask *
@@ -1474,6 +1483,18 @@ on_sheet_key(GtkEventControllerKey *controller, guint keyval, guint code, GdkMod
 }
 
 static void
+help_end(AiGuiKit *self)
+{
+	const gchar *page = self->before;
+
+	if (!self->helping)
+		return;
+	self->helping = FALSE;
+	self->before = NULL;
+	kit_show(self, page != NULL ? page : "page");
+}
+
+static void
 question_begin(AiGuiKit *self, const gchar *title, const gchar *verb, const gchar *other, AiGuiAskFunc func,
                gpointer data, GDestroyNotify data_free)
 {
@@ -1481,8 +1502,7 @@ question_begin(AiGuiKit *self, const gchar *title, const gchar *verb, const gcha
 
 	if (self->question != NULL)
 		question_end(self, NULL);
-	if (showing(self, "help"))
-		kit_show(self, self->before != NULL ? self->before : "page");
+	help_end(self);
 	self->question = g_new0(Question, 1);
 	self->question->serial = ++self->question_serial;
 	self->question->func = func;
@@ -1562,9 +1582,9 @@ ai_gui_kit_confirm_either(AiGuiKit *self, const gchar *title, const gchar *detai
 		g_autofree gchar *prompt = g_strdup_printf("%s ", title);
 
 		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, _("Cancel"), _("change nothing"), "no"));
-		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, verb, NULL, "yes"));
+		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, verb, NULL, "yes"));
 		if (other != NULL)
-			candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, other, NULL, "other"));
+			candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, other, NULL, "other"));
 		ai_minibuffer_read(minibuffer, "panel-confirm", prompt, NULL, candidates, TRUE, on_asked,
 		                   ask_new(self, self->question->serial, NULL, NULL, NULL), ask_free);
 	}
@@ -1647,6 +1667,7 @@ help_show(AiGuiKit *self)
 	ai_gui_card_fact(card, "ESC", _("back"), AI_GUI_TONE_NONE);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->help), page);
 	self->before = gtk_stack_get_visible_child_name(GTK_STACK(self->stack));
+	self->helping = TRUE;
 	kit_show(self, "help");
 }
 
@@ -1729,10 +1750,9 @@ ai_gui_kit_key(GtkWidget *panel, const gchar *key)
 		}
 		return FALSE;   /* Tab and the buttons are GTK's */
 	}
-	if (showing(self, "help"))
+	if (self->helping)
 	{
-		kit_show(self, self->before != NULL ? self->before : "page");
-		self->before = NULL;
+		help_end(self);
 		return TRUE;
 	}
 	if (self->key_hook != NULL && self->key_hook(self, key))
@@ -1885,6 +1905,7 @@ ai_gui_kit_set_session(GtkWidget *panel, AiGuiSession *session)
 	g_set_object(&self->session, session);
 	if (self->question != NULL)
 		question_end(self, NULL);   /* it was about the other one */
+	help_end(self);
 	strip_clear(self);
 	rows_clear(self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->stack), "page");

@@ -154,7 +154,7 @@ static const gchar PANELS_CSS[] =
 	".ai-editor { font-family: monospace; font-size: 0.95em; }\n"
 	".ai-segment { margin: 0 12px 8px 12px; }\n"
 	".ai-segment toggle { padding: 3px 7px; min-height: 22px; font-size: 0.88em; }\n"
-	".ai-diff { font-size: 0.94em; }\n"
+	".ai-diff { font-size: 1em; }\n"
 	"textview.ai-editor, textview.ai-editor text, textview.ai-editor gutter { background: @view_bg_color; }\n"
 	".ai-note { padding: 6px 12px; margin: 6px 12px; border-radius: 10px; font-size: 0.9em; background: alpha(@warning_color, 0.14); }\n"
 	".ai-tree .ai-row { padding: 4px 8px; }\n"

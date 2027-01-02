@@ -381,9 +381,9 @@ act_post(AiGuiKit *kit, AiGuiRow *row)
 {
 	GList *candidates = NULL;
 
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Comment"), _("say it, decide nothing"), "comment"));
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Approve"), NULL, "approve"));
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Request changes"), NULL, "changes"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Comment"), _("say it, decide nothing"), "comment"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Approve"), NULL, "approve"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Request changes"), NULL, "changes"));
 	ai_gui_kit_ask(kit, "panel-review", _("Post the review as"), NULL, candidates, TRUE, NULL, on_review_event, NULL, NULL);
 }
 

@@ -164,6 +164,596 @@ picture(GtkWidget *widget, const gchar *name)
 	g_assert_true(gdk_texture_save_to_png(texture, path));
 }
 
+/* ---- what is asked of every panel ------------------------------------------------ */
+
+static gchar *
+git_says(const gchar *a, const gchar *b, const gchar *c)
+{
+	const gchar *argv[] = { "git", a, b, c, NULL };
+	gchar *out = NULL;
+
+	g_spawn_sync(project, (gchar **)argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, &out, NULL, NULL, NULL);
+	return g_strchomp(out);
+}
+
+static gchar *
+contents(const gchar *dir, const gchar *name)
+{
+	g_autofree gchar *path = g_build_filename(dir, name, NULL);
+	gchar *text = NULL;
+
+	g_file_get_contents(path, &text, NULL, NULL);
+	return text;
+}
+
+static void
+put(const gchar *dir, const gchar *name, const gchar *text)
+{
+	g_autofree gchar *path = g_build_filename(dir, name, NULL);
+
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+}
+
+/* How many requests the forge's stand-in had. */
+static guint
+calls(const gchar *with)
+{
+	g_autofree gchar *text = contents(bin, "calls");
+	const gchar *at = text;
+	guint n = 0;
+
+	while (at != NULL && (at = strstr(at, with)) != NULL)
+	{
+		n++;
+		at++;
+	}
+	return n;
+}
+
+static GtkWidget *
+button_with(GtkWidget *root, const gchar *label)
+{
+	g_autoptr(GPtrArray) buttons = g_ptr_array_new();
+	guint i;
+
+	collect(root, GTK_TYPE_BUTTON, buttons);
+	for (i = 0; i < buttons->len; i++)
+	{
+		GtkWidget *button = g_ptr_array_index(buttons, i);
+
+		if (gtk_widget_get_mapped(button) && g_strcmp0(gtk_button_get_label(GTK_BUTTON(button)), label) == 0)
+			return button;
+	}
+	return NULL;
+}
+
+static void
+press(Stage *stage, const gchar *label)
+{
+	GtkWidget *button = button_with(stage->panel, label);
+
+	if (button == NULL)
+	{
+		g_autofree gchar *shown = words(stage->panel);
+
+		g_error("there is no button \"%s\" in:\n%s", label, shown);
+	}
+	g_signal_emit_by_name(button, "clicked");
+	turn(40);
+}
+
+static void
+type(Stage *stage, const gchar *text)
+{
+	g_autoptr(GPtrArray) views = g_ptr_array_new();
+	guint i;
+
+	collect(stage->panel, GTK_TYPE_TEXT_VIEW, views);
+	for (i = 0; i < views->len; i++)
+	{
+		GtkTextView *view = g_ptr_array_index(views, i);
+
+		if (gtk_widget_get_mapped(GTK_WIDGET(view)) && gtk_text_view_get_editable(view))
+		{
+			gtk_text_buffer_set_text(gtk_text_view_get_buffer(view), text, -1);
+			return;
+		}
+	}
+	g_error("there is nowhere to type");
+}
+
+static AiMinibuffer *
+minibuffer(void)
+{
+	return ai_gui_window_get_minibuffer(window);
+}
+
+static void
+choose(const gchar *value)
+{
+	g_assert_cmpint(ai_minibuffer_get_state(minibuffer()), ==, AI_MINIBUFFER_PROMPT);
+	g_assert_true(ai_minibuffer_select(minibuffer(), value));
+	ai_minibuffer_handle_key(minibuffer(), "RET");
+	turn(40);
+}
+
+static void
+test_every_panel(void)
+{
+	const AiGuiPanelClass * const *all = ai_gui_panel_list();
+	GtkIconTheme *icons = gtk_icon_theme_get_for_display(gdk_display_get_default());
+	guint i, k;
+
+	for (i = 0; all[i] != NULL; i++)
+	{
+		const AiGuiAct *act;
+		g_autoptr(GHashTable) keys = g_hash_table_new(g_str_hash, g_str_equal);
+		Stage stage;
+
+		g_test_message("%s", all[i]->id);
+		g_assert_true(ai_gui_panel_find(all[i]->id) == all[i]);
+		if (all[i]->action != NULL)
+			g_assert_true(ai_action_is_known(all[i]->action));
+		g_assert_true(gtk_icon_theme_has_icon(icons, all[i]->icon));
+
+		/* Gone while it reads: now, a little later, and much later. */
+		for (k = 0; k < 3; k++)
+		{
+			stage_open(&stage, all[i]->id, NULL, 320, 480);
+			turn(k * 15);
+			stage_close(&stage);
+		}
+
+		/* The session goes away and comes back. */
+		stage_open(&stage, all[i]->id, NULL, 320, 480);
+		turn(60);
+		stage.klass->set_session(stage.panel, NULL);
+		turn(60);
+		stage.klass->set_session(stage.panel, session);
+		turn(200);
+		for (act = ai_gui_kit_get_acts(AI_GUI_KIT(stage.panel)); act != NULL && act->label != NULL; act++)
+		{
+			if (act->icon != NULL && !gtk_icon_theme_has_icon(icons, act->icon))
+				g_error("%s: there is no icon %s", all[i]->id, act->icon);
+			/* In the head there is room for a picture and no word. */
+			if ((act->flags & (AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY)) == (AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY))
+				g_assert_nonnull(act->icon);
+			if (act->key != NULL && act->why_not == NULL)
+				g_assert_true(g_hash_table_add(keys, (gpointer)act->key));
+			g_assert_true(act->run != NULL);
+		}
+		/* ? says the keys, and any key ends it. */
+		stage_key(&stage, "?");
+		{
+			g_autofree gchar *shown = words(stage.panel);
+
+			g_assert_nonnull(strstr(shown, "Every panel"));
+		}
+		stage_key(&stage, "ESC");
+		stage_close(&stage);
+	}
+	turn(300);
+}
+
+/* A stop in the forge is no stop in the window. */
+static void
+test_heartbeat(void)
+{
+	Stage stage;
+	gint64 last, longest = 0, until;
+
+	g_setenv("GH_STALL", "1.2", TRUE);
+	stage_open(&stage, "pr", NULL, 900, 600);
+	last = g_get_monotonic_time();
+	until = last + G_USEC_PER_SEC;
+	while (g_get_monotonic_time() < until)
+	{
+		gint64 now;
+
+		turn(5);
+		now = g_get_monotonic_time();
+		longest = MAX(longest, now - last);
+		last = now;
+	}
+	g_test_message("longest turn %" G_GINT64_FORMAT " us", longest);
+	g_assert_cmpint(longest, <, 250000);
+	{
+		g_autofree gchar *shown = words(stage.panel);
+
+		g_assert_nonnull(strstr(shown, "Asking the forge"));
+	}
+	stage_close(&stage);
+	g_unsetenv("GH_STALL");
+	turn(1500);
+}
+
+static gboolean said_yes;
+
+static void
+on_yes(AiGuiKit *kit, const gchar *verb, gpointer data)
+{
+	said_yes = TRUE;
+}
+
+static void
+test_confirm(void)
+{
+	Stage stage;
+	AiGuiKit *kit;
+
+	stage_open(&stage, "approvals", NULL, 320, 480);
+	stage_wait(&stage, "rules");
+	kit = AI_GUI_KIT(stage.panel);
+
+	/* Enter at once: the first answer is no. */
+	said_yes = FALSE;
+	ai_gui_kit_confirm(kit, "Sure?", "a\xe2\x80\xae" "b", "Do it", TRUE, on_yes, NULL, NULL);
+	turn(50);
+	{
+		g_autofree gchar *shown = words(stage.panel);
+
+		/* What would hide is spelled out. */
+		g_assert_nonnull(strstr(shown, "<U+202E>"));
+	}
+	ai_minibuffer_handle_key(minibuffer(), "RET");
+	turn(50);
+	g_assert_false(said_yes);
+	g_assert_null(button_with(stage.panel, "Do it"));
+	g_assert_cmpint(ai_minibuffer_get_state(minibuffer()), !=, AI_MINIBUFFER_PROMPT);
+
+	/* ESC in the panel takes the one in the minibuffer with it. */
+	ai_gui_kit_confirm(kit, "Sure?", "x", "Do it", TRUE, on_yes, NULL, NULL);
+	stage_key(&stage, "ESC");
+	g_assert_false(said_yes);
+	g_assert_cmpint(ai_minibuffer_get_state(minibuffer()), !=, AI_MINIBUFFER_PROMPT);
+
+	/* And the other way round. */
+	ai_gui_kit_confirm(kit, "Sure?", "x", "Do it", TRUE, on_yes, NULL, NULL);
+	ai_minibuffer_cancel(minibuffer());
+	turn(50);
+	g_assert_null(button_with(stage.panel, "Do it"));
+	g_assert_false(said_yes);
+
+	ai_gui_kit_confirm(kit, "Sure?", "x", "Do it", TRUE, on_yes, NULL, NULL);
+	turn(50);
+	press(&stage, "Do it");
+	g_assert_true(said_yes);
+
+	/* The question goes with the panel. */
+	said_yes = FALSE;
+	ai_gui_kit_confirm(kit, "Sure?", "x", "Do it", TRUE, on_yes, NULL, NULL);
+	stage_close(&stage);
+	g_assert_cmpint(ai_minibuffer_get_state(minibuffer()), !=, AI_MINIBUFFER_PROMPT);
+	g_assert_false(said_yes);
+}
+
+/* ---- one by one ------------------------------------------------------------------- */
+
+/*
+ * The branch moved on after the diff was read.  Nothing is posted, the
+ * sentence says why, and what was written is still there -- also after the
+ * diff was read again.
+ */
+static void
+test_review_refused(void)
+{
+	g_autofree gchar *head = git_says("rev-parse", "retry-backoff", NULL);
+	g_autofree gchar *old_answer = contents(bin, "answers/repos_ada_ferry_pulls_41");
+	g_autofree gchar *newer = NULL;
+	g_autofree gchar *compare = NULL;
+	g_auto(GStrv) parts = NULL;
+	guint posted;
+	Stage stage;
+
+	stage_open(&stage, "pr", NULL, 900, 600);
+	stage_wait(&stage, "tests with a sanitizer");
+	stage_close(&stage);
+
+	g_object_set_data_full(G_OBJECT(window), "ai-shown-request", NULL, NULL);
+	stage_open(&stage, "diff", "pr 41", 900, 600);
+	stage_wait(&stage, "#41 at");
+	stage_key(&stage, "J");
+	stage_key(&stage, "c");
+	type(&stage, "Is this still right for a large attempt?");
+	{
+		g_autoptr(GPtrArray) buttons = g_ptr_array_new();
+		guint i;
+
+		collect(stage.panel, GTK_TYPE_BUTTON, buttons);
+		for (i = 0; i < buttons->len; i++)
+			if (gtk_widget_get_mapped(g_ptr_array_index(buttons, i)) && gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "circular"))
+				g_signal_emit_by_name(g_ptr_array_index(buttons, i), "clicked");
+	}
+	stage_wait(&stage, "1 comment");
+
+	parts = g_strsplit(old_answer, head, -1);
+	newer = g_strjoinv("2222222222222222222222222222222222222222", parts);
+	put(bin, "answers/repos_ada_ferry_pulls_41", newer);
+	compare = g_strdup_printf("answers/repos_ada_ferry_compare_%s___2222222222222222222222222222222222222222_per_page_1", head);
+	put(bin, compare, "{\"status\":\"ahead\",\"ahead_by\":2,\"behind_by\":0,\"total_commits\":2}");
+	posted = calls("--method POST");
+
+	stage_key(&stage, "P");
+	choose("comment");
+	stage_wait(&stage, "If somebody pushed since");
+	press(&stage, "Post the comments");
+	stage_wait(&stage, "since you looked");
+	g_assert_cmpuint(calls("--method POST"), ==, posted);
+	{
+		g_autofree gchar *shown = words(stage.panel);
+
+		g_assert_nonnull(strstr(shown, "1 comment"));
+		g_assert_nonnull(strstr(shown, "Read again"));
+	}
+	press(&stage, "Read again");
+	stage_wait(&stage, "#41 at 222222222");
+	stage_wait(&stage, "1 comment");
+	g_assert_cmpuint(calls("--method POST"), ==, posted);
+	stage_close(&stage);
+	put(bin, "answers/repos_ada_ferry_pulls_41", old_answer);
+}
+
+static void
+test_commit(void)
+{
+	Stage stage;
+	g_autofree gchar *before = git_says("rev-parse", "HEAD", NULL);
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *subject = NULL;
+	g_autofree gchar *files = NULL;
+	g_autofree gchar *still = NULL;
+
+	put(project, "<b>bold<b> $(touch owned).txt", "hostile\n");
+	stage_open(&stage, "changes", NULL, 900, 600);
+	stage_wait(&stage, "<b>bold<b> $(touch owned).txt");
+	g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), NULL) == FALSE);
+	{
+		g_autofree gchar *id = g_strdup_printf("%s\n4\n<b>bold<b> $(touch owned).txt", project);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+	}
+	stage_key(&stage, "SPC");
+	turn(600);
+	still = git_says("diff", "--cached", "--name-only");
+	g_assert_nonnull(strstr(still, "$(touch owned)"));
+
+	/* Left without an answer: no commit. */
+	stage_key(&stage, "c");
+	choose("self");
+	stage_wait(&stage, "What is staged goes in");
+	stage_key(&stage, "ESC");
+	turn(200);
+	after = git_says("rev-parse", "HEAD", NULL);
+	g_assert_cmpstr(after, ==, before);
+
+	stage_key(&stage, "c");
+	choose("self");
+	type(&stage, "Keep a name as it is\n\nAlso when it looks like a command.");
+	press(&stage, "Commit");
+	turn(1000);
+	g_free(after);
+	after = git_says("rev-parse", "HEAD", NULL);
+	g_assert_cmpstr(after, !=, before);
+	subject = git_says("log", "-1", "--format=%s");
+	g_assert_cmpstr(subject, ==, "Keep a name as it is");
+	files = git_says("show", "--name-only", "--format=");
+	/* What was not staged is not in it. */
+	g_assert_null(strstr(files, "relay.c"));
+	{
+		g_autofree gchar *owned = g_build_filename(project, "owned", NULL);
+
+		g_assert_false(g_file_test(owned, G_FILE_TEST_EXISTS));
+	}
+
+	/* Pushing says where to, and asks. */
+	stage_wait(&stage, "1 to push");
+	stage_key(&stage, "p");
+	stage_wait(&stage, "Keep a name as it is");
+	{
+		g_autofree gchar *shown = words(stage.panel);
+
+		g_assert_nonnull(strstr(shown, "Push to origin retry-backoff?"));
+	}
+	press(&stage, "Cancel");
+	g_assert_nonnull(strstr(git_says("log", "--oneline", "@{push}..HEAD"), "Keep a name"));
+	stage_close(&stage);
+}
+
+static void
+test_checkpoint(void)
+{
+	Stage stage;
+	g_autofree gchar *mine = contents(project, "src/net/relay.c");
+	g_autofree gchar *now = NULL;
+
+	stage_open(&stage, "checkpoints", NULL, 900, 600);
+	stage_wait(&stage, "After turn 0");
+	g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), "2"));
+	stage_key(&stage, "RET");
+	stage_wait(&stage, "src/net/relay.c");
+	press(&stage, "Cancel");
+	now = contents(project, "src/net/relay.c");
+	g_assert_cmpstr(now, ==, mine);
+
+	/* The plan names every file, so the button does as well. */
+	stage_key(&stage, "RET");
+	stage_wait(&stage, "src/net/relay.c");
+	{
+		g_autoptr(GPtrArray) buttons = g_ptr_array_new();
+		guint i;
+
+		collect(stage.panel, GTK_TYPE_BUTTON, buttons);
+		for (i = 0; i < buttons->len; i++)
+			if (gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "destructive-action"))
+				g_signal_emit_by_name(g_ptr_array_index(buttons, i), "clicked");
+	}
+	turn(1500);
+	g_free(now);
+	now = contents(project, "src/net/relay.c");
+	g_assert_cmpstr(now, ==, "/* nothing */\n");
+
+	/* And back. */
+	stage_key(&stage, "u");
+	stage_wait(&stage, "src/net/relay.c");
+	{
+		g_autoptr(GPtrArray) buttons = g_ptr_array_new();
+		guint i;
+
+		collect(stage.panel, GTK_TYPE_BUTTON, buttons);
+		for (i = 0; i < buttons->len; i++)
+			if (gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "destructive-action"))
+				g_signal_emit_by_name(g_ptr_array_index(buttons, i), "clicked");
+	}
+	turn(1500);
+	g_free(now);
+	now = contents(project, "src/net/relay.c");
+	g_assert_cmpstr(now, ==, mine);
+	stage_close(&stage);
+}
+
+static void
+test_editing(void)
+{
+	Stage stage;
+	g_autofree gchar *now = NULL;
+
+	put(project, "plan.txt", "first\n");
+	stage_open(&stage, "files", "plan.txt", 900, 600);
+	stage_wait(&stage, "plan.txt");
+	turn(300);
+	type(&stage, "second\n");
+	stage_key(&stage, "C-s");
+	turn(500);
+	now = contents(project, "plan.txt");
+	g_assert_cmpstr(now, ==, "second\n");
+
+	/* An agent wrote it meanwhile. */
+	type(&stage, "mine\n");
+	put(project, "plan.txt", "theirs\n");
+	stage_key(&stage, "C-s");
+	stage_wait(&stage, "Somebody else changed this file");
+	g_free(now);
+	now = contents(project, "plan.txt");
+	g_assert_cmpstr(now, ==, "theirs\n");
+	press(&stage, "Cancel");
+
+	/* Typed and not saved outlives the panel. */
+	stage_close(&stage);
+	stage_open(&stage, "files", "plan.txt", 900, 600);
+	turn(700);
+	stage_key(&stage, "C-s");
+	turn(500);
+	g_free(now);
+	now = contents(project, "plan.txt");
+	g_assert_cmpstr(now, ==, "mine\n");
+	stage_close(&stage);
+
+	/* Outside: read, and no more. */
+	stage_open(&stage, "files", "outside-link", 900, 600);
+	stage_wait(&stage, "Outside the project");
+	stage_close(&stage);
+}
+
+static void
+test_script(void)
+{
+	Stage stage;
+
+	stage_open(&stage, "scripts", "test", 900, 600);
+	/* All of the command is there before it can be allowed. */
+	stage_wait(&stage, "for i in 1 2 3; do echo");
+	press(&stage, "Cancel");
+	turn(200);
+	{
+		g_autofree gchar *shown = words(stage.panel);
+
+		g_assert_null(strstr(shown, "running"));
+		g_assert_null(strstr(shown, "done\n"));
+	}
+	ai_gui_kit_select(AI_GUI_KIT(stage.panel), "test");
+	stage_key(&stage, "e");
+	press(&stage, "Allow this command and run it");
+	turn(1500);
+	{
+		g_autoptr(GPtrArray) views = g_ptr_array_new();
+		GtkTextIter start, end;
+		g_autofree gchar *text = NULL;
+
+		turn(200);
+		collect(stage.panel, GTK_TYPE_TEXT_VIEW, views);
+		g_assert_cmpuint(views->len, ==, 1);
+		gtk_text_buffer_get_bounds(gtk_text_view_get_buffer(views->pdata[0]), &start, &end);
+		text = gtk_text_buffer_get_text(gtk_text_view_get_buffer(views->pdata[0]), &start, &end, FALSE);
+		g_assert_nonnull(strstr(text, "test 3 ok\n"));
+		g_assert_nonnull(strstr(text, "status 0"));
+	}
+	stage_close(&stage);
+}
+
+/* Moving through twenty thousand lines takes no longer than through ten. */
+static void
+test_large_diff(void)
+{
+	Stage stage;
+	g_autoptr(GString) text = g_string_new(NULL);
+	g_autoptr(GdkPaintable) picture_of = NULL;
+	gint64 began, took;
+	guint i;
+
+	for (i = 0; i < 20000; i++)
+		g_string_append_printf(text, "line %u with some words in it that are long enough to matter\n", i);
+	put(project, "long.txt", text->str);
+	stage_open(&stage, "diff", "uncommitted", 900, 700);
+	stage_wait(&stage, "long.txt");
+	turn(2500);
+	picture_of = gtk_widget_paintable_new(stage.panel);
+	began = g_get_monotonic_time();
+	for (i = 0; i < 100; i++)
+	{
+		GtkSnapshot *snapshot = gtk_snapshot_new();
+		GskRenderNode *node;
+
+		stage.klass->key(stage.panel, "C-d");
+		while (g_main_context_iteration(NULL, FALSE));
+		gdk_paintable_snapshot(picture_of, GDK_SNAPSHOT(snapshot), 900, 700);
+		node = gtk_snapshot_free_to_node(snapshot);
+		g_clear_pointer(&node, gsk_render_node_unref);
+	}
+	took = (g_get_monotonic_time() - began) / 100;
+	g_test_message("half a page: %" G_GINT64_FORMAT " us", took);
+	g_assert_cmpint(took, <, 40000);
+	began = g_get_monotonic_time();
+	stage.klass->key(stage.panel, "G");
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 40000);
+	stage_close(&stage);
+	{
+		g_autofree gchar *path = g_build_filename(project, "long.txt", NULL);
+
+		g_unlink(path);
+	}
+}
+
+static void
+test_agent_message(void)
+{
+	Stage stage;
+
+	stage_open(&stage, "agent", "agent-1", 320, 600);
+	stage_wait(&stage, "three callers");
+	type(&stage, "Also look in tests/");
+	{
+		g_autoptr(GPtrArray) buttons = g_ptr_array_new();
+		guint i;
+
+		collect(stage.panel, GTK_TYPE_BUTTON, buttons);
+		for (i = 0; i < buttons->len; i++)
+			if (gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "circular"))
+				g_signal_emit_by_name(g_ptr_array_index(buttons, i), "clicked");
+	}
+	stage_wait(&stage, "Also look in tests/");
+	stage_close(&stage);
+}
+
 /* ---- pictures of everything ---------------------------------------------------- */
 
 typedef struct
@@ -547,6 +1137,16 @@ main(int argc, char **argv)
 		return run_headless(argc, argv);
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/gui/panels/pictures", test_pictures);
+	g_test_add_func("/gui/panels/every-panel", test_every_panel);
+	g_test_add_func("/gui/panels/heartbeat", test_heartbeat);
+	g_test_add_func("/gui/panels/confirm", test_confirm);
+	g_test_add_func("/gui/panels/review-refused", test_review_refused);
+	g_test_add_func("/gui/panels/commit", test_commit);
+	g_test_add_func("/gui/panels/checkpoint", test_checkpoint);
+	g_test_add_func("/gui/panels/editing", test_editing);
+	g_test_add_func("/gui/panels/script", test_script);
+	g_test_add_func("/gui/panels/large-diff", test_large_diff);
+	g_test_add_func("/gui/panels/agent-message", test_agent_message);
 	if (listing)
 		return g_test_run();
 	g_assert_true(gtk_init_check());

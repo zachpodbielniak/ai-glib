@@ -217,8 +217,8 @@ act_watch(AiGuiKit *kit, AiGuiRow *row)
 		ai_gui_kit_refresh(kit);
 		return;
 	}
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Tell me"), _("checks, reviews, comments, conflicts"), "tell"));
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Tell me, and write a message about it"),
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Tell me"), _("checks, reviews, comments, conflicts"), "tell"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Tell me, and write a message about it"),
 	                           _("in the message field; you send it"), "compose"));
 	ai_gui_kit_ask(kit, "panel-watch", _("When it changes"), NULL, candidates, TRUE, NULL, on_watch_how, g_strdup(url), g_free);
 }
@@ -651,9 +651,9 @@ act_merge(AiGuiKit *kit, AiGuiRow *row)
 {
 	GList *candidates = NULL;
 
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Squash"), _("one commit"), "1"));
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Merge commit"), _("keeps every commit"), "0"));
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Rebase"), _("its commits on top"), "2"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Squash"), _("one commit"), "1"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Merge commit"), _("keeps every commit"), "0"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Rebase"), _("its commits on top"), "2"));
 	ai_gui_kit_ask(kit, "panel-merge", _("Merge how"), NULL, candidates, TRUE, NULL, on_merge_method, g_object_ref(row->data), g_object_unref);
 }
 

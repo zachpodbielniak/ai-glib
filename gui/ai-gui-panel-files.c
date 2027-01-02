@@ -1203,11 +1203,11 @@ act_editor(AiGuiKit *kit, AiGuiRow *row)
 	GList *candidates = NULL;
 
 	if (g_getenv("VISUAL") != NULL)
-		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, g_getenv("VISUAL"), "$VISUAL", "VISUAL"));
+		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, g_getenv("VISUAL"), "$VISUAL", "VISUAL"));
 	if (g_getenv("EDITOR") != NULL && g_strcmp0(g_getenv("EDITOR"), g_getenv("VISUAL")) != 0)
-		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, g_getenv("EDITOR"), "$EDITOR", "EDITOR"));
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("In a terminal here"), _("for an editor without a window"), "terminal"));
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("The desktop's own"), NULL, "default"));
+		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, g_getenv("EDITOR"), "$EDITOR", "EDITOR"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("In a terminal here"), _("for an editor without a window"), "terminal"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("The desktop's own"), NULL, "default"));
 	ai_gui_kit_ask(kit, "panel-editor", _("Open with"), NULL, candidates, TRUE, NULL, on_editor, doc_full_path(doc_now(ai_gui_kit_state(kit))), g_free);
 }
 

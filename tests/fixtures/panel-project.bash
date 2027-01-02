@@ -134,6 +134,7 @@ cat > "${answers}/repos_ada_ferry_pulls_state_open_per_page_100" <<EOF
  {"number":39,"title":"Read the relay from the configuration","body":"","state":"open","html_url":"https://github.com/ada/ferry/pull/39",
   "head":{"ref":"relay-config","sha":"1111111111111111111111111111111111111111"},"user":{"login":"grace"},"base":{"ref":"main"},"draft":true}]
 EOF
+git diff main...retry-backoff > "${answers}/repos_ada_ferry_pulls_41.diff"
 cat > "${answers}/repos_ada_ferry_pulls_41" <<EOF
 {"number":41,"title":"Wait longer after each failure","body":"The wait doubles.","state":"open",
  "html_url":"https://github.com/ada/ferry/pull/41","head":{"ref":"retry-backoff","sha":"${head}"},${pull}}
@@ -188,6 +189,8 @@ case " $* " in
 esac
 [[ -n "${GH_STALL:-}" ]] && sleep "${GH_STALL}"
 name="${last//[^A-Za-z0-9]/_}"
+# A diff is asked for at the same address, with another type.
+[[ " $* " == *diff* && -e "${here}/answers/${name}.diff" ]] && name="${name}.diff"
 if [[ -e "${here}/answers/${name}" ]]
 then
 	cat -- "${here}/answers/${name}"

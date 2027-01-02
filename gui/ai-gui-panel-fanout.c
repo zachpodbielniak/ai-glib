@@ -309,7 +309,7 @@ choose_targets(Fanout *self)
 
 	if (minibuffer == NULL)
 		return;
-	ai_gui_kit_ask(self->kit, "panel-fanout", _("Models, TAB marks several"), NULL, ai_gui_agents_targets(self->kit), TRUE,
+	ai_gui_kit_ask(self->kit, "panel-fanout", _("Models, Ctrl+Space marks several"), NULL, ai_gui_agents_targets(self->kit), TRUE,
 	               _("Each one is a run of its own and is paid for or counted by itself"), on_targets, NULL, NULL);
 	ai_minibuffer_set_multiple(minibuffer, TRUE);
 }

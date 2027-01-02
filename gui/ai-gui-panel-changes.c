@@ -705,13 +705,13 @@ act_commit(AiGuiKit *kit, AiGuiRow *row)
 	}
 	order = order_new(repo);
 	order->all = ai_forge_status_get_n_staged(repo->status) == 0;
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Suggest a message"), _("worked out on this machine"), "local"));
-	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, _("Write it myself"), NULL, "self"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Suggest a message"), _("worked out on this machine"), "local"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, _("Write it myself"), NULL, "self"));
 	if (self->model != NULL)
 	{
 		g_autofree gchar *label = g_strdup_printf(_("Ask %s to write it"), self->model);
 
-		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PROMPT_ACTION, label,
+		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_ACTION, label,
 		                           _("sends it the changes, without secrets; may cost"), "model"));
 	}
 	ai_gui_kit_ask(kit, "panel-commit-how", _("Commit message"), NULL, candidates, TRUE, NULL, on_how_to_write, order, order_free);

@@ -478,7 +478,7 @@ ai_gui_chart_data_by_label(GList *summaries, AiUsageGroup group, const gchar *ki
 
 		if (item->total <= 0.0)
 			continue;
-		if (limit > 0 && self->labels->len + 1 >= limit && i + 1 < totals->len)
+		if (rest > 0.0 || (limit > 0 && self->labels->len + 1 >= limit && i + 1 < totals->len))
 		{
 			rest += item->total;
 			continue;

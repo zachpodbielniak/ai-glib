@@ -142,6 +142,9 @@ ai_gui_kit_new(AiGuiWindow *window, const AiGuiAct *acts, gpointer state, GDestr
 gpointer
 ai_gui_kit_state(AiGuiKit *self);
 
+const AiGuiAct *
+ai_gui_kit_get_acts(AiGuiKit *self);
+
 AiGuiWindow *
 ai_gui_kit_window(AiGuiKit *self);
 

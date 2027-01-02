@@ -120,6 +120,8 @@ do_order(gpointer input, GCancellable *cancellable, GError **error)
 			fine = ai_schedule_set_when(schedule, order->value, now, error);
 		else if (strcmp(order->what, "permission") == 0)
 			fine = ai_schedule_set_permission(schedule, order->value, error);
+		else if (strcmp(order->what, "allow-network") == 0 || strcmp(order->what, "resume-at-reset") == 0)
+			g_object_set(schedule, order->what, strcmp(order->value, "true") == 0, NULL);
 		else
 			g_object_set(schedule, order->what, order->value, NULL);
 	}
@@ -198,6 +200,14 @@ on_refresh(AiGuiKit *kit)
 	ai_gui_kit_load(kit, do_list, NULL, NULL, on_listed, listed_free);
 }
 
+/* AiSchedule:allow-network, in the words the library documents it with. */
+static const gchar *
+network_words(void)
+{
+	return _("A run that a webhook or a pull request starts has somebody else's text in it, which could tell it to send your files somewhere. "
+	         "It asks before it runs a command, fetches a page or reads outside its directory, unless you allow it.");
+}
+
 static void
 on_run_clicked(GtkButton *button, gpointer user_data)
 {
@@ -218,11 +228,17 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 	g_autofree gchar *prompt = NULL;
 	g_autofree gchar *details = ai_schedule_dup_details(schedule, g_get_real_time());
 	guint i, n = ai_schedule_get_n_runs(schedule);
+	gboolean network = FALSE, resume = FALSE;
 
-	g_object_get(schedule, "prompt", &prompt, NULL);
+	g_object_get(schedule, "prompt", &prompt, "allow-network", &network, "resume-at-reset", &resume, NULL);
 	gtk_widget_add_css_class(ai_gui_card_text(card, row->title, FALSE, FALSE), "heading");
 	ai_gui_card_text(card, prompt, FALSE, FALSE);
 	ai_gui_card_details(ai_gui_card_new(page, _("Details")), details);
+	card = ai_gui_card_new(page, _("When something stands in the way"));
+	ai_gui_card_fact(card, _("Text from outside starts a run"), network ? _("it keeps its permission mode") : _("it asks first"),
+	                 network ? AI_GUI_TONE_WARN : AI_GUI_TONE_NONE);
+	ai_gui_card_text(card, network_words(), FALSE, TRUE);
+	ai_gui_card_fact(card, _("A usage limit is reached"), resume ? _("it goes on by itself, once, when it is over") : _("it stops there"), AI_GUI_TONE_NONE);
 	if (n == 0)
 		return page;
 	card = ai_gui_card_new(page, _("Runs"));
@@ -299,6 +315,12 @@ on_value(AiGuiKit *kit, const gchar *value, gpointer data)
 	give(kit, _("Saving"), order_new(order->what, order->id, value));
 }
 
+static void
+on_value_true(AiGuiKit *kit, const gchar *verb, gpointer data)
+{
+	on_value(kit, "true", data);
+}
+
 static GList *
 modes(void)
 {
@@ -329,6 +351,19 @@ on_field(AiGuiKit *kit, const gchar *value, gpointer data)
 	else if (strcmp(value, "permission") == 0)
 		ai_gui_kit_ask(kit, "panel-schedule-permission", _("What may it do without asking"), NULL, modes(), TRUE,
 		               _("Nobody is there to ask: what is not allowed waits for you"), on_value, order_new("permission", id, NULL), order_free);
+	else if (strcmp(value, "allow-network") == 0 || strcmp(value, "resume-at-reset") == 0)
+	{
+		gboolean on = FALSE;
+		gboolean network = strcmp(value, "allow-network") == 0;
+
+		g_object_get(schedule, value, &on, NULL);
+		/* Switched off at once; switched on after it was read. */
+		if (on || !network)
+			give(kit, _("Saving"), order_new(value, id, on ? "false" : "true"));
+		else
+			ai_gui_kit_confirm(kit, _("Let text from outside use this schedule's permissions?"), network_words(), _("Allow it"), TRUE, on_value_true,
+			                   order_new(value, id, NULL), order_free);
+	}
 	else
 	{
 		g_object_get(schedule, value, &now, NULL);
@@ -344,7 +379,8 @@ act_edit(AiGuiKit *kit, AiGuiRow *row)
 {
 	static const struct { const gchar *label; const gchar *name; } fields[] = {
 		{ N_("What it asks"), "prompt" }, { N_("When"), "when" }, { N_("Name"), "name" }, { N_("What it may do"), "permission" },
-		{ N_("Folder"), "directory" }, { N_("Provider"), "provider" }, { N_("Model"), "model" }
+		{ N_("Folder"), "directory" }, { N_("Provider"), "provider" }, { N_("Model"), "model" },
+		{ N_("Commands and network for text from outside"), "allow-network" }, { N_("Go on when a usage limit is over"), "resume-at-reset" }
 	};
 	GList *candidates = NULL;
 	guint i;
@@ -355,6 +391,13 @@ act_edit(AiGuiKit *kit, AiGuiRow *row)
 
 		if (strcmp(fields[i].name, "when") == 0)
 			now = ai_schedule_dup_when(row->data);
+		else if (i >= G_N_ELEMENTS(fields) - 2)
+		{
+			gboolean on = FALSE;
+
+			g_object_get(row->data, fields[i].name, &on, NULL);
+			now = g_strdup(on ? _("on") : _("off"));
+		}
 		else
 			g_object_get(row->data, fields[i].name, &now, NULL);
 		candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_SETTING, _(fields[i].label), now, fields[i].name));

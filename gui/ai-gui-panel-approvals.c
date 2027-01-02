@@ -217,7 +217,7 @@ act_scope(AiGuiKit *kit, AiGuiRow *row)
 
 static const AiGuiAct ACTS[] = {
 	{ "x", N_("Take it back"), NULL, AI_GUI_ACT_PRIMARY, act_revoke, NULL },
-	{ "s", N_("This project or all"), "view-filter-symbolic", AI_GUI_ACT_PANEL, act_scope, NULL },
+	{ "s", N_("This project or all"), NULL, AI_GUI_ACT_PANEL, act_scope, NULL },
 	{ "C", N_("Forget all"), NULL, AI_GUI_ACT_PANEL | AI_GUI_ACT_DANGER, act_clear, NULL },
 	{ NULL, NULL, NULL, 0, NULL, NULL }
 };
