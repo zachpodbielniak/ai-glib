@@ -12,14 +12,19 @@
  *
  * Nobody is watching, which decides three things:
  *
- *  - A call that needs approval and a question the model asks park the
- *    thread. It says "needs you" in its record and on both dashboards and
- *    waits. Nothing here ever answers for the person.
+ *  - What the agent asks (AiInteraction) parks the turn. The whole request
+ *    goes into the thread, which says "needs you" in every list, and the
+ *    turn waits. Nothing here ever answers for the person.
+ *  - It does not wait for ever: after the thread's max-wait-us, or when
+ *    the process is told to end, the turn is cancelled and the thread
+ *    still needs you. An answer then starts a turn that goes on from
+ *    there, and a "yes" holds for that one request, asked again word for
+ *    word.
  *  - Every message has a step and a time bound, and a cost bound when one
- *    is set. Time spent parked is not counted.
- *  - The provider's permission settings are set from the thread's mode
- *    every time, so a saved default that skips permissions does not reach
- *    a thread that is supervised.
+ *    is set. Time spent waiting is not counted.
+ *  - The access mode is the thread's, set every time, so a saved default
+ *    that skips permissions does not reach a thread that is supervised. A
+ *    provider that cannot keep it is not run.
  *
  * The run has its own main context. The loop on it never touches a file:
  * a "pulse" on a worker, twice a second and one at a time, writes the
@@ -44,23 +49,26 @@
 #include "automation/ai-thread-runner.h"
 #include "convenience/ai-provider-factory.h"
 #include "convenience/ai-tool-executor.h"
+#include "core/ai-approval-store.h"
 #include "core/ai-cli-client.h"
 #include "core/ai-client.h"
 #include "core/ai-error.h"
 #include "core/ai-event-source.h"
+#include "core/ai-interaction-private.h"
+#include "core/ai-interactive.h"
 #include "core/ai-json-util.h"
-#include "core/ai-plan-policy.h"
+#include "core/ai-permission-mode.h"
 #include "core/ai-steerable.h"
 #include "harness/ai-work-session.h"
+#include "model/ai-attachment.h"
 #include "model/ai-message.h"
 #include "providers/ai-claude-code-client.h"
 #include "providers/ai-codex-cli-client.h"
-#include "providers/ai-grok-build-client.h"
 #include "view/ai-conversation.h"
+#include "view/ai-view-block.h"
 
 #define PULSE_MS        400
 #define CLAIM_WAIT_MS   5000
-#define HISTORY_MAX     (64 * 1024)
 #define HEARTBEAT_US    (4 * (gint64)G_USEC_PER_SEC)
 
 typedef enum
@@ -70,7 +78,8 @@ typedef enum
 	END_SIGNAL,
 	END_STEPS,
 	END_TIME,
-	END_COST
+	END_COST,
+	END_WAIT
 } EndReason;
 
 struct _AiThreadRunner
@@ -86,7 +95,10 @@ struct _AiThreadRunner
 	GMainLoop      *loop;
 	GSource        *timer;
 	AiConfig       *config;
+	AiThreadStore  *threads;
 	AiThreadRecord *record;
+	AiApprovalStore *approvals;
+	AiAttachmentStore *files;
 	GError         *error;
 	GCancellable   *outer;
 	gulong          outer_id;
@@ -103,22 +115,28 @@ struct _AiThreadRunner
 	EndReason       end;
 	gint64          tick_us;
 	gint64          turn_worked_us;
-	gint64          turn_cost;
+	gint64          turn_cost;       /* -1: nobody said */
+	gint64          turn_tokens[4];  /* input, output, cache read, cache write */
+	guint           turn_usages;
 	guint           turn_steps;
-	guint           turn_first;  /* messages there were before this turn */
+	guint           turn_first;      /* messages there were before this turn */
+	guint           turn_blocks;     /* transcript blocks already kept */
 	gboolean        after_result;
 	gchar          *steer_name;
 
-	/* A call or question waiting for the person, inside a live turn. */
-	GMainLoop      *parked;
-	gchar          *answer;
+	/* What the live turn asks, oldest first; the first is the one shown. */
+	GPtrArray      *open;
+	AiInteraction  *asking;          /* ask_user's own, which blocks */
+	gint64          waited_us;
+	JsonNode       *left;            /* what was asked when the turn was ended */
+	JsonNode       *granted;         /* said yes to after its turn was over */
 
-	/* What a finished CLI turn left unanswered. */
+	/* What the turn of a CLI that cannot ask left unanswered. */
 	gchar          *question;
 	gchar          *denied_tool;
 	gchar          *denied_input;
 	gchar          *once_rule;
-	GHashTable     *calls;       /* tool use id -> AiToolUse, this turn's */
+	GHashTable     *calls;           /* tool use id -> AiToolUse, this turn's */
 
 	/* Touched only by the pulse's worker, one at a time. */
 	GHashTable     *io_seen;
@@ -160,12 +178,17 @@ ai_thread_runner_finalize(GObject *object)
 	g_clear_object(&self->conversation);
 	g_clear_object(&self->given_provider);
 	g_clear_object(&self->record);
+	g_clear_object(&self->threads);
+	g_clear_object(&self->approvals);
+	g_clear_object(&self->files);
 	g_clear_object(&self->config);
 	g_clear_object(&self->turn);
 	g_clear_error(&self->error);
+	g_ptr_array_unref(self->open);
+	g_clear_pointer(&self->left, json_node_unref);
+	g_clear_pointer(&self->granted, json_node_unref);
 	g_free(self->conversation_key);
 	g_free(self->steer_name);
-	g_free(self->answer);
 	g_free(self->question);
 	g_free(self->denied_tool);
 	g_free(self->denied_input);
@@ -266,6 +289,7 @@ ai_thread_runner_init(AiThreadRunner *self)
 	g_queue_init(&self->prompts);
 	self->consumed = g_ptr_array_new_with_free_func(g_free);
 	self->io_seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->open = g_ptr_array_new_with_free_func(g_object_unref);
 	self->calls = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->io_lock = -1;
 }
@@ -285,6 +309,7 @@ ai_thread_runner_new(const gchar *store, const gchar *id)
 	g_return_val_if_fail(ai_automation_id_is_valid(id), NULL);
 	self = g_object_new(AI_TYPE_THREAD_RUNNER, NULL);
 	self->store = store != NULL ? g_strdup(store) : ai_thread_record_default_store();
+	self->threads = ai_thread_store_new(self->store);
 	self->id = g_strdup(id);
 	return self;
 }
@@ -302,7 +327,6 @@ touch(AiThreadRunner *self)
 typedef struct
 {
 	/* in */
-	AiThreadRecord *snapshot;    /* NULL when there is nothing to write */
 	GPtrArray      *consumed;
 	gchar          *directory;
 	gchar          *title;
@@ -320,12 +344,13 @@ typedef struct
 	GList          *items;
 	AiConfig       *config;
 	gchar          *new_work_session_id;
+	gchar          *new_project;
+	gchar          *new_branch;
 } Pulse;
 
 static void
 pulse_free(Pulse *p)
 {
-	g_clear_object(&p->snapshot);
 	g_clear_object(&p->config);
 	g_ptr_array_unref(p->consumed);
 	g_list_free_full(p->items, (GDestroyNotify)ai_thread_item_free);
@@ -337,6 +362,8 @@ pulse_free(Pulse *p)
 	g_free(p->work_session_id);
 	g_free(p->activity);
 	g_free(p->new_work_session_id);
+	g_free(p->new_project);
+	g_free(p->new_branch);
 	g_free(p);
 }
 
@@ -371,6 +398,8 @@ pulse_work_session(AiThreadRunner *self, Pulse *p)
 			self->io_work = ai_work_session_new(p->directory);
 
 		p->new_work_session_id = g_strdup(ai_work_session_get_id(self->io_work));
+		p->new_project = g_strdup(ai_work_session_get_field(self->io_work, "project"));
+		p->new_branch = g_strdup(ai_work_session_get_field(self->io_work, "branch"));
 		lock = g_strdup_printf("%s/%s.lock", registry, p->new_work_session_id);
 
 		if (g_mkdir_with_parents(registry, 0700) == 0)
@@ -410,24 +439,17 @@ pulse_work_session(AiThreadRunner *self, Pulse *p)
 static void
 pulse_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
 {
-	AiThreadRunner   *self = source;
-	Pulse            *p = data;
-	g_autoptr(GError) error = NULL;
-	GList            *l;
-	guint             i;
+	AiThreadRunner *self = source;
+	Pulse          *p = data;
+	GList          *l;
+	guint           i;
 
 	(void)cancellable;
 
 	if (p->need_config)
 		p->config = ai_config_new();
 
-	/* The record before the inbox: see the top of the file. */
-	if (p->snapshot != NULL && !ai_thread_record_save(p->snapshot, self->store, &error))
-	{
-		g_task_return_error(task, g_steal_pointer(&error));
-		return;
-	}
-
+	/* The record is saved by now: see pulse(). */
 	for (i = 0; i < p->consumed->len; i++)
 	{
 		ai_thread_drop_item(self->store, self->id, g_ptr_array_index(p->consumed, i));
@@ -448,18 +470,8 @@ pulse_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancella
 }
 
 /* ----------------------------------------------------------------
- * Permissions. The one place a mode becomes provider settings, until
- * AiPermissionMode does it for every caller.
+ * Access
  * ---------------------------------------------------------------- */
-
-static void
-set_if_present(GObject *provider, const gchar *name, const gchar *value)
-{
-	GParamSpec *pspec = g_object_class_find_property(G_OBJECT_GET_CLASS(provider), name);
-
-	if (pspec != NULL && G_PARAM_SPEC_VALUE_TYPE(pspec) == G_TYPE_STRING)
-		g_object_set(provider, name, value, NULL);
-}
 
 static gboolean
 has_property(GObject *provider, const gchar *name)
@@ -467,49 +479,82 @@ has_property(GObject *provider, const gchar *name)
 	return g_object_class_find_property(G_OBJECT_GET_CLASS(provider), name) != NULL;
 }
 
-/*
- * A provider that cannot express a mode gets the next stricter one. An
- * unattended run may turn out tighter than asked, never looser.
- */
-static void
-apply_permission(AiThreadRunner *self, GObject *provider, const gchar *mode)
+/* How much a mode allows. DEFAULT is the provider's own idea: anything. */
+static guint
+looseness(AiPermissionMode mode)
 {
-	gboolean full = g_strcmp0(mode, "full-access") == 0;
-	gboolean edits = g_strcmp0(mode, "accept-edits") == 0 || g_strcmp0(mode, "auto") == 0;
-
-	if (!AI_IS_CLI_CLIENT(provider))
-		return;
-
-	if (has_property(provider, "skip-permissions"))
-		g_object_set(provider, "skip-permissions", full, NULL);
-
-	if (AI_IS_CODEX_CLI_CLIENT(provider))
+	switch (mode)
 	{
-		set_if_present(provider, "sandbox", full ? NULL : edits ? "workspace-write" : "read-only");
-		return;
+	case AI_PERMISSION_MODE_PLAN:
+		return 0;
+	case AI_PERMISSION_MODE_SUPERVISED:
+		return 1;
+	case AI_PERMISSION_MODE_ACCEPT_EDITS:
+		return 2;
+	case AI_PERMISSION_MODE_AUTO:
+		return 3;
+	case AI_PERMISSION_MODE_FULL_ACCESS:
+		return 4;
+	case AI_PERMISSION_MODE_DEFAULT:
+	default:
+		return 5;
 	}
-
-	/* Named even when supervised: the CLI's own settings file may hold a
-	 * looser default, and leaving the flag out would use it. */
-	set_if_present(provider, "permission-mode", full ? NULL
-		: g_strcmp0(mode, "auto") == 0 ? "auto" : edits ? "acceptEdits"
-		: AI_IS_GROK_BUILD_CLIENT(provider) ? "default" : "manual");
-
-	if (edits && !has_property(provider, "permission-mode"))
-		g_debug("thread %s: %s has no mode for edits alone; it stays supervised", self->id,
-		        G_OBJECT_TYPE_NAME(provider));
 }
 
-/* What the person has allowed, as the CLI's own allow-list. */
+/*
+ * The thread's mode, or a stricter one and why. A provider that can keep
+ * neither is refused: nobody is watching what it does.
+ */
+static gboolean
+apply_access(AiThreadRunner *self, GObject *provider, GError **error)
+{
+	g_autofree gchar *word = NULL;
+	g_autofree gchar *reason = NULL;
+	AiPermissionMode  wanted = AI_PERMISSION_MODE_SUPERVISED;
+	AiPermissionMode  now;
+
+	g_object_get(self->record, "permission", &word, NULL);
+	ai_permission_mode_from_string(word, &wanted);
+
+	/* Only this transport of codex has a way to ask. */
+	if (AI_IS_CODEX_CLI_CLIENT(provider) && wanted != AI_PERMISSION_MODE_FULL_ACCESS)
+		g_object_set(provider, "transport", "app-server", NULL);
+
+	now = ai_conversation_set_access_mode(self->conversation, wanted, &reason);
+
+	if (looseness(now) > looseness(wanted))
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_NOT_SUPPORTED, "It cannot be kept to %s, so it was not run. %s", word,
+		            reason != NULL ? reason : "");
+		return FALSE;
+	}
+
+	g_object_set(self->record, "permission-note", now != wanted ? reason : NULL, NULL);
+	return TRUE;
+}
+
+/* Whether what this provider was refused has to be read from its results. */
+static gboolean
+cannot_ask(AiThreadRunner *self, AiInteractionKind kind)
+{
+	GObject *provider = ai_conversation_get_provider(self->conversation);
+
+	return AI_IS_CLI_CLIENT(provider) &&
+	       !(AI_IS_INTERACTIVE(provider) && ai_interactive_can_ask(AI_INTERACTIVE(provider), kind));
+}
+
+/* For a CLI that cannot ask: what the person allowed, as its own list. */
 static void
 apply_allowed(AiThreadRunner *self, GObject *provider)
 {
-	g_auto(GStrv)     allowed = ai_thread_record_dup_allowed_tools(self->record);
+	g_auto(GStrv)     allowed = NULL;
 	g_autofree gchar *list = NULL;
 
-	if (!AI_IS_CLI_CLIENT(provider) || !has_property(provider, "allowed-tools"))
+	if (!AI_IS_CLI_CLIENT(provider) || !has_property(provider, "allowed-tools") ||
+	    !cannot_ask(self, AI_INTERACTION_PERMISSION))
 		return;
 
+	allowed = ai_thread_record_dup_allowed_tools(self->record);
 	list = g_strjoinv(",", allowed);
 
 	if (self->once_rule != NULL)
@@ -521,7 +566,7 @@ apply_allowed(AiThreadRunner *self, GObject *provider)
 		g_clear_pointer(&self->once_rule, g_free);
 	}
 
-	set_if_present(provider, "allowed-tools", list[0] != '\0' ? list : NULL);
+	g_object_set(provider, "allowed-tools", list[0] != '\0' ? list : NULL, NULL);
 }
 
 /*
@@ -560,7 +605,6 @@ describe_call(const gchar *tool, const gchar *input_json)
 	g_autoptr(JsonParser) parser = json_parser_new();
 	JsonObject           *input = NULL;
 	const gchar          *what = NULL;
-	g_autofree gchar     *line = NULL;
 	guint                 i;
 
 	if (input_json != NULL && json_parser_load_from_data(parser, input_json, -1, NULL))
@@ -569,12 +613,15 @@ describe_call(const gchar *tool, const gchar *input_json)
 	for (i = 0; what == NULL && MEMBERS[i] != NULL; i++)
 		what = ai_json_get_string(input, MEMBERS[i], NULL);
 
-	line = ai_automation_clean_line(what != NULL ? what : input_json, 200);
-	return g_strdup_printf("It wants to use %s%s%s", tool, line[0] != '\0' ? ": " : "", line);
+	if (what == NULL)
+		what = input_json;
+
+	/* Whole: somebody decides on it. */
+	return g_strdup_printf("It wants to use %s%s%s", tool, what != NULL ? ": " : "", what != NULL ? what : "");
 }
 
 /* ----------------------------------------------------------------
- * Parking
+ * Asking the person, inside a live turn
  * ---------------------------------------------------------------- */
 
 static void
@@ -583,42 +630,88 @@ close_turn(AiThreadRunner *self, EndReason reason)
 	if (self->end == END_NONE)
 		self->end = reason;
 
+	/* It still needs an answer, and can have one when this process is
+	 * gone. Cancelling takes the question away, so keep it first. */
+	if ((self->end == END_WAIT || self->end == END_SIGNAL) && self->left == NULL && self->open->len > 0)
+		self->left = ai_thread_request_to_json(g_ptr_array_index(self->open, 0));
+
 	if (self->turn != NULL)
 		g_cancellable_cancel(self->turn);
 
-	if (self->parked != NULL)
-		g_main_loop_quit(self->parked);
+	if (self->asking != NULL)
+		ai_interaction_withdraw_internal(self->asking);
 }
 
-/*
- * Wait for the person inside a live turn. The loop is nested on this
- * run's own context, which is the thread default here, so the pulse that
- * brings the answer keeps running. Returns NULL when the turn is stopped
- * instead of answered.
- */
-static gchar *
-park(AiThreadRunner *self, const gchar *kind, const gchar *text, const gchar *tool, const gchar *input)
+/* The oldest thing asked is the one in the record. */
+static void
+show_open(AiThreadRunner *self)
 {
-	gchar *answer;
+	if (self->open->len > 0)
+		ai_thread_record_set_request(self->record, g_ptr_array_index(self->open, 0), g_get_real_time());
+	else
+		ai_thread_record_set_state(self->record, AI_THREAD_STATE_WORKING, NULL, g_get_real_time());
 
-	if (self->end != END_NONE || self->parked != NULL)
-		return NULL;
-
-	ai_thread_record_set_waiting(self->record, kind, text, tool, input, g_get_real_time());
 	touch(self);
 	pulse(self);
-	self->parked = g_main_loop_new(self->context, FALSE);
-	g_main_loop_run(self->parked);
-	g_clear_pointer(&self->parked, g_main_loop_unref);
-	answer = g_steal_pointer(&self->answer);
+}
 
-	if (answer != NULL)
-		ai_thread_record_set_state(self->record, AI_THREAD_STATE_WORKING, NULL, g_get_real_time());
+/* Answered, or taken back by whoever asked. */
+static void
+on_resolved(AiInteraction *interaction, gpointer user_data)
+{
+	AiThreadRunner *self = user_data;
+
+	g_signal_handlers_disconnect_by_func(interaction, on_resolved, self);
+
+	if (!g_ptr_array_remove(self->open, interaction))
+		return;
 
 	/* The wait was the person's time, not the thread's. */
 	self->tick_us = g_get_monotonic_time();
-	touch(self);
-	return answer;
+	self->waited_us = 0;
+
+	if (self->end == END_NONE)
+		show_open(self);
+}
+
+/*
+ * The agent asks. TRUE takes it: the turn waits, and this process goes on
+ * turning its loop, where the answer comes in.
+ */
+static gboolean
+on_interaction(AiInteractive *source, AiInteraction *interaction, gpointer user_data)
+{
+	AiThreadRunner *self = user_data;
+
+	(void)source;
+
+	if (self->end != END_NONE)
+		return FALSE;
+
+	/* The very thing that was said yes to, after its turn was over. */
+	if (self->granted != NULL)
+	{
+		g_autoptr(JsonNode) asked = ai_thread_request_to_json(interaction);
+
+		if (ai_thread_request_same(json_node_get_object(self->granted), json_node_get_object(asked)) &&
+		    ai_interaction_has_option(interaction, AI_INTERACTION_CHOICE_ALLOW_ONCE))
+		{
+			g_clear_pointer(&self->granted, json_node_unref);
+			ai_interaction_allow(interaction, AI_INTERACTION_CHOICE_ALLOW_ONCE, NULL);
+			return TRUE;
+		}
+	}
+
+	g_ptr_array_add(self->open, g_object_ref(interaction));
+	g_signal_connect(interaction, "resolved", G_CALLBACK(on_resolved), self);
+
+	if (self->open->len == 1)
+	{
+		self->waited_us = 0;
+		show_open(self);
+	}
+
+	return TRUE;
 }
 
 static gchar *
@@ -639,72 +732,27 @@ queue_own_prompt(AiThreadRunner *self, const gchar *text)
 	g_queue_push_head(&self->prompts, item);
 }
 
-/* A tool this process is about to run for an HTTP provider. */
+/* Asking a person is not something to ask a person about. The rest is for
+ * the access mode, which puts it to on_interaction(). */
 static gint
 on_approval(AiConversation *conversation, AiToolUse *tool_use, gpointer user_data)
 {
-	AiThreadRunner   *self = user_data;
-	const gchar      *name = ai_tool_use_get_name(tool_use);
-	g_auto(GStrv)     allowed = ai_thread_record_dup_allowed_tools(self->record);
-	g_autofree gchar *mode = NULL;
-	g_autofree gchar *input = NULL;
-	g_autofree gchar *text = NULL;
-	g_autofree gchar *exact = NULL;
-	g_autofree gchar *answer = NULL;
-
 	(void)conversation;
-	g_object_get(self->record, "permission", &mode, NULL);
-
-	if (ai_plan_tool_is_read_only(name) || g_strcmp0(name, "todo_write") == 0 ||
-	    g_strcmp0(name, "ask_user") == 0 || g_strcmp0(mode, "full-access") == 0)
-		return AI_TOOL_APPROVAL_ALLOW;
-
-	if ((g_strcmp0(mode, "accept-edits") == 0 || g_strcmp0(mode, "auto") == 0) &&
-	    (g_strcmp0(name, "write") == 0 || g_strcmp0(name, "edit") == 0 || g_strcmp0(name, "multi_edit") == 0))
-		return AI_TOOL_APPROVAL_ALLOW;
-
-	input = input_text(tool_use);
-	exact = g_strdup_printf("%s %s", name, input != NULL ? input : "");
-
-	/* Said yes to this exact call, in a turn that did not live to run it. */
-	if (g_strcmp0(self->once_rule, exact) == 0)
-	{
-		g_clear_pointer(&self->once_rule, g_free);
-		return AI_TOOL_APPROVAL_ALLOW;
-	}
-
-	if (g_strv_contains((const gchar *const *)allowed, name))
-		return AI_TOOL_APPROVAL_ALLOW;
-
-	text = describe_call(name, input);
-	answer = park(self, "approval", text, name, input);
-
-	if (answer == NULL)
-		return AI_TOOL_APPROVAL_DENY_ALL;
-
-	if (g_ascii_strcasecmp(answer, "allow") == 0)
-		return AI_TOOL_APPROVAL_ALLOW;
-
-	if (g_ascii_strcasecmp(answer, "always") == 0)
-	{
-		ai_thread_record_allow_tool(self->record, name);
-		return AI_TOOL_APPROVAL_ALLOW;
-	}
-
-	/* Anything else is a no, and words are what to do instead. */
-	if (g_ascii_strcasecmp(answer, "deny") != 0)
-		queue_own_prompt(self, answer);
-
-	return AI_TOOL_APPROVAL_DENY;
+	(void)user_data;
+	return g_strcmp0(ai_tool_use_get_name(tool_use), "ask_user") == 0 ? AI_TOOL_APPROVAL_ALLOW : AI_TOOL_APPROVAL_DEFAULT;
 }
 
-/* The model asking, where this process runs its tools. */
+/*
+ * The model asking, where this process runs its tools. A tool returns its
+ * result, so this turns the run's own loop until there is an answer.
+ */
 static gchar *
 on_ask_user(AiToolUse *tool_use, GCancellable *cancellable, GError **error, gpointer user_data)
 {
-	AiThreadRunner   *self = user_data;
-	g_autofree gchar *question = g_strdup(ai_tool_use_get_input_string(tool_use, "question"));
-	gchar            *answer;
+	AiThreadRunner           *self = user_data;
+	const gchar              *question = ai_tool_use_get_input_string(tool_use, "question");
+	g_autoptr(AiInteraction)  interaction = NULL;
+	const gchar *const       *answer;
 
 	(void)cancellable;
 
@@ -714,19 +762,44 @@ on_ask_user(AiToolUse *tool_use, GCancellable *cancellable, GError **error, gpoi
 		return NULL;
 	}
 
-	answer = park(self, "question", question, NULL, NULL);
+	interaction = ai_interaction_new_internal(AI_INTERACTION_QUESTION);
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE, "The model asks");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_SOURCE, "local");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL, "ask_user");
+	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL_USE_ID, ai_tool_use_get_id(tool_use));
+	ai_interaction_add_question_internal(interaction, NULL, NULL, question, FALSE, TRUE, FALSE);
 
-	if (answer == NULL)
+	if (self->asking == NULL && on_interaction(NULL, interaction, self))
+	{
+		self->asking = interaction;
+
+		while (ai_interaction_get_state(interaction) == AI_INTERACTION_PENDING)
+			g_main_context_iteration(self->context, TRUE);
+
+		self->asking = NULL;
+	}
+
+	if (ai_interaction_get_state(interaction) != AI_INTERACTION_ANSWERED)
+	{
 		g_set_error_literal(error, AI_ERROR, AI_ERROR_CANCELLED, "stopped before anybody answered");
+		return NULL;
+	}
 
-	return answer;
+	answer = ai_interaction_answer_internal(interaction, 0);
+
+	if (answer == NULL || answer[0] == NULL)
+		return g_strdup_printf("They declined to answer.%s%s", ai_interaction_get_feedback(interaction) != NULL ? " " : "",
+		                       ai_interaction_get_feedback(interaction) != NULL ? ai_interaction_get_feedback(interaction) : "");
+
+	return g_strdup(answer[0]);
 }
 
 /* ----------------------------------------------------------------
  * A turn
  * ---------------------------------------------------------------- */
 
-/* A CLI runs its own tools, so what it was refused is read from results. */
+/* For a CLI that cannot ask: it runs its own tools, so what it was refused
+ * is read from their results, in Claude Code's words. */
 static void
 note_cli_result(AiThreadRunner *self, AiEvent *event)
 {
@@ -739,7 +812,8 @@ note_cli_result(AiThreadRunner *self, AiEvent *event)
 	if (use == NULL && id != NULL)
 		use = g_hash_table_lookup(self->calls, id);
 
-	if (use == NULL || content == NULL || !ai_tool_result_get_is_error(result))
+	if (use == NULL || content == NULL || !ai_tool_result_get_is_error(result) ||
+	    !cannot_ask(self, AI_INTERACTION_PERMISSION))
 		return;
 
 	/* Claude Code 2.1, print mode: "Claude requested permissions to
@@ -765,7 +839,8 @@ note_cli_question(AiThreadRunner *self, AiToolUse *use)
 	GString     *text;
 	guint        i;
 
-	if (g_strcmp0(name, "AskUserQuestion") != 0 && g_strcmp0(name, "ask_user_question") != 0)
+	if ((g_strcmp0(name, "AskUserQuestion") != 0 && g_strcmp0(name, "ask_user_question") != 0) ||
+	    !cannot_ask(self, AI_INTERACTION_QUESTION))
 		return;
 
 	input = node != NULL && JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
@@ -794,6 +869,19 @@ note_cli_question(AiThreadRunner *self, AiToolUse *use)
 	}
 
 	g_string_free(text, TRUE);
+}
+
+static void
+note_usage(AiThreadRunner *self, AiUsage *usage)
+{
+	if (usage == NULL)
+		return;
+
+	self->turn_usages++;
+	self->turn_tokens[0] += MAX(ai_usage_get_input_tokens(usage), 0);
+	self->turn_tokens[1] += MAX(ai_usage_get_output_tokens(usage), 0);
+	self->turn_tokens[2] += MAX(ai_usage_get_cache_read_tokens(usage), 0);
+	self->turn_tokens[3] += MAX(ai_usage_get_cache_write_tokens(usage), 0);
 }
 
 static void
@@ -836,8 +924,10 @@ on_event(AiEventSource *source, AiEvent *event, gpointer user_data)
 		break;
 
 	case AI_EVENT_USAGE:
-		if (ai_event_get_cost_micros(event) > 0)
-			self->turn_cost += ai_event_get_cost_micros(event);
+		note_usage(self, ai_event_get_usage(event));
+
+		if (ai_event_get_cost_micros(event) >= 0)
+			self->turn_cost = MAX(self->turn_cost, 0) + ai_event_get_cost_micros(event);
 
 		g_object_get(self->record, "max-cost-micros", &limit, NULL);
 
@@ -853,34 +943,47 @@ on_event(AiEventSource *source, AiEvent *event, gpointer user_data)
 static GObject *
 make_provider(AiThreadRunner *self, GError **error)
 {
-	g_autofree gchar *name = NULL;
-	g_autofree gchar *model = NULL;
-	g_autofree gchar *chosen = NULL;
-	AiProviderType    type;
-	GObject          *provider;
+	AiThread          *thread = ai_thread_record_get_thread(self->record);
+	const gchar       *account = ai_thread_get_field(thread, "account");
+	g_autofree gchar  *name = NULL;
+	g_autofree gchar  *model = NULL;
+	g_autofree gchar  *chosen_name = NULL;
+	g_autofree gchar  *chosen_model = NULL;
+	g_autoptr(GObject) provider = NULL;
 
 	if (self->given_provider != NULL)
 		return g_object_ref(self->given_provider);
 
 	g_object_get(self->record, "provider", &name, "model", &model, NULL);
 
-	if (!ai_provider_factory_resolve_defaults(self->config, "ai", name, model, &type, &chosen, error))
+	if (!ai_provider_factory_resolve_name(self->config, "ai", name, model, &chosen_name, &chosen_model, error))
 		return NULL;
 
-	provider = ai_provider_factory_new(type, self->config, error);
+	provider = ai_provider_factory_new_with_model(chosen_name, chosen_model, ai_thread_get_field(thread, "effort"),
+	                                              self->config, error);
 
 	if (provider == NULL)
 		return NULL;
 
-	if (chosen != NULL && AI_IS_CLI_CLIENT(provider))
-		ai_cli_client_set_model(AI_CLI_CLIENT(provider), chosen);
-	else if (chosen != NULL && AI_IS_CLIENT(provider))
-		ai_client_set_model(AI_CLIENT(provider), chosen);
+	/* A thread from a window may be on another account, and its session is
+	 * only there. */
+	if (account != NULL && AI_IS_CLI_CLIENT(provider) &&
+	    !ai_cli_client_set_config_dir(AI_CLI_CLIENT(provider), account, error))
+		return NULL;
 
 	/* Written down, so the thread stays on what it started with when the
 	 * saved default changes. */
-	g_object_set(self->record, "provider", ai_provider_type_to_string(type), "model", chosen, NULL);
-	return provider;
+	g_object_set(self->record, "provider", chosen_name, "model", chosen_model, NULL);
+	return g_steal_pointer(&provider);
+}
+
+/* What was said before this process, so the conversation goes on from it. */
+static gboolean
+seed_conversation(AiThreadRunner *self, GError **error)
+{
+	g_autolist(AiMessage) history = ai_thread_record_list_history(self->record);
+
+	return history == NULL || ai_conversation_set_messages(self->conversation, history, error);
 }
 
 /*
@@ -894,17 +997,18 @@ prepare_conversation(AiThreadRunner *self, GError **error)
 	g_autofree gchar   *model = NULL;
 	g_autofree gchar   *mode = NULL;
 	g_autofree gchar   *directory = NULL;
+	g_autofree gchar   *project = NULL;
 	g_autofree gchar   *session_id = NULL;
+	g_autofree gchar   *work_id = NULL;
 	g_autofree gchar   *key = NULL;
-	g_autofree gchar   *history = NULL;
 	g_autoptr(GObject)  provider = NULL;
 	AiToolExecutor     *executor;
 	gint64              max_turns;
 	gint64              max_cost;
 
 	g_object_get(self->record, "provider", &provider_name, "model", &model, "permission", &mode,
-	             "directory", &directory, "session-id", &session_id, "max-turns", &max_turns,
-	             "max-cost-micros", &max_cost, NULL);
+	             "directory", &directory, "project", &project, "session-id", &session_id,
+	             "work-session-id", &work_id, "max-turns", &max_turns, "max-cost-micros", &max_cost, NULL);
 	key = g_strjoin("\n", provider_name != NULL ? provider_name : "", model != NULL ? model : "", mode, NULL);
 
 	if (self->conversation != NULL && g_strcmp0(key, self->conversation_key) == 0)
@@ -930,13 +1034,23 @@ prepare_conversation(AiThreadRunner *self, GError **error)
 	g_free(self->conversation_key);
 	self->conversation_key = g_steal_pointer(&key);
 	ai_conversation_set_working_directory(self->conversation, directory);
-	apply_permission(self, provider, mode);
-	apply_allowed(self, provider);
+
+	/* Before the first turn: whether anybody can answer is read then. */
+	g_signal_connect_object(self->conversation, "interaction", G_CALLBACK(on_interaction), self, G_CONNECT_DEFAULT);
+
+	if (self->approvals == NULL)
+		self->approvals = ai_approval_store_new(NULL);
+
+	ai_conversation_set_approval_store(self->conversation, self->approvals, project);
 
 	if (AI_IS_CLI_CLIENT(provider))
 	{
 		ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(provider), 0);
 		ai_cli_client_set_session_id(AI_CLI_CLIENT(provider), session_id);
+
+		/* What AiDevServers finds a session's programs by. */
+		if (work_id != NULL)
+			ai_cli_client_set_env(AI_CLI_CLIENT(provider), "AI_GLIB_SESSION", work_id);
 
 		if (has_property(provider, "steerable"))
 			g_object_set(provider, "steerable", TRUE, NULL);
@@ -956,6 +1070,11 @@ prepare_conversation(AiThreadRunner *self, GError **error)
 			"Ask the person who started this thread a question and wait for the answer. "
 			"They may take hours. Use it only for a decision you cannot make yourself.");
 
+		/* The executor's commands inherit from this process, which in
+		 * `ai thread run-detached` is the thread's alone. */
+		if (work_id != NULL && self->handle_signals)
+			g_setenv("AI_GLIB_SESSION", work_id, TRUE);
+
 		ai_tool_add_parameter(ask, "question", "string", "The question, complete in itself", TRUE);
 		ai_conversation_set_local_tools(self->conversation, TRUE);
 		executor = ai_conversation_get_executor(self->conversation);
@@ -965,42 +1084,55 @@ prepare_conversation(AiThreadRunner *self, GError **error)
 		                        G_CONNECT_DEFAULT);
 	}
 
-	if (g_strcmp0(mode, "plan") == 0 && !ai_conversation_set_plan_mode(self->conversation, TRUE, error))
+	if (!apply_access(self, provider, error) || !seed_conversation(self, error))
 	{
 		g_clear_object(&self->conversation);
 		return FALSE;
 	}
 
-	/* Nothing else remembers what was said before this process. */
-	if (!AI_IS_CLI_CLIENT(provider) || session_id == NULL)
-	{
-		history = ai_thread_record_dup_history(self->record, HISTORY_MAX);
-		ai_conversation_set_system_prompt(self->conversation, history);
-	}
-
+	apply_allowed(self, provider);
 	return TRUE;
 }
 
-static gchar *
-last_reply(AiConversation *conversation, guint after)
+/*
+ * The finished blocks of the turn, into the thread. Without @all only
+ * those that will not change any more, so that a list shows how far it is
+ * and a process that dies leaves what it did.
+ */
+static void
+keep_blocks(AiThreadRunner *self, gboolean all)
 {
-	GList *l = g_list_last(ai_conversation_get_messages(conversation));
-	guint  n = g_list_length(ai_conversation_get_messages(conversation));
+	GListModel *transcript;
+	guint       n;
 
-	for (; l != NULL && n > after; l = l->prev, n--)
+	if (self->conversation == NULL)
+		return;
+
+	transcript = G_LIST_MODEL(ai_conversation_get_transcript(self->conversation));
+	n = g_list_model_get_n_items(transcript);
+
+	for (; self->turn_blocks < n; self->turn_blocks++)
 	{
-		g_autofree gchar *text = NULL;
+		g_autoptr(AiViewBlock) block = g_list_model_get_item(transcript, self->turn_blocks);
+		AiViewBlockKind        kind = ai_view_block_get_kind(block);
 
-		if (ai_message_get_role(l->data) != AI_ROLE_ASSISTANT)
-			continue;
+		if (!all && (!ai_view_block_get_complete(block) || kind == AI_VIEW_BLOCK_TODO || kind == AI_VIEW_BLOCK_AGENT ||
+		             kind == AI_VIEW_BLOCK_PLAN))
+			return;
 
-		text = ai_message_get_text(l->data);
-
-		if (text != NULL && text[0] != '\0')
-			return g_steal_pointer(&text);
+		ai_thread_append_block(ai_thread_record_get_thread(self->record), block, g_get_real_time());
+		touch(self);
 	}
+}
 
-	return NULL;
+/* What the turn added to the history, after the message that began it. */
+static void
+keep_messages(AiThreadRunner *self)
+{
+	GList *l = g_list_nth(ai_conversation_get_messages(self->conversation), self->turn_first + 1);
+
+	for (; l != NULL; l = l->next)
+		ai_thread_append_message(ai_thread_record_get_thread(self->record), l->data, g_get_real_time());
 }
 
 /*
@@ -1030,7 +1162,6 @@ static void
 finish_turn(AiThreadRunner *self, const GError *error)
 {
 	GObject          *provider = ai_conversation_get_provider(self->conversation);
-	g_autofree gchar *reply = NULL;
 	g_autofree gchar *detail = NULL;
 	AiThreadState     state = AI_THREAD_STATE_DONE;
 	gint64            now = g_get_real_time();
@@ -1038,10 +1169,22 @@ finish_turn(AiThreadRunner *self, const GError *error)
 
 	g_clear_object(&self->turn);
 	note_session_cost(self, provider);
-	reply = last_reply(self->conversation, self->turn_first);
+	keep_messages(self);
+	keep_blocks(self, TRUE);
 	g_object_get(self->record, "steps", &steps, "worked-us", &worked, "cost-micros", &cost, NULL);
 	g_object_set(self->record, "steps", steps + self->turn_steps, "worked-us", worked + self->turn_worked_us,
-	             "cost-micros", cost + self->turn_cost, NULL);
+	             "cost-micros", cost + MAX(self->turn_cost, 0), NULL);
+
+	if (self->turn_usages > 0 || self->turn_cost >= 0)
+	{
+		g_autoptr(AiUsage) usage = ai_usage_new((gint)MIN(self->turn_tokens[0], G_MAXINT),
+		                                        (gint)MIN(self->turn_tokens[1], G_MAXINT));
+
+		ai_usage_set_cache_tokens(usage, (gint)MIN(self->turn_tokens[2], G_MAXINT),
+		                          (gint)MIN(self->turn_tokens[3], G_MAXINT));
+		ai_thread_add_usage(ai_thread_record_get_thread(self->record), self->turn_usages > 0 ? usage : NULL,
+		                    self->turn_cost);
+	}
 
 	if (AI_IS_CLI_CLIENT(provider))
 	{
@@ -1051,9 +1194,6 @@ finish_turn(AiThreadRunner *self, const GError *error)
 			g_object_set(self->record, "session-id", session, NULL);
 	}
 
-	if (error == NULL && reply != NULL)
-		ai_thread_record_add_message(self->record, "assistant", reply, now);
-
 	switch (self->end)
 	{
 	case END_STOPPED:
@@ -1062,6 +1202,9 @@ finish_turn(AiThreadRunner *self, const GError *error)
 	case END_SIGNAL:
 		state = AI_THREAD_STATE_STOPPED;
 		detail = g_strdup("its process was told to end");
+		break;
+	case END_WAIT:
+		state = AI_THREAD_STATE_STOPPED;
 		break;
 	case END_STEPS:
 		state = AI_THREAD_STATE_FAILED;
@@ -1087,7 +1230,10 @@ finish_turn(AiThreadRunner *self, const GError *error)
 		break;
 	}
 
-	if (state == AI_THREAD_STATE_DONE && self->question != NULL)
+	/* Cancelled, not answered: it asks again when somebody has. */
+	if (self->left != NULL && (self->end == END_WAIT || self->end == END_SIGNAL))
+		ai_thread_record_set_request_json(self->record, self->left, now);
+	else if (state == AI_THREAD_STATE_DONE && self->question != NULL)
 		ai_thread_record_set_waiting(self->record, "question", self->question, NULL, NULL, now);
 	else if (state == AI_THREAD_STATE_DONE && self->denied_tool != NULL)
 	{
@@ -1098,6 +1244,8 @@ finish_turn(AiThreadRunner *self, const GError *error)
 	else
 		ai_thread_record_set_state(self->record, state, detail, now);
 
+	g_clear_pointer(&self->left, json_node_unref);
+	g_clear_pointer(&self->granted, json_node_unref);
 	g_clear_pointer(&self->question, g_free);
 	g_clear_pointer(&self->denied_tool, g_free);
 	g_clear_pointer(&self->denied_input, g_free);
@@ -1116,7 +1264,7 @@ on_turn_done(GObject *source, GAsyncResult *result, gpointer user_data)
 	g_autoptr(AiThreadRunner) self = user_data;
 	g_autoptr(GError)         error = NULL;
 
-	ai_conversation_send_full_finish(AI_CONVERSATION(source), result, &error);
+	ai_conversation_send_blocks_finish(AI_CONVERSATION(source), result, &error);
 	finish_turn(self, error);
 }
 
@@ -1129,18 +1277,75 @@ take_item(AiThreadRunner *self, AiThreadItem *item)
 	ai_thread_item_free(item);
 }
 
+/* The turn did not begin: say why, and go on with what else there is. */
+static void
+fail_turn(AiThreadRunner *self, const GError *error)
+{
+	g_clear_object(&self->turn);
+	ai_thread_record_set_state(self->record, AI_THREAD_STATE_FAILED, error->message, g_get_real_time());
+	g_clear_pointer(&self->granted, json_node_unref);
+	touch(self);
+	advance(self);
+}
+
+typedef struct
+{
+	AiThreadRunner *runner;
+	gchar          *text;
+} Sending;
+
+static void
+send_turn(AiThreadRunner *self, const gchar *text, GList *blocks)
+{
+	ai_conversation_send_blocks_async(self->conversation, text, text, blocks, self->turn, on_turn_done,
+	                                  g_object_ref(self));
+}
+
+/* The files are read and copied; now the message can go. */
+static void
+on_files_ready(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	Sending          *sending = user_data;
+	AiThreadRunner   *self = sending->runner;
+	GList            *blocks = NULL;
+	g_autofree gchar *lines = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (ai_attachment_store_prepare_finish(AI_ATTACHMENT_STORE(source), result, &blocks, &lines, &error) &&
+	    !g_cancellable_set_error_if_cancelled(self->turn, &error))
+	{
+		g_autofree gchar *text = lines != NULL && lines[0] != '\0' ? g_strconcat(sending->text, "\n\n", lines, NULL)
+			: g_strdup(sending->text);
+
+		send_turn(self, text, blocks);
+	}
+	else if (self->end == END_STOPPED || self->end == END_SIGNAL)
+		finish_turn(self, error);
+	else
+		fail_turn(self, error);
+
+	g_list_free_full(blocks, g_object_unref);
+	g_object_unref(self);
+	g_free(sending->text);
+	g_free(sending);
+}
+
 static void
 start_turn(AiThreadRunner *self)
 {
 	AiThreadItem     *item = g_queue_pop_head(&self->prompts);
 	g_autoptr(GError) error = NULL;
+	g_autofree gchar *directory = NULL;
 	gint64            now = g_get_real_time();
 	gboolean          ready;
 
 	self->end = END_NONE;
 	self->turn_steps = 1;
-	self->turn_cost = 0;
+	self->turn_cost = -1;
+	self->turn_usages = 0;
+	memset(self->turn_tokens, 0, sizeof self->turn_tokens);
 	self->turn_worked_us = 0;
+	self->waited_us = 0;
 	self->after_result = FALSE;
 	self->tick_us = g_get_monotonic_time();
 	g_hash_table_remove_all(self->calls);
@@ -1154,23 +1359,43 @@ start_turn(AiThreadRunner *self)
 	/* Before the message joins the record: it is not its own history. */
 	ready = prepare_conversation(self, &error);
 	ai_thread_record_add_message(self->record, "user", item->text, now);
-	g_object_set(self->record, "settled", FALSE, NULL);
+
+	if (ready && item->problem != NULL)
+	{
+		ready = FALSE;
+		g_set_error(&error, AI_ERROR, AI_ERROR_INVALID_REQUEST, "A file of the message could not be read: %s", item->problem);
+	}
 
 	if (!ready)
 	{
-		ai_thread_record_set_state(self->record, AI_THREAD_STATE_FAILED, error->message, now);
 		take_item(self, item);
-		touch(self);
-		pulse(self);
+		fail_turn(self, error);
 		return;
 	}
 
 	self->turn_first = g_list_length(ai_conversation_get_messages(self->conversation));
+	self->turn_blocks = 1 +
+		g_list_model_get_n_items(G_LIST_MODEL(ai_conversation_get_transcript(self->conversation)));
 	ai_thread_record_set_state(self->record, AI_THREAD_STATE_WORKING, NULL, now);
 	touch(self);
 	self->turn = g_cancellable_new();
-	ai_conversation_send_full_async(self->conversation, NULL, item->text, self->turn, on_turn_done,
-	                                g_object_ref(self));
+
+	if (item->files != NULL)
+	{
+		Sending *sending = g_new0(Sending, 1);
+
+		if (self->files == NULL)
+			self->files = ai_attachment_store_new(NULL);
+
+		sending->runner = g_object_ref(self);
+		sending->text = g_strdup(item->text);
+		g_object_get(self->record, "directory", &directory, NULL);
+		ai_attachment_store_prepare_async(self->files, item->files,
+			AI_PROVIDER(ai_conversation_get_provider(self->conversation)), directory, self->turn, on_files_ready, sending);
+	}
+	else
+		send_turn(self, item->text, NULL);
+
 	take_item(self, item);
 	pulse(self);
 }
@@ -1178,6 +1403,20 @@ start_turn(AiThreadRunner *self)
 /* ----------------------------------------------------------------
  * The inbox
  * ---------------------------------------------------------------- */
+
+/* Words that joined the turn, after what it had said by then. */
+static void
+keep_steered(AiThreadRunner *self, const gchar *text)
+{
+	keep_blocks(self, FALSE);
+
+	/* Our own loop puts them in the history itself. */
+	if (self->conversation != NULL && AI_IS_CLI_CLIENT(ai_conversation_get_provider(self->conversation)))
+		ai_thread_record_add_message(self->record, "user", text, g_get_real_time());
+	else
+		ai_thread_append_text_block(ai_thread_record_get_thread(self->record), AI_VIEW_BLOCK_TURN, text,
+		                            g_get_real_time());
+}
 
 static void
 on_steered(GObject *source, GAsyncResult *result, gpointer user_data)
@@ -1201,7 +1440,7 @@ on_steered(GObject *source, GAsyncResult *result, gpointer user_data)
 			g_debug("thread %s: cannot steer, sending next: %s", self->id, error != NULL ? error->message : "");
 		else
 		{
-			ai_thread_record_add_message(self->record, "user", item->text, g_get_real_time());
+			keep_steered(self, item->text);
 			g_queue_delete_link(&self->prompts, l);
 			take_item(self, item);
 			touch(self);
@@ -1220,7 +1459,7 @@ try_steer(AiThreadRunner *self, AiThreadItem *item)
 	GObject *provider;
 	GObject *target;
 
-	if (self->turn == NULL || self->parked != NULL || self->steer_name != NULL || self->conversation == NULL)
+	if (self->turn == NULL || self->open->len > 0 || self->steer_name != NULL || self->conversation == NULL)
 		return;
 
 	provider = ai_conversation_get_provider(self->conversation);
@@ -1233,77 +1472,202 @@ try_steer(AiThreadRunner *self, AiThreadItem *item)
 	ai_steerable_steer_async(AI_STEERABLE(target), NULL, item->text, self->turn, on_steered, g_object_ref(self));
 }
 
+/*
+ * What a CLI that could not ask was refused, answered: its next turn gets
+ * a rule for that call, or the words.
+ */
+static void
+answer_refusal(AiThreadRunner *self, AiInteraction *asked)
+{
+	AiInteractionChoice choice = ai_interaction_get_choice(asked);
+	gboolean            always = choice == AI_INTERACTION_CHOICE_ALLOW_ALWAYS;
+	g_autofree gchar   *kind = NULL;
+	g_autofree gchar   *tool = NULL;
+	g_autofree gchar   *input = NULL;
+	g_autofree gchar   *rule = NULL;
+	g_autofree gchar   *prompt = NULL;
+
+	g_object_get(self->record, "waiting-kind", &kind, "waiting-tool", &tool, "waiting-input", &input, NULL);
+
+	if (g_strcmp0(kind, "approval") == 0 && tool != NULL && (always || choice == AI_INTERACTION_CHOICE_ALLOW_ONCE))
+	{
+		rule = rule_for(tool, input);
+
+		if (rule == NULL)
+		{
+			ai_thread_record_set_waiting(self->record, kind,
+				"Its provider cannot be given permission for that call alone. Answer deny, or "
+				"change the thread's permission mode and answer with what to do", tool, input, g_get_real_time());
+			touch(self);
+			return;
+		}
+
+		if (always)
+			ai_thread_record_allow_tool(self->record, rule);
+		else
+		{
+			g_free(self->once_rule);
+			self->once_rule = g_steal_pointer(&rule);
+		}
+
+		prompt = g_strdup_printf("You may now use %s for what you asked. Continue.", tool);
+	}
+	else
+		prompt = ai_thread_answer_dup_prompt(asked);
+
+	ai_thread_record_set_state(self->record, AI_THREAD_STATE_QUEUED, NULL, g_get_real_time());
+	touch(self);
+	queue_own_prompt(self, prompt);
+}
+
+static void
+on_rule_added(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiThreadRunner) self = user_data;
+	g_autoptr(GError)         error = NULL;
+
+	if (!ai_approval_store_add_finish(AI_APPROVAL_STORE(source), result, &error))
+		g_message("thread %s: the approval holds for this once only: %s", self->id, error->message);
+}
+
+/*
+ * An answer to a turn that is over, by a person who did not have to know
+ * that. It starts another, in the same session, that is told the answer;
+ * a yes is kept until the agent asks for the same thing again.
+ */
+static void
+answer_ended(AiThreadRunner *self, AiInteraction *asked)
+{
+	AiInteractionChoice choice = ai_interaction_get_choice(asked);
+	gboolean            yes = choice == AI_INTERACTION_CHOICE_ALLOW_ONCE || choice == AI_INTERACTION_CHOICE_ALLOW_SESSION ||
+	                          choice == AI_INTERACTION_CHOICE_ALLOW_ALWAYS;
+	g_autofree gchar   *prompt = ai_thread_answer_dup_prompt(asked);
+	gint64              now = g_get_real_time();
+
+	if (yes && ai_interaction_get_kind(asked) == AI_INTERACTION_PERMISSION)
+	{
+		g_clear_pointer(&self->granted, json_node_unref);
+		self->granted = ai_thread_request_to_json(asked);
+
+		if (choice == AI_INTERACTION_CHOICE_ALLOW_ALWAYS)
+		{
+			g_autofree gchar         *project = NULL;
+			g_autoptr(AiApprovalRule) rule = NULL;
+
+			g_object_get(self->record, "project", &project, NULL);
+			rule = ai_approval_rule_new_for_interaction(asked, project);
+
+			if (self->approvals == NULL)
+				self->approvals = ai_approval_store_new(NULL);
+
+			if (rule != NULL)
+				ai_approval_store_add_async(self->approvals, rule, NULL, on_rule_added, g_object_ref(self));
+		}
+	}
+
+	/* Accepting a plan leaves plan mode, for the mode that asks. */
+	if (yes && ai_interaction_get_kind(asked) == AI_INTERACTION_PLAN)
+		ai_thread_record_configure(self->record, "permission", "supervised", NULL);
+
+	if (prompt == NULL)
+	{
+		/* Sent as a message it would be in the conversation for good. */
+		ai_thread_record_set_state(self->record, AI_THREAD_STATE_STOPPED,
+		                           "it asked for a secret and its process has ended; send it a message to go on", now);
+		touch(self);
+		return;
+	}
+
+	ai_thread_record_set_state(self->record, AI_THREAD_STATE_QUEUED, NULL, now);
+	touch(self);
+	queue_own_prompt(self, prompt);
+}
+
+/* @text is what ai_thread_answer() wrote. */
 static void
 take_answer(AiThreadRunner *self, const gchar *text)
 {
-	g_autofree gchar *kind = NULL;
-	g_autofree gchar *tool = NULL;
-	g_autofree gchar *input = NULL;
-	g_autofree gchar *rule = NULL;
-	g_autofree gchar *prompt = NULL;
-	gboolean          always = g_ascii_strcasecmp(text, "always") == 0;
-	g_autoptr(GObject) provider = NULL;
-	gboolean          local;
+	g_autoptr(JsonParser)    parser = json_parser_new();
+	g_autoptr(AiInteraction) asked = NULL;
+	g_autoptr(GError)        error = NULL;
+	JsonObject              *answer = NULL;
+	const gchar             *request;
+	guint                    i;
 
-	if (ai_thread_record_get_state(self->record) != AI_THREAD_STATE_WAITING)
+	if (json_parser_load_from_data(parser, text, -1, NULL))
+		answer = ai_json_root_object(parser);
+
+	request = ai_json_get_string(answer, "request", NULL);
+
+	for (i = 0; request != NULL && i < self->open->len; i++)
 	{
-		g_debug("thread %s: an answer came and nothing was asked", self->id);
+		if (g_str_equal(ai_interaction_get_id(g_ptr_array_index(self->open, i)), request))
+			asked = g_object_ref(g_ptr_array_index(self->open, i));
+	}
+
+	if (asked != NULL)
+	{
+		const gchar *because = ai_json_get_string(answer, "because", NULL);
+		gboolean     heard = ai_interaction_has_option(asked, AI_INTERACTION_CHOICE_DENY_FEEDBACK);
+
+		if (!ai_thread_answer_apply(asked, answer, &error))
+			g_debug("thread %s: the answer was not taken: %s", self->id, error->message);
+		else if (because != NULL && !heard)
+			queue_own_prompt(self, because);    /* its engine has no place for the words */
+
 		return;
 	}
 
-	if (self->parked != NULL)
+	if (answer == NULL || self->turn != NULL || ai_thread_record_get_state(self->record) != AI_THREAD_STATE_WAITING ||
+	    g_strcmp0(request, ai_json_get_string(ai_thread_record_get_request(self->record), "id", NULL)) != 0)
 	{
-		g_free(self->answer);
-		self->answer = g_strdup(text);
-		g_main_loop_quit(self->parked);
+		g_debug("thread %s: an answer came for something that is no longer asked", self->id);
 		return;
 	}
 
-	/* The turn that asked is over, so the answer starts another. */
-	g_object_get(self->record, "waiting-kind", &kind, "waiting-tool", &tool, "waiting-input", &input, NULL);
-	ai_thread_record_set_state(self->record, AI_THREAD_STATE_QUEUED, NULL, g_get_real_time());
-	touch(self);
+	asked = ai_thread_record_dup_interaction(self->record);
 
-	if (g_strcmp0(kind, "approval") != 0 || tool == NULL)
+	if (!ai_thread_answer_apply(asked, answer, &error))
+		g_debug("thread %s: the answer was not taken: %s", self->id, error->message);
+	else if (ai_thread_record_get_request(self->record) != NULL)
+		answer_ended(self, asked);
+	else
+		answer_refusal(self, asked);
+}
+
+/*
+ * A plain message to a thread that asked a question is the answer, when it
+ * can be one. When it cannot, the person has moved on: the question is
+ * declined and the message is next.
+ */
+static void
+answer_with_message(AiThreadRunner *self, AiThreadItem *item)
+{
+	g_autoptr(AiInteraction) live = self->open->len > 0 ? g_object_ref(g_ptr_array_index(self->open, 0)) : NULL;
+	g_autoptr(AiInteraction) copy = ai_thread_record_dup_interaction(self->record);
+	const gchar             *words[] = { item->text, NULL };
+	g_autofree gchar        *answer = NULL;
+
+	if (item->files == NULL && item->problem == NULL && copy != NULL && ai_interaction_get_n_questions(copy) == 1 &&
+	    ai_thread_answer_words(copy, words, NULL, NULL))
+		answer = ai_thread_answer_dup_json(copy);
+
+	if (answer != NULL)
 	{
-		queue_own_prompt(self, text);
+		take_answer(self, answer);
+		take_item(self, item);
 		return;
 	}
 
-	if (!always && g_ascii_strcasecmp(text, "allow") != 0)
-	{
-		if (g_ascii_strcasecmp(text, "deny") == 0)
-			prompt = g_strdup_printf("You may not use %s for that. Continue without it.", tool);
+	g_queue_push_head(&self->prompts, item);
 
-		queue_own_prompt(self, prompt != NULL ? prompt : text);
-		return;
-	}
-
-	/* A tool of ours is matched by its whole call; see on_approval(). */
-	provider = self->conversation != NULL
-		? g_object_ref(ai_conversation_get_provider(self->conversation)) : make_provider(self, NULL);
-	local = provider != NULL && !AI_IS_CLI_CLIENT(provider);
-	rule = !local ? rule_for(tool, input) : always ? g_strdup(tool)
-		: g_strdup_printf("%s %s", tool, input != NULL ? input : "");
-
-	if (rule == NULL)
-	{
-		ai_thread_record_set_waiting(self->record, kind,
-			"Its provider cannot be given permission for that call alone. Answer deny, or "
-			"change the thread's permission mode and answer with what to do", tool, input, g_get_real_time());
-		return;
-	}
-
-	if (always)
-		ai_thread_record_allow_tool(self->record, rule);
+	if (live != NULL)
+		ai_interaction_deny(live, item->text, NULL);
 	else
 	{
-		g_free(self->once_rule);
-		self->once_rule = g_steal_pointer(&rule);
+		ai_thread_record_set_state(self->record, AI_THREAD_STATE_QUEUED, NULL, g_get_real_time());
+		touch(self);
 	}
-
-	prompt = g_strdup_printf("You may now use %s for what you asked. Continue.", tool);
-	queue_own_prompt(self, prompt);
 }
 
 static void
@@ -1345,6 +1709,17 @@ take_stop(AiThreadRunner *self)
  * The loop
  * ---------------------------------------------------------------- */
 
+/*
+ * Waiting for a person with no turn to wait in needs no process: the
+ * answer starts one. What is behind the answer stays in the inbox.
+ */
+static gboolean
+has_nothing_to_do(AiThreadRunner *self)
+{
+	return self->turn == NULL && self->open->len == 0 &&
+	       (g_queue_is_empty(&self->prompts) || ai_thread_record_get_state(self->record) == AI_THREAD_STATE_WAITING);
+}
+
 static void
 on_pulse_done(GObject *source, GAsyncResult *result, gpointer user_data)
 {
@@ -1376,6 +1751,13 @@ on_pulse_done(GObject *source, GAsyncResult *result, gpointer user_data)
 	if (p->new_work_session_id != NULL)
 	{
 		g_object_set(self->record, "work-session-id", p->new_work_session_id, NULL);
+
+		if (p->new_project != NULL && p->new_project[0] != '\0')
+			g_object_set(self->record, "project", p->new_project, NULL);
+
+		if (p->new_branch != NULL && p->new_branch[0] != '\0')
+			g_object_set(self->record, "branch", p->new_branch, NULL);
+
 		touch(self);
 	}
 
@@ -1400,10 +1782,7 @@ on_pulse_done(GObject *source, GAsyncResult *result, gpointer user_data)
 
 			/* A message to a thread that asked something answers it. */
 			if (g_strcmp0(kind, "question") == 0 && item->kind == AI_THREAD_POST_SEND)
-			{
-				take_answer(self, item->text);
-				take_item(self, item);
-			}
+				answer_with_message(self, item);
 			else
 				g_queue_push_tail(&self->prompts, item);
 			break;
@@ -1428,7 +1807,7 @@ on_pulse_done(GObject *source, GAsyncResult *result, gpointer user_data)
 
 	g_clear_pointer(&p->items, g_list_free);
 
-	if (p->closing && !self->dirty && self->consumed->len == 0 && g_queue_is_empty(&self->prompts))
+	if (p->closing && !self->dirty && self->consumed->len == 0 && has_nothing_to_do(self))
 	{
 		g_main_loop_quit(self->loop);
 		return;
@@ -1438,9 +1817,40 @@ on_pulse_done(GObject *source, GAsyncResult *result, gpointer user_data)
 }
 
 static void
+start_pulse(AiThreadRunner *self, Pulse *p, GError *error)
+{
+	g_autoptr(GTask) task = g_task_new(self, NULL, on_pulse_done, NULL);
+
+	g_task_set_source_tag(task, pulse);
+	g_task_set_task_data(task, p, (GDestroyNotify)pulse_free);
+
+	if (error != NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_run_in_thread(task, pulse_thread);
+}
+
+typedef struct
+{
+	AiThreadRunner *runner;
+	Pulse          *pulse;
+} Saving;
+
+static void
+on_record_saved(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	Saving *saving = user_data;
+	GError *error = NULL;
+
+	ai_thread_store_save_finish(AI_THREAD_STORE(source), result, &error);
+	start_pulse(saving->runner, saving->pulse, error);
+	g_object_unref(saving->runner);
+	g_free(saving);
+}
+
+static void
 pulse(AiThreadRunner *self)
 {
-	g_autoptr(GTask) task = NULL;
 	Pulse           *p;
 	AiThreadState    state;
 
@@ -1459,27 +1869,28 @@ pulse(AiThreadRunner *self)
 	p->need_config = self->config == NULL && self->given_provider == NULL;
 	g_object_get(self->record, "directory", &p->directory, "title", &p->title, "provider", &p->provider,
 	             "model", &p->model, "session-id", &p->session_id, "work-session-id", &p->work_session_id, NULL);
-	p->closing = self->turn == NULL && self->parked == NULL && state != AI_THREAD_STATE_WAITING &&
-	             g_queue_is_empty(&self->prompts) && self->io_work != NULL;
+	p->closing = has_nothing_to_do(self) && self->io_work != NULL;
+	self->pulsing = TRUE;
 
+	/* The record first, then what it says was taken: see the top. */
 	if (self->dirty)
 	{
-		p->snapshot = ai_thread_record_copy(self->record);
-		self->dirty = FALSE;
-	}
+		Saving *saving = g_new0(Saving, 1);
 
-	self->pulsing = TRUE;
-	task = g_task_new(self, NULL, on_pulse_done, NULL);
-	g_task_set_source_tag(task, pulse);
-	g_task_set_task_data(task, p, (GDestroyNotify)pulse_free);
-	g_task_run_in_thread(task, pulse_thread);
+		self->dirty = FALSE;
+		saving->runner = g_object_ref(self);
+		saving->pulse = p;
+		ai_thread_store_save_async(self->threads, ai_thread_record_get_thread(self->record), NULL, on_record_saved, saving);
+	}
+	else
+		start_pulse(self, p, NULL);
 }
 
 /* Whatever can happen next, given that something just did. */
 static void
 advance(AiThreadRunner *self)
 {
-	if (self->turn != NULL || self->parked != NULL)
+	if (self->turn != NULL)
 		return;
 
 	if (self->end == END_SIGNAL)
@@ -1514,10 +1925,21 @@ on_tick(gpointer user_data)
 	AiThreadRunner *self = user_data;
 	gint64          now = g_get_monotonic_time();
 
-	if (self->turn != NULL && self->parked == NULL)
+	if (self->turn != NULL && self->open->len > 0)
 	{
 		gint64 limit;
 
+		self->waited_us += now - self->tick_us;
+		g_object_get(self->record, "max-wait-us", &limit, NULL);
+
+		if (self->waited_us > limit && self->end == END_NONE)
+			close_turn(self, END_WAIT);
+	}
+	else if (self->turn != NULL)
+	{
+		gint64 limit;
+
+		keep_blocks(self, FALSE);
 		self->turn_worked_us += now - self->tick_us;
 		g_object_get(self->record, "max-duration-us", &limit, NULL);
 
@@ -1631,8 +2053,9 @@ run_loop(AiThreadRunner *self, GCancellable *cancellable)
  * @cancellable: (nullable): ends the run, leaving the thread stopped
  * @error: (nullable): return location for a #GError
  *
- * Claims the thread and works until its inbox is empty and it is not
- * waiting for a person. It blocks, on a main context of its own, so call
+ * Claims the thread and works until its inbox is empty. A turn that asks a
+ * person something is waited for, up to the thread's `max-wait-us`; an
+ * answer after that starts another process. It blocks, on a main context of its own, so call
  * it from a process that does nothing else or from a worker.
  *
  * A thread whose claim another process holds is not an error: that one
@@ -1650,8 +2073,9 @@ ai_thread_runner_run(AiThreadRunner *self, GCancellable *cancellable, GError **e
 	{
 		g_autoptr(GError) local = NULL;
 		GList            *left;
+		gboolean          moves;
 		AiThreadState     state;
-		gint              claim = ai_thread_claim(self->store, self->id, CLAIM_WAIT_MS, &local);
+		gint              claim = ai_thread_claim_to_run(self->store, self->id, CLAIM_WAIT_MS, &local);
 
 		if (claim < 0)
 		{
@@ -1711,9 +2135,10 @@ ai_thread_runner_run(AiThreadRunner *self, GCancellable *cancellable, GError **e
 		g_hash_table_remove_all(self->io_seen);
 		left = ai_thread_read_inbox(self->store, self->id, NULL);
 
-		if (left == NULL)
-			return TRUE;
-
+		moves = ai_thread_items_move(left, self->record);
 		g_list_free_full(left, (GDestroyNotify)ai_thread_item_free);
+
+		if (!moves)
+			return TRUE;
 	}
 }

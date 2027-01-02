@@ -393,6 +393,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/automation/ai-schedule-units.c \
 	$(SRCDIR)/automation/ai-thread-record.c \
 	$(SRCDIR)/automation/ai-thread.c \
+	$(SRCDIR)/automation/ai-thread-answer.c \
 	$(SRCDIR)/automation/ai-thread-runner.c \
 	$(SRCDIR)/automation/ai-watch.c \
 	$(SRCDIR)/automation/ai-watch-forge.c \

@@ -26,8 +26,8 @@ G_BEGIN_DECLS
  *   earlier ones
  * @AI_THREAD_POST_STEER: words for the turn in progress; a message when
  *   there is none or its provider cannot take them
- * @AI_THREAD_POST_ANSWER: the answer to what a waiting thread asked:
- *   `allow`, `always`, `deny`, or text
+ * @AI_THREAD_POST_ANSWER: one word for what a waiting thread asks now, as
+ *   ai_thread_answer_words() takes it
  * @AI_THREAD_POST_STOP: stop the turn and forget the messages waiting
  * @AI_THREAD_POST_CONFIGURE: `name=value`, for ai_thread_record_configure()
  *
@@ -60,6 +60,40 @@ ai_thread_post(
 	GError       **error
 );
 
+gboolean
+ai_thread_post_files(
+	const gchar         *store,
+	const gchar         *id,
+	AiThreadPost         kind,
+	const gchar         *text,
+	const gchar *const  *files,
+	gint64               now_us,
+	GError             **error
+);
+
+gboolean
+ai_thread_answer(
+	const gchar    *store,
+	const gchar    *id,
+	AiInteraction  *interaction,
+	gint64          now_us,
+	GError        **error
+);
+
+gboolean
+ai_thread_answer_words(
+	AiInteraction       *interaction,
+	const gchar *const  *words,
+	const gchar         *because,
+	GError             **error
+);
+
+gchar *
+ai_thread_dup_holder(
+	const gchar *store,
+	const gchar *id
+);
+
 gint
 ai_thread_claim(
 	const gchar  *store,
@@ -80,6 +114,17 @@ ai_thread_launch(
 	const gchar  *id,
 	const gchar  *program,
 	GError      **error
+);
+
+gboolean
+ai_thread_start_files(
+	AiThreadRecord      *record,
+	const gchar         *store,
+	const gchar         *prompt,
+	const gchar *const  *files,
+	const gchar         *program,
+	gint64               now_us,
+	GError             **error
 );
 
 gboolean

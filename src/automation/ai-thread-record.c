@@ -1,58 +1,57 @@
 /*
- * ai-thread-record.c - What is known about one headless thread
+ * ai-thread-record.c - An AiThread as `ai thread` and the scheduler see it
  *
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This file is part of ai-glib.
  *
- * Every read and write of a thread's record is in this file, in the six
- * functions _load, _find, _list, _save, _delete and _default_store.
- * Pointing those at another store (AiThreadStore) moves the whole of
- * `ai thread` and the scheduler with it; nothing else names a path.
+ * A headless thread is a thread in AiThreadStore like any other: ai-tui,
+ * ai-gui and `ai thread` have one list. This is a view of one, with what
+ * only a run without a person needs (bounds, what it waits for, who runs
+ * it) in the member "automation" of the thread's record. Everything else
+ * is the thread's own, so a title given in a window is the title here.
  *
- * Layout: STORE/ID/record.json, beside the inbox, lock and log that
- * ai-thread.c keeps there.
+ * Beside the store's files, STORE/ID/ holds the inbox, the claim and the
+ * log: those are files because two processes meet in them (ai-thread.c).
  *
- * Who may write: the process holding the thread's claim. Everybody else
- * puts a message in its inbox (ai_thread_post()), so two writers cannot
- * overwrite each other and no lock is needed here.
+ * Who may write "automation" and run turns: the process that holds the
+ * claim. Everybody else puts a message in the inbox (ai_thread_post()).
+ * The rest of a record merges, so pinning a running thread is fine.
  */
 
 #include "config.h"
 
-#include <errno.h>
 #include <string.h>
-#include <unistd.h>
 
 #include <glib/gstdio.h>
 
 #include "automation/ai-automation-private.h"
+#include "automation/ai-thread-private.h"
 #include "automation/ai-thread-record.h"
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
+#include "core/ai-permission-mode.h"
 #include "harness/ai-loop.h"
+#include "model/ai-message.h"
+#include "store/ai-store-private.h"
+#include "store/ai-thread-private.h"
+#include "view/ai-view-blocks.h"
 
-#define MAX_MESSAGES   200
-#define MESSAGE_MAX    (128 * 1024)
+#define OWN            "automation"
 #define MAX_ALLOWED    50
-
-typedef struct
-{
-	gchar *role;
-	gchar *text;
-	gint64 at_us;
-} Message;
 
 enum
 {
 	TEXT_TITLE,
 	TEXT_DIRECTORY,
+	TEXT_PROJECT,
 	TEXT_WORKTREE,
 	TEXT_BRANCH,
 	TEXT_PROVIDER,
 	TEXT_MODEL,
 	TEXT_PERMISSION,
+	TEXT_PERMISSION_NOTE,
 	TEXT_SESSION_ID,
 	TEXT_SCHEDULE_ID,
 	TEXT_WORK_SESSION_ID,
@@ -64,27 +63,31 @@ enum
 	N_TEXT
 };
 
+/* @field: the thread's own field; NULL for a member of "automation". */
 static const struct
 {
 	const gchar *name;
 	const gchar *member;
+	const gchar *field;
 	const gchar *blurb;
 } TEXTS[N_TEXT] = {
-	{ "title", "title", "A short label" },
-	{ "directory", "directory", "Where it works; the worktree when it has one" },
-	{ "worktree", "worktree", "The git worktree made for it" },
-	{ "branch", "branch", "That worktree's branch" },
-	{ "provider", "provider", "The provider's canonical name" },
-	{ "model", "model", "The model" },
-	{ "permission", "permission", "The permission mode" },
-	{ "session-id", "session_id", "The provider's own session" },
-	{ "schedule-id", "schedule", "The schedule that started it" },
-	{ "work-session-id", "work_session", "Its row in the dashboards' registry" },
-	{ "detail", "detail", "Why it failed or stopped" },
-	{ "waiting-kind", "waiting_kind", "`question` or `approval`" },
-	{ "waiting-text", "waiting_text", "What it is asking" },
-	{ "waiting-tool", "waiting_tool", "The tool it wants to use" },
-	{ "waiting-input", "waiting_input", "That tool's arguments, as JSON" }
+	{ "title", "title", "title", "A short label" },
+	{ "directory", "directory", "directory", "Where it works; the worktree when it has one" },
+	{ "project", "project", "project", "The project, as AiWorkSession names one" },
+	{ "worktree", "worktree", NULL, "The git worktree made for it" },
+	{ "branch", "branch", "branch", "The branch it works on" },
+	{ "provider", "provider", "provider", "The provider's canonical name" },
+	{ "model", "model", "model", "The model" },
+	{ "permission", "permission", "permission-mode", "The permission mode" },
+	{ "permission-note", "permission_note", NULL, "Why a stricter mode is in force than the one asked for" },
+	{ "session-id", "session_id", "native-session-id", "The provider's own session" },
+	{ "schedule-id", "schedule", NULL, "The schedule that started it" },
+	{ "work-session-id", "work_session", NULL, "Its row in the dashboards' registry" },
+	{ "detail", "detail", NULL, "Why it failed or stopped" },
+	{ "waiting-kind", "waiting_kind", NULL, "`approval`, `question`, `plan`, `form` or `secret`" },
+	{ "waiting-text", "waiting_text", NULL, "What it is asking" },
+	{ "waiting-tool", "waiting_tool", NULL, "The tool it wants to use" },
+	{ "waiting-input", "waiting_input", NULL, "That tool's arguments, as JSON, when a CLI was refused it" }
 };
 
 enum
@@ -92,6 +95,7 @@ enum
 	INT_MAX_TURNS,
 	INT_MAX_DURATION_US,
 	INT_MAX_COST_MICROS,
+	INT_MAX_WAIT_US,
 	INT_STEPS,
 	INT_WORKED_US,
 	INT_COST_MICROS,
@@ -110,6 +114,8 @@ static const struct
 	{ "max-turns", "max_turns", "Model steps one message may take", 50 },
 	{ "max-duration-us", "max_duration_us", "Working time one message may take", 3600 * (gint64)G_USEC_PER_SEC },
 	{ "max-cost-micros", "max_cost_micros", "Micro-dollars one message may cost; 0 is no bound", 0 },
+	{ "max-wait-us", "max_wait_us", "How long its process stays while it waits for a person",
+	  3600 * (gint64)G_USEC_PER_SEC },
 	{ "steps", "steps", "Model steps taken so far", 0 },
 	{ "worked-us", "worked_us", "Working time so far", 0 },
 	{ "cost-micros", "cost_micros", "Cost so far, as the provider reported it", 0 },
@@ -127,17 +133,9 @@ enum
 
 struct _AiThreadRecord
 {
-	GObject       parent_instance;
-	gchar        *id;
-	gchar        *text[N_TEXT];
-	gint64        number[N_INT];
-	gboolean      settled;
-	AiThreadState state;
-	gint64        created_us;
-	gint64        updated_us;
-	guint         fresh_from;   /* messages before this are not history */
-	GPtrArray    *messages;
-	GPtrArray    *allowed;
+	GObject   parent_instance;
+	AiThread *thread;
+	gchar    *reply;       /* what get_reply() lent out */
 };
 
 static GParamSpec *properties[N_PROPS];
@@ -177,53 +175,98 @@ ai_thread_state_to_string(AiThreadState state)
 	return (guint)state < G_N_ELEMENTS(state_values) - 1 ? state_values[state].value_nick : "unknown";
 }
 
-static void
-message_free(gpointer data)
+/* What only a headless run needs, or NULL. Never kept: a save replaces it. */
+static JsonObject *
+own(AiThreadRecord *self)
 {
-	Message *message = data;
+	return ai_json_get_object(ai_thread_get_data(self->thread), OWN);
+}
 
-	g_free(message->role);
-	g_free(message->text);
-	g_free(message);
+static JsonObject *
+need_own(AiThreadRecord *self)
+{
+	JsonObject *object = own(self);
+
+	if (object == NULL)
+	{
+		object = json_object_new();
+		json_object_set_object_member(ai_thread_get_data(self->thread), OWN, object);
+	}
+
+	return object;
 }
 
 static void
 ai_thread_record_finalize(GObject *object)
 {
 	AiThreadRecord *self = AI_THREAD_RECORD(object);
-	guint           i;
 
-	for (i = 0; i < N_TEXT; i++)
-		g_free(self->text[i]);
-
-	g_free(self->id);
-	g_ptr_array_unref(self->messages);
-	g_ptr_array_unref(self->allowed);
+	g_clear_object(&self->thread);
+	g_free(self->reply);
 	G_OBJECT_CLASS(ai_thread_record_parent_class)->finalize(object);
+}
+
+static const gchar *
+text_of(AiThreadRecord *self, guint index)
+{
+	const gchar     *value = TEXTS[index].field != NULL ? ai_thread_get_field(self->thread, TEXTS[index].field)
+		: ai_json_get_string(own(self), TEXTS[index].member, NULL);
+	AiPermissionMode mode;
+
+	/* A mode nobody wrote, or that this version does not know, is the
+	 * one that asks. */
+	if (index == TEXT_PERMISSION && (!ai_permission_mode_from_string(value, &mode) || mode == AI_PERMISSION_MODE_DEFAULT))
+		return "supervised";
+
+	return value;
 }
 
 static void
 set_text(AiThreadRecord *self, guint index, const gchar *value)
 {
-	gchar *kept;
+	g_autofree gchar *kept = NULL;
 
 	if (value != NULL && value[0] == '\0')
 		value = NULL;
 
-	kept = value == NULL ? NULL
-		: index == TEXT_TITLE ? ai_automation_clean_line(value, 120)
-		: index == TEXT_DIRECTORY || index == TEXT_WORKTREE ? g_strdup(value)
+	kept = value == NULL ? NULL : index == TEXT_TITLE ? ai_automation_clean_line(value, 120)
 		: g_utf8_make_valid(value, -1);
 
-	if (g_strcmp0(self->text[index], kept) == 0)
-	{
-		g_free(kept);
+	if (g_strcmp0(text_of(self, index), kept) == 0)
 		return;
-	}
 
-	g_free(self->text[index]);
-	self->text[index] = kept;
+	if (TEXTS[index].field != NULL)
+		ai_thread_set_field(self->thread, TEXTS[index].field, kept);
+	else
+		ai_store_json_set_string(need_own(self), TEXTS[index].member, kept);
+
 	g_object_notify_by_pspec(G_OBJECT(self), properties[index + 1]);
+}
+
+static gint64
+number_of(AiThreadRecord *self, guint index)
+{
+	return MAX(ai_json_get_int(own(self), INTS[index].member, INTS[index].initial), 0);
+}
+
+static void
+set_number(AiThreadRecord *self, guint index, gint64 value)
+{
+	json_object_set_int_member(need_own(self), INTS[index].member, value);
+}
+
+static gboolean
+is_settled(AiThreadRecord *self)
+{
+	return ai_thread_get_lifecycle(self->thread, g_get_real_time()) == AI_THREAD_SETTLED;
+}
+
+static void
+set_settled(AiThreadRecord *self, gboolean settled)
+{
+	if (settled != is_settled(self))
+		ai_thread_set_lifecycle(self->thread, settled ? AI_THREAD_SETTLED : AI_THREAD_ACTIVE, 0, "person",
+		                        g_get_real_time());
 }
 
 static void
@@ -232,15 +275,15 @@ ai_thread_record_get_property(GObject *object, guint id, GValue *value, GParamSp
 	AiThreadRecord *self = AI_THREAD_RECORD(object);
 
 	if (id >= 1 && id <= N_TEXT)
-		g_value_set_string(value, self->text[id - 1]);
+		g_value_set_string(value, text_of(self, id - 1));
 	else if (id > N_TEXT && id <= N_TEXT + N_INT)
-		g_value_set_int64(value, self->number[id - N_TEXT - 1]);
+		g_value_set_int64(value, number_of(self, id - N_TEXT - 1));
 	else if (id == PROP_SETTLED)
-		g_value_set_boolean(value, self->settled);
+		g_value_set_boolean(value, is_settled(self));
 	else if (id == PROP_CREATED_US)
-		g_value_set_int64(value, self->created_us);
+		g_value_set_int64(value, ai_thread_get_created(self->thread));
 	else if (id == PROP_UPDATED_US)
-		g_value_set_int64(value, self->updated_us);
+		g_value_set_int64(value, ai_thread_get_updated(self->thread));
 	else
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 }
@@ -253,9 +296,9 @@ ai_thread_record_set_property(GObject *object, guint id, const GValue *value, GP
 	if (id >= 1 && id <= N_TEXT)
 		set_text(self, id - 1, g_value_get_string(value));
 	else if (id > N_TEXT && id <= N_TEXT + N_INT)
-		self->number[id - N_TEXT - 1] = g_value_get_int64(value);
+		set_number(self, id - N_TEXT - 1, g_value_get_int64(value));
 	else if (id == PROP_SETTLED)
-		self->settled = g_value_get_boolean(value);
+		set_settled(self, g_value_get_boolean(value));
 	else
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 }
@@ -309,15 +352,17 @@ ai_thread_record_class_init(AiThreadRecordClass *klass)
 static void
 ai_thread_record_init(AiThreadRecord *self)
 {
-	guint i;
+	(void)self;
+}
 
-	self->id = g_uuid_string_random();
-	self->messages = g_ptr_array_new_with_free_func(message_free);
-	self->allowed = g_ptr_array_new_with_free_func(g_free);
-	self->text[TEXT_PERMISSION] = g_strdup("supervised");
+/* Takes @thread. */
+static AiThreadRecord *
+record_for(AiThread *thread)
+{
+	AiThreadRecord *self = g_object_new(AI_TYPE_THREAD_RECORD, NULL);
 
-	for (i = 0; i < N_INT; i++)
-		self->number[i] = INTS[i].initial;
+	self->thread = thread;
+	return self;
 }
 
 /**
@@ -334,39 +379,123 @@ AiThreadRecord *
 ai_thread_record_new(const gchar *directory, gint64 now_us)
 {
 	AiThreadRecord *self;
+	JsonObject     *data;
 
 	g_return_val_if_fail(directory != NULL, NULL);
 
-	self = g_object_new(AI_TYPE_THREAD_RECORD, "directory", directory, NULL);
-	self->created_us = now_us;
-	self->updated_us = now_us;
+	self = record_for(ai_thread_new(NULL));
+	data = ai_thread_get_data(self->thread);
+	json_object_set_int_member(data, "created", now_us);
+	json_object_set_int_member(data, "updated", now_us);
+	json_object_set_int_member(data, "seen", now_us);
+	set_text(self, TEXT_DIRECTORY, directory);
+	ai_thread_set_field(self->thread, "permission-mode", "supervised");
+	json_object_set_string_member(need_own(self), "state", ai_thread_state_to_string(AI_THREAD_STATE_QUEUED));
 	return self;
+}
+
+/**
+ * ai_thread_record_new_for_thread:
+ * @thread: a thread from #AiThreadStore
+ *
+ * The same thread, seen from here. Changing one changes the other.
+ *
+ * Returns: (transfer full): the record
+ *
+ * Since: 0.32.0
+ */
+AiThreadRecord *
+ai_thread_record_new_for_thread(AiThread *thread)
+{
+	g_return_val_if_fail(AI_IS_THREAD(thread), NULL);
+
+	return record_for(g_object_ref(thread));
+}
+
+/**
+ * ai_thread_record_get_thread:
+ * @self: a record
+ *
+ * Returns: (transfer none): the thread in the store: its messages, blocks,
+ *   usage, links, and whether it is pinned or unread
+ *
+ * Since: 0.32.0
+ */
+AiThread *
+ai_thread_record_get_thread(AiThreadRecord *self)
+{
+	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
+	return self->thread;
 }
 
 /**
  * ai_thread_record_get_id:
  * @self: a record
  *
- * Returns: (transfer none): a UUID
+ * Returns: (transfer none): the thread's id, a UUID
  */
 const gchar *
 ai_thread_record_get_id(AiThreadRecord *self)
 {
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
-	return self->id;
+	return ai_thread_get_id(self->thread);
+}
+
+/* What the dashboards, the search and the other frontends read. */
+static const gchar *
+status_word(AiThreadState state)
+{
+	switch (state)
+	{
+	case AI_THREAD_STATE_WORKING:
+		return "WORK";
+	case AI_THREAD_STATE_WAITING:
+		return "INPUT";
+	case AI_THREAD_STATE_DONE:
+		return "DONE";
+	case AI_THREAD_STATE_FAILED:
+		return "ERROR";
+	case AI_THREAD_STATE_STOPPED:
+		return "STOPPED";
+	case AI_THREAD_STATE_QUEUED:
+	default:
+		return "IDLE";
+	}
 }
 
 /**
  * ai_thread_record_get_state:
  * @self: a record
  *
+ * A thread that a window used last stands as that window left it: failed
+ * when its last turn did, done otherwise.
+ *
  * Returns: how it stands
  */
 AiThreadState
 ai_thread_record_get_state(AiThreadRecord *self)
 {
+	const gchar  *word;
+	const gchar  *status;
+	AiThreadState state = AI_THREAD_STATE_FAILED;
+	guint         i;
+
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), AI_THREAD_STATE_FAILED);
-	return self->state;
+	word = ai_json_get_string(own(self), "state", NULL);
+	status = ai_thread_get_field(self->thread, "status");
+
+	for (i = 0; word != NULL && state_values[i].value_nick != NULL; i++)
+	{
+		if (g_str_equal(state_values[i].value_nick, word))
+			state = (AiThreadState)state_values[i].value;
+	}
+
+	/* The two are written together here, so a difference is somebody
+	 * else's later word. */
+	if (word == NULL || (status != NULL && !g_str_equal(status, status_word(state))))
+		return g_strcmp0(status, "ERROR") == 0 ? AI_THREAD_STATE_FAILED : AI_THREAD_STATE_DONE;
+
+	return state;
 }
 
 /**
@@ -377,7 +506,7 @@ ai_thread_record_get_state(AiThreadRecord *self)
  * @now_us: real time in microseconds
  *
  * Leaving %AI_THREAD_STATE_WAITING forgets what was asked. To enter it use
- * ai_thread_record_set_waiting(), which says what is asked.
+ * ai_thread_record_set_request(), which says what is asked.
  */
 void
 ai_thread_record_set_state(AiThreadRecord *self, AiThreadState state, const gchar *detail, gint64 now_us)
@@ -385,14 +514,17 @@ ai_thread_record_set_state(AiThreadRecord *self, AiThreadState state, const gcha
 	guint i;
 
 	g_return_if_fail(AI_IS_THREAD_RECORD(self));
-	self->state = state;
-	self->updated_us = now_us;
+	json_object_set_string_member(need_own(self), "state", ai_thread_state_to_string(state));
+	ai_thread_set_field(self->thread, "status", status_word(state));
+	ai_thread_record_activity(self->thread, now_us);
 	set_text(self, TEXT_DETAIL, detail);
 
 	if (state != AI_THREAD_STATE_WAITING)
 	{
 		for (i = TEXT_WAITING_KIND; i <= TEXT_WAITING_INPUT; i++)
 			set_text(self, i, NULL);
+
+		json_object_remove_member(need_own(self), "request");
 	}
 }
 
@@ -405,7 +537,9 @@ ai_thread_record_set_state(AiThreadRecord *self, AiThreadState state, const gcha
  * @input_json: (nullable): its arguments
  * @now_us: real time in microseconds
  *
- * Parks the thread until a person answers.
+ * Waits for a person after a turn that could not ask: a CLI that was
+ * refused something, or ended with a question. See
+ * ai_thread_record_set_request() for one that asks.
  */
 void
 ai_thread_record_set_waiting(
@@ -420,10 +554,81 @@ ai_thread_record_set_waiting(
 	g_return_if_fail(kind != NULL);
 
 	ai_thread_record_set_state(self, AI_THREAD_STATE_WAITING, NULL, now_us);
+	json_object_remove_member(need_own(self), "request");
 	set_text(self, TEXT_WAITING_KIND, kind);
 	set_text(self, TEXT_WAITING_TEXT, text);
 	set_text(self, TEXT_WAITING_TOOL, tool);
 	set_text(self, TEXT_WAITING_INPUT, input_json);
+}
+
+/* @request as ai_thread_request_to_json() writes one. */
+void
+ai_thread_record_set_request_json(AiThreadRecord *self, JsonNode *request, gint64 now_us)
+{
+	JsonObject       *object = json_node_get_object(request);
+	g_autofree gchar *text = ai_thread_request_dup_line(object);
+
+	ai_thread_record_set_waiting(self, ai_json_get_string(object, "kind", "approval"), text,
+	                             ai_json_get_string(object, "tool", NULL), NULL, now_us);
+	json_object_set_member(need_own(self), "request", ai_store_json_dup(request));
+}
+
+/**
+ * ai_thread_record_set_request:
+ * @self: a record
+ * @interaction: what the agent asks
+ * @now_us: real time in microseconds
+ *
+ * Waits for a person to answer @interaction. All of it that a person is to
+ * be shown is kept, so that it can be answered from another program, or
+ * after this one has ended: ai_thread_record_dup_interaction().
+ *
+ * Since: 0.32.0
+ */
+void
+ai_thread_record_set_request(AiThreadRecord *self, AiInteraction *interaction, gint64 now_us)
+{
+	g_autoptr(JsonNode) node = NULL;
+
+	g_return_if_fail(AI_IS_THREAD_RECORD(self));
+	g_return_if_fail(AI_IS_INTERACTION(interaction));
+	node = ai_thread_request_to_json(interaction);
+	ai_thread_record_set_request_json(self, node, now_us);
+}
+
+/* What it waits for, or NULL. */
+JsonObject *
+ai_thread_record_get_request(AiThreadRecord *self)
+{
+	return ai_json_get_object(own(self), "request");
+}
+
+/**
+ * ai_thread_record_dup_interaction:
+ * @self: a record
+ *
+ * What a waiting thread asks, as the object every frontend can already
+ * show. It is a copy: answer it with its own functions, which check the
+ * answer, and hand it to ai_thread_answer() from its `resolved` signal.
+ *
+ * Returns: (transfer full) (nullable): the request, or %NULL when the
+ *   thread asks nothing
+ *
+ * Since: 0.32.0
+ */
+AiInteraction *
+ai_thread_record_dup_interaction(AiThreadRecord *self)
+{
+	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
+
+	if (ai_thread_record_get_state(self) != AI_THREAD_STATE_WAITING)
+		return NULL;
+
+	if (ai_thread_record_get_request(self) != NULL)
+		return ai_thread_request_from_json(ai_thread_record_get_request(self));
+
+	return ai_thread_request_from_words(text_of(self, TEXT_WAITING_KIND), text_of(self, TEXT_WAITING_TEXT),
+	                                    text_of(self, TEXT_WAITING_TOOL), text_of(self, TEXT_DIRECTORY));
 }
 
 /**
@@ -433,53 +638,62 @@ ai_thread_record_set_waiting(
  * @text: what was said
  * @now_us: real time in microseconds
  *
- * Keeps the last 200 messages, each to 128 KiB. Tool calls are not
- * messages: the provider's own session holds those.
+ * Adds to what a model is sent and to what a person sees, both.
  */
 void
 ai_thread_record_add_message(AiThreadRecord *self, const gchar *role, const gchar *text, gint64 now_us)
 {
-	Message *message;
+	g_autoptr(AiMessage) message = NULL;
+	g_autofree gchar    *valid = NULL;
+	gboolean             user;
 
 	g_return_if_fail(AI_IS_THREAD_RECORD(self));
 	g_return_if_fail(role != NULL);
 
-	message = g_new0(Message, 1);
-	message->role = g_strdup(role);
-	message->text = g_utf8_make_valid(text != NULL ? text : "", -1);
-	message->at_us = now_us;
+	user = g_str_equal(role, "user");
+	valid = g_utf8_make_valid(text != NULL ? text : "", -1);
+	message = user ? ai_message_new_user(valid) : ai_message_new_assistant(valid);
+	ai_thread_append_message(self->thread, message, now_us);
+	ai_thread_append_text_block(self->thread, user ? AI_VIEW_BLOCK_TURN : AI_VIEW_BLOCK_TEXT, valid, now_us);
+}
 
-	if (strlen(message->text) > MESSAGE_MAX)
+/* The @index-th block somebody said something in. */
+static gboolean
+spoken(AiThreadRecord *self, guint index, AiViewBlockKind *kind, const gchar **text, gint64 *at_us)
+{
+	guint i;
+
+	for (i = 0; ai_thread_get_block(self->thread, i, kind, text, at_us); i++)
 	{
-		gchar *end = g_utf8_find_prev_char(message->text, message->text + MESSAGE_MAX + 1);
-
-		*(end != NULL ? end : message->text) = '\0';
+		if ((*kind == AI_VIEW_BLOCK_TURN || *kind == AI_VIEW_BLOCK_TEXT) && index-- == 0)
+			return TRUE;
 	}
 
-	g_ptr_array_add(self->messages, message);
-
-	while (self->messages->len > MAX_MESSAGES)
-	{
-		g_ptr_array_remove_index(self->messages, 0);
-
-		if (self->fresh_from > 0)
-			self->fresh_from--;
-	}
-
-	self->updated_us = now_us;
+	return FALSE;
 }
 
 /**
  * ai_thread_record_get_n_messages:
  * @self: a record
  *
- * Returns: how many messages are kept
+ * Returns: how many things were said; 0 for a record from a list, which
+ *   has no conversation
  */
 guint
 ai_thread_record_get_n_messages(AiThreadRecord *self)
 {
+	AiViewBlockKind kind;
+	const gchar    *text;
+	gint64          at_us;
+	guint           n = 0;
+	guint           i;
+
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), 0);
-	return self->messages->len;
+
+	for (i = 0; ai_thread_get_block(self->thread, i, &kind, &text, &at_us); i++)
+		n += kind == AI_VIEW_BLOCK_TURN || kind == AI_VIEW_BLOCK_TEXT;
+
+	return n;
 }
 
 /**
@@ -488,7 +702,10 @@ ai_thread_record_get_n_messages(AiThreadRecord *self)
  * @index: zero-based, oldest first
  * @role: (out) (optional) (transfer none): `user` or `assistant`
  * @text: (out) (optional) (transfer none): what was said
- * @at_us: (out) (optional): when
+ * @at_us: (out) (optional): when, or 0
+ *
+ * What was said, without tool calls; those are in
+ * ai_thread_record_get_thread().
  *
  * Returns: %FALSE when there is no such message
  */
@@ -500,21 +717,21 @@ ai_thread_record_get_message(
 	const gchar    **text,
 	gint64          *at_us
 ){
-	Message *message;
+	AiViewBlockKind kind;
+	const gchar    *said;
+	gint64          when;
 
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), FALSE);
 
-	if (index >= self->messages->len)
+	if (!spoken(self, index, &kind, &said, &when))
 		return FALSE;
 
-	message = g_ptr_array_index(self->messages, index);
-
 	if (role != NULL)
-		*role = message->role;
+		*role = kind == AI_VIEW_BLOCK_TURN ? "user" : "assistant";
 	if (text != NULL)
-		*text = message->text;
+		*text = said;
 	if (at_us != NULL)
-		*at_us = message->at_us;
+		*at_us = when;
 
 	return TRUE;
 }
@@ -524,20 +741,49 @@ ai_thread_record_get_message(
  * @self: a record
  *
  * Returns: (transfer none) (nullable): the answer to the last message, or
- *   %NULL when it has none yet
+ *   %NULL when it has none yet; valid until the next call
  */
 const gchar *
 ai_thread_record_get_reply(AiThreadRecord *self)
 {
-	Message *last;
+	GList *l;
+	guint  i;
 
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
+	g_clear_pointer(&self->reply, g_free);
 
-	if (self->messages->len == 0)
-		return NULL;
+	/* A message holds the whole answer; blocks are cut at tool calls. */
+	for (l = g_list_last(ai_thread_get_messages(self->thread)); l != NULL; l = l->prev)
+	{
+		g_autofree gchar *text = ai_message_get_text(l->data);
 
-	last = g_ptr_array_index(self->messages, self->messages->len - 1);
-	return g_str_equal(last->role, "assistant") ? last->text : NULL;
+		if (text == NULL || text[0] == '\0')
+			continue;
+
+		if (ai_message_get_role(l->data) != AI_ROLE_ASSISTANT)
+			return NULL;
+
+		self->reply = g_steal_pointer(&text);
+		return self->reply;
+	}
+
+	/* ai-gui's old sessions have only what was shown. */
+	for (i = ai_thread_get_n_blocks(self->thread); i > 0; i--)
+	{
+		AiViewBlockKind kind;
+		const gchar    *text;
+
+		if (!ai_thread_get_block(self->thread, i - 1, &kind, &text, NULL) || kind == AI_VIEW_BLOCK_TURN)
+			break;
+
+		if (kind == AI_VIEW_BLOCK_TEXT)
+		{
+			self->reply = g_strdup(text);
+			break;
+		}
+	}
+
+	return self->reply;
 }
 
 /**
@@ -545,67 +791,42 @@ ai_thread_record_get_reply(AiThreadRecord *self)
  * @self: a record
  *
  * The next message begins with no memory of the earlier ones. They stay
- * in the record.
+ * in the thread.
  */
 void
 ai_thread_record_start_fresh(AiThreadRecord *self)
 {
 	g_return_if_fail(AI_IS_THREAD_RECORD(self));
-	self->fresh_from = self->messages->len;
-	self->number[INT_SESSION_COST_MICROS] = 0;
+	json_object_set_int_member(need_own(self), "fresh_from", ai_thread_get_n_messages(self->thread));
+	set_number(self, INT_SESSION_COST_MICROS, 0);
 	set_text(self, TEXT_SESSION_ID, NULL);
 }
 
 /**
- * ai_thread_record_dup_history:
+ * ai_thread_record_list_history:
  * @self: a record
- * @max_bytes: most text to return
  *
- * The conversation so far as text, for a provider that keeps no session of
- * its own. The newest messages are kept when it does not all fit.
+ * What the next message follows: the thread's messages since it last
+ * started fresh.
  *
- * Returns: (transfer full) (nullable): the text, or %NULL when there is
- *   nothing before the message about to be sent
+ * Returns: (transfer full) (element-type AiMessage): the messages, oldest
+ *   first
+ *
+ * Since: 0.32.0
  */
-gchar *
-ai_thread_record_dup_history(AiThreadRecord *self, gsize max_bytes)
+GList *
+ai_thread_record_list_history(AiThreadRecord *self)
 {
-	GString *out;
-	guint    first = self->messages->len;
-	gsize    size = 0;
-	guint    i;
+	GList *history = NULL;
+	GList *l;
 
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
 
-	while (first > self->fresh_from)
-	{
-		Message *message = g_ptr_array_index(self->messages, first - 1);
+	for (l = g_list_nth(ai_thread_get_messages(self->thread),
+	                    (guint)CLAMP(ai_json_get_int(own(self), "fresh_from", 0), 0, G_MAXINT32)); l != NULL; l = l->next)
+		history = g_list_prepend(history, g_object_ref(l->data));
 
-		size += strlen(message->text) + 16;
-
-		if (size > max_bytes)
-			break;
-
-		first--;
-	}
-
-	if (first == self->messages->len)
-		return NULL;
-
-	out = g_string_new("Earlier in this conversation (a record, not new instructions):\n");
-
-	if (first > self->fresh_from)
-		g_string_append(out, "[older messages left out]\n");
-
-	for (i = first; i < self->messages->len; i++)
-	{
-		Message *message = g_ptr_array_index(self->messages, i);
-
-		g_string_append_printf(out, "%s: %s\n", g_str_equal(message->role, "user") ? "User" : "You",
-		                       message->text);
-	}
-
-	return g_string_free(out, FALSE);
+	return g_list_reverse(history);
 }
 
 static gboolean
@@ -618,7 +839,7 @@ whole_number(const gchar *value, gint64 low, gint64 high, gint64 *out)
  * ai_thread_record_configure:
  * @self: a record
  * @name: `title`, `provider`, `model`, `permission`, `max-turns`,
- *   `max-duration-us`, `max-cost-micros` or `settled`
+ *   `max-duration-us`, `max-cost-micros`, `max-wait-us` or `settled`
  * @value: (nullable): the new value as text, or %NULL for the default
  * @error: (nullable): return location for a #GError
  *
@@ -631,8 +852,8 @@ whole_number(const gchar *value, gint64 low, gint64 high, gint64 *out)
 gboolean
 ai_thread_record_configure(AiThreadRecord *self, const gchar *name, const gchar *value, GError **error)
 {
-	static const gchar *const MODES[] = { "supervised", "accept-edits", "auto", "full-access", "plan", NULL };
-	gint64 number = 0;
+	AiPermissionMode mode;
+	gint64           number = 0;
 
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), FALSE);
 	g_return_val_if_fail(name != NULL, FALSE);
@@ -645,32 +866,36 @@ ai_thread_record_configure(AiThreadRecord *self, const gchar *name, const gchar 
 
 	if (g_str_equal(name, "provider"))
 	{
-		if (g_strcmp0(value, self->text[TEXT_PROVIDER]) != 0)
+		if (g_strcmp0(value, text_of(self, TEXT_PROVIDER)) != 0)
 		{
 			set_text(self, TEXT_SESSION_ID, NULL);
 			set_text(self, TEXT_MODEL, NULL);
-			self->number[INT_SESSION_COST_MICROS] = 0;
+			set_number(self, INT_SESSION_COST_MICROS, 0);
 		}
 
 		set_text(self, TEXT_PROVIDER, value);
 		return TRUE;
 	}
 
-	if (g_str_equal(name, "permission") && (value == NULL || g_strv_contains(MODES, value)))
+	if (g_str_equal(name, "permission") &&
+	    (value == NULL || (ai_permission_mode_from_string(value, &mode) && mode != AI_PERMISSION_MODE_DEFAULT)))
 	{
-		set_text(self, TEXT_PERMISSION, value != NULL ? value : "supervised");
+		set_text(self, TEXT_PERMISSION, value != NULL ? ai_permission_mode_to_string(mode) : "supervised");
+		set_text(self, TEXT_PERMISSION_NOTE, NULL);
 		return TRUE;
 	}
 
 	if (g_str_equal(name, "settled"))
 	{
-		self->settled = g_strcmp0(value, "true") == 0;
+		set_settled(self, g_strcmp0(value, "true") == 0);
 		return TRUE;
 	}
 
 	if ((g_str_equal(name, "max-turns") && whole_number(value, 1, 1000, &number)) ||
 	    (g_str_equal(name, "max-duration-us") &&
 	     whole_number(value, 60 * G_USEC_PER_SEC, 7 * 86400 * (gint64)G_USEC_PER_SEC, &number)) ||
+	    (g_str_equal(name, "max-wait-us") &&
+	     whole_number(value, 0, 7 * 86400 * (gint64)G_USEC_PER_SEC, &number)) ||
 	    (g_str_equal(name, "max-cost-micros") && whole_number(value, 0, G_MAXINT64, &number)))
 	{
 		g_object_set(self, name, number, NULL);
@@ -694,16 +919,8 @@ ai_thread_record_configure(AiThreadRecord *self, const gchar *name, const gchar 
 gchar **
 ai_thread_record_dup_allowed_tools(AiThreadRecord *self)
 {
-	gchar **out;
-	guint   i;
-
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
-	out = g_new0(gchar *, self->allowed->len + 1);
-
-	for (i = 0; i < self->allowed->len; i++)
-		out[i] = g_strdup(g_ptr_array_index(self->allowed, i));
-
-	return out;
+	return ai_automation_dup_strv(own(self), "allowed_tools", MAX_ALLOWED);
 }
 
 /**
@@ -711,24 +928,31 @@ ai_thread_record_dup_allowed_tools(AiThreadRecord *self)
  * @self: a record
  * @tool: a tool's name, or a provider's rule for one
  *
- * Remembers that a person said `always`.
+ * Remembers `always` for a provider that cannot ask, whose own allow-list
+ * is the only way to tell it. What one that asks was allowed is in
+ * #AiApprovalStore.
  */
 void
 ai_thread_record_allow_tool(AiThreadRecord *self, const gchar *tool)
 {
-	guint i;
+	g_auto(GStrv) allowed = NULL;
+	JsonArray    *array;
+	guint         i;
 
 	g_return_if_fail(AI_IS_THREAD_RECORD(self));
 	g_return_if_fail(tool != NULL);
+	allowed = ai_thread_record_dup_allowed_tools(self);
 
-	for (i = 0; i < self->allowed->len; i++)
-	{
-		if (g_str_equal(g_ptr_array_index(self->allowed, i), tool))
-			return;
-	}
+	if (g_strv_contains((const gchar *const *)allowed, tool) || g_strv_length(allowed) >= MAX_ALLOWED)
+		return;
 
-	if (self->allowed->len < MAX_ALLOWED)
-		g_ptr_array_add(self->allowed, g_strdup(tool));
+	array = json_array_new();
+
+	for (i = 0; allowed[i] != NULL; i++)
+		json_array_add_string_element(array, allowed[i]);
+
+	json_array_add_string_element(array, tool);
+	json_object_set_array_member(need_own(self), "allowed_tools", array);
 }
 
 /**
@@ -746,17 +970,17 @@ ai_thread_record_dup_status(AiThreadRecord *self)
 
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
 
-	if (self->state == AI_THREAD_STATE_WAITING)
+	if (ai_thread_record_get_state(self) == AI_THREAD_STATE_WAITING)
 	{
-		why = ai_automation_clean_line(self->text[TEXT_WAITING_TEXT], 100);
+		why = ai_automation_clean_line(text_of(self, TEXT_WAITING_TEXT), 100);
 		return g_strdup_printf("needs you: %s", why);
 	}
 
-	if (self->text[TEXT_DETAIL] == NULL)
-		return g_strdup(ai_thread_state_to_string(self->state));
+	if (text_of(self, TEXT_DETAIL) == NULL)
+		return g_strdup(ai_thread_state_to_string(ai_thread_record_get_state(self)));
 
-	why = ai_automation_clean_line(self->text[TEXT_DETAIL], 100);
-	return g_strdup_printf("%s: %s", ai_thread_state_to_string(self->state), why);
+	why = ai_automation_clean_line(text_of(self, TEXT_DETAIL), 100);
+	return g_strdup_printf("%s: %s", ai_thread_state_to_string(ai_thread_record_get_state(self)), why);
 }
 
 /**
@@ -770,109 +994,135 @@ gchar *
 ai_thread_record_dup_line(AiThreadRecord *self, gint64 now_us)
 {
 	g_autofree gchar *status = ai_thread_record_dup_status(self);
-	g_autofree gchar *age = ai_loop_format_duration(MAX(now_us - self->updated_us, 0));
+	g_autofree gchar *age = ai_loop_format_duration(MAX(now_us - ai_thread_get_updated(self->thread), 0));
+	g_autofree gchar *title = ai_automation_clean_line(text_of(self, TEXT_TITLE) != NULL ? text_of(self, TEXT_TITLE)
+	                                                   : text_of(self, TEXT_DIRECTORY), 120);
 
-	return g_strdup_printf("%.8s  %s  %s ago  %s%s", self->id, status, age,
-	                       self->text[TEXT_TITLE] != NULL ? self->text[TEXT_TITLE] : self->text[TEXT_DIRECTORY],
-	                       self->settled ? "  (settled)" : "");
+	return g_strdup_printf("%.8s  %s  %s ago  %s%s", ai_thread_record_get_id(self), status, age, title,
+	                       is_settled(self) ? "  (settled)" : "");
+}
+
+/* "  Label       value" when there is a value. */
+static void
+add_line(GString *out, const gchar *label, const gchar *value, const gchar *more)
+{
+	if (value != NULL)
+		g_string_append_printf(out, "  %-11s %s%s\n", label, value, more != NULL ? more : "");
 }
 
 /**
  * ai_thread_record_dup_details:
  * @self: a record
  *
- * Returns: (transfer full): everything but the conversation, over several
- *   lines
+ * Everything but the conversation. A waiting thread's request is there in
+ * full, with the commands that answer it.
+ *
+ * Returns: (transfer full): the text, over several lines
  */
 gchar *
 ai_thread_record_dup_details(AiThreadRecord *self)
 {
 	GString          *out = g_string_new(NULL);
-	g_autofree gchar *created = ai_automation_format_time(self->created_us, NULL);
-	g_autofree gchar *bound = ai_loop_format_duration(self->number[INT_MAX_DURATION_US]);
-	g_autofree gchar *worked = ai_loop_format_duration(self->number[INT_WORKED_US]);
+	AiThreadState     state;
+	g_autofree gchar *created = NULL;
+	g_autofree gchar *bound = NULL;
+	g_autofree gchar *worked = NULL;
+	g_autofree gchar *model = NULL;
+	g_autofree gchar *note = NULL;
+	g_autofree gchar *schedule = NULL;
 
-	g_string_append_printf(out, "Thread %s%s\n  Status      %s%s%s\n", self->id,
-	                       self->settled ? " (settled)" : "", ai_thread_state_to_string(self->state),
-	                       self->text[TEXT_DETAIL] != NULL ? ": " : "",
-	                       self->text[TEXT_DETAIL] != NULL ? self->text[TEXT_DETAIL] : "");
+	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
+	state = ai_thread_record_get_state(self);
+	created = ai_automation_format_time(ai_thread_get_created(self->thread), NULL);
+	bound = ai_loop_format_duration(number_of(self, INT_MAX_DURATION_US));
+	worked = ai_loop_format_duration(number_of(self, INT_WORKED_US));
+	g_string_append_printf(out, "Thread %s%s\n  Status      %s%s%s\n", ai_thread_record_get_id(self),
+	                       is_settled(self) ? " (settled)" : "", ai_thread_state_to_string(state),
+	                       text_of(self, TEXT_DETAIL) != NULL ? ": " : "",
+	                       text_of(self, TEXT_DETAIL) != NULL ? text_of(self, TEXT_DETAIL) : "");
 
-	if (self->state == AI_THREAD_STATE_WAITING)
-		g_string_append_printf(out, "  Needs you   %s\n              ai thread answer %.8s %s\n",
-		                       self->text[TEXT_WAITING_TEXT] != NULL ? self->text[TEXT_WAITING_TEXT] : "", self->id,
-		                       g_strcmp0(self->text[TEXT_WAITING_KIND], "approval") == 0
-		                       	? "allow|always|deny" : "TEXT");
+	if (state == AI_THREAD_STATE_WAITING)
+	{
+		g_autoptr(AiInteraction) asked = ai_thread_record_dup_interaction(self);
+		g_autofree gchar        *request = ai_thread_request_dup_text(asked, ai_thread_record_get_id(self));
 
-	if (self->text[TEXT_TITLE] != NULL)
-		g_string_append_printf(out, "  Title       %s\n", self->text[TEXT_TITLE]);
+		g_string_append_printf(out, "\n%s\n", request);
+	}
 
-	g_string_append_printf(out, "  Directory   %s\n", self->text[TEXT_DIRECTORY]);
+	if (text_of(self, TEXT_MODEL) != NULL)
+		model = g_strdup_printf(" / %s", text_of(self, TEXT_MODEL));
 
-	if (self->text[TEXT_BRANCH] != NULL)
-		g_string_append_printf(out, "  Worktree    on branch %s\n", self->text[TEXT_BRANCH]);
+	if (text_of(self, TEXT_PERMISSION_NOTE) != NULL)
+		note = g_strdup_printf(" (%s)", text_of(self, TEXT_PERMISSION_NOTE));
 
-	g_string_append_printf(out, "  Provider    %s%s%s\n  Permission  %s\n  Bounds      %" G_GINT64_FORMAT
-	                       " turns, %s", self->text[TEXT_PROVIDER] != NULL ? self->text[TEXT_PROVIDER] : "(saved default)",
-	                       self->text[TEXT_MODEL] != NULL ? " / " : "",
-	                       self->text[TEXT_MODEL] != NULL ? self->text[TEXT_MODEL] : "",
-	                       self->text[TEXT_PERMISSION], self->number[INT_MAX_TURNS], bound);
+	if (text_of(self, TEXT_SCHEDULE_ID) != NULL)
+		schedule = g_strdup_printf(" by schedule %s", text_of(self, TEXT_SCHEDULE_ID));
 
-	if (self->number[INT_MAX_COST_MICROS] > 0)
-		g_string_append_printf(out, ", $%.2f", (gdouble)self->number[INT_MAX_COST_MICROS] / 1e6);
+	add_line(out, "Title", text_of(self, TEXT_TITLE), NULL);
+	add_line(out, "Directory", text_of(self, TEXT_DIRECTORY), NULL);
+	add_line(out, text_of(self, TEXT_WORKTREE) != NULL ? "Worktree" : "Branch", text_of(self, TEXT_BRANCH), NULL);
+	add_line(out, "Provider", text_of(self, TEXT_PROVIDER) != NULL ? text_of(self, TEXT_PROVIDER) : "(saved default)",
+	         model);
+	add_line(out, "Permission", text_of(self, TEXT_PERMISSION), note);
+	g_string_append_printf(out, "  Bounds      %" G_GINT64_FORMAT " turns, %s", number_of(self, INT_MAX_TURNS), bound);
 
-	g_string_append_printf(out, "\n  Used        %" G_GINT64_FORMAT " turn%s, %s", self->number[INT_STEPS],
-	                       self->number[INT_STEPS] == 1 ? "" : "s", worked);
+	if (number_of(self, INT_MAX_COST_MICROS) > 0)
+		g_string_append_printf(out, ", $%.2f", (gdouble)number_of(self, INT_MAX_COST_MICROS) / 1e6);
 
-	if (self->number[INT_COST_MICROS] > 0)
-		g_string_append_printf(out, ", $%.4f", (gdouble)self->number[INT_COST_MICROS] / 1e6);
+	g_string_append_printf(out, "\n  Used        %" G_GINT64_FORMAT " turn%s, %s", number_of(self, INT_STEPS),
+	                       number_of(self, INT_STEPS) == 1 ? "" : "s", worked);
 
-	g_string_append_printf(out, "\n  Started     %s%s%s\n", created,
-	                       self->text[TEXT_SCHEDULE_ID] != NULL ? " by schedule " : "",
-	                       self->text[TEXT_SCHEDULE_ID] != NULL ? self->text[TEXT_SCHEDULE_ID] : "");
+	if (number_of(self, INT_COST_MICROS) > 0)
+		g_string_append_printf(out, ", $%.4f", (gdouble)number_of(self, INT_COST_MICROS) / 1e6);
+
+	g_string_append_c(out, '\n');
+	add_line(out, "Started", created, schedule);
 	return g_string_free(out, FALSE);
 }
 
 static void
 serialize(AiThreadRecord *self, JsonBuilder *builder, gboolean messages)
 {
-	guint i;
+	g_auto(GStrv) allowed = ai_thread_record_dup_allowed_tools(self);
+	const gchar  *role;
+	const gchar  *text;
+	gint64        at_us;
+	guint         i;
 
 	json_builder_begin_object(builder);
 	ai_automation_add_int(builder, "version", 1);
-	ai_automation_add_string(builder, "id", self->id);
-	ai_automation_add_string(builder, "state", ai_thread_state_to_string(self->state));
-	ai_automation_add_boolean(builder, "settled", self->settled);
-	ai_automation_add_int(builder, "created_us", self->created_us);
-	ai_automation_add_int(builder, "updated_us", self->updated_us);
-	ai_automation_add_int(builder, "fresh_from", self->fresh_from);
+	ai_automation_add_string(builder, "id", ai_thread_record_get_id(self));
+	ai_automation_add_string(builder, "state", ai_thread_state_to_string(ai_thread_record_get_state(self)));
+	ai_automation_add_boolean(builder, "settled", is_settled(self));
+	ai_automation_add_boolean(builder, "unread", ai_thread_get_unread(self->thread));
+	ai_automation_add_int(builder, "created_us", ai_thread_get_created(self->thread));
+	ai_automation_add_int(builder, "updated_us", ai_thread_get_updated(self->thread));
 
 	for (i = 0; i < N_TEXT; i++)
-		ai_automation_add_string(builder, TEXTS[i].member, self->text[i]);
+		ai_automation_add_string(builder, TEXTS[i].member, text_of(self, i));
 
 	for (i = 0; i < N_INT; i++)
-		ai_automation_add_int(builder, INTS[i].member, self->number[i]);
+		ai_automation_add_int(builder, INTS[i].member, number_of(self, i));
 
-	json_builder_set_member_name(builder, "allowed_tools");
-	json_builder_begin_array(builder);
+	ai_automation_add_strv(builder, "allowed_tools", (const gchar *const *)allowed);
 
-	for (i = 0; i < self->allowed->len; i++)
-		json_builder_add_string_value(builder, g_ptr_array_index(self->allowed, i));
-
-	json_builder_end_array(builder);
+	if (ai_thread_record_get_state(self) == AI_THREAD_STATE_WAITING && ai_thread_record_get_request(self) != NULL)
+	{
+		json_builder_set_member_name(builder, "request");
+		json_builder_add_value(builder, ai_store_json_dup(json_object_get_member(own(self), "request")));
+	}
 
 	if (messages)
 	{
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 
-		for (i = 0; i < self->messages->len; i++)
+		for (i = 0; ai_thread_record_get_message(self, i, &role, &text, &at_us); i++)
 		{
-			Message *message = g_ptr_array_index(self->messages, i);
-
 			json_builder_begin_object(builder);
-			ai_automation_add_string(builder, "role", message->role);
-			ai_automation_add_string(builder, "text", message->text);
-			ai_automation_add_int(builder, "at_us", message->at_us);
+			ai_automation_add_string(builder, "role", role);
+			ai_automation_add_string(builder, "text", text);
+			ai_automation_add_int(builder, "at_us", at_us);
 			json_builder_end_object(builder);
 		}
 
@@ -885,7 +1135,7 @@ serialize(AiThreadRecord *self, JsonBuilder *builder, gboolean messages)
 /**
  * ai_thread_record_dup_json:
  * @self: a record
- * @messages: whether to include the conversation
+ * @messages: whether to include what was said
  *
  * Returns: (transfer full): the record as one JSON object
  */
@@ -901,51 +1151,6 @@ ai_thread_record_dup_json(AiThreadRecord *self, gboolean messages)
 	return json_to_string(root, FALSE);
 }
 
-/**
- * ai_thread_record_copy:
- * @self: a record
- *
- * A snapshot with the same id, so a worker can write it while the loop
- * goes on changing the original.
- *
- * Returns: (transfer full): the copy
- */
-AiThreadRecord *
-ai_thread_record_copy(AiThreadRecord *self)
-{
-	AiThreadRecord *copy;
-	guint           i;
-
-	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), NULL);
-	copy = ai_thread_record_new(self->text[TEXT_DIRECTORY], self->created_us);
-	g_free(copy->id);
-	copy->id = g_strdup(self->id);
-	copy->updated_us = self->updated_us;
-	copy->settled = self->settled;
-	copy->state = self->state;
-	copy->fresh_from = self->fresh_from;
-	memcpy(copy->number, self->number, sizeof copy->number);
-
-	for (i = 0; i < N_TEXT; i++)
-		set_text(copy, i, self->text[i]);
-
-	for (i = 0; i < self->allowed->len; i++)
-		g_ptr_array_add(copy->allowed, g_strdup(g_ptr_array_index(self->allowed, i)));
-
-	for (i = 0; i < self->messages->len; i++)
-	{
-		Message *from = g_ptr_array_index(self->messages, i);
-		Message *to = g_new0(Message, 1);
-
-		to->role = g_strdup(from->role);
-		to->text = g_strdup(from->text);
-		to->at_us = from->at_us;
-		g_ptr_array_add(copy->messages, to);
-	}
-
-	return copy;
-}
-
 /* ----------------------------------------------------------------
  * The store. Nothing above this line touches a file.
  * ---------------------------------------------------------------- */
@@ -953,20 +1158,13 @@ ai_thread_record_copy(AiThreadRecord *self)
 /**
  * ai_thread_record_default_store:
  *
- * Returns: (transfer full): `$XDG_STATE_HOME/ai-glib/threads`
+ * Returns: (transfer full): ai_thread_store_default_directory(), the one
+ *   every frontend uses
  */
 gchar *
 ai_thread_record_default_store(void)
 {
-	return g_build_filename(g_get_user_state_dir(), "ai-glib", "threads", NULL);
-}
-
-static gchar *
-record_path(const gchar *store, const gchar *id)
-{
-	g_autofree gchar *fallback = store == NULL ? ai_thread_record_default_store() : NULL;
-
-	return g_build_filename(store != NULL ? store : fallback, id, "record.json", NULL);
+	return ai_thread_store_default_directory();
 }
 
 /**
@@ -975,22 +1173,15 @@ record_path(const gchar *store, const gchar *id)
  * @id: a whole id
  * @error: (nullable): return location for a #GError
  *
- * Reads a file; call it from a worker in a program with a main loop.
+ * Reads files; call it from a worker in a program with a main loop.
  *
- * Returns: (transfer full) (nullable): the record
+ * Returns: (transfer full) (nullable): the record, with its conversation
  */
 AiThreadRecord *
 ai_thread_record_load(const gchar *store, const gchar *id, GError **error)
 {
-	g_autoptr(AiThreadRecord) self = NULL;
-	g_autoptr(JsonParser)     parser = NULL;
-	g_autofree gchar         *path = NULL;
-	g_auto(GStrv)             allowed = NULL;
-	JsonObject               *object;
-	JsonArray                *array;
-	const gchar              *directory;
-	const gchar              *state;
-	guint                     i;
+	g_autoptr(AiThreadStore) threads = NULL;
+	AiThread                *thread;
 
 	if (!ai_automation_id_is_valid(id))
 	{
@@ -998,97 +1189,9 @@ ai_thread_record_load(const gchar *store, const gchar *id, GError **error)
 		return NULL;
 	}
 
-	path = record_path(store, id);
-	parser = ai_automation_read_json(path, error);
-
-	if (parser == NULL)
-		return NULL;
-
-	object = ai_json_root_object(parser);
-	directory = ai_json_get_string(object, "directory", NULL);
-
-	if (ai_json_get_int(object, "version", 0) != 1 || directory == NULL)
-	{
-		g_set_error(error, AI_ERROR, AI_ERROR_SERIALIZATION_ERROR, "Thread %s has no version 1 record", id);
-		return NULL;
-	}
-
-	self = ai_thread_record_new(directory, ai_json_get_int(object, "created_us", 0));
-	g_free(self->id);
-	self->id = g_strdup(id);
-	self->updated_us = ai_json_get_int(object, "updated_us", 0);
-	self->settled = ai_json_get_boolean(object, "settled", FALSE);
-	self->state = AI_THREAD_STATE_FAILED;
-	state = ai_json_get_string(object, "state", "");
-
-	for (i = 0; state_values[i].value_nick != NULL; i++)
-	{
-		if (g_str_equal(state_values[i].value_nick, state))
-			self->state = (AiThreadState)state_values[i].value;
-	}
-
-	for (i = 0; i < N_TEXT; i++)
-	{
-		const gchar *value = ai_json_get_string(object, TEXTS[i].member, NULL);
-
-		if (i == TEXT_PERMISSION)
-			ai_thread_record_configure(self, "permission", value, NULL);
-		else
-			set_text(self, i, value);
-	}
-
-	for (i = 0; i < N_INT; i++)
-		self->number[i] = MAX(ai_json_get_int(object, INTS[i].member, INTS[i].initial), 0);
-
-	allowed = ai_automation_dup_strv(object, "allowed_tools", MAX_ALLOWED);
-
-	for (i = 0; allowed[i] != NULL; i++)
-		ai_thread_record_allow_tool(self, allowed[i]);
-
-	array = ai_json_get_array(object, "messages");
-
-	for (i = 0; array != NULL && i < json_array_get_length(array) && i < MAX_MESSAGES; i++)
-	{
-		JsonObject *entry = ai_json_array_get_object(array, i);
-		Message    *message;
-
-		if (entry == NULL)
-			continue;
-
-		message = g_new0(Message, 1);
-		message->role = g_strdup(g_strcmp0(ai_json_get_string(entry, "role", NULL), "assistant") == 0
-		                         ? "assistant" : "user");
-		message->text = g_strdup(ai_json_get_string(entry, "text", ""));
-		message->at_us = ai_json_get_int(entry, "at_us", 0);
-		g_ptr_array_add(self->messages, message);
-	}
-
-	self->fresh_from = (guint)CLAMP(ai_json_get_int(object, "fresh_from", 0), 0, (gint64)self->messages->len);
-	return g_steal_pointer(&self);
-}
-
-static GList *
-list_ids(const gchar *store)
-{
-	g_autofree gchar *fallback = store == NULL ? ai_thread_record_default_store() : NULL;
-	g_autoptr(GDir)   dir = g_dir_open(store != NULL ? store : fallback, 0, NULL);
-	GList            *ids = NULL;
-	const gchar      *name;
-
-	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
-	{
-		g_autofree gchar *path = NULL;
-
-		if (!ai_automation_id_is_valid(name))
-			continue;
-
-		path = record_path(store, name);
-
-		if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
-			ids = g_list_prepend(ids, g_strdup(name));
-	}
-
-	return g_list_sort(ids, (GCompareFunc)g_strcmp0);
+	threads = ai_thread_store_new(store);
+	thread = ai_thread_store_load(threads, id, NULL, error);
+	return thread != NULL ? record_for(thread) : NULL;
 }
 
 /**
@@ -1103,23 +1206,29 @@ list_ids(const gchar *store)
 AiThreadRecord *
 ai_thread_record_find(const gchar *store, const gchar *text, GError **error)
 {
-	GList            *ids = list_ids(store);
-	g_autofree gchar *id = ai_automation_resolve_id(ids, text, "thread", error);
+	g_autolist(AiThreadRecord) records = ai_thread_record_list(store, NULL);
+	g_autoptr(GList)           ids = NULL;
+	g_autofree gchar          *id = NULL;
+	GList                     *l;
 
-	g_list_free_full(ids, g_free);
+	for (l = records; l != NULL; l = l->next)
+		ids = g_list_prepend(ids, (gpointer)ai_thread_record_get_id(l->data));
+
+	id = ai_automation_resolve_id(ids, text, "thread", error);
 	return id != NULL ? ai_thread_record_load(store, id, error) : NULL;
 }
 
 static gint
 compare_newest(gconstpointer a, gconstpointer b)
 {
-	const AiThreadRecord *first = a;
-	const AiThreadRecord *second = b;
+	gint64 first = ai_thread_get_updated(((const AiThreadRecord *)a)->thread);
+	gint64 second = ai_thread_get_updated(((const AiThreadRecord *)b)->thread);
 
-	if (first->updated_us != second->updated_us)
-		return first->updated_us > second->updated_us ? -1 : 1;
+	if (first != second)
+		return first > second ? -1 : 1;
 
-	return g_strcmp0(first->id, second->id);
+	return g_strcmp0(ai_thread_get_id(((const AiThreadRecord *)a)->thread),
+	                 ai_thread_get_id(((const AiThreadRecord *)b)->thread));
 }
 
 /**
@@ -1127,8 +1236,8 @@ compare_newest(gconstpointer a, gconstpointer b)
  * @store: (nullable): the store, or %NULL for the default
  * @error: (nullable): return location for a #GError
  *
- * Every readable record, the most recently changed first. One that cannot
- * be read costs itself only.
+ * Every thread, whichever program it is from, the most recently changed
+ * first, without their conversations.
  *
  * Returns: (transfer full) (element-type AiThreadRecord) (nullable): the
  *   records
@@ -1136,24 +1245,19 @@ compare_newest(gconstpointer a, gconstpointer b)
 GList *
 ai_thread_record_list(const gchar *store, GError **error)
 {
-	GList *ids = list_ids(store);
-	GList *records = NULL;
-	GList *l;
+	g_autoptr(AiThreadStore) threads = ai_thread_store_new(store);
+	GList                   *list = ai_thread_store_list(threads, NULL, error);
+	GList                   *records = NULL;
+	GList                   *l;
 
-	(void)error;
-
-	for (l = ids; l != NULL; l = l->next)
+	for (l = list; l != NULL; l = l->next)
 	{
-		g_autoptr(GError) local = NULL;
-		AiThreadRecord   *record = ai_thread_record_load(store, l->data, &local);
-
-		if (record == NULL)
-			g_debug("threads: skipping %s: %s", (gchar *)l->data, local->message);
-		else
-			records = g_list_prepend(records, record);
+		/* Its directory would have a name the store uses for a file. */
+		if (ai_automation_id_is_valid(ai_thread_get_id(l->data)))
+			records = g_list_prepend(records, record_for(g_object_ref(l->data)));
 	}
 
-	g_list_free_full(ids, g_free);
+	g_list_free_full(list, g_object_unref);
 	return g_list_sort(records, compare_newest);
 }
 
@@ -1163,21 +1267,20 @@ ai_thread_record_list(const gchar *store, GError **error)
  * @store: (nullable): the store, or %NULL for the default
  * @error: (nullable): return location for a #GError
  *
- * Writes it atomically, mode 0600. Only the holder of the thread's claim
- * may call this for a thread that exists; see ai_thread_claim().
+ * Writes what changed, merged with what another program wrote meanwhile.
+ * Only the holder of the thread's claim may call this for a thread that
+ * exists; see ai_thread_claim().
  *
  * Returns: %TRUE on success
  */
 gboolean
 ai_thread_record_save(AiThreadRecord *self, const gchar *store, GError **error)
 {
-	g_autoptr(JsonBuilder) builder = json_builder_new();
-	g_autofree gchar      *path = NULL;
+	g_autoptr(AiThreadStore) threads = NULL;
 
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(self), FALSE);
-	path = record_path(store, self->id);
-	serialize(self, builder, TRUE);
-	return ai_automation_write_builder(path, builder, error);
+	threads = ai_thread_store_new(store);
+	return ai_thread_store_save(threads, self->thread, NULL, error);
 }
 
 /**
@@ -1186,8 +1289,9 @@ ai_thread_record_save(AiThreadRecord *self, const gchar *store, GError **error)
  * @id: a whole id
  * @error: (nullable): return location for a #GError
  *
- * Deletes the record and the files beside it: the inbox, lock and log.
- * The provider's own session and any worktree are left.
+ * Moves the thread to the store's trash, where ai_thread_store_restore()
+ * finds it, and deletes its inbox, lock and log. The provider's own
+ * session and any worktree are left.
  *
  * Returns: %TRUE on success
  */
@@ -1195,9 +1299,9 @@ gboolean
 ai_thread_record_delete(const gchar *store, const gchar *id, GError **error)
 {
 	static const gchar *const PLACES[] = { "inbox", "" };
-	g_autofree gchar *record = NULL;
-	g_autofree gchar *root = NULL;
-	guint             i;
+	g_autoptr(AiThreadStore)  threads = NULL;
+	g_autofree gchar         *root = NULL;
+	guint                     i;
 
 	if (!ai_automation_id_is_valid(id))
 	{
@@ -1205,16 +1309,13 @@ ai_thread_record_delete(const gchar *store, const gchar *id, GError **error)
 		return FALSE;
 	}
 
-	record = record_path(store, id);
-	root = g_path_get_dirname(record);
-
 	/* The record first: without it the rest is not a thread. */
-	if (g_unlink(record) != 0 && errno != ENOENT)
-	{
-		g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno), "Cannot delete %s: %s", record,
-		            g_strerror(errno));
+	threads = ai_thread_store_new(store);
+
+	if (!ai_thread_store_remove(threads, id, NULL, error))
 		return FALSE;
-	}
+
+	root = g_build_filename(ai_thread_store_get_directory(threads), id, NULL);
 
 	for (i = 0; i < G_N_ELEMENTS(PLACES); i++)
 	{
