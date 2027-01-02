@@ -11,6 +11,8 @@
 
 #include "core/ai-theme.h"
 
+#include "ai-gui-hooks.h"
+#include "ai-gui-keys.h"
 #include "ai-gui-style.h"
 
 /*
@@ -496,6 +498,21 @@ on_scheme_changed(
 	style_notify();
 }
 
+/* The window's stylesheet, then each file's own (ai-gui-hooks.h). */
+static gchar *
+style_build_css(void)
+{
+	GString *css = g_string_new(APP_CSS);
+
+	g_string_append(css, ai_gui_keys_css());
+#define APPEND(file) \
+	if (ai_gui_##file##_css != NULL) \
+		g_string_append(css, ai_gui_##file##_css());
+	AI_GUI_HOOK_FILES(APPEND)
+#undef APPEND
+	return g_string_free(css, FALSE);
+}
+
 void
 ai_gui_style_init(
 	const gchar *theme,
@@ -505,7 +522,11 @@ ai_gui_style_init(
 	g_autoptr(GtkCssProvider) provider = gtk_css_provider_new();
 	GdkDisplay *display = gdk_display_get_default();
 
-	gtk_css_provider_load_from_string(provider, APP_CSS);
+	{
+		g_autofree gchar *css = style_build_css();
+
+		gtk_css_provider_load_from_string(provider, css);
+	}
 
 	if (display != NULL)
 	{

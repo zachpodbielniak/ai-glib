@@ -1,0 +1,294 @@
+#!/bin/bash
+# dotfiles - Personal configuration files and scripts
+# Copyright (C) 2026  Zach Podbielniak
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+set -euo pipefail
+
+SCRIPT_NAME="xvfb-run"
+SIZE="1280x800"
+WAIT_TIMEOUT=10
+ERROR_FILE=""
+
+# Set in main(); global because the EXIT trap runs after main() returns.
+PRIVATE_RUNTIME=""
+
+usage () {
+	cat << 'EOF'
+xvfb-run - run a command on a private, headless Wayland display
+
+A drop-in stand-in for xvfb-run that uses a headless mutter (virtual
+monitor, no output, no Xwayland) instead of Xvfb. Every GUI test, screenshot
+or smoke run that needs "a display" can go through this without touching
+the live desktop session.
+
+It is built to be safe to run many times in parallel (e.g. from several
+agent sessions at once):
+
+  - the command gets a private XDG_RUNTIME_DIR (a fresh mktemp dir), so its
+    Wayland socket, D-Bus socket and anything else it creates there never
+    land in /run/user/<uid>
+  - the D-Bus session bus is private AND has no service directories, so
+    nothing (xdg-document-portal, gvfs, dconf, at-spi, keyring) can be
+    D-Bus-activated on it. A stray xdg-document-portal started this way
+    lazily unmounts the real /run/user/<uid>/doc mount and breaks every
+    flatpak; this wrapper exists to make that impossible
+  - GTK is told to stay local: no portals, no gvfs, in-memory GSettings,
+    no a11y bus
+  - DISPLAY, WAYLAND_DISPLAY and DBUS_SESSION_BUS_ADDRESS from the real
+    session are dropped
+
+USAGE:
+	xvfb-run [OPTIONS] [--] <command> [args...]
+
+OPTIONS:
+	-h, --help              Show this help message
+	--license               Show license information
+	--size <WxH>            Virtual monitor size (default: 1280x800)
+	-e, --error-file <f>    Write mutter's output to <f> (default: shown
+	                        only when the display fails to start)
+
+	Accepted for xvfb-run compatibility and ignored:
+	-a, --auto-servernum    -l, --listen-tcp
+	-n, --server-num <n>    -s, --server-args <args>
+	-f, --auth-file <f>     -p, --xauth-protocol <p>
+	-w, --wait <n>
+
+EXIT STATUS:
+	The command's own exit status, or 1 if the display could not start.
+
+REQUIRES (Fedora): mutter dbus-daemon
+
+EXAMPLES:
+	# Run a GTK test binary headlessly (what Makefile test-gui recipes do)
+	xvfb-run -a build/test-backend-webkit
+
+	# Bigger virtual monitor for a screenshot run
+	xvfb-run --size 1920x1080 env APP_SCREENSHOT=/tmp/shot.png build/app
+
+	# Keep the compositor log for debugging
+	xvfb-run -e /tmp/mutter.log build/test-ui
+
+	# Flags meant for the command go after --
+	xvfb-run -- make test-gui
+
+EOF
+}
+
+show_license () {
+	cat << 'EOF'
+xvfb-run - Copyright (C) 2026  Zach Podbielniak
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+See <https://www.gnu.org/licenses/agpl-3.0.html>.
+EOF
+}
+
+# Errors always go to stderr.
+err () {
+	echo "${SCRIPT_NAME}: ${*}" >&2
+}
+
+# Require a value for an option that takes one.
+need_value () {
+	if [[ $# -lt 2 ]]
+	then
+		err "option '${1}' requires a value"
+		exit 1
+	fi
+}
+
+# cleanup:
+# Unmount anything a service mounted under the private runtime dir (should
+# a FUSE helper ever start despite the locked-down bus), then remove it.
+# Scoped to "${PRIVATE_RUNTIME}/" so it can never reach the real
+# /run/user/<uid> mounts.
+cleanup () {
+	local mnt
+
+	if [[ -z "${PRIVATE_RUNTIME}" ]] || [[ ! -d "${PRIVATE_RUNTIME}" ]]
+	then
+		return 0
+	fi
+
+	while read -r mnt
+	do
+		fusermount3 -u "${mnt}" 2>/dev/null || fusermount -u "${mnt}" 2>/dev/null || true
+	done < <(awk -v p="${PRIVATE_RUNTIME}/" 'index($2, p) == 1 { print $2 }' /proc/self/mounts)
+
+	rm -rf -- "${PRIVATE_RUNTIME}" 2>/dev/null || true
+}
+
+# run_display <size> <socket> <log> <timeout> <command> [args...]
+#
+# Runs inside the private dbus-run-session (it is shipped there with
+# `declare -f`). Starts headless mutter on the private bus, waits for its
+# Wayland socket, runs the command against it and returns the command's
+# status after stopping mutter.
+run_display () {
+	local size="${1}"
+	local socket="${2}"
+	local log="${3}"
+	local timeout="${4}"
+	shift 4
+
+	local socket_path="${XDG_RUNTIME_DIR}/${socket}"
+	local mutter_pid
+	local tries
+	local status=0
+
+	# Start the compositor: virtual monitor only, no X11.
+	mutter --headless --wayland --no-x11 \
+		--virtual-monitor "${size}" \
+		--wayland-display="${socket}" > "${log}" 2>&1 &
+	mutter_pid=$!
+
+	# Wait for the socket, bailing out early if mutter dies.
+	tries=$(( timeout * 10 ))
+	while [[ ! -S "${socket_path}" ]]
+	do
+		if ! kill -0 "${mutter_pid}" 2>/dev/null
+		then
+			echo "xvfb-run: mutter exited before its Wayland socket appeared" >&2
+			cat "${log}" >&2 2>/dev/null || true
+			return 1
+		fi
+		tries=$(( tries - 1 ))
+		if [[ "${tries}" -le 0 ]]
+		then
+			echo "xvfb-run: no Wayland socket after ${timeout}s" >&2
+			cat "${log}" >&2 2>/dev/null || true
+			kill "${mutter_pid}" 2>/dev/null || true
+			return 1
+		fi
+		sleep 0.1
+	done
+
+	# Run the command against the private display, kept away from portals,
+	# gvfs, dconf and the a11y bus. WAYLAND_DISPLAY is absolute so tests that
+	# move XDG_RUNTIME_DIR again still find the socket.
+	env -u DISPLAY \
+		WAYLAND_DISPLAY="${socket_path}" \
+		GDK_BACKEND=wayland \
+		GDK_DEBUG=no-portals \
+		GTK_USE_PORTAL=0 \
+		GIO_USE_VFS=local \
+		GSETTINGS_BACKEND=memory \
+		GTK_A11Y=none \
+		NO_AT_BRIDGE=1 \
+		"$@" || status=$?
+
+	kill "${mutter_pid}" 2>/dev/null || true
+	wait "${mutter_pid}" 2>/dev/null || true
+	return "${status}"
+}
+
+main () {
+	local base
+	local bus_config
+	local socket
+	local log
+	local status=0
+
+	# --- Parse our options; everything from the first operand on is the
+	# command and is forwarded untouched. ---
+	while [[ $# -gt 0 ]]
+	do
+		case "${1}" in
+			-h|--help) usage; exit 0 ;;
+			--license) show_license; exit 0 ;;
+			--size) need_value "$@"; SIZE="${2}"; shift 2 ;;
+			--size=*) SIZE="${1#*=}"; shift ;;
+			-e|--error-file) need_value "$@"; ERROR_FILE="${2}"; shift 2 ;;
+			--error-file=*) ERROR_FILE="${1#*=}"; shift ;;
+			-a|--auto-servernum|-l|--listen-tcp) shift ;;
+			-n|--server-num|-s|--server-args|-f|--auth-file|-p|--xauth-protocol|-w|--wait)
+				need_value "$@"; shift 2 ;;
+			--server-num=*|--server-args=*|--auth-file=*|--xauth-protocol=*|--wait=*) shift ;;
+			--) shift; break ;;
+			-*) err "unknown option '${1}' (use -- before the command's own flags)"; exit 1 ;;
+			*) break ;;
+		esac
+	done
+
+	if [[ $# -lt 1 ]]
+	then
+		err "requires a command"
+		echo "usage: xvfb-run [OPTIONS] [--] <command> [args...]" >&2
+		exit 1
+	fi
+
+	if ! [[ "${SIZE}" =~ ^[0-9]+x[0-9]+$ ]]
+	then
+		err "--size must look like WIDTHxHEIGHT, got '${SIZE}'"
+		exit 1
+	fi
+
+	if ! command -v mutter >/dev/null 2>&1 || ! command -v dbus-run-session >/dev/null 2>&1
+	then
+		err "needs mutter and dbus-run-session (Fedora packages: mutter dbus-daemon)"
+		exit 1
+	fi
+
+	# --- Private runtime dir. Unix socket paths are capped at 108 bytes, so a
+	# deep TMPDIR (agent scratchpads) falls back to /tmp. ---
+	base="${TMPDIR:-/tmp}"
+	if [[ "${#base}" -gt 60 ]] || [[ ! -d "${base}" ]]
+	then
+		base="/tmp"
+	fi
+	PRIVATE_RUNTIME="$(mktemp -d "${base}/xvfb-run.XXXXXX")"
+	chmod 0700 "${PRIVATE_RUNTIME}"
+	trap cleanup EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+
+	socket="wayland-xvfb-run-$$"
+	log="${ERROR_FILE:-${PRIVATE_RUNTIME}/mutter.log}"
+	bus_config="${PRIVATE_RUNTIME}/session.conf"
+
+	# --- A session bus with no service directories: nothing can be
+	# activated on it, so no portal or helper is ever started. ---
+	cat > "${bus_config}" <<-EOF
+		<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+		 "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+		<busconfig>
+		  <type>session</type>
+		  <listen>unix:dir=${PRIVATE_RUNTIME}</listen>
+		  <policy context="default">
+		    <allow send_destination="*" eavesdrop="true"/>
+		    <allow eavesdrop="true"/>
+		    <allow own="*"/>
+		  </policy>
+		</busconfig>
+	EOF
+
+	# --- Run the display + command on the private bus and runtime dir. ---
+	env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+		-u XDG_SESSION_TYPE -u GNOME_SETUP_DISPLAY \
+		XDG_RUNTIME_DIR="${PRIVATE_RUNTIME}" \
+		dbus-run-session --config-file="${bus_config}" -- \
+		bash -c "$(declare -f run_display); run_display \"\$@\"" \
+		"${SCRIPT_NAME}" "${SIZE}" "${socket}" "${log}" "${WAIT_TIMEOUT}" "$@" \
+		|| status=$?
+
+	return "${status}"
+}
+
+main "$@"

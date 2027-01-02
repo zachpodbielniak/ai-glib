@@ -17,6 +17,7 @@
 
 #include "ai-gui.h"
 #include "ai-gui-settings.h"
+#include "ai-gui-smoke.h"
 #include "ai-gui-style.h"
 
 #include "core/ai-theme.h"
@@ -218,6 +219,7 @@ on_activate(
 		AiGuiWindow *window = ai_gui_window_new(ADW_APPLICATION(app), options);
 
 		gtk_window_present(GTK_WINDOW(window));
+		ai_gui_smoke_start(GTK_APPLICATION(app));
 
 		/*
 		 * Attached after the window is up, so a file that cannot be
