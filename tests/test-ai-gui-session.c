@@ -16,6 +16,9 @@
  * reason. The harness layer scans both.
  */
 
+#include <string.h>
+#include <unistd.h>
+
 #include <glib.h>
 #include <glib/gstdio.h>
 
@@ -615,6 +618,216 @@ test_interaction(Fixture *fixture, gconstpointer data)
 	close_store(store);
 }
 
+/* ---- Two programs, one conversation ---- */
+
+/* What another program adds to it. */
+static void
+write_elsewhere(Fixture *fixture, const gchar *id, const gchar *text)
+{
+	g_autoptr(AiThreadStore) threads = ai_thread_store_new(fixture->sessions);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiThread) thread = ai_thread_store_load(threads, id, NULL, &error);
+	g_autoptr(AiViewBlock) block = AI_VIEW_BLOCK(ai_view_text_block_new());
+
+	g_assert_no_error(error);
+	ai_view_text_block_append(AI_VIEW_TEXT_BLOCK(block), text);
+	ai_view_block_set_complete(block, TRUE);
+	ai_thread_append_block(thread, block, g_get_real_time());
+	g_assert_true(ai_thread_store_save(threads, thread, NULL, &error));
+	g_assert_no_error(error);
+}
+
+static gboolean
+last_block_is(AiGuiSession *session, const gchar *text)
+{
+	AiViewBlock *last = ai_gui_session_get_transcript(session) != NULL
+		? ai_transcript_get_last(ai_gui_session_get_transcript(session)) : NULL;
+
+	return last != NULL && AI_IS_VIEW_TEXT_BLOCK(last) &&
+		g_strcmp0(ai_view_text_block_get_text(AI_VIEW_TEXT_BLOCK(last)), text) == 0;
+}
+
+/*
+ * A conversation another program has is open to read: it says who has it,
+ * sends nothing, follows what is written, and is ours when the other one
+ * lets go. Ours is refused to everybody else until it is closed.
+ */
+static void
+test_two_holders(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = NULL;
+	AiGuiSession *session;
+	gboolean done = FALSE;
+	gint theirs;
+
+	{
+		g_autoptr(AiGuiSessionStore) first = ai_gui_session_store_new(fixture->sessions);
+		g_autoptr(AiMockProvider) mock = NULL;
+		g_autoptr(AiGuiSession) made = mock_session(fixture, &mock);
+
+		ai_mock_provider_push_text(mock, "One.");
+		ai_gui_session_store_add(first, made);
+		say(made, "count");
+		id = g_strdup(ai_gui_session_get_id(made));
+		/* taken before the first turn, and let go at the end */
+		g_assert_cmpint(ai_thread_claim(fixture->sessions, id, 0, &error), ==, -1);
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_BUSY);
+		g_clear_error(&error);
+		ai_thread_set_field(ai_gui_session_get_thread(made), "provider", "ollama");
+		close_store(first);
+	}
+	theirs = ai_thread_claim(fixture->sessions, id, 0, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(theirs, >=, 0);
+
+	store = load_store(fixture);
+	session = ai_gui_session_store_lookup(store, id);
+	open_session(store, session);
+	g_assert_nonnull(strstr(ai_gui_session_get_read_only(session), "Running in "));
+	g_assert_false(ai_gui_session_can_take_over(session));
+	g_assert_true(last_block_is(session, "One."));
+	g_assert_false(ai_gui_session_send(session, "two", NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_BUSY);
+	g_clear_error(&error);
+
+	write_elsewhere(fixture, id, "Theirs.");
+	WAIT_FOR(last_block_is(session, "Theirs."));
+	g_assert_cmpuint(ai_transcript_get_n_blocks(ai_gui_session_get_transcript(session)), ==, 3);
+	g_assert_nonnull(ai_gui_session_get_read_only(session));
+
+	close(theirs);
+	WAIT_FOR(ai_gui_session_get_open(session) && ai_gui_session_get_read_only(session) == NULL);
+	g_assert_true(last_block_is(session, "Theirs."));
+	g_assert_cmpint(ai_thread_claim(fixture->sessions, id, 0, NULL), ==, -1);
+
+	ai_gui_session_close_async(session, 2000, flag_done, &done);
+	WAIT_FOR(done);
+	theirs = ai_thread_claim(fixture->sessions, id, 0, &error);
+	g_assert_no_error(error);
+	close(theirs);
+	close_store(store);
+}
+
+/* Somebody was quicker with a conversation that was new here: what was
+ * typed is a draft again, and nothing was sent. */
+static void
+test_claimed_before_the_first_turn(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(fixture->sessions);
+	g_autoptr(AiMockProvider) mock = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, &mock);
+	g_autoptr(GError) error = NULL;
+	gint theirs = ai_thread_claim(fixture->sessions, ai_gui_session_get_id(session), 0, &error);
+
+	g_assert_no_error(error);
+	ai_mock_provider_push_text(mock, "never");
+	ai_gui_session_store_add(store, session);
+	say(session, "precious words");
+	g_assert_nonnull(ai_gui_session_get_read_only(session));
+	g_assert_cmpstr(ai_gui_session_get_draft(session, NULL, NULL), ==, "precious words");
+	g_assert_cmpuint(ai_transcript_get_n_blocks(ai_gui_session_get_transcript(session)), ==, 0);
+	close(theirs);
+	close_store(store);
+}
+
+static gboolean
+keep_interaction(AiGuiSession *session, AiInteraction *interaction, gpointer user_data)
+{
+	g_set_object((AiInteraction **)user_data, interaction);
+	return TRUE;
+}
+
+/* One without a window stopped to ask: it is answered from here, by the
+ * question's name, and a process of its own goes on with it. */
+static void
+test_headless_asks(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = NULL;
+	g_autoptr(AiThreadRecord) record = ai_thread_record_new(fixture->cwd, g_get_real_time());
+	g_autoptr(AiInteraction) asked = NULL;
+	g_autoptr(AiInteraction) shown = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *bin = g_build_filename(fixture->home, "bin", NULL);
+	g_autofree gchar *ai = g_build_filename(bin, "ai", NULL);
+	g_autofree gchar *ran = g_build_filename(fixture->home, "ran", NULL);
+	g_autofree gchar *script = g_strdup_printf("#!/bin/sh\necho \"$@\" > '%s'\n", ran);
+	g_autofree gchar *path = g_strdup(g_getenv("PATH"));
+	g_autofree gchar *sandboxed = g_strdup_printf("%s:%s", bin, path);
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *inbox = NULL;
+	g_autoptr(GDir) posts = NULL;
+	AiGuiSession *session;
+	const gchar *id = ai_thread_record_get_id(record);
+	const gchar *name;
+
+	g_mkdir_with_parents(bin, 0700);
+	g_assert_true(g_file_set_contents_full(ai, script, -1, G_FILE_SET_CONTENTS_NONE, 0700, NULL));
+	g_setenv("PATH", sandboxed, TRUE);
+	g_object_set(record, "provider", "ollama", "external-input", TRUE, NULL);
+	ai_thread_record_add_message(record, "user", "look at the report", g_get_real_time());
+	ai_thread_record_set_waiting(record, "approval", "Run this command? make", "bash", "{\"command\":\"make\"}",
+		g_get_real_time());
+	g_assert_true(ai_thread_record_save(record, fixture->sessions, &error));
+	g_assert_no_error(error);
+
+	store = load_store(fixture);
+	ai_gui_session_store_set_interaction_func(store, keep_interaction, &shown);
+	session = ai_gui_session_store_lookup(store, id);
+	g_assert_nonnull(session);
+	g_assert_cmpint(ai_gui_session_get_state(session), ==, AI_GUI_SESSION_WAITING);
+	g_assert_true(ai_gui_session_store_next_waiting(store, NULL) == session);
+	open_session(store, session);
+	g_assert_nonnull(strstr(ai_gui_session_get_read_only(session), "headless"));
+	g_assert_true(ai_gui_session_can_take_over(session));
+	WAIT_FOR(shown != NULL);
+	g_assert_true(ai_interaction_allow(shown, AI_INTERACTION_CHOICE_ALLOW_ONCE, &error));
+	g_assert_no_error(error);
+	WAIT_FOR(g_file_test(ran, G_FILE_TEST_EXISTS));
+	inbox = g_build_filename(fixture->sessions, id, "inbox", NULL);
+	posts = g_dir_open(inbox, 0, &error);
+	g_assert_no_error(error);
+	name = g_dir_read_name(posts);
+	g_assert_nonnull(name);
+	g_assert_nonnull(strstr(name, "-answer-"));
+
+	/* Somebody else's words started it: no mode without questions. */
+	g_assert_true(ai_gui_session_get_external(session));
+	g_assert_false(ai_gui_session_supports_access_mode(session, AI_PERMISSION_MODE_FULL_ACCESS, &reason));
+	g_assert_nonnull(strstr(reason, "outside"));
+	g_assert_true(ai_gui_session_supports_access_mode(session, AI_PERMISSION_MODE_SUPERVISED, NULL));
+	close_store(store);
+	g_setenv("PATH", path, TRUE);
+}
+
+/* Taking over drops the question and has the conversation. */
+static void
+test_take_over(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSessionStore) store = NULL;
+	g_autoptr(AiThreadRecord) record = ai_thread_record_new(fixture->cwd, g_get_real_time());
+	g_autoptr(GError) error = NULL;
+	AiGuiSession *session;
+
+	g_object_set(record, "provider", "ollama", "external-input", TRUE, "permission", "full-access", NULL);
+	ai_thread_record_set_waiting(record, "approval", "Run this command? make", "bash", "{\"command\":\"make\"}",
+		g_get_real_time());
+	g_assert_true(ai_thread_record_save(record, fixture->sessions, &error));
+	g_assert_no_error(error);
+	store = load_store(fixture);
+	session = ai_gui_session_store_lookup(store, ai_thread_record_get_id(record));
+	open_session(store, session);
+	g_assert_nonnull(ai_gui_session_get_read_only(session));
+	ai_gui_session_take_over(session);
+	WAIT_FOR(ai_gui_session_get_open(session) && ai_gui_session_get_read_only(session) == NULL);
+	g_assert_cmpint(ai_gui_session_get_state(session), ==, AI_GUI_SESSION_IDLE);
+	/* and still not without questions */
+	g_assert_cmpint(ai_gui_session_get_access_mode(session), !=, AI_PERMISSION_MODE_FULL_ACCESS);
+	g_assert_cmpint(ai_gui_session_get_access_mode(session), !=, AI_PERMISSION_MODE_AUTO);
+	close_store(store);
+}
+
 /* ---- The loop ---- */
 
 typedef struct
@@ -959,6 +1172,10 @@ main(
 	ADD("session/fork", test_fork);
 	ADD("session/steer-falls-back", test_steer_falls_back);
 	ADD("session/interaction", test_interaction);
+	ADD("session/two-holders", test_two_holders);
+	ADD("session/claimed-before-the-first-turn", test_claimed_before_the_first_turn);
+	ADD("session/headless-asks", test_headless_asks);
+	ADD("session/take-over", test_take_over);
 	ADD("session/paused-send-stays-queued", test_paused_send_stays_queued);
 	ADD("session/linked-work-round-trip", test_linked_work_round_trip);
 	ADD("session/approval-needs-a-window", test_session_approval_needs_a_window);
