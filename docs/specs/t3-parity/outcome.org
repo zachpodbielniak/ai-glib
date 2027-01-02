@@ -38,7 +38,7 @@
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
 | 13 process reuse | partly: ai-tui turns =keep-process= on, ai-gui does not (=--set keep-process=true= does) | =src/core/ai-cli-kept.c= | =test-cli-kept=, =test-codex-app-server=, =test-acp-client= |
-| 14 fuller ACP | partly: =terminal= sign-in is not offered; version 2 is an opt-in preview | =src/providers/ai-acp-client.c= | =test-acp-client=; scripted agent |
+| 14 fuller ACP | done; =terminal= sign-in in ai-tui, which has a terminal to lend; version 2 is an opt-in preview | =src/providers/ai-acp-client.c= | =test-acp-client=, =/tui/asks/acp-sign-in=; scripted agent |
 | 15 provider health | done | =src/core/ai-provider-health.c= | =test-provider-health=; version and sign-in of six installed programs were read for real |
 | 16 model catalog | done | =src/core/ai-model-catalog.c=, =data/models.yaml= | =test-model-catalog= |
 | 17 one permission setting | done | =src/core/ai-permission-mode.c=, =ui.permission-mode= | =test-interactions= |

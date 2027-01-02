@@ -305,6 +305,53 @@ test_spawned(Fixture *fixture, gconstpointer data)
 #define ADD(path, func) \
 	g_test_add("/ai-glib/agent-ssh/" path, Fixture, NULL, setup, func, teardown)
 
+/* "box:" in front of a target is the machine, and a colon in a model is
+ * none; in a comparison with sandboxes it has none and the others do. */
+static void
+test_targets(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiToolExecutor) executor = ai_tool_executor_new();
+	g_autoptr(AiAgent) plain = NULL;
+	g_autoptr(AiAgent) whole = NULL;
+	g_autoptr(AiAgent) here = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *local = NULL;
+	const gchar *const both[] = { "box:", "box:ollama/qwen3:8b", NULL };
+	g_autoptr(GList) agents = NULL;
+	AiAgentGroup *group;
+	GList *l;
+
+	(void)data;
+	ai_tool_executor_set_brigade(executor, fixture->brigade);
+	plain = ai_tool_executor_create_agent(executor, "box:", NULL, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_agent_get_machine(plain), ==, "box");
+	whole = ai_tool_executor_create_agent(executor, "box:ollama/qwen3:8b", NULL, NULL, &error);
+	g_assert_no_error(error);
+	shown = ai_agent_dup_target(whole);
+	g_assert_cmpstr(shown, ==, "ollama/qwen3:8b on box");
+	here = ai_tool_executor_create_agent(executor, "ollama/qwen3:8b", NULL, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_null(ai_agent_get_machine(here));
+	local = ai_agent_dup_target(here);
+	g_assert_cmpstr(local, ==, "ollama/qwen3:8b");
+	g_assert_null(ai_tool_executor_create_agent(executor, "elsewhere:ollama", NULL, NULL, &error));
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	g_clear_error(&error);
+
+	/* There is no sandbox at all here, and none is missing. */
+	group = ai_tool_executor_fan_out(executor, "hello", both, TRUE, &error);
+	g_assert_no_error(error);
+	agents = ai_agent_group_list_agents(group);
+	g_assert_cmpuint(g_list_length(agents), ==, 2);
+	for (l = agents; l != NULL; l = l->next)
+		while (!ai_agent_state_is_settled(ai_agent_get_state(l->data)))
+			g_main_context_iteration(NULL, TRUE);
+	for (l = agents; l != NULL; l = l->next)
+		g_assert_cmpint(ai_agent_get_state(l->data), ==, AI_AGENT_STATE_DONE);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -319,6 +366,7 @@ main(int argc, char *argv[])
 
 	g_test_add_func("/ai-glib/agent-ssh/hosts", test_hosts);
 	ADD("runs-there", test_runs_there);
+	ADD("targets", test_targets);
 	ADD("follow-up", test_follow_up);
 	ADD("failures", test_failures);
 	ADD("cancel", test_cancel);
