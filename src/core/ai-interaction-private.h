@@ -117,6 +117,18 @@ gboolean
 ai_interaction_is_unrepeatable_internal(AiInteraction *self);
 
 /*
+ * Where the file it names, or the directory it runs in, really is: looked
+ * up once, on a worker, before anybody is asked.  The first answer stays.
+ * %NULL, and "" from the getter, is a link to nowhere.
+ */
+void
+ai_interaction_set_real_internal(AiInteraction *self, const gchar *real);
+
+/* Returns: (transfer none) (nullable) */
+const gchar *
+ai_interaction_real_internal(AiInteraction *self);
+
+/*
  * Called once, on whatever thread answered, when the interaction leaves
  * PENDING by an answer or a cancel -- never when it is withdrawn.
  */
@@ -169,7 +181,7 @@ ai_interaction_withdraw_internal(AiInteraction *self);
 
 /*
  * Whether @path, followed through every link there is today, is inside
- * @directory.  FALSE when that cannot be said.  Blocking.
+ * @directory and not in a .git.  FALSE when that cannot be said.  Blocking.
  */
 gboolean
 ai_approval_path_is_beneath_internal(

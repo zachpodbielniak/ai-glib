@@ -26,8 +26,8 @@ G_BEGIN_DECLS
  *   earlier ones
  * @AI_THREAD_POST_STEER: words for the turn in progress; a message when
  *   there is none or its provider cannot take them
- * @AI_THREAD_POST_ANSWER: one word for what a waiting thread asks now, as
- *   ai_thread_answer_words() takes it
+ * @AI_THREAD_POST_ANSWER: the answer to one question; only
+ *   ai_thread_answer() can send it, since it has to name the question
  * @AI_THREAD_POST_STOP: stop the turn and forget the messages waiting
  * @AI_THREAD_POST_CONFIGURE: `name=value`, for ai_thread_record_configure()
  *

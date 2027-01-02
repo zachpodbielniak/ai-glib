@@ -39,8 +39,12 @@
 #define ROUTE          "/hook"
 #define MAX_IN_FLIGHT  16
 #define MAX_LOG        100
-#define MAX_KEYS       500
-#define KEY_LIFE_US    (86400 * (gint64)G_USEC_PER_SEC)
+/* A request is this long, or it is over; and so many wait at a time. */
+#define READ_SECONDS   30
+#define MAX_READING    64
+/* Seen deliveries: a week of them, or so many, whichever is less. */
+#define MAX_KEYS       5000
+#define KEY_LIFE_US    (7 * 86400 * (gint64)G_USEC_PER_SEC)
 #define VALUE_MAX      4000
 #define BODY_IN_PROMPT 8000
 
@@ -55,6 +59,8 @@ struct _AiWebhooks
 	SoupServer  *server;
 	gboolean     local;
 	guint        in_flight;
+	GHashTable  *reading;     /* SoupServerMessage -> GSource, its deadline */
+	guint        read_ms;
 
 	/* The workers'. */
 	GMutex       lock;
@@ -104,6 +110,7 @@ ai_webhooks_finalize(GObject *object)
 	AiWebhooks *self = AI_WEBHOOKS(object);
 
 	g_free(self->address);
+	g_hash_table_unref(self->reading);
 	g_hash_table_unref(self->buckets);
 	g_mutex_clear(&self->lock);
 	G_OBJECT_CLASS(ai_webhooks_parent_class)->finalize(object);
@@ -220,9 +227,18 @@ ai_webhooks_class_init(AiWebhooksClass *klass)
 }
 
 static void
+deadline_free(gpointer data)
+{
+	g_source_destroy(data);
+	g_source_unref(data);
+}
+
+static void
 ai_webhooks_init(AiWebhooks *self)
 {
 	self->max_body_bytes = 1024 * 1024;
+	self->read_ms = READ_SECONDS * 1000;
+	self->reading = g_hash_table_new_full(NULL, NULL, g_object_unref, deadline_free);
 	self->buckets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	g_mutex_init(&self->lock);
 }
@@ -445,12 +461,72 @@ find_schedule(AiWebhooks *self, const gchar *token)
 }
 
 static gboolean
-signature_is_good(Delivery *delivery, const gchar *secret, const gchar *name)
+hmac_is(const gchar *secret, const gchar *prefix, GBytes *body, const gchar *given)
+{
+	g_autoptr(GByteArray) signed_bytes = g_byte_array_new();
+	g_autoptr(GBytes)     whole = NULL;
+	g_autoptr(GBytes)     key = g_bytes_new(secret, strlen(secret));
+	g_autofree gchar     *wanted = NULL;
+	g_autofree gchar     *lower = g_ascii_strdown(given, -1);
+
+	g_byte_array_append(signed_bytes, (const guint8 *)prefix, (guint)strlen(prefix));
+	g_byte_array_append(signed_bytes, g_bytes_get_data(body, NULL), (guint)g_bytes_get_size(body));
+	whole = g_byte_array_free_to_bytes(g_steal_pointer(&signed_bytes));
+	wanted = g_compute_hmac_for_bytes(G_CHECKSUM_SHA256, key, whole);
+	return ai_automation_equal(lower, wanted);
+}
+
+/*
+ * Stripe signs "TIME.BODY" and sends `t=TIME,v1=HEX`, more than one v1
+ * while a secret is being replaced. Slack signs "v0:TIME:BODY" and sends
+ * the time in a header of its own. Returns the time, or -1 when it is not
+ * signed by @secret.
+ */
+static gint64
+signed_time(Delivery *delivery, const gchar *secret, const gchar *given, gboolean slack)
+{
+	g_auto(GStrv)     parts = g_strsplit(given, ",", -1);
+	g_autofree gchar *prefix = NULL;
+	const gchar      *text = slack ? header(delivery, "X-Slack-Request-Timestamp") : NULL;
+	const gchar      *name = slack ? "v0=" : "v1=";
+	gint64            seconds;
+	guint             i;
+
+	for (i = 0; parts[i] != NULL; i++)
+	{
+		g_strstrip(parts[i]);
+
+		if (!slack && text == NULL && g_str_has_prefix(parts[i], "t="))
+			text = parts[i] + 2;
+	}
+
+	if (text == NULL || !g_ascii_string_to_signed(text, 10, 1, G_MAXINT64 / G_USEC_PER_SEC, &seconds, NULL))
+		return -1;
+
+	/* The text and not the number: it is what was signed. */
+	prefix = slack ? g_strdup_printf("v0:%s:", text) : g_strconcat(text, ".", NULL);
+
+	for (i = 0; parts[i] != NULL && i < 8; i++)
+	{
+		if (g_str_has_prefix(parts[i], name) && hmac_is(secret, prefix, delivery->body, parts[i] + 3))
+			return seconds;
+	}
+
+	return -1;
+}
+
+/*
+ * Whether the body is from whoever has @secret. @seen receives a name for
+ * exactly this signing when it has a time in it: the same one again is a
+ * copy, whatever its other headers say.
+ */
+static gboolean
+signature_is_good(Delivery *delivery, const gchar *secret, const gchar *name, guint tolerance, gchar **seen, gchar **why)
 {
 	const gchar      *given = header(delivery, name);
-	g_autoptr(GBytes) key = NULL;
-	g_autofree gchar *wanted = NULL;
-	g_autofree gchar *lower = NULL;
+	gboolean          slack = g_ascii_strcasecmp(name, "X-Slack-Signature") == 0;
+	g_autofree gchar *what = NULL;
+	gint64            seconds;
 
 	if (given == NULL)
 		return FALSE;
@@ -459,10 +535,29 @@ signature_is_good(Delivery *delivery, const gchar *secret, const gchar *name)
 	if (g_ascii_strcasecmp(name, "X-Gitlab-Token") == 0)
 		return ai_automation_equal(given, secret);
 
-	key = g_bytes_new(secret, strlen(secret));
-	wanted = g_compute_hmac_for_bytes(G_CHECKSUM_SHA256, key, delivery->body);
-	lower = g_ascii_strdown(given, -1);
-	return ai_automation_equal(g_str_has_prefix(lower, "sha256=") ? lower + 7 : lower, wanted);
+	if (!slack && g_ascii_strcasecmp(name, "Stripe-Signature") != 0 &&
+	    !(g_str_has_prefix(given, "t=") && strstr(given, "v1=") != NULL))
+		return hmac_is(secret, "", delivery->body, g_ascii_strncasecmp(given, "sha256=", 7) == 0 ? given + 7 : given);
+
+	seconds = signed_time(delivery, secret, given, slack);
+
+	if (seconds < 0)
+		return FALSE;
+
+	if (ABS(delivery->now_us / G_USEC_PER_SEC - seconds) > (gint64)tolerance)
+	{
+		*why = g_strdup("its signed time is too far from now");
+		return FALSE;
+	}
+
+	{
+		g_autofree gchar *digest = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, delivery->body);
+
+		what = g_strdup_printf("%" G_GINT64_FORMAT ".%s", seconds, digest);
+		*seen = g_compute_checksum_for_string(G_CHECKSUM_SHA256, what, -1);
+	}
+
+	return TRUE;
 }
 
 static gboolean
@@ -523,9 +618,14 @@ filter_holds(Delivery *delivery, JsonNode *root, const gchar *filter)
 	return matches != not;
 }
 
-/* The sender's own name for this delivery, so a retry is recognised. */
+/*
+ * The sender's own name for this delivery, so a retry is recognised.  The
+ * signature is of the body only, so with @is_signed the name of a forge's
+ * delivery is not proof: whoever saw one could send it again under
+ * another.  What they sign is different each time and the same in a retry.
+ */
 static gchar *
-delivery_key(Delivery *delivery, JsonNode *root, const gchar *where)
+delivery_key(Delivery *delivery, JsonNode *root, const gchar *where, gboolean is_signed)
 {
 	static const gchar *const HEADERS[] = {
 		"x-github-delivery", "x-gitea-delivery", "x-forgejo-delivery", "x-gitlab-event-uuid", "idempotency-key", NULL
@@ -534,7 +634,12 @@ delivery_key(Delivery *delivery, JsonNode *root, const gchar *where)
 	guint             i;
 
 	for (i = 0; where == NULL && value == NULL && HEADERS[i] != NULL; i++)
+	{
 		value = g_strdup(g_hash_table_lookup(delivery->headers, HEADERS[i]));
+
+		if (value != NULL && is_signed && g_str_has_suffix(HEADERS[i], "-delivery"))
+			return g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, delivery->body);
+	}
 
 	/* Hashed: it is the sender's text, of any length. */
 	return value != NULL && value[0] != '\0' ? g_compute_checksum_for_string(G_CHECKSUM_SHA256, value, -1) : NULL;
@@ -566,13 +671,14 @@ key_is_known(JsonObject *log, const gchar *key, gint64 now_us)
 	return FALSE;
 }
 
-/* The log with this delivery first, and its key when it was accepted. */
+/* The log with this delivery first, and its keys when it was accepted. */
 static void
-write_log(AiWebhooks *self, Delivery *delivery, JsonObject *old, const gchar *key)
+write_log(AiWebhooks *self, Delivery *delivery, JsonObject *old, const gchar *key, const gchar *seen)
 {
 	g_autofree gchar      *path = log_path(self->scheduler, delivery->schedule_id);
 	g_autoptr(JsonBuilder) builder = json_builder_new();
 	g_autoptr(GError)      error = NULL;
+	const gchar           *keys[2];
 	JsonArray             *array;
 	guint                  i;
 	guint                  n;
@@ -597,12 +703,17 @@ write_log(AiWebhooks *self, Delivery *delivery, JsonObject *old, const gchar *ke
 	json_builder_end_array(builder);
 	json_builder_set_member_name(builder, "keys");
 	json_builder_begin_array(builder);
+	keys[0] = key;
+	keys[1] = seen;
 	n = 0;
 
-	if (key != NULL)
+	for (i = 0; i < G_N_ELEMENTS(keys); i++)
 	{
+		if (keys[i] == NULL)
+			continue;
+
 		json_builder_begin_object(builder);
-		ai_automation_add_string(builder, "key", key);
+		ai_automation_add_string(builder, "key", keys[i]);
 		ai_automation_add_int(builder, "at_us", delivery->now_us);
 		json_builder_end_object(builder);
 		n++;
@@ -648,7 +759,10 @@ process(AiWebhooks *self, Delivery *delivery)
 	JsonNode             *root = NULL;
 	gsize                 size;
 	const gchar          *raw = g_bytes_get_data(delivery->body, &size);
+	g_autofree gchar     *seen = NULL;
+	g_autofree gchar     *why = NULL;
 	guint                 rate;
+	guint                 tolerance;
 	guint                 i;
 
 	if (schedule == NULL)
@@ -659,7 +773,7 @@ process(AiWebhooks *self, Delivery *delivery)
 
 	delivery->schedule_id = g_strdup(ai_schedule_get_id(schedule));
 	g_object_get(schedule, "hook-secret", &secret, "hook-signature-header", &signature_header,
-	             "hook-dedupe", &dedupe, "hook-rate", &rate, "prompt", &prompt, NULL);
+	             "hook-dedupe", &dedupe, "hook-rate", &rate, "hook-tolerance", &tolerance, "prompt", &prompt, NULL);
 
 	/* Before the hash and the log: this is what bounds both. */
 	if (!within_rate(self, delivery->schedule_id, rate, delivery->now_us, &delivery->retry_after))
@@ -674,14 +788,14 @@ process(AiWebhooks *self, Delivery *delivery)
 
 	if (secret == NULL && !self->local)
 		decide(delivery, 403, "refused", g_strdup("a hook needs a signing secret when the server is not on loopback"));
-	else if (secret != NULL && !signature_is_good(delivery, secret, signature_header))
-		decide(delivery, 401, "bad-signature", NULL);
+	else if (secret != NULL && !signature_is_good(delivery, secret, signature_header, tolerance, &seen, &why))
+		decide(delivery, 401, "bad-signature", g_steal_pointer(&why));
 	else if (memchr(raw != NULL ? raw : "", '\0', size) != NULL || !g_utf8_validate(raw, (gssize)size, NULL))
 		decide(delivery, 400, "refused", g_strdup("the body is not text"));
 
 	if (delivery->status != 0)
 	{
-		write_log(self, delivery, old, NULL);
+		write_log(self, delivery, old, NULL, NULL);
 		return;
 	}
 
@@ -691,12 +805,13 @@ process(AiWebhooks *self, Delivery *delivery)
 	if (json_parser_load_from_data(parser, body, -1, NULL))
 		root = json_parser_get_root(parser);
 
-	key = delivery_key(delivery, root, dedupe);
+	key = delivery_key(delivery, root, dedupe,
+	                   secret != NULL && g_ascii_strcasecmp(signature_header, "X-Gitlab-Token") != 0);
 
-	if (key_is_known(old, key, delivery->now_us))
+	if (key_is_known(old, key, delivery->now_us) || key_is_known(old, seen, delivery->now_us))
 	{
 		decide(delivery, 200, "duplicate", NULL);
-		write_log(self, delivery, old, NULL);
+		write_log(self, delivery, old, NULL, NULL);
 		return;
 	}
 
@@ -707,7 +822,7 @@ process(AiWebhooks *self, Delivery *delivery)
 		if (!filter_holds(delivery, root, filters[i]))
 		{
 			decide(delivery, 202, "filtered", g_strdup(filters[i]));
-			write_log(self, delivery, old, NULL);
+			write_log(self, delivery, old, NULL, NULL);
 			return;
 		}
 	}
@@ -725,7 +840,7 @@ process(AiWebhooks *self, Delivery *delivery)
 		decide(delivery, 503, "refused", g_strdup(error->message));
 
 	/* Only what was accepted is remembered: a refused one may be retried. */
-	write_log(self, delivery, old, delivery->status == 202 ? key : NULL);
+	write_log(self, delivery, old, delivery->status == 202 ? key : NULL, delivery->status == 202 ? seen : NULL);
 }
 
 static void
@@ -860,6 +975,66 @@ on_request(SoupServer *server, SoupServerMessage *message, const char *path, GHa
 	g_task_run_in_thread(task, delivery_thread);
 }
 
+/* Still not here: whoever it is holds a connection and sends nothing. */
+static gboolean
+on_too_slow(gpointer user_data)
+{
+	AiWebhooks                  *self = user_data;
+	GSource                     *deadline = g_main_current_source();
+	g_autoptr(SoupServerMessage) message = NULL;
+	GHashTableIter               iter;
+	gpointer                     key;
+	gpointer                     value;
+	GSocket                     *socket;
+
+	g_hash_table_iter_init(&iter, self->reading);
+
+	while (message == NULL && g_hash_table_iter_next(&iter, &key, &value))
+	{
+		if (value != deadline)
+			continue;
+
+		message = g_object_ref(key);
+		g_hash_table_iter_remove(&iter);
+	}
+
+	/* The read ends, and the connection with it. */
+	socket = message != NULL ? soup_server_message_get_socket(message) : NULL;
+
+	if (socket != NULL)
+		g_socket_shutdown(socket, TRUE, TRUE, NULL);
+
+	return G_SOURCE_REMOVE;
+}
+
+/* A connection is open for its first request, or for the next one. */
+static void
+on_started(SoupServer *server, SoupServerMessage *message, gpointer user_data)
+{
+	AiWebhooks *self = user_data;
+	GSource    *deadline = g_timeout_source_new(
+		g_hash_table_size(self->reading) < MAX_READING ? self->read_ms : 0);
+
+	(void)server;
+	g_source_set_callback(deadline, on_too_slow, self, NULL);
+	g_source_attach(deadline, g_main_context_get_thread_default());
+	g_hash_table_replace(self->reading, g_object_ref(message), deadline);
+}
+
+/* All of it is here, or it never will be. */
+static void
+on_read(SoupServer *server, SoupServerMessage *message, gpointer user_data)
+{
+	(void)server;
+	g_hash_table_remove(((AiWebhooks *)user_data)->reading, message);
+}
+
+void
+ai_webhooks_set_read_ms(AiWebhooks *self, guint read_ms)
+{
+	self->read_ms = read_ms;
+}
+
 void
 ai_webhooks_set_local(AiWebhooks *self, gboolean local)
 {
@@ -903,6 +1078,10 @@ ai_webhooks_start(AiWebhooks *self, GError **error)
 	self->server = soup_server_new("server-header", "ai-glib", NULL);
 	soup_server_add_early_handler(self->server, NULL, on_headers, self, NULL);
 	soup_server_add_handler(self->server, NULL, on_request, self, NULL);
+	g_signal_connect(self->server, "request-started", G_CALLBACK(on_started), self);
+	g_signal_connect(self->server, "request-read", G_CALLBACK(on_read), self);
+	g_signal_connect(self->server, "request-finished", G_CALLBACK(on_read), self);
+	g_signal_connect(self->server, "request-aborted", G_CALLBACK(on_read), self);
 	ok = address != NULL ? soup_server_listen(self->server, address, 0, error)
 		: soup_server_listen_local(self->server, self->port, SOUP_SERVER_LISTEN_IPV4_ONLY, error);
 
@@ -936,6 +1115,8 @@ ai_webhooks_stop(AiWebhooks *self)
 		return;
 
 	soup_server_disconnect(self->server);
+	g_signal_handlers_disconnect_by_data(self->server, self);
+	g_hash_table_remove_all(self->reading);
 	g_clear_object(&self->server);
 }
 

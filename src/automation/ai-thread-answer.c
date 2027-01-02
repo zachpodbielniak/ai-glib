@@ -26,9 +26,11 @@
 #include "core/ai-error.h"
 #include "core/ai-interaction-private.h"
 #include "core/ai-json-util.h"
+#include "core/ai-visible-text-private.h"
 #include "store/ai-store-private.h"
 
-#define REQUEST_KEY "ai-thread-request"
+#define REQUEST_KEY    "ai-thread-request"
+#define LINE_MAX_CHARS 1000
 
 static const struct
 {
@@ -358,12 +360,14 @@ ai_thread_request_from_json(JsonObject *object)
 
 /* The same for a turn that could only end with a question or a refusal. */
 AiInteraction *
-ai_thread_request_from_words(const gchar *kind, const gchar *text, const gchar *tool, const gchar *cwd)
+ai_thread_request_from_words(const gchar *id, const gchar *kind, const gchar *text, const gchar *tool,
+                             const gchar *cwd)
 {
 	gboolean       question = g_strcmp0(kind, "question") == 0;
 	AiInteraction *interaction = ai_interaction_new_internal(question ? AI_INTERACTION_QUESTION
 	                                                         : AI_INTERACTION_PERMISSION);
 
+	g_object_set_data_full(G_OBJECT(interaction), REQUEST_KEY, g_strdup(id), g_free);
 	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TITLE, text);
 	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_TOOL, tool);
 	ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_CWD, cwd);
@@ -409,39 +413,19 @@ ai_thread_request_same(JsonObject *a, JsonObject *b)
  * For a person
  * ---------------------------------------------------------------- */
 
-/*
- * @text over several lines with nothing a terminal would act on. An
- * invisible or direction-changing character is spelled out: a command
- * must read as what it is.
- */
+/* @text over several lines. AiInteraction has already spelled out what a
+ * terminal would act on or not show. */
 static void
 append_shown(GString *out, const gchar *text, const gchar *indent)
 {
-	const gchar *cursor;
+	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+	guint         i;
 
-	g_string_append(out, indent);
-
-	for (cursor = text; *cursor != '\0'; cursor = g_utf8_next_char(cursor))
+	for (i = 0; lines[i] != NULL; i++)
 	{
-		gunichar c = g_utf8_get_char(cursor);
-
-		if (c == '\n')
-		{
-			g_string_append_c(out, '\n');
-
-			if (cursor[1] != '\0')
-				g_string_append(out, indent);
-		}
-		else if (c == '\t' || (!g_unichar_iscntrl(c) && g_unichar_type(c) != G_UNICODE_FORMAT &&
-		                       g_unichar_type(c) != G_UNICODE_LINE_SEPARATOR &&
-		                       g_unichar_type(c) != G_UNICODE_PARAGRAPH_SEPARATOR))
-			g_string_append_unichar(out, c);
-		else
-			g_string_append_printf(out, "<U+%04X>", c);
+		if (lines[i][0] != '\0' || lines[i + 1] != NULL || i == 0)
+			g_string_append_printf(out, "%s%s\n", indent, lines[i]);
 	}
-
-	if (out->len > 0 && out->str[out->len - 1] != '\n')
-		g_string_append_c(out, '\n');
 }
 
 static void
@@ -456,10 +440,12 @@ append_part(GString *out, const gchar *label, const gchar *text)
 	append_shown(out, text, "    ");
 }
 
-/* One line: what the lists and the dashboards say after "needs you". */
+/* One line: what the lists and the dashboards say after "needs you". A
+ * line break is a second command, not a space, so it is spelled out. */
 gchar *
 ai_thread_request_dup_line(JsonObject *request)
 {
+	g_autofree gchar *shown = NULL;
 	GString     *out = g_string_new(ai_json_get_string(request, "title", "It needs you"));
 	JsonArray   *questions = ai_json_get_array(request, "questions");
 	const gchar *what = ai_json_get_string(request, "command", ai_json_get_string(request, "target",
@@ -492,8 +478,19 @@ ai_thread_request_dup_line(JsonObject *request)
 			                       c + 1 == json_array_get_length(choices) ? ")" : "");
 	}
 
-	line = ai_automation_clean_line(out->str, 200);
+	g_strstrip(out->str);
+	shown = ai_visible_text(out->str, AI_VISIBLE_LINE | AI_VISIBLE_COMMAND, NULL);
 	g_string_free(out, TRUE);
+	line = ai_automation_clean_line(shown, LINE_MAX_CHARS);
+
+	if (g_utf8_strlen(shown, -1) > LINE_MAX_CHARS)
+	{
+		gchar *cut = g_strconcat(line, " [cut here, there is more]", NULL);
+
+		g_free(line);
+		line = cut;
+	}
+
 	return line;
 }
 
@@ -846,6 +843,13 @@ ai_thread_answer_words(
 		return ai_interaction_allow(interaction, choice, error);
 
 	return invalid(error, "answer allow, allow-session, always or deny (--because says why), as it offers them");
+}
+
+/* The question a copy was made of. */
+const gchar *
+ai_thread_answer_get_question(AiInteraction *interaction)
+{
+	return g_object_get_data(G_OBJECT(interaction), REQUEST_KEY);
 }
 
 /* The answer @interaction got, for the inbox; NULL when it got none. */

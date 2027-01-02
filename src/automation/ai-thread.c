@@ -192,29 +192,6 @@ ai_thread_dup_holder(const gchar *store, const gchar *id)
 	return g_steal_pointer(&holder);
 }
 
-/* The answer in @text, as words or as ai_thread_answer() wrote it, for
- * what the thread asks now. */
-static gchar *
-bind_answer(const gchar *store, const gchar *id, const gchar *text, GError **error)
-{
-	g_autoptr(AiThreadRecord) record = ai_thread_record_load(store, id, error);
-	g_autoptr(AiInteraction)  asked = NULL;
-	const gchar              *words[] = { text, NULL };
-
-	if (record == NULL)
-		return NULL;
-
-	asked = ai_thread_record_dup_interaction(record);
-
-	if (asked == NULL)
-	{
-		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST, "Thread %.8s is not waiting for an answer.", id);
-		return NULL;
-	}
-
-	return ai_thread_answer_words(asked, words, NULL, error) ? ai_thread_answer_dup_json(asked) : NULL;
-}
-
 /* Copies of what is attached, where they are until the thread takes them. */
 static gboolean
 add_attachments(JsonBuilder *builder, const gchar *const *paths, const gchar *directory, GError **error)
@@ -281,7 +258,6 @@ ai_thread_post_files(
 	g_autofree gchar      *inbox = NULL;
 	g_autofree gchar      *name = NULL;
 	g_autofree gchar      *path = NULL;
-	g_autofree gchar      *answer = NULL;
 	g_autofree gchar      *holder = NULL;
 	gboolean               message = kind == AI_THREAD_POST_SEND || kind == AI_THREAD_POST_FRESH;
 
@@ -289,6 +265,14 @@ ai_thread_post_files(
 		return FALSE;
 
 	g_return_val_if_fail((guint)kind < G_N_ELEMENTS(post_values) - 1, FALSE);
+
+	/* A bare "allow" would land on whatever is asked when it is read. */
+	if (kind == AI_THREAD_POST_ANSWER)
+	{
+		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+		                    "An answer has to name its question: answer the thread's request and use ai_thread_answer().");
+		return FALSE;
+	}
 
 	if (!thread_exists(store, id, error))
 		return FALSE;
@@ -325,13 +309,10 @@ ai_thread_post_files(
 		return FALSE;
 	}
 
-	if (kind == AI_THREAD_POST_ANSWER && (answer = bind_answer(store, id, text, error)) == NULL)
-		return FALSE;
-
 	builder = json_builder_new();
 	json_builder_begin_object(builder);
 	ai_automation_add_string(builder, "kind", post_values[kind].value_nick);
-	ai_automation_add_string(builder, "text", answer != NULL ? answer : text);
+	ai_automation_add_string(builder, "text", text);
 
 	if (files != NULL)
 	{
@@ -394,9 +375,11 @@ ai_thread_post(
  * @now_us: real time in microseconds
  * @error: (nullable): return location for a #GError
  *
- * Sends a person's answer to the thread. It is for that request and no
- * other: if the thread asks something else by the time it is read, it is
- * dropped. Call ai_thread_launch() afterwards, as after any post.
+ * Sends a person's answer to the thread. It names the question it is for
+ * (#AiThreadRecord:question-id) and is taken for no other: when the thread
+ * asks something else now, or nothing, this fails and says what; when that
+ * changes before the thread reads it, the thread drops it. Call
+ * ai_thread_launch() afterwards, as after any post.
  *
  * The answer to a secret is in a file only its owner can read, which is
  * deleted as soon as the thread has read it.
@@ -409,14 +392,17 @@ gboolean
 ai_thread_answer(const gchar *store, const gchar *id, AiInteraction *interaction, gint64 now_us, GError **error)
 {
 	g_autofree gchar         *answer = NULL;
-	g_autofree gchar         *json = NULL;
+	g_autofree gchar         *name = NULL;
 	g_autofree gchar         *inbox = NULL;
 	g_autofree gchar         *path = NULL;
+	g_autofree gchar         *open = NULL;
+	g_autofree gchar         *asks = NULL;
+	g_autoptr(AiThreadRecord) record = NULL;
 	g_autoptr(JsonBuilder)    builder = json_builder_new();
 
 	g_return_val_if_fail(AI_IS_INTERACTION(interaction), FALSE);
 
-	if (!check_id(id, error) || !thread_exists(store, id, error))
+	if (!check_id(id, error) || (record = ai_thread_record_load(store, id, error)) == NULL)
 		return FALSE;
 
 	answer = ai_thread_answer_dup_json(interaction);
@@ -427,13 +413,26 @@ ai_thread_answer(const gchar *store, const gchar *id, AiInteraction *interaction
 		return FALSE;
 	}
 
+	g_object_get(record, "question-id", &open, "waiting-text", &asks, NULL);
+
+	if (open == NULL || g_strcmp0(open, ai_thread_answer_get_question(interaction)) != 0)
+	{
+		if (open == NULL)
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST, "Thread %.8s is not waiting for an answer any more.", id);
+		else
+			g_set_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
+			            "That was for another question. Thread %.8s now asks: %s (question %s)", id, asks, open);
+
+		return FALSE;
+	}
+
 	json_builder_begin_object(builder);
 	ai_automation_add_string(builder, "kind", post_values[AI_THREAD_POST_ANSWER].value_nick);
 	ai_automation_add_string(builder, "text", answer);
 	json_builder_end_object(builder);
-	json = g_strdup_printf("%020" G_GINT64_FORMAT "-answer-%08x", MAX(now_us, 0), g_random_int());
+	name = g_strdup_printf("%020" G_GINT64_FORMAT "-answer-%08x", MAX(now_us, 0), g_random_int());
 	inbox = place(store, id, "inbox");
-	path = g_build_filename(inbox, json, NULL);
+	path = g_build_filename(inbox, name, NULL);
 	return ai_automation_write_builder(path, builder, error);
 }
 

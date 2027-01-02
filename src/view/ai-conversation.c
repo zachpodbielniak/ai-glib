@@ -1483,6 +1483,9 @@ local_tool_is_harmless(const gchar *name)
 		"todo_write", "skill", "agent_status", "agent_result", "agent_wait", NULL
 	};
 
+	/* Fetching takes an address, and an address can carry what was read. */
+	if (g_strcmp0(name, "web_fetch") == 0 || g_strcmp0(name, "web_search") == 0)
+		return FALSE;
 	return ai_plan_tool_is_read_only(name) ||
 	       (name != NULL && g_strv_contains(names, name));
 }

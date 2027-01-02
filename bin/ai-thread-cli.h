@@ -43,6 +43,8 @@ static gchar   *thread_opt_max_wait = NULL;
 static gchar   *thread_opt_timeout = NULL;
 static gchar  **thread_opt_attach = NULL;
 static gchar   *thread_opt_because = NULL;
+static gchar   *thread_opt_question = NULL;
+static gboolean thread_opt_external = FALSE;
 static gchar   *thread_opt_format = NULL;
 static gchar   *thread_opt_output = NULL;
 static gint     thread_opt_limit = 20;
@@ -70,6 +72,11 @@ static GOptionEntry thread_cli_entries[] = {
 	  "How long its process stays while it waits for you (default 1h); after that an answer starts a new one", "SPAN" },
 	{ "attach", 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &thread_opt_attach,
 	  "start, send: a file that goes with the message; repeatable", "FILE" },
+	{ "external", 0, 0, G_OPTION_ARG_NONE, &thread_opt_external,
+	  "start, send: the text has somebody else's in it, such as an issue: ask before commands, the network and other "
+	  "directories, from now on", NULL },
+	{ "question", 0, 0, G_OPTION_ARG_STRING, &thread_opt_question,
+	  "answer: which question this is for, as `show --json` gives it; refused when it is no longer the one", "QID" },
 	{ "because", 0, 0, G_OPTION_ARG_STRING, &thread_opt_because, "answer deny: what to tell the agent", "TEXT" },
 	{ "wait", 'w', 0, G_OPTION_ARG_NONE, &thread_opt_wait,
 	  "start, send, answer: wait, and print the reply", NULL },
@@ -128,6 +135,8 @@ static const gchar THREAD_CLI_EXAMPLES[] =
 	"  ai thread send 3f2a \"and the logout test?\" --wait\n"
 	"  ai thread send 3f2a --steer \"only the unit tests\"\n"
 	"  ai thread answer 3f2a allow\n"
+	"  ai thread answer 3f2a --question 9c1e... allow\n"
+	"  gh issue view 12 | ai thread start --external -\n"
 	"  ai thread answer 3f2a deny --because \"use make test\"\n"
 	"  ai thread answer 3f2a \"PostgreSQL\" \"users, orders\"\n"
 	"  ai thread search '\"login test\" project:app after:7d'\n"
@@ -416,6 +425,9 @@ thread_cli_start(gint argc, gchar **argv)
 			return automation_cli_usage(error->message);
 	}
 
+	if (thread_opt_external)
+		g_object_set(record, "external-input", TRUE, NULL);
+
 	if (thread_opt_worktree && !ai_thread_create_worktree(record, &error))
 		return automation_cli_fail(error);
 
@@ -477,6 +489,8 @@ thread_cli_answer(AiThreadRecord *record, gint argc, gchar **argv)
 	g_autoptr(AiInteraction)  asked = ai_thread_record_dup_interaction(record);
 	g_autoptr(GPtrArray)      words = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GError)         error = NULL;
+	g_autofree gchar         *open = NULL;
+	g_autofree gchar         *asks = NULL;
 	gint                      i;
 
 	if (asked == NULL)
@@ -484,6 +498,19 @@ thread_cli_answer(AiThreadRecord *record, gint argc, gchar **argv)
 		g_printerr("ai: thread %.8s is not waiting for an answer\n", id);
 		return AUTOMATION_EXIT_FAILED;
 	}
+
+	g_object_get(record, "question-id", &open, "waiting-text", &asks, NULL);
+
+	if (thread_opt_question != NULL && g_strcmp0(thread_opt_question, open) != 0)
+	{
+		g_printerr("ai: that is not what thread %.8s asks now. It asks: %s\nai: to answer that, use --question %s\n", id,
+		           asks, open);
+		return AUTOMATION_EXIT_FAILED;
+	}
+
+	/* What is answered is what is shown here, or the library refuses. */
+	if (thread_opt_question == NULL)
+		g_printerr("Answering: %s\n", asks);
 
 	for (i = 0; i < argc; i++)
 		g_ptr_array_add(words, automation_cli_text(argv[i]));
@@ -880,6 +907,14 @@ thread_cli_dispatch(gint argc, gchar **argv)
 
 		if (thread_opt_fresh && thread_opt_steer)
 			return automation_cli_usage("--fresh starts a turn and --steer joins one; give one of them");
+
+		/* The turn in progress was begun without that caution. */
+		if (thread_opt_external && thread_opt_steer)
+			return automation_cli_usage("--external cannot join a turn that is running");
+
+		if (thread_opt_external &&
+		    !ai_thread_configure(thread_opt_store, id, "external-input", "true", g_get_real_time(), &error))
+			return automation_cli_fail(error);
 
 		return thread_cli_post(id, thread_opt_fresh ? AI_THREAD_POST_FRESH : thread_opt_steer ? AI_THREAD_POST_STEER
 		                       : AI_THREAD_POST_SEND, text);

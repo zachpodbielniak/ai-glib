@@ -220,7 +220,7 @@ ai_mcp_server_get_definition(AiMcpServer *self)
  * @self: an #AiMcpServer
  *
  * Returns: (transfer none): the command line or the URL, on one line,
- *   variables not expanded
+ *   variables not expanded, and the names of the variables or headers it sets
  */
 const gchar *
 ai_mcp_server_get_summary(AiMcpServer *self)

@@ -702,6 +702,77 @@ test_told_to_end(Fixture *f, gconstpointer data)
 	waited_in_vain(f, "told", TRUE);
 }
 
+/* The line break is in the question: it is where a second command begins. */
+static void
+test_described_whole(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiThreadRecord) record = NULL;
+
+	(void)data;
+	model_push_tool(f->mock, "bash", "{\"command\":\"true\\ntouch second \\u202e\"}");
+	model_push_text(f->mock, "no then");
+	post(f, AI_THREAD_POST_SEND, "go");
+	run(f);
+	until(f, AI_THREAD_STATE_WAITING);
+	record = record_of(f);
+	assert_text(record, "waiting-text", "It wants to use bash: true<U+000A>touch second <U+202E>");
+	post(f, AI_THREAD_POST_ANSWER, "deny");
+	join(f);
+	g_assert_false(made("second"));
+}
+
+/* Accepted edits are the directory's: no other place, and no git hook. */
+static void
+test_edits_stay_inside(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *outside = g_strdup_printf("%s/../outside-the-thread", work);
+	g_autofree gchar *input = g_strdup_printf("{\"path\":\"%s\",\"content\":\"x\"}", outside);
+
+	(void)data;
+	g_assert_true(ai_thread_configure(f->store, f->id, "permission", "accept-edits", 0, NULL));
+	model_push_tool(f->mock, "write", input);
+	model_push_text(f->mock, "no then");
+	post(f, AI_THREAD_POST_SEND, "edit");
+	run(f);
+	until(f, AI_THREAD_STATE_WAITING);
+	post(f, AI_THREAD_POST_ANSWER, "deny");
+	join(f);
+	g_assert_false(g_file_test(outside, G_FILE_TEST_EXISTS));
+}
+
+/*
+ * "allow" twice: the second was written before the next question was, so
+ * it is not the answer to it, however late it is read.
+ */
+static void
+test_answered_twice(Fixture *f, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64            first_us;
+
+	(void)data;
+	ask_to_write(f, "one");
+	post(f, AI_THREAD_POST_SEND, "go");
+	run(f);
+	until(f, AI_THREAD_STATE_WAITING);
+	first_us = g_get_real_time();
+	post(f, AI_THREAD_POST_ANSWER, "allow");
+	join(f);
+	g_assert_true(made("one"));
+
+	ask_to_write(f, "two");
+	post(f, AI_THREAD_POST_SEND, "go on");
+	run(f);
+	until(f, AI_THREAD_STATE_WAITING);
+	g_assert_true(ai_thread_post(f->store, f->id, AI_THREAD_POST_ANSWER, "allow", first_us, &error));
+	g_assert_no_error(error);
+	g_usleep(1200 * 1000);
+	g_assert_false(made("two"));
+	post(f, AI_THREAD_POST_ANSWER, "deny");
+	join(f);
+	g_assert_false(made("two"));
+}
+
 static void
 test_modes(Fixture *f, gconstpointer data)
 {
@@ -1404,6 +1475,9 @@ main(int argc, char **argv)
 	ADD("history", test_history);
 	ADD("approval", test_approval);
 	ADD("modes", test_modes);
+	ADD("described-whole", test_described_whole);
+	ADD("edits-stay-inside", test_edits_stay_inside);
+	ADD("answered-twice", test_answered_twice);
 	ADD("question", test_question);
 	ADD("stop", test_stop);
 	ADD("bounds", test_bounds);

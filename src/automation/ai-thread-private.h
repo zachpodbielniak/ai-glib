@@ -72,6 +72,7 @@ ai_thread_request_from_json(JsonObject *object);
 
 AiInteraction *
 ai_thread_request_from_words(
+	const gchar *id,
 	const gchar *kind,
 	const gchar *text,
 	const gchar *tool,
@@ -92,6 +93,9 @@ ai_thread_request_dup_text(
 	AiInteraction *interaction,
 	const gchar   *thread_id
 );
+
+const gchar *
+ai_thread_answer_get_question(AiInteraction *interaction);
 
 gchar *
 ai_thread_answer_dup_json(AiInteraction *interaction);

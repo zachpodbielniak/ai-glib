@@ -916,6 +916,16 @@ configure_thread(AiScheduler *self, AiSchedule *schedule, const gchar *thread_id
 	return TRUE;
 }
 
+/* Whether the run has somebody else's text in it. What is not known to be
+ * the schedule's own or a person's is. */
+static gboolean
+is_external(const AiScheduleTicket *ticket)
+{
+	static const gchar *const OWN[] = { "schedule", "catch-up", "manual", NULL };
+
+	return !g_strv_contains(OWN, ticket->trigger);
+}
+
 /* Start @ticket's run. Returns the thread's id. */
 static gchar *
 launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, gint64 now_us, GError **error)
@@ -929,6 +939,7 @@ launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, 
 	g_autofree gchar         *label = label_of(schedule);
 	AiScheduleTarget          target;
 	gboolean                  worktree;
+	gboolean                  allow_network;
 	guint                     max_turns;
 	gint64                    max_duration_us;
 	gint64                    max_cost_micros;
@@ -936,7 +947,7 @@ launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, 
 	g_object_get(schedule, "directory", &directory, "provider", &provider, "model", &model,
 	             "permission", &permission, "thread-id", &thread_id, "target", &target, "worktree", &worktree,
 	             "max-turns", &max_turns, "max-duration-us", &max_duration_us,
-	             "max-cost-micros", &max_cost_micros, NULL);
+	             "max-cost-micros", &max_cost_micros, "allow-network", &allow_network, NULL);
 
 	if (target == AI_SCHEDULE_TARGET_SAME && thread_id != NULL)
 	{
@@ -946,6 +957,10 @@ launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, 
 		if (existing != NULL)
 		{
 			if (!configure_thread(self, schedule, thread_id, now_us, error) ||
+			    !ai_thread_configure(self->thread_store, thread_id, "allow-network", allow_network ? "true" : "false",
+			                         now_us, error) ||
+			    (is_external(ticket) &&
+			     !ai_thread_configure(self->thread_store, thread_id, "external-input", "true", now_us, error)) ||
 			    !ai_thread_post(self->thread_store, thread_id, AI_THREAD_POST_SEND, ticket->prompt, now_us, error) ||
 			    !ai_thread_launch(self->thread_store, thread_id, self->program, error))
 				return NULL;
@@ -966,7 +981,8 @@ launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, 
 	record = ai_thread_record_new(directory, now_us);
 	g_object_set(record, "title", label, "provider", provider, "model", model, "permission", permission,
 	             "schedule-id", ai_schedule_get_id(schedule), "max-turns", (gint64)max_turns,
-	             "max-duration-us", max_duration_us, "max-cost-micros", max_cost_micros, NULL);
+	             "max-duration-us", max_duration_us, "max-cost-micros", max_cost_micros,
+	             "external-input", is_external(ticket), "allow-network", allow_network, NULL);
 
 	if (worktree && !ai_thread_create_worktree(record, error))
 		return NULL;

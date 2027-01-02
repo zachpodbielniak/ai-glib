@@ -57,6 +57,7 @@ enum
 	TEXT_WORK_SESSION_ID,
 	TEXT_DETAIL,
 	TEXT_WAITING_KIND,
+	TEXT_QUESTION_ID,
 	TEXT_WAITING_TEXT,
 	TEXT_WAITING_TOOL,
 	TEXT_WAITING_INPUT,
@@ -85,6 +86,7 @@ static const struct
 	{ "work-session-id", "work_session", NULL, "Its row in the dashboards' registry" },
 	{ "detail", "detail", NULL, "Why it failed or stopped" },
 	{ "waiting-kind", "waiting_kind", NULL, "`approval`, `question`, `plan`, `form` or `secret`" },
+	{ "question-id", "question_id", NULL, "Which question that is; an answer names it" },
 	{ "waiting-text", "waiting_text", NULL, "What it is asking" },
 	{ "waiting-tool", "waiting_tool", NULL, "The tool it wants to use" },
 	{ "waiting-input", "waiting_input", NULL, "That tool's arguments, as JSON, when a CLI was refused it" }
@@ -100,6 +102,7 @@ enum
 	INT_WORKED_US,
 	INT_COST_MICROS,
 	INT_SESSION_COST_MICROS,
+	INT_ASKED_US,
 	INT_PID,
 	N_INT
 };
@@ -120,12 +123,15 @@ static const struct
 	{ "worked-us", "worked_us", "Working time so far", 0 },
 	{ "cost-micros", "cost_micros", "Cost so far, as the provider reported it", 0 },
 	{ "session-cost-micros", "session_cost_micros", "What the provider's session has cost in all", 0 },
+	{ "asked-us", "asked_us", "When it last asked something", 0 },
 	{ "pid", "pid", "The process running it", 0 }
 };
 
 enum
 {
 	PROP_SETTLED = N_TEXT + N_INT + 1,
+	PROP_EXTERNAL_INPUT,
+	PROP_ALLOW_NETWORK,
 	PROP_CREATED_US,
 	PROP_UPDATED_US,
 	N_PROPS
@@ -280,6 +286,10 @@ ai_thread_record_get_property(GObject *object, guint id, GValue *value, GParamSp
 		g_value_set_int64(value, number_of(self, id - N_TEXT - 1));
 	else if (id == PROP_SETTLED)
 		g_value_set_boolean(value, is_settled(self));
+	else if (id == PROP_EXTERNAL_INPUT)
+		g_value_set_boolean(value, ai_json_get_boolean(own(self), "external_input", FALSE));
+	else if (id == PROP_ALLOW_NETWORK)
+		g_value_set_boolean(value, ai_json_get_boolean(own(self), "allow_network", FALSE));
 	else if (id == PROP_CREATED_US)
 		g_value_set_int64(value, ai_thread_get_created(self->thread));
 	else if (id == PROP_UPDATED_US)
@@ -299,6 +309,14 @@ ai_thread_record_set_property(GObject *object, guint id, const GValue *value, GP
 		set_number(self, id - N_TEXT - 1, g_value_get_int64(value));
 	else if (id == PROP_SETTLED)
 		set_settled(self, g_value_get_boolean(value));
+	else if (id == PROP_EXTERNAL_INPUT)
+	{
+		/* What was read cannot be unread. */
+		if (g_value_get_boolean(value))
+			json_object_set_boolean_member(need_own(self), "external_input", TRUE);
+	}
+	else if (id == PROP_ALLOW_NETWORK)
+		json_object_set_boolean_member(need_own(self), "allow_network", g_value_get_boolean(value));
 	else
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 }
@@ -329,6 +347,33 @@ ai_thread_record_class_init(AiThreadRecordClass *klass)
 	 */
 	properties[PROP_SETTLED] = g_param_spec_boolean("settled", "Settled",
 		"Whether a person has finished with it", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiThreadRecord:external-input:
+	 *
+	 * Whether text that somebody else wrote has reached it: a webhook's
+	 * body, a pull request, an issue. Such a text can tell the model to
+	 * read a file and send it somewhere, so this thread asks before it
+	 * uses the network, runs a command or reads outside its directory,
+	 * in every mode, unless :allow-network. It is never taken back, and
+	 * every later message is under it.
+	 *
+	 * Since: 0.32.0
+	 */
+	properties[PROP_EXTERNAL_INPUT] = g_param_spec_boolean("external-input", "External input",
+		"Whether text somebody else wrote has reached it", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * AiThreadRecord:allow-network:
+	 *
+	 * Whether a person let an :external-input thread work in its own
+	 * permission mode all the same. Only a schedule's owner does
+	 * (#AiSchedule:allow-network), and nothing that arrives can.
+	 *
+	 * Since: 0.32.0
+	 */
+	properties[PROP_ALLOW_NETWORK] = g_param_spec_boolean("allow-network", "Allow network",
+		"Whether external input does not make it ask more", FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
 	/**
 	 * AiThreadRecord:created-us:
@@ -555,6 +600,14 @@ ai_thread_record_set_waiting(
 
 	ai_thread_record_set_state(self, AI_THREAD_STATE_WAITING, NULL, now_us);
 	json_object_remove_member(need_own(self), "request");
+	set_number(self, INT_ASKED_US, now_us);
+
+	{
+		g_autofree gchar *id = g_uuid_string_random();
+
+		set_text(self, TEXT_QUESTION_ID, id);
+	}
+
 	set_text(self, TEXT_WAITING_KIND, kind);
 	set_text(self, TEXT_WAITING_TEXT, text);
 	set_text(self, TEXT_WAITING_TOOL, tool);
@@ -571,6 +624,7 @@ ai_thread_record_set_request_json(AiThreadRecord *self, JsonNode *request, gint6
 	ai_thread_record_set_waiting(self, ai_json_get_string(object, "kind", "approval"), text,
 	                             ai_json_get_string(object, "tool", NULL), NULL, now_us);
 	json_object_set_member(need_own(self), "request", ai_store_json_dup(request));
+	set_text(self, TEXT_QUESTION_ID, ai_json_get_string(object, "id", NULL));
 }
 
 /**
@@ -627,7 +681,7 @@ ai_thread_record_dup_interaction(AiThreadRecord *self)
 	if (ai_thread_record_get_request(self) != NULL)
 		return ai_thread_request_from_json(ai_thread_record_get_request(self));
 
-	return ai_thread_request_from_words(text_of(self, TEXT_WAITING_KIND), text_of(self, TEXT_WAITING_TEXT),
+	return ai_thread_request_from_words(text_of(self, TEXT_QUESTION_ID), text_of(self, TEXT_WAITING_KIND), text_of(self, TEXT_WAITING_TEXT),
 	                                    text_of(self, TEXT_WAITING_TOOL), text_of(self, TEXT_DIRECTORY));
 }
 
@@ -839,7 +893,8 @@ whole_number(const gchar *value, gint64 low, gint64 high, gint64 *out)
  * ai_thread_record_configure:
  * @self: a record
  * @name: `title`, `provider`, `model`, `permission`, `max-turns`,
- *   `max-duration-us`, `max-cost-micros`, `max-wait-us` or `settled`
+ *   `max-duration-us`, `max-cost-micros`, `max-wait-us`, `settled`,
+ *   `external-input` (only `true`) or `allow-network`
  * @value: (nullable): the new value as text, or %NULL for the default
  * @error: (nullable): return location for a #GError
  *
@@ -882,6 +937,12 @@ ai_thread_record_configure(AiThreadRecord *self, const gchar *name, const gchar 
 	{
 		set_text(self, TEXT_PERMISSION, value != NULL ? ai_permission_mode_to_string(mode) : "supervised");
 		set_text(self, TEXT_PERMISSION_NOTE, NULL);
+		return TRUE;
+	}
+
+	if ((g_str_equal(name, "external-input") && g_strcmp0(value, "true") == 0) || g_str_equal(name, "allow-network"))
+	{
+		g_object_set(self, name, g_strcmp0(value, "true") == 0, NULL);
 		return TRUE;
 	}
 
@@ -1064,6 +1125,11 @@ ai_thread_record_dup_details(AiThreadRecord *self)
 	add_line(out, "Provider", text_of(self, TEXT_PROVIDER) != NULL ? text_of(self, TEXT_PROVIDER) : "(saved default)",
 	         model);
 	add_line(out, "Permission", text_of(self, TEXT_PERMISSION), note);
+
+	if (ai_json_get_boolean(own(self), "external_input", FALSE))
+		add_line(out, "Outside", ai_json_get_boolean(own(self), "allow_network", FALSE)
+		         ? "it has read text from outside; its schedule allows the network"
+		         : "it has read text from outside, so it asks before commands, the network and other directories", NULL);
 	g_string_append_printf(out, "  Bounds      %" G_GINT64_FORMAT " turns, %s", number_of(self, INT_MAX_TURNS), bound);
 
 	if (number_of(self, INT_MAX_COST_MICROS) > 0)
@@ -1094,6 +1160,8 @@ serialize(AiThreadRecord *self, JsonBuilder *builder, gboolean messages)
 	ai_automation_add_string(builder, "id", ai_thread_record_get_id(self));
 	ai_automation_add_string(builder, "state", ai_thread_state_to_string(ai_thread_record_get_state(self)));
 	ai_automation_add_boolean(builder, "settled", is_settled(self));
+	ai_automation_add_boolean(builder, "external_input", ai_json_get_boolean(own(self), "external_input", FALSE));
+	ai_automation_add_boolean(builder, "allow_network", ai_json_get_boolean(own(self), "allow_network", FALSE));
 	ai_automation_add_boolean(builder, "unread", ai_thread_get_unread(self->thread));
 	ai_automation_add_int(builder, "created_us", ai_thread_get_created(self->thread));
 	ai_automation_add_int(builder, "updated_us", ai_thread_get_updated(self->thread));
