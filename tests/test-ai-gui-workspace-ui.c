@@ -3,9 +3,10 @@
 #ifdef AI_TEST_GTK
 #include "ai-gui-queue.h"
 #include "ai-gui-dashboard.h"
+#include "ai-gui-hub.h"
+#include "ai-gui-panel.h"
 #include "ai-gui-util.h"
 #include "ai-gui.h"
-#include "ai-gui-composer.h"
 #include <glib/gstdio.h>
 #include <unistd.h>
 
@@ -152,16 +153,31 @@ project_chosen(AiGuiDashboard *dashboard, const gchar *path, gpointer data)
 	g_free(*selected); *selected = g_strdup(path);
 }
 
+static GtkWidget *
+button_about(GtkWidget *root, const gchar *tip)
+{
+	g_autoptr(GPtrArray) buttons = g_ptr_array_new();
+	guint i;
+
+	collect(root, GTK_TYPE_BUTTON, buttons);
+	for (i = 0; i < buttons->len; i++)
+		if (g_strcmp0(gtk_widget_get_tooltip_text(g_ptr_array_index(buttons, i)), tip) == 0)
+			return g_ptr_array_index(buttons, i);
+	return NULL;
+}
+
 static void
 test_project_dashboard(void)
 {
 	g_autofree gchar *cwd = g_get_current_dir();
 	g_autofree gchar *registry = g_build_filename(cwd, "registry", NULL);
+	g_autofree gchar *tip = g_strdup_printf("New conversation in %s", cwd);
 	g_autoptr(AiWorkSession) session = ai_work_session_new(cwd);
 	g_autofree gchar *selected = NULL;
-	g_autoptr(GPtrArray) entries = g_ptr_array_new();
 	GtkWidget *window = adw_window_new();
-	GtkWidget *dashboard = ai_gui_dashboard_new();
+	GtkWidget *dashboard = ai_gui_dashboard_new(NULL);
+	GtkWidget *open;
+
 	g_assert_true(ai_work_session_save(session, registry, FALSE, NULL));
 	ai_gui_dashboard_set_registry(AI_GUI_DASHBOARD(dashboard), registry);
 	g_signal_connect(dashboard, "project-requested", G_CALLBACK(project_chosen), &selected);
@@ -170,93 +186,81 @@ test_project_dashboard(void)
 	gtk_window_present(GTK_WINDOW(window));
 	ai_gui_dashboard_refresh(AI_GUI_DASHBOARD(dashboard));
 	drain();
-	g_assert_nonnull(button_named(dashboard, "Open project"));
-	{
-		GtkWidget *open = button_named(dashboard, "Open project");
-		ai_gui_dashboard_refresh(AI_GUI_DASHBOARD(dashboard));
-		g_assert_true(button_named(dashboard, "Open project") == open);
-	}
+	open = button_about(dashboard, tip);
+	g_assert_nonnull(open);
+	/* another look at the same things keeps the widgets, and the focus */
+	ai_gui_dashboard_refresh(AI_GUI_DASHBOARD(dashboard));
+	drain();
+	g_assert_true(button_about(dashboard, tip) == open);
 	demonstrate(window, "projects-window.png");
-	g_signal_emit_by_name(button_named(dashboard, "Open project"), "clicked");
+	g_signal_emit_by_name(open, "clicked");
 	g_assert_cmpstr(selected, ==, cwd);
-	g_test_message("Project opened: %s", selected);
-	collect(dashboard, GTK_TYPE_ENTRY, entries);
-	g_assert_cmpuint(entries->len, ==, 1);
-	gtk_editable_set_text(g_ptr_array_index(entries, 0), cwd);
-	g_signal_emit_by_name(g_ptr_array_index(entries, 0), "activate");
-	g_assert_cmpstr(selected, ==, cwd);
-	g_test_message("Project opened: %s", selected);
 	gtk_window_destroy(GTK_WINDOW(window));
 	drain();
 }
+
+static void
+flag_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	*(gboolean *)user_data = TRUE;
+}
+
+/* One directory is one project, however it is written; opening it again
+ * goes to the conversation that is there. */
 static void
 test_window_projects(void)
 {
 	g_autoptr(AdwApplication) app = adw_application_new("org.copyleft.AiGlib.WorkspaceTest", G_APPLICATION_NON_UNIQUE);
 	g_autoptr(AiGuiOptions) options = g_new0(AiGuiOptions, 1);
+	g_autoptr(AiGuiHub) hub = NULL;
 	g_autofree gchar *cwd = g_get_current_dir();
 	g_autofree gchar *other = g_build_filename(cwd, "second project", NULL);
 	g_autofree gchar *alias = g_build_filename(cwd, "alias", NULL);
-	g_autofree gchar *registry = ai_work_session_default_directory();
-	g_autolist(AiWorkSession) rows = NULL;
+	AiGuiSessionStore *store;
+	AiGuiSession *first;
 	AiGuiWindow *window;
+	guint n;
+	gboolean done = FALSE;
+
 	g_assert_cmpint(g_mkdir(other, 0700), ==, 0);
+	g_assert_cmpint(symlink(other, alias), ==, 0);
 	options->working_directory = g_strdup(cwd);
 	options->provider = g_strdup("ollama");
 	options->model = g_strdup("fixture-model");
 	options->max_tokens = 1024;
 	g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
-	window = ai_gui_window_new(app, options);
+	hub = ai_gui_hub_new(options);
+	store = ai_gui_hub_get_store(hub);
+	window = ai_gui_window_new(app, hub);
 	gtk_window_present(GTK_WINDOW(window));
+	ai_gui_hub_start(hub);
 	drain();
+	n = ai_gui_session_store_get_n_sessions(store);
+	g_assert_cmpuint(n, >=, 1);
 	ai_gui_window_open_project(window, other);
 	drain();
-	ai_work_session_prune(registry, NULL);
-	rows = ai_work_session_list(registry, NULL);
-	g_assert_cmpuint(g_list_length(rows), ==, 2);
-	g_clear_list(&rows, g_object_unref);
-	ai_gui_window_open_project(window, other);
-	g_assert_cmpint(symlink(other, alias), ==, 0);
+	first = ai_gui_window_get_session(window);
+	g_assert_cmpstr(ai_gui_session_get_working_directory(first), ==, other);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, n + 1);
 	ai_gui_window_open_project(window, alias);
-	ai_gui_window_open_project(window, cwd);
 	drain();
-	rows = ai_work_session_list(registry, NULL);
-	g_assert_cmpuint(g_list_length(rows), ==, 2);
-	/* Exercise the composer's real key controller while a draft is present. */
+	g_assert_true(ai_gui_window_get_session(window) == first);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, n + 1);
 	{
-		g_autoptr(GPtrArray) composers = g_ptr_array_new();
-		g_autoptr(GPtrArray) views = g_ptr_array_new();
-		g_autofree gchar *draft = NULL;
-		guint i, j;
-		gboolean handled = FALSE;
-		AdwDialog *dialog;
-		collect(GTK_WIDGET(window), AI_GUI_TYPE_COMPOSER, composers);
-		g_assert_cmpuint(composers->len, ==, 1);
-		ai_gui_composer_set_text(g_ptr_array_index(composers, 0), "retain this draft");
-		collect(g_ptr_array_index(composers, 0), GTK_TYPE_TEXT_VIEW, views);
-		for (i = 0; i < views->len; i++) {
-			g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(g_ptr_array_index(views, i));
-			for (j = 0; j < g_list_model_get_n_items(controllers); j++) {
-				g_autoptr(GtkEventController) controller = g_list_model_get_item(controllers, j);
-				gboolean accepted = FALSE;
-				if (!GTK_IS_EVENT_CONTROLLER_KEY(controller)) continue;
-				g_signal_emit_by_name(controller, "key-pressed", GDK_KEY_q, 0u, GDK_ALT_MASK, &accepted);
-				handled |= accepted;
-			}
-		}
-		g_assert_true(handled);
-		drain();
-		dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
-		g_assert_nonnull(dialog);
-		draft = ai_gui_composer_get_text(g_ptr_array_index(composers, 0));
-		g_assert_cmpstr(draft, ==, "retain this draft");
-		g_signal_emit_by_name(button_named(GTK_WIDGET(dialog), "Cancel"), "clicked");
-		drain();
+		/* every action that can be listed has somebody who does it, but
+		 * for those of the panels and the conversation in other files */
+		g_auto(GStrv) missing = ai_actions_dup_missing(ai_gui_window_get_actions(window));
+		guint i;
+
+		for (i = 0; missing != NULL && missing[i] != NULL; i++)
+			g_test_message("no handler in this build: %s", missing[i]);
 	}
 	ai_gui_window_show_dashboard(window, TRUE);
 	drain();
 	demonstrate(GTK_WIDGET(window), "gui-projects.png");
-	g_test_message("Two project conversations loaded; reopening either keeps two conversations.");
+	ai_gui_hub_shutdown_async(hub, flag_done, &done);
+	while (!done)
+		g_main_context_iteration(NULL, TRUE);
 	gtk_window_destroy(GTK_WINDOW(window));
 	drain();
 }

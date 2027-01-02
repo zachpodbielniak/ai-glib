@@ -60,7 +60,7 @@ G_DECLARE_FINAL_TYPE(AiGuiSidebarModel, ai_gui_sidebar_model, AI_GUI, SIDEBAR_MO
 AiGuiSidebarModel *
 ai_gui_sidebar_model_new(AiGuiSessionStore *store);
 
-/* Only this project's, without a heading for it; %NULL for all. */
+/* Only this project's; %NULL for all. */
 void
 ai_gui_sidebar_model_set_project(
 	AiGuiSidebarModel *self,

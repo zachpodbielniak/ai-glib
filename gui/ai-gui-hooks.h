@@ -67,6 +67,9 @@ gchar *ai_gui_conversation_dup_refusal(const gchar *name, gpointer chat, gpointe
 void ai_gui_conversation_attach(AiActions *actions, gpointer chat, gpointer composer) __attribute__((weak));
 gboolean ai_gui_conversation_quit(gpointer chat, gpointer composer) __attribute__((weak));
 const gchar *ai_gui_conversation_css(void) __attribute__((weak));
+/* gui/ai-gui-interaction.h, likewise: the cards of one conversation. */
+GtkWidget *ai_gui_interaction_dock_new(gpointer waiting) __attribute__((weak));
+void ai_gui_interaction_dock_set_owner(gpointer dock, GObject *owner) __attribute__((weak));
 #endif
 
 G_END_DECLS
