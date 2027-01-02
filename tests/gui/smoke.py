@@ -9,6 +9,7 @@
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from drive import Gui  # noqa: E402
@@ -174,6 +175,43 @@ def shell_run() -> int:
     gui.expect('preferences', has_dialog=True, focus=lambda name: name != '')
     gui.keys('ESC')
     gui.expect('closed', has_dialog=False)
+
+    # a key of one's own, by pressing it
+    gui.run('preferences keys')
+    gui.expect('preferences', has_dialog=True, focus=lambda name: name != '')
+    gui.type('toggle-panel')
+    for _ in range(8):
+        gui.keys('TAB')
+        if gui.state()['focus'] == 'AdwActionRow':
+            break
+    gui.keys('RET C-M-p')
+    time.sleep(1.8)
+    gui.keys('ESC ESC')
+    gui.expect('closed', has_dialog=False)
+    gui.keys('C-M-p')
+    gui.expect('the new key works', panel='none')
+    gui.run('toggle-panel')
+
+    # words in a file that is not saved are asked about
+    with open(os.path.join(os.environ['AI_GUI_SCRATCH'], 'project', 'notes.txt'), 'w', encoding='utf-8') as stream:
+        stream.write('one line\n')
+    gui.run('new-session ' + os.path.join(os.environ['AI_GUI_SCRATCH'], 'project'))
+    gui.run('files notes.txt')
+    gui.expect('a file', panel='files')
+    time.sleep(1)
+    gui.keys('F6')
+    gui.expect('the keyboard is in it', typing=True, focus=lambda name: name in ('GtkSourceView', 'GtkTextView'))
+    gui.type('mine ')
+    gui.expect('and not in the message', draft='')
+    gui.run('close-pane')
+    gui.expect('it asks', has_dialog=True)
+    gui.keys('ESC')
+    gui.expect('and stays', has_dialog=False, panel='files')
+    gui.run('quit')
+    gui.expect('so does leaving', has_dialog=True)
+    gui.keys('ESC')
+    gui.expect('and the window is still here', has_dialog=False, page='main')
+    gui.run('toggle-panel')
 
     gui.run('zen')
     gui.expect('zen', zen=True, list=False)
