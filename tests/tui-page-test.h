@@ -37,6 +37,7 @@ typedef struct
 	GPtrArray       *submitted;
 	guint            redraws;
 	gpointer         closed;
+	gboolean         replaces;    /* open_page() and compose() end the page that calls */
 	gpointer         page;
 	const AiTuiPageClass *klass;
 } PageFixture;
@@ -65,6 +66,11 @@ page_compose(gpointer d, const gchar *text)
 
 	g_free(f->composed);
 	f->composed = g_strdup(text);
+	if (f->replaces && f->page != NULL)
+	{
+		f->klass->destroy(f->page);
+		f->page = NULL;
+	}
 }
 
 static inline void
@@ -80,6 +86,11 @@ page_open_other(gpointer d, const gchar *id, const gchar *argument)
 
 	g_free(f->opened);
 	f->opened = g_strdup_printf("%s %s", id, argument != NULL ? argument : "");
+	if (f->replaces && f->page != NULL)
+	{
+		f->klass->destroy(f->page);
+		f->page = NULL;
+	}
 	return TRUE;
 }
 

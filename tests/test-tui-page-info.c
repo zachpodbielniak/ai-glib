@@ -303,6 +303,27 @@ test_every_page(PageFixture *f, gconstpointer data)
 	g_assert_cmpuint(i, ==, 23);
 }
 
+/* A program with one pane closes the page that opens another, or that puts
+ * text into the composer, from inside that very call. */
+static void
+test_replaced(PageFixture *f, gconstpointer data)
+{
+	(void)data;
+	vcs_seed(f->directory);
+	vcs_write(f->directory, "one.txt", "x\n");
+	f->replaces = TRUE;
+	page_open(f, "files", NULL);
+	page_wait(f, "one.txt");
+	page_go(f, "one.txt");
+	page_press(f, "a");
+	g_assert_null(f->page);
+	page_open(f, "changes", NULL);
+	page_wait(f, "one.txt");
+	page_press(f, "d");
+	g_assert_null(f->page);
+	g_assert_cmpstr(f->opened, ==, "diff uncommitted");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -316,5 +337,6 @@ main(int argc, char *argv[])
 	PAGE_TEST("/tui-page/files/elsewhere", test_files_elsewhere);
 	PAGE_TEST("/tui-page/help/life", test_help);
 	PAGE_TEST("/tui-page/every-page", test_every_page);
+	PAGE_TEST("/tui-page/replaced", test_replaced);
 	return g_test_run();
 }

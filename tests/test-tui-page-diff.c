@@ -34,7 +34,7 @@ test_uncommitted(PageFixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(wide, "side by side"));
 	narrow = page_text_at(f, 60, NULL);
 	g_assert_nonnull(strstr(narrow, "unified"));
-	g_assert_nonnull(page_text_at(f, 100, NULL));
+	g_free(page_text_at(f, 100, NULL));
 	page_press(f, "u");
 	g_assert_true(page_has(f, "side by side"));
 	page_press(f, "u");

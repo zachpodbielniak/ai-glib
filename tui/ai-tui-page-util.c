@@ -1337,10 +1337,9 @@ open_row(AiTuiBase *b)
 	return TRUE;
 }
 
-gboolean
-ai_tui_page_key(gpointer page, const gchar *key)
+static gboolean
+take_key(AiTuiBase *b, const gchar *key)
 {
-	AiTuiBase *b = page;
 	const AiTuiCommand *command;
 	gint direction = 0;
 	gint next;
@@ -1430,14 +1429,25 @@ ai_tui_page_key(gpointer page, const gchar *key)
 	return FALSE;
 }
 
+/* An act may open another page in this one's place: the reference keeps it
+ * until the act is over. */
 gboolean
-ai_tui_page_click(gpointer page, guint line, guint column, gboolean twice)
+ai_tui_page_key(gpointer page, const gchar *key)
 {
-	AiTuiBase *b = page;
+	gboolean taken;
+
+	ai_tui_ref(page);
+	taken = take_key(page, key);
+	ai_tui_unref(page);
+	return taken;
+}
+
+static gboolean
+take_click(AiTuiBase *b, guint line, gboolean twice)
+{
 	guint index;
 	Line *hit;
 
-	(void)column;
 	if (line >= b->places->len || !b->built)
 		return FALSE;
 	index = g_array_index(b->places, guint, line);
@@ -1452,6 +1462,18 @@ ai_tui_page_click(gpointer page, guint line, guint column, gboolean twice)
 	else
 		b->host->redraw(b->host->data);
 	return TRUE;
+}
+
+gboolean
+ai_tui_page_click(gpointer page, guint line, guint column, gboolean twice)
+{
+	gboolean taken;
+
+	(void)column;
+	ai_tui_ref(page);
+	taken = take_click(page, line, twice);
+	ai_tui_unref(page);
+	return taken;
 }
 
 /* ---- a page's life ------------------------------------------------------ */
