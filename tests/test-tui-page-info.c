@@ -65,6 +65,56 @@ test_usage(PageFixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(text, "no-such-model"));
 }
 
+/* Two logins of one program: what is left of both is one line.  The saved
+ * sessions say which they are, and one that cannot be asked is named. */
+static void
+test_accounts(PageFixture *f, gconstpointer data)
+{
+	g_autofree gchar *program = g_build_filename(f->vcs.root, "codex", NULL);
+	g_autofree gchar *first = g_build_filename(f->vcs.root, "first", NULL);
+	g_autofree gchar *second = g_build_filename(f->vcs.root, "second", NULL);
+	g_autofree gchar *count = g_build_filename(f->vcs.root, "asked", NULL);
+	g_autofree gchar *script = g_strdup_printf("#!/bin/bash\necho \"$CODEX_HOME\" >> '%s'\n"
+		"[[ $CODEX_HOME == *broken ]] && exit 1\n"
+		"used=20; [[ $CODEX_HOME == *second ]] && used=60\n"
+		"while read -r line; do\n"
+		"  [[ $line == *initialize\\\"* ]] && echo '{\"id\":1,\"result\":{}}'\n"
+		"  [[ $line == *account/rateLimits/read* ]] && echo '{\"id\":2,\"result\":{\"rateLimitsByLimitId\":{\"codex\":"
+		"{\"primary\":{\"usedPercent\":'$used',\"windowDurationMins\":300,\"resetsAt\":0}}}}}'\n"
+		"done\n", count);
+	const gchar *const homes[] = { first, second, first, "/nowhere/broken" };
+	g_autoptr(AiThreadStore) store = ai_thread_store_new(NULL);
+	g_autofree gchar *asked = NULL;
+	g_auto(GStrv) lines = NULL;
+	guint i;
+
+	(void)data;
+	vcs_write_script(f->vcs.root, "codex", script);
+	g_setenv("CODEX_PATH", program, TRUE);
+	for (i = 0; i < G_N_ELEMENTS(homes); i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("account-%u", i);
+		g_autoptr(AiThread) thread = ai_thread_new(id);
+
+		ai_thread_set_field(thread, "provider", "codex-cli");
+		ai_thread_set_field(thread, "account", homes[i]);
+		g_assert_true(ai_thread_store_save(store, thread, NULL, NULL));
+	}
+	page_open(f, "usage", NULL);
+	page_wait(f, "All accounts together (3)");
+	page_wait(f, "60%");
+	g_assert_true(page_has(f, "left of 2 accounts"));
+	g_assert_true(page_has(f, "codex-cli (/nowhere/broken) is not in this"));
+	/* looked at again, it is not asked again */
+	page_open(f, "usage", NULL);
+	page_wait(f, "left of 2 accounts");
+	page_until(f, ((AiTuiBase *)f->page)->n_loading == 0);
+	g_assert_true(g_file_get_contents(count, &asked, NULL, NULL));
+	lines = g_strsplit(g_strchomp(asked), "\n", -1);
+	g_assert_cmpuint(g_strv_length(lines), ==, 3);
+	g_unsetenv("CODEX_PATH");
+}
+
 static void
 test_context(PageFixture *f, gconstpointer data)
 {
@@ -216,6 +266,33 @@ test_files(PageFixture *f, gconstpointer data)
 	g_assert_false(page_has(f, "one.txt"));
 }
 
+/* "at=LINE PATH": that file, open, with the cursor on the line, also past
+ * where a look inside usually ends, and also one that git ignores. */
+static void
+test_files_at_line(PageFixture *f, gconstpointer data)
+{
+	g_autoptr(GString) many = g_string_new(NULL);
+	guint i;
+
+	(void)data;
+	vcs_seed(f->directory);
+	for (i = 1; i <= 1500; i++)
+		g_string_append_printf(many, "row number %u\n", i);
+	vcs_write(f->directory, "src/many.txt", many->str);
+	vcs_write(f->directory, "noise.log", "ignored one\nignored two\n");
+	page_open(f, "files", "at=1234 src/many.txt");
+	page_wait(f, "row number 1234");
+	page_until(f, g_str_has_suffix(page_line(f), "row number 1234"));
+	page_press(f, "e");
+	g_assert_nonnull(strstr(f->suspended, "+1234 "));
+	page_open(f, "files", "at=2 noise.log");
+	page_wait(f, "ignored two");
+	page_until(f, g_str_has_suffix(page_line(f), "ignored two"));
+	page_open(f, "files", "at=3 ../outside.txt");
+	page_until(f, page_has(f, "one.txt") || ((AiTuiBase *)f->page)->n_loading == 0);
+	g_assert_false(page_has(f, "outside.txt\n"));
+}
+
 static void
 test_files_elsewhere(PageFixture *f, gconstpointer data)
 {
@@ -333,8 +410,10 @@ main(int argc, char *argv[])
 	PAGE_TEST("/tui-page/providers/life", test_providers);
 	PAGE_TEST("/tui-page/tools/life", test_tools);
 	PAGE_TEST("/tui-page/skills/life", test_skills);
+	PAGE_TEST("/tui-page/usage/accounts", test_accounts);
 	PAGE_TEST("/tui-page/files/repository", test_files);
 	PAGE_TEST("/tui-page/files/elsewhere", test_files_elsewhere);
+	PAGE_TEST("/tui-page/files/at-line", test_files_at_line);
 	PAGE_TEST("/tui-page/help/life", test_help);
 	PAGE_TEST("/tui-page/every-page", test_every_page);
 	PAGE_TEST("/tui-page/replaced", test_replaced);

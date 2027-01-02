@@ -476,6 +476,42 @@ test_mouse(void)
 	drive_end();
 }
 
+/* A path that is clicked twice opens on the files page, in the directory;
+ * and a link to a prompt has the prompt and not the directory. */
+static void
+test_path_and_link(void)
+{
+	gint x, y;
+
+	drive_begin();
+	drive_git();
+	g_free(drive_sh("mkdir -p src; printf 'alpha line\\nbeta line\\n' > src/deep.c"));
+	drive_start("a", NULL);
+	/* The summary says "deep.c"; which one is in the call. */
+	drive_reply("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\","
+		"\"input\":{\"file_path\":\"src/deep.c\",\"offset\":2}}]}}\n"
+		"{\"type\":\"result\",\"result\":\"Done.\",\"sessionId\":\"sess-1\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}\n");
+	drive_send("a", "look at @src/deep.c please");
+	drive_see("a", "Read deep.c");
+	drive_gone("a", "^C to stop");
+	drive_find("a", "Read deep.c", &x, &y);
+	x += 5;
+	drive_click("a", x + 3, y);
+	drive_see("a", "src/deep.c:2  (click again to open)");
+	g_usleep(700000);
+	drive_click("a", x + 3, y);
+	drive_click("a", x + 3, y);
+	drive_see("a", "beta line");
+	drive_shot("a", "tui-path-clicked");
+	drive_keys("a", "q");
+	drive_gone("a", "beta line");
+	drive_run("a", "copy-prompt-link");
+	drive_see("a", "opens this prompt as a draft");
+	check_clipboard("ai-glib://new?prompt=look%20at%20%40src%2Fdeep.c%20please&provider=grok-build");
+	drive_quit("a");
+	drive_end();
+}
+
 /* A tool of this program's own: what it prints is seen while it runs. */
 static void
 test_live_output(void)
@@ -632,6 +668,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/tui/turns/go-back", test_go_back);
 	g_test_add_func("/tui/turns/old-snapshots", test_old_snapshots);
 	g_test_add_func("/tui/turns/mouse", test_mouse);
+	g_test_add_func("/tui/turns/path-and-link", test_path_and_link);
 	g_test_add_func("/tui/turns/live-output", test_live_output);
 	g_test_add_func("/tui/turns/agents-have-places", test_agents_have_places);
 	g_test_add_func("/tui/turns/voice", test_voice);

@@ -73,7 +73,7 @@
 | 32 schedules without a session | done; =ai schedule run= or systemd has to run them | =src/automation/ai-scheduler.c= | =test-automation-schedule=; no systemd manager was used |
 | 33 scripted threads | done | =src/automation/ai-thread*.c=, =ai thread= | =test-automation-thread=, =test-thread-cli= |
 | 34 cost history | done; what has no published price is unknown | =src/store/ai-usage-ledger.c=, =data/prices.yaml= | =test-store-usage= |
-| 35 pooled quotas | partly: in =ai usage= and ai-gui, not in ai-tui | =src/store/ai-quota-pool.c= | =test-store-usage= |
+| 35 pooled quotas | done | =src/store/ai-quota-pool.c= | =test-store-usage=, =/tui-page/usage/accounts= |
 
 ** Writing and reading
 | Gap | State | Where | Tested by |
@@ -190,7 +190,7 @@ Each once, with the real program. What was read from a protocol's documentation 
 - Claims are file locks: two machines on one network home are not supported.
 
 ** ai-tui
-- A path opens in the editor; =attach-window-capture= and =copy-prompt-link= are not there.
+- =attach-window-capture= is not there: a terminal program cannot picture another window. Attach a file, or the picture on the clipboard.
 - Inside tmux a picture is words unless =AI_TUI_IMAGES= says otherwise.
 - Scanning for skills, the loops file and the temporary file of =edit-in-editor= are read and written on the main loop.
 

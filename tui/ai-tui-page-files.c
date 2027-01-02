@@ -8,7 +8,8 @@
  *
  * In a repository git names the files, so what is ignored stays out.
  * Elsewhere the directory is walked, within bounds.  A filter turns the
- * tree into a flat list of whole paths.
+ * tree into a flat list of whole paths.  Opened with "at=LINE PATH", which
+ * is what a click on a path does, the page shows that file at that line.
  */
 
 #include "ai-tui-page-util.h"
@@ -42,6 +43,8 @@ typedef struct
 	GHashTable  *previews;     /* path -> AiRenderedText */
 	GHashTable  *failures;     /* path -> text */
 	GHashTable  *reading;      /* paths */
+	gchar       *wanted;       /* the file it was opened for, and the line */
+	guint        wanted_line;
 } FilesPage;
 
 static void
@@ -155,6 +158,13 @@ on_listing(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
 		return;
 	g_clear_pointer(&self->listing, listing_free);
 	self->listing = g_steal_pointer(result);
+	/* One that git ignores was asked for by name all the same. */
+	if (self->wanted != NULL && ai_vcs_path_is_safe(self->wanted) &&
+	    !g_ptr_array_find_with_equal_func(self->listing->paths, self->wanted, g_str_equal, NULL))
+	{
+		g_ptr_array_add(self->listing->paths, g_strdup(self->wanted));
+		g_ptr_array_sort(self->listing->paths, tree_order);
+	}
 }
 
 static void
@@ -178,6 +188,29 @@ files_start(gpointer page, const gchar *argument)
 	self->previews = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)ai_rendered_text_unref);
 	self->failures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->reading = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	if (argument != NULL && g_str_has_prefix(argument, "at="))
+	{
+		gchar *rest = NULL;
+		guint64 line = g_ascii_strtoull(argument + strlen("at="), &rest, 10);
+		g_autofree gchar *shown = NULL;
+		g_autofree gchar *key = NULL;
+
+		while (*rest == ' ')
+			rest++;
+		self->wanted = g_strdup(rest);
+		self->wanted_line = (guint)MIN(line, G_MAXUINT / 2);
+		shown = ai_vcs_display_path(rest);
+		key = g_strconcat("file ", shown, NULL);
+		ai_tui_set_open(self, key, TRUE);
+		self->base.filter = g_strdup(shown);
+		if (self->wanted_line > 0)
+		{
+			g_free(key);
+			key = g_strdup_printf("line %s:%u", shown, self->wanted_line - 1);
+		}
+		ai_tui_select(self, key);
+		return;
+	}
 	self->base.filter = g_strdup(argument);
 }
 
@@ -187,6 +220,7 @@ files_clear(gpointer page)
 	FilesPage *self = page;
 
 	g_free(self->directory);
+	g_free(self->wanted);
 	g_clear_pointer(&self->listing, listing_free);
 	g_clear_pointer(&self->previews, g_hash_table_unref);
 	g_clear_pointer(&self->failures, g_hash_table_unref);
@@ -251,6 +285,8 @@ read_file(AiTuiJob *job, GCancellable *cancellable, GError **error)
 	const gchar *data;
 	gsize length = 0, shown;
 	guint lines = 0;
+	/* Far enough to see around the line that is wanted. */
+	guint most = (guint)MAX(job->number2 + 200, PREVIEW_LINES);
 
 	(void)cancellable;
 	if (bytes == NULL)
@@ -269,7 +305,7 @@ read_file(AiTuiJob *job, GCancellable *cancellable, GError **error)
 		ai_rendered_text_append_printf(text, AI_STYLE_DIM, "Not text: %s.", size);
 		return text;
 	}
-	for (shown = 0; shown < length && lines < PREVIEW_LINES; shown++)
+	for (shown = 0; shown < length && lines < most; shown++)
 		lines += data[shown] == '\n';
 	valid = g_utf8_make_valid(data, (gssize)shown);
 	if (language != NULL)
@@ -277,7 +313,7 @@ read_file(AiTuiJob *job, GCancellable *cancellable, GError **error)
 	else
 		ai_rendered_text_append(text, valid, AI_STYLE_DEFAULT);
 	if (shown < length)
-		ai_rendered_text_append_printf(text, AI_STYLE_DIM, "(the first %u lines; e opens all of it)", PREVIEW_LINES);
+		ai_rendered_text_append_printf(text, AI_STYLE_DIM, "(the first %u lines; e opens all of it)", most);
 	return text;
 }
 
@@ -324,6 +360,7 @@ build_preview(FilesPage *self, const gchar *path, const gchar *shown)
 		job.directory = self->directory;
 		job.text = path;
 		job.number = (gint64)g_str_hash(path);
+		job.number2 = g_strcmp0(path, self->wanted) == 0 ? self->wanted_line : 0;
 		self->base.quiet = TRUE;
 		ai_tui_load(self, "a file", &job, read_file, (GDestroyNotify)ai_rendered_text_unref, on_file);
 		self->base.quiet = FALSE;
