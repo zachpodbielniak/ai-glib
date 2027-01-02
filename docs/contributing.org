@@ -3,32 +3,40 @@ Thank you for your interest in contributing to ai-glib!
 
 ** Development Setup
 *** Prerequisites
+- GLib, GObject and GIO >= 2.56
+- libsoup >= 3.0, json-glib >= 1.6, libxml2, libdex, libyaml
+- GStreamer 1.0 with its app library (voice)
 - GCC with gnu89 support
-- GLib >= 2.56
-- libsoup >= 3.0
-- json-glib >= 1.6
-- GObject Introspection (optional, for bindings --- built with =make GIR=1=)
+- Optional: GObject introspection (=make GIR=1=), ncursesw (ai-tui), GTK 4 and libadwaita (ai-gui), sqlite3 (full-text search, opencode's sessions), onnxruntime (voiceprints). Without one, what needs it is left out with a notice; the library's API stays the same
 - PyGObject (=python3-gobject= / =python3-gi=) --- optional, used only by =make test-gi= (the binding smoke test skips cleanly if absent)
 - jansson (=jansson-devel=) --- optional, used only by =tests/test-cursor-jansson.c= (skipped with a note if absent, or with =make HAVE_JANSSON=0=)
 
 *** Fedora
 #+begin_src sh
-dnf install gcc make glib2-devel libsoup3-devel json-glib-devel \
-            gobject-introspection-devel
+dnf install gcc make pkgconf-pkg-config glib2-devel libsoup3-devel \
+            json-glib-devel libxml2-devel libdex-devel libyaml-devel \
+            gstreamer1-devel gstreamer1-plugins-base-devel
+# optional: bindings, ai-tui, ai-gui, search and opencode's sessions, voiceprints
+dnf install gobject-introspection-devel ncurses-devel gtk4-devel \
+            libadwaita-devel sqlite-devel onnxruntime-devel
 #+end_src
 
 *** Ubuntu/Debian
 #+begin_src sh
-apt install build-essential libglib2.0-dev libsoup-3.0-dev \
-            libjson-glib-dev gobject-introspection
+apt install build-essential pkg-config libglib2.0-dev libsoup-3.0-dev \
+            libjson-glib-dev libxml2-dev libdex-dev libyaml-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+# optional, as above
+apt install gobject-introspection libgirepository1.0-dev libncurses-dev \
+            libgtk-4-dev libadwaita-1-dev libsqlite3-dev
 #+end_src
 
 *** Building
 #+begin_src sh
-git clone https://gitlab.com/your-username/ai-glib.git
+git clone --recurse-submodules https://gitlab.com/your-username/ai-glib.git
 cd ai-glib
 make
-make test
+make test-parallel
 #+end_src
 
 =make= searches the system =pkg-config= directories as well as whatever
@@ -138,17 +146,24 @@ ai_response_get_text(AiResponse *self);
      ABI
    - the =GEnumValue= table, =_to_string= and =_from_string= in
      =src/core/ai-enums.c=
-   - =provider_name_map[]= in =src/core/ai-config.c= (the YAML key, which is
-     underscored)
-   - the switch in =ai_simple_create_provider()=
-   - =bin/ai.c=: the =--provider= help text, =make_provider()=,
-     =list_providers()=, and (for CLI providers) =dry_run()=
+   - =provider_name_map[]= in =src/core/ai-config.c= (the key in
+     =config.yaml=)
+   - the switches in =src/convenience/ai-provider-factory.c= (the client) and
+     =src/core/ai-provider.c= (the efforts it takes)
+   - =HEALTH_SPECS= or =HTTP_SPECS= in =src/core/ai-provider-health.c=
+   - its models in =data/models.yaml=, each with the page it was read from
+   - =bin/ai.c=: the =--provider= help text and the kind shown by
+     =--list-providers=; =bin/ai-launch.h= for =--launch=
 
 5. Add tests:
 
    - Create =tests/test-<name>-client.c=
    - Add the name round-trip to =tests/test-enums.c= and a factory check to
      =tests/test-simple.c=
+   - Add its row to the provider contract (=tests/test-provider-contract.c= or
+     =tests/test-provider-contract-http.c=) and a fixture to =tests/replay/=;
+     see [[file:testing.org::*Adding a provider][Adding a provider]] there. A scenario it does not meet is
+     declared with a reason
 
 6. Add documentation:
 
@@ -193,9 +208,17 @@ Three conventions are worth copying rather than reinventing:
 ** Testing
 *** Running Tests
 #+begin_src sh
-make test              # Run all tests
-make test-verbose      # Run with verbose output
+make test-parallel     # everything, several binaries at a time (TEST_JOBS, default 8)
+make test              # the same, one binary after another
+make test-verbose      # with verbose output
+make tests             # build them without running: the check for warnings
+make check-docs        # links, names, commands and variables in the documents
+make replay-update     # write tests/replay/golden again; read the diff
 #+end_src
+
+A lock makes the suites of several worktrees take turns, and the longest binaries are split by test path. Build-only problems show in =make clean all tests=.
+
+Recorded exchanges and the provider contract are described in [[file:testing.org][Testing]].
 
 =make test= drops =CLAUDE_CONFIG_DIR= and =G_MESSAGES_DEBUG= for each
 binary. GLib writes info and debug to stdout when =G_MESSAGES_DEBUG= is
@@ -282,7 +305,7 @@ int main(int argc, char *argv[])
 3. Make your changes following the code style
 4. Add tests for new functionality
 5. Bump the version and add a changelog entry (see [[*Versioning][Versioning]])
-6. Ensure all tests pass: =make test=
+6. Ensure all tests pass: =make test-parallel=
 7. Commit with clear messages
 8. Push and create a merge request
 

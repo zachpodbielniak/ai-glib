@@ -2,30 +2,38 @@
 This guide will help you get started using ai-glib for interacting with AI providers.
 
 ** Prerequisites
-- GLib >= 2.56
-- GObject >= 2.56
-- GIO >= 2.56
-- libsoup >= 3.0
-- json-glib >= 1.6
-- libxml2 (=libxml-2.0=, used by =web_fetch= for HTML to text)
+- GLib, GObject and GIO >= 2.56
+- libsoup >= 3.0, json-glib >= 1.6, libxml2, libdex, libyaml
+- GStreamer 1.0 with its app library (voice)
 - GCC with gnu89 support
+- Optional: GObject introspection (=make GIR=1=), ncursesw (ai-tui), GTK 4 and libadwaita (ai-gui), sqlite3 (full-text search, opencode's sessions), onnxruntime (voiceprints). Without one, what needs it is left out with a notice; the library's API stays the same
 
 *** Fedora
 #+begin_src sh
-dnf install glib2-devel libsoup3-devel json-glib-devel libxml2-devel
+dnf install gcc make pkgconf-pkg-config glib2-devel libsoup3-devel \
+            json-glib-devel libxml2-devel libdex-devel libyaml-devel \
+            gstreamer1-devel gstreamer1-plugins-base-devel
+# optional: bindings, ai-tui, ai-gui, search and opencode's sessions, voiceprints
+dnf install gobject-introspection-devel ncurses-devel gtk4-devel \
+            libadwaita-devel sqlite-devel onnxruntime-devel
 #+end_src
 
 *** Ubuntu/Debian
 #+begin_src sh
-apt install libglib2.0-dev libsoup-3.0-dev libjson-glib-dev libxml2-dev
+apt install build-essential pkg-config libglib2.0-dev libsoup-3.0-dev \
+            libjson-glib-dev libxml2-dev libdex-dev libyaml-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+# optional, as above
+apt install gobject-introspection libgirepository1.0-dev libncurses-dev \
+            libgtk-4-dev libadwaita-1-dev libsqlite3-dev
 #+end_src
 
 ** Building
 #+begin_src sh
-git clone https://gitlab.com/your-username/ai-glib.git
+git clone --recurse-submodules https://gitlab.com/your-username/ai-glib.git
 cd ai-glib
 make                # release build -> build/release/
-make test           # runs the C suite + the GIR-warning gate
+make test-parallel  # the whole suite, several binaries at a time; make test runs one after another
 #+end_src
 
 Optional flags:
@@ -160,6 +168,11 @@ CLI providers use their own tool's authentication and don't require API key envi
 | Antigravity | =AGY_PATH=            | Optional path override for =agy= CLI      |
 | Cursor      | =CURSOR_AGENT_PATH=   | Optional path override for =cursor-agent= |
 | Cursor      | =CURSOR_PATH=         | Fallback override if =CURSOR_AGENT_PATH= is unset |
+| Codex CLI   | =CODEX_PATH=          | Optional path override for =codex= CLI    |
+| Pi          | =PI_PATH=             | Optional path override for =pi= CLI       |
+| ACP agent   | =AI_ACP_COMMAND=      | The agent's command line; a preset such as =copilot= brings its own |
+
+To see what is installed and signed in, without asking a model anything, use [[file:provider-health.org][provider health]].
 
 Additionally, the default provider and model can be set via environment variables:
 
@@ -171,6 +184,7 @@ Additionally, the default provider and model can be set via environment variable
 These override config file values but are overridden by programmatic =set_*()= calls. See [[file:configuration.org][Configuration]] for the full priority chain.
 
 ** Next Steps
+- Watch a turn, ask a person in the middle of it, and keep the conversation: [[file:events.org][events]], [[file:interactions.org][interactions]], [[file:store.org][the store]]
 - See the [[file:architecture.org][Architecture]] document for design details
 - Read the [[file:configuration.org][Configuration]] guide for advanced setup
 - Check out the =examples/= directory for complete working examples
