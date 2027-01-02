@@ -354,6 +354,29 @@ count_beat(gpointer data)
 	return G_SOURCE_CONTINUE;
 }
 
+/* `notifications:` in the configuration, with the words of the command
+ * as they are written there. */
+static void
+test_configure(Fixture *f, gconstpointer data)
+{
+	static const gchar *const ARGV[] = { "/bin/true", "a b", NULL };
+	g_autoptr(AiConfig)       config = ai_config_new_empty();
+	g_autoptr(GError)         error = NULL;
+	gboolean                  content = FALSE;
+
+	(void)data;
+	g_assert_true(ai_config_set_setting(config, NULL, "notifications.finished", "false", &error));
+	g_assert_true(ai_config_set_setting(config, NULL, "notifications.show-content", "true", &error));
+	g_assert_true(ai_config_set_setting_list(config, NULL, "notifications.command", ARGV, &error));
+	g_assert_no_error(error);
+	ai_notifier_configure(f->notifier, config);
+	g_assert_false(ai_notifier_get_kind_enabled(f->notifier, AI_NOTIFY_KIND_FINISHED));
+	g_assert_true(ai_notifier_get_kind_enabled(f->notifier, AI_NOTIFY_KIND_NEEDS_YOU));
+	g_object_get(f->notifier, "include-content", &content, NULL);
+	g_assert_true(content);
+	ai_notifier_set_command_argv(f->notifier, NULL);
+}
+
 static void
 test_loop_keeps_running(Fixture *f, gconstpointer data)
 {
@@ -395,6 +418,7 @@ main(int argc, char **argv)
 	ADD("burst", test_burst);
 	ADD("terminal", test_terminal);
 	ADD("command", test_command);
+	ADD("configure", test_configure);
 	ADD("loop-keeps-running", test_loop_keeps_running);
 #undef ADD
 	result = g_test_run();

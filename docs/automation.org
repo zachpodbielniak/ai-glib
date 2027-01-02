@@ -58,9 +58,19 @@ A schedule has an IANA zone, the machine's when you wrote it or =--time-zone=, a
 | =--cwd DIR=, =--worktree= | where you wrote it, no |
 | =--provider=, =--model= | the saved defaults |
 | =--permission= | =supervised= |
+| =--allow-network= | no |
+| =--resume-at-reset=: go on once when a usage limit is over | no |
 | =--max-turns=, =--max-time=, =--max-cost= | 50, 1h, none |
 
 *Supervised unless you wrote otherwise.* Nothing else loosens it: not the provider's saved settings, not a word in the file it does not know, not what the thread of a =same= schedule was last left with. A run that needs an approval or asks something is parked as *needs you*, and =ai thread answer= is how you answer.
+
+*A run that text from outside starts asks more.* What a webhook or a pull request brings is written by somebody else and read by a model that has your files. It can be told to read one and fetch an address with the contents in it, and no framing rules that out. So such a run asks before it runs a command, uses the network or reads outside its directory, in every permission mode ([[file:threads.org][Text from outside]]). If nobody who could abuse it can reach the hook or the pull request, say so with =--allow-network= and the run keeps its mode:
+
+#+begin_example
+ai schedule add event "fix the build" --watch URL --permission full-access --allow-network
+#+end_example
+
+=ai schedule show= says which of the two holds. It is stored in the schedule and nothing that arrives can set it. Slots in time and =ai schedule now= are your own text and are not affected, so a scheduled research run fetches unasked.
 
 | Outcome | Means |
 |---------+-------|
@@ -113,8 +123,10 @@ Off unless =--webhooks= is given, and on loopback unless an address is. Put a re
 
 - *The address* is =POST /hook/TOKEN=, 256 random bits. It is a secret. =enable= again replaces it.
 - *The signature* is HMAC-SHA256 of the body in =X-Hub-Signature-256= (=--signature-header=), as GitHub, Forgejo and Gitea send it. =--signature-header X-Gitlab-Token= compares the secret itself, which is what GitLab sends.
+- *A signed time*: =--signature-header Stripe-Signature= (=t=TIME,v1=HEX= over =TIME.BODY=) and =--signature-header X-Slack-Signature= (with =X-Slack-Request-Timestamp=) sign the time too. It may be five minutes from now, or =--signature-tolerance SECONDS=.
 - *Filters* (=--filter=, all must hold): =body.action=opened|reopened=, =body.draft!=true=, =header:X-GitHub-Event=push=.
-- *A delivery runs once* in 24 hours. It is named by =X-GitHub-Delivery= and its relatives, or =--dedupe body.id=. With a signature, which is of the body alone, a forge's delivery is named by its body: the same one under another name is a duplicate. After 24 hours nothing recognises it.
+- *A delivery runs once* in 7 days. It is named by =X-GitHub-Delivery= and its relatives, or =--dedupe body.id=. With a signature, which is of the body alone, a forge's delivery is named by its body: the same one under another name is a duplicate. One with a signed time is also known by exactly that signing, whatever its headers say. The last 5000 are remembered.
+- *What remains possible*: whoever has a copy of a signed delivery *without* a time in it can send it again after 7 days, or after 5000 others. Where the sender has no delivery name either, they can send it again at once: use =--dedupe body.SOMETHING=, or a sender that signs the time, where a copy is worthless after the tolerance. =X-Gitlab-Token= signs nothing, so whoever has seen one can send anything.
 - *Limits*: 1 MiB, checked before the body is read; 30 seconds to send the request; 64 connections at a time; 30 a minute for each hook.
 
 | Status | Means |
@@ -131,10 +143,10 @@ Off unless =--webhooks= is given, and on loopback unless an address is. Put a re
 ** What a sender can do
 Start that schedule, with your prompt, permissions and bounds. Nothing else. ={{body.path}}= puts a value in the prompt, ={{body}}= the whole body, and a prompt with neither has the body after it. Every value is framed as external data, cut to 4000 bytes, and broken so that =$NAME=, =@path=, a leading =/command= and =!`cmd`= in it start nothing. Values are never searched for placeholders. The same framing is used for everything written on a forge.
 
-It is still text a model reads. The bounds and the permission mode are what limits a prompt that talks it into something; keep both tight on a hook strangers can reach.
+It is still text a model reads, which is why such a run asks before it could send anything anywhere (see [[*A run][A run]]). The bounds and the permission mode limit the rest; keep both tight on a hook strangers can reach.
 
 * Notifications
-=ai schedule run --notify= shows desktop notifications for needs you, finished and failed. =--notify-command CMD= starts a program of yours with the kind and the title as its last arguments (and =AI_NOTIFY_KIND=, =AI_NOTIFY_TITLE=, =AI_NOTIFY_KEY=), never through a shell.
+=ai schedule run --notify= shows desktop notifications for needs you, finished and failed. Which of them, whether they show what was said, and a program to run for each are =notifications:= in [[file:configuration.org][the configuration]]; the options here win. =--notify-command CMD= starts a program of yours with the kind and the title as its last arguments (and =AI_NOTIFY_KIND=, =AI_NOTIFY_TITLE=, =AI_NOTIFY_KEY=), never through a shell.
 
 - Titles only, unless =--notify-content=: a lock screen shows notifications too.
 - The one action is Open. Approving from a bubble that cannot show what is approved is not offered.

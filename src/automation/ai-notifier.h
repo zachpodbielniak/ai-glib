@@ -15,6 +15,8 @@
 
 #include <gio/gio.h>
 
+#include "core/ai-config.h"
+
 G_BEGIN_DECLS
 
 /**
@@ -78,6 +80,18 @@ ai_notifier_set_kind_enabled(
 	AiNotifier   *self,
 	AiNotifyKind  kind,
 	gboolean      enabled
+);
+
+void
+ai_notifier_set_command_argv(
+	AiNotifier         *self,
+	const gchar *const *argv
+);
+
+void
+ai_notifier_configure(
+	AiNotifier *self,
+	AiConfig   *config
 );
 
 gboolean

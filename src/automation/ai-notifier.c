@@ -504,6 +504,55 @@ ai_notifier_set_command(AiNotifier *self, const gchar *command, GError **error)
 	return TRUE;
 }
 
+/**
+ * ai_notifier_set_command_argv:
+ * @self: a notifier
+ * @argv: (nullable) (array zero-terminated=1): a program and its first
+ *   arguments, or %NULL for none
+ *
+ * ai_notifier_set_command() with the words already apart, as
+ * `notifications.command` in the configuration has them.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_notifier_set_command_argv(AiNotifier *self, const gchar *const *argv)
+{
+	g_return_if_fail(AI_IS_NOTIFIER(self));
+	g_strfreev(self->command);
+	self->command = argv != NULL && argv[0] != NULL ? g_strdupv((gchar **)argv) : NULL;
+}
+
+/**
+ * ai_notifier_configure:
+ * @self: a notifier
+ * @config: a configuration
+ *
+ * Takes `notifications:` from @config: which kinds, whether they may show
+ * what was said, and the program to run. Whether there is a desktop or a
+ * terminal to show them on is the caller's to know; see :desktop and
+ * :terminal.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_notifier_configure(AiNotifier *self, AiConfig *config)
+{
+	g_auto(GStrv) command = NULL;
+	guint         kind;
+
+	g_return_if_fail(AI_IS_NOTIFIER(self));
+	g_return_if_fail(AI_IS_CONFIG(config));
+
+	for (kind = 0; kind < N_KINDS; kind++)
+		ai_notifier_set_kind_enabled(self, (AiNotifyKind)kind,
+		                             ai_config_get_notify(config, ai_notify_kind_to_string((AiNotifyKind)kind)));
+
+	command = ai_config_dup_notify_command(config);
+	ai_notifier_set_command_argv(self, (const gchar *const *)command);
+	g_object_set(self, "include-content", ai_config_get_notify_show_content(config), NULL);
+}
+
 /* ----------------------------------------------------------------
  * The desktop
  * ---------------------------------------------------------------- */

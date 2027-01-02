@@ -645,6 +645,99 @@ test_launch_fails(Fixture *f, gconstpointer data)
 	g_assert_cmpint(next, ==, now + 2 * HOUR);
 }
 
+/* A run with somebody else's text in it is marked, and only the person
+ * who wrote the schedule can say that it needs no asking. */
+static void
+test_outside_text(Fixture *f, gconstpointer data)
+{
+	static const struct { const gchar *trigger; gboolean allow; gboolean external; } RUNS[] = {
+		{ "manual", FALSE, FALSE }, { "webhook", FALSE, TRUE }, { "pull-request", FALSE, TRUE }, { "webhook", TRUE, TRUE },
+		{ "something-new", FALSE, TRUE }
+	};
+	gint64 now = at("2027-01-01T12:00:00Z");
+	guint  i;
+
+	(void)data;
+
+	for (i = 0; i < G_N_ELEMENTS(RUNS); i++)
+	{
+		g_autoptr(AiSchedule)     schedule = schedule_at("UTC", "daily 09:00", now);
+		g_autoptr(AiSchedule)     after = NULL;
+		g_autoptr(AiThreadRecord) record = NULL;
+		g_autoptr(GError)         error = NULL;
+		g_autofree gchar         *id = NULL;
+		g_autofree gchar         *details = NULL;
+		const gchar              *thread_id = NULL;
+		gboolean                  external = FALSE;
+		gboolean                  allowed = FALSE;
+
+		g_object_set(schedule, "allow-network", RUNS[i].allow, NULL);
+		id = add(f, schedule, "outside");
+		g_assert_true(ai_scheduler_trigger(f->scheduler, id, RUNS[i].trigger, "{\"allow_network\":true,"
+			"\"external_input\":false} --allow-network", now, &error));
+		g_assert_cmpint(ai_scheduler_poll(f->scheduler, id, now, NULL, &error), ==, 1);
+		after = ai_scheduler_find(f->scheduler, id, &error);
+		g_assert_no_error(error);
+		g_assert_true(ai_schedule_get_run(after, 0, NULL, NULL, NULL, NULL, NULL, NULL, &thread_id, NULL));
+		record = ai_thread_record_load(f->threads, thread_id, &error);
+		g_assert_no_error(error);
+		g_object_get(record, "external-input", &external, "allow-network", &allowed, NULL);
+		g_assert_cmpint(external, ==, RUNS[i].external);
+		g_assert_cmpint(allowed, ==, RUNS[i].allow);
+		details = ai_schedule_dup_details(after, now);
+		g_assert_cmpint(strstr(details, "Network     allowed") != NULL, ==, RUNS[i].allow);
+	}
+}
+
+/* After a reboot: a thread that was waiting for a usage limit is started
+ * again, and one that was not is left alone. */
+static void
+test_wakes_from_limit(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *called = g_build_filename(f->directory, "called", NULL);
+	g_autofree gchar *program = g_build_filename(f->directory, "program", NULL);
+	g_autofree gchar *body = g_strdup_printf("#!/bin/bash\necho \"$3\" >> '%s'\n", called);
+	g_autofree gchar *waits = NULL;
+	g_autofree gchar *text = NULL;
+	gint64            deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	guint             i;
+
+	(void)data;
+	g_assert_cmpint(g_mkdir_with_parents(f->directory, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(program, body, -1, NULL));
+	g_assert_cmpint(g_chmod(program, 0755), ==, 0);
+	g_object_set(f->scheduler, "program", program, NULL);
+
+	for (i = 0; i < 2; i++)
+	{
+		g_autoptr(AiThreadRecord) record = ai_thread_record_new("/", g_get_real_time());
+
+		ai_thread_record_set_state(record, AI_THREAD_STATE_QUEUED, "limit", g_get_real_time());
+
+		if (i == 0)
+		{
+			g_object_set(record, "resume-us", g_get_real_time() + HOUR, NULL);
+			waits = g_strdup(ai_thread_record_get_id(record));
+		}
+
+		g_assert_true(ai_thread_record_save(record, f->threads, NULL));
+	}
+
+	ai_scheduler_start(f->scheduler);
+
+	while (!g_file_test(called, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+
+	g_usleep(200 * 1000);
+	ai_scheduler_stop(f->scheduler);
+
+	while (ai_scheduler_is_polling(f->scheduler))
+		g_main_context_iteration(NULL, TRUE);
+
+	g_assert_true(g_file_get_contents(called, &text, NULL, NULL));
+	g_assert_cmpstr(g_strchomp(text), ==, waits);
+}
+
 static void
 test_store(Fixture *f, gconstpointer data)
 {
@@ -865,6 +958,8 @@ main(int argc, char **argv)
 	ADD("never-picked-up", test_never_picked_up);
 	ADD("crash-between", test_crash_between);
 	ADD("launch-fails", test_launch_fails);
+	ADD("outside-text", test_outside_text);
+	ADD("wakes-from-limit", test_wakes_from_limit);
 	ADD("store", test_store);
 	ADD("disabled", test_disabled);
 	ADD("loop-keeps-running", test_loop_keeps_running);
