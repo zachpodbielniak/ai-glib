@@ -18,6 +18,8 @@ Complete API documentation for ai-glib.
 |--------------------------------------------------+----------------------------------------|
 | [[file:ai-provider.org][AiProvider]]              | Core provider interface                |
 | AiStreamable                                     | Streaming response interface           |
+| [[file:ai-interaction.org][AiInteractive]]         | Asks a person in the middle of a turn  |
+| [[file:ai-decider.org][AiDecider]]                 | Typed questions with probabilities     |
 | [[file:ai-event-source.org][AiEventSource]]       | Structured turn events, any provider   |
 | [[file:ai-steerable.org][AiSteerable]]           | Words into a running turn              |
 | [[file:ai-image-generator.org][AiImageGenerator]] | Image generation interface             |
@@ -49,6 +51,56 @@ Complete API documentation for ai-glib.
 |------------------------------------+----------------------------------------------|
 | [[file:ai-event.org][AiEvent]]      | One thing that happened in a turn (boxed)    |
 
+** Asking a person
+| Page | Types |
+|------+-------|
+| [[file:ai-interaction.org][Interactions and approvals]] | =AiInteraction=, =AiInteractive=, =AiPermissionMode=, =AiApprovalStore=, =AiPlan=, =AiViewPlanBlock= |
+| [[file:ai-secret-scan.org][Secrets]] | =ai_secret_scan()=, =AiSecretMatch=, =AiSecretVault= |
+
+** Keys (=src/keys/=)
+| Page | Types |
+|------+-------|
+| [[file:ai-keymap.org][Keys and the minibuffer]] | =AiKeymap=, =AiKeyHint=, =AiMinibuffer=, =AiCandidate=, =AiActions= |
+
+** Version control (=src/vcs/=)
+| Page | Types |
+|------+-------|
+| [[file:ai-checkpoint-store.org][AiCheckpointStore]] | Snapshots around a turn: =AiCheckpoint=, =AiCheckpointPlan= |
+| [[file:ai-diff.org][AiDiff and AiReview]] | =AiDiffSource=, =AiDiffFile=, =AiDiffRendering=, =AiReviewComment= |
+| [[file:ai-worktrees.org][AiWorktrees]] | =AiWorktreeIsolation=, =AiRepositorySet=, =AiDevServers= |
+| [[file:ai-forge.org][AiForge and AiIssueTracker]] | =AiForgeRequest=, =AiForgeStatus=, =AiJiraTracker=, =AiLinearTracker=, =AiIssue= |
+| [[file:ai-project-file.org][AiProjectFile]] | =AiProjectScript= |
+
+** The store (=src/store/=)
+| Page | Types |
+|------+-------|
+| [[file:ai-thread-store.org][AiThreadStore]] | =AiThread=, =AiThreadIndex=, =AiThreadHit= |
+| [[file:ai-usage-ledger.org][AiUsageLedger]] | =AiUsageRecord=, =AiUsageSummary=, =AiPriceBook=, =AiQuotaPool= |
+| [[file:ai-text-generator.org][AiTextGenerator]] | Titles, branch names, commit messages |
+
+** Automation (=src/automation/=)
+| Page | Types |
+|------+-------|
+| [[file:ai-schedule.org][AiSchedule and AiScheduler]] | =AiWatch=, =AiWebhooks=, =AiNotifier= |
+| [[file:ai-thread-record.org][Headless threads]] | =AiThreadRecord=, =AiThreadRunner=, =ai_thread_*()= |
+
+** Providers and models
+| Page | Types |
+|------+-------|
+| [[file:ai-provider-health.org][AiProviderHealth and AiSetupPlan]] | =AiProviderHealthMonitor=, =AiSetupChoice= |
+| [[file:ai-model-catalog.org][AiModelCatalog]] | =AiModelInfo= |
+| [[file:ai-acp-preset.org][AiAcpPreset]] | Agents of the Agent Client Protocol by name |
+
+** MCP (=src/mcp/=)
+| Page | Types |
+|------+-------|
+| [[file:ai-mcp-tools.org][AiMcpTools]] | =AiMcpServer=, =AiMcpItem=, =AiMcpApp=, =AiHtmlRender= |
+
+** Recording and tracing
+| Page | Types |
+|------+-------|
+| [[file:ai-wire-log.org][AiWireLog and AiTrace]] | =AiWireRecording= |
+
 ** Harness Layer
 | Class                                                     | Description                                     |
 |-----------------------------------------------------------+-------------------------------------------------|
@@ -70,6 +122,7 @@ whole.
 | [[file:ai-agent.org][AiAgent]]                    | One run: provider, executor, budget, state        |
 | [[file:ai-brigade.org][AiBrigade]]                | Tracks them, caps concurrency, remembers finishes |
 | [[file:ai-local-worker.org][AiLocalWorker]]       | Runs an agent in this process                     |
+| [[file:ai-agent-store.org][Records, groups, schemas, machines]] | =AiFileAgentStore=, =AiAgentGroup=, =AiJsonSchema=, =AiSshWorker= |
 
 ** View Layer
 A UI-agnostic model of a conversation: what an ncurses harness and an Emacs
@@ -83,6 +136,9 @@ layer as a whole.
 | [[file:ai-tool-call.org][AiToolCall]]           | One tool call, and how a tool name reads     |
 | [[file:ai-conversation.org][AiConversation]]    | Drives a provider, folds events into blocks  |
 | [[file:ai-prompt-queue.org][AiPromptQueue]]      | Bounded FIFO of follow-up submissions        |
+| [[file:ai-context-meter.org][AiContextMeter and AiLimitRecovery]] | How full the context is, compaction, rewinding, usage limits |
+| [[file:ai-markup-doc.org][AiMarkupDoc, AiTurnIndex and AiQuote]] | Prose as blocks, the turns, quotations |
+| [[file:ai-user-theme.org][AiUserTheme and AiThemeRegistry]] | Palettes from files |
 
 See [[file:../events.org][The event stream]] for per-provider coverage and
 ordering guarantees.
@@ -111,6 +167,8 @@ ordering guarantees.
 | AiTextContent  | Text content block        |
 | AiToolUse      | Tool use content block    |
 | AiToolResult   | Tool result content block |
+| AiImageContent | A picture                 |
+| [[file:ai-attachment.org][AiDocumentContent]] | A PDF or a text file; see also =AiAttachment= |
 
 ** Provider Clients (HTTP API)
 | Class          | Provider         |
@@ -120,6 +178,7 @@ ordering guarantees.
 | AiGeminiClient | Google Gemini    |
 | AiGrokClient   | xAI Grok         |
 | AiOllamaClient | Ollama (local)   |
+| AiOpenAICompatibleClient | Any server with OpenAI's API |
 
 ** Provider Clients (CLI Wrappers)
 See [[file:ai-cli-client.org][AiCliClient]] for the shared base class: the spawn pipeline, the
@@ -131,6 +190,11 @@ properties every CLI provider inherits, and how to add one.
 | AiClaudeTmuxClient | Claude Code CLI (tmux) |
 | AiOpenCodeClient   | OpenCode CLI    |
 | AiGrokBuildClient  | Grok Build CLI  |
+| AiAntigravityClient | Antigravity (=agy=) |
+| AiCursorClient     | Cursor (=cursor-agent=) |
+| AiCodexCliClient   | Codex CLI (=exec= and =app-server=) |
+| AiPiClient         | Pi (=pi=)       |
+| AiAcpClient        | Any agent of the Agent Client Protocol; [[file:ai-acp-preset.org][presets]] |
 
 ** Web Search
 See [[file:ai-search-provider.org][AiSearchProvider]] for the full reference.
@@ -148,8 +212,9 @@ See [[file:ai-search-provider.org][AiSearchProvider]] for the full reference.
 Provider identification:
 
 #+begin_src C
-typedef enum {
-    AI_PROVIDER_CLAUDE,
+typedef enum
+{
+    AI_PROVIDER_CLAUDE = 0,
     AI_PROVIDER_OPENAI,
     AI_PROVIDER_GEMINI,
     AI_PROVIDER_GROK,
@@ -158,7 +223,12 @@ typedef enum {
     AI_PROVIDER_OPENCODE,
     AI_PROVIDER_CLAUDE_TMUX,
     AI_PROVIDER_GROK_BUILD,
-    AI_PROVIDER_ANTIGRAVITY
+    AI_PROVIDER_ANTIGRAVITY,
+    AI_PROVIDER_CURSOR,
+    AI_PROVIDER_CODEX_CLI,
+    AI_PROVIDER_OPENAI_COMPATIBLE,
+    AI_PROVIDER_ACP,
+    AI_PROVIDER_PI
 } AiProviderType;
 #+end_src
 
@@ -166,10 +236,12 @@ typedef enum {
 Message roles:
 
 #+begin_src C
-typedef enum {
-    AI_ROLE_USER,
+typedef enum
+{
+    AI_ROLE_USER = 0,
     AI_ROLE_ASSISTANT,
-    AI_ROLE_SYSTEM
+    AI_ROLE_SYSTEM,
+    AI_ROLE_TOOL
 } AiRole;
 #+end_src
 
@@ -177,11 +249,15 @@ typedef enum {
 Response stop reasons:
 
 #+begin_src C
-typedef enum {
+typedef enum
+{
+    AI_STOP_REASON_NONE = 0,
     AI_STOP_REASON_END_TURN,
-    AI_STOP_REASON_MAX_TOKENS,
     AI_STOP_REASON_STOP_SEQUENCE,
-    AI_STOP_REASON_TOOL_USE
+    AI_STOP_REASON_MAX_TOKENS,
+    AI_STOP_REASON_TOOL_USE,
+    AI_STOP_REASON_CONTENT_FILTER,
+    AI_STOP_REASON_ERROR
 } AiStopReason;
 #+end_src
 
@@ -189,10 +265,13 @@ typedef enum {
 Content block types:
 
 #+begin_src C
-typedef enum {
-    AI_CONTENT_TYPE_TEXT,
+typedef enum
+{
+    AI_CONTENT_TYPE_TEXT = 0,
     AI_CONTENT_TYPE_TOOL_USE,
-    AI_CONTENT_TYPE_TOOL_RESULT
+    AI_CONTENT_TYPE_TOOL_RESULT,
+    AI_CONTENT_TYPE_IMAGE,
+    AI_CONTENT_TYPE_DOCUMENT
 } AiContentType;
 #+end_src
 
@@ -215,10 +294,14 @@ typedef enum {
 Image quality levels:
 
 #+begin_src C
-typedef enum {
-    AI_IMAGE_QUALITY_AUTO,     /* Provider default */
-    AI_IMAGE_QUALITY_STANDARD, /* Standard quality */
-    AI_IMAGE_QUALITY_HD        /* High definition */
+typedef enum
+{
+    AI_IMAGE_QUALITY_AUTO = 0,
+    AI_IMAGE_QUALITY_STANDARD,
+    AI_IMAGE_QUALITY_HD,
+    AI_IMAGE_QUALITY_LOW,
+    AI_IMAGE_QUALITY_MEDIUM,
+    AI_IMAGE_QUALITY_HIGH
 } AiImageQuality;
 #+end_src
 

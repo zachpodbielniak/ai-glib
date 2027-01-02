@@ -36,6 +36,11 @@ void     ai_view_block_set_complete (AiViewBlock *self, gboolean complete);
 AiRenderedText *ai_view_block_render      (AiViewBlock *self, guint width);
 gchar          *ai_view_block_render_text (AiViewBlock *self, guint width);
 
+/* Microseconds since 1970, or 0 for unknown; set them after _set_complete(). */
+gint64 ai_view_block_get_created_at  (AiViewBlock *self);
+gint64 ai_view_block_get_finished_at (AiViewBlock *self);
+void   ai_view_block_set_times       (AiViewBlock *self, gint64 created_at, gint64 finished_at);
+
 /* For a subclass, after mutating: drops the cache and emits ::changed. */
 void ai_view_block_changed (AiViewBlock *self);
 #+end_src

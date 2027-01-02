@@ -687,6 +687,11 @@ read_hunk(Cursor *cursor, const gchar *header, gsize header_length, Body *body, 
  * AiDiffFile
  * ================================================================ */
 
+/**
+ * AiDiffFile:
+ *
+ * One changed file, with its hunks and lines once it is loaded.
+ */
 G_DEFINE_TYPE(AiDiffFile, ai_diff_file, G_TYPE_OBJECT)
 
 enum
@@ -1353,6 +1358,11 @@ ai_diff_list_model_init(GListModelInterface *iface)
 	iface->get_item = ai_diff_get_item;
 }
 
+/**
+ * AiDiff:
+ *
+ * A list of changed files.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiDiff, ai_diff, G_TYPE_OBJECT,
 	G_IMPLEMENT_INTERFACE(G_TYPE_LIST_MODEL, ai_diff_list_model_init))
 

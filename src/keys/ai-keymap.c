@@ -81,6 +81,12 @@ struct _AiKeymap
 	gboolean          picker_g;           /* a picker's g, waiting for its second */
 };
 
+/**
+ * AiKeymap:
+ *
+ * Turns keys into actions: a profile, a frontend's own keys and the user's
+ * bindings, in layers.
+ */
 G_DEFINE_FINAL_TYPE(AiKeymap, ai_keymap, G_TYPE_OBJECT)
 
 enum
@@ -1132,6 +1138,8 @@ ai_keymap_set_user_bindings(
  * @prefix: a sequence that starts longer ones ("C-c", "SPC j")
  * @text: (nullable): what the which-key list says for it ("+jump"); %NULL
  *   for the profile's own
+ *
+ * Names a group of keys in the which-key list.
  *
  * Since: 0.32.0
  */

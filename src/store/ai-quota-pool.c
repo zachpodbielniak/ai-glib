@@ -62,6 +62,11 @@ struct _AiQuotaPool
 	gint64     windows_at;
 };
 
+/**
+ * AiQuotaPool:
+ *
+ * What is left across accounts and machines.
+ */
 G_DEFINE_FINAL_TYPE(AiQuotaPool, ai_quota_pool, G_TYPE_OBJECT)
 
 static void

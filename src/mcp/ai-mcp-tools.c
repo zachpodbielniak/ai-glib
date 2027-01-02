@@ -97,6 +97,12 @@ enum
 static GParamSpec *properties[N_PROPS];
 static guint signals[N_SIGNALS];
 
+/**
+ * AiMcpTools:
+ *
+ * Starts the configured servers and keeps their tools registered on an
+ * executor.
+ */
 G_DEFINE_FINAL_TYPE(AiMcpTools, ai_mcp_tools, G_TYPE_OBJECT)
 
 static void tools_refresh(AiMcpTools *self);

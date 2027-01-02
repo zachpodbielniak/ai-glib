@@ -1,0 +1,81 @@
+* Agent records, groups, typed results and machines
+What an =AiBrigade= can be given: records that survive a restart, one prompt to several models, a result that fits a schema, and other machines. The functions of the brigade are in [[file:ai-brigade.org][AiBrigade]]. See [[file:../agents.org][Agents & Brigades]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiAgentStore= | Interface of where agent records are kept |
+| =AiFileAgentStore= | Records as files in a directory, one a session |
+| =AiAgentGroup= | One prompt given to several agents, and which of them was kept |
+| =AiJsonSchema= | A JSON Schema an answer is checked against; a keyword it does not enforce is refused |
+| =AiSshWorker= | Runs agents on another machine, over ssh, with the =ai= there |
+
+** Example
+#+begin_src c
+g_autoptr(AiFileAgentStore) store = ai_file_agent_store_new_for_session(session_id);
+g_autoptr(AiJsonSchema) schema = NULL;
+g_autoptr(GError) error = NULL;
+g_autofree gchar *value = NULL;
+
+if (store != NULL)
+	ai_brigade_set_store(brigade, AI_AGENT_STORE(store));
+
+/* the machines under agents.machines in config.yaml */
+if (ai_ssh_machines_add(brigade, config, &error) < 0)
+	g_printerr("%s\n", error->message);
+g_clear_error(&error);
+
+schema = ai_json_schema_new("{\"type\":\"object\",\"required\":[\"ok\"],"
+                            "\"properties\":{\"ok\":{\"type\":\"boolean\"}}}", &error);
+if (schema != NULL)
+	value = ai_json_schema_read(schema, "{\"ok\": true}", &error);
+#+end_src
+
+** AiAgentStore
+- Signals: =record-changed=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_agent_store_claim()= |  | Makes this process the store's only writer until =self= is freed |
+| =ai_agent_store_list()= |  | the ids |
+| =ai_agent_store_load()= | =id= | the record, or =NULL= |
+| =ai_agent_store_remove()= | =id= | =TRUE= if a record was removed |
+| =ai_agent_store_save()= | =id=, =record= | =TRUE= on success |
+| =ai_agent_store_unwatch()= |  | Stops watching |
+| =ai_agent_store_watch()= |  | Begins emitting =AiAgentStore::record-changed= |
+
+** AiFileAgentStore
+- Read with =ai_file_agent_store_get_directory()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_file_agent_store_new()= | =directory= | Creates a store over =directory= |
+| =ai_file_agent_store_new_for_session()= | =session_id= | Creates a store over =$XDG_STATE_HOME/ai-glib/agents/<session_id>= |
+
+** AiAgentGroup
+- Read with =ai_agent_group_get_id()=, =ai_agent_group_get_kept()=, =ai_agent_group_get_prompt()=, =ai_agent_group_is_settled()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_agent_group_dup_summary()= |  | The comparison, as a table of aligned columns: agent, what it ran on, how it ended, time, tokens in and out, cost, and what it changed |
+| =ai_agent_group_list_agents()= |  | the agents, in the order their targets were given |
+
+** AiJsonSchema
+- Read with =ai_json_schema_get_root()=, =ai_json_schema_get_text()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_json_schema_new()= | =text= | Reads a schema, and refuses one this validator could not enforce |
+| =ai_json_schema_read()= | =text= | Reads a reply that should be one JSON value and checks it |
+| =ai_json_schema_validate()= | =node= | Checks a value |
+
+** AiSshWorker
+- Read with =ai_ssh_worker_get_host()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_ssh_worker_new()= | =host= | Creates a worker that runs agents on =host= with the =ai= installed there |
+| =ai_ssh_worker_build_argv()= | =agent= | The command a run of =agent= would be. ssh joins its arguments with spaces and hands them to the login shell there, so the remote command is one argument, already quoted for a POSIX shell |
+| =ai_ssh_worker_set_directory()= | =directory= | Where an agent works that has no directory of its own |
+| =ai_ssh_worker_set_program()= | =program= | Sets the remote program |
+| =ai_ssh_worker_set_ssh_program()= | =program= | Sets the local program |

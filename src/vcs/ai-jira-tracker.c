@@ -31,6 +31,11 @@ struct _AiJiraTracker
 
 static void ai_jira_tracker_iface_init(AiIssueTrackerInterface *iface);
 
+/**
+ * AiJiraTracker:
+ *
+ * Jira Cloud.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiJiraTracker, ai_jira_tracker, G_TYPE_OBJECT,
 	G_IMPLEMENT_INTERFACE(AI_TYPE_ISSUE_TRACKER, ai_jira_tracker_iface_init))
 

@@ -469,17 +469,38 @@ GUI_OBJECTS = $(patsubst $(GUIDIR)/%.c,$(OBJDIR)/gui/%.o,$(GUI_SOURCES))
 GUI_DEPS    = $(GUI_OBJECTS:.o=.d)
 GUI_BINARY  = $(OUTDIR)/bin/ai-gui
 
+# VTE for GTK 4 (a terminal panel) and GtkSourceView 5 (the editor's
+# colours).  Optional each: without one the panel says what is missing, or
+# edits in a plain text view.  HAVE_VTE=0 and HAVE_GTKSOURCE=0 build
+# without them even where they are installed.
+HAVE_VTE ?= $(shell $(PKG_CONFIG) --exists vte-2.91-gtk4 && echo 1 || echo 0)
+HAVE_GTKSOURCE ?= $(shell $(PKG_CONFIG) --exists gtksourceview-5 && echo 1 || echo 0)
+ifeq ($(HAVE_GTK),1)
+ifeq ($(HAVE_VTE),1)
+GTK_CFLAGS += $(shell $(PKG_CONFIG) --cflags vte-2.91-gtk4) -DAI_HAVE_VTE
+GTK_LIBS   += $(shell $(PKG_CONFIG) --libs vte-2.91-gtk4)
+endif
+ifeq ($(HAVE_GTKSOURCE),1)
+GTK_CFLAGS += $(shell $(PKG_CONFIG) --cflags gtksourceview-5) -DAI_HAVE_GTKSOURCE
+GTK_LIBS   += $(shell $(PKG_CONFIG) --libs gtksourceview-5)
+endif
+endif
+
 # The GTK-free half of gui/: the session model, its store and the
 # helpers. tests/test-ai-gui-session.c links these directly, which is
 # only possible because none of them includes a toolkit header -- and is
 # the reason none of them does. A test that needed a display would pass
 # or fail by whose machine ran it.
 GUI_MODEL_SOURCES = \
+	$(GUIDIR)/ai-gui-claim.c \
 	$(GUIDIR)/ai-gui-content.c \
 	$(GUIDIR)/ai-gui-settings.c \
 	$(GUIDIR)/ai-gui-session.c \
 	$(GUIDIR)/ai-gui-session-store.c \
 	$(GUIDIR)/ai-gui-work.c \
+	$(GUIDIR)/ai-gui-hub.c \
+	$(GUIDIR)/ai-gui-sidebar-model.c \
+	$(GUIDIR)/ai-gui-uri.c \
 	$(GUIDIR)/ai-gui-util.c
 
 ifneq ($(HAVE_GTK),1)
@@ -709,9 +730,19 @@ $(OUTDIR)/tests/test-ai-gui-session: $(TESTDIR)/test-ai-gui-session.c $(GUI_MODE
 		$(TESTDIR)/test-ai-gui-session.c $(GUI_MODEL_SOURCES) -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
+$(OUTDIR)/tests/test-ai-gui-shell: $(TESTDIR)/test-ai-gui-shell.c $(GUI_MODEL_SOURCES) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-shell.c $(GUI_MODEL_SOURCES) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 $(OUTDIR)/tests/test-ai-gui-loops: $(TESTDIR)/test-ai-gui-loops.c $(GUI_MODEL_SOURCES) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-loops.c $(GUI_MODEL_SOURCES) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
+$(OUTDIR)/tests/test-ai-gui-panel-model: $(TESTDIR)/test-ai-gui-panel-model.c $(GUIDIR)/ai-gui-panel-model.c $(GUIDIR)/ai-gui-content.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-panel-model.c $(GUIDIR)/ai-gui-panel-model.c $(GUIDIR)/ai-gui-content.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 $(OUTDIR)/tests/test-ai-gui-content: $(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/ai-gui-content.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
@@ -719,9 +750,9 @@ $(OUTDIR)/tests/test-ai-gui-content: $(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/
 		$(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/ai-gui-content.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
-$(OUTDIR)/tests/test-ai-gui-theme: $(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUI_HEADERS) $(SRCDIR)/core/ai-theme.h $(LIB_SHARED) | $(OUTDIR)/tests
+$(OUTDIR)/tests/test-ai-gui-theme: $(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUIDIR)/ai-gui-palette.c $(GUI_HEADERS) $(SRCDIR)/core/ai-theme.h $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
-		$(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c -o $@ \
+		$(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUIDIR)/ai-gui-palette.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 $(OUTDIR)/tests/test-ai-gui-work: $(TESTDIR)/test-ai-gui-work.c $(GUIDIR)/ai-gui-work.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
@@ -735,6 +766,11 @@ $(OUTDIR)/tests/test-ai-gui-update: $(TESTDIR)/test-ai-gui-update.c $(GUIDIR)/ai
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 ifeq ($(HAVE_GTK),1)
+$(OUTDIR)/tests/test-ai-gui-panels: $(TESTDIR)/test-ai-gui-panels.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-panels.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(GTK_LIBS) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 $(OUTDIR)/tests/test-ai-gui-workspace-ui: $(TESTDIR)/test-ai-gui-workspace-ui.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-workspace-ui.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \
@@ -766,11 +802,26 @@ $(OUTDIR)/tests/test-thread-cli: $(BIN_BINARIES)
 # The same checks as `test`, with the binaries side by side.  The GIR check
 # comes after them: it relinks the library they load.
 .PHONY: test-parallel
-test-parallel: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
+test-parallel: check-headers check-http-constructors check-docs $(TEST_BINARIES) $(BIN_BINARIES)
 	@build-aux/run-tests.bash $(TEST_BINARIES)
 	@$(MAKE) --no-print-directory test-gir-clean
+	@$(MAKE) --no-print-directory check-install
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
+
+# The links, names, commands and environment variables in the documents,
+# against the tree and the --help of what was built.
+# `make install` and `make uninstall` in a temporary directory.  After the
+# tests, never beside them: install depends on all, which may relink the
+# library they have loaded.
+.PHONY: check-install
+check-install:
+	@tests/check-install.bash
+
+.PHONY: check-docs
+check-docs: $(BIN_BINARIES)
+	@tests/check-docs.bash --self-test $(OUTDIR)/bin
+	@tests/check-docs.bash $(OUTDIR)/bin
 
 .PHONY: check-http-constructors
 check-http-constructors:
@@ -780,13 +831,14 @@ check-http-constructors:
 # G_MESSAGES_DEBUG=all makes GLib write debug lines to a child's stdout
 # (info and debug go to stdout, not stderr). Tests that read JSON from
 # that pipe then fail. Drop it for every binary, with CLAUDE_CONFIG_DIR.
-test: check-headers check-http-constructors $(TEST_BINARIES) $(BIN_BINARIES)
+test: check-headers check-http-constructors check-docs $(TEST_BINARIES) $(BIN_BINARIES)
 	@echo "Running tests..."
 	@for test in $(TEST_BINARIES); do \
 		echo "Running $$test..."; \
 		env -u CLAUDE_CONFIG_DIR -u G_MESSAGES_DEBUG $$test || exit 1; \
 	done
 	@$(MAKE) --no-print-directory test-gir-clean
+	@$(MAKE) --no-print-directory check-install
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
 
@@ -942,6 +994,52 @@ gir install-gir:
 
 endif
 
+# ai-gui on a headless compositor with real keys (tests/gui/): needs
+# mutter, dbus-run-session and PyGObject, and says so when they are not
+# there.  Not part of `test`, like `soak`: it takes a few minutes.
+GUI_SEED = $(OUTDIR)/tests/gui/ai-gui-seed
+
+$(GUI_SEED): $(TESTDIR)/gui/seed.c $(LIB_SHARED)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/../..'
+
+.PHONY: gui-smoke
+gui-smoke: $(GUI_BINARY) $(GUI_SEED)
+	@status=0; \
+	tools/ai-gui-headless.sh --size 1600x1000 python3 -I -B $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
+	if [ $$status -eq 77 ]; then echo "gui-smoke: skipped"; else exit $$status; fi
+
+.PHONY: gui-shots
+gui-shots: $(GUI_BINARY) $(GUI_SEED)
+	@AI_GUI_TIMEOUT=900 tools/ai-gui-headless.sh --size 2560x1440 \
+		python3 -I -B $(TESTDIR)/gui/shots.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) $(abspath $(OUTDIR)/shots)
+
+# The strings of ai-gui: po/ai-gui.pot, and a catalogue for each po/*.po.
+# Nothing else needs them; without gettext's tools ai-gui is in English.
+PO_FILES = $(wildcard po/*.po)
+
+.PHONY: pot translations install-translations
+pot:
+	xgettext --from-code=UTF-8 --language=C --keyword=_ --keyword=N_ --keyword=ngettext_gui:1,2 \
+		--package-name=ai-gui --copyright-holder='ai-glib contributors' --sort-by-file \
+		--flag=g_strdup_printf:1:c-format -o po/ai-gui.pot $(sort $(GUI_SOURCES) $(wildcard $(GUIDIR)/*.h))
+
+translations:
+	@for po in $(PO_FILES); do \
+		lang=$$(basename "$$po" .po); \
+		mkdir -p $(OUTDIR)/locale/$$lang/LC_MESSAGES; \
+		msgfmt --check -o $(OUTDIR)/locale/$$lang/LC_MESSAGES/ai-gui.mo "$$po" || exit 1; \
+	done
+
+install-translations: translations
+	@for po in $(PO_FILES); do \
+		lang=$$(basename "$$po" .po); \
+		install -d $(DESTDIR)$(PREFIX)/share/locale/$$lang/LC_MESSAGES; \
+		install -m 644 $(OUTDIR)/locale/$$lang/LC_MESSAGES/ai-gui.mo \
+			$(DESTDIR)$(PREFIX)/share/locale/$$lang/LC_MESSAGES/; \
+	done
+
 # Installation
 .PHONY: install
 # Forces the .pc to be regenerated for this PREFIX before it is copied.
@@ -1008,19 +1106,26 @@ endif
 	install -m 644 $(PROJECT_NAME)-1.0.pc $(DESTDIR)$(PKGCONFIGDIR)/
 	@echo "Installation complete!"
 
+# Only what `install` put there.  The directories are shared: a distribution
+# keeps its config.yaml in share/ai-glib and anybody may add a theme, so a
+# directory goes only once it is empty.  Every program this tree can build is
+# named, whether or not this machine could build it.
+#
+INSTALLED_PROGRAMS = $(notdir $(basename $(wildcard $(BINDIR)/*.c))) ai-gui
+
 .PHONY: uninstall
 uninstall:
 	@echo "Uninstalling from $(PREFIX)..."
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/bin/,$(INSTALLED_PROGRAMS))
 	rm -f $(DESTDIR)$(LIBDIR)/$(LIB_NAME).so*
 	rm -f $(DESTDIR)$(LIBDIR)/$(LIB_NAME).a
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
-	rm -f $(DESTDIR)$(PREFIX)/bin/ai-gui
-	rm -f $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/prices.yaml
-	-rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME) 2>/dev/null || true
-	rm -rf $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes/,$(notdir $(wildcard $(DATADIR)/themes/*.yaml)))
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/,prices.yaml models.yaml)
+	@rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes 2>/dev/null || true
+	@rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME) 2>/dev/null || true
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/org.copyleft.AiGlib.Gui.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/ai-glib/models.yaml
 	rm -f $(DESTDIR)$(LIBDIR)/girepository-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).typelib
 	rm -f $(DESTDIR)$(PREFIX)/share/gir-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).gir
 	@echo "Uninstallation complete!"

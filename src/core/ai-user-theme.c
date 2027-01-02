@@ -1038,6 +1038,11 @@ struct _AiThemeRegistry
 	gboolean    watching;
 };
 
+/**
+ * AiThemeRegistry:
+ *
+ * The themes in the theme folders, followed as they are edited.
+ */
 G_DEFINE_TYPE(AiThemeRegistry, ai_theme_registry, G_TYPE_OBJECT)
 
 enum

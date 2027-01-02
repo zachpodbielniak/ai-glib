@@ -40,11 +40,18 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE(AiGuiWindow, ai_gui_window, AI_GUI, WINDOW,
                      AdwApplicationWindow)
 
+struct _AiGuiHub;
+
+/* The main window. What it shows comes when ai_gui_hub_start() has read
+ * the sessions. */
 AiGuiWindow *
 ai_gui_window_new(
-	AdwApplication *app,
-	AiGuiOptions   *options
+	AdwApplication   *app,
+	struct _AiGuiHub *hub
 );
+
+struct _AiGuiHub *
+ai_gui_window_get_hub(AiGuiWindow *self);
 
 void
 ai_gui_window_toast(
@@ -205,5 +212,64 @@ ai_gui_window_run_decision(
  */
 void
 ai_gui_window_cancel_decision(AiGuiWindow *self);
+
+/* One conversation in a window of its own. */
+AiGuiWindow *
+ai_gui_window_new_for_session(
+	AiGuiWindow  *main,
+	AiGuiSession *session
+);
+
+/**
+ * ai_gui_window_start_draft:
+ * @self: a window
+ * @directory: (nullable): an existing directory, or %NULL for the current
+ * @provider: (nullable): a provider's name
+ * @model: (nullable): a model
+ * @draft: (nullable): what to put in the composer
+ * @note: (nullable): a line over it that stays until it is dismissed
+ *
+ * A new conversation with something in the composer. Nothing is sent and
+ * no permission is changed: links, panels (an issue, a pull request) and
+ * files handed to ai-gui come through here.
+ */
+void
+ai_gui_window_start_draft(
+	AiGuiWindow *self,
+	const gchar *directory,
+	const gchar *provider,
+	const gchar *model,
+	const gchar *draft,
+	const gchar *note
+);
+
+/* An ai-glib:// link (gui/ai-gui-uri.h): a draft, and where it is from. */
+void
+ai_gui_window_open_uri(
+	AiGuiWindow *self,
+	const gchar *uri
+);
+
+/**
+ * ai_gui_window_get_chat:
+ * @self: a window
+ *
+ * With several conversations side by side, the one that has the keyboard
+ * or had it last. Ask when it is needed: it changes.
+ *
+ * Returns: (transfer none): the #AiGuiChatView
+ */
+GtkWidget *
+ai_gui_window_get_chat(AiGuiWindow *self);
+
+/* The #AiGuiComposer below that transcript. */
+GtkWidget *
+ai_gui_window_get_composer(AiGuiWindow *self);
+
+/* The keys of the window: gui/ai-gui-keys.h. */
+struct _AiGuiKeys;
+
+struct _AiGuiKeys *
+ai_gui_window_get_keys(AiGuiWindow *self);
 
 G_END_DECLS

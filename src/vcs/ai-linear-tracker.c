@@ -30,6 +30,11 @@ struct _AiLinearTracker
 
 static void ai_linear_tracker_iface_init(AiIssueTrackerInterface *iface);
 
+/**
+ * AiLinearTracker:
+ *
+ * Linear.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiLinearTracker, ai_linear_tracker, G_TYPE_OBJECT,
 	G_IMPLEMENT_INTERFACE(AI_TYPE_ISSUE_TRACKER, ai_linear_tracker_iface_init))
 

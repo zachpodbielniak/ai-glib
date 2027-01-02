@@ -8,7 +8,7 @@ ai-glib provides a unified interface to multiple AI providers through a GObject-
 *** HTTP API
 | Provider                             | Description               | Default Model            |
 |--------------------------------------+---------------------------+--------------------------|
-| [[file:providers/claude.org][Claude]] | Anthropic's Claude models | claude-sonnet-5          |
+| [[file:providers/claude.org][Claude]] | Anthropic's Claude models | claude-sonnet-5-6        |
 | [[file:providers/openai.org][OpenAI]] | OpenAI GPT models         | gpt-5.5                  |
 | [[file:providers/gemini.org][Gemini]] | Google's Gemini models    | gemini-3.5-flash         |
 | [[file:providers/grok.org][Grok]]     | xAI's Grok models         | grok-4.7                 |
@@ -19,7 +19,7 @@ ai-glib provides a unified interface to multiple AI providers through a GObject-
 |-----------------------------------------------------+------------------------------------------------+------------------------------------|
 | [[file:providers/claude-code.org][Claude Code]]      | Anthropic's Claude Code CLI (=--print=)        | sonnet                             |
 | [[file:providers/claude-code-tmux.org][Claude Code (tmux)]] | Claude Code CLI via an interactive tmux session | sonnet                          |
-| [[file:providers/opencode.org][OpenCode]]            | Multi-provider CLI (Anthropic, OpenAI, Google) | anthropic/claude-sonnet-5          |
+| [[file:providers/opencode.org][OpenCode]]            | Multi-provider CLI (Anthropic, OpenAI, Google) | anthropic/claude-sonnet-5-6        |
 | [[file:providers/grok-build.org][Grok Build]]        | xAI's =grok= coding agent CLI (headless)       | grok-4.7                           |
 | [[file:providers/antigravity.org][Antigravity]]      | Google's =agy= coding agent CLI (headless)     | gemini-4-neon-high              |
 | [[file:providers/cursor.org][Cursor]]            | Cursor's =cursor-agent= CLI (headless)         | auto                               |
@@ -34,16 +34,19 @@ see their provider pages.
 
 ** Documentation
 *** Getting Started
-- [[file:decisions.org][Typed decisions]] - TypeSafe Jev, Ollama decision models and Laya, through =AiDecider=
+- [[file:decisions.org][Typed decisions]] - TypeSafe Jev, Ollama decision models and Laya, through =AiDecider= ([[file:laya-integration.org][Laya]])
 - [[file:benchmark.org][Benchmarks]] - Compare providers, models and decision models: latency, accuracy, calibration, tokens (=ai benchmark=, =AiBenchmark=)
 - [[file:getting-started.org][Getting Started]] - Quick start guide and installation
 - [[file:configuration.org][Configuration]] - Environment variables and configuration options
 - [[file:architecture.org][Architecture]] - Design overview and class hierarchy
 - [[file:provider-switching.org][Provider switching]] - Continue one =AiConversation= on another provider
+- [[file:threads.org][Headless threads]] - =ai thread=: conversations without a window, for scripts and other agents
+- [[file:automation.org][Automation]] - =ai schedule=: prompts at a time, on a pull request or a webhook, and notifications
 - [[file:store.org][The store]] - Conversations, search, usage, quota and small texts, shared by every frontend
 - [[file:native-session.org][Native session import]] - Read a wrapped CLI's own transcript so a switch does not lose it
-- [[file:tui.org][ai-tui]] - The terminal agent harness
+- [[file:tui.org][ai-tui]] - The terminal agent harness, and [[file:herdr.org][herdr]] around it
 - [[file:gui.org][ai-gui]] - The GTK4 desktop client
+- [[file:gui-panels.org][The panels of ai-gui]] - Changes, files, pull requests, agents, terminals, usage and the rest
 - [[file:message-queue.org][Queued follow-ups and /btw]] - Coalesced next turns and independent side questions
 - [[file:mcp.org][MCP]] - Servers as tools for every provider, project approval, =tool_search=, MCP Apps; and ai-glib as a server
 - [[file:keys.org][Keys and the minibuffer]] - Key sequences, profiles, which-key, named actions and prompts
@@ -79,6 +82,11 @@ see their provider pages.
 - [[file:providers/acp.org][ACP agent]] - Any agent that speaks the Agent Client Protocol
 - [[file:providers/acp-presets.org][ACP presets and the registry]] - GitHub Copilot, Kiro, Muse Code and fx by name
 
+*** Version control
+- [[file:vcs.org][Version control]] - Checkpoints, diffs, reviews, worktrees, several repositories, dev servers
+- [[file:vcs-project-file.org][The project file]] - =.ai-glib.yaml=: a repository's scripts and defaults
+- [[file:vcs-forge.org][Forges and issue trackers]] - Commit, push, pull requests; Jira and Linear
+
 *** Tools & Search
 - [[file:tool-executor.org][Tool Executor]] - Built-in tools and the multi-turn tool-use loop
 - [[file:tools.org][The built-in tools]] - One section per tool, including task, skill and the agent_* group
@@ -94,10 +102,14 @@ see their provider pages.
 - [[file:context.org][The context window]] - How full it is, compaction and undo, rewinding, restoring a saved conversation, usage limits
 - [[file:interactions.org][Interactions]] - Approvals, questions and plans in the middle of a turn; access modes; remembered approvals
 - [[file:tracing.org][Recording and tracing]] - =ai trace=, redacted recordings, replay, spans and OTLP
+- [[file:demonstrations/project-workspace.org][Demonstrations]] - What was recorded of the project workspace
 - [[file:testing.org][Testing]] - Replayed exchanges and the provider contract
 - [[file:steering.org][Steering]] - Words into a running turn: the tri-state, and what each engine offers
 - [[file:transcript.org][The transcript]] - A renderable model of a conversation, and the Emacs recipe
-- [[file:agents.org][Agents & Brigades]] - Orchestrating agent runs, and background agents on any provider
+- [[file:attachments.org][Attachments]] - Any file or paste beside a message, and how each provider is given it
+- [[file:secrets.org][Secrets in a message]] - Finding credentials before they are sent, and keeping them in a file
+- [[file:themes.org][Themes]] - The built-in palettes and your own, in ai-glib's YAML, base16 or VS Code's format
+- [[file:agents.org][Agents & Brigades]] - Background agents on any provider: follow-ups, records, typed results, fan-out, sandboxes, other machines
 
 *** API Reference
 - [[file:api-reference/index.org][API Reference Index]] - Complete API documentation
@@ -122,6 +134,11 @@ see their provider pages.
 - [[file:api-reference/ai-conversation.org][AiConversation]] - Drives a provider into a transcript
 - [[file:api-reference/ai-prompt-queue.org][AiPromptQueue]] - Bounded FIFO of follow-up submissions
 - [[file:api-reference/ai-benchmark.org][AiBenchmark]] - Run cases against targets and compare them
+- [[file:api-reference/ai-interaction.org][AiInteraction]] - What an agent asks, and the answer
+- [[file:api-reference/ai-keymap.org][AiKeymap, AiMinibuffer, AiActions]] - Keys, prompts and named actions
+- [[file:api-reference/ai-thread-store.org][AiThreadStore]] - Conversations on disk, and search
+- [[file:api-reference/ai-checkpoint-store.org][AiCheckpointStore]], [[file:api-reference/ai-diff.org][AiDiff]], [[file:api-reference/ai-worktrees.org][AiWorktrees]], [[file:api-reference/ai-forge.org][AiForge]] - Version control
+- [[file:api-reference/ai-schedule.org][AiScheduler]], [[file:api-reference/ai-thread-record.org][AiThreadRecord]] - Runs without a window
 
 *** Examples
 - [[file:examples/index.org][Examples Index]] - All examples
@@ -135,6 +152,7 @@ see their provider pages.
 - [[file:examples/transcript-render.org][transcript-render]] - A frontend in a hundred lines, without a terminal library
 
 *** Contributing
+- [[file:mcp-submodule-review.org][Review of the bundled mcp-glib]] - Why =src/mcp/= has a session and an HTTP transport of its own
 - [[file:contributing.org][Contributing]] - How to contribute to ai-glib
 
 ** Quick Example (Simple API)
@@ -211,6 +229,8 @@ Generate MP4 artifacts with =ai --video-gen -p grok= or =-p grok-build=. The sam
 * Media jobs
 
 =AiMediaGenerator= exposes a queued generation job instead of hiding it: submit returns an id, poll returns an =AiMediaJob= (state, result URLs, cost), download fetches a result, and the optional estimate and cancel price or stop a job; =ai_media_generator_wait_async()= polls with backoff until it finishes. =AiHiggsfieldClient= implements it for Higgsfield's hosted, prepaid image and video API; =AiComfyuiClient= implements it for a ComfyUI server you run yourself, filling placeholders in your own workflow; =AiAcestepClient= for music generated locally by acestep.cpp's ace-server (compose a plan, then render it); =AiMeshyClient= for Meshy's 3D generation, retexturing, rigging and animation; =AiPixellabClient= for PixelLab's pixel-art images, characters, objects, animations and tilesets, and its game music and sound effects. A job's outputs can be named (=glb=, =thumbnail=, =south=, =spritesheet=), not only listed. See [[file:api-reference/ai-media-generator.org][the media job interface]], [[file:providers/higgsfield.org][the Higgsfield guide]], which records the verified API facts and the service's terms, [[file:providers/comfyui.org][the ComfyUI guide]], [[file:providers/acestep.org][the ACE-Step guide]], [[file:providers/meshy.org][the Meshy guide]] and [[file:providers/pixellab.org][the PixelLab guide]].
+
+* Projects
 
 - [[file:dashboard.org][Project dashboard and linked work]]
 - [[file:projects.org][Projects]] - One name and one order for every repository you work in, in every front-end

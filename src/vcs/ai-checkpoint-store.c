@@ -78,6 +78,11 @@ struct _AiCheckpoint
 	GHashTable        *modes;
 	gchar             *fingerprint;   /* of the skipped and ignored lists */
 };
+/**
+ * AiCheckpoint:
+ *
+ * One snapshot, and what could not be stored in it.
+ */
 G_DEFINE_TYPE(AiCheckpoint, ai_checkpoint, G_TYPE_OBJECT)
 
 static void
@@ -456,6 +461,11 @@ struct _AiCheckpointPlan
 	guint          n_failed;
 	gboolean       applied;
 };
+/**
+ * AiCheckpointPlan:
+ *
+ * What a restore would do, or what it did.
+ */
 G_DEFINE_TYPE(AiCheckpointPlan, ai_checkpoint_plan, G_TYPE_OBJECT)
 
 static void
@@ -671,6 +681,12 @@ struct _AiCheckpointStore
 	gint64   max_untracked_size;
 	guint    max_untracked_files;
 };
+/**
+ * AiCheckpointStore:
+ *
+ * Takes, lists, prunes and restores the checkpoints of one session in one
+ * worktree.
+ */
 G_DEFINE_TYPE(AiCheckpointStore, ai_checkpoint_store, G_TYPE_OBJECT)
 
 enum

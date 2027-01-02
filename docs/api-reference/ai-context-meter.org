@@ -1,0 +1,74 @@
+* AiContextMeter, compaction and AiLimitRecovery
+How full the context is, making room in it, going back to a turn, and going on when a usage limit is over. What a turn used is not what the context holds, and unknown is -1, never 0. See [[file:../context.org][The context window]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiContextMeter= | How much of a model's window is in use, as one line every client shows |
+| =AiLimitRecovery= | Goes on once after a usage limit, when somebody said so |
+
+** Example
+#+begin_src c
+static void
+on_compacted(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(GError) error = NULL;
+
+	if (!ai_conversation_compact_finish(AI_CONVERSATION(source), result, NULL, &error))
+		g_printerr("Nothing was changed: %s\n", error->message);
+}
+
+AiContextMeter *meter = ai_conversation_get_context_meter(conversation);
+g_autofree gchar *line = ai_context_meter_dup_text(meter);
+
+g_print("%s\n", line);                       /* "42k of 200k tokens (21%)" */
+if (ai_context_meter_get_level(meter) == AI_CONTEXT_NEAR)
+	ai_conversation_compact_async(conversation, NULL, NULL, on_compacted, NULL);
+#+end_src
+
+** On AiConversation
+| Function | What it does |
+|----------+--------------|
+| =ai_conversation_get_compact_method()= | whether the provider compacts by itself, a summary is made, or neither |
+| =ai_conversation_compact_async()= | makes room; a failure changes nothing |
+| =ai_conversation_can_undo_compaction()=, =ai_conversation_undo_compaction()= | until the next turn |
+| =ai_conversation_get_n_turns()=, =ai_conversation_get_turn()=, =ai_conversation_find_turn()= | the turns a person can go back to |
+| =ai_conversation_rewind_to_turn()= | takes a turn and all after it back, and gives what was asked |
+| =ai_conversation_set_messages()= | goes on with a saved conversation |
+
+** AiContextMeter
+- Properties: =level= (read), =share= (read), =text= (read), =threshold=, =tokens= (read), =window= (read)
+- Signals: =changed=
+- Read with =ai_context_meter_get_level()=, =ai_context_meter_get_remaining()=, =ai_context_meter_get_share()=, =ai_context_meter_get_threshold()=, =ai_context_meter_get_tokens()=, =ai_context_meter_get_tokens_source()=, =ai_context_meter_get_window()=, =ai_context_meter_get_window_source()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_context_meter_new()= |  | A meter that knows nothing yet |
+| =ai_context_meter_dup_details()= |  | What a tooltip or =/context= shows: the line, where each number came from, what is left, and where compaction begins |
+| =ai_context_meter_dup_short_text()= |  | For a status line: "21%", "~21%" for an estimate, "42k" without a window |
+| =ai_context_meter_dup_text()= |  | The one line every client shows |
+| =ai_context_meter_set_threshold()= | =share= | Says at which share of the window the history is compacted, for the text to name it |
+| =ai_context_meter_set_tokens()= | =tokens=, =source= | Says how many tokens are in the context, and who says so |
+| =ai_context_meter_set_window()= | =window=, =source= | Says how many tokens the model can have in context, and who says so |
+
+** AiLimitRecovery
+- Properties: =state= (read)
+- Signals: =changed=, =check=, =resume=, =should-wait=
+- Read with =ai_limit_recovery_get_provider()=, =ai_limit_recovery_get_reset_us()=, =ai_limit_recovery_get_resume_us()=, =ai_limit_recovery_get_state()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_limit_recovery_new()= | =directory=, =owner= | One conversation's recovery |
+| =ai_limit_recovery_accept()= | =now_us= | Somebody wants it to go on by itself, once, when the limit is over |
+| =ai_limit_recovery_can_accept()= |  | whether "go on when it resets" can be offered: a limit was reached and it said when it is over |
+| =ai_limit_recovery_cancel()= |  | Declines the offer, or takes back an acceptance |
+| =ai_limit_recovery_checked()= | =limited=, =reset_us=, =now_us= | The answer to =AiLimitRecovery::check= |
+| =ai_limit_recovery_dup_text()= | =now_us= | the line to show, or =NULL= when there is nothing to say |
+| =ai_limit_recovery_flush_async()= |  | Waits for what was decided to be on disk: before quitting |
+| =ai_limit_recovery_load_async()= |  | Reads what was decided before the program was closed |
+| =ai_limit_recovery_note_error()= | =provider=, =now_us= | Call it at the end of every turn |
+| =ai_limit_recovery_start()= |  | Looks at the clock once a second, on the thread-default context |
+| =ai_limit_recovery_stop()= |  | Nothing goes on by itself after this |
+| =ai_limit_recovery_tick()= | =now_us= | One look at the clock. =ai_limit_recovery_start()= does this every second |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

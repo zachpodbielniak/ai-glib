@@ -2543,6 +2543,8 @@ ai_conversation_send_input_blocks_finish(
  * @thread: (nullable): the conversation's id in the ledger
  * @project: (nullable): the project it is for
  *
+ * Files one record for each turn in a ledger from now on.
+ *
  * Since: 0.32.0
  */
 void
@@ -2581,6 +2583,8 @@ ai_conversation_get_usage_ledger(AiConversation *self)
  * ai_conversation_set_text_generator:
  * @self: an #AiConversation
  * @generator: (nullable): who suggests the next prompt, or %NULL for nobody
+ *
+ * Says who suggests the next prompt.
  *
  * Since: 0.32.0
  */

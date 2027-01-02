@@ -1,0 +1,93 @@
+* AiUsageLedger, AiPriceBook and AiQuotaPool
+What was used, what it cost, and what is left. Unknown is -1 and never 0: a cost nobody stated is worked out from a price list when it is asked for, and never written down as if it were one. See [[file:../store.org][The store]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiUsageLedger= | Every turn that was counted, and sums of them |
+| =AiUsageRecord= | What one turn or one request used |
+| =AiUsageSummary= | One sum |
+| =AiPriceBook= | Published prices, and your own over them |
+| =AiQuotaPool= | What is left across accounts and machines |
+
+** Example
+#+begin_src c
+g_autoptr(AiUsageLedger) ledger = ai_usage_ledger_new(NULL);
+g_autoptr(AiPriceBook) prices = ai_price_book_new_default();
+g_autoptr(GError) error = NULL;
+GList *sums, *l;
+
+/* on a worker thread: it reads files */
+sums = ai_usage_ledger_summarise(ledger, prices, AI_USAGE_GROUP_MODEL,
+                                 g_get_real_time() - 7 * G_TIME_SPAN_DAY, 0, NULL, &error);
+for (l = sums; l != NULL; l = l->next)
+{
+	AiUsageSummary *sum = (AiUsageSummary *)l->data;
+
+	g_print("%s: %" G_GINT64_FORMAT "\n", ai_usage_summary_get_label(sum, AI_USAGE_GROUP_MODEL),
+	        ai_usage_summary_get_cost_micros(sum));   /* millionths of a dollar, or -1 */
+}
+g_list_free_full(sums, g_object_unref);
+#+end_src
+
+** AiUsageLedger
+- Read with =ai_usage_ledger_get_directory()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_usage_ledger_new()= | =directory= | a ledger; nothing is touched until it is used |
+| =ai_usage_ledger_add()= (=_async=) | =record= | Writes down a turn |
+| =ai_usage_ledger_export_csv()= | =prices=, =since_us=, =until_us= | Every turn as a row, oldest first, for a spreadsheet. =cost_source= is =provider=, =estimate= or =unknown=, and what is not known is an empty field. =ai_usage_summaries_to_csv()= is the table of sums |
+| =ai_usage_ledger_import()= | =provider=, =root=, =account= | Takes in what a CLI used when ai-glib was not the one running it, from the transcripts it keeps |
+| =ai_usage_ledger_import_client_async()= | =client= | As =ai_usage_ledger_import()=, without blocking |
+| =ai_usage_ledger_summarise()= (=_async=) | =prices=, =groups=, =since_us=, =until_us= | Adds up what was used |
+
+** AiUsageRecord
+- Properties: =account=, =cache-read=, =cache-write=, =cache-write-long=, =cost-micros=, =input=, =model=, =native-session=, =output=, =project=, =provider=, =reasoning=, =requests=, =thread=, =time=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_usage_record_new()= | =provider=, =model=, =time_us= | A record with nothing counted yet |
+| =ai_usage_record_new_for_turn()= | =provider=, =usage=, =cost_micros=, =time_us= | What one turn used |
+
+** AiUsageSummary
+- Read with =ai_usage_summary_get_estimated_micros()=, =ai_usage_summary_get_turns()=, =ai_usage_summary_get_unpriced()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_usage_summary_get_cost_micros()= |  | What it cost, as far as that is known: what providers stated, and the published price of the rest |
+| =ai_usage_summary_get_label()= | =group= | the day as =2026-09-08=, or the provider, model and so on; =NULL= when it was not recorded, or not grouped by |
+| =ai_usage_summary_get_tokens()= | =kind= | how many tokens of that kind were reported |
+
+** AiPriceBook
+- Read with =ai_price_book_get_n_models()=, =ai_price_book_get_updated()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_price_book_new()= |  | a price book with nothing in it |
+| =ai_price_book_new_default()= |  | The prices ai-glib ships, and the user's own over them. =AI_GLIB_PRICES= names another file to ship |
+| =ai_price_book_dup_user_path()= |  | =$XDG_CONFIG_HOME/ai-glib/prices.yaml=, where a person corrects a price |
+| =ai_price_book_cost_micros()= | =model=, =when_us=, =input=, =output=, =cache_read=, =cache_write=, =cache_write_long=, =one_request= | What these tokens cost at the published price |
+| =ai_price_book_load_file()= | =path= | Adds the prices and the mapping in =path= |
+| =ai_price_book_lookup()= | =model=, =when_us=, =out_input=, =out_output=, =out_cache_read=, =out_cache_write= | The prices for a request below any long-context threshold |
+| =ai_price_book_map_model()= | =from=, =to= | Prices one model as another |
+| =ai_price_book_resolve_model()= | =model= | the id it is priced under, or =NULL= when it has no price |
+| =ai_price_book_set_price()= | =model=, =input=, =output=, =cache_read=, =cache_write= | Sets a price for this process, over anything loaded |
+| =ai_price_book_to_table()= |  | The latest input and output prices for =AiBudget= and the agents, which know no others |
+
+** AiQuotaPool
+- Read with =ai_quota_pool_get_n_accounts()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_quota_pool_new()= | =machine= | an empty pool |
+| =ai_quota_pool_dup_identity()= | =provider=, =config_dir= | Who an account is, for recognising it under another directory or on another machine |
+| =ai_quota_pool_add_report()= | =report=, =label=, =identity= | Adds an account of this machine, or brings it up to date |
+| =ai_quota_pool_export()= |  | This machine's own accounts, for =ai_quota_pool_import()= on another: the labels, the identity hashes, when each was checked and what is left |
+| =ai_quota_pool_get_account()= | =index=, =out_provider=, =out_label=, =out_machine=, =out_checked_us=, =out_identified= | =TRUE= if there is an account at =index_= |
+| =ai_quota_pool_get_n_windows()= | =now_us= | how many kinds of allowance there are, such as Claude's five hours and its week |
+| =ai_quota_pool_get_window()= | =index=, =now_us=, =out_provider=, =out_label=, =out_remaining=, =out_accounts=, =out_unknown=, =out_reset_us= | One kind of allowance across every account |
+| =ai_quota_pool_import()= | =json= | Adds another machine's accounts |
+| =ai_quota_pool_sync()= (=_async=) | =directory= | Writes this machine's accounts into =directory= and takes in what the others wrote there |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

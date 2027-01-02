@@ -10,6 +10,7 @@ G_DECLARE_FINAL_TYPE(AiWorkSession, ai_work_session, AI, WORK_SESSION, GObject)
 AiWorkSession *ai_work_session_new(const gchar *directory);
 AiWorkSession *ai_work_session_new_with_id(const gchar *directory, const gchar *id);
 const gchar *ai_work_session_get_id(AiWorkSession *self);
+gboolean ai_work_session_set_id(AiWorkSession *self, const gchar *id);
 const gchar *ai_work_session_get_field(AiWorkSession *self, const gchar *field);
 void ai_work_session_update(AiWorkSession *self, gboolean busy, gboolean attention,
 						   guint background, const gchar *outcome);

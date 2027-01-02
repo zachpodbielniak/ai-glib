@@ -23,7 +23,7 @@
 | =AiDevServers= | what the session is serving on this machine |
 
 * Common rules
-- *Blocking and async.* Every function that does I/O comes twice: =ai_x_do()= blocks and is for a worker, =ai_x_do_async()= runs it on one. A frontend uses the second. The objects that are passed around are set up once, so several may run at a time.
+- *Blocking and async.* Every function that does I/O comes twice: the plain name blocks and is for a worker, the one that ends in =_async= runs it on one. A frontend uses the second. The objects that are passed around are set up once, so several may run at a time.
 - *Git.* Every git is run as an argument vector, with =GIT_OPTIONAL_LOCKS=0=, no prompt, no pager, no =fsmonitor= program, no hooks, neither those of the hooks directory nor those the configuration names (commit, push and =worktree add= excepted, where the hooks are the point), and without the =GIT_DIR= family a surrounding hook may have set. File names travel NUL-separated or as object ids, so a newline or a byte that is not UTF-8 in one is fine.
 - *Paths* in the API are bytes, as GLib's =filename= type. =ai_diff_file_dup_display_path()= makes one fit to show.
 - *Errors* are =G_IO_ERROR=. =NOT_FOUND= is the answer to "is there one", =BUSY= and =WRONG_ETAG= mean "ask the person", =PERMISSION_DENIED= means a login or an approval is missing. URLs in git's messages have their user and password removed.
@@ -123,7 +123,7 @@ ai_review_save_async(review, NULL, NULL, NULL);
 prompt = ai_review_dup_prompt(review);                /* send it as the next turn */
 #+end_src
 
-A comment keeps the lines it was made on and three around them. =ai_review_reanchor()= finds them again in a newer diff; when they are gone the comment is outdated and still quotes what it was about. Comments are kept in =$XDG_STATE_HOME/ai-glib/reviews/=; an empty review leaves no file. =ai_forge_review_async()= posts the same object to a pull request.
+A comment keeps the lines it was made on and three around them. =ai_review_reanchor()= finds them again in a newer diff; when they are gone the comment is outdated and still quotes what it was about. Comments are kept in =$XDG_STATE_HOME/ai-glib/reviews/=; an empty review leaves no file. =ai_forge_review_request_async()= posts the same object to a pull request, for the commit that was shown.
 
 * Worktrees
 #+begin_src c

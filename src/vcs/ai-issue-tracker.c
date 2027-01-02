@@ -44,6 +44,11 @@ struct _AiIssue
 	GPtrArray  *labels;     /* NULL-terminated */
 	GPtrArray  *comments;
 };
+/**
+ * AiIssue:
+ *
+ * One issue, with its comments when it was fetched by key.
+ */
 G_DEFINE_TYPE(AiIssue, ai_issue, G_TYPE_OBJECT)
 
 static void
@@ -524,6 +529,11 @@ out:
  * AiIssueTracker
  * ================================================================ */
 
+/**
+ * AiIssueTracker:
+ *
+ * Base class of the issue trackers.
+ */
 G_DEFINE_INTERFACE(AiIssueTracker, ai_issue_tracker, G_TYPE_OBJECT)
 
 static void

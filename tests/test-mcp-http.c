@@ -15,6 +15,7 @@
 #include <libsoup/soup.h>
 
 #include "ai-glib.h"
+#include "test-last-ref.h"
 
 typedef enum
 {
@@ -340,7 +341,7 @@ teardown(Fixture *f, gconstpointer data)
 	while (result == NULL)
 		g_main_context_iteration(NULL, TRUE);
 	g_clear_object(&result);
-	g_assert_finalize_object(f->tools);
+	test_finalize_object(f->tools);
 	g_clear_object(&f->executor);
 
 	g_main_loop_quit(peer->loop);

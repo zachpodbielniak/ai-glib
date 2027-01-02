@@ -159,6 +159,12 @@ struct _AiMinibuffer
 	GSource    *message_source;
 };
 
+/**
+ * AiMinibuffer:
+ *
+ * What a prompt, a which-key list or a message looks like now, and what
+ * typing does to it.
+ */
 G_DEFINE_FINAL_TYPE(AiMinibuffer, ai_minibuffer, G_TYPE_OBJECT)
 
 enum
@@ -1894,6 +1900,8 @@ insert(
  * @text: (nullable): text to type at the cursor (a paste: newlines and
  *   controls become spaces)
  *
+ * Types text into the open prompt, as a paste does.
+ *
  * Since: 0.32.0
  */
 void
@@ -2268,6 +2276,8 @@ ai_minibuffer_get_which_key_delay(AiMinibuffer *self)
  * ai_minibuffer_set_which_key_delay:
  * @self: an #AiMinibuffer
  * @delay_ms: milliseconds; 0 for none
+ *
+ * Sets #AiMinibuffer:which-key-delay.
  *
  * Since: 0.32.0
  */

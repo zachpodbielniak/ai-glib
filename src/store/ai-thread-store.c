@@ -56,6 +56,11 @@ struct _AiThreadStore
 	GFileMonitor *monitor;
 };
 
+/**
+ * AiThreadStore:
+ *
+ * The directory the threads are in.
+ */
 G_DEFINE_FINAL_TYPE(AiThreadStore, ai_thread_store, G_TYPE_OBJECT)
 
 enum { SIGNAL_THREAD_CHANGED, SIGNAL_THREAD_SPLIT, N_SIGNALS };

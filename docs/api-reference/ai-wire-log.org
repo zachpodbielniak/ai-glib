@@ -1,0 +1,81 @@
+* AiWireLog, AiWireRecording and AiTrace
+What a provider exchanged, redacted before it is written, and where a turn's time went. Off unless it is asked for. See [[file:../tracing.org][Recording and tracing]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiWireLog= | Records what clients exchange with their programs and servers |
+| =AiWireRecording= | A recording that was read back |
+| =AiTrace= | Spans for turns, requests, tools and stalls; never their content |
+
+** Example
+#+begin_src c
+g_autoptr(AiWireLog) log = ai_wire_log_new(directory);
+g_autoptr(AiWireRecording) recording = NULL;
+g_autoptr(GError) error = NULL;
+g_autofree gchar *path = NULL;
+
+ai_wire_log_attach(log, G_OBJECT(provider));
+/* ... a turn ... */
+ai_wire_log_flush(log, 2000);
+path = ai_wire_log_dup_path(log, G_OBJECT(provider));
+if (path != NULL)
+	recording = ai_wire_recording_new_from_file(path, &error);
+if (recording != NULL)
+{
+	g_autofree gchar *text = ai_wire_recording_dup_description(recording);
+
+	g_print("%s\n", text);
+}
+#+end_src
+
+** AiWireLog
+- Properties: =cli-version=, =directory=, =file=, =max-bytes=, =max-files=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_wire_log_new()= | =directory= | Creates a log that records each client it is given to in a file of its own in =directory= |
+| =ai_wire_log_new_for_file()= | =path= | Creates a log for one client, recorded in =path= |
+| =ai_wire_log_get_default()= |  | Gets the log every client without one of its own is recorded in |
+| =ai_wire_log_redact()= | =text=, =secrets= | Applies the redaction a recording gets: credentials by shape and by the name beside them, the values of this process's credential variables, the home directory, the user's and the host's names, and e-mail addresses |
+| =ai_wire_log_attach()= | =client= | Records everything =client= exchanges from its next turn on |
+| =ai_wire_log_dup_path()= | =client= | Gets the file =client= is being recorded in |
+| =ai_wire_log_flush()= | =timeout_ms= | Waits until what was recorded so far is in its file |
+| =ai_wire_log_get_directory()= |  | Gets where recordings go |
+| =ai_wire_log_note_turn()= | =client=, =prompt=, =system_prompt=, =streaming= | Writes down what the caller asked for |
+| =ai_wire_log_set_default()= |  | Sets the log for every client without one of its own |
+
+** AiWireRecording
+- Read with =ai_wire_recording_get_n_exchanges()=, =ai_wire_recording_get_n_records()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_wire_recording_new_from_file()= | =path= | Reads a recording |
+| =ai_wire_recording_dup_description()= |  | Describes the recording for a person: the header, then a line per record with its time, its process or request and its direction |
+| =ai_wire_recording_dup_settings()= |  | Gets the client properties that were not at their default, each as =NAME=VALUE=, which is what =ai --set= takes |
+| =ai_wire_recording_get_header()= | =name= | Gets one string of the header |
+| =ai_wire_recording_get_provider()= |  | Gets the provider's canonical name, as =ai_provider_factory_new_from_string()= takes it |
+| =ai_wire_recording_get_record()= | =index=, =kind=, =exchange=, =offset_us=, =text= | Reads one record |
+| =ai_wire_recording_get_record_field()= | =index=, =name= | that member, when it is a string |
+| =ai_wire_recording_get_record_number()= | =index=, =name=, =fallback= | that member; 1 and 0 for a boolean |
+| =ai_wire_recording_sanitize()= | =secrets= | Redacts the recording again, in memory: with today's rules, and with strings only its owner knows are private |
+| =ai_wire_recording_save()= | =path= | Writes the recording, atomically and with mode 0600 |
+
+** AiTrace
+- Properties: =max-bytes=, =otlp-endpoint=, =path=, =service-name=, =stall-threshold-ms=
+- Read with =ai_trace_get_path()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_trace_new()= | =path= | Creates a trace |
+| =ai_trace_default_path()= |  | Gets where AI_GLIB_TRACE=1 writes and =ai trace show= looks: =ai-glib/trace/trace.jsonl= under the user's state directory |
+| =ai_trace_dup_waterfall()= | =path=, =max_traces=, =width= | Draws the newest traces as text: one line per span, indented under the span it is part of, with a bar for when it ran and how long |
+| =ai_trace_get_default()= |  | Gets the trace the library reports to |
+| =ai_trace_begin()= | =name=, =parent= | Opens a span |
+| =ai_trace_end()= | =span=, =failure= | Closes a span and queues it for the file |
+| =ai_trace_flush()= | =timeout_ms= | Waits until the spans closed so far are in the file and exported |
+| =ai_trace_set_default()= |  | Sets the trace the library reports to |
+| =ai_trace_set_number()= | =span=, =name=, =value= | Says a number about a span |
+| =ai_trace_set_text()= | =span=, =name=, =value= | Says something about a span: a model, a tool's name |
+| =ai_trace_unwatch_loop()= | =watch= | Stops watching |
+| =ai_trace_watch_loop()= | =context= | Reports as a =stall= span every time =context= goes longer than =AiTrace:stall-threshold-ms= without dispatching |

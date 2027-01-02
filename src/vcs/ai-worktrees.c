@@ -61,6 +61,11 @@ struct _AiWorktree
 	gboolean  settled;
 	gchar    *warning;
 };
+/**
+ * AiWorktree:
+ *
+ * One worktree, as it was when it was listed.
+ */
 G_DEFINE_TYPE(AiWorktree, ai_worktree, G_TYPE_OBJECT)
 
 static void
@@ -287,6 +292,11 @@ struct _AiWorktreeCheck
 	gint         idle_days;
 	gboolean     removed;
 };
+/**
+ * AiWorktreeCheck:
+ *
+ * What removing a worktree would lose, or what became of it.
+ */
 G_DEFINE_TYPE(AiWorktreeCheck, ai_worktree_check, G_TYPE_OBJECT)
 
 static void
@@ -447,6 +457,11 @@ struct _AiWorktreeOptions
 	gboolean   submodules;
 	gchar    **sparse;
 };
+/**
+ * AiWorktreeOptions:
+ *
+ * How a new worktree is to be made.
+ */
 G_DEFINE_TYPE(AiWorktreeOptions, ai_worktree_options, G_TYPE_OBJECT)
 
 enum
@@ -619,6 +634,11 @@ struct _AiWorktrees
 	gchar   *registry;
 	guint    idle_days;
 };
+/**
+ * AiWorktrees:
+ *
+ * Makes, lists, checks and removes a repository's linked worktrees.
+ */
 G_DEFINE_TYPE(AiWorktrees, ai_worktrees, G_TYPE_OBJECT)
 
 enum
