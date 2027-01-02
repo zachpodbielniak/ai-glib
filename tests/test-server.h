@@ -389,6 +389,27 @@ tserver_dup_header(TServer *ts, const gchar *name)
 	return out;
 }
 
+/* Connections close in steps, some of them on workers. What is under way when
+ * a server stops would otherwise never end, and be reported as a leak. */
+static inline void
+tserver_drain(GMainContext *context)
+{
+	guint quiet = 0;
+
+	g_main_context_push_thread_default(context);
+	while (quiet < 5)
+	{
+		if (g_main_context_iteration(context, FALSE))
+			quiet = 0;
+		else
+		{
+			quiet++;
+			g_usleep(1000);
+		}
+	}
+	g_main_context_pop_thread_default(context);
+}
+
 static inline void
 tserver_free(TServer *ts)
 {
@@ -396,6 +417,7 @@ tserver_free(TServer *ts)
 	g_thread_join(ts->thread);
 
 	soup_server_disconnect(ts->server);
+	tserver_drain(ts->context);
 	g_object_unref(ts->server);
 
 	g_main_loop_unref(ts->loop);

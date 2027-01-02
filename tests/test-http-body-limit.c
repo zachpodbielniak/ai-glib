@@ -428,6 +428,27 @@ bserver_new (void)
 	return bs;
 }
 
+/* Connections close in steps, some of them on workers. What is under way when
+ * a server stops would otherwise never end, and be reported as a leak. */
+static inline void
+bserver_drain(GMainContext *context)
+{
+	guint quiet = 0;
+
+	g_main_context_push_thread_default(context);
+	while (quiet < 5)
+	{
+		if (g_main_context_iteration(context, FALSE))
+			quiet = 0;
+		else
+		{
+			quiet++;
+			g_usleep(1000);
+		}
+	}
+	g_main_context_pop_thread_default(context);
+}
+
 static void
 bserver_free (BServer *bs)
 {
@@ -435,6 +456,7 @@ bserver_free (BServer *bs)
 	g_main_loop_quit (bs->loop);
 	g_thread_join (bs->thread);
 	soup_server_disconnect (bs->server);
+	bserver_drain (bs->context);
 	g_object_unref (bs->server);
 	g_main_loop_unref (bs->loop);
 	g_main_context_unref (bs->context);
