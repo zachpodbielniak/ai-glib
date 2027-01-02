@@ -2189,6 +2189,12 @@ ai_forge_get_request_diff(AiForge *self, guint number, GCancellable *cancellable
 	             cancellable, NULL, &raw, error))
 		return NULL;
 	data = g_bytes_get_data(raw, &length);
+	/* tea says 0 for a refusal, and no line of a patch starts like this. */
+	if (place.kind == AI_FORGE_GITEA && length > 0 && *data == '{')
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "tea: the forge refused the request");
+		return NULL;
+	}
 	return ai_diff_new_from_patch(data != NULL ? data : "", (gssize)length, error);
 }
 

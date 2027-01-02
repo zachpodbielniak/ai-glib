@@ -1010,7 +1010,8 @@ ai_vcs_display_path(const gchar *path)
 			g_string_append(shown, "\\n");
 		else if (c == '\t')
 			g_string_append(shown, "\\t");
-		else if (c < 32 || (c >= 127 && c < 160) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+		else if (c < 32 || (c >= 127 && c < 160) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) ||
+		         c == 0x061c || c == 0x200e || c == 0x200f || c == 0x2028 || c == 0x2029)
 			g_string_append_printf(shown, "\\x{%x}", c);
 		else
 			g_string_append_unichar(shown, c);

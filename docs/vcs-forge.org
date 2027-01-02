@@ -50,9 +50,10 @@ g_autoptr(AiJiraTracker) jira = ai_jira_tracker_new(NULL, NULL, NULL);   /* from
 ai_issue_tracker_get_async(AI_ISSUE_TRACKER(jira), "PROJ-12", NULL, on_issue, app);
 #+end_src
 
+- *Bitbucket.* Atlassian announced the end of Bitbucket Cloud's issues, and of their API, for 20 August 2026, so =AiBitbucketTracker= is of use only with a server of its own behind =BITBUCKET_API_URL=. =BITBUCKET_USERNAME= is the e-mail address of the Atlassian account, as API tokens want it; app passwords are withdrawn.
 - =ai_issue_dup_context()= is the issue as text for a model, marked as data and not as instructions, in the words linked work uses.
 - =set_state= takes the state's own name. One the issue cannot go to is an error that lists those it can.
 - A credential is given to the constructor or comes from the environment. It cannot be read back, is sent to the configured address only, never follows a redirect, and is in no error, nor is anything the server said.
 
 * What has been tried
-The tests run stand-ins for =gh=, =glab= and =tea= that write down their arguments, and loopback servers for the trackers. No request has been made to a real forge or tracker from here.
+The tests run stand-ins for =gh=, =glab= and =tea= that write down their arguments, and loopback servers for the trackers. No request has been made to a real forge or tracker from here. The paths, headers and payloads for GitHub, GitLab, Linear and Jira's search were compared with their published documentation in January 2027; Jira's other calls, Bitbucket's and part of Gitea's were not, since those pages could not be read.

@@ -414,6 +414,11 @@ test_gitea(VcsFixture *f, gconstpointer data)
 	g_assert_false(ai_forge_comment(forge, 7, "x", NULL, &error));
 	g_assert_nonnull(error);
 	g_assert_null(strstr(error->message, "abc"));
+	g_clear_error(&error);
+	/* Nor is that an empty diff, which would read as "nothing changed". */
+	answer(f, "repos_o_r_pulls_7.diff", "{\"message\":\"not found\"}");
+	g_assert_null(ai_forge_get_request_diff(forge, 7, NULL, &error));
+	g_assert_nonnull(error);
 }
 
 /* What a connector prints may hold a token, so only its kind is told. */
