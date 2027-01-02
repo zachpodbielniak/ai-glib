@@ -45,6 +45,8 @@
 #define REF_ROOT "refs/ai-glib/checkpoints/"
 #define TURN_ROOT "refs/ai-glib/turns/"
 #define MAX_META (16 * 1024 * 1024)
+#define MAX_SKIPPED_NAMED (1000)
+#define NUMBER_ATTEMPTS (20)
 #define MAX_RESTORE_FILE (2ul * 1024 * 1024 * 1024 - 1)
 #define WRITE_BATCH (64 * 1024 * 1024)
 
@@ -407,7 +409,7 @@ checkpoint_may_have_had(AiCheckpoint *self, const gchar *path)
 			return "it existed then but was not stored";
 	}
 	if (!self->ignored_complete)
-		return "the checkpoint does not know which ignored files existed";
+		return "the checkpoint does not know everything that existed";
 	if (g_hash_table_contains(self->ignored, path))
 		return "it existed then and was ignored";
 	while ((slash = strrchr(prefix, '/')) != NULL)
@@ -1127,7 +1129,7 @@ session_prefix(AiCheckpointStore *self, const gchar *root)
 	return g_strconcat(root, component, "/", NULL);
 }
 
-/* @visit gets each ref below @prefix, without the prefix, and its object. */
+/* "<object> <name>" of each ref below @prefix. */
 static GPtrArray *
 list_refs(AiVcsRepo *repo, const gchar *prefix, GCancellable *cancellable, GError **error)
 {
@@ -1165,6 +1167,26 @@ update_refs(AiVcsRepo *repo, GString *commands, GCancellable *cancellable, GErro
 	run.cwd = repo->root;
 	run.input = input;
 	return ai_vcs_git(&run, args, cancellable, &out, error);
+}
+
+/* The highest number that is taken, also by a checkpoint that cannot be read. */
+static gboolean
+last_number(AiVcsRepo *repo, const gchar *prefix, guint *last, GCancellable *cancellable, GError **error)
+{
+	g_autoptr(GPtrArray) refs = list_refs(repo, prefix, cancellable, error);
+	guint i;
+
+	*last = 0;
+	for (i = 0; refs != NULL && i < refs->len; i++)
+	{
+		const gchar *space = strchr(g_ptr_array_index(refs, i), ' ');
+		guint64 number = space != NULL && g_str_has_prefix(space + 1, prefix)
+			? g_ascii_strtoull(space + 1 + strlen(prefix), NULL, 10) : 0;
+
+		if (number < G_MAXUINT)
+			*last = MAX(*last, (guint)number);
+	}
+	return refs != NULL;
 }
 
 static gint
@@ -1322,6 +1344,20 @@ append_turn_ref(AiCheckpointStore *self, GString *commands, AiCheckpointPhase ph
 		g_string_append_printf(commands, "update %s%d/%s %s\n", prefix, turn, phase_name(phase), commit);
 }
 
+/*
+ * More could not be stored than can be listed. The first of them stay
+ * named, and the checkpoint says that it proves nothing about the rest, so
+ * that a restore deletes no file.
+ */
+static void
+shorten_skipped(AiVcsSnapshot *snapshot)
+{
+	if (snapshot->skipped->len > MAX_SKIPPED_NAMED)
+		g_ptr_array_set_size(snapshot->skipped, MAX_SKIPPED_NAMED);
+	g_ptr_array_set_size(snapshot->ignored, 0);
+	snapshot->ignored_complete = FALSE;
+}
+
 /* Takes a checkpoint. The caller holds the lock. */
 static AiCheckpoint *
 capture_locked(
@@ -1353,6 +1389,7 @@ capture_locked(
 	g_autofree gchar *print = NULL;
 	g_autofree gchar *prefix = session_prefix(self, REF_ROOT);
 	AiCheckpoint *last;
+	guint attempt;
 
 	limits.max_file = self->max_file_size;
 	limits.max_total = self->max_untracked_size;
@@ -1378,7 +1415,6 @@ capture_locked(
 	}
 
 	item = g_object_new(AI_TYPE_CHECKPOINT, NULL);
-	item->number = last != NULL ? last->number + 1 : 1;
 	item->session = g_strdup(self->session);
 	item->phase = phase;
 	item->turn = turn >= 0 ? turn : -1;
@@ -1389,9 +1425,19 @@ capture_locked(
 	item->worktree = g_strdup(repo->root);
 	item->fingerprint = g_steal_pointer(&print);
 	item->is_new = TRUE;
-	fill_from_snapshot(item, snapshot);
-
 	meta = meta_to_bytes(item, snapshot);
+	if (g_bytes_get_size(meta) > MAX_META)
+	{
+		shorten_skipped(snapshot);
+		g_bytes_unref(meta);
+		meta = meta_to_bytes(item, snapshot);
+	}
+	if (g_bytes_get_size(meta) > MAX_META)
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "Too much to note about these files");
+		return NULL;
+	}
+	fill_from_snapshot(item, snapshot);
 	meta_oid = store_bytes(repo, hash, meta, NULL, cancellable, error);
 	if (meta_oid == NULL)
 		return NULL;
@@ -1409,12 +1455,29 @@ capture_locked(
 	item->commit = store_bytes(repo, commit_tree, message, identity, cancellable, error);
 	if (item->commit == NULL)
 		return NULL;
-	/* "create" fails when the number is taken rather than replacing it. */
-	g_string_append_printf(commands, "create %s%u %s\n", prefix, item->number, item->commit);
-	append_turn_ref(self, commands, phase, turn, item->commit);
-	if (!update_refs(repo, commands, cancellable, error))
-		return NULL;
-	return g_steal_pointer(&item);
+	/* "create" fails when the number is taken rather than replacing it. The
+	 * lock is of this worktree, and an agent's has the same session, so
+	 * somebody else may take the number in between. */
+	for (attempt = 0; ; attempt++)
+	{
+		g_autoptr(GError) local = NULL;
+		guint taken, now;
+
+		if (!last_number(repo, prefix, &taken, cancellable, error))
+			return NULL;
+		item->number = taken + 1;
+		g_string_truncate(commands, 0);
+		g_string_append_printf(commands, "create %s%u %s\n", prefix, item->number, item->commit);
+		append_turn_ref(self, commands, phase, turn, item->commit);
+		if (update_refs(repo, commands, cancellable, &local))
+			return g_steal_pointer(&item);
+		if (attempt == NUMBER_ATTEMPTS || g_cancellable_is_cancelled(cancellable) ||
+		    !last_number(repo, prefix, &now, cancellable, NULL) || now == taken)
+		{
+			g_propagate_error(error, g_steal_pointer(&local));
+			return NULL;
+		}
+	}
 }
 
 /**

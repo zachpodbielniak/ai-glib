@@ -125,6 +125,14 @@ test_status_and_commit(VcsFixture *f, gconstpointer data)
 	g_assert_cmpuint(g_strv_length((gchar **)ai_forge_status_get_commit_hooks(status)), ==, 1);
 	g_assert_cmpstr(ai_forge_status_get_commit_hooks(status)[0], ==, "pre-commit");
 	g_assert_null(ai_forge_status_get_push_target(status));
+	/* Hooks that the configuration names run as well. */
+	vcs_git(f->repo, "config", "hook.mine.command", "true");
+	vcs_git(f->repo, "config", "hook.mine.event", "commit-msg");
+	vcs_git(f->repo, "config", "--add", "hook.mine.event", "reference-transaction");
+	g_clear_object(&status);
+	status = ai_forge_get_status(forge, NULL, &error);
+	g_assert_cmpuint(g_strv_length((gchar **)ai_forge_status_get_commit_hooks(status)), ==, 3);
+	g_assert_cmpstr(ai_forge_status_get_push_hooks(status)[0], ==, "reference-transaction");
 
 	g_assert_null(ai_forge_commit(forge, " \n", NULL, FALSE, NULL, &error));
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);

@@ -23,7 +23,7 @@
 
 * Common rules
 - *Blocking and async.* Every function that does I/O comes twice: =ai_x_do()= blocks and is for a worker, =ai_x_do_async()= runs it on one. A frontend uses the second. The objects that are passed around are set up once, so several may run at a time.
-- *Git.* Every git is run as an argument vector, with =GIT_OPTIONAL_LOCKS=0=, no prompt, no pager, no =fsmonitor= program, no hooks (commit, push and =worktree add= excepted, where the hooks are the point), and without the =GIT_DIR= family a surrounding hook may have set. File names travel NUL-separated or as object ids, so a newline or a byte that is not UTF-8 in one is fine.
+- *Git.* Every git is run as an argument vector, with =GIT_OPTIONAL_LOCKS=0=, no prompt, no pager, no =fsmonitor= program, no hooks, neither those of the hooks directory nor those the configuration names (commit, push and =worktree add= excepted, where the hooks are the point), and without the =GIT_DIR= family a surrounding hook may have set. File names travel NUL-separated or as object ids, so a newline or a byte that is not UTF-8 in one is fine.
 - *Paths* in the API are bytes, as GLib's =filename= type. =ai_diff_file_dup_display_path()= makes one fit to show.
 - *Errors* are =G_IO_ERROR=. =NOT_FOUND= is the answer to "is there one", =BUSY= and =WRONG_ETAG= mean "ask the person", =PERMISSION_DENIED= means a login or an approval is missing. URLs in git's messages have their user and password removed.
 
@@ -46,7 +46,10 @@ Each checkpoint has two trees. =files= holds the exact bytes, with no end-of-lin
 It is named, by =ai_checkpoint_get_skipped()=, with a reason:
 - an untracked file larger than =max-file-size= (32 MiB), or past =max-untracked-size= (512 MiB) or =max-untracked-files= (20000) together,
 - a repository inside the worktree,
-- a file that cannot be read, a socket, a device.
+- a file or a directory that cannot be read, a socket, a device,
+- files in the place of a submodule that is not checked out.
+
+When there is more of this than can be listed, the first thousand are named and the checkpoint counts as proof of nothing: a restore of it deletes no file.
 
 Submodules are noted with their commit and whether they had changes, and not stored: give each a store of its own, which =AiRepositorySet= does. Empty directories are not noted.
 
@@ -67,7 +70,7 @@ ai_checkpoint_store_restore_async(store, plan, AI_CHECKPOINT_RESTORE_NONE, NULL,
 
 The result is a plan again, with what was done and =ai_checkpoint_plan_get_safety()=: restoring that one is the undo.
 
-A file is *deleted* only when the target checkpoint proves that it did not exist: it is in neither the tree, nor the list of what was skipped, nor the list of what was ignored then. So loosening =.gitignore= does not turn a year of logs into "created since". Ignored files are never touched in either direction, and nothing behind a symlink is read, written or removed.
+A file is *deleted* only when the target checkpoint proves that it did not exist: it is in neither the tree, nor the list of what was skipped, nor the list of what was ignored then, nor in a directory that could not be looked into. So loosening =.gitignore= does not turn a year of logs into "created since". Ignored files are never touched in either direction, and nothing behind a symlink is read, written or removed.
 
 ** When it is interrupted
 A note is kept in the git directory from the first change to the last. If the process dies between them, =ai_checkpoint_store_get_interrupted()= gives the safety checkpoint; offer to restore it, and call =ai_checkpoint_store_clear_interrupted()= if the person declines. Ask once when a session is opened. Pruning never removes that checkpoint.
@@ -85,7 +88,7 @@ ai_diff_file_load_async(file, NULL, on_lines, app);
 
 | Kind | Argument | Compares |
 |------+----------+----------|
-| =UNCOMMITTED= | none | HEAD and the files on disk, untracked ones too |
+| =UNCOMMITTED= | none | HEAD and the files on disk, untracked ones too, and those marked =assume-unchanged= or =skip-worktree= |
 | =LATEST_TURN=, =TURN= | none, a number | before and after that turn; while it runs, before and now |
 | =BRANCH= | a base, or =NULL= for =origin='s default, =main= or =master= | the merge base and the files on disk |
 | =COMMIT= | a commit | its first parent and it |

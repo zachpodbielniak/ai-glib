@@ -1090,8 +1090,12 @@ find_hooks(AiVcsRepo *repo, const gchar *const *names, GCancellable *cancellable
 		for (i = 0; names[i] != NULL; i++)
 		{
 			g_autofree gchar *path = g_build_filename(directory, names[i], NULL);
+			const gchar *list[] = { "hook", "list", names[i], NULL };
 
-			if (g_file_test(path, G_FILE_TEST_IS_REGULAR) && access(path, X_OK) == 0)
+			/* The configuration can name hooks too. A git that does not know
+			 * such hooks fails here, and has none. */
+			if ((g_file_test(path, G_FILE_TEST_IS_REGULAR) && access(path, X_OK) == 0) ||
+			    (ai_vcs_git(&run, list, cancellable, &out, NULL) && g_bytes_get_size(out.data) > 0))
 				g_ptr_array_add(found, g_strdup(names[i]));
 		}
 	}
@@ -1115,9 +1119,10 @@ AiForgeStatus *
 ai_forge_get_status(AiForge *self, GCancellable *cancellable, GError **error)
 {
 	static const gchar *const commit_hooks[] = {
-		"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", NULL
+		"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-index-change",
+		"reference-transaction", "pre-auto-gc", NULL
 	};
-	static const gchar *const push_hooks[] = { "pre-push", NULL };
+	static const gchar *const push_hooks[] = { "pre-push", "reference-transaction", NULL };
 	const gchar *args[] = { "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", NULL };
 	g_autoptr(AiForgeStatus) status = NULL;
 	g_autoptr(AiVcsRepo) repo = NULL;
