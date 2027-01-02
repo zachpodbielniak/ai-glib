@@ -22,5 +22,8 @@ extern const AiTuiPageClass ai_tui_page_worktrees;
 extern const AiTuiPageClass ai_tui_page_agents;
 extern const AiTuiPageClass ai_tui_page_agent;
 extern const AiTuiPageClass ai_tui_page_fanout;
+extern const AiTuiPageClass ai_tui_page_schedules;
+extern const AiTuiPageClass ai_tui_page_threads;
+extern const AiTuiPageClass ai_tui_page_loops;
 
 G_END_DECLS
