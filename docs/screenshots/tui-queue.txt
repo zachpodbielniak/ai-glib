@@ -1,0 +1,36 @@
+  ai  the first                                                                                    Grok Build / grok-4.7 / medium
+  project  ~/source/project
+ │  YOU  20:50                                                          ╭─ QUEUED MESSAGES ──────────────────────────────────────╮
+ │ > the first                                                          │ Sending is paused while this is open.                  │
+                                                                        │                                                        │
+                                                                        │▌>  1. two                                              │
+                                                                        │    2. three                                            │
+                                                                        │    3. four                                             │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+                                                                        │                                                        │
+ * Waiting for the model... (0s, ^C to stop)  3 queued                  │                                                        │
+ ╭─ QUEUED 3 / waiting for turn ──────────────────────────────────────╮ │                                                        │
+ │ Ask, build, investigate...  / commands  @ files                    │ │                                                        │
+ ╰─ provider's default  S-TAB ────────────────────────────────────────╯ ╰─ RET edit  K/J move  s send now  d remove  q cl…───────╯
+ RET edit  K/J move  s send now  d remove  q close

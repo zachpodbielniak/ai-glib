@@ -9,6 +9,8 @@ terminal session's pane and a terminal can see a desktop window's work.
 defined here, and names a project with the same function its dashboard
 headings use. See [[file:gui.org][ai-gui]] for the desktop side.
 
+The dashboard is about tmux: who runs where, in which pane, and what is linked. The list at the left of ai-tui ([[file:tui.org::*Sessions][Sessions]]) is about conversations: it has the saved ones too, opens several in one program, and needs no tmux.
+
 Run =ai-tui --dashboard=, or press =Ctrl+\= in any interactive ai-tui.
 The same key returns to the conversation with its draft, scroll position and
 pending approval intact. Provider work continues while the dashboard is open.
@@ -33,7 +35,7 @@ a finished model turn does not prove an issue is resolved or a PR is merged.
 | Up / Down | Select a session |
 | Enter | Focus its tmux pane, or return to this conversation |
 | n | Open a new worker in the selected project's tmux session, including from the startup dashboard |
-| p | Open a project by directory path; Enter opens, Escape cancels |
+| p | Open a project by directory path, asked in the minibuffer: Enter goes into the directory under the cursor and opens =.=, =M-Enter= opens what was typed, Escape cancels |
 | w | Create an isolated Git worktree and open ai-tui there |
 | r | Resume a disconnected session with a native provider session ID |
 
@@ -189,7 +191,7 @@ replaced files under =$XDG_STATE_HOME/ai-glib/sessions=, defaulting to
 =~/.local/state/ai-glib/sessions=. They contain project/working-directory identity,
 branch, task title, provider/model/native resume ID, tmux target, activity,
 links and cached titles/states. They do not contain the transcript or issue body.
-Each process owns one UUID; an advisory lock prevents two ai-tui processes from
+Each open session owns one UUID; an advisory lock prevents two ai-tui processes from
 resuming the same dashboard record. Heartbeats refresh every three seconds and
 expire after fifteen. Normal exit releases liveness. On dashboard refresh, disconnected records whose
 ownership locks are free are removed after rechecking the heartbeat under the

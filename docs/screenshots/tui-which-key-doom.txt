@@ -1,0 +1,36 @@
+  ai  first                                                                                        Grok Build / grok-4.7 / medium
+  project  ~/source/project
+ project                 1 │ │  YOU  20:50
+▌  first                0s │ │ > first                                                              SESSION
+▌  grok-build              │                                                                        Grok Build
+                           │    ASSISTANT  20:50                                                    grok-4.7
+                           │   very well                                                            Project: project
+                           │                                                                        15 tokens, window unknown
+                           │   10 in / 5 out
+                           │                                                                        ACCOUNT REMAINING
+                           │                                                                        Unavailable
+                           │                                                                        Native reporting process
+                           │                                                                        closed before replying
+                           │
+                           │                                                                        LATEST TURN
+                           │                                                                        10 in / 5 out
+                           │
+                           │                                                                        TOOLS
+                           │                                                                        Managed by provider CLI
+                           │                                                                        provider's default
+                           │
+                           │                                                                        THEME
+                           │                                                                        catppuccin-mocha
+                           │
+                           │
+                           │
+                           │
+                           │
+ '   edit-in-editor     d   dashboard          k   stop               r   answer-question    x   +context
+ ,   switch-session     e   +message           l   +loops             R   review-plan        y   approve
+ .   find-file          f   +file              m   +model             s   +search            Y   approve-always
+ /   search-transcript  g   +git               n   deny               SPC switch-session
+ :   execute-command    h   +help              o   +open              t   +toggle
+ a   +agents            i   +draft             p   +project           v   +git
+ b   +session           j   next-waiting       q   +quit              w   +window
+ M-SPC-

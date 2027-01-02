@@ -1,0 +1,62 @@
+#+title: Notes: stream tui
+#+description: What ai-tui 0.32 is made of, what the release needs from it, rules for AGENTS.md, and what is not done
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+User documentation: [[file:../../tui.org][docs/tui.org]]. Screens: =docs/screenshots/tui-*.txt=, as the tests saw them.
+
+* How it is divided
+=bin/ai-tui.c= has the options, the start and the end. Each other part is a =bin/ai-tui-*.h= with one job (the list is at the top of =ai-tui.c=), and what needs no terminal of this program's own is =tui/ai-tui-core-*.c=. An =App= has several =Session=s. One is counted: it is freed when the last asynchronous answer that holds it has come, and the exit waits for that.
+
+* Changed outside this stream's files
+| File | What | Why |
+|------+------+-----|
+| =src/core/ai-config.*= | =ui.while-busy= (=queue=, =steer=, =interrupt=) and =ai_config_get_while_busy()= | both clients want the same word for it |
+| =src/harness/ai-work-session.*= | =ai_work_session_new_with_id()= | a session is one id everywhere: thread, registry, loops, agents, claim |
+| =src/harness/ai-command.c= | =/compact [INSTRUCTIONS\vert undo]= | as =notes-context.org= asked |
+| =src/keys/ai-action-table.c= | =compact='s slash name | the same |
+| =src/keys/ai-minibuffer.c= | after =ai_minibuffer_set_preview_func()= the next key tells the preview also when the first candidate stays selected | typing a whole name showed nothing |
+| =config.mk=, =Makefile= | optional gdk-pixbuf (=gdk-pixbuf2-devel=) for pictures; =test-tui-core-*= and =test-tui-host= link =tui/*.o= | |
+| =tests/test-server.h= | =tserver_set_response_bytes()= | audio has zeroes in it |
+
+* Changelog
+- ai-tui runs several sessions at once, with a list of all saved ones at the left: switch with a preview, fork, rename, pin, snooze, settle, archive, undo, search everywhere. Drafts and queues survive leaving; =--resume= and =--thread ID= open one.
+- A minibuffer with completion and previews, which-key, and every action by name (=C-p=, =M-x=, =:=) in four key profiles. =ai-tui --list-keys=.
+- Permissions, questions, plans and forms of claude, codex, ACP agents and local tools come to one card, whole, and keys typed before it could be read answer nothing.
+- The access mode is always shown; =Shift-Tab= goes through the five, and a mode that is not there says why.
+- Enter during a turn queues, steers or interrupts, as =ui.while-busy= says; the queue is edited, sorted and saved.
+- Retry, edit from an earlier prompt, and put the files back, with the plan shown first.
+- 23 pages beside the conversation.
+- One program at a time runs a session: in another one it is read-only, followed live, answered, and taken over when it is headless.
+- A map of the conversation, clicks on blocks, paths, links and sessions, a context meter, attachments of any file, a question about pasted secrets, suggested prompts, pictures over kitty graphics or sixel, notifications, dictation and read-aloud, a first-run setup.
+- *Changed:* =C-p= is the palette; the panel is =C-x p=. =C-o= opens a page. =/model=, =/provider= and =/effort= without a name ask in the minibuffer. With somebody to ask, a provider that can ask starts supervised, where it kept its own default before.
+- *Changed:* a picture for a CLI that takes none goes as a file it can open, where it was refused.
+
+* For AGENTS.md
+Replace "TUI binary" with:
+- *ncurses draws and does nothing else.* Keys come from =AiTuiInput=, which reads the bytes: a terminal says one key in four ways, and a paste, a click and a report come on the same line. Do not call =getch()=.
+- *An action is a row in =HANDLERS=*, or a page's =action=. A slash command, a key and M-x run the same function; =app->from_slash= only decides between words in the transcript and a page. =/tui/keys/list-keys= fails for an action of the library without a handler or a reason in =NOT_HERE=.
+- *A session sends only with its claim* (=claims_take()=, =s->watching=). Everything that changes one asks =needs_claim()=; nothing of a watched one is saved.
+- *A mode is set through =session_set_mode()=* and nowhere else: it caps threads that outside text has reached.
+- *Nothing answers a card that was not there to be read* (=ai_tui_ask_is_armed()=). A new way to answer goes through =ai_tui_ask_key()= or =ai_tui_ask_choose()=.
+- *What an answer means is never cut*: choices that do not fit the border are lines of the card.
+- *An asynchronous answer holds its session* (=session_ref()=) and asks =s->closing=; what the exit must wait for counts in =app->busy_work=.
+- *Lines of this program's own are local* (=ai_tui_block_set_local()=): not stored, and not counted where a checkpoint or a rewind counts blocks.
+- *stderr is a file while the screen is up*, or one warning scrolls the terminal away from what ncurses believes. =drive_quit()= fails when anything was written to it.
+- *A transport callback may come from inside the call that stops it* (=ai_audio_transport_leave_async()=, =_flush()=): take the field first.
+- Tests: =tests/tui-drive.h= for a terminal, =tests/tui-sandbox.h= first in every =main()=: without it a test writes into the developer's own threads.
+
+* For ai-gui
+=ui.while-busy= is there to be used. =dictation_close_microphone()= in =gui/ai-gui-voice.c= clears its transport after =leave_async()=; here that was a use after free when the join had not finished, because its callback ran inside the call and found the transport still set.
+
+* Not done, and why
+- *No real CLI, model, speech service or desktop was used.* By hand once: a supervised claude-code session with a =Bash= request and a plan; codex over its app-server; steering; =claude-code= rewind and =/compact=; a notification on the desktop and over SSH; dictation with a microphone; pictures in kitty, gst and a sixel terminal (the sequences are tested, no terminal has shown them).
+- =attach-window-capture= and =copy-prompt-link=: a terminal cannot picture a window, and nothing opens such a link.
+- Clicking a path opens it in the editor. There is no page that shows a file.
+- Images of a turn that was saved are not in the restored transcript: a thread's blocks have text.
+- Inside tmux pictures are words unless =AI_TUI_IMAGES= says otherwise: tmux needs =allow-passthrough= and then loses them when it scrolls.
+- The harness scan (=ai_resource_registry_scan()=) of a new session, the temporary file of =edit-in-editor= and the loops file are read and written on the main loop, as they were.
+- The card for an MCP server is not among the session's interactions, so a headless client would not see it.

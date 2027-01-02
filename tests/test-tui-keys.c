@@ -96,6 +96,8 @@ test_doom(void)
 	drive_see("a", "j is a letter here");
 	drive_keys("a", "M-Space");
 	drive_see("a", "M-SPC-");
+	/* The groups of what may follow. */
+	drive_see("a", "session");
 	drive_shot("a", "tui-which-key-doom");
 	drive_keys("a", "C-g");
 	drive_keys("a", "C-c C-u");

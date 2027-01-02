@@ -91,7 +91,8 @@ ai_tui_mark_glyph(AiTuiMark mark, const gchar *spinner, AiStyleTag *tag)
 			return plain ? "x" : "✗";
 		case AI_TUI_MARK_UNREAD:
 			*tag = AI_STYLE_TOOL_OK;
-			return plain ? "+" : "●";
+			/* Not the running one: without colours they would be one. */
+			return plain ? "+" : "•";
 		case AI_TUI_MARK_ELSEWHERE:
 			*tag = AI_STYLE_DIM;
 			return plain ? "~" : "◌";

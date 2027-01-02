@@ -1,0 +1,36 @@
+  ai  你好吗                                                                                       Grok Build / grok-4.7 / medium
+  project  ~/source/project
+ project                 1 │ │  YOU  20:50
+▌  你好吗               0s │ │ > 你好吗                                                             SESSION
+▌  grok-build              │                                                                        Grok Build
+                           │    ASSISTANT  20:50                                                    grok-4.7
+                           │   中文的回答，很长很长。 日本語 한국어 é café                          Project: project
+                           │                                                                        Context unknown
+                           │    名前 │ 値
+                           │   ──────┼────                                                          ACCOUNT REMAINING
+                           │    東京 │ 1                                                            Unavailable
+                           │                                                                        Native reporting process
+                           │   hidden  [2J�evil�  bell end                                          closed before replying
+                           │
+                           │                                                                        LATEST TURN
+                           │
+                           │                                                                        TOOLS
+                           │                                                                        Managed by provider CLI
+                           │                                                                        provider's default
+                           │
+                           │                                                                        THEME
+                           │                                                                        catppuccin-mocha
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │ Turn complete
+                           │ ╭─ YOUR TURN ──────────────────────────────────────────────────────╮
+                           │ │ Your turn: type a reply, or / commands  @ files                  │
+                           │ ╰─ provider's default  S-TAB ──────────────────────────────────────╯
+ RET send  C-p commands  C-x b sessions  M-m model  C-g editor  C-f search  C-\ dashboard  C-o help

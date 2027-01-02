@@ -1,0 +1,36 @@
+  ai  work alone                                                                                   Grok Build / grok-4.7 / medium
+  project  ~/source/project
+ project                 1 │ │  YOU  20:50
+▌  work alone           0s │ │ > work alone                                                         SESSION
+▌  grok-build              │                                                                        Grok Build
+                           │                                                                        grok-4.7
+                           │                                                                        Project: project
+                           │                                                                        Context unknown
+                           │
+                           │                                                                        ACCOUNT REMAINING
+                           │                                                                        Unavailable
+                           │                                                                        Native reporting process
+                           │                                                                        closed before replying
+                           │
+                           │                                                                        TOOLS
+                           │                                                                        Managed by provider CLI
+                           │                                                                        Full access
+                           │
+                           │                                                                        THEME
+                           │                                                                        catppuccin-mocha
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │
+                           │ read-only: running headless (working)
+                           │ ╭─ READ-ONLY / following ──────────────────────────────────────────╮
+                           │ │ Ask, build, investigate...  / commands  @ files                  │
+                           │ ╰─ Full access  S-TAB ─────────────────────────────────────────────╯
+ This provider has no way to ask in the middle of a turn.

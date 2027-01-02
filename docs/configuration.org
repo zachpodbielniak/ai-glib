@@ -267,6 +267,9 @@ Everything else =src/=, =bin/= and =gui/= read. =tests/check-docs.bash= fails wh
 |----------+--------|
 | =AI_PROVIDER= | The provider of =ai_provider_factory_resolve_name()= given no name; =ai= and =ai-tui= do not use it |
 | =AI_TUI_THEME=, =AI_GUI_THEME= | The theme of ai-tui and ai-gui; =--theme= wins |
+| =AI_TUI_IMAGES= | Pictures in ai-tui: =auto=, =kitty=, =sixel= or =none= |
+| =AI_TUI_NOTIFY= | How ai-tui tells you: =desktop=, =bell=, =osc9=, =osc777= or =none= |
+| =AI_TUI_MICROPHONE=, =AI_TUI_SPEAKER= | GStreamer descriptions for ai-tui's dictation and read-aloud |
 | =AI_LSP= | Semantic colours in code: =auto=, or =LANGUAGE=SERVER= pairs with commas between; unset and =off= are off, and ai-tui sets =auto= |
 | =AI_LOOP_DISABLE= | No loop, goal or schedule runs |
 | =AI_GLIB_PRICES= | The price file to read in place of the shipped one; yours in =prices.yaml= still goes over it. See [[file:store.org][The store]] |
@@ -295,7 +298,10 @@ Everything else =src/=, =bin/= and =gui/= read. =tests/check-docs.bash= fails wh
 | =HOME=, =XDG_CONFIG_HOME=, =XDG_STATE_HOME=, =XDG_DATA_HOME=, =XDG_RUNTIME_DIR= | Files. =XDG_RUNTIME_DIR= holds the secrets of =AiSecretVault= |
 | =VISUAL=, =EDITOR= | ai-tui's =C-g= |
 | =NO_COLOR= | No colours, unless a theme was named |
-| =TMUX=, =TMUX_PANE=, =WAYLAND_DISPLAY= | ai-tui: the dashboard, the clipboard |
+| =TMUX=, =TMUX_PANE=, =WAYLAND_DISPLAY=, =DISPLAY= | ai-tui: the dashboard, the clipboard |
+| =TERM=, =STY= | ai-tui: the title, and whether pictures are tried |
+| =SSH_TTY=, =SSH_CONNECTION= | ai-tui: a notification goes through the terminal |
+| =SHELL= | The shell of ai-tui's =terminal= action |
 | =HERDR_ENV=, =HERDR_PANE_ID=, =HERDR_SOCKET_PATH= | ai-tui: [[file:herdr.org][herdr]] |
 | =GIT_CONFIG_COUNT= and its pairs, =GIT_DIR= | claude-tmux: which of them the pane's claude is given |
 
