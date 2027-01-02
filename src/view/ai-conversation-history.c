@@ -2629,3 +2629,33 @@ ai_conversation_get_suggested_prompt(AiConversation *self)
 
 	return self->suggested_prompt;
 }
+
+/**
+ * ai_conversation_apply_config:
+ * @self: an #AiConversation
+ * @config: whose settings
+ *
+ * Takes what a person chose in their configuration for every conversation:
+ * #AiConversation:compact-at and #AiConversation:compact-idle from
+ * `context:`, and #AiConversation:suggest-prompts from
+ * `text-generation.suggest-prompts`. All are off when nothing says, and each
+ * is a request nobody typed, so a frontend does not choose them by itself.
+ * Call it when a conversation is made and when the configuration was read
+ * again.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_conversation_apply_config(
+	AiConversation *self,
+	AiConfig       *config
+){
+	g_return_if_fail(AI_IS_CONVERSATION(self));
+	g_return_if_fail(AI_IS_CONFIG(config));
+
+	g_object_set(self,
+	             "compact-at", ai_config_get_compact_at(config),
+	             "compact-idle", ai_config_get_compact_idle(config),
+	             "suggest-prompts", ai_config_get_suggest_prompts(config),
+	             NULL);
+}

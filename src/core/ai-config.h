@@ -299,4 +299,19 @@ ai_config_set_default_model(
     const gchar *model
 );
 
+gboolean
+ai_config_get_suggest_prompts(AiConfig *self);
+
+gdouble
+ai_config_get_compact_at(AiConfig *self);
+
+gboolean
+ai_config_get_compact_idle(AiConfig *self);
+
+guint
+ai_config_get_checkpoints_keep(AiConfig *self);
+
+guint
+ai_config_get_checkpoints_keep_days(AiConfig *self);
+
 G_END_DECLS

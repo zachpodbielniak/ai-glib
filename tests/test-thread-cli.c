@@ -452,6 +452,7 @@ test_checkpoint(void)
 	g_autofree gchar            *plan = NULL;
 	g_autofree gchar            *planned = NULL;
 	g_autofree gchar            *undo = NULL;
+	g_autofree gchar            *pruned = NULL;
 	g_autofree gchar            *number = NULL;
 	g_autofree gchar            *text = NULL;
 
@@ -492,6 +493,18 @@ test_checkpoint(void)
 	g_assert_cmpstr(text, ==, "one\n");
 	g_assert_null(read_work("added"));
 	g_free(ai_err(1, "checkpoint", "restore", "999", "--yes", NULL));
+	/* The restore left a safety checkpoint, which is the newest. */
+	pruned = ai(2, "checkpoint", "prune", "--keep", "1", NULL);
+	g_assert_nonnull(strstr(pruned, "session-one: 1, from number 1"));
+	g_free(ai(0, "checkpoint", "diff", number, NULL));
+	g_free(pruned);
+	pruned = ai(0, "checkpoint", "prune", "--keep", "1", "--yes", NULL);
+	g_assert_nonnull(strstr(pruned, "Deleted 1"));
+	g_free(ai_err(1, "checkpoint", "diff", number, NULL));
+	g_free(pruned);
+	pruned = ai(0, "checkpoint", "prune", NULL);
+	g_assert_nonnull(strstr(pruned, "Nothing to prune"));
+	g_free(ai_err(64, "checkpoint", "prune", "--keep", "-4", NULL));
 	g_free(ai_err(64, "checkpoint", "restore", NULL));
 	g_free(ai_err(64, "checkpoint", "explode", NULL));
 }

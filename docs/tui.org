@@ -180,7 +180,7 @@ Steering needs a provider that takes words in the middle of a turn (claude-code,
 
 =M-q= shows the queue: =Enter= edits, =K= and =J= move, =s= sends now, =d= removes. Nothing is sent while it is open. A queue is saved with the session and waits after a restart until an empty =Enter=. [[file:message-queue.org][Queued follow-ups]] has the rules for commands and pictures. =/btw QUESTION= asks beside the conversation.
 
-After a turn that went well, an empty draft shows a suggested next prompt; =Tab= takes it, and nothing sends it. It is written by the model under =text-generation:=, one request for each turn; without one set there, there are no suggestions.
+After a turn that went well, an empty draft shows a suggested next prompt; =Tab= takes it, and nothing sends it. It is written by the model under =text-generation:=, one request for each turn, so it is off until =text-generation.suggest-prompts: true= says otherwise.
 
 ** Going back
 | Action | What it does |

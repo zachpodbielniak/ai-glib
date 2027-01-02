@@ -74,10 +74,16 @@ The result is a plan again, with what was done and =ai_checkpoint_plan_get_safet
 A file is *deleted* only when the target checkpoint proves that it did not exist: it is in neither the tree, nor the list of what was skipped, nor the list of what was ignored then, nor in a directory that could not be looked into. So loosening =.gitignore= does not turn a year of logs into "created since". Ignored files are never touched in either direction, and nothing behind a symlink is read, written or removed.
 
 ** When it is interrupted
-A note is kept in the git directory from the first change to the last. If the process dies between them, =ai_checkpoint_store_get_interrupted()= gives the safety checkpoint; offer to restore it, and call =ai_checkpoint_store_clear_interrupted()= if the person declines. Ask once when a session is opened. Pruning never removes that checkpoint.
+A note is kept in the git directory from the first change to the last. If the process dies between them, =ai_checkpoint_store_get_interrupted()= gives the safety checkpoint; offer to restore it, and call =ai_checkpoint_store_clear_interrupted()= if the person declines. Ask once when a session is opened.
 
 ** Turns that are undone
-After a rewind to turn N call =ai_checkpoint_store_forget_turns_after(store, N)=: the numbers will be used again. =ai_checkpoint_store_prune_async()= applies =max-count= (200) and =max-age-days= (30); =ai_checkpoint_store_delete_all_async()= is for a deleted session. Git frees the space at its next =gc=.
+After a rewind to turn N call =ai_checkpoint_store_forget_turns_after(store, N)=: the numbers will be used again. 
+*Old ones go.* When a session is opened, call =ai_checkpoint_store_tidy_async(store, config, ...)=: it takes =max-count= and =max-age-days= from =checkpoints.keep= (200) and =checkpoints.keep-days= (30) and prunes on a worker. =ai_checkpoint_store_prune_async()= does it with the store's own properties, and =ai_checkpoint_store_plan_prune()= says what would go. Only this session's refs under =refs/ai-glib/= are touched, and these stay whatever the numbers say:
+- the newest checkpoint, which the next turn is compared with;
+- what an interrupted restore needs, in whichever worktree of the repository it happened;
+- the newest safety checkpoint, which undoes the last restore.
+
+=ai_thread_store_remove()= deletes all of a thread's checkpoints, also when its worktree has gone already. They do not come back with =ai_thread_store_restore()=. =ai_checkpoint_store_delete_all_async()= is for a session that is not a thread. Git frees the space at its next =gc=.
 
 * Diffs
 #+begin_src c

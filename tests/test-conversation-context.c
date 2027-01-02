@@ -1295,6 +1295,36 @@ test_suggestion(void)
 	spin(60);
 }
 
+/* A model for titles is not a request after every turn. */
+static void
+test_apply_config(void)
+{
+	AiMockProvider *mock;
+	g_autoptr(AiConversation) conversation = talk(&mock, 1);
+	g_autoptr(AiMockProvider) owned = mock;
+	g_autoptr(AiConfig) config = ai_config_new_empty();
+	gdouble at;
+	gboolean idle;
+	gboolean suggest;
+
+	g_assert_true(ai_config_set_setting(config, NULL, "text-generation.provider", "ollama", NULL));
+	g_object_set(conversation, "suggest-prompts", TRUE, "compact-at", 0.5, NULL);
+	ai_conversation_apply_config(conversation, config);
+	g_object_get(conversation, "compact-at", &at, "compact-idle", &idle, "suggest-prompts", &suggest, NULL);
+	g_assert_cmpfloat(at, ==, 0.0);
+	g_assert_false(idle);
+	g_assert_false(suggest);
+
+	g_assert_true(ai_config_set_setting(config, NULL, "text-generation.suggest-prompts", "true", NULL));
+	g_assert_true(ai_config_set_setting(config, NULL, "context.compact-at", "0.8", NULL));
+	g_assert_true(ai_config_set_setting(config, NULL, "context.compact-idle", "true", NULL));
+	ai_conversation_apply_config(conversation, config);
+	g_object_get(conversation, "compact-at", &at, "compact-idle", &idle, "suggest-prompts", &suggest, NULL);
+	g_assert_cmpfloat_with_epsilon(at, 0.8, 1e-9);
+	g_assert_true(idle);
+	g_assert_true(suggest);
+}
+
 /* Tool groups have an end, and its time. */
 static void
 test_tool_blocks_end(void)
@@ -1417,6 +1447,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/conversation/send-blocks", test_send_blocks);
 	g_test_add_func("/conversation/ledger", test_ledger);
 	g_test_add_func("/conversation/suggestion", test_suggestion);
+	g_test_add_func("/conversation/apply-config", test_apply_config);
 	g_test_add_func("/conversation/tool-blocks-end", test_tool_blocks_end);
 	result = g_test_run();
 
