@@ -58,7 +58,6 @@ typedef struct
 	gboolean  expand;
 	gboolean  agents;
 	gboolean  dashboard;
-	gchar    *permission_mode;   /* a word of AiPermissionMode, or NULL */
 } AiGuiOptions;
 
 AiGuiOptions *
