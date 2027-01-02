@@ -45,4 +45,12 @@ gboolean ai_checkpoint_store_apply_edits(
 	GError            **error
 );
 
+/*
+ * For a deleted thread: removes the checkpoints of @session from the
+ * repository of each directory in @places that is still there, whether or
+ * not its worktree is. Blocks. What cannot be removed stays and is not an
+ * error: the thread is gone either way.
+ */
+gint ai_checkpoints_forget_session(const gchar *const *places, const gchar *session, GCancellable *cancellable);
+
 G_END_DECLS

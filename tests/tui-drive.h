@@ -187,6 +187,17 @@ drive_begin(void)
 	g_setenv("GIT_CONFIG_NOSYSTEM", "1", TRUE);
 }
 
+/* config.yaml of the test that runs, for programs started from now on. */
+static inline void
+drive_config(const gchar *yaml)
+{
+	g_autofree gchar *folder = g_build_filename(g_getenv("XDG_CONFIG_HOME"), "ai-glib", NULL);
+	g_autofree gchar *path = g_build_filename(folder, "config.yaml", NULL);
+
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
+	drive_write(path, yaml, 0600);
+}
+
 /* A git repository with one commit. */
 static inline void
 drive_git(void)

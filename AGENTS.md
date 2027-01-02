@@ -1242,6 +1242,12 @@ people's uncommitted files. `docs/vcs.org`; tests `tests/test-vcs-*.c`.
   safety checkpoint and hashes each file again before replacing it. Deleting needs
   proof that the file did not exist: a new reason for a file to be missing is
   recorded (`skipped`, `ignored`), or a restore will delete such files.
+- **Pruning goes through `find_prunable()`** and never takes the newest, what a
+  journal in any worktree of the repository names, or the newest safety checkpoint.
+  A new thing that will want a checkpoint later adds its number to `needed`. Refs of
+  one session under `refs/ai-glib/` only. `/vcs/checkpoint/tidy`,
+  `/vcs/checkpoint/prune-elsewhere`. A thread's go in `ai_thread_store_remove()`,
+  `/vcs/checkpoint/deleted-thread`.
 - **Files are reached one directory at a time with O_NOFOLLOW**
   (`ai_vcs_open_parent()`), never by joined path.
 - **A worktree is removed after `check_worktree()` only.** A new place work can

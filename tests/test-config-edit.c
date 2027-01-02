@@ -368,7 +368,8 @@ test_every_shape(void)
 		"default_provider=copilot", "default_model=a \"model\": #1", "ui.keymap=emacs", "ui.theme=my theme", "ui.while-busy=steer",
 		"ui.permission-mode=plan", "updates.check=false", "updates.interval=900", "notifications.failed=true",
 		"notifications.show-content=true", "text-generation.provider=pi", "worktrees.location=~/trees",
-		"worktrees.branch-prefix=me/", "worktrees.idle-days=3"
+		"worktrees.branch-prefix=me/", "worktrees.idle-days=3", "context.compact-at=0.75",
+		"context.compact-idle=true", "checkpoints.keep=50", "text-generation.suggest-prompts=true"
 	};
 	static const gchar *const scopes[] = { NULL, "ai", "ai-gui" };
 	guint shape;
@@ -636,7 +637,10 @@ test_settings(void)
 		"text-generation: {provider: gpt5}\n", "text-generation: {timeout: 0}\n",
 		"worktrees: {location: trees}\n", "worktrees: {branch-prefix: \"-x\"}\n",
 		"worktrees: {branch-prefix: \"a..b/\"}\n", "worktrees: {cleanup: merged}\n",
-		"worktrees: {cleanup: [merged, old]}\n", "worktrees: {idle-days: -1}\n"
+		"worktrees: {cleanup: [merged, old]}\n", "worktrees: {idle-days: -1}\n",
+		"checkpoints: {keep: many}\n", "checkpoints: {keep-days: 40000}\n", "checkpoints: 3\n",
+		"context: {compact-at: 80}\n", "context: {compact-at: nan}\n", "context: {compact-at: 0.8x}\n",
+		"context: {compact-at: -0.1}\n", "context: {compact-idle: 1}\n", "text-generation: {suggest-prompts: yes please}\n"
 	};
 	g_autoptr(AiConfig) config = ai_config_new_empty();
 	g_autoptr(GError) error = NULL;
@@ -661,6 +665,11 @@ test_settings(void)
 	g_assert_null(none);
 	g_assert_cmpstr(ai_config_get_worktree_branch_prefix(config), ==, "ai/");
 	g_assert_cmpuint(ai_config_get_worktree_idle_days(config), ==, 14);
+	g_assert_cmpuint(ai_config_get_checkpoints_keep(config), ==, 200);
+	g_assert_cmpuint(ai_config_get_checkpoints_keep_days(config), ==, 30);
+	g_assert_cmpfloat(ai_config_get_compact_at(config), ==, 0.0);
+	g_assert_false(ai_config_get_compact_idle(config));
+	g_assert_false(ai_config_get_suggest_prompts(config));
 	off = ai_config_dup_worktree_cleanup(config);
 	g_assert_cmpuint(g_strv_length(off), ==, 0);
 
@@ -668,6 +677,7 @@ test_settings(void)
 	    "apps:\n  ai-tui:\n    ui: {permission-mode: plan}\n"
 	    "notifications:\n  finished: false\n  show-content: true\n  command: [notify-send, -a, 'my agent']\n"
 	    "text-generation: {provider: AGY, model: null}\n"
+	    "checkpoints: {keep: 0, keep-days: 7}\ncontext: {compact-at: 0.8, compact-idle: true}\n"
 	    "worktrees: {location: ~/trees, branch-prefix: '', cleanup: [merged, settled], idle-days: 2}\n"
 	    "updates:\n");
 	g_assert_true(ai_config_load_from_file(config, path, &error));
@@ -682,6 +692,11 @@ test_settings(void)
 	g_assert_cmpstr(command[2], ==, "my agent");
 	g_assert_cmpstr(ai_config_get_text_generation_provider(config), ==, "antigravity");
 	g_assert_null(ai_config_get_text_generation_model(config));
+	g_assert_false(ai_config_get_suggest_prompts(config));
+	g_assert_cmpuint(ai_config_get_checkpoints_keep(config), ==, 0);
+	g_assert_cmpuint(ai_config_get_checkpoints_keep_days(config), ==, 7);
+	g_assert_cmpfloat_with_epsilon(ai_config_get_compact_at(config), 0.8, 1e-9);
+	g_assert_true(ai_config_get_compact_idle(config));
 	location = ai_config_dup_worktree_location(config);
 	g_assert_cmpstr(location, ==, expected);
 	g_assert_cmpstr(ai_config_get_worktree_branch_prefix(config), ==, "");

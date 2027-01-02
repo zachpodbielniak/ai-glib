@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ai-checkpoint-cli.h - `ai checkpoint list|diff|restore`
+ * ai-checkpoint-cli.h - `ai checkpoint list|diff|restore|prune`
  *
  * The snapshots ai-tui and ai-gui take around each turn, from a shell.
  * What a restore would do, and every check before it, is the library's
@@ -24,6 +24,8 @@ static gboolean checkpoint_opt_yes = FALSE;
 static gboolean checkpoint_opt_shared = FALSE;
 static gboolean checkpoint_opt_stat = FALSE;
 static gboolean checkpoint_opt_json = FALSE;
+static gint     checkpoint_opt_keep = -1;
+static gint     checkpoint_opt_keep_days = -1;
 static gboolean checkpoint_opt_license = FALSE;
 
 static GOptionEntry checkpoint_cli_entries[] = {
@@ -31,9 +33,13 @@ static GOptionEntry checkpoint_cli_entries[] = {
 	{ "session", 's', 0, G_OPTION_ARG_STRING, &checkpoint_opt_session,
 	  "Whose checkpoints, by id or the start of one (default: the newest session's)", "ID" },
 	{ "stat", 0, 0, G_OPTION_ARG_NONE, &checkpoint_opt_stat, "diff: the files and counts only", NULL },
-	{ "yes", 'y', 0, G_OPTION_ARG_NONE, &checkpoint_opt_yes, "restore: do it, not only say what it would do", NULL },
+	{ "yes", 'y', 0, G_OPTION_ARG_NONE, &checkpoint_opt_yes, "restore, prune: do it, not only say what it would do", NULL },
 	{ "shared", 0, 0, G_OPTION_ARG_NONE, &checkpoint_opt_shared,
 	  "restore: although another session works in this worktree", NULL },
+	{ "keep", 0, 0, G_OPTION_ARG_INT, &checkpoint_opt_keep,
+	  "prune: how many of each session (default: checkpoints.keep, 200; 0 for all)", "N" },
+	{ "keep-days", 0, 0, G_OPTION_ARG_INT, &checkpoint_opt_keep_days,
+	  "prune: for how many days (default: checkpoints.keep-days, 30; 0 for ever)", "DAYS" },
 	{ "json", 0, 0, G_OPTION_ARG_NONE, &checkpoint_opt_json, "Print JSON", NULL },
 	{ "license", 0, 0, G_OPTION_ARG_NONE, &checkpoint_opt_license, "Print the licence", NULL },
 	{ NULL, 0, 0, 0, NULL, NULL, NULL }
@@ -46,12 +52,14 @@ static const gchar CHECKPOINT_CLI_SUMMARY[] =
 	"  list               every checkpoint, by session, the newest last\n"
 	"  diff N [M]         what changed from checkpoint N to M, or to now\n"
 	"  restore N          what going back to N would do; with --yes, do it\n"
+	"  prune              which old ones would go, of every session; with --yes, delete them\n"
 	"\n"
 	"A restore first saves what is there now as a checkpoint of its own, so it can be\n"
-	"undone. It deletes a file only when N proves that it did not exist then.";
+	"undone. It deletes a file only when N proves that it did not exist then. Pruning\n"
+	"never takes a session's newest checkpoint, nor the one that undoes its last restore.";
 
 static const gchar CHECKPOINT_CLI_EXAMPLES[] =
-	"Exit status: 0 done, 1 failed, 2 (restore) this needs --yes, 64 usage.\n"
+	"Exit status: 0 done, 1 failed, 2 (restore, prune) this needs --yes, 64 usage.\n"
 	"\n"
 	"Examples:\n"
 	"  ai checkpoint list\n"
@@ -59,6 +67,7 @@ static const gchar CHECKPOINT_CLI_EXAMPLES[] =
 	"  ai checkpoint diff 4 5 --stat\n"
 	"  ai checkpoint restore 4\n"
 	"  ai checkpoint restore 4 --yes\n"
+	"  ai checkpoint prune --keep 50 --yes\n"
 	"  ai checkpoint list --session 3f2a --json | yq '.checkpoints[].number'\n";
 
 static JsonBuilder *
@@ -551,6 +560,97 @@ checkpoint_cli_restore(const gchar *directory, gint argc, gchar **argv)
 	return ai_checkpoint_plan_get_n_failed(result) > 0 ? AUTOMATION_EXIT_FAILED : AUTOMATION_EXIT_DONE;
 }
 
+/* Of every session here, since each keeps its own count. */
+static gint
+checkpoint_cli_prune(const gchar *directory)
+{
+	g_autoptr(GError)   error = NULL;
+	g_autoptr(AiConfig) config = ai_config_new();
+	g_auto(GStrv)       sessions = NULL;
+	JsonBuilder        *builder = NULL;
+	guint               n = 0;
+	guint               i;
+
+	if (checkpoint_opt_keep < -1 || checkpoint_opt_keep_days < -1 || checkpoint_opt_keep_days > 36500)
+		return automation_cli_usage("--keep and --keep-days take 0 or more");
+
+	sessions = checkpoint_cli_choose(directory, TRUE, &error);
+
+	if (sessions == NULL)
+		return automation_cli_fail(error);
+
+	if (checkpoint_opt_json)
+		builder = automation_cli_document("checkpoints");
+
+	for (i = 0; sessions[i] != NULL && error == NULL; i++)
+	{
+		g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(directory, sessions[i]);
+		g_autolist(AiCheckpoint)     old = NULL;
+		gint                         removed = 0;
+		GList                       *l;
+
+		ai_checkpoint_store_apply_config(store, config);
+
+		if (checkpoint_opt_keep >= 0)
+			g_object_set(store, "max-count", (guint)checkpoint_opt_keep, NULL);
+
+		if (checkpoint_opt_keep_days >= 0)
+			g_object_set(store, "max-age-days", (guint)checkpoint_opt_keep_days, NULL);
+
+		old = ai_checkpoint_store_plan_prune(store, NULL, &error);
+
+		if (old != NULL && checkpoint_opt_yes)
+			removed = ai_checkpoint_store_prune(store, NULL, &error);
+
+		if (error != NULL)
+			break;
+
+		n += checkpoint_opt_yes ? (guint)removed : g_list_length(old);
+
+		for (l = old; l != NULL && builder != NULL; l = l->next)
+		{
+			json_builder_begin_object(builder);
+			automation_cli_add_text(builder, "session", sessions[i]);
+			automation_cli_add_number(builder, "number", ai_checkpoint_get_number(l->data));
+			automation_cli_add_text(builder, "phase", checkpoint_cli_phase(l->data));
+			automation_cli_add_number(builder, "time_us", ai_checkpoint_get_time(l->data));
+			automation_cli_add_flag(builder, "removed", checkpoint_opt_yes);
+			json_builder_end_object(builder);
+		}
+
+		if (builder == NULL && old != NULL)
+		{
+			AiCheckpoint     *last = g_list_last(old)->data;
+			g_autofree gchar *from = automation_cli_time(ai_checkpoint_get_time(old->data));
+			g_autofree gchar *to = automation_cli_time(ai_checkpoint_get_time(last));
+
+			g_print("Session %s: %u, from number %u (%s) to %u (%s)\n", sessions[i], g_list_length(old),
+			        ai_checkpoint_get_number(old->data), from, ai_checkpoint_get_number(last), to);
+		}
+	}
+
+	if (builder != NULL)
+		automation_cli_document_end(builder);
+
+	if (error != NULL)
+		return automation_cli_fail(error);
+
+	if (builder == NULL && n == 0)
+		g_print("Nothing to prune.\n");
+
+	if (n > 0 && !checkpoint_opt_yes)
+	{
+		g_printerr("ai: nothing was deleted. Add --yes to delete %u checkpoint%s; none of them can be restored then.\n",
+		           n, n == 1 ? "" : "s");
+		return AUTOMATION_EXIT_WAITING;
+	}
+
+	if (builder == NULL && n > 0)
+		g_print("Deleted %u. Git frees the space at its next gc.\n", n);
+
+	return AUTOMATION_EXIT_DONE;
+}
+
 static gint
 checkpoint_cli_main(gint argc, gchar **argv)
 {
@@ -584,6 +684,9 @@ checkpoint_cli_main(gint argc, gchar **argv)
 
 	if (g_str_equal(verb, "restore"))
 		return checkpoint_cli_restore(directory, argc - 2, argv + 2);
+
+	if (g_str_equal(verb, "prune"))
+		return argc > 2 ? automation_cli_usage("prune takes no argument") : checkpoint_cli_prune(directory);
 
 	g_printerr("ai: `ai checkpoint %s` is not a command. See `ai checkpoint --help`.\n", verb);
 	return AUTOMATION_EXIT_USAGE;

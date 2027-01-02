@@ -71,7 +71,7 @@ The conversation is busy meanwhile and =ai_conversation_cancel()= stops it. When
 =ai_conversation_undo_compaction()= puts the history and the session back, until the next turn is sent.
 
 ** By itself
-Both are off. A request nobody asked for costs money.
+Both are off. A request nobody asked for costs money. A person turns them on with =context.compact-at= and =context.compact-idle= in the [[file:configuration.org][configuration]], and =ai_conversation_apply_config(conversation, config)= gives those to a conversation, with =text-generation.suggest-prompts=.
 
 - =compact-at=: a share of the window, such as 0.8. When it is reached, the *next* turn is preceded by a compaction; the new prompt waits for it and is not part of it. If it fails the prompt is sent all the same.
 - =compact-idle=: shortly before the provider's prompt cache expires, if nothing has been sent since. Until then the whole conversation can be read once more at the cached price, and the next turn, whenever it comes, is a short one. Not below =compact-idle-floor= tokens (50000), not while background agents work or a question is open, and not while a handler of =::hold-compaction= returns =TRUE=: return it while the queue is not empty or a loop is due. The lifetime is known for =claude= (its =cache-lifetime=) and =claude-code= (five minutes); for others set =cache-lifetime=, or it does not happen.

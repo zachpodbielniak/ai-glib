@@ -14,12 +14,12 @@ A conversation with any provider can now ask, be gone back on, be kept and found
 - *ai-tui: a provider that can ask starts supervised*, and asks before it changes something, where it had its own default before.  =ui.permission-mode= in =config.yaml=, or =--skip-permissions=, says otherwise.  ai-gui keeps the provider's own default until you choose.
 - *ai-tui: =/model=, =/provider= and =/effort= without a name ask in the minibuffer.*
 - *ai-tui: a picture for a CLI that takes none goes as a file it can open*; it was refused.
-- *ai-tui: with a model set under =text-generation:=, that model is asked for a suggested next prompt after each turn.*  In ai-gui this is a switch in the preferences, off at first.
+- *A model set under =text-generation:= writes titles and is not asked for a next prompt after each turn.*  =text-generation.suggest-prompts: true= has one suggested.
 - *ai-gui's conversations are in the store that ai-tui and =ai thread= use*, =$XDG_STATE_HOME/ai-glib/threads=.  The old files are read at the start and left where they are; nothing writes them any more.
 - *One program at a time runs a conversation.*  A second one shows it read-only and says who has it.
 - *ai-gui is one process.*  A second start hands its directory or link to the first and ends.  Closing the window waits, for a bounded time, until turns, MCP servers and agents have ended.
 - *ai-gui: the provider and model menus for a single question are gone*; the model of the conversation is under the message, and =side-question= asks aside.
-- *Both take a snapshot of the files around every turn* in a git worktree, under =refs/ai-glib/= of that repository.  =ai checkpoint= lists them.
+- *Both take a snapshot of the files around every turn* in a git worktree, under =refs/ai-glib/= of that repository.  =ai checkpoint= lists them.  Each session keeps 200 of them for 30 days (=checkpoints.keep=, =checkpoints.keep-days=); older ones are deleted when it is opened, and all of them with the conversation.
 - *=ai-gui.desktop= registers the scheme =ai-glib:=.*
 - *A =doom= or =emacs= keymap makes =C-c= a prefix*: =C-g= and =C-c C-k= stop a turn there.  Without a profile =C-c= is as it was.
 
@@ -34,7 +34,7 @@ Nothing else a turn does changes until you ask for it.
 - *A provider's name is not always an =AiProviderType=.*  =default_provider: copilot= is allowed, and =ai_provider_factory_resolve_defaults()= refuses it: use =ai_provider_factory_resolve_name()=, and store =ai_provider_factory_dup_name()= with a session.
 - *=AiClaudeClient= marks its requests for prompt caching* (=cache-lifetime=, five minutes; 0 sends no marks) and counts cached tokens in its usage, which was too low before against a server that cached.
 - *Saving a setting is refused where its section is an anchor that is repeated elsewhere* (=apps: &a=, =copy: *a=).  It used to take the anchor apart and write the file anew.
-- *=notifications:=, =text-generation:=, =worktrees:= and =agents.machines= in =config.yaml= are checked.*  A value one of them does not take refuses the whole file, which is said on stderr once.  They were unknown keys, and unknown keys are ignored.
+- *=notifications:=, =text-generation:=, =worktrees:=, =context:=, =checkpoints:= and =agents.machines= in =config.yaml= are checked.*  A value one of them does not take refuses the whole file, which is said on stderr once.  They were unknown keys, and unknown keys are ignored.
 - *"Allow always" for a tool ends when its definition changes* under the same name.  It was kept.
 - *Local =bash= in an =AiConversation= no longer holds the main loop.*  Your own callbacks can run while a command does.
 - *=agent_result= and =ai_brigade_reap()= take an agent off the list and keep the last 32 reachable*, so that one can be told more; =ai_brigade_remove()= forgets it, with its record and its sandbox.  A queued agent is no longer collected.
@@ -93,6 +93,7 @@ Nothing else a turn does changes until you ask for it.
 - Compaction, Claude Code's own or a summary that keeps the newest turns, todos and pinned facts, with undo until the next turn; by itself only when asked for.
 - Going back to any turn, and going on with a saved history with or without the program's own session (=ai_conversation_rewind_to_turn()=, =ai_conversation_set_messages()=).
 - =AiLimitRecovery=: go on once when a usage limit resets, if somebody said so, also after a restart.  Loops and goals wait for the reset instead of failing.
+- Compaction by itself at a share of the context window, or before the provider's cache expires: =context.compact-at=, =context.compact-idle=, both off.
 - =history_search= and =history_read= for the model, over what a compaction or a switch left out, and a suggested next prompt.
 - Any file or long paste beside a message, given to each provider in the way it takes: picture, document, text or a path (=AiAttachment=, =AiDocumentContent=, =ai_conversation_send_blocks_async()=).  PDFs and text files go to Claude, OpenAI and Gemini as documents.
 - =ai_secret_scan()= finds credentials in a message before it is sent, and =AiSecretVault= keeps them in a file that expires.
@@ -108,7 +109,7 @@ Nothing else a turn does changes until you ask for it.
 - Sessions of OpenCode (with sqlite3), Cursor and Antigravity can be read, and =ai_cli_client_list_native_sessions_async()= lists what there is.
 
 *** Version control
-- Checkpoints: a hidden snapshot of the worktree around each turn, and going back to one with a preview, a safety copy and an undo; the index, branches and stash are never touched.  =ai checkpoint=, =AiCheckpointStore=.
+- Checkpoints: a hidden snapshot of the worktree around each turn, and going back to one with a preview, a safety copy and an undo; the index, branches and stash are never touched.  Old ones are pruned, never the newest or one a restore still needs.  =ai checkpoint=, =AiCheckpointStore=.
 - Diffs of a turn, the uncommitted changes, a branch or a commit, drawn unified or side by side with the changed words marked, and review comments that follow their lines.
 - Linked worktrees with ownership and a cleanup that never removes work, one for each agent if you like, and projects of several repositories.  =ai worktree=, =AiWorktrees=.
 - Commit, push, and pull or merge requests on GitHub, GitLab, Forgejo and Gitea, through their own programs.  A review, an approval and a merge are for the commit that was shown.  Issues in Jira Cloud and Linear.  None of it has run against a real service yet.

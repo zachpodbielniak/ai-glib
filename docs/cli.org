@@ -235,9 +235,12 @@ The snapshots of a worktree that a session takes around its turns ([[file:vcs.or
 ai checkpoint list [--session ID] [--json]
 ai checkpoint diff N [M] [--stat] [--json]
 ai checkpoint restore N [--yes] [--shared] [--json]
+ai checkpoint prune [--keep N] [--keep-days DAYS] [--session ID] [--yes] [--json]
 #+end_example
 
 =restore= prints what it would create, overwrite, delete and keep, with the reason for each it keeps, and what the checkpoint does not have and so will not delete. It exits 2 until you add =--yes=. It saves what is there first and prints the command that undoes it. When a session is working in the worktree it wants =--shared= too. Numbers are a session's own; without =--session= they are the newest session's.
+
+=prune= says which old ones would go, of every session or of one, and exits 2 until you add =--yes=. Without =--keep= and =--keep-days= it uses =checkpoints.keep= and =checkpoints.keep-days=, as ai-tui and ai-gui do by themselves when a session is opened.
 
 ** Worktrees (=ai worktree=)
 #+begin_example

@@ -634,6 +634,9 @@ session_bind_checkpoints(Session *s)
 	if (s->app->dump_loop != NULL || !s->app->running)
 		return;
 	s->checkpoints = ai_checkpoint_store_new(ai_conversation_get_working_directory(s->conversation), s->id);
+	/* On a worker. Nobody waits for it, and outside git it does nothing. */
+	if (!s->watching)
+		ai_checkpoint_store_tidy_async(s->checkpoints, s->app->config, s->app->cancel, NULL, NULL);
 }
 
 /* A conversation with everything of ours connected to it. */
@@ -742,7 +745,7 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 		ai_conversation_set_usage_ledger(s->conversation, app->ledger, s->id, work_field(work, "project"));
 		if (app->generator != NULL)
 			ai_conversation_set_text_generator(s->conversation, app->generator);
-		set_if_any(G_OBJECT(s->conversation), "suggest-prompts", GINT_TO_POINTER(TRUE));
+		ai_conversation_apply_config(s->conversation, app->config);
 		set_if_any(G_OBJECT(s->conversation), "history-tools", GINT_TO_POINTER(ai_conversation_get_local_tools(s->conversation)));
 	}
 	/* Nobody chose: with somebody to ask, and an engine that asks, ask. */
@@ -1515,6 +1518,7 @@ session_reset(Session *s)
 		ai_conversation_set_usage_ledger(s->conversation, app->ledger, s->id, work_field(s->work, "project"));
 		if (app->generator != NULL)
 			ai_conversation_set_text_generator(s->conversation, app->generator);
+		ai_conversation_apply_config(s->conversation, app->config);
 	}
 	if (mode != AI_PERMISSION_MODE_DEFAULT)
 		session_set_mode(s, mode, NULL);

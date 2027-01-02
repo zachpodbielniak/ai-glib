@@ -36,6 +36,7 @@
 #include "store/ai-store-private.h"
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
+#include "vcs/ai-checkpoint-store-private.h"
 
 #define RECORD_MAX     ((gsize)(16 * 1024 * 1024))
 #define TRANSCRIPT_MAX ((gsize)(256 * 1024 * 1024))
@@ -748,6 +749,12 @@ move_thread(const gchar *from, const gchar *to, const gchar *id,
 	return TRUE;
 }
 
+static const gchar *
+or_empty(const gchar *text)
+{
+	return text != NULL ? text : "";
+}
+
 /*
  * Into the trash, with a mark that says when.  The mark outlives the files:
  * an import must not bring back what somebody removed.
@@ -760,7 +767,9 @@ remove_thread(const gchar *directory, const gchar *id, GCancellable *cancellable
 	g_autofree gchar *mark = NULL;
 	g_autofree gchar *when = g_strdup_printf("%" G_GINT64_FORMAT "\n",
 	                                         g_get_real_time());
+	g_autoptr(AiThread) thread = NULL;
 	guint moved = 0;
+	guint damaged;
 	gboolean ok;
 	gint fd;
 
@@ -780,6 +789,7 @@ remove_thread(const gchar *directory, const gchar *id, GCancellable *cancellable
 		return FALSE;
 
 	mark = thread_path(trash, id, ".removed");
+	thread = read_record(directory, id, FALSE, &damaged);
 	ok = move_thread(directory, trash, id, &moved, error);
 
 	if (ok && moved == 0)
@@ -793,6 +803,19 @@ remove_thread(const gchar *directory, const gchar *id, GCancellable *cancellable
 		ok = ai_store_write_file(mark, when, -1, error);
 
 	ai_store_unlock(fd);
+
+	/* Nobody goes back to a turn of a conversation that is gone.  git is
+	 * slow, so this is after the lock. */
+	if (ok && thread != NULL)
+	{
+		const gchar *const places[] = {
+			or_empty(ai_thread_get_field(thread, "directory")),
+			or_empty(ai_thread_get_field(thread, "project")), NULL
+		};
+
+		ai_checkpoints_forget_session(places, id, cancellable);
+	}
+
 	return ok;
 }
 
@@ -1549,7 +1572,9 @@ ai_thread_store_list_finish(
  * Moves a thread to the store's trash, from where ai_thread_store_restore()
  * brings it back until ai_thread_store_prune() empties it. Blocks; see
  * ai_thread_store_remove_async(). Loops and goals that belong to the thread
- * are the caller's to remove.
+ * are the caller's to remove. Its checkpoints (#AiCheckpointStore) are
+ * deleted from the repository of its directory for good: a thread that is
+ * brought back has its conversation and not the snapshots of its files.
  *
  * Returns: whether it was removed
  */

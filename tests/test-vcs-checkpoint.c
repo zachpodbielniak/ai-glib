@@ -1236,6 +1236,156 @@ test_hidden_from_git(VcsFixture *f, gconstpointer data)
 	g_assert_cmpstr(before, ==, after);
 }
 
+static guint
+n_refs(const gchar *repo, const gchar *below)
+{
+	g_autofree gchar *text = vcs_git_out(repo, "for-each-ref", "--format=%(refname)", below);
+	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+	guint i, n = 0;
+
+	for (i = 0; lines[i] != NULL; i++)
+		n += *lines[i] != '\0';
+	return n;
+}
+
+/* The setting is applied on a worker, to one session, and what undoes the
+ * last restore survives it however old it is. */
+static void
+test_tidy(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiConfig) config = ai_config_new_empty();
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpointStore) other = ai_checkpoint_store_new(f->repo, "s10");
+	g_autoptr(AiCheckpoint) first = NULL;
+	g_autoptr(AiCheckpointPlan) undo = NULL;
+	g_autoptr(AiCheckpointPlan) done = NULL;
+	g_autoptr(AiCheckpoint) safety = NULL;
+	g_autolist(AiCheckpoint) plan = NULL;
+	g_autolist(AiCheckpoint) left = NULL;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	VcsWait wait = { 0 };
+	gint i;
+
+	(void)data;
+	vcs_seed(f->repo);
+	first = capture(store, AI_CHECKPOINT_BEFORE_TURN, 1);
+	vcs_write(f->repo, "one.txt", "work\n");
+	undo = restore(store, first);
+	for (i = 2; i < 8; i++)
+	{
+		g_autofree gchar *text = g_strdup_printf("%d\n", i);
+
+		vcs_write(f->repo, "counter", text);
+		g_object_unref(capture(store, AI_CHECKPOINT_BEFORE_TURN, i));
+		g_object_unref(capture(other, AI_CHECKPOINT_BEFORE_TURN, i));
+	}
+	g_assert_null(ai_checkpoint_store_plan_prune(store, NULL, &error));
+	g_assert_no_error(error);
+
+	g_assert_true(ai_config_set_setting(config, NULL, "checkpoints.keep", "3", &error));
+	ai_checkpoint_store_apply_config(store, config);
+	plan = ai_checkpoint_store_plan_prune(store, NULL, &error);
+	g_assert_no_error(error);
+	/* Eight there are; the three newest and the safety one stay. */
+	g_assert_cmpuint(g_list_length(plan), ==, 4);
+	g_assert_cmpuint(ai_checkpoint_get_number(plan->data), ==, 1);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/s1/"), ==, 8);
+
+	ai_checkpoint_store_tidy_async(store, config, NULL, vcs_wait_done, &wait);
+	result = vcs_wait_run(&wait);
+	g_assert_cmpint(ai_checkpoint_store_prune_finish(store, result, &error), ==, 4);
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/s1/"), ==, 4);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/turns/s1/"), ==, 3);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/s10/"), ==, 6);
+	g_assert_cmpuint(n_refs(f->repo, "refs/heads/"), ==, 1);
+
+	safety = ai_checkpoint_store_get(store, ai_checkpoint_get_number(ai_checkpoint_plan_get_safety(undo)), NULL, &error);
+	g_assert_no_error(error);
+	done = restore(store, safety);
+	vcs_assert_file(f->repo, "one.txt", "work\n");
+
+	/* For ever is for ever. */
+	g_assert_true(ai_config_set_setting(config, NULL, "checkpoints.keep", "0", &error));
+	g_assert_true(ai_config_set_setting(config, NULL, "checkpoints.keep-days", "0", &error));
+	ai_checkpoint_store_apply_config(store, config);
+	left = ai_checkpoint_store_plan_prune(store, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_null(left);
+}
+
+/* An interrupted restore in one worktree, and the pruning in another. */
+static void
+test_prune_elsewhere(VcsFixture *f, gconstpointer data)
+{
+	g_autofree gchar *linked = g_build_filename(f->root, "linked", NULL);
+	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->repo, "s1");
+	g_autoptr(AiCheckpoint) target = NULL;
+	g_autoptr(AiCheckpoint) safety = NULL;
+	g_autoptr(AiCheckpoint) kept = NULL;
+	g_autoptr(AiCheckpoint) also = NULL;
+	g_autoptr(GError) error = NULL;
+	gint i;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_git(f->repo, "worktree", "add", "-q", linked);
+	target = capture(store, AI_CHECKPOINT_BEFORE_TURN, 1);
+	vcs_write(f->repo, "one.txt", "work\n");
+	safety = capture(store, AI_CHECKPOINT_SAFETY, -1);
+	vcs_write(f->repo, ".git/worktrees/linked/ai-glib/restore-in-progress", "s1 2 1\n");
+	for (i = 2; i < 6; i++)
+	{
+		g_autofree gchar *text = g_strdup_printf("%d\n", i);
+
+		vcs_write(f->repo, "counter", text);
+		g_object_unref(capture(store, i == 4 ? AI_CHECKPOINT_SAFETY : AI_CHECKPOINT_MANUAL, -1));
+	}
+	g_object_set(store, "max-count", 1, NULL);
+	g_assert_cmpint(ai_checkpoint_store_prune(store, NULL, &error), ==, 2);
+	g_assert_no_error(error);
+	kept = ai_checkpoint_store_get(store, 1, NULL, &error);
+	g_assert_no_error(error);
+	also = ai_checkpoint_store_get(store, 2, NULL, &error);
+	g_assert_no_error(error);
+}
+
+/* The snapshots go with the thread, also when its worktree has gone first,
+ * and nobody else's do. */
+static void
+test_deleted_thread(VcsFixture *f, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(f->root, "threads", NULL);
+	g_autofree gchar *common = g_build_filename(f->repo, ".git", NULL);
+	g_autofree gchar *linked = g_build_filename(f->root, "linked", NULL);
+	g_autoptr(AiThreadStore) threads = ai_thread_store_new(folder);
+	g_autoptr(AiThread) thread = ai_thread_new("mine");
+	g_autoptr(AiCheckpointStore) store = NULL;
+	g_autoptr(AiCheckpointStore) other = ai_checkpoint_store_new(f->repo, "other");
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_git(f->repo, "worktree", "add", "-q", linked);
+	store = ai_checkpoint_store_new(linked, "mine");
+	g_object_unref(capture(store, AI_CHECKPOINT_BEFORE_TURN, 1));
+	g_object_unref(capture(other, AI_CHECKPOINT_BEFORE_TURN, 1));
+	ai_thread_set_field(thread, "directory", linked);
+	ai_thread_set_field(thread, "project", common);
+	g_assert_true(ai_thread_store_save(threads, thread, NULL, &error));
+	g_assert_no_error(error);
+	vcs_git(f->repo, "worktree", "remove", "--force", linked);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 1);
+
+	g_assert_true(ai_thread_store_remove(threads, "mine", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 0);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/turns/mine/"), ==, 0);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/other/"), ==, 1);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/turns/other/"), ==, 1);
+}
+
 #define ADD(path, func) g_test_add("/vcs/checkpoint/" path, VcsFixture, NULL, vcs_set_up, func, vcs_tear_down)
 
 int
@@ -1243,6 +1393,9 @@ main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	ADD("basic", test_basic);
+	ADD("tidy", test_tidy);
+	ADD("prune-elsewhere", test_prune_elsewhere);
+	ADD("deleted-thread", test_deleted_thread);
 	ADD("empty-repository", test_empty_repository);
 	ADD("mid-merge", test_mid_merge);
 	ADD("detached", test_detached);

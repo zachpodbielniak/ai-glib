@@ -352,6 +352,45 @@ test_go_back(void)
 	drive_end();
 }
 
+/* Opening a session again lets go of its old snapshots. */
+static void
+test_old_snapshots(void)
+{
+	g_autofree gchar *count = NULL;
+	guint i;
+
+	drive_begin();
+	drive_git();
+	drive_start("a", NULL);
+	for (i = 1; i < 4; i++)
+	{
+		g_autofree gchar *asked = g_strdup_printf("question %u", i);
+		g_autofree gchar *says = g_strdup_printf("answer number %u", i);
+
+		g_free(drive_sh("echo %u >> a.txt", i));
+		drive_says(says);
+		drive_send("a", asked);
+		drive_see("a", says);
+		drive_gone("a", "^C to stop");
+		g_usleep(500000);
+	}
+	drive_quit("a");
+	count = drive_sh("git for-each-ref refs/ai-glib/checkpoints | wc -l");
+	g_assert_cmpint(atoi(count), >, 2);
+	drive_config("checkpoints: {keep: 2}\n");
+	drive_start("b", "--resume");
+	drive_see("b", "answer number 3");
+	for (i = 0; i < 200 && atoi(count) != 2; i++)
+	{
+		g_usleep(20000);
+		g_free(count);
+		count = drive_sh("git for-each-ref refs/ai-glib/checkpoints | wc -l");
+	}
+	g_assert_cmpint(atoi(count), ==, 2);
+	drive_quit("b");
+	drive_end();
+}
+
 /* The mouse: a block, a folded one, a path, the list, the wheel; dragging
  * goes on being a copy. */
 static void
@@ -553,6 +592,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/tui/turns/attach", test_attach);
 	g_test_add_func("/tui/turns/select", test_select);
 	g_test_add_func("/tui/turns/go-back", test_go_back);
+	g_test_add_func("/tui/turns/old-snapshots", test_old_snapshots);
 	g_test_add_func("/tui/turns/mouse", test_mouse);
 	g_test_add_func("/tui/turns/live-output", test_live_output);
 	g_test_add_func("/tui/turns/agents-have-places", test_agents_have_places);

@@ -47,6 +47,9 @@ done = ai_checkpoint_store_restore(store, plan, AI_CHECKPOINT_RESTORE_NONE, NULL
 | =ai_checkpoint_store_get_last_turn()= |  | Blocks |
 | =ai_checkpoint_store_list()= (=_async=) |  | Blocks |
 | =ai_checkpoint_store_plan_restore()= (=_async=) | =target= | Works out exactly what =ai_checkpoint_store_restore()= would do, and does none of it: show this before asking |
+| =ai_checkpoint_store_apply_config()= | =config= | Sets =max-count= and =max-age-days= from =checkpoints.keep= and =checkpoints.keep-days= |
+| =ai_checkpoint_store_tidy_async()= | =config= | The same and then prunes, on a worker: what a client does when a session is opened. Finish it with =ai_checkpoint_store_prune_finish()= |
+| =ai_checkpoint_store_plan_prune()= |  | What pruning would remove now |
 | =ai_checkpoint_store_prune()= (=_async=) |  | Removes the session's checkpoints past =AiCheckpointStore:max-count= and =AiCheckpointStore:max-age-days= |
 | =ai_checkpoint_store_restore()= (=_async=) | =plan=, =flags= | Takes a safety checkpoint of what is there, then puts the files back |
 
