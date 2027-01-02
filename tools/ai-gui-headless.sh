@@ -70,7 +70,7 @@ main () {
 	while IFS='=' read -r name _
 	do
 		case "${name}" in
-			*_API_KEY|*_BASE_URL|*_PATH|CLAUDE_*|ANTHROPIC_*|OLLAMA_*|TYPESAFE_*|LAYA_*|CODEX_*|GROK_*|AI_ACP_*|AI_GLIB_*|GOWL_*|TMUX*|INSIDE_EMACS)
+			*_API_KEY|*_BASE_URL|*_PATH|CLAUDE_*|ANTHROPIC_*|OLLAMA_*|TYPESAFE_*|LAYA_*|CODEX_*|GROK_*|JIRA_*|LINEAR_*|AI_LSP|AI_ACP_*|AI_GLIB_*|GOWL_*|TMUX*|INSIDE_EMACS)
 				[[ "${name}" == "LD_LIBRARY_PATH" ]] || unset_args+=(-u "${name}")
 				;;
 		esac

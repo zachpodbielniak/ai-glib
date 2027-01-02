@@ -111,7 +111,7 @@ Nothing else a turn does changes until you ask for it.
 - Checkpoints: a hidden snapshot of the worktree around each turn, and going back to one with a preview, a safety copy and an undo; the index, branches and stash are never touched.  =ai checkpoint=, =AiCheckpointStore=.
 - Diffs of a turn, the uncommitted changes, a branch or a commit, drawn unified or side by side with the changed words marked, and review comments that follow their lines.
 - Linked worktrees with ownership and a cleanup that never removes work, one for each agent if you like, and projects of several repositories.  =ai worktree=, =AiWorktrees=.
-- Commit, push, and pull or merge requests on GitHub, GitLab, Forgejo and Gitea, through their own programs.  A review, an approval and a merge are for the commit that was shown.  Issues in Jira Cloud and Linear.  None of it has run against a real service yet.
+- Commit, push, and pull or merge requests on GitHub, GitLab, Forgejo and Gitea, through their own programs.  A review, an approval and a merge are for the commit that was shown.  Issues in Jira Cloud and Linear: yours, searched, and linked to a session like those of a forge.  None of it has run against a real service yet.
 - =.ai-glib.yaml=: a repository's scripts, each run only once approved, and its defaults.
 - The dev servers a session started, and stopping one.
 

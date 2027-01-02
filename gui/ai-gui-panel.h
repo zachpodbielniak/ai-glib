@@ -74,6 +74,16 @@ ai_gui_window_close_panel(AiGuiWindow *self, GtkWidget *panel);
 void
 ai_gui_window_panel_changed(AiGuiWindow *self, GtkWidget *panel, const gchar *title);
 
+/* A new conversation in a worktree of its own, linked to @url and with
+ * @draft in its box; the branch is named after @title. */
+void
+ai_gui_window_work_in_worktree(
+	AiGuiWindow *self,
+	const gchar *title,
+	const gchar *url,
+	const gchar *draft
+);
+
 /* Text at the composer's cursor, and the keyboard with it. */
 void
 ai_gui_window_compose(AiGuiWindow *self, const gchar *text);

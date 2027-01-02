@@ -17,6 +17,7 @@
 
 #ifdef AI_TEST_GTK
 
+#include "ai-gui-composer.h"
 #include "ai-gui-hub.h"
 #include "ai-gui-panel-diff-view.h"
 #include "ai-gui-panel-kit.h"
@@ -25,6 +26,7 @@
 #include "ai-gui-style.h"
 
 #include "core/ai-interaction-private.h"
+#include "test-server.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -764,6 +766,86 @@ test_large_diff(void)
 	}
 }
 
+/* Jira's list: mine at first, then what is searched for, with its comments,
+ * and a beginning for work on one.  Without a tracker, how to have one. */
+static void
+test_trackers(void)
+{
+	static const gchar answer[] =
+		"{\"key\":\"FER-7\",\"fields\":{\"summary\":\"Relays lose the first message\",\"description\":\"Only after a *restart*.\","
+		"\"status\":{\"name\":\"In Progress\"},\"assignee\":{\"displayName\":\"Ada\"},\"labels\":[\"relay\"],"
+		"\"comment\":{\"comments\":[{\"author\":{\"displayName\":\"Grace\"},\"body\":\"Seen twice today\",\"created\":\"2026-12-30T08:00:00Z\"}]}},"
+		"\"issues\":[{\"key\":\"FER-7\",\"fields\":{\"summary\":\"Relays lose the first message\",\"status\":{\"name\":\"In Progress\"},"
+		"\"assignee\":{\"displayName\":\"Ada\"},\"labels\":[\"relay\"]}}]}";
+	TServer *jira;
+	Stage stage;
+	g_autofree gchar *asked = NULL;
+	g_autofree gchar *url = NULL;
+	g_auto(GStrv) links = NULL;
+	AiGuiComposer *composer = AI_GUI_COMPOSER(ai_gui_window_get_composer(window));
+
+	stage_open(&stage, "issues", NULL, 900, 640);
+	stage_wait(&stage, "Jira and Linear are not set up");
+	g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), "set up"));
+	stage_wait(&stage, "JIRA_API_TOKEN");
+	picture(stage.window, "issues-no-tracker.png");
+	stage_close(&stage);
+
+	jira = tserver_new();
+	tserver_set_response(jira, 200, answer);
+	g_setenv("JIRA_URL", jira->base_url, TRUE);
+	g_setenv("JIRA_EMAIL", "ada@example.org", TRUE);
+	g_setenv("JIRA_API_TOKEN", "not-a-secret", TRUE);
+	stage_open(&stage, "issues", NULL, 900, 640);
+	stage_wait(&stage, "Jira: yours");
+	stage_wait(&stage, "Relays lose the first message");
+	g_assert_nonnull(strstr(jira->last_query, "currentUser()"));
+	url = g_strdup_printf("%s/browse/FER-7", jira->base_url);
+	{
+		g_autofree gchar *id = g_strdup_printf("tracker %s", url);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+	}
+	stage_wait(&stage, "Seen twice today");
+	picture(stage.window, "issues-jira.png");
+
+	stage_key(&stage, "f");
+	ai_minibuffer_insert(minibuffer(), "lost message");
+	ai_minibuffer_handle_key(minibuffer(), "RET");
+	stage_wait(&stage, "lost message");
+	asked = g_strdup(jira->last_query);
+	g_assert_nonnull(strstr(asked, "text ~ \"lost message\""));
+
+	stage_wait(&stage, "Relays lose the first message");
+	{
+		g_autofree gchar *id = g_strdup_printf("tracker %s", url);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+	}
+	stage_key(&stage, "w");
+	choose("here");
+	if (ai_gui_session_get_work(session) != NULL)
+	{
+		links = ai_work_session_dup_links(ai_gui_session_get_work(session));
+		g_assert_true(g_strv_contains((const gchar * const *)links, url));
+		ai_work_session_remove_link(ai_gui_session_get_work(session), url);
+	}
+	{
+		g_autofree gchar *draft = ai_gui_composer_get_text(composer);
+
+		g_assert_nonnull(strstr(draft, "FER-7 Relays lose the first message"));
+		g_assert_nonnull(strstr(draft, url));
+		/* what others wrote is not put into the person's mouth */
+		g_assert_null(strstr(draft, "restart"));
+	}
+	ai_gui_composer_set_text(composer, "");
+	stage_close(&stage);
+	g_unsetenv("JIRA_URL");
+	g_unsetenv("JIRA_EMAIL");
+	g_unsetenv("JIRA_API_TOKEN");
+	tserver_free(jira);
+}
+
 static void
 test_agent_message(void)
 {
@@ -1187,6 +1269,7 @@ main(int argc, char **argv)
 	g_test_add_func("/gui/panels/script", test_script);
 	g_test_add_func("/gui/panels/large-diff", test_large_diff);
 	g_test_add_func("/gui/panels/agent-message", test_agent_message);
+	g_test_add_func("/gui/panels/trackers", test_trackers);
 	if (listing)
 		return g_test_run();
 	g_assert_true(gtk_init_check());

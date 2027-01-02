@@ -38,9 +38,9 @@ Every repository of the project with its branch, and its files in four parts: in
 [[file:screenshots/gui-panel-changes-light-narrow.png]]
 
 ** Pull requests and issues (=review-pr=, =issues=)
-One pull request with its description, checks, reviews and comments. =v= reviews it in the changes panel, =a= approves, =c= comments, =M= merges, =w= watches it: a check that fails or a new comment is then told. Each of these names the commit it is about. Issues are the linked ones and the open ones of the forge; =SPC= links one, and the description and comments of a linked issue are given to the model before each turn as somebody else's words.
+One pull request with its description, checks, reviews and comments. =v= reviews it in the changes panel, =a= approves, =c= comments, =M= merges, =w= watches it: a check that fails or a new comment is then told. Each of these names the commit it is about. Issues are the linked ones, the open ones of the forge, and yours of Jira and Linear; =f= searches the trackers. =SPC= links one, and the description and comments of a linked issue are given to the model before each turn as somebody else's words. =w= begins work on it: here, or in a new conversation with a worktree and a branch named after it. Without a tracker the panel says which variables it needs ([[file:configuration.org][environment]]).
 
-They use =gh=, =glab= or =tea= with the login those have; the panels never see a token.
+The forge is asked through =gh=, =glab= or =tea= with the login those have; the panels never see a token.
 
 [[file:screenshots/gui-panel-pr-open-dark-narrow.png]]
 

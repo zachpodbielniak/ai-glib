@@ -63,7 +63,7 @@
 | 28 worktree cleanup | done, when asked: nothing is removed by itself | =ai_worktrees_cleanup()=, =ai worktree clean= | =test-vcs-worktrees=, =/tui-page/worktrees/life= |
 | 29 generated text | done | =src/store/ai-text-generator.c= | =test-store-text=; mock provider |
 | 30 several repositories | partly: changes of all in one list; worktrees across them only in the library | =src/vcs/ai-repository-set.c= | =test-vcs-repositories= |
-| 31 Jira, Linear, Bitbucket | partly: ai-gui shows a linked Jira or Linear issue and has no list. Bitbucket is dropped: its issue tracker has gone | =src/vcs/ai-jira-tracker.c=, =ai-linear-tracker.c= | =test-vcs-issues=; loopback |
+| 31 Jira, Linear, Bitbucket | done; an issue of either can be linked. Bitbucket is dropped: its issue tracker has gone | =src/vcs/ai-jira-tracker.c=, =ai-linear-tracker.c=, =gui/ai-gui-panel-issues.c= | =test-vcs-issues=, =/gui/panels/trackers=; loopback |
 | 48 full diff view | partly: in ai-tui changed words inside a line are not marked | =src/vcs/ai-diff.c=; =diff= in both clients | =test-vcs-diff=, =test-tui-page-diff=, =/gui/panels/large-diff= |
 | 51 dev servers | done | =src/vcs/ai-dev-servers.c= | =test-vcs-dev-servers= |
 
@@ -135,7 +135,7 @@ Each once, with the real program. What was read from a protocol's documentation 
 
 ** Forges, trackers and automation
 1. =gh=, =glab= and =tea= with an account: open a draft, review it with comments, push to it meanwhile and see the review refused, approve, merge. =gh api -i= with =If-None-Match= for a watch.
-2. Jira and Linear: search, open.
+2. Jira and Linear: what is yours, search, link, open.
 3. =ai schedule units= with a real systemd user manager; a Stripe and a Slack delivery to =ai schedule run --webhooks=.
 4. =ai thread start -p claude-code= with something it must ask for, answered from ai-tui and from ai-gui.
 5. An MCP server by somebody else, over stdio and over HTTP, and an MCP App.

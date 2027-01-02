@@ -58,7 +58,7 @@ What a program prints when it fails may hold a token, so an error says what kind
 
 | Type | Key | Search | Settings |
 |------+-----+--------+----------|
-| =AiJiraTracker= | =PROJ-12= | JQL | =JIRA_URL=, =JIRA_EMAIL=, =JIRA_API_TOKEN= |
+| =AiJiraTracker= | =PROJ-12= | JQL, a key or words | =JIRA_URL=, =JIRA_EMAIL=, =JIRA_API_TOKEN= |
 | =AiLinearTracker= | =ENG-5= | words | =LINEAR_API_KEY=, =LINEAR_API_URL= |
 
 #+begin_src c
@@ -67,7 +67,8 @@ ai_issue_tracker_get_async(AI_ISSUE_TRACKER(jira), "PROJ-12", NULL, on_issue, ap
 #+end_src
 
 - *Bitbucket is not here.* Atlassian [[https://community.atlassian.com/forums/Bitbucket-articles/Announcing-sunset-of-Bitbucket-Issues-and-Wikis/ba-p/3193882][removed Bitbucket Cloud's issues and their API]] on 20 August 2026. A link to one is =NOT_SUPPORTED= with an error that says so, both as a key here and as linked work of a session.
-- *Jira* is asked through version 2 of its REST API, whose texts are strings. Version 3 has the same operations with every text as a document tree. JQL must be bounded: name a project, an assignee or the like, as =order by created= alone is refused.
+- *Jira* is asked through version 2 of its REST API, whose texts are strings. Version 3 has the same operations with every text as a document tree. JQL must be bounded: name a project, an assignee or the like, as =order by created= alone is refused. A query without an operator is words, and is asked for as =text ~ "..."=.
+- A search for =NULL= is for the open issues of whoever the credential belongs to.
 - *Linear*'s search is =searchIssues=, by text and meaning, thirty times a minute at most.
 - =ai_issue_dup_context()= is the issue as text for a model, marked as data and not as instructions, in the words linked work uses.
 - =set_state= takes the state's own name. One the issue cannot go to is an error that lists those it can.
@@ -80,6 +81,6 @@ The tests run stand-ins for =gh=, =glab= and =tea= that write down their argumen
 - GitLab: =docs.gitlab.com/api=, merging, approvals, notes, discussions and comparing.
 - Gitea and Forgejo: the API's source, for merging and reviews: how each commit is used, and that the merge style is accepted as =Do=.
 - Jira Cloud: Atlassian's OpenAPI description of version 2, which has all five calls and marks none of them deprecated. Its changelog announces no end of version 2.
-- Linear: the GraphQL schema in Linear's own SDK, for the search, =issue=, =commentCreate= and =issueUpdate=.
+- Linear: the GraphQL schema in Linear's own SDK, for the search, =issue=, =commentCreate= and =issueUpdate=. =assignedIssues= and the comparators of a filter are from =linear.app/developers=; the names of the finished states, =completed= and =canceled=, are not in what was read there.
 
 Gitea's commit statuses were not compared.
