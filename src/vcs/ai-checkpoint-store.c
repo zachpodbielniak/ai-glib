@@ -3083,9 +3083,9 @@ ai_checkpoint_store_prune_async(AiCheckpointStore *self, GCancellable *cancellab
  *
  * ai_checkpoint_store_apply_config() and then ai_checkpoint_store_prune() on
  * a worker: the one thing a client does when it opens a session, so that a
- * repository does not fill up with snapshots nobody will go back to. Finish
- * it with ai_checkpoint_store_prune_finish(), or not at all: outside a git
- * worktree there is nothing to remove and the error says so.
+ * repository does not fill up with snapshots nobody will go back to. Nobody
+ * has to wait for it: outside a git worktree there is nothing to remove and
+ * the error says so.
  *
  * Since: 0.32.0
  */
@@ -3097,6 +3097,22 @@ ai_checkpoint_store_tidy_async(AiCheckpointStore *self, AiConfig *config, GCance
 	g_return_if_fail(AI_IS_CONFIG(config));
 	ai_checkpoint_store_apply_config(self, config);
 	ai_checkpoint_store_prune_async(self, cancellable, callback, user_data);
+}
+
+/**
+ * ai_checkpoint_store_tidy_finish:
+ * @self: a store
+ * @result: the result
+ * @error: return location for an error
+ *
+ * Returns: how many were removed, or -1 with @error set
+ *
+ * Since: 0.32.0
+ */
+gint
+ai_checkpoint_store_tidy_finish(AiCheckpointStore *self, GAsyncResult *result, GError **error)
+{
+	return ai_checkpoint_store_prune_finish(self, result, error);
 }
 
 /**

@@ -28,7 +28,7 @@ Nothing else a turn does changes until you ask for it.
 
 - *A Claude Code login that is gone is =AI_ERROR_INVALID_API_KEY=*, streamed or not.  It was =AI_ERROR_CLI_EXECUTION=.  The message is the same.
 - *Claude Code, Grok Build, OpenCode, Antigravity and Cursor publish =AI_EVENT_STREAM_START=*, once, before anything else, as the others did.  Code that counts events or takes the first one for text sees one more.
-- *Prose has new style tags.*  Bold is =strong= and no longer =heading=, headings from the third level down are =subheading=, and =emphasis=, =strike=, =grid=, =rule= and =math= are new.  A program that maps tags by name needs a row for each; =grid= and =rule= need a fixed-width font.  Numbered lists keep their numbers.
+- *Prose has new style tags.*  Bold is =strong= and no longer =heading=, headings from the third level down are =subheading=, and =emphasis=, =strike=, =grid=, =rule= and =math= are new.  In a difference the words that changed are =added-word= and =removed-word=; the rest of the line is =added= and =removed= as before.  A program that maps tags by name needs a row for each; =grid= and =rule= need a fixed-width font.  Numbered lists keep their numbers.
 - *An ACP agent's plan is =AI_EVENT_PLAN_PROPOSED=*, and a plan block in the transcript.  It was a status line.
 - *New kinds to have a case for:* =AI_EVENT_TOOL_OUTPUT_DELTA=, =AI_EVENT_PLAN_PROPOSED=, =AI_VIEW_BLOCK_PLAN=, =AI_CONTENT_TYPE_DOCUMENT=, =AI_PROVIDER_PI=.
 - *A provider's name is not always an =AiProviderType=.*  =default_provider: copilot= is allowed, and =ai_provider_factory_resolve_defaults()= refuses it: use =ai_provider_factory_resolve_name()=, and store =ai_provider_factory_dup_name()= with a session.

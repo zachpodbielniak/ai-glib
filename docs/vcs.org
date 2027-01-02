@@ -111,9 +111,9 @@ An =AiDiff= is a =GListModel= of =AiDiffFile=. The list has names, renames, mode
 
 ** Drawing
 =ai_diff_render()= and =ai_diff_render_file()= draw unified or split into an =AiDiffRendering=:
-- =ai_diff_rendering_get_text()= is an =AiRenderedText=, with the style tags every frontend already maps. =ADDED= and =REMOVED= cover the changed lines.
+- =ai_diff_rendering_get_text()= is an =AiRenderedText=, with style tags: =ADDED= and =REMOVED= for the changed lines, =ADDED_WORD= and =REMOVED_WORD= for the words in them that changed.
 - =ai_diff_rendering_get_row()= says for each row what it is, and which line of which file. That is what a click, a cursor and a comment need.
-- =ai_diff_rendering_get_emphasis()= gives the changed words as ranges of that text, to draw stronger over the span.
+- =ai_diff_rendering_get_emphasis()= gives the same words as ranges, for a frontend that draws behind the text.
 
 Tabs are expanded, wrapped rows keep their line, and control characters and text direction marks are drawn as pictures: a file cannot drive the terminal.
 

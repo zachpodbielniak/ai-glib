@@ -26,18 +26,12 @@ const AiDiffLimits ai_diff_default_limits = { 3, FALSE, 8 * 1024 * 1024, 20000, 
 
 typedef struct
 {
-	guint start;
-	guint length;
-} Range;
-
-typedef struct
-{
 	AiDiffLineKind  kind;
 	guint           old_number;
 	guint           new_number;
 	gchar          *text;
 	gboolean        no_newline;
-	GArray         *emphasis;   /* Range, or NULL */
+	GArray         *emphasis;   /* AiDiffRange, or NULL */
 } Line;
 
 typedef struct
@@ -297,12 +291,12 @@ tokenize(const gchar *text, GHashTable *ids, guint *tokens, guint *offsets)
 static GArray *
 ranges_of(const gboolean *changed, const guint *offsets, guint n)
 {
-	GArray *ranges = g_array_new(FALSE, FALSE, sizeof(Range));
+	GArray *ranges = g_array_new(FALSE, FALSE, sizeof(AiDiffRange));
 	guint i;
 
 	for (i = 0; i < n; i++)
 	{
-		Range range;
+		AiDiffRange range;
 
 		if (!changed[i])
 			continue;
@@ -315,30 +309,34 @@ ranges_of(const gboolean *changed, const guint *offsets, guint n)
 	return ranges;
 }
 
-/* Marks the words that differ between a removed line and the one that
- * replaced it. Lines with little in common stay unmarked: marking nearly
- * everything says nothing. */
-static void
-emphasize_pair(Line *removed, Line *added)
+gboolean
+ai_diff_changed_words(const gchar *removed, const gchar *added, GArray **in_removed, GArray **in_added)
 {
 	g_autoptr(GHashTable) ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	guint a[MAX_TOKENS], b[MAX_TOKENS], a_at[MAX_TOKENS + 1], b_at[MAX_TOKENS + 1];
 	gboolean in_a[MAX_TOKENS] = { FALSE }, in_b[MAX_TOKENS] = { FALSE };
-	guint n = tokenize(removed->text, ids, a, a_at);
-	guint m = tokenize(added->text, ids, b, b_at);
+	guint n = tokenize(removed, ids, a, a_at);
+	guint m = tokenize(added, ids, b, b_at);
 	guint i, common = 0, total;
 
 	if (n == 0 || m == 0)
-		return;
+		return FALSE;
 	compare_ids(a, n, b, m, in_a, in_b);
 	total = MAX(a_at[n], b_at[m]);
 	for (i = 0; i < n; i++)
-		if (!in_a[i] && !g_ascii_isspace(removed->text[a_at[i]]))
+		if (!in_a[i] && !g_ascii_isspace(removed[a_at[i]]))
 			common += a_at[i + 1] - a_at[i];
 	if (common * 4 < total)
-		return;
-	removed->emphasis = ranges_of(in_a, a_at, n);
-	added->emphasis = ranges_of(in_b, b_at, m);
+		return FALSE;
+	*in_removed = ranges_of(in_a, a_at, n);
+	*in_added = ranges_of(in_b, b_at, m);
+	return TRUE;
+}
+
+static void
+emphasize_pair(Line *removed, Line *added)
+{
+	ai_diff_changed_words(removed->text, added->text, &removed->emphasis, &added->emphasis);
 }
 
 static void
@@ -1295,9 +1293,9 @@ ai_diff_file_get_emphasis(AiDiffFile *self, guint line, guint index_, guint *sta
 		return FALSE;
 	item = g_ptr_array_index(self->body->lines, line);
 	if (start != NULL)
-		*start = g_array_index(item->emphasis, Range, index_).start;
+		*start = g_array_index(item->emphasis, AiDiffRange, index_).start;
 	if (length != NULL)
-		*length = g_array_index(item->emphasis, Range, index_).length;
+		*length = g_array_index(item->emphasis, AiDiffRange, index_).length;
 	return TRUE;
 }
 

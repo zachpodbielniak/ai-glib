@@ -4118,7 +4118,7 @@ test_activity_motion(gconstpointer data)
 }
 
 #define PREVIEW_REPLY \
-	"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"edit\",\"name\":\"Edit\",\"input\":{\"file_path\":\"demo.c\",\"old_string\":\"static int answer(void) { return 1; }\",\"new_string\":\"static int answer(void) { return 2027; }\"}}]}}\n" \
+	"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"edit\",\"name\":\"Edit\",\"input\":{\"file_path\":\"demo.c\",\"old_string\":\"static int answer(void) { return 1 + 88; }\",\"new_string\":\"static int answer(void) { return 2027 + 88; }\"}}]}}\n" \
 	"{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"edit\",\"content\":[{\"type\":\"text\",\"text\":\"Applied\"}]}]}}\n" \
 	"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"build\",\"name\":\"Bash\",\"input\":{\"command\":\"make -j4\"}}]}}\n" \
 	"{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"build\",\"content\":\"build-line-0\\nbuild-line-1\\nbuild-line-2\\nbuild-line-3\\nbuild-line-4\\nbuild-line-5\\nbuild-line-6\"}]}}\n" \
@@ -4170,8 +4170,8 @@ test_inline_tool_previews(void)
 	g_autofree gchar *pane = NULL;
 
 	g_assert_cmpint(run->status, ==, 0);
-	g_assert_nonnull(strstr(run->stdout_data, "return 1;"));
-	g_assert_nonnull(strstr(run->stdout_data, "return 2027;"));
+	g_assert_nonnull(strstr(run->stdout_data, "return 1 + 88;"));
+	g_assert_nonnull(strstr(run->stdout_data, "return 2027 + 88;"));
 	g_assert_nonnull(strstr(run->stdout_data, "$ make -j4"));
 	g_assert_nonnull(strstr(run->stdout_data, "build-line-5"));
 	g_assert_null(strstr(run->stdout_data, "build-line-6"));
@@ -4188,7 +4188,8 @@ test_inline_tool_previews(void)
 	pane = tmux_run(capture);
 	g_assert_cmpint(foreground_at(pane, "return"), ==, 183); /* Mocha mauve */
 	g_assert_cmpint(foreground_at(pane, "answer"), ==, 111); /* Mocha blue */
-	g_assert_cmpint(foreground_at(pane, "2027"), ==, 216); /* Mocha peach */
+	g_assert_cmpint(foreground_at(pane, "88"), ==, 216); /* Mocha peach */
+	g_assert_cmpint(foreground_at(pane, "2027"), ==, 151); /* a changed word */
 	g_assert_cmpint(foreground_at(pane, "+     "), ==, 151); /* addition green */
 	g_assert_cmpint(foreground_at(pane, "-    1"), ==, 211); /* removal red */
 	g_test_message("Inline tool previews:\n%s", pane);

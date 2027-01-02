@@ -1294,7 +1294,7 @@ test_tidy(VcsFixture *f, gconstpointer data)
 
 	ai_checkpoint_store_tidy_async(store, config, NULL, vcs_wait_done, &wait);
 	result = vcs_wait_run(&wait);
-	g_assert_cmpint(ai_checkpoint_store_prune_finish(store, result, &error), ==, 4);
+	g_assert_cmpint(ai_checkpoint_store_tidy_finish(store, result, &error), ==, 4);
 	g_assert_no_error(error);
 	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/s1/"), ==, 4);
 	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/turns/s1/"), ==, 3);

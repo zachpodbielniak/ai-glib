@@ -66,6 +66,8 @@ tag_code(AiStyleTag tag)
 		case AI_STYLE_ERROR:
 		case AI_STYLE_TOOL_FAILED:    return "1;31";
 		case AI_STYLE_REMOVED:        return "31";
+		case AI_STYLE_REMOVED_WORD:   return "1;4;31";
+		case AI_STYLE_ADDED_WORD:     return "1;4;32";
 		case AI_STYLE_ADDED:
 		case AI_STYLE_TOOL_OK:
 		case AI_STYLE_TODO_DONE:

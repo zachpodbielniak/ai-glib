@@ -4,6 +4,7 @@
 #include <string.h>
 #include "view/ai-tool-preview.h"
 #include "core/ai-json-util.h"
+#include "vcs/ai-diff-private.h"
 
 #define PREVIEW_BYTES (65536)
 #define PREVIEW_LINES (256)
@@ -135,11 +136,13 @@ preview_lines(const gchar *raw, gboolean *clipped)
 /* Small language-aware lexer. Multiline comment/string state is independent
  * for the old and new sides; scanning hidden context keeps it accurate. */
 static void
-append_code(AiRenderedText *out, const gchar *text, const Language *language, CodeState *state)
+append_code(AiRenderedText *out, const gchar *text, const Language *language, CodeState *state,
+            GArray *words, AiStyleTag word_tag)
 {
 	const gchar *p = text;
 	guint flags = language != NULL ? language->flags : 0;
 	gsize emitted = 0;
+	guint next_word = 0;
 	gboolean clipped = FALSE;
 	while (*p)
 	{
@@ -213,15 +216,34 @@ append_code(AiRenderedText *out, const gchar *text, const Language *language, Co
 		{
 			const gchar *q;
 			g_autoptr(GString) piece = g_string_new(NULL);
+			AiStyleTag drawn = tag;
 			for (q = start; q < p; q = g_utf8_next_char(q))
 			{
+				guint at = (guint)(q - text);
+				const AiDiffRange *word = NULL;
+				AiStyleTag here;
 				gsize len = *q == '\t' ? 4 : (gsize)(g_utf8_next_char(q) - q);
+				while (words != NULL && next_word < words->len)
+				{
+					word = &g_array_index(words, AiDiffRange, next_word);
+					if (at < word->start + word->length) break;
+					word = NULL;
+					next_word++;
+				}
+				/* What changed matters more than what it is in the language. */
+				here = word != NULL && at >= word->start ? word_tag : tag;
+				if (here != drawn && piece->len > 0)
+				{
+					ai_rendered_text_append(out, piece->str, drawn);
+					g_string_truncate(piece, 0);
+				}
+				drawn = here;
 				if (emitted + len > LINE_BYTES) { clipped = TRUE; break; }
 				if (*q == '\t') g_string_append(piece, "    ");
 				else g_string_append_len(piece, q, len);
 				emitted += len;
 			}
-			ai_rendered_text_append(out, piece->str, tag);
+			ai_rendered_text_append(out, piece->str, drawn);
 		}
 	}
 	if (out != NULL && clipped)
@@ -232,7 +254,7 @@ append_code(AiRenderedText *out, const gchar *text, const Language *language, Co
  * green or red. The two numbers are relative to the supplied edit snippets. */
 static void
 diff_line(Preview *preview, gchar kind, guint old_no, guint new_no,
-          const gchar *text, const Language *language, CodeState *state, gboolean visible)
+          const gchar *text, const Language *language, CodeState *state, GArray *words, gboolean visible)
 {
 	AiRenderedText *out = visible && preview->shown < preview->limit ? preview->out : NULL;
 	if (out != NULL)
@@ -244,7 +266,35 @@ diff_line(Preview *preview, gchar kind, guint old_no, guint new_no,
 		preview->shown++;
 	}
 	else if (visible) preview->truncated = TRUE;
-	append_code(out, text, language, state);
+	append_code(out, text, language, state, words, kind == '+' ? AI_STYLE_ADDED_WORD : AI_STYLE_REMOVED_WORD);
+}
+
+static void
+unref_words(gpointer data)
+{
+	if (data != NULL) g_array_unref(data);
+}
+
+/* The changed words of each line, NULL where none are marked: the removed
+ * lines of a run go with the added ones right after it, in order. */
+static GPtrArray *
+pair_words(const gchar *kinds, const gchar *const *texts, guint n)
+{
+	GPtrArray *words = g_ptr_array_new_with_free_func(unref_words);
+	guint i = 0;
+	g_ptr_array_set_size(words, (gint)n);
+	while (i < n)
+	{
+		guint removed = i, added, k;
+		while (i < n && kinds[i] == '-') i++;
+		added = i;
+		while (i < n && kinds[i] == '+') i++;
+		for (k = 0; removed + k < added && added + k < i; k++)
+			ai_diff_changed_words(texts[removed + k], texts[added + k],
+				(GArray **)&g_ptr_array_index(words, removed + k), (GArray **)&g_ptr_array_index(words, added + k));
+		if (i == removed) i++;
+	}
+	return words;
 }
 
 /* Bounded LCS produces actual line changes, preserving short context around
@@ -260,6 +310,9 @@ append_diff(Preview *preview, const gchar *old_text, const gchar *new_text, cons
 	CodeState old_state = { 0 }, new_state = { 0 };
 	const Language *language = language_for(path);
 	gboolean changed = FALSE, skipped = FALSE;
+	g_autoptr(GString) kinds = g_string_new(NULL);
+	g_autoptr(GPtrArray) texts = g_ptr_array_new();
+	g_autoptr(GPtrArray) words = NULL;
 
 	for (i = n; i > 0; i--)
 		for (j = m; j > 0; j--)
@@ -273,7 +326,10 @@ append_diff(Preview *preview, const gchar *old_text, const gchar *new_text, cons
 		else if (i < n && (j == m || lcs[(i + 1) * (m + 1) + j] >= lcs[i * (m + 1) + j + 1])) { line.kind = '-'; i++; changed = TRUE; }
 		else { line.kind = '+'; j++; changed = TRUE; }
 		g_array_append_val(diff, line);
+		g_string_append_c(kinds, line.kind);
+		g_ptr_array_add(texts, line.kind == '+' ? new_lines[line.new_index] : old_lines[line.old_index]);
 	}
+	words = pair_words(kinds->str, (const gchar *const *)texts->pdata, diff->len);
 	ai_rendered_text_append(preview->out, old_text == NULL
 		? "\n    @@ written content; previous content unavailable @@"
 		: "\n    @@ edit region; relative old/new lines @@", AI_STYLE_DIM);
@@ -291,8 +347,8 @@ append_diff(Preview *preview, const gchar *old_text, const gchar *new_text, cons
 		diff_line(preview, line->kind, line->kind == '+' ? 0 : line->old_index + 1,
 			line->kind == '-' ? 0 : line->new_index + 1,
 			line->kind == '+' ? new_lines[line->new_index] : old_lines[line->old_index], language,
-			line->kind == '+' ? &new_state : &old_state, visible);
-		if (line->kind == ' ') append_code(NULL, new_lines[line->new_index], language, &new_state);
+			line->kind == '+' ? &new_state : &old_state, g_ptr_array_index(words, i), visible);
+		if (line->kind == ' ') append_code(NULL, new_lines[line->new_index], language, &new_state, NULL, AI_STYLE_DEFAULT);
 		if (preview->truncated && preview->shown >= preview->limit) break;
 	}
 	if (old_text != NULL && new_text != NULL &&
@@ -310,7 +366,17 @@ append_patch(Preview *preview, const gchar *patch, const gchar *path)
 	g_auto(GStrv) lines = preview_lines(patch, &preview->truncated);
 	const Language *language = language_for(path);
 	CodeState old_state = { 0 }, new_state = { 0 };
+	g_autoptr(GString) kinds = g_string_new(NULL);
+	g_autoptr(GPtrArray) texts = g_ptr_array_new();
+	g_autoptr(GPtrArray) words = NULL;
 	guint i;
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		gboolean header = g_str_has_prefix(lines[i], "--- ") || g_str_has_prefix(lines[i], "+++ ");
+		g_string_append_c(kinds, header || (lines[i][0] != '+' && lines[i][0] != '-') ? ' ' : lines[i][0]);
+		g_ptr_array_add(texts, lines[i][0] != '\0' ? lines[i] + 1 : lines[i]);
+	}
+	words = pair_words(kinds->str, (const gchar *const *)texts->pdata, i);
 	for (i = 0; lines[i] != NULL; i++)
 	{
 		const gchar *line = lines[i];
@@ -325,7 +391,7 @@ append_patch(Preview *preview, const gchar *patch, const gchar *path)
 			ai_rendered_text_append(preview->out, "\n    ", AI_STYLE_DEFAULT);
 			{
 				CodeState state = { 0 };
-				append_code(preview->out, line, NULL, &state);
+				append_code(preview->out, line, NULL, &state, NULL, AI_STYLE_DEFAULT);
 			}
 			preview->shown++;
 			memset(&old_state, 0, sizeof old_state);
@@ -333,8 +399,9 @@ append_patch(Preview *preview, const gchar *patch, const gchar *path)
 		}
 		else if (*line == '+' || *line == '-' || *line == ' ')
 		{
-			diff_line(preview, *line, 0, 0, line + 1, language, *line == '+' ? &new_state : &old_state, TRUE);
-			if (*line == ' ') append_code(NULL, line + 1, language, &new_state);
+			diff_line(preview, *line, 0, 0, line + 1, language, *line == '+' ? &new_state : &old_state,
+				g_ptr_array_index(words, i), TRUE);
+			if (*line == ' ') append_code(NULL, line + 1, language, &new_state, NULL, AI_STYLE_DEFAULT);
 		}
 	}
 }
@@ -376,7 +443,7 @@ _ai_tool_preview_append_live(AiToolCall *call, AiRenderedText *out, gboolean exp
 	for (i = n > limit ? n - limit : 0; i < n; i++)
 	{
 		ai_rendered_text_append(out, "\n      | ", AI_STYLE_DIM);
-		append_code(out, lines[i], NULL, &code);
+		append_code(out, lines[i], NULL, &code, NULL, AI_STYLE_DEFAULT);
 	}
 }
 
@@ -404,7 +471,7 @@ _ai_tool_preview_append(AiToolCall *call, AiRenderedText *out, gboolean expanded
 		for (i = 0; commands[i] != NULL && i < 6; i++)
 		{
 			ai_rendered_text_append(out, i == 0 ? "\n    $ " : "\n      ", AI_STYLE_TOOL_TARGET);
-			append_code(out, commands[i], language_for("command.sh"), &code);
+			append_code(out, commands[i], language_for("command.sh"), &code, NULL, AI_STYLE_DEFAULT);
 		}
 		if (g_strv_length(commands) > 6) preview.truncated = TRUE;
 		if (ai_tool_call_get_live_output(call) != NULL)
@@ -417,7 +484,7 @@ _ai_tool_preview_append(AiToolCall *call, AiRenderedText *out, gboolean expanded
 		for (i = 0; output[i] != NULL && i < (expanded ? 64 : 6); i++)
 		{
 			ai_rendered_text_append(out, "\n      | ", AI_STYLE_DIM);
-			append_code(out, output[i], NULL, &code);
+			append_code(out, output[i], NULL, &code, NULL, AI_STYLE_DEFAULT);
 		}
 		if (output[i] != NULL) preview.truncated = TRUE;
 		if (i == 0) ai_rendered_text_append(out, state == AI_TOOL_CALL_DENIED ? "\n      (denied)" :
@@ -459,7 +526,7 @@ _ai_tool_preview_append(AiToolCall *call, AiRenderedText *out, gboolean expanded
 				CodeState code = { 0 };
 				g_auto(GStrv) names = preview_lines(file, &preview.truncated);
 				ai_rendered_text_append(out, "\n    File: ", AI_STYLE_TOOL_TARGET);
-				if (names[0] != NULL) append_code(out, names[0], NULL, &code);
+				if (names[0] != NULL) append_code(out, names[0], NULL, &code, NULL, AI_STYLE_DEFAULT);
 				patch = ai_json_get_string(change, "diff", NULL);
 				if (patch != NULL)
 				{
@@ -487,7 +554,7 @@ _ai_tool_preview_append(AiToolCall *call, AiRenderedText *out, gboolean expanded
 			if (lines[0] != NULL)
 			{
 				ai_rendered_text_append(out, "\n    Error: ", AI_STYLE_TOOL_FAILED);
-				append_code(out, lines[0], NULL, &code);
+				append_code(out, lines[0], NULL, &code, NULL, AI_STYLE_DEFAULT);
 			}
 		}
 	}
