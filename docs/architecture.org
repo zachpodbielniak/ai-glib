@@ -10,85 +10,54 @@ ai-glib is built on GLib/GObject principles, providing:
 - Memory management via g_autoptr and g_steal_pointer
 
 ** Directory Structure
-#+begin_example
-ai-glib/
-  src/
-    ai-glib.h          # Main umbrella header
-    ai-types.h         # Forward type declarations
-    core/              # Core infrastructure
-      ai-error.h/.c    # Error domain and codes
-      ai-enums.h/.c    # Enumerations
-      ai-config.h/.c   # Configuration management
-      ai-provider.h/.c # Provider interface
-      ai-streamable.h/.c # Streaming interface
-      ai-client.h/.c   # Base client class
-    model/             # Data model classes
-      ai-usage.h/.c    # Token usage (boxed type)
-      ai-content-block.h/.c # Base content block
-      ai-text-content.h/.c  # Text content
-      ai-tool.h/.c     # Tool definition
-      ai-tool-use.h/.c # Tool use request
-      ai-tool-result.h/.c # Tool result
-      ai-message.h/.c  # Conversation message
-      ai-response.h/.c # API response
-    providers/         # Provider implementations
-      ai-claude-client.h/.c  # Anthropic Claude
-      ai-openai-client.h/.c  # OpenAI
-      ai-grok-client.h/.c    # xAI Grok
-      ai-gemini-client.h/.c  # Google Gemini
-      ai-ollama-client.h/.c  # Ollama (local)
-      ai-claude-code-client.h/.c  # Claude Code CLI
-      ai-opencode-client.h/.c     # OpenCode CLI
-      ai-grok-build-client.h/.c   # Grok Build CLI
-      ai-antigravity-client.h/.c  # Antigravity (agy) CLI
-      ai-cursor-client.h/.c       # Cursor Agent CLI
-    convenience/       # High-level convenience wrappers
-      ai-simple.h/.c   # Simple LLM interface (3 lines of C)
-  tests/               # Unit tests
-  examples/            # Example programs
-  docs/                # Documentation
-  deps/                # Bundled dependencies
-    yaml-glib/         # YAML parser (built as static lib)
-#+end_example
+| Directory | What is in it |
+|---+---|
+| =src/core/= | Configuration, errors, events, the base classes of the HTTP and CLI clients, and what every layer shares: interactions and access modes, steering, recordings and traces, health, models, secrets, themes |
+| =src/model/= | Messages, content blocks, responses, tools, requests and jobs |
+| =src/providers/= | One client for each service or program |
+| =src/convenience/= | =AiSimple=, the provider factory, =AiToolExecutor=, web search |
+| =src/agent/= | Background agents: the brigade, workers (here and over ssh), records, groups |
+| =src/mcp/= | MCP servers as tools, MCP Apps, and ai-glib as a server |
+| =src/view/= | The transcript, prose as blocks, and =AiConversation=, which drives a turn |
+| =src/harness/= | Commands, skills and agents on disk, mentions, completion, loops, usage limits, work sessions |
+| =src/keys/= | Key sequences, the minibuffer and named actions; knows nothing of providers |
+| =src/vcs/= | Checkpoints, diffs, worktrees, forges, issue trackers |
+| =src/store/= | Threads on disk, search, usage and prices, small texts |
+| =src/automation/= | Schedules, headless threads, pull request watches, webhooks, notifications |
+| =src/bench/=, =src/voice/= | Benchmarks; live voice |
+| =bin/=, =tui/=, =gui/= | =ai=, =ai-tui=, =ai-gui=, =ai-call= |
+| =deps/= | yaml-glib and mcp-glib (submodules), webrtc-vad (vendored) |
+
+The order is roughly from the bottom up; it is one library, and =src/view/= and =src/harness/= use each other. Nothing under =src/= includes a toolkit. =<ai-glib.h>= is the one header a program includes; a header named =-private.h= or =-internal.h= is not installed.
 
 ** Type Hierarchy
+The clients; every other type is in the [[file:api-reference/index.org][API reference]].
+
 #+begin_example
 GObject
-  AiConfig         (final)
-  AiSimple         (final) — convenience wrapper
-  AiTool           (final)
-  AiMessage        (final)
-  AiResponse       (final)
-  AiContentBlock   (derivable)
-    AiTextContent  (final)
-    AiToolUse      (final)
-    AiToolResult   (final)
-  AiClient         (derivable; the concrete subclasses implement the interfaces)
-    AiClaudeClient (final, AiProvider, AiStreamable)
-    AiOpenAIClient (final, AiProvider, AiStreamable, AiImageGenerator)
-    AiGrokClient   (final, AiProvider, AiStreamable, AiImageGenerator)
-    AiGeminiClient (final, AiProvider, AiStreamable, AiImageGenerator)
-    AiOllamaClient (final, AiProvider, AiStreamable)
-  AiCliClient      (derivable; subclasses implement the interfaces)
-    AiClaudeCodeClient (final)
-    AiClaudeTmuxClient (final)
-    AiOpenCodeClient   (final)
-    AiGrokBuildClient  (final)
-
-GBoxed
-  AiUsage
-  AiImage
-  AiImageRequest
-  AiGeneratedImage
-  AiImageResponse
-  AiImageModelInfo
-
-GInterface
-  AiProvider
-  AiStreamable
-  AiImageGenerator
-  AiSearchProvider
+  AiClient                        HTTP
+    AiClaudeClient
+    AiOpenAIClient                also AiImageGenerator, AiEmbedder
+      AiOpenAICompatibleClient
+    AiGeminiClient                also AiImageGenerator
+    AiGrokClient                  also AiImageGenerator, AiVideoGenerator
+    AiOllamaClient                also AiEmbedder, AiDecider
+  AiCliClient                     a program on this machine
+    AiClaudeCodeClient
+    AiClaudeTmuxClient            not AiStreamable: it reads a transcript
+    AiCodexCliClient
+    AiOpenCodeClient
+    AiGrokBuildClient             also AiImageGenerator, AiVideoGenerator
+    AiAntigravityClient           also AiImageGenerator
+    AiCursorClient
+    AiPiClient
+    AiAcpClient                   any agent of the Agent Client Protocol
+  AiTypesafeClient, AiLayaClient  AiDecider, no chat
+  AiHiggsfieldClient, AiComfyuiClient, AiMeshyClient,
+  AiPixellabClient, AiAcestepClient   AiMediaGenerator, no chat
 #+end_example
+
+Both base classes implement =AiEventSource= (what happens in a turn) and =AiSteerable= (words into a running one); every chat client adds =AiProvider= and =AiStreamable=. =AiCliClient= also has =AiInteractive= (asking a person) and =AiToolEndpointConsumer= (MCP tools of the host).
 
 ** Interfaces
 *** AiProvider
@@ -192,19 +161,17 @@ The reason is that =json_object_has_member()= answers "is the key present", whic
 
 There is a second, quieter half. =json_object_get_string_member_with_default()= guards the /node/ type and not the /value/ type, so a member holding a number returns =NULL= --- not the default, and with nothing logged. A caller that wrote =x[0] != '\0'= after one of those crashes on a badly typed field on every build, and two of the CLI parsers did exactly that on the session id. That is why the accessor set is shared rather than per file: half of this defect logs nothing at all, so it is found by the site that happens to dereference and not by the site that has it.
 
-The set is used by every provider, HTTP and CLI, by =core/ai-http-error.c=, by =model/ai-message.c= and =model/ai-tool-use.c=, by the Bing and Brave search providers, and by =convenience/ai-tool-executor.c=. It lives in =core/= for the second of those: a base-layer file reaching into a provider header for an accessor is the wrong way round. Seven private copies of it existed before --- one per CLI provider, plus =ai_http_error__string_member()= and =executor_json_string()= --- and they had already drifted over which numeric types count as a number.
+The set is used by every provider, HTTP and CLI, by =core/ai-http-error.c=, by =model/ai-message.c= and =model/ai-tool-use.c=, by the Bing and Brave search providers, and by =convenience/ai-tool-executor.c=. It lives in =core/= for the second of those: a base-layer file reaching into a provider header for an accessor is the wrong way round. Seven private copies of it existed before, and they had already drifted over which numeric types count as a number.
 
 Nothing here needs a hostile server. =ai_config_set_base_url()= points a provider at anything, and a proxy, a gateway or the next version of an API is enough to change a shape.
 
 Three standing checks, each one table of malformed documents with criticals fatal, so a missing type check at any site fails at the table rather than at whichever one somebody happened to look at:
 
 - =tests/test-http-malformed.c= --- the five HTTP providers, chat and streaming.
-- =tests/test-cli-malformed.c= --- the five CLI providers' =parse_json_output= and =parse_stream_events=, the tmux client's JSONL transcript reader and its two poll predicates, and one really spawned CLI on both the streaming and the chat path.
+- =tests/test-cli-malformed.c= --- the CLI providers' =parse_json_output= and =parse_stream_events=, the tmux client's JSONL transcript reader and its two poll predicates, and one really spawned CLI on both the streaming and the chat path.
 - =tests/test-model-malformed.c= --- =ai_message_new_from_json()= and the four =ai_tool_use_get_input_*()=, which read a tool call's arguments and are therefore reading whatever the model wrote.
 
 =tests/test-search-providers.c= carries the same table for Bing and Brave.
-
-Five CLI providers still carry private copies of the same idea (=cc_*=, =oc_*=, =grok_*=, =agy_*=, =cursor_*=), and the copies have already drifted over which numeric types count as a number. Folding them onto this header is worth doing and has not been done.
 
 *** Provider switching and the context boundary
 =AiConversation= can replace its provider between turns without replacing
@@ -218,8 +185,9 @@ That boundary is architectural, not cosmetic. Provider-neutral completed
 messages move; provider-owned sessions do not. An HTTP target serializes the
 same content blocks into its wire format. A CLI target receives a labelled
 text projection of them and starts a fresh native session, with its
-=session-id= and =continue-session= cleared. No provider's JSONL or session
-database is imported.
+=session-id= and =continue-session= cleared. What the outgoing CLI did by
+itself is read from its own record of the session and goes along as text in
+the system prompt; see [[file:native-session.org][Native session import]].
 
 The working directory and tool endpoint are applied to the candidate before
 the switch commits. Endpoint incompatibility leaves the old provider in
@@ -301,7 +269,7 @@ worth knowing about.
                                              ncurses attr_t          Emacs text properties
 #+end_example
 
-*Events* (=src/core/ai-event*.{h,c}=) normalise nine wire formats into one
+*Events* (=src/core/ai-event*.{h,c}=) normalise every wire format into one
 vocabulary. A provider translates its own output once; nothing downstream
 learns what Anthropic SSE or opencode's =={type,part}== envelope looks like.
 
@@ -311,8 +279,8 @@ into text plus styled spans. It decides that five tool calls read as
 is.
 
 A frontend supplies exactly two things: a map from style role to appearance,
-and a way to put characters somewhere. =bin/ai-tui.c= does it with ncurses
-in about six hundred lines; =examples/transcript-render.c= does it with ANSI
+and a way to put characters somewhere. =bin/ai-tui.c= does it with ncurses;
+=examples/transcript-render.c= does it with ANSI
 escapes in a hundred. An Emacs frontend replaces that one file and shares
 the rest.
 
@@ -343,3 +311,39 @@ The search-path table in =ai-resource-registry.c= is the registration
 point, the same pattern =AiToolStyle= and =AiImageModelInfo= use.
 
 See [[file:harness.org][The harness layer]].
+
+* A turn that asks
+Three things can happen in the middle of a turn besides text, and each has one path through the library whatever the provider is:
+
+#+begin_example
+  engine ──▶ parser ──▶ AiEvent ──────────────▶ AiConversation ──▶ AiTranscript
+                   └──▶ AiInteraction ─ ask ──▶ a person ─ answer ──▶ engine
+  words of a person ──▶ AiSteerable ──────────▶ engine
+#+end_example
+
+- A permission, a question, a plan or a form is an =AiInteraction=, published on =AiInteractive::interaction=. Without a handler the engine is told not to ask. See [[file:interactions.org][Interactions]].
+- How much is asked is =access-mode=: one vocabulary, and a table in each class that says what its program enforces.
+- What fills the context, making room in it and going back to a turn are =AiConversation='s, in =ai-conversation-history.c=. See [[file:context.org][The context window]].
+
+* Keys (=src/keys/=)
+One table of actions (=ai-action-table.c=) has the name, the words, the slash command and the keys of each thing a client can do, in every profile. =AiKeymap= turns keys into actions, =AiActions= runs them, and =AiMinibuffer= asks for what an action needs. A client names the keys its toolkit gives it, registers handlers and draws; it has no list of its own. See [[file:keys.org][Keys and the minibuffer]].
+
+* Version control (=src/vcs/=)
+#+begin_example
+  AiCheckpointStore   AiDiffSource ──▶ AiDiff ──▶ AiDiffRendering
+         │                                └────▶ AiReview ──▶ a prompt, or AiForge
+  AiWorktrees ──▶ AiWorktreeIsolation ──▶ AiBrigade
+#+end_example
+
+Everything runs git through one function that fixes the environment, the hooks and the output, and nothing writes the user's index. Functions block and have an =_async= form. See [[file:vcs.org][Version control]].
+
+* The store and automation (=src/store/=, =src/automation/=)
+A conversation on disk is an =AiThread= in the =AiThreadStore=. ai-tui, ai-gui and =ai thread= read and write the same ones; a save merges what two programs wrote. =AiThreadIndex= searches them, and =AiUsageLedger= has what they cost.
+
+A schedule, a webhook or =ai thread start= runs a thread without a window: a process of its own holds the thread's claim, works through its inbox and stops when it is done or needs a person. What it asks is kept in the thread and can be answered from anywhere. See [[file:store.org][The store]], [[file:threads.org][Headless threads]] and [[file:automation.org][Automation]].
+
+* MCP (=src/mcp/=)
+=AiMcpTools= runs the configured servers on an I/O thread of its own and registers their tools on an =AiToolExecutor=, so an HTTP provider has the servers a CLI has. =AiMcpHost= is the other direction: ai-glib's tools for a CLI. See [[file:mcp.org][MCP]].
+
+* Recording and replay
+Hooks in the send paths of both base classes feed =AiWireLog= (what was exchanged, redacted) and =AiTrace= (how long it took, without content). The same recordings, played back through the real provider classes, are the tests in =tests/replay/=. See [[file:tracing.org][Recording and tracing]] and [[file:testing.org][Testing]].

@@ -81,9 +81,19 @@ static const struct
 	{ "Review", "What will be written to your configuration." }
 };
 
+/**
+ * AiSetupChoice:
+ *
+ * One thing to choose in a step.
+ */
 G_DEFINE_BOXED_TYPE(AiSetupChoice, ai_setup_choice, ai_setup_choice_ref,
                     ai_setup_choice_unref)
 
+/**
+ * AiSetupPlan:
+ *
+ * The steps and rules of a first run, and saving the answers.
+ */
 G_DEFINE_TYPE(AiSetupPlan, ai_setup_plan, G_TYPE_OBJECT)
 
 enum

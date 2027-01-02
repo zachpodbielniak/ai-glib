@@ -1,0 +1,44 @@
+#+title: Notes: guipanels
+#+description: The panels of ai-gui: what the window has to know, rules, changelog lines, limits
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* For guishell
+- =ai_gui_panels_register()= registers the actions with an argument (=diff-branch=, =open-file=, =work-on-issue= and others) after the window's own. It runs =switch-provider= and =work-on-issue= as actions of the window.
+- The terminal's widget carries the object data =ai-gui-typing=. =ai_gui_keys_is_typing()= knows text views and editables only, so single-key bindings of the vim profile would be taken from a shell: it should ask for that data as well.
+- On the window: =ai-file-drafts= (unsaved text by path), =ai-shown-request= (the pull request the diff panel was opened from), =ai-gui-watches=. On a session: =ai-dev-servers=, =ai-script-runs=. =ai-mcp-tools= on a session is used when =ai_gui_session_get_mcp()= has none.
+- Closing the window with unsaved files does not ask. =ai-file-drafts= not being empty is the thing to ask about.
+- A session that is not open is shown as "Opening the conversation"; the panel reads when =notify::open= says so.
+- Small fixes in files that are guishell's: =ai_gui_window_toast()= passed NULL to =adw_toast_new()=, which is a critical; =ai_gui_keys= wrote an accent outside sRGB as a seven-digit colour, and the minibuffer lost its text.
+- =gui/ai-gui-agents.c= and =gui/ai-gui-loops.c= are dialogs that =gui/ai-gui-commands.c= still presents. The panels replace both; once the commands run the actions =agents= and =loops= they can go.
+
+* Rules for AGENTS.md
+- *A panel is made with the kit* (=gui/ai-gui-panel-kit.h=). Work goes through =ai_gui_kit_load()=, =_load_detail()= or =_act()=, which run it in a thread and drop a result whose panel or question is gone. No panel calls a blocking function of the library itself.
+- *An act says why it cannot be done.* =why_not= gives NULL for yes, an empty string to hide it, or the sentence.
+- *What was shown is what is acted on.* A review and a diff of a pull request take the =AiForgeRequest= that was on screen; an answer takes the =AiInteraction= that was shown. Never fetch it again in the worker.
+- *A confirm shows* =ai_visible_text()= *and begins with Cancel.*
+- *Candidates with an answer are* =AI_CANDIDATE_ACTION=. =AI_CANDIDATE_PROMPT_ACTION= runs the minibuffer's own hook and never finishes the prompt.
+- *Style classes of the panels begin with* =aip-=.
+- *A name from a file, a forge or a model is text.* =ai_gui_plain_line()= for one line; no markup is built from it.
+- *A document is written against what was read* (=ai_gui_document_write()=): a digest decides, a link is not followed, a file outside is refused also when forced.
+
+* Changelog lines
+- ai-gui has panels at the right of the conversation: changes with comments and reviews, files with an editor, repository, pull requests, issues, checkpoints, worktrees, agents, comparison, terminal, project scripts, dev servers, usage with charts, context, schedules, threads, loops, MCP servers, remembered approvals and providers.
+- Optional build dependencies: vte-2.91-gtk4 and gtksourceview-5.
+
+* What was checked
+- =tests/test-ai-gui-panel-model.c= (11 cases) and =tests/test-ai-gui-panels.c= (every panel closed while it loads, a forge that stalls, confirms, a refused review that keeps its comments, commit, checkpoint and undo, a save conflict, a script, 20,000 added lines, a message to an agent). Both under ASAN: no error, and no leak from =gui/= of the panels; what remains is fontconfig's, Mesa's and one 48-byte block of the composer.
+- Against stand-ins for gh only. glab and tea are reached through AiForge and were not looked at on screen. No real forge, account or model was used.
+
+* Not done
+- Discarding a change of a file, staging a hunk, marking several files at once.
+- Answering a review thread in place; GitLab's threads are shown as comments.
+- Jira and Linear have no list here; a linked issue of theirs works. The terminal client searches them.
+- The chart is drawn for days only; there is no zoom.
+- The tree looks at the folder every five seconds instead of watching it.
+- Unsaved text outlives the panel and not the program.
+- A thread's question about a secret is refused with the command that answers it, because the minibuffer shows and remembers what is typed.
+- The tests have no case for answering a headless thread, a schedule's switches, keeping one of a comparison, or an MCP answer; those were looked at in pictures and their library calls have tests.

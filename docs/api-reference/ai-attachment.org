@@ -1,0 +1,60 @@
+* AiAttachment and AiDocumentContent
+A file or a long paste beside a message, and how the provider in use is given it: as a picture, a document, text, or the path of a copy. See [[file:../attachments.org][Attachments]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiAttachment= | One file or paste, recognised by its contents |
+| =AiAttachmentStore= | Copies for agents that open files, and everything between attachments and a message |
+| =AiDocumentContent= | A document inside a message |
+
+** Example
+#+begin_src c
+g_autoptr(AiAttachment) attachment = NULL;
+g_autoptr(AiContentBlock) block = NULL;
+g_autoptr(AiMessage) message = ai_message_new_user("What does this say?");
+g_autoptr(GError) error = NULL;
+
+attachment = ai_attachment_load("/tmp/report.pdf", &error);   /* on a worker, or _async */
+if (attachment == NULL)
+	return;
+block = ai_attachment_to_content(attachment, ai_attachment_choose(attachment, provider));
+if (block != NULL)   /* NULL: this provider is given the file's path; see AiAttachmentStore */
+	ai_message_add_content_block(message, (AiContentBlock *)g_steal_pointer(&block));
+#+end_src
+
+** AiAttachment
+- Properties: =media-type= (read), =name= (read), =path= (read), =size= (read)
+- Read with =ai_attachment_get_bytes()=, =ai_attachment_get_kind()=, =ai_attachment_get_media_type()=, =ai_attachment_get_name()=, =ai_attachment_get_path()=, =ai_attachment_get_size()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_attachment_new_from_bytes()= | =bytes=, =name= | a new =AiAttachment= |
+| =ai_attachment_new_from_text()= | =text=, =name= | A paste as an attachment |
+| =ai_attachment_load()= (=_async=) | =path= | Reads a file to attach |
+| =ai_attachment_choose()= | =provider= | How =provider= should be given this attachment |
+| =ai_attachment_dup_description()= |  | What to show beside a message: "report.pdf, 1.2 MB" |
+| =ai_attachment_dup_reference()= | =path= | The line that says where an attachment is: its name, what it is, how large, and the path |
+| =ai_attachment_to_content()= | =delivery= | The attachment as a block of a message |
+
+** AiAttachmentStore
+- Read with =ai_attachment_store_get_directory()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_attachment_store_new()= | =directory= | The folder attachments are copied to when a model is to open them |
+| =ai_attachment_store_clean()= | =max_age_days=, =max_bytes= | Removes copies that are too old, and then the oldest of the rest until what is left fits |
+| =ai_attachment_store_prepare_async()= | =attachments=, =provider=, =working_directory= | Everything between a list of attachments and a message: decides for each how it is sent, makes the blocks, saves the copies on a worker thread, and removes old ones |
+| =ai_attachment_store_save()= | =attachment=, =working_directory= | Makes sure there is a file the agent can open, and says where |
+
+** AiDocumentContent
+- Read with =ai_document_content_get_bytes()=, =ai_document_content_get_media_type()=, =ai_document_content_get_name()=, =ai_document_content_is_text()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_document_content_new()= | =bytes=, =media_type=, =name= | A document inside a message, for the models that read them |
+| =ai_document_content_dup_text()= |  | A text document as part of a message: the contents between two lines that say where it begins and ends and what it is called |
+| =ai_document_content_to_gemini_part()= |  | The block as a part of a Gemini =generateContent= message: =inlineData= for a PDF, =text= for text |
+| =ai_document_content_to_openai_part()= |  | The block as a content part of an OpenAI Chat Completions message: a =file= part for a PDF, a =text= part for text |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

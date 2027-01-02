@@ -233,7 +233,7 @@ ollama pull llama3.2:q4    # Quantized
 - *No API Key*: Runs locally, completely private
 
 ** Tool Calling
-Ollama's =/api/chat= endpoint accepts the OpenAI-compatible =tools= array, so ai-glib uses the same wire-format serializer as the OpenAI client. See the [[file:openai.org#tool-calling][OpenAI Tool Calling section]] for the message shape.
+Ollama's =/api/chat= endpoint accepts the OpenAI-compatible =tools= array, so ai-glib uses the same wire-format serializer as the OpenAI client. See the [[file:openai.org::*Tool Calling][OpenAI Tool Calling section]] for the message shape.
 
 Model gotchas:
 

@@ -100,6 +100,15 @@ static GParamSpec *properties[N_PROPS];
 static guint signals[N_SIGNALS];
 
 G_DEFINE_TYPE(AiInteraction, ai_interaction, G_TYPE_OBJECT)
+/**
+ * ai_interaction_error_quark:
+ *
+ * The domain of #AiInteractionError.
+ *
+ * Returns: the quark
+ *
+ * Since: 0.32.0
+ */
 G_DEFINE_QUARK(ai-interaction-error-quark, ai_interaction_error)
 
 GType

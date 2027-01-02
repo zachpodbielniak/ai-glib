@@ -17,6 +17,11 @@ enum
 
 static guint signals[N_SIGNALS];
 
+/**
+ * AiAgentStore:
+ *
+ * Interface of where agent records are kept.
+ */
 G_DEFINE_INTERFACE (AiAgentStore, ai_agent_store, G_TYPE_OBJECT)
 
 static void

@@ -255,6 +255,21 @@ approval handlers run. Native CLI settings are overlaid temporarily and restored
 on exit, provider replacement, or destruction. Provider switches and forks retain
 planning intent. See [[file:../tui.org][the TUI guide]] for native mappings and limits.
 
+* Asking, records and companions
+Since 0.32.0.
+
+| Function | What it does |
+|----------+--------------|
+| =ai_conversation_set_access_mode()=, =_get_access_mode()=, =_supports_access_mode()= | how much the agent may do unasked, whichever provider it is, also after a switch |
+| =ai_conversation_list_interactions()= | what is waiting for the person now, oldest first; new ones arrive on =AiInteractive::interaction= |
+| =ai_conversation_set_approval_store()=, =_get_approval_store()= | with a store, "always" is offered and remembered |
+| =ai_conversation_send_blocks_async()=, =_send_input_blocks_async()= | text with any content blocks: pictures, documents, text |
+| =ai_conversation_set_model_catalog()=, =_get_model_catalog()= | where the context window of the model is looked up; call it again after a refresh |
+| =ai_conversation_set_usage_ledger()=, =_get_usage_ledger()= | files one record for each turn |
+| =ai_conversation_set_text_generator()=, =_get_text_generator()=, =_get_suggested_prompt()= | who suggests the next prompt, and the suggestion |
+
+See [[file:ai-interaction.org][Interactions]], [[file:ai-context-meter.org][the context meter]] and [[file:ai-usage-ledger.org][the ledger]].
+
 * The context window, rewinding and restoring
 
 [[file:../context.org][The context window]] has these with examples. All are since 0.32.0.

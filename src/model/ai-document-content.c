@@ -32,6 +32,11 @@ struct _AiDocumentContent
 	gchar          *name;
 };
 
+/**
+ * AiDocumentContent:
+ *
+ * A document inside a message.
+ */
 G_DEFINE_TYPE(AiDocumentContent, ai_document_content, AI_TYPE_CONTENT_BLOCK)
 
 static void

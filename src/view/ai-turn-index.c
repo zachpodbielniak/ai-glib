@@ -52,6 +52,11 @@ struct _AiTurn
 	TurnFacts  facts;
 };
 
+/**
+ * AiTurn:
+ *
+ * One turn: what was asked, its tools, its lines, its time.
+ */
 G_DEFINE_TYPE(AiTurn, ai_turn, G_TYPE_OBJECT)
 
 enum
@@ -457,6 +462,11 @@ struct _AiTurnIndex
 static void
 turn_index_list_model_init(GListModelInterface *iface);
 
+/**
+ * AiTurnIndex:
+ *
+ * The turns of an #AiTranscript, as a `GListModel` that follows it.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiTurnIndex, ai_turn_index, G_TYPE_OBJECT,
 	G_IMPLEMENT_INTERFACE(G_TYPE_LIST_MODEL, turn_index_list_model_init))
 

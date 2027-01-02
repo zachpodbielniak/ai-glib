@@ -43,6 +43,11 @@ struct _AiWorktreeIsolation
 
 static void ai_worktree_isolation_iface_init(AiAgentIsolationInterface *iface);
 
+/**
+ * AiWorktreeIsolation:
+ *
+ * The #AiAgentIsolation that gives each agent a worktree of its own.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiWorktreeIsolation, ai_worktree_isolation, G_TYPE_OBJECT,
 	G_IMPLEMENT_INTERFACE(AI_TYPE_AGENT_ISOLATION, ai_worktree_isolation_iface_init))
 

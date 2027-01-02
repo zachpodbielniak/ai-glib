@@ -59,6 +59,11 @@ struct _AiTextGenerator
 	GTask      *running;
 };
 
+/**
+ * AiTextGenerator:
+ *
+ * Writes small texts with a provider of its own, or without one.
+ */
 G_DEFINE_FINAL_TYPE(AiTextGenerator, ai_text_generator, G_TYPE_OBJECT)
 
 enum { PROP_0, PROP_PROVIDER, PROP_TIMEOUT, N_PROPS };

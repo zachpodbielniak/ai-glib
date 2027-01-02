@@ -43,6 +43,12 @@ struct _AiJsonSchema
 	gchar           *text;      /* compact */
 };
 
+/**
+ * AiJsonSchema:
+ *
+ * A JSON Schema an answer is checked against; a keyword it does not
+ * enforce is refused.
+ */
 G_DEFINE_BOXED_TYPE(AiJsonSchema, ai_json_schema, ai_json_schema_ref,
                     ai_json_schema_unref)
 

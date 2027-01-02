@@ -7,10 +7,33 @@
  * This file is part of ai-glib.
  */
 
-#include "ai-tui-page.h"
+#include "ai-tui-pages-list.h"
 
 /* This table is the registration: a page is one line here. */
 static const AiTuiPageClass * const PAGES[] = {
+	&ai_tui_page_diff,
+	&ai_tui_page_changes,
+	&ai_tui_page_pr,
+	&ai_tui_page_issues,
+	&ai_tui_page_checkpoints,
+	&ai_tui_page_worktrees,
+	&ai_tui_page_agents,
+	&ai_tui_page_agent,
+	&ai_tui_page_fanout,
+	&ai_tui_page_schedules,
+	&ai_tui_page_threads,
+	&ai_tui_page_loops,
+	&ai_tui_page_usage,
+	&ai_tui_page_context,
+	&ai_tui_page_servers,
+	&ai_tui_page_approvals,
+	&ai_tui_page_scripts,
+	&ai_tui_page_devservers,
+	&ai_tui_page_providers,
+	&ai_tui_page_tools,
+	&ai_tui_page_skills,
+	&ai_tui_page_help,
+	&ai_tui_page_files,
 	NULL
 };
 
