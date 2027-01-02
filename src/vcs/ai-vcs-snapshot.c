@@ -957,6 +957,10 @@ take_once(
 	return g_steal_pointer(&scan.snapshot);
 }
 
+/* How often a snapshot is begun, and how often when files go away under it. */
+#define SNAPSHOT_TRIES        (3)
+#define SNAPSHOT_TRIES_MOVING (12)
+
 AiVcsSnapshot *
 ai_vcs_snapshot_take(
 	AiVcsRepo                  *repo,
@@ -979,15 +983,24 @@ ai_vcs_snapshot_take(
 	{
 		g_autoptr(GError) local = NULL;
 		AiVcsSnapshot *snapshot = take_once(repo, limits, attempt == 0, cancellable, &local);
+		gboolean gone;
 
 		if (snapshot != NULL)
 			return snapshot;
-		if (attempt == 2 || g_cancellable_is_cancelled(cancellable))
+		/* A build that is busy can win three times in a row; anything
+		 * else that fails three times will go on failing. Git says it in
+		 * the C locale where it is asked to, or in the user's. */
+		gone = strstr(local->message, "No such file or directory") != NULL ||
+		       strstr(local->message, g_strerror(ENOENT)) != NULL;
+		if (attempt >= (gone ? SNAPSHOT_TRIES_MOVING : SNAPSHOT_TRIES) - 1 ||
+		    g_cancellable_is_cancelled(cancellable))
 		{
 			g_propagate_error(error, g_steal_pointer(&local));
 			return NULL;
 		}
 		g_debug("snapshot: trying again: %s", local->message);
+		if (gone)
+			g_usleep((gulong)(attempt + 1) * 5 * 1000);
 	}
 }
 
