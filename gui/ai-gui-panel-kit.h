@@ -171,6 +171,10 @@ ai_gui_kit_refresh(AiGuiKit *self);
 void
 ai_gui_kit_set_interval(AiGuiKit *self, guint seconds);
 
+/* Called when the panel became wide or narrow. */
+void
+ai_gui_kit_set_resized(AiGuiKit *self, AiGuiRefreshFunc func);
+
 void
 ai_gui_kit_set_key_hook(AiGuiKit *self, AiGuiKeyFunc func);
 
@@ -346,14 +350,39 @@ ai_gui_kit_copy(AiGuiKit *self, const gchar *text);
 void
 ai_gui_kit_open_uri(AiGuiKit *self, const gchar *uri);
 
-/* Another @argument for a panel that is open: what create() would do with it. */
-typedef void (*AiGuiGoFunc)(GtkWidget *panel, const gchar *argument);
+/* ---- An argument for a panel that is open ---- */
+
+typedef void (*AiGuiGoFunc)(AiGuiKit *kit, const gchar *argument);
+
+/* @id is the panel's.  An action that opens it again with an argument calls
+ * @go and keeps the panel, with what was typed and marked in it. */
+void
+ai_gui_kit_set_go(AiGuiKit *self, const gchar *id, AiGuiGoFunc go);
+
+/* ---- A place to write, under what it is about ---- */
+
+/* A rounded field that grows: RET sends, S-RET is a new line, ESC leaves.
+ * @func gets the text, which is then emptied.  For ai_gui_kit_set_bottom(). */
+GtkWidget *
+ai_gui_kit_pill_new(AiGuiKit *self, const gchar *hint, const gchar *verb, AiGuiAskFunc func, AiGuiRefreshFunc leave);
 
 void
-ai_gui_kit_set_go(AiGuiKit *self, AiGuiGoFunc go);
+ai_gui_pill_set_text(GtkWidget *pill, const gchar *text);
 
-/* For the window: FALSE when the panel takes no argument once it is open. */
-gboolean
-ai_gui_panel_go(GtkWidget *panel, const gchar *argument);
+void
+ai_gui_pill_focus(GtkWidget *pill);
+
+/* ---- Lists and colours outside the kit's own list ---- */
+
+/* A list view that draws AiGuiRow as the kit does. */
+GtkWidget *
+ai_gui_row_list_new(GtkSelectionModel *model);
+
+/* The page's background and text, as the theme has them. */
+void
+ai_gui_page_colour(GdkRGBA *out);
+
+guint
+ai_gui_rgb(const GdkRGBA *colour);
 
 G_END_DECLS

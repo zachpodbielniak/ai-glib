@@ -688,7 +688,7 @@ ai_gui_document_free(AiGuiDocument *self)
 static gint
 open_folder(const gchar *root, const gchar *path, gchar **leaf, GError **error)
 {
-	gint root_fd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+	gint root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	gint fd;
 
 	if (root_fd < 0)

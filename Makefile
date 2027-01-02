@@ -691,6 +691,11 @@ $(OUTDIR)/tests/test-ai-gui-loops: $(TESTDIR)/test-ai-gui-loops.c $(GUI_MODEL_SO
 		$(TESTDIR)/test-ai-gui-loops.c $(GUI_MODEL_SOURCES) -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
+$(OUTDIR)/tests/test-ai-gui-panel-model: $(TESTDIR)/test-ai-gui-panel-model.c $(GUIDIR)/ai-gui-panel-model.c $(GUIDIR)/ai-gui-content.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-panel-model.c $(GUIDIR)/ai-gui-panel-model.c $(GUIDIR)/ai-gui-content.c -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 $(OUTDIR)/tests/test-ai-gui-content: $(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/ai-gui-content.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/ai-gui-content.c -o $@ \
@@ -712,6 +717,11 @@ $(OUTDIR)/tests/test-ai-gui-update: $(TESTDIR)/test-ai-gui-update.c $(GUIDIR)/ai
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 ifeq ($(HAVE_GTK),1)
+$(OUTDIR)/tests/test-ai-gui-panels: $(TESTDIR)/test-ai-gui-panels.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-panels.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(GTK_LIBS) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 $(OUTDIR)/tests/test-ai-gui-workspace-ui: $(TESTDIR)/test-ai-gui-workspace-ui.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-workspace-ui.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \

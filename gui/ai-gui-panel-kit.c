@@ -9,7 +9,10 @@
 
 #include "ai-gui-panel-kit.h"
 #include "ai-gui-panel-model.h"
+#include "ai-gui-panels.h"
 #include "ai-gui-style.h"
+
+#include "core/ai-theme.h"
 
 #include <string.h>
 
@@ -162,6 +165,7 @@ struct _AiGuiKit
 
 	AiGuiRefreshFunc refresh;
 	AiGuiRefreshFunc switched;
+	AiGuiRefreshFunc resized;
 	AiGuiKeyFunc     key_hook;
 	AiGuiDetailFunc  detail;
 	AiGuiGoFunc      go;
@@ -203,6 +207,7 @@ struct _AiGuiKit
 	GtkSingleSelection *selection;
 	gboolean         taking;       /* the list is being replaced */
 	gboolean         wide;
+	gboolean         was_hidden;
 	gboolean         detail_open;  /* narrow: over the list */
 	const gchar     *before;       /* the page a sheet or the help covers */
 
@@ -219,6 +224,13 @@ G_DEFINE_TYPE(AiGuiKit, ai_gui_kit, GTK_TYPE_WIDGET)
 
 static void kit_show(AiGuiKit *self, const gchar *page);
 static void question_end(AiGuiKit *self, const gchar *verb);
+
+static void
+weak_free(gpointer data)
+{
+	g_weak_ref_clear(data);
+	g_free(data);
+}
 
 static void
 key_help_free(gpointer data)
@@ -1751,6 +1763,12 @@ ai_gui_kit_set_switched(AiGuiKit *self, AiGuiRefreshFunc func)
 	self->switched = func;
 }
 
+void
+ai_gui_kit_set_resized(AiGuiKit *self, AiGuiRefreshFunc func)
+{
+	self->resized = func;
+}
+
 static gboolean
 on_tick(gpointer user_data)
 {
@@ -1798,18 +1816,208 @@ ai_gui_kit_set_session(GtkWidget *panel, AiGuiSession *session)
 }
 
 void
-ai_gui_kit_set_go(AiGuiKit *self, AiGuiGoFunc go)
+ai_gui_kit_set_go(AiGuiKit *self, const gchar *id, AiGuiGoFunc go)
 {
+	g_autofree gchar *key = g_strconcat("ai-panel-", id, NULL);
+	GWeakRef *ref;
+
 	self->go = go;
+	if (self->window == NULL)
+		return;
+	ref = g_object_get_data(G_OBJECT(self->window), key);
+	if (ref == NULL)
+	{
+		ref = g_new0(GWeakRef, 1);
+		g_weak_ref_init(ref, NULL);
+		g_object_set_data_full(G_OBJECT(self->window), key, ref, weak_free);
+	}
+	g_weak_ref_set(ref, self);
 }
 
 gboolean
-ai_gui_panel_go(GtkWidget *panel, const gchar *argument)
+ai_gui_panel_go(AiGuiWindow *window, const gchar *id, const gchar *argument)
 {
-	if (!AI_GUI_IS_KIT(panel) || AI_GUI_KIT(panel)->go == NULL)
+	g_autofree gchar *key = g_strconcat("ai-panel-", id, NULL);
+	GWeakRef *ref = g_object_get_data(G_OBJECT(window), key);
+	g_autoptr(AiGuiKit) self = ref != NULL ? g_weak_ref_get(ref) : NULL;
+
+	if (self == NULL || self->go == NULL || g_cancellable_is_cancelled(self->life))
 		return FALSE;
-	AI_GUI_KIT(panel)->go(panel, argument);
+	self->go(self, argument);
 	return TRUE;
+}
+
+/* ---- a place to write ------------------------------------------------------------ */
+
+typedef struct
+{
+	AiGuiKit         *kit;      /* the pill is inside it */
+	GtkTextBuffer    *buffer;
+	GtkWidget        *view;
+	GtkWidget        *hint;
+	GtkWidget        *button;
+	AiGuiAskFunc      func;
+	AiGuiRefreshFunc  leave;
+} Pill;
+
+static void
+pill_send(Pill *pill)
+{
+	GtkTextIter start, end;
+	g_autofree gchar *text = NULL;
+	g_autoptr(AiGuiKit) kit = g_object_ref(pill->kit);
+
+	gtk_text_buffer_get_bounds(pill->buffer, &start, &end);
+	text = gtk_text_buffer_get_text(pill->buffer, &start, &end, FALSE);
+	g_strstrip(text);
+	if (*text == '\0')
+		return;
+	gtk_text_buffer_set_text(pill->buffer, "", -1);
+	pill->func(kit, text, NULL);
+}
+
+static void
+on_pill_send(GtkButton *button, gpointer user_data)
+{
+	pill_send(user_data);
+}
+
+static void
+on_pill_changed(GtkTextBuffer *buffer, gpointer user_data)
+{
+	Pill *pill = user_data;
+	gboolean empty = gtk_text_buffer_get_char_count(buffer) == 0;
+
+	gtk_widget_set_visible(pill->hint, empty);
+	gtk_widget_set_sensitive(pill->button, !empty);
+}
+
+static gboolean
+on_pill_key(GtkEventControllerKey *controller, guint keyval, guint code, GdkModifierType state, gpointer user_data)
+{
+	Pill *pill = user_data;
+
+	if (gtk_text_view_im_context_filter_keypress(GTK_TEXT_VIEW(pill->view),
+	    gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller))))
+		return TRUE;
+	if (keyval == GDK_KEY_Escape)
+	{
+		if (pill->leave != NULL)
+			pill->leave(pill->kit);
+		else
+			gtk_widget_grab_focus(GTK_WIDGET(pill->kit));
+		return TRUE;
+	}
+	if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && (state & GDK_SHIFT_MASK) == 0)
+	{
+		pill_send(pill);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+GtkWidget *
+ai_gui_kit_pill_new(AiGuiKit *self, const gchar *hint, const gchar *verb, AiGuiAskFunc func, AiGuiRefreshFunc leave)
+{
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	GtkWidget *overlay = gtk_overlay_new();
+	GtkWidget *scroll = gtk_scrolled_window_new();
+	GtkEventController *keys = gtk_event_controller_key_new();
+	Pill *pill = g_new0(Pill, 1);
+
+	pill->kit = self;
+	pill->func = func;
+	pill->leave = leave;
+	pill->view = gtk_text_view_new();
+	pill->buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(pill->view));
+	gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(pill->view), GTK_WRAP_WORD_CHAR);
+	gtk_text_view_set_top_margin(GTK_TEXT_VIEW(pill->view), 7);
+	gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(pill->view), 7);
+	gtk_text_view_set_accepts_tab(GTK_TEXT_VIEW(pill->view), FALSE);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(pill->view), GTK_ACCESSIBLE_PROPERTY_LABEL, hint, -1);
+	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_pill_key), pill);
+	gtk_widget_add_controller(pill->view, keys);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 140);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), pill->view);
+	gtk_overlay_set_child(GTK_OVERLAY(overlay), scroll);
+	pill->hint = row_label("dim-label");
+	gtk_label_set_text(GTK_LABEL(pill->hint), hint);
+	gtk_widget_set_can_target(pill->hint, FALSE);
+	gtk_widget_set_margin_top(pill->hint, 7);
+	gtk_widget_set_halign(pill->hint, GTK_ALIGN_FILL);
+	gtk_widget_set_valign(pill->hint, GTK_ALIGN_START);
+	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), pill->hint);
+	gtk_widget_set_hexpand(overlay, TRUE);
+	gtk_box_append(GTK_BOX(box), overlay);
+	pill->button = gtk_button_new_from_icon_name("go-up-symbolic");
+	gtk_widget_add_css_class(pill->button, "circular");
+	gtk_widget_add_css_class(pill->button, "suggested-action");
+	gtk_widget_set_valign(pill->button, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(pill->button, 2);
+	gtk_widget_set_tooltip_text(pill->button, verb);
+	gtk_widget_set_sensitive(pill->button, FALSE);
+	g_signal_connect(pill->button, "clicked", G_CALLBACK(on_pill_send), pill);
+	gtk_box_append(GTK_BOX(box), pill->button);
+	g_signal_connect(pill->buffer, "changed", G_CALLBACK(on_pill_changed), pill);
+	gtk_widget_add_css_class(box, "ai-pill");
+	g_object_set_data_full(G_OBJECT(box), "pill", pill, g_free);
+	return box;
+}
+
+void
+ai_gui_pill_set_text(GtkWidget *widget, const gchar *text)
+{
+	Pill *pill = g_object_get_data(G_OBJECT(widget), "pill");
+
+	gtk_text_buffer_set_text(pill->buffer, text, -1);
+}
+
+void
+ai_gui_pill_focus(GtkWidget *widget)
+{
+	gtk_widget_grab_focus(((Pill *)g_object_get_data(G_OBJECT(widget), "pill"))->view);
+}
+
+/* ---- lists and colours outside the kit's own list --------------------------------- */
+
+GtkWidget *
+ai_gui_row_list_new(GtkSelectionModel *model)
+{
+	GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+	GtkWidget *list;
+
+	g_signal_connect(factory, "setup", G_CALLBACK(on_row_setup), NULL);
+	g_signal_connect(factory, "bind", G_CALLBACK(on_row_bind), NULL);
+	list = gtk_list_view_new(model, factory);
+	gtk_widget_add_css_class(list, "ai-panel-list");
+	return list;
+}
+
+/* libadwaita's own pages where the theme has none of its own. */
+void
+ai_gui_page_colour(GdkRGBA *out)
+{
+	const AiTheme *theme = ai_theme_find(ai_gui_style_get_theme(), NULL);
+	guint rgb;
+
+	if (theme != NULL && !ai_theme_is_native(theme))
+		rgb = theme->background;
+	else
+		rgb = adw_style_manager_get_dark(adw_style_manager_get_default()) ? 0x222226 : 0xfafafb;
+	out->red = (gfloat)((rgb >> 16) & 255) / 255.0f;
+	out->green = (gfloat)((rgb >> 8) & 255) / 255.0f;
+	out->blue = (gfloat)(rgb & 255) / 255.0f;
+	out->alpha = 1.0f;
+}
+
+guint
+ai_gui_rgb(const GdkRGBA *colour)
+{
+	return ((guint)(colour->red * 255.0f + 0.5f) << 16) | ((guint)(colour->green * 255.0f + 0.5f) << 8) |
+		(guint)(colour->blue * 255.0f + 0.5f);
 }
 
 /* ---- the widget ---------------------------------------------------------------- */
@@ -1826,6 +2034,8 @@ on_relayout(gpointer user_data)
 		gtk_paned_set_position(GTK_PANED(self->paned), gtk_widget_get_width(GTK_WIDGET(self)) * 2 / 5);
 	}
 	ai_gui_kit_update_detail(self);
+	if (self->resized != NULL)
+		self->resized(self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -1854,8 +2064,14 @@ ai_gui_kit_measure(GtkWidget *widget, GtkOrientation orientation, gint for_size,
 static void
 ai_gui_kit_map(GtkWidget *widget)
 {
+	AiGuiKit *self = AI_GUI_KIT(widget);
+
 	GTK_WIDGET_CLASS(ai_gui_kit_parent_class)->map(widget);
-	tick_sync(AI_GUI_KIT(widget));
+	tick_sync(self);
+	/* It was behind another tab: what it shows may be old. */
+	if (self->was_hidden)
+		ai_gui_kit_refresh(self);
+	self->was_hidden = FALSE;
 }
 
 static void
@@ -1863,6 +2079,7 @@ ai_gui_kit_unmap(GtkWidget *widget)
 {
 	GTK_WIDGET_CLASS(ai_gui_kit_parent_class)->unmap(widget);
 	drop_source(&AI_GUI_KIT(widget)->tick);
+	AI_GUI_KIT(widget)->was_hidden = TRUE;
 }
 
 static gboolean

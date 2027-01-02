@@ -21,9 +21,10 @@ ai_gui_panels_css(void);
 void
 ai_gui_panels_register(AiGuiWindow *window);
 
-/* Another argument for a panel that is open; FALSE when it takes none. */
+/* Another argument for a panel that is open; FALSE when it is not, or takes
+ * none.  (gui/ai-gui-panel-kit.c) */
 gboolean
-ai_gui_panel_go(GtkWidget *panel, const gchar *argument);
+ai_gui_panel_go(AiGuiWindow *window, const gchar *id, const gchar *argument);
 
 extern const AiGuiPanelClass ai_gui_panel_diff;
 extern const AiGuiPanelClass ai_gui_panel_files;

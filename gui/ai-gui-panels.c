@@ -12,26 +12,6 @@
 /* This table is the registration: a panel is one line here. */
 static const AiGuiPanelClass * const PANELS[] = {
 	&ai_gui_panel_diff,
-	&ai_gui_panel_files,
-	&ai_gui_panel_changes,
-	&ai_gui_panel_pr,
-	&ai_gui_panel_issues,
-	&ai_gui_panel_checkpoints,
-	&ai_gui_panel_worktrees,
-	&ai_gui_panel_agents,
-	&ai_gui_panel_agent,
-	&ai_gui_panel_fanout,
-	&ai_gui_panel_terminal,
-	&ai_gui_panel_scripts,
-	&ai_gui_panel_devservers,
-	&ai_gui_panel_context,
-	&ai_gui_panel_usage,
-	&ai_gui_panel_loops,
-	&ai_gui_panel_schedules,
-	&ai_gui_panel_threads,
-	&ai_gui_panel_mcp,
-	&ai_gui_panel_approvals,
-	&ai_gui_panel_providers,
 	NULL
 };
 
@@ -178,7 +158,11 @@ on_open(AiActions *actions, const gchar *argument, gpointer user_data)
 		whole = g_strdup(OPENS[i].argument);
 	else if (argument != NULL && *argument != '\0')
 		whole = g_strdup(argument);
-	ai_gui_window_open_panel(window, OPENS[i].panel, whole);
+	/* One that is open keeps what was typed and marked in it. */
+	if (whole != NULL && ai_gui_panel_go(window, OPENS[i].panel, whole))
+		ai_gui_window_open_panel(window, OPENS[i].panel, NULL);
+	else
+		ai_gui_window_open_panel(window, OPENS[i].panel, whole);
 }
 
 void
