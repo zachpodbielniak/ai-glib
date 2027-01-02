@@ -3642,6 +3642,23 @@ test_command_cursor_completion(gconstpointer data)
 	stub_free(stub);
 }
 
+/* The screen is no sign that a file was written: its name is there as soon as
+ * the command has been typed.  Files are put in place whole, so one that is
+ * there is complete. */
+static gboolean
+file_appears(const gchar *path)
+{
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+	while (!g_file_test(path, G_FILE_TEST_IS_REGULAR))
+	{
+		if (g_get_monotonic_time() > deadline)
+			return FALSE;
+		g_usleep(10000);
+	}
+	return TRUE;
+}
+
 /**
  * test_command_paths:
  *
@@ -3693,25 +3710,51 @@ test_command_paths(void)
 	tmux_command("/cwd child", notice);
 	tmux_command("/cwd nonexistent", "No such directory: nonexistent");
 	tmux_command("/save review notes.txt", "Wrote");
+	g_assert_true(file_appears(saved));
 	g_assert_true(g_file_get_contents(saved, &text, NULL, NULL));
 	g_assert_nonnull(strstr(text, "the reply"));
 	g_clear_pointer(&text, g_free);
-	/* A new filename is the synchronization token, not an old Wrote row. */
 	tmux_command("/export org    review notes.org", "review notes.org");
+	g_assert_true(file_appears(exported));
 	g_assert_true(g_file_get_contents(exported, &text, NULL, NULL));
 	g_assert_nonnull(strstr(text, "the reply"));
 	tmux_command("/save missing/output.txt", "Could not write");
 	tmux_command("/save ~/home notes.txt", "home notes.txt");
-	g_assert_true(g_file_test(home_saved, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(file_appears(home_saved));
 
 	/* Absolute paths and ~ also work after leaving the launch directory. */
 	command = g_strdup_printf("/cwd %s", parent);
 	tmux_command(command, parent);
 	tmux_command("/save absolute.txt", "absolute.txt");
-	g_assert_true(g_file_test(absolute_saved, G_FILE_TEST_IS_REGULAR));
-	tmux_command("/cwd ~", stub->dir);
+	g_assert_true(file_appears(absolute_saved));
+	/* Typed right behind it, and written for where it leads. */
+	tmux_send(TUI_SESSION, "/cwd ~");
+	tmux_send(TUI_SESSION, "Enter");
 	tmux_command("/save tilde.txt", "tilde.txt");
-	g_assert_true(g_file_test(tilde_saved, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(file_appears(tilde_saved));
+
+	/* And so is a prompt: the agent works where the person sent it, not
+	 * where it was a moment before. */
+	{
+		g_autofree gchar *ran = g_build_filename(stub->dir, "ran", NULL);
+		g_autofree gchar *script = g_strdup_printf("#!/bin/sh\ncat > /dev/null\n"
+			"pwd -P > '%s.new' && mv '%s.new' '%s'\ncat '%s/stdout'\n", ran, ran, ran, stub->dir);
+		g_autofree gchar *where = NULL;
+		g_autofree gchar *real = realpath(child, NULL);
+
+		g_assert_true(g_file_set_contents(stub->stub, script, -1, NULL));
+		g_assert_cmpint(g_chmod(stub->stub, 0700), ==, 0);
+		g_clear_pointer(&command, g_free);
+		command = g_strdup_printf("/cwd %s", child);
+		tmux_send(TUI_SESSION, command);
+		tmux_send(TUI_SESSION, "Enter");
+		tmux_send(TUI_SESSION, "where is this");
+		tmux_send(TUI_SESSION, "Enter");
+		g_assert_true(file_appears(ran));
+		g_assert_true(g_file_get_contents(ran, &where, NULL, NULL));
+		g_assert_cmpstr(g_strstrip(where), ==, real);
+		g_assert_cmpint(g_remove(ran), ==, 0);
+	}
 	tmux_kill(TUI_SESSION);
 	g_assert_cmpint(g_remove(saved), ==, 0);
 	g_assert_cmpint(g_remove(exported), ==, 0);

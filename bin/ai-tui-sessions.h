@@ -478,7 +478,7 @@ limit_should_wait(AiLimitRecovery *limit, gpointer user_data)
 {
 	Session *s = user_data;
 
-	return s->loading || app_is_busy(s) || asks_count(s->app, s) > 0 || ai_prompt_queue_get_length(s->queue) > 0 ||
+	return s->loading || s->moving || app_is_busy(s) || asks_count(s->app, s) > 0 || ai_prompt_queue_get_length(s->queue) > 0 ||
 		ai_loop_schedule_get_hold(ai_loop_runner_get_schedule(s->loops), NULL);
 }
 
