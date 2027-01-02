@@ -107,7 +107,8 @@ stage_open(Stage *stage, const gchar *id, const gchar *argument, gint width, gin
 	gtk_widget_set_size_request(stage->panel, width, height);
 	gtk_window_set_child(GTK_WINDOW(stage->window), stage->panel);
 	gtk_window_present(GTK_WINDOW(stage->window));
-	stage->klass->set_session(stage->panel, session);
+	if (stage->klass->set_session != NULL)
+		stage->klass->set_session(stage->panel, session);
 }
 
 static void
@@ -346,8 +347,16 @@ test_every_panel(void)
 			stage_close(&stage);
 		}
 
-		/* The session goes away and comes back. */
+		/* The rest is about panels made with the kit; the side question is
+		 * a conversation of its own. */
 		stage_open(&stage, all[i]->id, NULL, 320, 480);
+		if (!AI_GUI_IS_KIT(stage.panel))
+		{
+			stage_close(&stage);
+			continue;
+		}
+
+		/* The session goes away and comes back. */
 		turn(60);
 		stage.klass->set_session(stage.panel, NULL);
 		turn(60);
