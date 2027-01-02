@@ -60,6 +60,7 @@ typedef struct
 	AdwTabView         *tabs;
 	GtkWidget          *welcome;
 	gboolean            reading;   /* narrow: a file is in front */
+	gchar              *reveal;    /* to select once it is listed */
 } Files;
 
 static void doc_open(Files *self, const gchar *path, gint line);
@@ -168,6 +169,7 @@ files_free(gpointer data)
 	Files *self = data;
 
 	g_free(self->soon);
+	g_free(self->reveal);
 	g_hash_table_unref(self->open);
 	g_hash_table_unref(self->children);
 	g_clear_pointer(&self->state, g_hash_table_unref);
@@ -289,6 +291,18 @@ rows_make(Files *self)
 	for (i = 0; i < rows->len; i++)
 		if (g_strcmp0(((AiGuiRow *)g_ptr_array_index(rows, i))->id, id) == 0)
 			break;
+	if (self->reveal != NULL && *query == '\0')
+	{
+		guint at;
+
+		for (at = 0; at < rows->len; at++)
+			if (strcmp(((AiGuiRow *)g_ptr_array_index(rows, at))->id, self->reveal) == 0)
+			{
+				i = at;
+				g_clear_pointer(&self->reveal, g_free);
+				break;
+			}
+	}
 	gtk_single_selection_set_selected(self->selection, i < rows->len ? i : rows->len > 0 && *query != '\0' ? 0 : GTK_INVALID_LIST_POSITION);
 }
 
@@ -771,6 +785,32 @@ find_doc(Files *self, const gchar *path)
 	return NULL;
 }
 
+/* The tree unfolds to the file that is in front, once it was opened. */
+static void
+reveal(Files *self, Doc *doc)
+{
+	gboolean missing = FALSE;
+	gchar *slash;
+	g_autofree gchar *path = g_strdup(doc->document->path);
+
+	if (doc->document->outside)
+		return;
+	for (slash = strchr(path, '/'); slash != NULL; slash = strchr(slash + 1, '/'))
+	{
+		*slash = '\0';
+		if (!g_hash_table_contains(self->open, path))
+			g_hash_table_add(self->open, g_strdup(path));
+		missing = missing || !g_hash_table_contains(self->children, path);
+		*slash = '/';
+	}
+	g_free(self->reveal);
+	self->reveal = g_strdup(path);
+	if (missing)
+		ai_gui_kit_refresh(self->kit);
+	else
+		rows_make(self);
+}
+
 static void
 on_read(AiGuiKit *kit, gpointer result, const GError *error)
 {
@@ -817,6 +857,7 @@ on_read(AiGuiKit *kit, gpointer result, const GError *error)
 	place(self);
 	ai_gui_kit_set_caption(kit, doc->document->path);
 	ai_gui_kit_show_content(kit);
+	reveal(self, doc);
 	if (doc->view != NULL && gtk_widget_get_mapped(doc->view))
 		on_doc_mapped(doc->view, doc);
 }

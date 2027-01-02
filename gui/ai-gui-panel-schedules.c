@@ -175,7 +175,7 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 
 		g_object_get(schedule, "name", &name, "prompt", &prompt, NULL);
 		row = ai_gui_row_new(ai_schedule_get_id(schedule), name != NULL && *name != '\0' ? name : prompt, about);
-		row->icon = ai_schedule_get_kind(schedule) == AI_SCHEDULE_KIND_EVENT ? "emblem-shared-symbolic" : "alarm-symbolic";
+		row->icon = ai_schedule_get_kind(schedule) == AI_SCHEDULE_KIND_EVENT ? "media-playlist-shuffle-symbolic" : "alarm-symbolic";
 		row->dim = state != AI_SCHEDULE_STATE_ACTIVE;
 		if (ai_schedule_get_running_id(schedule) != NULL)
 			ai_gui_row_set_badge(row, _("running"), AI_GUI_TONE_WORK);

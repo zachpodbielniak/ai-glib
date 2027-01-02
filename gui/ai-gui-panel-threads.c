@@ -129,6 +129,21 @@ tone_of(AiThreadState state)
 	}
 }
 
+/* What waits for an answer first, then what moved last. */
+static gint
+by_need(gconstpointer a, gconstpointer b)
+{
+	AiThreadRecord *x = *(AiThreadRecord *const *)a, *y = *(AiThreadRecord *const *)b;
+	gboolean wx = ai_thread_record_get_state(x) == AI_THREAD_STATE_WAITING, wy = ai_thread_record_get_state(y) == AI_THREAD_STATE_WAITING;
+	gint64 ux = 0, uy = 0;
+
+	if (wx != wy)
+		return wx ? -1 : 1;
+	g_object_get(x, "updated-us", &ux, NULL);
+	g_object_get(y, "updated-us", &uy, NULL);
+	return ux == uy ? 0 : ux > uy ? -1 : 1;
+}
+
 static void
 on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 {
@@ -143,6 +158,7 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 		ai_gui_kit_show_error(kit, error->message);
 		return;
 	}
+	g_ptr_array_sort(all, by_need);
 	rows = g_ptr_array_new_with_free_func(g_object_unref);
 	for (i = 0; i < all->len; i++)
 	{

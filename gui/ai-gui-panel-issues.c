@@ -219,7 +219,7 @@ on_found(AiGuiKit *kit, gpointer result, const GError *error)
 		issue->title = g_strdup(title);
 		issue->state = g_strdup(state);
 		issue->labels = g_strdup(ai_work_session_get_link_relationship(work, links[i]));
-		row->icon = link_is_request(links[i]) ? "emblem-shared-symbolic" : "checkbox-symbolic";
+		row->icon = link_is_request(links[i]) ? "media-playlist-shuffle-symbolic" : "checkbox-symbolic";
 		row->tone = AI_GUI_TONE_WORK;
 		row->tag = ROW_LINKED;
 		ai_gui_row_set_badge(row, state, g_strcmp0(state, "open") == 0 ? AI_GUI_TONE_OK : AI_GUI_TONE_DIM);
@@ -368,7 +368,7 @@ why_unlink(AiGuiKit *kit, AiGuiRow *row)
 
 static const AiGuiAct ACTS[] = {
 	{ "w", N_("Work on it"), NULL, AI_GUI_ACT_PRIMARY, act_work, NULL },
-	{ "SPC", N_("Link to this conversation"), NULL, AI_GUI_ACT_PRIMARY, act_link, why_link },
+	{ "SPC", N_("Link here"), NULL, AI_GUI_ACT_PRIMARY, act_link, why_link },
 	{ "SPC", N_("Unlink"), NULL, AI_GUI_ACT_PRIMARY, act_link, why_unlink },
 	{ "o", N_("Open in the browser"), NULL, 0, act_browser, NULL },
 	{ "L", N_("Link an address"), "insert-link-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_add, NULL },

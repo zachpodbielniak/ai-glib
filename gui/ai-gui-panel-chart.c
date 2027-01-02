@@ -92,10 +92,10 @@ bar(cairo_t *cr, gdouble x, gdouble y, gdouble width, gdouble height, gdouble ra
 	cairo_new_sub_path(cr);
 	if (sideways)
 	{
-		cairo_move_to(cr, x, y);
 		cairo_arc(cr, x + width - r, y + r, r, -G_PI / 2.0, 0);
 		cairo_arc(cr, x + width - r, y + height - r, r, 0, G_PI / 2.0);
-		cairo_line_to(cr, x, y + height);
+		cairo_arc(cr, x + r, y + height - r, r, G_PI / 2.0, G_PI);
+		cairo_arc(cr, x + r, y + r, r, G_PI, 1.5 * G_PI);
 	}
 	else
 	{

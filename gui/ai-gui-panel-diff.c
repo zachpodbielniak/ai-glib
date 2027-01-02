@@ -45,6 +45,7 @@ typedef struct
 	GPtrArray     *renderings;
 	GArray        *rows;
 	GHashTable    *folded;
+	AiForgeRequest *shown;       /* the pull request this is the diff of */
 	AiReview      *review;
 	gchar         *review_id;
 	guint          drawn_columns;
@@ -88,6 +89,7 @@ diff_free(gpointer data)
 	g_clear_pointer(&self->rows, g_array_unref);
 	g_hash_table_unref(self->folded);
 	g_clear_object(&self->review);
+	g_clear_object(&self->shown);
 	g_free(self->review_id);
 	g_free(self->needle);
 	g_clear_object(&self->files);
@@ -121,9 +123,11 @@ caption_make(Diff *self)
 {
 	g_autofree gchar *counts = ai_diff_dup_summary(self->diff);
 	guint n = self->review != NULL ? ai_review_get_n_comments(self->review) : 0;
-	g_autofree gchar *caption = n == 0 ? g_strdup_printf("%s \xc2\xb7 %s", ai_diff_get_title(self->diff), counts)
+	g_autofree gchar *head = self->from == FROM_PR && self->shown != NULL
+		? g_strdup_printf(_("#%s at %.9s"), self->argument, ai_forge_request_get_head_commit(self->shown)) : g_strdup(ai_diff_get_title(self->diff));
+	g_autofree gchar *caption = n == 0 ? g_strdup_printf("%s \xc2\xb7 %s", head, counts)
 		: g_strdup_printf(n == 1 ? "%s \xc2\xb7 %s \xc2\xb7 %u comment" : "%s \xc2\xb7 %s \xc2\xb7 %u comments",
-		                  ai_diff_get_title(self->diff), counts, n);
+		                  head, counts, n);
 
 	ai_gui_kit_set_caption(self->kit, caption);
 }
@@ -298,7 +302,7 @@ act_clear_comments(AiGuiKit *kit, AiGuiRow *row)
 typedef struct
 {
 	gchar              *directory;
-	guint               number;
+	AiForgeRequest     *shown;
 	AiForgeReviewEvent  event;
 	AiReview           *review;
 } Post;
@@ -309,6 +313,7 @@ post_free(gpointer data)
 	Post *post = data;
 
 	g_free(post->directory);
+	g_clear_object(&post->shown);
 	g_clear_object(&post->review);
 	g_free(post);
 }
@@ -319,7 +324,7 @@ do_post(gpointer input, GCancellable *cancellable, GError **error)
 	Post *post = input;
 	g_autoptr(AiForge) forge = ai_forge_new(post->directory);
 
-	return GINT_TO_POINTER(ai_forge_review(forge, post->number, post->event, post->review, cancellable, error));
+	return GINT_TO_POINTER(ai_forge_review_request(forge, post->shown, post->event, post->review, cancellable, error));
 }
 
 static void
@@ -327,6 +332,8 @@ on_posted(AiGuiKit *kit, gpointer result, const GError *error)
 {
 	if (error != NULL)
 	{
+		/* Nothing was posted, and every comment is still here: also when
+		 * the branch moved on and the diff has to be read again. */
 		ai_gui_kit_show_error(kit, error->message);
 		return;
 	}
@@ -342,7 +349,7 @@ on_post(AiGuiKit *kit, const gchar *verb, gpointer data)
 	g_autofree gchar *doing = g_strdup_printf(_("Posting the review of #%s"), self->argument);
 
 	post->directory = g_strdup(self->directory != NULL ? self->directory : ai_gui_kit_directory(kit));
-	post->number = (guint)g_ascii_strtoull(self->argument, NULL, 10);
+	post->shown = g_object_ref(self->shown);
 	post->event = (AiForgeReviewEvent)GPOINTER_TO_INT(data);
 	post->review = ai_review_copy(self->review);
 	ai_gui_kit_act(kit, doing, do_post, post, post_free, on_posted, NULL);
@@ -355,13 +362,16 @@ on_review_event(AiGuiKit *kit, const gchar *value, gpointer data)
 	g_autofree gchar *all = ai_review_get_n_comments(self->review) > 0 ? ai_review_dup_prompt(self->review)
 		: g_strdup(_("No comments on lines."));
 	g_autofree gchar *title = NULL;
+	g_autofree gchar *text = g_strdup_printf(_("About commit %.12s. If somebody pushed since, nothing is posted and your comments stay.\n\n%s"),
+	                                         self->shown != NULL && ai_forge_request_get_head_commit(self->shown) != NULL
+	                                         ? ai_forge_request_get_head_commit(self->shown) : "?", all);
 	AiForgeReviewEvent event = g_strcmp0(value, "approve") == 0 ? AI_FORGE_REVIEW_APPROVE
 		: g_strcmp0(value, "changes") == 0 ? AI_FORGE_REVIEW_REQUEST_CHANGES : AI_FORGE_REVIEW_COMMENT;
 
 	title = g_strdup_printf(event == AI_FORGE_REVIEW_APPROVE ? _("Approve #%s for everybody to see?")
 	                        : event == AI_FORGE_REVIEW_REQUEST_CHANGES ? _("Request changes to #%s?")
 	                        : _("Post these comments to #%s?"), self->argument);
-	ai_gui_kit_confirm(kit, title, all, event == AI_FORGE_REVIEW_APPROVE ? _("Approve")
+	ai_gui_kit_confirm(kit, title, text, event == AI_FORGE_REVIEW_APPROVE ? _("Approve")
 	                   : event == AI_FORGE_REVIEW_REQUEST_CHANGES ? _("Request changes") : _("Post the comments"),
 	                   FALSE, on_post, GINT_TO_POINTER((gint)event), NULL);
 }
@@ -380,7 +390,9 @@ act_post(AiGuiKit *kit, AiGuiRow *row)
 static gchar *
 why_post(AiGuiKit *kit, AiGuiRow *row)
 {
-	return g_strdup(((Diff *)ai_gui_kit_state(kit))->from == FROM_PR ? NULL : "");
+	Diff *self = ai_gui_kit_state(kit);
+
+	return self->from == FROM_PR && self->shown != NULL && self->review != NULL ? NULL : g_strdup("");
 }
 
 /* ---- drawing ------------------------------------------------------------------------- */
@@ -662,21 +674,22 @@ files_make(Diff *self)
 	self->syncing = FALSE;
 }
 
-/* The list beside the lines says which file they are of. */
+/* The list beside the lines says which file the cursor is in. */
 static void
-on_scrolled(GtkAdjustment *adjustment, gpointer user_data)
+on_moved(AiGuiDiffView *view, gpointer user_data)
 {
 	Diff *self = user_data;
-	gint file = ai_gui_diff_view_get_top_file(AI_GUI_DIFF_VIEW(self->view));
+	const AiGuiDiffRow *row = cursor_row(self, self->rows);
+	gint file = row != NULL ? (gint)row->file : -1;
 	guint i;
 
 	if (self->syncing || file < 0 || !gtk_widget_get_visible(self->files_box))
 		return;
 	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->files)); i++)
 	{
-		g_autoptr(AiGuiRow) row = g_list_model_get_item(G_LIST_MODEL(self->files), i);
+		g_autoptr(AiGuiRow) entry = g_list_model_get_item(G_LIST_MODEL(self->files), i);
 
-		if (row->kind == AI_GUI_ROW_ITEM && row->tag == file)
+		if (entry->kind == AI_GUI_ROW_ITEM && entry->tag == file)
 		{
 			gtk_single_selection_set_selected(self->file_selection, i);
 			return;
@@ -722,12 +735,14 @@ typedef struct
 	gchar    *argument;
 	gboolean  whitespace;
 	gchar    *review_id;
+	AiForgeRequest *shown;
 } Look;
 
 typedef struct
 {
 	AiDiff   *diff;
 	AiReview *review;
+	AiForgeRequest *shown;
 } Found;
 
 static void
@@ -739,6 +754,7 @@ look_free(gpointer data)
 	g_free(look->session);
 	g_free(look->argument);
 	g_free(look->review_id);
+	g_clear_object(&look->shown);
 	g_free(look);
 }
 
@@ -749,6 +765,7 @@ found_free(gpointer data)
 
 	g_clear_object(&found->diff);
 	g_clear_object(&found->review);
+	g_clear_object(&found->shown);
 	g_free(found);
 }
 
@@ -767,7 +784,11 @@ do_look(gpointer input, GCancellable *cancellable, GError **error)
 	{
 		g_autoptr(AiForge) forge = ai_forge_new(look->directory);
 
-		diff = ai_forge_get_request_diff(forge, (guint)g_ascii_strtoull(look->argument, NULL, 10), cancellable, error);
+		/* One object from here to the review: its commit is what was read. */
+		if (look->shown == NULL)
+			look->shown = ai_forge_get_request(forge, (guint)g_ascii_strtoull(look->argument, NULL, 10), cancellable, error);
+		if (look->shown != NULL)
+			diff = ai_forge_diff_request(forge, look->shown, cancellable, error);
 	}
 	else
 	{
@@ -788,6 +809,7 @@ do_look(gpointer input, GCancellable *cancellable, GError **error)
 		return NULL;
 	found = g_new0(Found, 1);
 	found->diff = g_steal_pointer(&diff);
+	found->shown = g_steal_pointer(&look->shown);
 	found->review = ai_review_new(look->review_id);
 	/* Comments that cannot be read are no reason to hide the diff. */
 	ai_review_load(found->review, cancellable, NULL);
@@ -833,6 +855,7 @@ on_found(AiGuiKit *kit, gpointer result, const GError *error)
 	}
 	g_set_object(&self->diff, found->diff);
 	g_set_object(&self->review, found->review);
+	g_set_object(&self->shown, found->shown);
 	g_clear_pointer(&self->renderings, g_ptr_array_unref);
 	self->renderings = g_ptr_array_new_with_free_func(clear_rendering);
 	g_hash_table_remove_all(self->folded);
@@ -871,6 +894,18 @@ on_refresh(AiGuiKit *kit)
 	look->from = self->from;
 	look->argument = g_strdup(self->argument);
 	look->whitespace = self->whitespace;
+	/* The one the pull request panel showed, once; reading again is asking
+	 * for the newest. */
+	if (self->from == FROM_PR && ai_gui_kit_window(kit) != NULL)
+	{
+		GObject *window = G_OBJECT(ai_gui_kit_window(kit));
+		AiForgeRequest *handed = g_object_get_data(window, "ai-shown-request");
+
+		if (handed != NULL && ai_forge_request_get_number(handed) == (guint)g_ascii_strtoull(self->argument, NULL, 10))
+			look->shown = g_object_ref(handed);
+		if (directory != NULL)
+			g_object_set_data(window, "ai-shown-request", NULL);
+	}
 	look->review_id = self->from == FROM_PR ? g_strdup_printf("%s#%s", directory, self->argument)
 		: self->from == FROM_AT ? g_strdup(directory) : g_strdup(session != NULL ? session : directory);
 	ai_gui_kit_show_loading(kit, _("Comparing…"));
@@ -1372,7 +1407,7 @@ static const AiGuiAct ACTS[] = {
 	{ "c", N_("Comment"), "user-available-symbolic", AI_GUI_ACT_PANEL, act_comment, NULL },
 	{ "x", N_("Delete this comment"), NULL, AI_GUI_ACT_PANEL, act_remove_comment, why_comments },
 	{ "S", N_("Put the comments in a message"), "mail-send-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_to_composer, why_comments },
-	{ "P", N_("Post as a review"), "emblem-shared-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_post, why_post },
+	{ "P", N_("Post as a review"), "media-playlist-shuffle-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_post, why_post },
 	{ "s", N_("One column or two"), "view-dual-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_layout, NULL },
 	{ "/", N_("Search"), "system-search-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_search, NULL },
 	{ "f", N_("Go to a file"), NULL, AI_GUI_ACT_PANEL, act_files, NULL },
@@ -1438,11 +1473,11 @@ diff_create(AiGuiWindow *window, const gchar *argument)
 	self->view = ai_gui_diff_view_new();
 	g_signal_connect(self->view, "columns", G_CALLBACK(on_columns), self);
 	g_signal_connect(self->view, "fold", G_CALLBACK(on_fold), self);
+	g_signal_connect(self->view, "moved", G_CALLBACK(on_moved), self);
 	scroll = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), self->view);
 	gtk_widget_set_hexpand(scroll, TRUE);
-	g_signal_connect(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)), "value-changed", G_CALLBACK(on_scrolled), self);
 
 	self->files = g_list_store_new(AI_GUI_TYPE_ROW);
 	self->file_selection = gtk_single_selection_new(G_LIST_MODEL(g_object_ref(self->files)));

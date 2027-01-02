@@ -252,7 +252,7 @@ why_use(AiGuiKit *kit, AiGuiRow *row)
 }
 
 static const AiGuiAct ACTS[] = {
-	{ "f", N_("Put the fix on a prompt"), NULL, AI_GUI_ACT_PRIMARY, act_fix, why_fix },
+	{ "f", N_("Fix in a terminal"), NULL, AI_GUI_ACT_PRIMARY, act_fix, why_fix },
 	{ "u", N_("Use it here"), NULL, AI_GUI_ACT_PRIMARY, act_use, why_use },
 	{ "y", N_("Copy the fix"), NULL, 0, act_copy, why_fix },
 	{ NULL, NULL, NULL, 0, NULL, NULL }

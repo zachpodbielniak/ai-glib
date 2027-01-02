@@ -181,7 +181,7 @@ static const Shot SHOTS[] = {
 	{ "files", "src/net/retry.c:18", "retry.c", "", "files" },
 	{ "files", "docs/guide.md", "guide.md", "p", "files-page" },
 	{ "changes", NULL, "changed", "j j", "changes" },
-	{ "pr", NULL, "passed", "", "pr" },
+	{ "pr", NULL, "Wait longer", "", "pr" },
 	{ "issues", NULL, "Clients retry", "j j", "issues" },
 	{ "checkpoints", NULL, "checkpoint", "", "checkpoints" },
 	{ "worktrees", NULL, "checkout", "j", "worktrees" },
@@ -234,7 +234,7 @@ test_pictures(void)
 			g_test_message("%s", name);
 			stage_open(&stage, shot->id, shot->argument, looks[k].width, 640);
 			stage_wait(&stage, shot->wait);
-			turn(150);
+			turn(500);
 			for (n = 0; keys[n] != NULL; n++)
 				if (*keys[n] != '\0')
 					stage_key(&stage, keys[n]);

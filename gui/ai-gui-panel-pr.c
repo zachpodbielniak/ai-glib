@@ -45,7 +45,7 @@ typedef struct
 	gint    method;
 	gchar  *head;
 	gchar  *text;
-	gint    event;
+	AiForgeRequest *shown;    /* the one on screen, and no newer one */
 } Ask;
 
 typedef struct
@@ -85,6 +85,7 @@ ask_free(gpointer data)
 	g_free(ask->state);
 	g_free(ask->head);
 	g_free(ask->text);
+	g_clear_object(&ask->shown);
 	g_free(ask);
 }
 
@@ -109,6 +110,7 @@ ask_new(AiGuiKit *kit, AiForgeRequest *request)
 	{
 		ask->number = ai_forge_request_get_number(request);
 		ask->head = g_strdup(ai_forge_request_get_head_commit(request));
+		ask->shown = g_object_ref(request);
 	}
 	return ask;
 }
@@ -330,7 +332,7 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 	if (listed->list == NULL)
 	{
 		ai_gui_kit_set_caption(kit, "");
-		ai_gui_kit_show_empty(kit, "emblem-shared-symbolic", strcmp(self->state, "open") == 0 ? _("No open pull request") : _("No pull request"),
+		ai_gui_kit_show_empty(kit, "media-playlist-shuffle-symbolic", strcmp(self->state, "open") == 0 ? _("No open pull request") : _("No pull request"),
 		                      _("Commit and push a branch, then open one from the Commit panel (R)."));
 		return;
 	}
@@ -360,7 +362,7 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 			row = ai_gui_row_new(id, ai_forge_request_get_title(request), about);
 			state_of(request, &word, &tone);
 			ai_gui_row_set_badge(row, word, tone);
-			row->icon = is_watched(kit, request) ? "view-reveal-symbolic" : "emblem-shared-symbolic";
+			row->icon = is_watched(kit, request) ? "view-reveal-symbolic" : "media-playlist-shuffle-symbolic";
 			row->tone = is_watched(kit, request) ? AI_GUI_TONE_WORK : tone;
 			ai_gui_row_set_data(row, g_object_ref(request), g_object_unref);
 			g_ptr_array_add(rows, row);
@@ -466,6 +468,7 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 	const gchar *word;
 	AiGuiTone tone;
 	g_autofree gchar *branches = g_strdup_printf("%s \xe2\x86\x92 %s", ai_forge_request_get_head(request), ai_forge_request_get_base(request));
+	g_autofree gchar *head = ai_forge_request_get_head_commit(request) != NULL ? g_strdup_printf("%.12s", ai_forge_request_get_head_commit(request)) : NULL;
 	GList *l;
 
 	state_of(request, &word, &tone);
@@ -474,6 +477,7 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 	ai_gui_card_fact(card, _("State"), word, tone);
 	ai_gui_card_fact(card, _("By"), ai_forge_request_get_author(request), AI_GUI_TONE_NONE);
 	ai_gui_card_fact(card, _("Branch"), branches, AI_GUI_TONE_NONE);
+	ai_gui_card_fact(card, _("Newest commit"), head, AI_GUI_TONE_DIM);
 	if (is_watched(kit, request))
 		ai_gui_card_fact(card, _("Watched"), _("until it is merged or closed"), AI_GUI_TONE_WORK);
 	if (ai_forge_request_get_body(request) != NULL && *ai_forge_request_get_body(request) != '\0')
@@ -527,8 +531,11 @@ act_review(AiGuiKit *kit, AiGuiRow *row)
 {
 	g_autofree gchar *argument = g_strdup_printf("pr %u", ai_forge_request_get_number(row->data));
 
-	if (ai_gui_kit_window(kit) != NULL)
-		ai_gui_window_open_panel(ai_gui_kit_window(kit), "diff", argument);
+	if (ai_gui_kit_window(kit) == NULL)
+		return;
+	/* The review is about what is on screen here, so that object goes. */
+	g_object_set_data_full(G_OBJECT(ai_gui_kit_window(kit)), "ai-shown-request", g_object_ref(row->data), g_object_unref);
+	ai_gui_window_open_panel(ai_gui_kit_window(kit), "diff", argument);
 }
 
 static gpointer
@@ -568,7 +575,7 @@ do_approve(gpointer input, GCancellable *cancellable, GError **error)
 	Ask *ask = input;
 	g_autoptr(AiForge) forge = ai_forge_new(ask->directory);
 
-	return GINT_TO_POINTER(ai_forge_review(forge, ask->number, AI_FORGE_REVIEW_APPROVE, NULL, cancellable, error));
+	return GINT_TO_POINTER(ai_forge_review_request(forge, ask->shown, AI_FORGE_REVIEW_APPROVE, NULL, cancellable, error));
 }
 
 static void
@@ -582,8 +589,8 @@ act_approve(AiGuiKit *kit, AiGuiRow *row)
 {
 	AiForgeRequest *request = row->data;
 	g_autofree gchar *title = g_strdup_printf(_("Approve #%u?"), ai_forge_request_get_number(request));
-	g_autofree gchar *text = g_strdup_printf(_("%s\n\nThe approval is posted under your name on the forge. To comment on lines first, use Review."),
-	                                         ai_forge_request_get_title(request));
+	g_autofree gchar *text = g_strdup_printf(_("%s\n\nAt commit %.12s. If somebody pushed since, nothing is approved.\nThe approval is posted under your name on the forge. To comment on lines first, use Review."),
+	                                         ai_forge_request_get_title(request), ai_forge_request_get_head_commit(request) != NULL ? ai_forge_request_get_head_commit(request) : "?");
 
 	ai_gui_kit_confirm(kit, title, text, _("Approve"), FALSE, on_approve, g_object_ref(request), g_object_unref);
 }
@@ -743,6 +750,6 @@ pr_create(AiGuiWindow *window, const gchar *argument)
 }
 
 const AiGuiPanelClass ai_gui_panel_pr = {
-	"pr", N_("Pull requests"), "emblem-shared-symbolic", "review-pr", FALSE,
+	"pr", N_("Pull requests"), "media-playlist-shuffle-symbolic", "review-pr", FALSE,
 	pr_create, ai_gui_kit_set_session, ai_gui_kit_key
 };

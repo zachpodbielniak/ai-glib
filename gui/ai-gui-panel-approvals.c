@@ -112,7 +112,7 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 	{
 		AiApprovalRule *rule = g_ptr_array_index(all, i);
 		g_autofree gchar *description = ai_approval_rule_dup_description(rule);
-		g_autofree gchar *when = ai_gui_kit_dup_time(ai_approval_rule_get_created_at(rule));
+		g_autofree gchar *when = ai_gui_format_relative_time(ai_approval_rule_get_created_at(rule));
 		g_autofree gchar *about = g_strdup_printf("%s \xc2\xb7 %s", ai_approval_rule_get_provider(rule) != NULL ? ai_approval_rule_get_provider(rule) : "?", description);
 		AiGuiRow *row;
 

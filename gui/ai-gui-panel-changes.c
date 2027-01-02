@@ -895,7 +895,7 @@ static const AiGuiAct ACTS[] = {
 	{ "SPC", N_("Stage everything"), NULL, AI_GUI_ACT_PRIMARY, act_stage, why_repository },
 	{ "c", N_("Commit"), "object-select-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_commit, NULL },
 	{ "p", N_("Push"), "go-up-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_push, NULL },
-	{ "R", N_("Open a pull request"), "emblem-shared-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_request, NULL },
+	{ "R", N_("Open a pull request"), "media-playlist-shuffle-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_request, NULL },
 	{ "d", N_("See the changes"), NULL, AI_GUI_ACT_PRIMARY, act_diff, NULL },
 	{ "RET", N_("Open the file"), NULL, 0, act_open, why_file },
 	{ "u", N_("Unstage everything"), NULL, 0, act_unstage_all, NULL },

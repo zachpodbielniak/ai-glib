@@ -80,7 +80,8 @@ n_rows(AiGuiDiffView *self)
 static gdouble
 offset(AiGuiDiffView *self)
 {
-	return self->adjustments[1] != NULL ? gtk_adjustment_get_value(self->adjustments[1]) : 0.0;
+	/* Whole pixels, or the letters are smeared. */
+	return self->adjustments[1] != NULL ? floor(gtk_adjustment_get_value(self->adjustments[1])) : 0.0;
 }
 
 /* ---- geometry ----------------------------------------------------------------- */
@@ -95,7 +96,14 @@ measure_font(AiGuiDiffView *self)
 
 	self->row_height = PANGO_PIXELS_CEIL(ascent + descent) + 3;
 	self->baseline = PANGO_PIXELS_CEIL(ascent) + 1;
-	self->cell = (gdouble)pango_font_metrics_get_approximate_digit_width(metrics) / PANGO_SCALE;
+	{
+		/* What text really takes: the metrics' own width is rounded. */
+		g_autoptr(PangoLayout) ruler = gtk_widget_create_pango_layout(GTK_WIDGET(self), "0000000000000000000000000000000000000000");
+		gint width = 0;
+
+		pango_layout_get_size(ruler, &width, NULL);
+		self->cell = (gdouble)width / PANGO_SCALE / 40.0;
+	}
 	pango_font_metrics_unref(metrics);
 }
 

@@ -186,6 +186,7 @@ struct _AiGuiKit
 	GtkWidget       *head_menu;
 	GtkWidget       *strip;
 	GtkWidget       *strip_text;
+	GtkWidget       *strip_button;
 	GtkWidget       *filter;
 	GtkWidget       *top;
 	GtkWidget       *stack;
@@ -208,6 +209,8 @@ struct _AiGuiKit
 	GListStore      *shown;
 	GtkSingleSelection *selection;
 	gboolean         taking;       /* the list is being replaced */
+	gboolean         in_act;       /* what an action did is being told */
+	gboolean         sticky;       /* the strip stays until somebody read it */
 	gboolean         wide;
 	gboolean         was_hidden;
 	gboolean         detail_open;  /* narrow: over the list */
@@ -364,6 +367,21 @@ job_run(GTask *task, gpointer source, gpointer task_data, GCancellable *cancella
 		g_task_return_pointer(task, result, job->result_free);
 }
 
+/* A strip that an action left goes when it was read, not with the next look. */
+static void
+strip_clear(AiGuiKit *self)
+{
+	self->sticky = FALSE;
+	gtk_widget_set_visible(self->strip, FALSE);
+}
+
+static void
+strip_settle(AiGuiKit *self)
+{
+	if (!self->sticky)
+		gtk_widget_set_visible(self->strip, FALSE);
+}
+
 static void
 on_job(GObject *source, GAsyncResult *result, gpointer user_data)
 {
@@ -389,7 +407,13 @@ on_job(GObject *source, GAsyncResult *result, gpointer user_data)
 				ai_gui_kit_say(self, _("Stopped: %s"), job->doing);
 		}
 		else if (job->done != NULL)
+		{
+			if (job->act)
+				strip_clear(self);
+			self->in_act = job->act;
 			job->done(self, answer, error);
+			self->in_act = FALSE;
+		}
 		ai_gui_kit_update_acts(self);
 	}
 	else if (job->act && window != NULL)
@@ -573,10 +597,12 @@ ai_gui_kit_show_error(AiGuiKit *self, const gchar *message)
 {
 	if (GONE(self))
 		return;
-	if (has_something(self))
+	if (has_something(self) || self->in_act)
 	{
 		g_autofree gchar *line = ai_gui_plain_line(message);
 
+		self->sticky = self->in_act;
+		gtk_button_set_label(GTK_BUTTON(self->strip_button), self->in_act ? _("Read again") : _("Try again"));
 		gtk_label_set_text(GTK_LABEL(self->strip_text), line);
 		gtk_widget_set_visible(self->strip, TRUE);
 		return;
@@ -599,7 +625,7 @@ ai_gui_kit_show_empty(AiGuiKit *self, const gchar *icon, const gchar *title, con
 {
 	if (GONE(self))
 		return;
-	gtk_widget_set_visible(self->strip, FALSE);
+	strip_settle(self);
 	rows_clear(self);
 	page_set(self, icon, title, what_to_do, FALSE);
 	ai_gui_kit_update_acts(self);
@@ -610,7 +636,7 @@ ai_gui_kit_show_content(AiGuiKit *self)
 {
 	if (GONE(self))
 		return;
-	gtk_widget_set_visible(self->strip, FALSE);
+	strip_settle(self);
 	kit_show(self, "content");
 }
 
@@ -852,7 +878,7 @@ ai_gui_kit_take_rows(AiGuiKit *self, GPtrArray *rows)
 	g_ptr_array_unref(self->rows);
 	self->rows = rows;
 	g_ptr_array_set_free_func(rows, g_object_unref);
-	gtk_widget_set_visible(self->strip, FALSE);
+	strip_settle(self);
 	rows_apply(self, TRUE);
 	kit_show(self, "list");
 	if (ai_gui_kit_get_selected(self) != was || was == NULL)
@@ -1147,6 +1173,7 @@ act_button(AiGuiKit *self, const AiGuiAct *act, gboolean icon_only, const gchar 
 	else
 	{
 		gtk_button_set_label(GTK_BUTTON(button), _(act->label));
+		gtk_button_set_can_shrink(GTK_BUTTON(button), TRUE);
 		gtk_widget_add_css_class(button, "ai-act");
 	}
 	if (act->flags & AI_GUI_ACT_DANGER)
@@ -1741,7 +1768,10 @@ ai_gui_kit_key(GtkWidget *panel, const gchar *key)
 	else if (strcmp(key, ".") == 0)
 		acts_ask(self);
 	else if (strcmp(key, "F5") == 0 || strcmp(key, "r") == 0)
+	{
+		strip_clear(self);
 		ai_gui_kit_refresh(self);
+	}
 	else if (!showing(self, "list"))
 		return FALSE;
 	else if (strcmp(key, "j") == 0 || strcmp(key, "Down") == 0)
@@ -1855,7 +1885,7 @@ ai_gui_kit_set_session(GtkWidget *panel, AiGuiSession *session)
 	g_set_object(&self->session, session);
 	if (self->question != NULL)
 		question_end(self, NULL);   /* it was about the other one */
-	gtk_widget_set_visible(self->strip, FALSE);
+	strip_clear(self);
 	rows_clear(self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->stack), "page");
 	if (self->switched != NULL)
@@ -2232,7 +2262,7 @@ ai_gui_kit_class_init(AiGuiKitClass *klass)
 }
 
 static GtkWidget *
-strip_new(const gchar *css, GtkWidget **label, const gchar *button_label, GCallback clicked, gpointer data, gboolean spin)
+strip_new(const gchar *css, GtkWidget **label, GtkWidget **out_button, const gchar *button_label, GCallback clicked, gpointer data, gboolean spin)
 {
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
 	GtkWidget *button = gtk_button_new_with_label(button_label);
@@ -2253,18 +2283,22 @@ strip_new(const gchar *css, GtkWidget **label, const gchar *button_label, GCallb
 	g_signal_connect(button, "clicked", clicked, data);
 	gtk_box_append(GTK_BOX(box), button);
 	gtk_widget_set_visible(box, FALSE);
+	if (out_button != NULL)
+		*out_button = button;
 	return box;
 }
 
 static void
 on_strip_retry(GtkButton *button, gpointer user_data)
 {
+	strip_clear(user_data);
 	ai_gui_kit_refresh(user_data);
 }
 
 static void
 on_refresh_clicked(GtkButton *button, gpointer user_data)
 {
+	strip_clear(user_data);
 	ai_gui_kit_refresh(user_data);
 }
 
@@ -2307,7 +2341,7 @@ ai_gui_kit_init(AiGuiKit *self)
 	gtk_box_append(GTK_BOX(self->head), self->head_menu);
 	gtk_box_append(GTK_BOX(self->root), self->head);
 
-	self->strip = strip_new("ai-panel-strip", &self->strip_text, _("Try again"), G_CALLBACK(on_strip_retry), self, FALSE);
+	self->strip = strip_new("ai-panel-strip", &self->strip_text, &self->strip_button, _("Try again"), G_CALLBACK(on_strip_retry), self, FALSE);
 	gtk_box_append(GTK_BOX(self->root), self->strip);
 
 	self->filter = gtk_search_entry_new();
@@ -2369,7 +2403,7 @@ ai_gui_kit_init(AiGuiKit *self)
 	self->bottom = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_set_visible(self->bottom, FALSE);
 	gtk_box_append(GTK_BOX(self->root), self->bottom);
-	self->doing = strip_new("ai-panel-doing", &self->doing_text, _("Stop"), G_CALLBACK(on_stop_acting), self, TRUE);
+	self->doing = strip_new("ai-panel-doing", &self->doing_text, NULL, _("Stop"), G_CALLBACK(on_stop_acting), self, TRUE);
 	gtk_box_append(GTK_BOX(self->root), self->doing);
 	self->bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	gtk_widget_add_css_class(self->bar, "ai-panel-bar");
