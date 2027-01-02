@@ -175,7 +175,7 @@ Each once, with the real program. What was read from a protocol's documentation 
 ** Version control and forges
 - A thread that is taken back out of the trash has its conversation and not its checkpoints. A repository that is not one of the thread's directory or project keeps the checkpoints of a deleted thread.
 - Submodules, empty directories, permissions of directories and hard links are not in a checkpoint. A file larger than 32 MiB that git does not track is named and not stored.
-- Staging is by file, not by hunk. There is no switching of branches and no pull, and only ai-gui discards.
+- Staging is by file, not by hunk. There is no switching of branches and no pull.
 - A GitLab note cannot carry a commit, so a push between the check and the note is not noticed; approving and merging are checked by GitLab. GitLab's threads are shown as comments.
 - Lists from a forge are one page of a hundred. =fj= is not supported.
 - Keeping an agent's work takes its contents, not its commits; the branch stays.

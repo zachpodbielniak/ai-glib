@@ -62,7 +62,7 @@ The argument is what follows the page's action, or what =ai_tui_page_find(id)->c
 A review, like a merge, is about the commit that was on the page. When somebody pushed since then the forge is told nothing, the page says so and offers to read again, and what you wrote stays.
 
 ** changes
-=s= and =u= stage and unstage the file under the cursor, or its whole section; =S= and =U= everything. =TAB= shows a file's diff. =c= commits: type one line, write it in =$EDITOR=, or have it written by the model set up under =text-generation:=. The question says how many files, which branch and which hooks run. =P= pushes the branch to the branch of the same name; =F= replaces that branch, which is refused when somebody else pushed. =r= opens a pull request, also as a draft.
+=s= and =u= stage and unstage the file under the cursor, or its whole section; =S= and =U= everything. =TAB= shows a file's diff. =x= throws the changes of a file away, after a yes and into a checkpoint first. =c= commits: type one line, write it in =$EDITOR=, or have it written by the model set up under =text-generation:=. The question says how many files, which branch and which hooks run. =P= pushes the branch to the branch of the same name; =F= replaces that branch, which is refused when somebody else pushed. =r= opens a pull request, also as a draft.
 
 ** checkpoints
 =R= on a turn goes back to the files as they were before or after it. The page draws the plan first, every file with what happens to it, also those that are left alone and why. What the files are now is stored before anything is written, and =u= goes back to that.

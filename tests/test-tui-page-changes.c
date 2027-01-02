@@ -69,6 +69,39 @@ test_staging(PageFixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(f->message, "staged file"));
 }
 
+/* Thrown away after a yes, and in a checkpoint first. */
+static void
+test_discard(PageFixture *f, gconstpointer data)
+{
+	(void)data;
+	vcs_seed(f->directory);
+	vcs_write(f->directory, "one.txt", "changed\n");
+	vcs_write(f->directory, "new.txt", "mine\n");
+	page_open(f, "changes", NULL);
+	page_wait(f, "Untracked (1)");
+	page_go(f, "one.txt");
+	page_press(f, "x");
+	page_expect_prompt(f, "Discard the changes of one.txt?");
+	ai_minibuffer_handle_key(f->minibuffer, "RET");
+	page_spin();
+	vcs_assert_file(f->directory, "one.txt", "changed\n");
+	page_press(f, "x");
+	page_confirm(f, "Discard the changes of one.txt?");
+	page_until(f, !page_has(f, "one.txt"));
+	vcs_assert_file(f->directory, "one.txt", "first\nsecond\nthird\n");
+	page_go(f, "new.txt");
+	page_press(f, "x");
+	page_confirm(f, "Delete new.txt?");
+	page_wait(f, "Nothing to commit");
+	g_assert_false(vcs_exists(f->directory, "new.txt"));
+	{
+		g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(f->directory, ai_work_session_get_id(f->work));
+		g_autolist(AiCheckpoint) kept = ai_checkpoint_store_list(store, NULL, NULL);
+
+		g_assert_cmpuint(g_list_length(kept), ==, 2);
+	}
+}
+
 static void
 test_commit(PageFixture *f, gconstpointer data)
 {
@@ -250,6 +283,7 @@ main(int argc, char *argv[])
 	page_test_init(&argc, &argv);
 	PAGE_TEST("/tui-page/changes/staging", test_staging);
 	PAGE_TEST("/tui-page/changes/commit", test_commit);
+	PAGE_TEST("/tui-page/changes/discard", test_discard);
 	PAGE_TEST("/tui-page/changes/hook-refuses", test_hook_refuses);
 	PAGE_TEST("/tui-page/changes/push-and-request", test_push_and_request);
 	PAGE_TEST("/tui-page/changes/repositories", test_repositories);
