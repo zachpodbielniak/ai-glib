@@ -939,7 +939,8 @@ test_project_needs_approval(Fixture *f, gconstpointer data)
 	pending = only_pending(f);
 	g_assert_false(ai_mcp_server_get_trusted(pending));
 	g_assert_nonnull(strstr(ai_mcp_server_get_definition(pending), server_path));
-	g_assert_cmpstr(ai_mcp_server_get_summary(pending), ==, server_path);
+	g_assert_true(g_str_has_prefix(ai_mcp_server_get_summary(pending), server_path));
+	g_assert_true(g_str_has_suffix(ai_mcp_server_get_summary(pending), " (with FAKE_MCP_DIR set)"));
 	g_assert_true(ai_mcp_tools_approve(f->tools, pending, &error));
 	g_assert_no_error(error);
 	wait_state(f, "fake", AI_MCP_SERVER_READY);
