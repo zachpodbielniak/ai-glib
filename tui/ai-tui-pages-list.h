@@ -15,5 +15,7 @@ G_BEGIN_DECLS
 
 extern const AiTuiPageClass ai_tui_page_diff;
 extern const AiTuiPageClass ai_tui_page_changes;
+extern const AiTuiPageClass ai_tui_page_pr;
+extern const AiTuiPageClass ai_tui_page_issues;
 
 G_END_DECLS

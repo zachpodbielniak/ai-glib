@@ -13,6 +13,8 @@
 static const AiTuiPageClass * const PAGES[] = {
 	&ai_tui_page_diff,
 	&ai_tui_page_changes,
+	&ai_tui_page_pr,
+	&ai_tui_page_issues,
 	NULL
 };
 

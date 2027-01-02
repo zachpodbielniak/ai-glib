@@ -191,6 +191,10 @@ ai_tui_note(gpointer page, AiStyleTag tag, const gchar *format, ...) G_GNUC_PRIN
 void
 ai_tui_text(gpointer page, AiStyleTag tag, const gchar *text, guint max);
 
+/* The same for Markdown somebody wrote: drawn as the transcript draws it. */
+void
+ai_tui_markdown(gpointer page, const gchar *text, guint max);
+
 /* "Key  value", the value wrapped under itself.  A NULL or "" is left out. */
 void
 ai_tui_field(gpointer page, const gchar *name, AiStyleTag tag, const gchar *value);
@@ -424,6 +428,11 @@ ai_tui_bar(gdouble part, gdouble whole, guint cells);
 /* $VISUAL or $EDITOR with a file and a line; runs it over the terminal. */
 void
 ai_tui_edit_file(gpointer page, const gchar *path, guint line);
+
+/* Asks with the whole address in view, then gives http and https ones to
+ * xdg-open. */
+void
+ai_tui_open_url(gpointer page, const gchar *url);
 
 /* The session's id, or NULL. */
 const gchar *

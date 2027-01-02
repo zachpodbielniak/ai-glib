@@ -583,6 +583,27 @@ ai_tui_text(gpointer page, AiStyleTag tag, const gchar *text, guint max)
 	add_rendered(b, wrapped, key, -1, NULL, 0, max > 0 ? max : G_MAXUINT);
 }
 
+void
+ai_tui_markdown(gpointer page, const gchar *text, guint max)
+{
+	AiTuiBase *b = page;
+	g_autoptr(AiViewBlock) block = NULL;
+	g_autoptr(AiRenderedText) drawn = NULL;
+	g_autofree gchar *valid = NULL;
+	g_autofree gchar *key = NULL;
+
+	if (b->hidden > 0 || text == NULL || *text == '\0')
+		return;
+	valid = g_utf8_make_valid(text, -1);
+	g_strchomp(valid);
+	block = ai_view_text_block_new();
+	ai_view_text_block_append(AI_VIEW_TEXT_BLOCK(block), valid);
+	ai_view_block_set_complete(block, TRUE);
+	drawn = ai_view_block_render(block, ai_tui_inner_width(b));
+	key = g_strdup_printf("text %u", b->texts++);
+	add_rendered(b, drawn, key, -1, NULL, 0, max > 0 ? max : G_MAXUINT);
+}
+
 /* ---- the keys every page has ------------------------------------------ */
 
 typedef struct
@@ -2151,6 +2172,38 @@ ai_tui_edit_file(gpointer page, const gchar *path, guint line)
 	g_ptr_array_add(argv, NULL);
 	if (!b->host->suspend(b->host->data, (const gchar *const *)argv->pdata, &error))
 		ai_tui_say(b, "The editor did not run: %s", error != NULL ? error->message : "unknown reason");
+}
+
+static void
+on_open_url(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	AiTuiBase *b = page;
+	const gchar *argv[] = { "xdg-open", job->text, NULL };
+	g_autoptr(GError) error = NULL;
+
+	(void)value;
+	if (!b->host->suspend(b->host->data, argv, &error))
+		ai_tui_say(b, "It did not open: %s", error != NULL ? error->message : "unknown reason");
+}
+
+void
+ai_tui_open_url(gpointer page, const gchar *url)
+{
+	AiTuiJob job = { 0 };
+	g_autoptr(GUri) uri = url != NULL ? g_uri_parse(url, G_URI_FLAGS_NONE, NULL) : NULL;
+	g_autofree gchar *question = NULL;
+	g_autofree gchar *yes = NULL;
+
+	if (uri == NULL || (strcmp(g_uri_get_scheme(uri), "https") != 0 && strcmp(g_uri_get_scheme(uri), "http") != 0)
+	    || g_uri_get_host(uri) == NULL)
+	{
+		ai_tui_say(page, "There is no web address here");
+		return;
+	}
+	job.text = url;
+	question = g_strdup_printf("Open this address?\n%s", url);
+	yes = g_strdup_printf("Yes, open %s", g_uri_get_host(uri));
+	ai_tui_confirm(page, question, yes, &job, on_open_url);
 }
 
 const gchar *
