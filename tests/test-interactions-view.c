@@ -1150,6 +1150,56 @@ test_same_id_twice(void)
 	fixture_teardown(&fx);
 }
 
+/*
+ * An agent that is a claude of its own asks through the conversation that
+ * started it, by name.  With nobody listening it is not told to ask at all.
+ */
+static void
+test_agent_cli(gconstpointer data)
+{
+	gboolean watched = GPOINTER_TO_INT(data);
+	Fixture fx;
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	g_autoptr(AiConversation) parent = ai_conversation_new(G_OBJECT(mock));
+	g_autoptr(AiAgent) agent = NULL;
+	AiBrigade *brigade = ai_conversation_enable_background_agents(parent, 2);
+	gint64 until = g_get_monotonic_time() + 15 * G_USEC_PER_SEC;
+	g_autofree gchar *argv = NULL;
+
+	fixture_setup_claude(&fx, watched ? TURN(ASK_BASH("make release"))
+		: "send {'type':'system','subtype':'init'," SESSION "}\n"
+		  "send {'type':'result','subtype':'success','is_error':false,'result':'Done'," SESSION "}\n"
+		  "eof\n");
+	g_set_object(&fx.conversation, parent);
+	fx.answer = say_yes;
+	if (watched)
+		g_signal_connect(parent, "interaction", G_CALLBACK(on_interaction), &fx);
+
+	agent = ai_agent_new("builder", AI_PROVIDER(fx.client));
+	ai_agent_set_description(agent, "build the release\nand more");
+	g_assert_true(ai_brigade_start(brigade, agent, "go", NULL));
+	while (ai_agent_state_is_live(ai_agent_get_state(agent)) && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpint(ai_agent_get_state(agent), ==, AI_AGENT_STATE_DONE);
+
+	argv = read_file(fx.dir, "argv.log");
+	if (watched)
+	{
+		AiInteraction *asked;
+
+		g_assert_cmpuint(fx.asked->len, ==, 1);
+		asked = g_ptr_array_index(fx.asked, 0);
+		g_assert_cmpstr(ai_interaction_get_agent(asked), ==, "build the release");
+		g_assert_cmpstr(ai_interaction_get_command(asked), ==, "make release");
+		g_assert_cmpuint(count_heard(&fx, "'behavior':'allow'"), ==, 1);
+		g_assert_nonnull(strstr(argv, "--permission-prompt-tool"));
+	}
+	else
+		g_assert_null(strstr(argv, "--permission-prompt-tool"));
+	g_signal_handlers_disconnect_by_data(parent, &fx);
+	fixture_teardown(&fx);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1183,6 +1233,8 @@ main(int argc, char *argv[])
 	g_test_add_func("/interactions-view/plan-steps", test_plan_steps);
 	g_test_add_func("/interactions-view/mode-carried", test_mode_carried);
 	g_test_add_func("/interactions-view/live-tail", test_live_tail);
+	g_test_add_data_func("/interactions-view/agent-cli/asked", GINT_TO_POINTER(TRUE), test_agent_cli);
+	g_test_add_data_func("/interactions-view/agent-cli/unwatched", GINT_TO_POINTER(FALSE), test_agent_cli);
 
 	status = g_test_run();
 	g_rmdir(home);

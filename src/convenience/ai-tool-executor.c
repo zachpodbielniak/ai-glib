@@ -174,6 +174,8 @@ struct _AiToolExecutor
     gboolean          live_output;
 
     AiToolExecutorTurnFunc turn_func;
+    AiToolExecutorHistoryFunc history_func;
+    gpointer history_data;
     gpointer          turn_data;
 };
 
@@ -499,6 +501,7 @@ static void on_run_response_common (RunContext *ctx, AiResponse *response);
 static gboolean executor_offers_tool (AiToolExecutor *self, const gchar *name);
 static gchar *executor_list_agent_ids (AiToolExecutor *self);
 static void executor_sync_background_tools (AiToolExecutor *self);
+static void executor_sync_history_tools (AiToolExecutor *self);
 static AiProvider *executor_resolve_agent_provider (AiToolExecutor *self,
                                                     const gchar *provider_name,
                                                     const gchar *model,
@@ -806,6 +809,20 @@ run_context_collect_agent_notice (RunContext *ctx)
                 executor_first_line (ai_agent_get_description (agent), 60);
 
             g_string_append_printf (notice, ": %s", what);
+        }
+
+        /* Not a failure of its own, and no use trying again before then. */
+        {
+            gint64 reset_us = 0;
+
+            if (ai_agent_get_limit (agent, &reset_us))
+            {
+                g_autofree gchar *limit =
+                    ai_limit_format (reset_us, g_get_real_time ());
+
+                g_string_append_printf (notice, " (%s agent_send can have it "
+                                                "go on after that)", limit);
+            }
         }
 
         /* Nobody goes on with it by itself, so say how it is done. */
@@ -4093,7 +4110,9 @@ build_agent_executor (
     g_auto(GStrv)          declared = NULL;
     GHashTable            *allowed = NULL;
     g_autoptr(GPtrArray)   names = g_ptr_array_new_with_free_func (g_free);
-    AiToolFeatures         features = self->features;
+    /* What was said to the person is not an agent's to read. */
+    AiToolFeatures         features = self->features &
+        ~(AiToolFeatures) AI_TOOL_FEATURE_HISTORY;
     GList                 *iter;
     guint                  i;
 
@@ -5504,6 +5523,25 @@ typedef struct
     ToolFn       fn;
 } ToolEntry;
 
+static gchar *
+tool_history (
+    AiToolExecutor  *self,
+    AiToolUse       *tool_use,
+    GCancellable    *cancellable,
+    GError         **error
+){
+    (void)cancellable;
+
+    if (self->history_func == NULL)
+    {
+        g_set_error_literal (error, AI_ERROR, AI_ERROR_TOOL_ERROR,
+                             "there is no conversation to look in");
+        return NULL;
+    }
+
+    return self->history_func (tool_use, self->history_data, error);
+}
+
 static const ToolEntry BUILTIN_TOOLS[] = {
     { "bash",       tool_bash       },
     { "read",       tool_read       },
@@ -5524,6 +5562,8 @@ static const ToolEntry BUILTIN_TOOLS[] = {
     { "agent_wait",   tool_agent_wait   },
     { "agent_cancel", tool_agent_cancel },
     { "agent_send",   tool_agent_send   },
+    { "history_search", tool_history },
+    { "history_read",   tool_history },
     { NULL, NULL }
 };
 
@@ -6487,6 +6527,47 @@ build_spawn_tool (AiToolExecutor *self)
     return tool;
 }
 
+/* Add or remove the history tools, like the groups around it. */
+static void
+executor_sync_history_tools (AiToolExecutor *self)
+{
+    gboolean wanted = self->history_func != NULL &&
+                      (self->features & AI_TOOL_FEATURE_HISTORY) != 0;
+    AiTool  *tool;
+
+    if (wanted == executor_offers_tool (self, "history_search"))
+        return;
+
+    if (!wanted)
+    {
+        ai_tool_executor_unregister (self, "history_search");
+        ai_tool_executor_unregister (self, "history_read");
+        return;
+    }
+
+    tool = ai_tool_new ("history_search",
+                        "Search the earlier messages of this conversation, "
+                        "including those a summary stands for and those from "
+                        "before the model was changed. Returns numbered "
+                        "excerpts, newest first. Use it when a summary does "
+                        "not have the exact words, value or decision you need.");
+    ai_tool_add_parameter (tool, "query", "string",
+                           "Words that must all be in the message.", TRUE);
+    ai_tool_add_parameter (tool, "limit", "integer",
+                           "How many excerpts at most, from 1 to 20. Default 8.",
+                           FALSE);
+    self->tools = g_list_append (self->tools, tool);
+
+    tool = ai_tool_new ("history_read",
+                        "Read one earlier message of this conversation whole.");
+    ai_tool_add_parameter (tool, "message", "integer",
+                           "Its number, from history_search.", TRUE);
+    ai_tool_add_parameter (tool, "offset", "integer",
+                           "Where to go on in a long one, as the last result "
+                           "said.", FALSE);
+    self->tools = g_list_append (self->tools, tool);
+}
+
 /*
  * Add or remove the `agent_*` tools to match the current state.
  *
@@ -6727,6 +6808,7 @@ ai_tool_executor_set_features (
 
     executor_sync_subagent_tools (self);
     executor_sync_background_tools (self);
+    executor_sync_history_tools (self);
 
     g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_FEATURES]);
 }
@@ -7549,6 +7631,19 @@ ai_tool_executor_get_pending_replies (AiToolExecutor *self)
     g_return_val_if_fail (AI_IS_TOOL_EXECUTOR (self), 0);
 
     return (guint)MAX (g_atomic_int_get (&self->pending_replies), 0);
+}
+
+void
+ai_tool_executor_set_history_func (
+    AiToolExecutor            *self,
+    AiToolExecutorHistoryFunc  func,
+    gpointer                   user_data
+){
+    g_return_if_fail (AI_IS_TOOL_EXECUTOR (self));
+
+    self->history_func = func;
+    self->history_data = user_data;
+    executor_sync_history_tools (self);
 }
 
 void

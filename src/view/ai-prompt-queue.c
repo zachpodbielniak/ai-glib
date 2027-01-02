@@ -3,6 +3,8 @@
 #include <string.h>
 #include "view/ai-prompt-queue.h"
 #include "core/ai-error.h"
+#include "model/ai-document-content.h"
+#include "model/ai-text-content.h"
 #include "core/ai-json-util.h"
 #include "store/ai-store-private.h"
 
@@ -127,11 +129,13 @@ ai_prompt_queue_get_length(AiPromptQueue *self)
  * ai_prompt_queue_push:
  * @self: a queue
  * @text: UTF-8 prompt text; may be empty with attachments
- * @images: (nullable) (element-type AiImageContent) (transfer none): attachments
+ * @images: (nullable) (element-type AiContentBlock) (transfer none): attachments
  * @separate: keep this submission separate, for example a slash command
  * @error: return location for an error
  *
- * Copies text and references attachments. Rejection leaves the queue intact.
+ * Copies text and references attachments, which are what
+ * ai_conversation_send_blocks_async() takes: #AiImageContent,
+ * #AiDocumentContent and #AiTextContent. Rejection leaves the queue intact.
  * Attachments always form a separate batch, preserving their association.
  * Text is bounded to 1 MiB per submission.
  *
@@ -155,7 +159,8 @@ ai_prompt_queue_push(AiPromptQueue *self, const gchar *text, GList *images,
 		return FALSE;
 	}
 	for (l = images; l != NULL; l = l->next) {
-		if (!AI_IS_IMAGE_CONTENT(l->data)) {
+		if (!AI_IS_IMAGE_CONTENT(l->data) && !AI_IS_DOCUMENT_CONTENT(l->data) &&
+		    !AI_IS_TEXT_CONTENT(l->data)) {
 			g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST, "Invalid queued attachment");
 			return FALSE;
 		}
@@ -177,7 +182,7 @@ ai_prompt_queue_push(AiPromptQueue *self, const gchar *text, GList *images,
 /**
  * ai_prompt_queue_peek:
  * @self: a queue
- * @images: (out) (optional) (element-type AiImageContent) (transfer none): attachments
+ * @images: (out) (optional) (element-type AiContentBlock) (transfer none): attachments
  *
  * Inspects the oldest submission without removing or coalescing it. Use this
  * to validate attachments before taking a batch. Borrowed values remain valid
@@ -198,7 +203,7 @@ ai_prompt_queue_peek(AiPromptQueue *self, GList **images)
 /**
  * ai_prompt_queue_pop:
  * @self: a queue
- * @images: (out) (optional) (element-type AiImageContent) (transfer full): batch attachments
+ * @images: (out) (optional) (element-type AiContentBlock) (transfer full): batch attachments
  *
  * Takes the oldest batch. With coalescing enabled, adjacent text-only entries
  * are joined with two newlines, up to 1 MiB. A separate entry is a barrier:
@@ -250,7 +255,7 @@ ai_prompt_queue_clear(AiPromptQueue *self)
  * ai_prompt_queue_get:
  * @self: a queue
  * @index: zero-based submission index, before coalescing
- * @images: (out) (optional) (element-type AiImageContent) (transfer none): attachments
+ * @images: (out) (optional) (element-type AiContentBlock) (transfer none): attachments
  *
  * Borrowed data is valid until the entry is edited or removed. Pause the queue
  * while presenting an editor so indices cannot shift as a turn completes.

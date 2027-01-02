@@ -239,6 +239,8 @@ typedef struct
 	guint              unkeyed;     /* counter for tool calls without an id */
 	gint64             input_tokens;
 	gint64             output_tokens;
+	gint64             context_used;     /* -1: not said */
+	gint64             context_size;     /* -1: not said */
 	gboolean           have_usage;
 	gint64             session_cost_micros; /* the session's running total; -1 while unknown */
 
@@ -313,6 +315,8 @@ acp_run_new(void)
 	run->text = g_string_new(NULL);
 	run->tools = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_tool_free);
 	run->session_cost_micros = -1;
+	run->context_used = -1;
+	run->context_size = -1;
 	run->version = AI_ACP_PROTOCOL_VERSION;
 	run->setting_id = ACP_RPC_SETTING - 1;
 	run->messages = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_string_free);
@@ -2211,6 +2215,11 @@ acp_session_update(AiAcpClient *self, AcpRun *run, JsonObject *params, AiRespons
 		 */
 		JsonObject *cost = ai_json_get_object(update, "cost");
 
+		/* "Tokens currently in context" and the window's size:
+		 * https://agentclientprotocol.com/protocol/v1/schema (UsageUpdate) */
+		run->context_used = ai_json_get_int(update, "used", -1);
+		run->context_size = ai_json_get_int(update, "size", -1);
+
 		if (cost != NULL && g_strcmp0(ai_json_get_string(cost, "currency", NULL), "USD") == 0)
 		{
 			gdouble amount = ai_json_get_double(cost, "amount", 0.0);
@@ -2288,11 +2297,12 @@ acp_turn_over(AcpRun *run, JsonObject *failure, const gchar *reason,
 	run->prompt_done = TRUE;
 	acp_flush_text(run, response);
 
-	if (run->have_usage)
+	if (run->have_usage || run->context_used >= 0)
 	{
 		g_autoptr(AiUsage) counted = ai_usage_new((gint)CLAMP(run->input_tokens, 0, G_MAXINT),
 		                                          (gint)CLAMP(run->output_tokens, 0, G_MAXINT));
 
+		ai_usage_set_context(counted, run->context_used, run->context_size);
 		ai_response_set_usage(response, counted);
 		/* -1: the agent states the session's total, never the turn's. */
 		g_ptr_array_add(events, ai_event_new_usage(counted, -1));
