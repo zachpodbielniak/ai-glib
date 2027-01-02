@@ -1302,6 +1302,14 @@ session_archive_copy(Session *s)
 	ai_thread_store_save_async(app->store, copy, NULL, on_closed_save, app);
 }
 
+/* The next prompt names it again. */
+static void
+session_forget_title(Session *s)
+{
+	ai_thread_set_field(s->thread, "title", NULL);
+	g_object_set(s->work, "title", "", NULL);
+}
+
 static void
 session_clear_transcript(Session *s)
 {
@@ -1312,6 +1320,9 @@ session_clear_transcript(Session *s)
 	ai_conversation_clear(s->conversation);
 	s->thread_blocks = s->thread_messages = 0;
 	ai_thread_truncate(s->thread, 0, 0);
+	/* A name somebody gave it stays. */
+	if (ai_thread_get_title_source(s->thread) != AI_THREAD_TITLE_PERSON)
+		session_forget_title(s);
 	s->selected = -1;
 	s->follow = TRUE;
 	s->app->sel_anchor_row = -1;
@@ -1384,8 +1395,7 @@ session_reset(Session *s)
 
 	s->thread_blocks = s->thread_messages = 0;
 	ai_thread_truncate(s->thread, 0, 0);
-	ai_thread_set_title(s->thread, NULL, AI_THREAD_TITLE_PROMPT);
-	g_object_set(s->work, "title", "", NULL);
+	session_forget_title(s);
 	g_set_object(&s->conversation, fresh);
 	session_connect(s);
 	if (app->catalog != NULL)

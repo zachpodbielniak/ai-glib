@@ -1820,8 +1820,7 @@ test_switch_command_enter(gconstpointer data)
 	else if (g_str_equal(command, "/effort"))
 		notice = "Effort:";
 	else
-		/* Its last line: the list is longer than the 24-row screen. */
-		notice = "To switch, type /provider";
+		notice = "Provider:";
 	Stub *stub;
 	g_autofree gchar *stdin_path = NULL;
 	/* /pro now also completes /project; use an unambiguous prefix. */
@@ -1944,7 +1943,9 @@ test_switch_context_delivery(gconstpointer data)
 	args_path = g_build_filename(stub->dir, "args.log", NULL);
 	stdin_path = g_build_filename(stub->dir, "stdin.log", NULL);
 	script = g_strdup_printf("#!/bin/bash\nprintf '%%s\\n' \"$@\" > '%s'\n"
-		"cat > '%s'\ncat '%s/stdout'\n", args_path, stdin_path, stub->dir);
+		/* claude's input stays open for steering: a line is the prompt. */
+		"if [[ \" $* \" == *' --input-format '* ]]; then IFS= read -r line; printf '%%s\\n' \"$line\" > '%s'; else cat > '%s'; fi\n"
+		"cat '%s/stdout'\n", args_path, stdin_path, stdin_path, stub->dir);
 	g_assert_true(g_file_set_contents(stub->stub, script, -1, NULL));
 
 	/* Only this sandbox's native Claude transcript can be harvested. */
@@ -2486,13 +2487,16 @@ test_permission_modes(gconstpointer data)
 	tmux_start_tui_with_options(TUI_SESSION, stub->dir, NULL, NULL,
 		initial_skip ? "--skip-permissions --no-animation" : "--no-animation");
 	g_assert_true(tmux_wait_for(TUI_SESSION, initial_skip
-		? "skip-permissions | S-TAB" : "read-only | S-TAB"));
+		? "Full access  S-TAB" : "provider's default  S-TAB"));
 
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < 5; i++)
 	{
-		guint mode = ((initial_skip ? 2 : 0) + i + 1) % 3;
-		const gchar *label = mode == 1 ? "plan | S-TAB" :
-			(mode == 2 ? "skip-permissions | S-TAB" : "read-only | S-TAB");
+		static const gchar * const LABELS[] = {
+			"Supervised  S-TAB", "Accept edits  S-TAB", "Auto  S-TAB", "Full access  S-TAB", "Plan  S-TAB"
+		};
+		guint at = ((initial_skip ? 4 : 0) + i) % 5;
+		guint mode = at == 4 ? 1 : at == 3 ? 2 : 0;
+		const gchar *label = LABELS[at];
 
 		/* A completion menu must not consume the new global composer key. */
 		tmux_send(TUI_SESSION, "/pro");
@@ -3231,13 +3235,13 @@ static const CommandCase COMMAND_CASES[] = {
 	{ "pr", "No links." },
 	{ "work", "Use a full issue or PR URL" },
 	{ "btw", "Usage: /btw" },
-	{ "help", "clear the line" },
+	{ "help", "Use the next theme" },
 	{ "clear", NULL },
 	{ "reset", NULL },
 	{ "quit", NULL },
 	{ "exit", NULL },
 	{ "model", "Model:" },
-	{ "provider", "Provider: Grok Build" },
+	{ "provider", "Provider:" },
 	{ "effort", "Effort:" },
 	{ "tools", "local tools are off" },
 	{ "commands", "Commands from disk" },
@@ -3246,12 +3250,13 @@ static const CommandCase COMMAND_CASES[] = {
 	{ "reload", "Rescanned." },
 	{ "cwd", NULL },
 	{ "context", "No context carried" },
+	{ "compact", "There is no session to compact" },
 	{ "todos", "No todos." },
 	{ "running", "No background agents." },
 	{ "kill", "/kill needs an agent id" },
 	{ "expand", "/expand needs something to expand." },
 	{ "save", "/save needs a path." },
-	{ "export", "/export needs a format" },
+	{ "export", "Export as:" },
 	{ "loop", "No scheduled loops." },
 	{ "goal", "No goals." },
 	{ "update", "Checking for updates" }
@@ -3276,6 +3281,7 @@ test_builtin_enter(gconstpointer data)
 	g_autofree gchar *saved = NULL;
 	gboolean clears;
 	gboolean view_command;
+	gboolean asks;      /* answered in the minibuffer, not in the transcript */
 
 	if (!tmux_available()) { g_test_skip("tmux is not installed"); return; }
 	stub = stub_new(STUB_REPLY);
@@ -3291,16 +3297,26 @@ test_builtin_enter(gconstpointer data)
 			? g_strdup("/update status")
 			: g_strconcat("/", test_case->name, NULL);
 	view_command = g_str_equal(test_case->name, "dashboard") || g_str_equal(test_case->name, "project") || g_str_equal(test_case->name, "queue");
+	asks = g_str_equal(test_case->name, "provider") || g_str_equal(test_case->name, "effort") ||
+		g_str_equal(test_case->name, "export") || g_str_equal(test_case->name, "compact");
 	clears = g_str_equal(test_case->name, "clear") || g_str_equal(test_case->name, "reset");
 	tmux_start_tui(TUI_SESSION, stub->dir, NULL);
 	tmux_command("/expand command-audit-sentinel", "Would send:");
 	tmux_send(TUI_SESSION, command);
 	tmux_send(TUI_SESSION, "Enter");
+	if (asks)
+	{
+		g_assert_true(tmux_wait_for(TUI_SESSION, test_case->notice));
+		tmux_send(TUI_SESSION, "Escape");
+		g_usleep(150000);
+	}
 	if (view_command)
 	{
 		if (g_str_equal(test_case->name, "queue")) {
 			g_assert_true(tmux_wait_for(TUI_SESSION, "QUEUED MESSAGES"));
 			tmux_send(TUI_SESSION, "Escape");
+			/* A key that follows at once would be Alt and that key. */
+			g_usleep(150000);
 		} else {
 			g_assert_true(tmux_wait_for(TUI_SESSION, "PROJECT DASHBOARD"));
 			tmux_send(TUI_SESSION, "C-\\");
@@ -3321,7 +3337,7 @@ test_builtin_enter(gconstpointer data)
 		else
 		{
 			g_assert_nonnull(strstr(saved, "command-audit-sentinel"));
-			if (!view_command) g_assert_nonnull(strstr(saved, g_str_equal(test_case->name, "cwd") ?
+			if (!view_command && !asks) g_assert_nonnull(strstr(saved, g_str_equal(test_case->name, "cwd") ?
 				stub->dir : test_case->notice));
 		}
 	}
