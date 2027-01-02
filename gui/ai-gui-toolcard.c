@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "ai-gui-content.h"
+#include "ai-gui-html.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-style.h"
 #include "ai-gui-toolcard.h"
@@ -592,6 +593,13 @@ call_new(
 			gtk_widget_add_css_class(label, "ai-command");
 			gtk_box_append(GTK_BOX(box), label);
 		}
+	}
+	{
+		/* A page the call brought, whatever else it printed. */
+		GtkWidget *page = ai_gui_html_card_new(ai_tool_call_get_id(call));
+
+		if (page != NULL)
+			gtk_box_append(GTK_BOX(box), page);
 	}
 	if (!detail && !running)
 		return box;

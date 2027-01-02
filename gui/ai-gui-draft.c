@@ -7,6 +7,7 @@
  * This file is part of ai-glib.
  */
 
+#include <math.h>
 #include <string.h>
 
 #include "ai-gui-draft.h"
@@ -559,4 +560,89 @@ ai_gui_table_to_markdown(AiMarkupBlock *table)
 		g_string_append(out, "|\n");
 	}
 	return g_string_free(out, FALSE);
+}
+
+/* ================================================================
+ * Speaking and hearing
+ * ================================================================ */
+
+#define SPOKEN_MAX (600)
+
+gchar **
+ai_gui_speakable(const gchar *markdown)
+{
+	g_autoptr(GPtrArray) pieces = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(AiMarkupDoc) doc = ai_markup_doc_new(markdown != NULL ? markdown : "");
+	guint i;
+
+	for (i = 0; i < ai_markup_doc_get_n_blocks(doc); i++)
+	{
+		AiMarkupKind kind = ai_markup_block_get_kind(ai_markup_doc_get_block(doc, i));
+		g_autoptr(AiRenderedText) shown = NULL;
+		const gchar *text;
+
+		/* Nobody can listen to a table or a program. */
+		if (kind != AI_MARKUP_PARAGRAPH && kind != AI_MARKUP_HEADING && kind != AI_MARKUP_LIST_ITEM)
+			continue;
+		shown = ai_markup_doc_render_block(doc, i, 0);
+		text = ai_rendered_text_get_text(shown);
+		if (kind == AI_MARKUP_LIST_ITEM)
+		{
+			/* The bullet and the box are for the eye. */
+			while (*text != '\0' && !g_unichar_isalnum(g_utf8_get_char(text)))
+				text = g_utf8_next_char(text);
+		}
+		while (*text != '\0')
+		{
+			const gchar *end = text;
+			const gchar *cut = NULL;
+			gchar *piece;
+
+			while (*end != '\0' && end - text < SPOKEN_MAX)
+			{
+				/* At the end of a sentence, or where a word ends. */
+				if (strchr(".!?", *end) != NULL && (end[1] == ' ' || end[1] == '\n'))
+					cut = end + 1;
+				end = g_utf8_next_char(end);
+			}
+			if (*end == '\0' || cut == NULL)
+				cut = end;
+			piece = g_strndup(text, (gsize)(cut - text));
+			g_strdelimit(piece, "\r\n\t", ' ');
+			g_strstrip(piece);
+			if (*piece != '\0')
+				g_ptr_array_add(pieces, piece);
+			else
+				g_free(piece);
+			text = cut;
+		}
+	}
+	g_ptr_array_add(pieces, NULL);
+	return (gchar **)g_ptr_array_free(g_steal_pointer(&pieces), FALSE);
+}
+
+gdouble
+ai_gui_level(GBytes *pcm)
+{
+	gsize size = 0;
+	const guint8 *data;
+	gdouble sum = 0.0;
+	gsize n;
+	gsize i;
+
+	if (pcm == NULL)
+		return 0.0;
+	data = g_bytes_get_data(pcm, &size);
+	n = size / 2;
+	if (n == 0)
+		return 0.0;
+	for (i = 0; i < n; i++)
+	{
+		gint16 sample = (gint16)(data[i * 2] | data[i * 2 + 1] << 8);
+		gdouble value = sample / 32768.0;
+
+		sum += value * value;
+	}
+	/* -50 dB is silence and -8 dB is as loud as somebody speaks. */
+	return CLAMP((10.0 * log10(sum / n + 1e-10) + 50.0) / 42.0, 0.0, 1.0);
 }

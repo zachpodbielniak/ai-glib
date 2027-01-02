@@ -131,4 +131,14 @@ ai_gui_table_to_tsv(AiMarkupBlock *table);
 gchar *
 ai_gui_table_to_markdown(AiMarkupBlock *table);
 
+/* Markdown as somebody would say it, in pieces short enough to begin
+ * speaking soon: no code, no tables, no addresses, no marks.
+ * (transfer full) (array zero-terminated=1) */
+gchar **
+ai_gui_speakable(const gchar *markdown);
+
+/* 0 to 1, as loud as it is heard, of signed 16-bit samples. */
+gdouble
+ai_gui_level(GBytes *pcm);
+
 G_END_DECLS
