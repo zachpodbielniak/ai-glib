@@ -102,6 +102,61 @@ test_persist(VcsFixture *f, gconstpointer data)
 }
 
 static void
+count_saved(GObject *source, GAsyncResult *result, gpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(ai_review_save_finish(AI_REVIEW(source), result, &error));
+	g_assert_no_error(error);
+	(*(guint *)data)--;
+}
+
+/* Comments are saved as they are made. However many saves are under way, the
+ * newest is what is kept, and what somebody reads meanwhile. */
+static void
+test_overtaken(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiReview) review = new_review(f);
+	g_autoptr(AiReview) reader = new_review(f);
+	g_autoptr(AiDiff) diff = ai_diff_new_from_texts("f.c", BEFORE, "a\nB\n", 3, FALSE);
+	guint round, i, waiting = 0;
+
+	(void)data;
+	for (round = 0; round < 60; round++)
+	{
+		g_autoptr(GAsyncResult) result = NULL;
+		g_autoptr(GError) error = NULL;
+		VcsWait wait = { 0 };
+
+		for (i = 0; i < 6; i++)
+		{
+			g_assert_nonnull(ai_review_add(review, ai_diff_get_file(diff, 0), AI_DIFF_SIDE_NEW, 2, 0, "x", NULL));
+			waiting++;
+			ai_review_save_async(review, NULL, count_saved, &waiting);
+		}
+		ai_review_load_async(reader, NULL, vcs_wait_done, &wait);
+		result = vcs_wait_run(&wait);
+		g_assert_true(ai_review_load_finish(reader, result, &error));
+		g_assert_cmpuint(ai_review_get_n_comments(reader), ==, 6);
+		while (waiting > 0)
+			g_main_context_iteration(NULL, TRUE);
+		g_assert_true(ai_review_load(reader, NULL, &error));
+		g_assert_cmpuint(ai_review_get_n_comments(reader), ==, 6);
+
+		/* One that was sent does not come back. */
+		ai_review_clear(review);
+		waiting++;
+		ai_review_save_async(review, NULL, count_saved, &waiting);
+		g_assert_true(ai_review_load(reader, NULL, &error));
+		g_assert_cmpuint(ai_review_get_n_comments(reader), ==, 0);
+		while (waiting > 0)
+			g_main_context_iteration(NULL, TRUE);
+		g_assert_true(ai_review_load(reader, NULL, &error));
+		g_assert_cmpuint(ai_review_get_n_comments(reader), ==, 0);
+	}
+}
+
+static void
 test_malformed(VcsFixture *f, gconstpointer data)
 {
 	static const gchar *const files[] = {
@@ -136,6 +191,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 	ADD("anchor", test_anchor);
 	ADD("persist", test_persist);
+	ADD("overtaken", test_overtaken);
 	ADD("malformed", test_malformed);
 	return g_test_run();
 }

@@ -908,16 +908,35 @@ serialize(AiReview *self)
 
 typedef struct
 {
-	gchar  *path;
-	gchar  *text;
-	guint   count;
+	gchar   *path;
+	gchar   *text;
+	guint    count;
+	gboolean saves;         /* and is or was the newest save of its file */
 } Kept;
+
+/*
+ * Saves run on workers, several at once, and would finish in any order: an
+ * older one that is last would take the newest comment away again. So the
+ * newest save of each file is listed here, by path, from the moment it was
+ * asked for until it is done. Only that one writes, and a load takes what it
+ * is about to write. The Kept is borrowed; kept_free() takes it out.
+ */
+static GMutex      newest_lock;
+static GHashTable *newest;
+static GMutex      write_lock;          /* held over the check and the write; taken first */
 
 static void
 kept_free(gpointer data)
 {
 	Kept *kept = data;
 
+	if (kept->saves)
+	{
+		g_mutex_lock(&newest_lock);
+		if (g_hash_table_lookup(newest, kept->path) == kept)
+			g_hash_table_remove(newest, kept->path);
+		g_mutex_unlock(&newest_lock);
+	}
 	g_free(kept->path);
 	g_free(kept->text);
 	g_free(kept);
@@ -933,8 +952,41 @@ kept_new(AiReview *self, gboolean contents)
 	kept->path = review_path(self);
 	kept->count = self->comments->len + (*self->summary != '\0');
 	if (contents)
+	{
 		kept->text = serialize(self);
+		g_mutex_lock(&newest_lock);
+		if (newest == NULL)
+			newest = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+		kept->saves = TRUE;
+		g_hash_table_replace(newest, g_strdup(kept->path), kept);
+		g_mutex_unlock(&newest_lock);
+	}
 	return kept;
+}
+
+static gboolean
+is_newest(Kept *kept)
+{
+	gboolean is;
+
+	g_mutex_lock(&newest_lock);
+	is = g_hash_table_lookup(newest, kept->path) == kept;
+	g_mutex_unlock(&newest_lock);
+	return is;
+}
+
+/* What is about to be written to a file, or NULL. */
+static GBytes *
+dup_unwritten(const gchar *path)
+{
+	GBytes *bytes = NULL;
+	Kept *kept;
+
+	g_mutex_lock(&newest_lock);
+	if (newest != NULL && (kept = g_hash_table_lookup(newest, path)) != NULL)
+		bytes = g_bytes_new(kept->text, strlen(kept->text));
+	g_mutex_unlock(&newest_lock);
+	return bytes;
 }
 
 static gpointer
@@ -942,10 +994,15 @@ do_save(gpointer source, gpointer data, GCancellable *cancellable, GError **erro
 {
 	Kept *kept = data;
 	g_autofree gchar *directory = g_path_get_dirname(kept->path);
+	g_autoptr(GMutexLocker) locker = NULL;
 
 	(void)source;
 	if (g_cancellable_set_error_if_cancelled(cancellable, error))
 		return NULL;
+	locker = g_mutex_locker_new(&write_lock);
+	/* A newer one writes this too, or has. */
+	if (!is_newest(kept))
+		return GINT_TO_POINTER(TRUE);
 	if (kept->count == 0)
 	{
 		/* An empty review is no review. */
@@ -992,7 +1049,9 @@ ai_review_save(AiReview *self, GCancellable *cancellable, GError **error)
  * @callback: (scope async) (nullable): called when done
  * @user_data: data for @callback
  *
- * Writes the review as it is now, on a worker.
+ * Writes the review as it is now, on a worker. Of several saves under way the
+ * newest is what stays, whichever object made it, and ai_review_load() sees it
+ * before it is written. One that a newer save overtook counts as written.
  */
 void
 ai_review_save_async(AiReview *self, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
@@ -1035,7 +1094,9 @@ do_load(gpointer source, gpointer data, GCancellable *cancellable, GError **erro
 	(void)source;
 	if (g_cancellable_set_error_if_cancelled(cancellable, error))
 		return NULL;
-	bytes = ai_vcs_read_regular(AT_FDCWD, kept->path, MAX_FILE, &local);
+	bytes = dup_unwritten(kept->path);
+	if (bytes == NULL)
+		bytes = ai_vcs_read_regular(AT_FDCWD, kept->path, MAX_FILE, &local);
 	if (bytes == NULL)
 	{
 		if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
