@@ -171,6 +171,32 @@ ai_work_session_get_id(AiWorkSession *self)
 }
 
 /**
+ * ai_work_session_set_id:
+ * @self: a session that has not been saved yet
+ * @id: a UUID
+ *
+ * Gives the session an identity the caller already has, such as its
+ * #AiThread's id. The id is what checkpoints, agents and locks are filed
+ * under, so a frontend that reopens a conversation must come back as the
+ * same one rather than as a stranger to its own work.
+ *
+ * Returns: %FALSE when @id is not a UUID; nothing is changed then
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_work_session_set_id(AiWorkSession *self, const gchar *id)
+{
+	g_return_val_if_fail(AI_IS_WORK_SESSION(self), FALSE);
+
+	if (id == NULL || !g_uuid_string_is_valid(id))
+		return FALSE;
+	g_free(self->id);
+	self->id = g_strdup(id);
+	return TRUE;
+}
+
+/**
  * ai_work_session_get_field:
  * @self: a session
  * @field: string property name
