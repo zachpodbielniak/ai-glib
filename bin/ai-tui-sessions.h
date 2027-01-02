@@ -764,8 +764,11 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 	{
 		AiBrigade *brigade = ai_conversation_get_brigade(s->conversation);
 		g_autoptr(AiWorktreeIsolation) isolation = ai_worktree_isolation_new(directory, s->id);
+		g_autoptr(GError) error = NULL;
 
 		ai_brigade_set_isolation(brigade, AI_AGENT_ISOLATION(isolation));
+		if (ai_ssh_machines_add(brigade, app->config, &error) < 0)
+			say(s, "%s", error->message);
 		s->agent_store = ai_file_agent_store_new_for_session(s->id);
 		if (s->agent_store != NULL)
 		{
