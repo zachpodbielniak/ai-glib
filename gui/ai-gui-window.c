@@ -23,6 +23,7 @@
 #include "ai-gui-setup.h"
 #include "ai-gui-smoke.h"
 #include "ai-gui-style.h"
+#include "ai-gui-uri.h"
 #include "ai-gui-window-private.h"
 #include "ai-gui-work.h"
 #include "../bin/ai-decide-options.h"
@@ -1149,6 +1150,84 @@ ai_gui_window_start_draft(AiGuiWindow *self, const gchar *directory, const gchar
 }
 
 
+/* A link names a directory of somebody's choosing. Used when it is there,
+ * and said either way. */
+typedef struct
+{
+	AiGuiUri *uri;
+	gboolean  exists;
+} LinkCheck;
+
+static void
+link_check_free(gpointer data)
+{
+	LinkCheck *check = data;
+
+	ai_gui_uri_free(check->uri);
+	g_free(check);
+}
+
+static void
+link_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+	LinkCheck *check = data;
+
+	check->exists = check->uri->directory != NULL && g_file_test(check->uri->directory, G_FILE_TEST_IS_DIR);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_link_checked(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiWindow) self = user_data;
+	LinkCheck *check = g_task_get_task_data(G_TASK(result));
+	AiGuiUri *uri = check->uri;
+	g_autoptr(GString) note = g_string_new(_("This draft came from a link. Read it before you send it."));
+	gboolean known = FALSE;
+	GList *names;
+	GList *iter;
+
+	if (!g_task_propagate_boolean(G_TASK(result), NULL))
+		return;
+	names = ai_provider_factory_list_names();
+	for (iter = names; iter != NULL; iter = iter->next)
+		known = known || (uri->provider != NULL && g_strcmp0(iter->data, uri->provider) == 0);
+	g_list_free_full(names, g_free);
+	if (uri->n_hidden > 0)
+		g_string_append_printf(note, ngettext_gui(" %u invisible character was taken out.",
+			" %u invisible characters were taken out.", uri->n_hidden), uri->n_hidden);
+	if (uri->directory != NULL)
+		g_string_append_printf(note, check->exists ? _(" It starts in %s.") : _(" There is no directory %s here."),
+			uri->directory);
+	if (uri->provider != NULL && !known)
+		g_string_append_printf(note, _(" There is no provider \"%s\"."), uri->provider);
+	ai_gui_window_start_draft(self, check->exists ? uri->directory : NULL, known ? uri->provider : NULL,
+		known ? uri->model : NULL, uri->prompt, note->str);
+}
+
+void
+ai_gui_window_open_uri(AiGuiWindow *self, const gchar *address)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GTask) task = NULL;
+	AiGuiUri *uri;
+	LinkCheck *check;
+
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+
+	uri = ai_gui_uri_parse(address, &error);
+	if (uri == NULL)
+	{
+		ai_gui_window_toast(self, "%s", error->message);
+		return;
+	}
+	check = g_new0(LinkCheck, 1);
+	check->uri = uri;
+	task = g_task_new(NULL, self->cancellable, on_link_checked, g_object_ref(self));
+	g_task_set_task_data(task, check, link_check_free);
+	g_task_run_in_thread(task, link_thread);
+}
+
 /* ================================================================
  * Appearance
  * ================================================================ */
@@ -1713,6 +1792,8 @@ ai_gui_window_update_refresh(AiGuiWindow *self)
 
 	if (self->update == NULL || self->update_button == NULL)
 		return;
+	if (g_object_get_data(G_OBJECT(self->banner), "ai-note") != NULL)
+		return;
 	text = ai_gui_update_dup_banner(self->update);
 	adw_banner_set_title(ADW_BANNER(self->banner), text != NULL ? text : "");
 	adw_banner_set_revealed(ADW_BANNER(self->banner), text != NULL);
@@ -2183,12 +2264,6 @@ to_normal_state(gpointer keys, gpointer user_data)
 }
 
 static void
-on_update_changed(AiGuiUpdate *update, gpointer user_data)
-{
-	ai_gui_window_update_refresh(user_data);
-}
-
-static void
 build_window(AiGuiWindow *self)
 {
 	AiGuiSettings *settings = ai_gui_hub_get_settings(self->hub);
@@ -2358,6 +2433,9 @@ ai_gui_window_dispose(GObject *object)
 		g_signal_handlers_disconnect_by_data(self->side, self);
 	self->side = NULL;
 	self->sidebar = NULL;
+	if (self->menu_popover != NULL)
+		gtk_widget_unparent(self->menu_popover);
+	g_clear_weak_pointer(&self->menu_popover);
 	g_clear_pointer(&self->panes, g_ptr_array_unref);
 	g_list_free_full((GList *)g_steal_pointer(&self->targets), g_object_unref);
 	if (self->keys != NULL)

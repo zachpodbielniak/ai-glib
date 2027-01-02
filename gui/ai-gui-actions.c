@@ -2336,6 +2336,8 @@ ai_gui_window_register_actions(AiGuiWindow *self)
 	}
 	/* the key under + without Shift means the same */
 	ai_keymap_bind(keymap, AI_KEYMAP_STATE_GLOBAL, "C-=", "zoom-in", NULL);
+	/* the candidates come from the index, so each letter asks it again */
+	g_signal_connect_object(MB(self), "input-changed", G_CALLBACK(on_search_input), self, 0);
 
 	for (i = 0; panels[i] != NULL; i++)
 	{

@@ -15,6 +15,7 @@
 #include "ai-gui-hub.h"
 #include "ai-gui-i18n.h"
 #include "ai-gui-keys.h"
+#include "ai-gui-panel.h"
 #include "ai-gui-setup.h"
 #include "ai-gui-style.h"
 

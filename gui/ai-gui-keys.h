@@ -117,6 +117,15 @@ ai_gui_keys_feed(
 	gboolean     typing
 );
 
+/* A GDK key as docs/keys.org writes it; NULL for a bare modifier. */
+gchar *
+ai_gui_keys_name(
+	GtkWidget       *widget,
+	guint            keyval,
+	guint            keycode,
+	GdkModifierType  state
+);
+
 /* Whether a text field has the keyboard now. */
 gboolean
 ai_gui_keys_is_typing(AiGuiKeys *self);

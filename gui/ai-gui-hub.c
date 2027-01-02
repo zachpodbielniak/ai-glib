@@ -76,27 +76,8 @@ on_open_changed(AiGuiSession *session, GParamSpec *pspec, gpointer user_data)
 static void
 hub_configure_notifier(AiGuiHub *self)
 {
-	static const AiNotifyKind kinds[] = {
-		AI_NOTIFY_KIND_NEEDS_YOU, AI_NOTIFY_KIND_FINISHED, AI_NOTIFY_KIND_FAILED,
-		AI_NOTIFY_KIND_LIMIT_RESET, AI_NOTIFY_KIND_PULL_REQUEST
-	};
-	g_auto(GStrv) argv = ai_config_dup_notify_command(self->config);
-	g_autoptr(GString) line = g_string_new(NULL);
-	guint i;
-
-	for (i = 0; i < G_N_ELEMENTS(kinds); i++)
-		ai_notifier_set_kind_enabled(self->notifier, kinds[i],
-			ai_config_get_notify(self->config, ai_notify_kind_to_string(kinds[i])));
-	g_object_set(self->notifier, "app-name", "ai-gui",
-		"include-content", ai_config_get_notify_show_content(self->config), NULL);
-	/* the notifier takes a line to split, the configuration has words */
-	for (i = 0; argv != NULL && argv[i] != NULL; i++)
-	{
-		g_autofree gchar *word = g_shell_quote(argv[i]);
-
-		g_string_append_printf(line, "%s%s", i > 0 ? " " : "", word);
-	}
-	ai_notifier_set_command(self->notifier, line->len > 0 ? line->str : NULL, NULL);
+	ai_notifier_configure(self->notifier, self->config);
+	g_object_set(self->notifier, "app-name", "ai-gui", NULL);
 }
 
 static void

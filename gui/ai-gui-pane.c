@@ -8,7 +8,9 @@
  */
 
 #include "ai-gui-hooks.h"
+#include "ai-gui-hub.h"
 #include "ai-gui-i18n.h"
+#include "ai-gui-keys.h"
 #include "ai-gui-pane.h"
 #include "ai-gui-panel.h"
 

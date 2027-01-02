@@ -243,6 +243,13 @@ ai_gui_window_start_draft(
 	const gchar *note
 );
 
+/* An ai-glib:// link (gui/ai-gui-uri.h): a draft, and where it is from. */
+void
+ai_gui_window_open_uri(
+	AiGuiWindow *self,
+	const gchar *uri
+);
+
 /**
  * ai_gui_window_get_chat:
  * @self: a window
