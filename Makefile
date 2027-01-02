@@ -517,6 +517,13 @@ $(OBJDIR)/tui/%.o: tui/%.c $(BUILD_FLAGS_STAMP) | $(OUTDIR)/config.h $(OUTDIR)/a
 $(OUTDIR)/bin/ai-tui: $(TUI_OBJECTS)
 $(OUTDIR)/bin/ai-tui: EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
 $(OUTDIR)/bin/ai-tui: CFLAGS += -Itui
+TUI_PAGE_TESTS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(wildcard $(TESTDIR)/test-tui-page-*.c))
+$(TUI_PAGE_TESTS): $(TUI_OBJECTS) $(wildcard $(TESTDIR)/tui-page-test.h)
+$(TUI_PAGE_TESTS): EXTRA_LINK_OBJECTS = $(TUI_OBJECTS)
+$(TUI_PAGE_TESTS): CFLAGS += -Itui
+$(OUTDIR)/examples/tui-page-viewer: $(TUI_OBJECTS)
+$(OUTDIR)/examples/tui-page-viewer: CFLAGS += -Itui
+$(OUTDIR)/examples/tui-page-viewer: EXTRA_LINK_OBJECTS = $(TUI_OBJECTS)
 
 # Target-specific, so only the one binary that needs a terminal library
 # links against one.
