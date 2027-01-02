@@ -35,6 +35,7 @@
 
 typedef struct _App App;
 typedef struct _Session Session;
+typedef struct _Voice Voice;
 
 /* A rectangle of the screen; h is 0 when it is not shown. */
 typedef struct
@@ -304,7 +305,7 @@ struct _App
 	gboolean         from_slash;     /* a command was typed, not a key */
 	gchar           *pop_out;        /* goes to a tmux window when it is closed */
 
-	gpointer         voice;          /* ai-tui-voice.h */
+	Voice           *voice;          /* ai-tui-voice.h */
 };
 
 /* How many background agents may run at once: they are model calls being

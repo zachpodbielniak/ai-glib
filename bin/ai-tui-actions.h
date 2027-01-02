@@ -303,6 +303,17 @@ block_source(AiViewBlock *block)
 
 static gchar *selection_text(App *app);
 
+ACTION(act_read_aloud)
+{
+	App *app = user_data;
+	AiViewBlock *block = target_block(app, NULL);
+	g_autofree gchar *text = block != NULL ? block_source(block) : NULL;
+
+	read_aloud(app, text);
+}
+
+ACTION(act_dictate) { dictation_toggle(user_data); }
+
 ACTION(act_copy_block)
 {
 	App *app = user_data;
@@ -2017,7 +2028,11 @@ ACTION(act_keyboard_quit)
 	App *app = user_data;
 	Session *s = app->s;
 
-	if (s->queue_edit >= 0)
+	if (dictation_cancel(app))
+		return;
+	if (reading_stop(app))
+		;
+	else if (s->queue_edit >= 0)
 		queue_edit_done(s, FALSE);
 	else if (app->page_focus)
 		page_close(app, page_top(app)->page);
@@ -2071,7 +2086,7 @@ static const struct
 	{ "scroll-half-down", act_half_down }, { "scroll-half-up", act_half_up }, { "scroll-line-down", act_line_down },
 	{ "scroll-line-up", act_line_up }, { "toggle-block", act_toggle_block }, { "block-actions", act_block_actions },
 	{ "copy-block", act_copy_block }, { "copy-code", act_copy_code }, { "copy-selection", act_copy_selection },
-	{ "quote-block", act_quote }, { "expand", act_expand }, { "todos", act_todos },
+	{ "quote-block", act_quote }, { "read-aloud", act_read_aloud }, { "dictate", act_dictate }, { "expand", act_expand }, { "todos", act_todos },
 
 	{ "send", act_send }, { "queue-message", act_queue }, { "steer", act_steer }, { "stop", act_stop }, { "retry", act_retry },
 	{ "edit-from-here", act_edit_from_here }, { "rewind-files", act_rewind_files }, { "side-question", act_side_question },
@@ -2245,7 +2260,7 @@ static const struct
 } PAGE_SIDES[] = {
 	{ "diff-uncommitted", "diff", "uncommitted" }, { "diff-branch", "diff", "branch" },
 	{ "comment-on-diff", "diff", NULL }, { "git-push", "changes", NULL }, { "create-pr", "changes", NULL },
-	{ "merge-pr", "pr", NULL }
+	{ "merge-pr", "pr", NULL }, { "worktree-clean", "worktrees", "clean" }
 };
 
 static void
@@ -2281,6 +2296,13 @@ why_not(AiActions *actions, const gchar *name, gpointer user_data)
 	if ((g_str_equal(name, "split-right") || g_str_equal(name, "split-below") || g_str_equal(name, "pop-out")) &&
 	    app->tmux_socket == NULL)
 		return g_strdup("Needs tmux");
+	if (g_str_equal(name, "dictate") || g_str_equal(name, "read-aloud"))
+	{
+		g_autofree gchar *url = *name == 'd' ? voice_dup_listener(app) : voice_dup_speaker(app);
+
+		if (url == NULL)
+			return g_strdup_printf("Needs voice.%s in config.yaml", *name == 'd' ? "stt_url" : "tts_url");
+	}
 	if (g_str_equal(name, "stop") && !app_is_busy(s) && !s->decision_pending)
 		return g_strdup("Nothing is running");
 	if ((g_str_equal(name, "approve") || g_str_equal(name, "approve-always") || g_str_equal(name, "deny")) &&

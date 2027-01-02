@@ -79,6 +79,8 @@ handle_interrupt(App *app)
 	app_schedule_redraw(app);
 	if (ai_minibuffer_get_state(app->minibuffer) == AI_MINIBUFFER_PROMPT)
 		ai_minibuffer_cancel(app->minibuffer);
+	else if (dictation_cancel(app) || reading_stop(app))
+		;
 	else if (s->queue_edit >= 0)
 		queue_edit_done(s, FALSE);
 	else if (app->page_focus && page_top(app) != NULL)
@@ -264,7 +266,7 @@ draft_escape(App *app)
 
 	s->completion_dismissed = TRUE;
 	completion_close(s);
-	if (menu)
+	if (menu || dictation_cancel(app) || reading_stop(app))
 		return;
 	if (s->queue_edit >= 0)
 		queue_edit_done(s, FALSE);

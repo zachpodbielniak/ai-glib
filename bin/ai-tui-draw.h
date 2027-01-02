@@ -359,6 +359,7 @@ draw_status(App *app)
 	g_autoptr(GString) left = g_string_new(" ");
 	g_autoptr(GString) right = g_string_new(NULL);
 	g_autofree gchar *badge = tui_update_badge(app);
+	g_autofree gchar *voice = voice_dup_words(app);
 	gint64 now = g_get_monotonic_time();
 	guint elsewhere = asks_count(app, NULL) - asks_count(app, s);
 	AiContextMeter *meter = ai_conversation_get_context_meter(s->conversation);
@@ -366,7 +367,12 @@ draw_status(App *app)
 	gint right_width;
 
 	fill_rect(r->y, r->x, 1, r->w, theme_attr(PAIR_SURFACE));
-	if (s->watching)
+	if (voice != NULL)
+	{
+		g_string_append(left, voice);
+		tone = app->voice->dictation != NULL ? AI_STYLE_ERROR : AI_STYLE_DEFAULT;
+	}
+	else if (s->watching)
 	{
 		g_autofree gchar *words = watch_dup_words(s);
 

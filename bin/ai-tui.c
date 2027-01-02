@@ -182,6 +182,7 @@ static const GOptionEntry option_entries[] = {
 #include "ai-tui-pages.h"
 #include "ai-tui-graphics.h"
 #include "ai-tui-pickers.h"
+#include "ai-tui-voice.h"
 #include "ai-tui-actions.h"
 #include "ai-tui-draw.h"
 #include "ai-tui-keys.h"
@@ -658,6 +659,7 @@ app_clear(App *app)
 	g_clear_pointer(&app->work_rows, g_ptr_array_unref);
 	g_clear_pointer(&app->input, ai_tui_input_free);
 	preview_clear(app);
+	g_clear_pointer(&app->voice, g_free);
 	g_free(app->search);
 	g_free(app->dropped);
 	g_free(app->feedback);
@@ -694,6 +696,7 @@ app_init(App *app)
 	app->minibuffer = ai_minibuffer_new();
 	ai_minibuffer_set_which_key_delay(app->minibuffer, ai_config_get_which_key_delay(app->config, "ai-tui"));
 	app->actions = ai_actions_new(app->minibuffer, app->keymap);
+	voice_init(app);
 	pages_init(app);
 	actions_init(app);
 }
@@ -801,6 +804,7 @@ run_terminal(App *app, Begin *begin, const gchar *prompt)
 		g_main_context_iteration(NULL, TRUE);
 	tui_update_stop(app);
 	ai_tui_scripts_stop_all();
+	voice_stop(app);
 	ai_quota_stop(&app->usage);
 	ai_quota_drain(&app->usage);
 	ai_quota_clear(&app->usage);
