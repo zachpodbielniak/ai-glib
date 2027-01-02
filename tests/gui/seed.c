@@ -114,9 +114,11 @@ main(gint argc, gchar **argv)
 	for (i = 0; i < G_N_ELEMENTS(SEEDS); i++)
 	{
 		const Seed *seed = &SEEDS[i];
-		g_autoptr(AiThread) thread = ai_thread_new(NULL);
 		g_autofree gchar *directory = g_build_filename(scratch, "src", seed->project, NULL);
 		gint64 when = now - seed->minutes * MINUTE;
+		/* with a beginning of its own, where a new thread's is now */
+		g_autoptr(AiThreadRecord) record = ai_thread_record_new(directory, when - 4 * MINUTE);
+		AiThread *thread = ai_thread_record_get_thread(record);
 
 		g_mkdir_with_parents(directory, 0700);
 		ai_thread_set_title(thread, seed->title, AI_THREAD_TITLE_PERSON);
@@ -142,7 +144,7 @@ main(gint argc, gchar **argv)
 			add_text(thread, AI_ROLE_ASSISTANT, "Done. The change is small, and the tests cover both sides of it.", when);
 		ai_thread_record_activity(thread, when);
 		if (!seed->unread)
-			ai_thread_mark_seen(thread, now);
+			ai_thread_mark_seen(thread, when + MINUTE);
 		if (seed->lifecycle != AI_THREAD_ACTIVE)
 			ai_thread_set_lifecycle(thread, seed->lifecycle, 0, "person", when);
 		if (!ai_thread_store_save(store, thread, NULL, &error))

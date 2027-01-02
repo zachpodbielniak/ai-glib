@@ -153,6 +153,8 @@ ai_gui_window_run_decision(
 	decide_options_clear(&options);
 }
 
+static void sync_attention(AiGuiWindow *self);
+
 /* ================================================================
  * Toasts
  * ================================================================ */
@@ -356,6 +358,7 @@ ai_gui_window_arrange(AiGuiWindow *self)
 	gboolean right;
 	gboolean side = self->side_open;
 	gboolean center;
+	gboolean solo;
 	guint i;
 
 	if (self->secondary || self->zen)
@@ -389,14 +392,15 @@ ai_gui_window_arrange(AiGuiWindow *self)
 	else if (side && center)
 		gtk_widget_add_tick_callback(self->body, on_place_side, self, NULL);
 
-	/* Several conversations side by side need room; without it, the one
-	 * with the keyboard. */
+	/* Several conversations side by side need room, the list's if need be;
+	 * without it, the one with the keyboard. */
+	solo = narrow || (self->layout == LAYOUT_MEDIUM && list);
 	for (i = 0; i < self->panes->len; i++)
 	{
 		AiGuiPane *pane = g_ptr_array_index(self->panes, i);
 
-		gtk_widget_set_visible(GTK_WIDGET(pane), !narrow || pane == self->pane);
-		ai_gui_pane_set_titled(pane, self->panes->len > 1 && !narrow, pane == self->pane);
+		gtk_widget_set_visible(GTK_WIDGET(pane), !solo || pane == self->pane);
+		ai_gui_pane_set_titled(pane, self->panes->len > 1 && !solo, pane == self->pane);
 	}
 
 	gtk_widget_set_visible(self->back, !self->secondary && narrow);
@@ -404,6 +408,12 @@ ai_gui_window_arrange(AiGuiWindow *self)
 	adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(self->left_header), narrow);
 	adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(self->right_header), !list || narrow);
 	gtk_widget_set_visible(self->quota, !narrow);
+	/* On a phone's width the title needs what there is: finding is in the
+	 * menu, and a window that fills the screen has nothing to maximise. */
+	gtk_widget_set_visible(self->find_button, !narrow);
+	adw_header_bar_set_decoration_layout(ADW_HEADER_BAR(self->right_header), narrow ? ":close" : NULL);
+	adw_header_bar_set_decoration_layout(ADW_HEADER_BAR(self->left_header), narrow ? ":close" : NULL);
+	sync_attention(self);
 	if (side)
 		gtk_widget_add_css_class(self->side_button, "ai-on");
 	else
@@ -595,6 +605,11 @@ sync_attention(AiGuiWindow *self)
 		n--;
 	gtk_widget_set_visible(self->attention, n > 0);
 	text = g_strdup_printf(ngettext_gui("%u needs you", "%u need you", n), n);
+	if (self->layout == LAYOUT_NARROW)
+	{
+		g_free(text);
+		text = g_strdup_printf("%u", n);
+	}
 	gtk_button_set_label(GTK_BUTTON(self->attention), text);
 }
 
@@ -1984,6 +1999,13 @@ on_close_request(GtkWindow *window, gpointer user_data)
 		return GDK_EVENT_PROPAGATE;
 	}
 	self->leaving = TRUE;
+	/* a dialog in front of it would be asked first, and keep the window */
+	{
+		AdwDialog *dialog;
+
+		while ((dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self))) != NULL)
+			adw_dialog_force_close(dialog);
+	}
 	remember_shape(self);
 	/* The others are views of the same sessions. */
 	{
@@ -2066,6 +2088,8 @@ ai_gui_window_describe(AiGuiWindow *self, JsonBuilder *builder)
 	ADD_INT("zoom", ai_gui_hub_get_settings(self->hub)->zoom);
 	ADD_TEXT("banner", adw_banner_get_revealed(ADW_BANNER(self->banner)) ? adw_banner_get_title(ADW_BANNER(self->banner)) : "");
 	ADD_BOOL("zen", self->zen);
+	/* whether requests are shown as cards in this build */
+	ADD_BOOL("cards", ai_gui_conversation_attach != NULL);
 #undef ADD_TEXT
 #undef ADD_INT
 #undef ADD_BOOL
@@ -2181,9 +2205,9 @@ build_right(AiGuiWindow *self)
 	self->side_button = ai_gui_keys_icon_button(self->keys, "sidebar-show-right-symbolic", "toggle-panel",
 		_("Show or hide the panel"));
 	adw_header_bar_pack_end(ADW_HEADER_BAR(self->right_header), self->side_button);
-	adw_header_bar_pack_end(ADW_HEADER_BAR(self->right_header),
-		ai_gui_keys_icon_button(self->keys, "system-search-symbolic", "search-transcript",
-			_("Find in this conversation")));
+	self->find_button = ai_gui_keys_icon_button(self->keys, "system-search-symbolic", "search-transcript",
+		_("Find in this conversation"));
+	adw_header_bar_pack_end(ADW_HEADER_BAR(self->right_header), self->find_button);
 
 	/* Linked work lives in the header: a count that is always visible is
 	 * what makes somebody notice the link is there. */

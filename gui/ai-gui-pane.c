@@ -556,7 +556,7 @@ ai_gui_pane_new(AiGuiWindow *window, AiGuiHub *hub)
 		gtk_box_append(GTK_BOX(self->strip), close);
 	}
 	gtk_widget_set_visible(self->strip, FALSE);
-	gtk_box_append(GTK_BOX(self->box), self->strip);
+	gtk_box_prepend(GTK_BOX(self->box), self->strip);
 
 	self->chat = ai_gui_chat_view_new();
 	gtk_widget_set_vexpand(self->chat, TRUE);
