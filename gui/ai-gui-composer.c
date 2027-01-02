@@ -330,6 +330,35 @@ ai_gui_composer_attach_bytes(
 		composer_take_attachment(self, ai_attachment_new_from_bytes(bytes, name));
 }
 
+void
+ai_gui_composer_attach_blocks(
+	AiGuiComposer *self,
+	GList         *blocks
+){
+	guint n = 1;
+
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+
+	for (; blocks != NULL; blocks = blocks->next, n++)
+	{
+		if (AI_IS_IMAGE_CONTENT(blocks->data))
+		{
+			AiImage *image = ai_image_content_get_image(blocks->data);
+			g_autofree gchar *name = g_strdup_printf("attachment-%u.png", n);
+
+			if (image != NULL && ai_image_get_bytes(image) != NULL)
+				ai_gui_composer_attach_bytes(self, ai_image_get_bytes(image), name);
+		}
+		else if (AI_IS_DOCUMENT_CONTENT(blocks->data))
+		{
+			GBytes *bytes = ai_document_content_get_bytes(blocks->data);
+
+			if (bytes != NULL)
+				ai_gui_composer_attach_bytes(self, bytes, ai_document_content_get_name(blocks->data));
+		}
+	}
+}
+
 static void
 on_attachment_loaded(
 	GObject      *source,
@@ -864,34 +893,52 @@ ai_gui_composer_stash(AiGuiComposer *self)
 }
 
 gboolean
-ai_gui_composer_pop_stash(AiGuiComposer *self)
-{
+ai_gui_composer_take_stash(
+	AiGuiComposer *self,
+	guint          index
+){
 	GList *list;
+	GList *link;
 	g_autofree gchar *text = NULL;
-	g_autofree gchar *draft = NULL;
+	gchar *draft;
 
 	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), FALSE);
 
-	if (self->session == NULL || g_object_get_data(G_OBJECT(self->session), "ai-gui-stashes") == NULL)
+	if (self->session == NULL)
 		return FALSE;
 	list = g_object_steal_data(G_OBJECT(self->session), "ai-gui-stashes");
-	text = list->data;
-	list = g_list_delete_link(list, list);
-	if (list != NULL)
-		g_object_set_data_full(G_OBJECT(self->session), "ai-gui-stashes", list, stashes_free);
+	link = g_list_nth(list, index);
+	if (link == NULL)
+	{
+		if (list != NULL)
+			g_object_set_data_full(G_OBJECT(self->session), "ai-gui-stashes", list, stashes_free);
+		return FALSE;
+	}
+	text = link->data;
 
 	/* What is being written changes places with it, and is not lost. */
 	draft = ai_gui_composer_get_text(self);
 	if (*g_strstrip(draft) != '\0')
 	{
-		list = g_object_steal_data(G_OBJECT(self->session), "ai-gui-stashes");
-		list = g_list_append(list, g_strdup(draft));
-		g_object_set_data_full(G_OBJECT(self->session), "ai-gui-stashes", list, stashes_free);
+		link->data = draft;
 	}
+	else
+	{
+		g_free(draft);
+		list = g_list_delete_link(list, link);
+	}
+	if (list != NULL)
+		g_object_set_data_full(G_OBJECT(self->session), "ai-gui-stashes", list, stashes_free);
 	ai_gui_composer_set_text(self, text);
 	gtk_widget_grab_focus(self->view);
 	g_signal_emit(self, signals[SIGNAL_STASHES_CHANGED], 0);
 	return TRUE;
+}
+
+gboolean
+ai_gui_composer_pop_stash(AiGuiComposer *self)
+{
+	return ai_gui_composer_take_stash(self, 0);
 }
 
 /* ================================================================
@@ -2365,20 +2412,12 @@ on_queue_edit(
 	AiPromptQueue *queue = ai_gui_session_get_queue(self->session);
 	GList *images = NULL;
 	g_autofree gchar *text = g_strdup(ai_prompt_queue_get(queue, index, &images));
-	guint i = 1;
 
 	if (text == NULL)
 		return;
 	if (ai_gui_composer_stash(self))
 		composer_notice(self, "Your draft is put aside: it comes back with the stash.");
-	for (; images != NULL; images = images->next, i++)
-	{
-		AiImage *payload = AI_IS_IMAGE_CONTENT(images->data) ? ai_image_content_get_image(images->data) : NULL;
-		g_autofree gchar *name = g_strdup_printf("attachment-%u.png", i);
-
-		if (payload != NULL && ai_image_get_bytes(payload) != NULL)
-			g_ptr_array_add(self->attachments, ai_attachment_new_from_bytes(ai_image_get_bytes(payload), name));
-	}
+	ai_gui_composer_attach_blocks(self, images);
 	ai_prompt_queue_remove(queue, index);
 	composer_rebuild_chips(self);
 	ai_gui_composer_set_text(self, text);

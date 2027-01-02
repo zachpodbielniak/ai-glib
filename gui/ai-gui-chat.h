@@ -166,4 +166,12 @@ ai_gui_chat_view_set_expanded_all(
 const gchar *
 ai_gui_chat_css(void);
 
+/* Why an action of the conversation cannot run now, for the window's
+ * enabled function: NULL when it can, or when it is somebody else's. */
+gchar *
+ai_gui_chat_dup_refusal(
+	AiGuiWindow *window,
+	const gchar *name
+);
+
 G_END_DECLS

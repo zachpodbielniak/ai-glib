@@ -8,9 +8,11 @@
  */
 
 #include "ai-gui-panel.h"
+#include "ai-gui-sidechat.h"
 
 /* This table is the registration: a panel is one line here. */
 static const AiGuiPanelClass * const PANELS[] = {
+	&ai_gui_panel_side,
 	NULL
 };
 

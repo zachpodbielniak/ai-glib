@@ -71,6 +71,13 @@ ai_gui_composer_attach_bytes(
 	const gchar   *name
 );
 
+/* What was sent once, to be sent again: pictures and documents. */
+void
+ai_gui_composer_attach_blocks(
+	AiGuiComposer *self,
+	GList         *blocks
+);
+
 guint
 ai_gui_composer_get_n_attachments(AiGuiComposer *self);
 
@@ -110,6 +117,13 @@ ai_gui_composer_stash(AiGuiComposer *self);
 
 gboolean
 ai_gui_composer_pop_stash(AiGuiComposer *self);
+
+/* Any of them, by its place in the list; the draft takes its place. */
+gboolean
+ai_gui_composer_take_stash(
+	AiGuiComposer *self,
+	guint          index
+);
 
 /* (transfer container) (element-type utf8): newest first.  For whoever
  * keeps the thread on disk; ::stashes-changed says when. */
