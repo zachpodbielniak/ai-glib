@@ -240,6 +240,43 @@ test_secret(void)
 	drive_end();
 }
 
+/* In a file instead: the message names it, the value is nowhere in what is
+ * sent or kept, and the file goes with the program. */
+static void
+test_secret_file(void)
+{
+	g_autofree gchar *runtime = NULL;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *files = NULL;
+	g_autofree gchar *kept = NULL;
+
+	drive_begin();
+	runtime = g_build_filename(g_getenv("HOME"), "run", NULL);
+	g_assert_cmpint(g_mkdir_with_parents(runtime, 0700), ==, 0);
+	g_setenv("XDG_RUNTIME_DIR", runtime, TRUE);
+	drive_start("a", NULL);
+	drive_send("a", "use ghp_0123456789abcdefghijABCDEFGHIJ012345 for it");
+	drive_see("a", "A secret?");
+	drive_keys("a", "Down Down Enter");
+	drive_see("a", "An agent that reads files can read it");
+	drive_gone("a", "ghp_0123");
+	all = sent();
+	g_assert_cmpstr(all, ==, "");
+	files = drive_sh("cat '%s'/ai-glib/secrets/*", runtime);
+	g_assert_cmpstr(g_strchomp(files), ==, "ghp_0123456789abcdefghijABCDEFGHIJ012345");
+	drive_keys("a", "Enter");
+	drive_see("a", "very well");
+	g_free(all);
+	all = sent();
+	g_assert_null(strstr(all, "ghp_0123"));
+	g_assert_nonnull(strstr(all, "/ai-glib/secrets/"));
+	drive_quit("a");
+	kept = drive_sh("ls '%s'/ai-glib/secrets | wc -l; grep -rl ghp_0123 '%s' | wc -l", runtime, g_getenv("XDG_STATE_HOME"));
+	g_assert_cmpstr(kept, ==, "0\n0\n");
+	g_unsetenv("XDG_RUNTIME_DIR");
+	drive_end();
+}
+
 static void
 test_attach(void)
 {
@@ -439,6 +476,42 @@ test_mouse(void)
 	drive_end();
 }
 
+/* A path that is clicked twice opens on the files page, in the directory;
+ * and a link to a prompt has the prompt and not the directory. */
+static void
+test_path_and_link(void)
+{
+	gint x, y;
+
+	drive_begin();
+	drive_git();
+	g_free(drive_sh("mkdir -p src; printf 'alpha line\\nbeta line\\n' > src/deep.c"));
+	drive_start("a", NULL);
+	/* The summary says "deep.c"; which one is in the call. */
+	drive_reply("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\","
+		"\"input\":{\"file_path\":\"src/deep.c\",\"offset\":2}}]}}\n"
+		"{\"type\":\"result\",\"result\":\"Done.\",\"sessionId\":\"sess-1\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}\n");
+	drive_send("a", "look at @src/deep.c please");
+	drive_see("a", "Read deep.c");
+	drive_gone("a", "^C to stop");
+	drive_find("a", "Read deep.c", &x, &y);
+	x += 5;
+	drive_click("a", x + 3, y);
+	drive_see("a", "src/deep.c:2  (click again to open)");
+	g_usleep(700000);
+	drive_click("a", x + 3, y);
+	drive_click("a", x + 3, y);
+	drive_see("a", "beta line");
+	drive_shot("a", "tui-path-clicked");
+	drive_keys("a", "q");
+	drive_gone("a", "beta line");
+	drive_run("a", "copy-prompt-link");
+	drive_see("a", "opens this prompt as a draft");
+	check_clipboard("ai-glib://new?prompt=look%20at%20%40src%2Fdeep.c%20please&provider=grok-build");
+	drive_quit("a");
+	drive_end();
+}
+
 /* A tool of this program's own: what it prints is seen while it runs. */
 static void
 test_live_output(void)
@@ -589,11 +662,13 @@ main(int argc, char *argv[])
 	g_test_add_func("/tui/turns/steer", test_steer);
 	g_test_add_func("/tui/turns/stash-and-editor", test_stash_and_editor);
 	g_test_add_func("/tui/turns/secret", test_secret);
+	g_test_add_func("/tui/turns/secret-file", test_secret_file);
 	g_test_add_func("/tui/turns/attach", test_attach);
 	g_test_add_func("/tui/turns/select", test_select);
 	g_test_add_func("/tui/turns/go-back", test_go_back);
 	g_test_add_func("/tui/turns/old-snapshots", test_old_snapshots);
 	g_test_add_func("/tui/turns/mouse", test_mouse);
+	g_test_add_func("/tui/turns/path-and-link", test_path_and_link);
 	g_test_add_func("/tui/turns/live-output", test_live_output);
 	g_test_add_func("/tui/turns/agents-have-places", test_agents_have_places);
 	g_test_add_func("/tui/turns/voice", test_voice);

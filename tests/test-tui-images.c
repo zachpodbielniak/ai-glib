@@ -352,6 +352,59 @@ test_large_paste(void)
 	fixture_clear(&f);
 }
 
+/* The prompts of a saved conversation have their pictures again: the ones of
+ * that prompt, also when another one failed or was compacted away. */
+static void
+test_restored(void)
+{
+	g_autofree gchar *folder = g_dir_make_tmp("ai-tui-restored-XXXXXX", NULL);
+	g_autoptr(AiThreadStore) store = ai_thread_store_new(folder);
+	g_autoptr(AiThread) saved = ai_thread_new("pictures");
+	g_autoptr(AiThread) loaded = NULL;
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	g_autoptr(GError) error = NULL;
+	const gchar * const prompts[] = { "look at this\n[Images attached]", "this failed\n[Images attached]",
+		"[Attached: image, notes.txt]", "no picture" };
+	const gchar * const texts[] = { "look at this", NULL, "", "no picture" };
+	const guint counts[] = { 2, 0, 1, 0 };
+	AiTranscript *transcript;
+	Fixture f;
+	guint i, k;
+
+	for (i = 0; i < G_N_ELEMENTS(prompts); i++)
+	{
+		g_autoptr(AiMessage) message = ai_message_new_user(texts[i] != NULL ? texts[i] : "");
+
+		ai_thread_append_text_block(saved, AI_VIEW_BLOCK_TURN, prompts[i], i + 1);
+		for (k = 0; k < counts[i]; k++)
+			ai_message_add_content_block(message, AI_CONTENT_BLOCK(png_image()));
+		if (texts[i] != NULL)
+			ai_thread_append_message(saved, message, i + 1);
+	}
+	g_assert_true(ai_thread_store_save(store, saved, NULL, &error));
+	loaded = ai_thread_store_load(store, "pictures", NULL, &error);
+	g_assert_no_error(error);
+
+	fixture_init(&f, G_OBJECT(mock));
+	g_set_object(&f.s->thread, loaded);
+	session_restore(f.s);
+	transcript = ai_conversation_get_transcript(f.s->conversation);
+	g_assert_cmpuint(ai_transcript_get_n_blocks(transcript), >=, G_N_ELEMENTS(prompts));
+	for (i = 0; i < G_N_ELEMENTS(prompts); i++)
+	{
+		GList *images = ai_tui_block_get_images(ai_transcript_get_block(transcript, i));
+
+		g_assert_cmpuint(g_list_length(images), ==, counts[i]);
+		if (images != NULL)
+		{
+			g_autoptr(GBytes) expected = png_bytes();
+
+			g_assert_true(g_bytes_equal(expected, ai_image_get_bytes(ai_image_content_get_image(images->data))));
+		}
+	}
+	fixture_clear(&f);
+}
+
 /* A suggested prompt is taken by Right or Tab and by nothing else, and is
  * never sent by that. */
 static void
@@ -723,6 +776,7 @@ main(int argc, char **argv)
 	g_test_add_data_func("/tui-images/queued-command", GINT_TO_POINTER(1), test_draft_keeps_attachments);
 	g_test_add_func("/tui-images/large-paste", test_large_paste);
 	g_test_add_func("/tui-images/suggestion", test_suggestion);
+	g_test_add_func("/tui-images/restored", test_restored);
 	g_test_add_func("/tui-images/codex-files", test_codex_files);
 	g_test_add_data_func("/tui-images/claude-event", GINT_TO_POINTER(1), test_cli_event);
 	g_test_add_data_func("/tui-images/agy-event", GINT_TO_POINTER(2), test_cli_event);

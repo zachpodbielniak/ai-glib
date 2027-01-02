@@ -615,8 +615,42 @@ target_at(const AiTuiScreenRow *row, gint col, gboolean *is_link)
 	}
 }
 
-/* A path opens in the editor, an address in the browser: on a second
- * click, after the first has said what it is. */
+/*
+ * A tool's summary has the last part of a path only, and the call has all
+ * of it: "PATH:LINE", where it says which lines it read.  The last call that
+ * was about a file of this name is the one.
+ */
+static gchar *
+call_path(AiViewBlock *block, const gchar *target)
+{
+	static const gchar * const KEYS[] = { "file_path", "path", "filePath", "target_file" };
+	guint i, k;
+
+	for (i = AI_IS_VIEW_TOOL_BLOCK(block) ? ai_view_tool_block_get_n_calls(AI_VIEW_TOOL_BLOCK(block)) : 0; i > 0; i--)
+	{
+		AiToolCall *call = ai_view_tool_block_get_call(AI_VIEW_TOOL_BLOCK(block), i - 1);
+		AiToolUse *use = ai_tool_call_get_tool_use(call);
+		gint line;
+
+		if (use == NULL || g_strcmp0(ai_tool_call_get_target(call), target) != 0)
+			continue;
+		line = ai_tool_use_get_input_int(use, "offset", 0);
+		for (k = 0; k < G_N_ELEMENTS(KEYS); k++)
+		{
+			const gchar *path = ai_tool_use_get_input_string(use, KEYS[k]);
+
+			if (path == NULL || *path == '\0')
+				continue;
+			return line > 0 ? g_strdup_printf("%s:%d", path, line) : g_strdup(path);
+		}
+	}
+	return NULL;
+}
+
+/* A path opens on the files page at its line, where "e" goes on to the
+ * editor; one outside the session's directory opens in the editor, and an
+ * address in the browser.  On a second click, after the first has said what
+ * it is. */
 static void
 open_target(App *app, const gchar *target, gboolean is_link)
 {
@@ -632,20 +666,36 @@ open_target(App *app, const gchar *target, gboolean is_link)
 		g_autofree gchar *path = resolve_command_path(app->s, g_str_has_prefix(target, "file://") ? target + 7 : target);
 		g_auto(GStrv) editor = resolve_editor(&error);
 		g_autoptr(GPtrArray) argv = g_ptr_array_new();
-		gchar *colon = strrchr(path, ':');
+		const gchar *directory = ai_conversation_get_working_directory(app->s->conversation);
+		gsize length = strlen(directory);
+		guint64 line = 0;
 		gint status = 0;
 		guint i;
 
-		/* "file.c:12" */
-		if (!g_file_test(path, G_FILE_TEST_EXISTS) && colon != NULL && g_ascii_isdigit(colon[1]))
+		/* "file.c:12", and "file.c:12:5" as compilers write it */
+		for (i = 0; i < 2 && !g_file_test(path, G_FILE_TEST_EXISTS); i++)
+		{
+			gchar *colon = strrchr(path, ':');
+
+			if (colon == NULL || !g_ascii_isdigit(colon[1]))
+				break;
+			line = g_ascii_strtoull(colon + 1, NULL, 10);
 			*colon = '\0';
+		}
+		while (length > 1 && directory[length - 1] == '/')
+			length--;
 		if (!g_file_test(path, G_FILE_TEST_IS_REGULAR))
 		{
 			app_message(app, "%s is not a file here", target);
 			return;
 		}
-		if (page_class("file") != NULL && page_open(app, "file", path))
-			return;
+		if (strncmp(path, directory, length) == 0 && path[length] == '/')
+		{
+			g_autofree gchar *argument = g_strdup_printf("at=%" G_GUINT64_FORMAT " %s", line, path + length + 1);
+
+			if (page_open(app, "files", argument))
+				return;
+		}
 		for (i = 0; editor != NULL && editor[i] != NULL; i++)
 			g_ptr_array_add(argv, editor[i]);
 		g_ptr_array_add(argv, path);
@@ -695,10 +745,21 @@ click_transcript(App *app, gint row_index, gint col, gboolean twice)
 	s->selected = (gint)row->block_index;
 	if (target != NULL && *target != '\0')
 	{
+		gchar *whole = is_link ? NULL : call_path(block, target);
+
+		if (whole != NULL)
+		{
+			g_free(target);
+			target = whole;
+		}
 		if (twice)
 			open_target(app, target, is_link);
 		else
-			app_message(app, "%s  (click again to open)", target);
+		{
+			g_autofree gchar *shown = ai_tui_clean_line(target);
+
+			app_message(app, "%s  (click again to open)", shown);
+		}
 		return;
 	}
 	/* The first click selects; on what folds, the next one unfolds. */

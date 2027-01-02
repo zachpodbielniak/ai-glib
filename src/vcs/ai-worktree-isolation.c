@@ -25,6 +25,7 @@
 #include "vcs/ai-checkpoint-store-private.h"
 #include "vcs/ai-diff-private.h"
 #include "vcs/ai-vcs-snapshot-private.h"
+#include "vcs/ai-project-run.h"
 #include "vcs/ai-worktrees-private.h"
 
 #include <string.h>
@@ -39,6 +40,7 @@ struct _AiWorktreeIsolation
 	GMutex       lock;
 	GHashTable  *places;     /* agent id -> AiWorktree */
 	GHashTable  *kept;       /* agent id -> why it is still there */
+	GHashTable  *unready;    /* agent id -> what of the project's setup is missing */
 };
 
 static void ai_worktree_isolation_iface_init(AiAgentIsolationInterface *iface);
@@ -154,6 +156,24 @@ create_worktree(AiWorktreeIsolation *self, const gchar *id, GError **error)
 	return made;
 }
 
+/* The project's approved scripts for a new worktree. One that waits for the
+ * person or fails does not keep the agent from working: they are told. */
+static void
+set_up(AiWorktreeIsolation *self, const gchar *id, AiWorktree *worktree)
+{
+	g_autoptr(GError) error = NULL;
+	GList *runs = ai_project_run_event(ai_worktree_get_path(worktree), AI_PROJECT_EVENT_WORKTREE_CREATED, 0, NULL, &error);
+	g_autofree gchar *notice = error != NULL ? g_strdup(error->message) : ai_project_runs_dup_notice(runs);
+
+	g_list_free_full(runs, g_object_unref);
+	g_mutex_lock(&self->lock);
+	if (notice != NULL)
+		g_hash_table_replace(self->unready, g_strdup(id), g_steal_pointer(&notice));
+	else
+		g_hash_table_remove(self->unready, id);
+	g_mutex_unlock(&self->lock);
+}
+
 static gboolean
 ai_worktree_isolation_prepare(AiAgentIsolation *iface, AiAgent *agent, gchar **out_cwd, GHashTable **out_env,
                               GError **error)
@@ -182,6 +202,8 @@ ai_worktree_isolation_prepare(AiAgentIsolation *iface, AiAgent *agent, gchar **o
 	}
 	else if ((worktree = create_worktree(self, id, error)) == NULL)
 		return FALSE;
+	else
+		set_up(self, id, worktree);
 	/* The agent starts in the same place inside the tree as its parent. */
 	root = ai_vcs_find_root(real);
 	if (root != NULL && g_str_has_prefix(real, root) && real[strlen(root)] == '/')
@@ -598,6 +620,7 @@ ai_worktree_isolation_finalize(GObject *object)
 	g_clear_object(&self->worktrees);
 	g_hash_table_unref(self->places);
 	g_hash_table_unref(self->kept);
+	g_hash_table_unref(self->unready);
 	g_mutex_clear(&self->lock);
 	G_OBJECT_CLASS(ai_worktree_isolation_parent_class)->finalize(object);
 }
@@ -642,6 +665,7 @@ ai_worktree_isolation_init(AiWorktreeIsolation *self)
 	g_mutex_init(&self->lock);
 	self->places = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	self->unready = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 }
 
 /**
@@ -723,4 +747,30 @@ ai_worktree_isolation_dup_kept_reason(AiWorktreeIsolation *self, const gchar *ag
 	reason = g_strdup(g_hash_table_lookup(self->kept, agent_id));
 	g_mutex_unlock(&self->lock);
 	return reason;
+}
+
+/**
+ * ai_worktree_isolation_dup_setup_notice:
+ * @self: an isolation
+ * @agent_id: an agent's id
+ *
+ * A new worktree runs the project's approved `run-on-worktree-create`
+ * scripts before the agent starts.
+ *
+ * Returns: (transfer full) (nullable): which of them wait for the person's
+ *   approval or failed, for that agent's worktree; %NULL when it is ready
+ *
+ * Since: 0.32.0
+ */
+gchar *
+ai_worktree_isolation_dup_setup_notice(AiWorktreeIsolation *self, const gchar *agent_id)
+{
+	gchar *notice;
+
+	g_return_val_if_fail(AI_IS_WORKTREE_ISOLATION(self), NULL);
+	g_return_val_if_fail(agent_id != NULL, NULL);
+	g_mutex_lock(&self->lock);
+	notice = g_strdup(g_hash_table_lookup(self->unready, agent_id));
+	g_mutex_unlock(&self->lock);
+	return notice;
 }

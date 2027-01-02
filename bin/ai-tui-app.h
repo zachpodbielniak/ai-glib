@@ -189,6 +189,7 @@ struct _App
 	GPtrArray       *sessions;       /* Session*, in the order opened */
 	Session         *s;              /* the one on screen */
 	AiConfig        *config;
+	AiSecretVault   *secrets;       /* NULL until something is put in it */
 	AiThreadStore   *store;
 	AiThreadIndex   *index;
 	GCancellable    *search_cancel;
@@ -346,6 +347,10 @@ static void session_bind_checkpoints(Session *s);
 static void session_start_mcp(Session *s);
 static AiViewBlock *session_dup_block(AiThread *thread, guint index);
 static void session_reopen(Session *s, const gchar *line);
+static void session_start_made(App *app, AiProjectWorktree *made);
+static void session_start_in_worktree(Session *s, const gchar *branch);
+static void scripts_tell(Session *s, GList *runs, const gchar *notice);
+static void scripts_settle(App *app, AiThread *thread);
 static void session_take_draft(Session *s, const gchar *line);
 static void watch_look(Session *s);
 static void watch_submit(Session *s, const gchar *line);

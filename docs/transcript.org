@@ -135,7 +135,8 @@ opinion. =ai_style_tag_to_string()= gives each role a stable name ---
 | =AI_STYLE_TOOL_NAME=    | the verb of a group --- "Edited", "Ran"   |
 | =AI_STYLE_TOOL_TARGET=  | what it acted on --- a file or a command  |
 | =AI_STYLE_TOOL_OK= / =_FAILED= / =_PENDING= | a call's outcome      |
-| =AI_STYLE_ADDED= / =_REMOVED= | the =+21= and the =-6=              |
+| =AI_STYLE_ADDED= / =_REMOVED= | the =+21= and the =-6=, a line of a difference |
+| =AI_STYLE_ADDED_WORD= / =_REMOVED_WORD= | the words that changed inside such a line |
 | =AI_STYLE_THINKING=     | reasoning, which is not the answer        |
 | =AI_STYLE_MARKER=       | the expand/collapse affordance            |
 | =AI_STYLE_CODE= / =_DIM= / =_ERROR= / =_STATUS= / =_LINK= / =_HEADING= | as they read |

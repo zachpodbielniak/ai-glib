@@ -36,7 +36,7 @@ The argument is what follows the page's action, or what =ai_tui_page_find(id)->c
 | =pr= | =review-pr= | =N= or an address | the pull requests, or one: description, checks, comments |
 | =issues= | =issues= | a search | issues linked to the session, the forge's, and Jira's or Linear's |
 | =checkpoints= | =rewind-files= | a turn | the turns and what each changed; going back |
-| =worktrees= | =worktrees= | =clean= | linked worktrees, whose they are, why one is kept |
+| =worktrees= | =worktrees= | =clean= | linked worktrees, whose they are, why one is kept. =n= makes one, =N= one of every repository of the project, and what the project runs in a new one is asked for once |
 | =agents= | =agents= | | the background agents: state, time, tokens, cost |
 | =agent= | =open-agent= | an id | one agent's transcript as it grows, and what it asks |
 | =fanout= | =fan-out= | a group's id, or a task | several answers to one question, beside each other |
@@ -53,7 +53,7 @@ The argument is what follows the page's action, or what =ai_tui_page_find(id)->c
 | =tools= | =tools= | | what the model may call, with its parameters |
 | =skills= | =skills= | =skills=, =commands= or =agents= | the definitions from files, and which hides which |
 | =help= | =help= | a search | every action with its keys in this profile |
-| =files= | =files= | a search | the project's files, with a look inside |
+| =files= | =files= | a search, or =at=LINE PATH= for one file at a line | the project's files, with a look inside |
 
 ** diff
 =c= comments on the line under the cursor. For several lines =m= marks the first and =c= on the last comments on all of them; a range is either of added or of removed lines. =s= sends all comments to the agent as one prompt, =S= posts them as a review of the pull request. Comments are kept between runs and follow their lines when the file changes. =]= =[= walk the hunks, =}= ={= the files, =(= =)= the turns. =e= opens =$EDITOR= at the line. =u= changes the layout, =w= ignores whitespace, =+= and =-= show more or fewer lines around, =t= chooses what is compared.
@@ -75,6 +75,8 @@ Nothing in ai-tui runs schedules; the page says so when nobody does. =e= changes
 A thread marked "outside text" has read such a text. A thread that another program has open is read-only here, with the name of that program. An answer is for the question that was shown: if the thread asks something else by then, nothing is sent.
 
 ** usage
+When you work with several accounts -- a claude and a codex, or two logins of one program, each in a directory of its own -- their allowances are also shown together. Which those are comes from the saved sessions. They are asked when the page is opened, five minutes apart at least; =a= asks now, and every one on this machine. One that could not be asked is named.
+
 A cost nobody knows is "unknown", and a =+= behind a sum says that some of its turns are. =i= adds what Claude Code or Codex wrote down before, from their transcripts; =e= writes a CSV file and never over one that exists.
 
 ** servers and scripts

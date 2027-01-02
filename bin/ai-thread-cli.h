@@ -439,8 +439,18 @@ thread_cli_start(gint argc, gchar **argv)
 	if (thread_opt_external)
 		g_object_set(record, "external-input", TRUE, NULL);
 
-	if (thread_opt_worktree && !ai_thread_create_worktree(record, &error))
-		return automation_cli_fail(error);
+	if (thread_opt_worktree)
+	{
+		g_autofree gchar *note = NULL;
+
+		if (!ai_thread_create_worktree(record, &error))
+			return automation_cli_fail(error);
+
+		g_object_get(record, "worktree-note", &note, NULL);
+
+		if (note != NULL)
+			g_printerr("%s\n", note);
+	}
 
 	if (!ai_thread_start_files(record, thread_opt_store, prompt, (const gchar *const *)thread_opt_attach, NULL, now,
 	                           &error))
@@ -455,6 +465,29 @@ thread_cli_start(gint argc, gchar **argv)
 		g_print("%s\n", ai_thread_record_get_id(record));
 
 	return AUTOMATION_EXIT_DONE;
+}
+
+/* The project's own scripts for that moment, the approved ones. */
+static void
+thread_cli_settled(const gchar *id)
+{
+	g_autoptr(AiThreadRecord) record = ai_thread_record_load(thread_opt_store, id, NULL);
+	g_autofree gchar         *directory = NULL;
+	g_autofree gchar         *notice = NULL;
+	g_autoptr(GError)         error = NULL;
+	g_autolist(AiProjectRun)  runs = NULL;
+
+	if (record != NULL)
+		g_object_get(record, "directory", &directory, NULL);
+
+	if (directory == NULL || !g_file_test(directory, G_FILE_TEST_IS_DIR))
+		return;
+
+	runs = ai_project_run_event(directory, AI_PROJECT_EVENT_SETTLED, 0, NULL, &error);
+	notice = error != NULL ? g_strdup(error->message) : ai_project_runs_dup_notice(runs);
+
+	if (notice != NULL)
+		g_printerr("%s\n", notice);
 }
 
 /* Something is in the inbox: make sure somebody is there to read it. */
@@ -977,6 +1010,10 @@ thread_cli_dispatch(gint argc, gchar **argv)
 			return automation_cli_fail(error);
 
 		g_print("Thread %.8s %s.\n", id, settle ? "settled" : "reopened");
+
+		if (settle)
+			thread_cli_settled(id);
+
 		return AUTOMATION_EXIT_DONE;
 	}
 

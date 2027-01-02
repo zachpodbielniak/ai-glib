@@ -42,6 +42,8 @@ ansi_for_tag(AiStyleTag tag)
         case AI_STYLE_TOOL_FAILED:  return "\033[31m";
         case AI_STYLE_ADDED:        return "\033[32m";
         case AI_STYLE_REMOVED:      return "\033[31m";
+        case AI_STYLE_ADDED_WORD:   return "\033[1;4;32m";
+        case AI_STYLE_REMOVED_WORD: return "\033[1;4;31m";
         case AI_STYLE_CODE:         return "\033[36m";
         case AI_STYLE_THINKING:     return "\033[2;34m";
         case AI_STYLE_ERROR:        return "\033[1;31m";

@@ -786,6 +786,7 @@ typedef struct
 {
 	Session  *session;
 	gboolean  other;
+	gchar    *text;       /* the draft as it was, while it is put away */
 } SecretAsk;
 
 static void
@@ -794,7 +795,39 @@ secret_ask_free(gpointer data)
 	SecretAsk *ask = data;
 
 	session_unref(ask->session);
+	ai_secret_wipe(ask->text);
 	g_free(ask);
+}
+
+/* The secret is in a file by now and the draft names that file. */
+static void
+on_secret_kept(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	SecretAsk *ask = user_data;
+	Session *s = ask->session;
+	g_autoptr(GError) error = NULL;
+	gchar *text = ai_secret_vault_protect_finish(AI_SECRET_VAULT(source), result, &error);
+
+	s->app->busy_work--;
+	if (!s->closing && s->app->running)
+	{
+		if (text == NULL)
+			app_message(s->app, "Nothing was sent. %s", error->message);
+		else if (g_strcmp0(ask->text, s->draft.text->str) != 0)
+			app_message(s->app, "You went on typing, so the draft is as it was");
+		else
+		{
+			ai_tui_composer_set(&s->draft, text);
+			g_free(s->secret_ok);
+			s->secret_ok = g_strdup(text);
+			session_touch(s);
+			app_message(s->app, "It is in a file only you can read, for %u minutes. An agent that reads files can read it. Enter sends",
+				AI_SECRET_VAULT_DEFAULT_TTL / 60);
+		}
+		app_schedule_redraw(s->app);
+	}
+	ai_secret_wipe(text);
+	secret_ask_free(ask);
 }
 
 static void
@@ -810,6 +843,19 @@ on_secret_answer(const gchar *value, const AiCandidate *candidate, gpointer user
 		g_autofree gchar *redacted = ai_secret_redact(s->draft.text->str);
 
 		ai_tui_composer_set(&s->draft, redacted);
+	}
+	if (g_str_equal(value, "file"))
+	{
+		SecretAsk *keep = g_new0(SecretAsk, 1);
+
+		/* The files go with the vault, so it is the program's. */
+		if (s->app->secrets == NULL)
+			s->app->secrets = ai_secret_vault_new(NULL);
+		keep->session = session_ref(s);
+		keep->text = g_strdup(s->draft.text->str);
+		s->app->busy_work++;
+		ai_secret_vault_protect_async(s->app->secrets, s->draft.text->str, 0, s->app->cancel, on_secret_kept, keep);
+		return;
 	}
 	g_free(s->secret_ok);
 	s->secret_ok = g_strdup(s->draft.text->str);
@@ -837,6 +883,8 @@ session_ask_about_secrets(Session *s, gboolean other)
 	/* The harmless answer is the first: it is what Enter takes. */
 	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, "Keep editing", "nothing is sent", "edit"));
 	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, "Send without it", "the secret is blacked out", "redact"));
+	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, "Put it in a file and name that instead",
+		"for 15 minutes; an agent that reads files can read it", "file"));
 	candidates = g_list_append(candidates, ai_candidate_new(AI_CANDIDATE_PLAIN, "Send it as it is", NULL, "send"));
 	ask = g_new0(SecretAsk, 1);
 	ask->session = session_ref(s);

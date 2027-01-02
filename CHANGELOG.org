@@ -28,7 +28,7 @@ Nothing else a turn does changes until you ask for it.
 
 - *A Claude Code login that is gone is =AI_ERROR_INVALID_API_KEY=*, streamed or not.  It was =AI_ERROR_CLI_EXECUTION=.  The message is the same.
 - *Claude Code, Grok Build, OpenCode, Antigravity and Cursor publish =AI_EVENT_STREAM_START=*, once, before anything else, as the others did.  Code that counts events or takes the first one for text sees one more.
-- *Prose has new style tags.*  Bold is =strong= and no longer =heading=, headings from the third level down are =subheading=, and =emphasis=, =strike=, =grid=, =rule= and =math= are new.  A program that maps tags by name needs a row for each; =grid= and =rule= need a fixed-width font.  Numbered lists keep their numbers.
+- *Prose has new style tags.*  Bold is =strong= and no longer =heading=, headings from the third level down are =subheading=, and =emphasis=, =strike=, =grid=, =rule= and =math= are new.  In a difference the words that changed are =added-word= and =removed-word=; the rest of the line is =added= and =removed= as before.  A program that maps tags by name needs a row for each; =grid= and =rule= need a fixed-width font.  Numbered lists keep their numbers.
 - *An ACP agent's plan is =AI_EVENT_PLAN_PROPOSED=*, and a plan block in the transcript.  It was a status line.
 - *New kinds to have a case for:* =AI_EVENT_TOOL_OUTPUT_DELTA=, =AI_EVENT_PLAN_PROPOSED=, =AI_VIEW_BLOCK_PLAN=, =AI_CONTENT_TYPE_DOCUMENT=, =AI_PROVIDER_PI=.
 - *A provider's name is not always an =AiProviderType=.*  =default_provider: copilot= is allowed, and =ai_provider_factory_resolve_defaults()= refuses it: use =ai_provider_factory_resolve_name()=, and store =ai_provider_factory_dup_name()= with a session.
@@ -63,7 +63,7 @@ Nothing else a turn does changes until you ask for it.
 *** ai-tui and ai-gui: the conversation
 - Retry, edit from an earlier prompt, fork there, and put the files back, with the plan shown first.
 - Times and durations, a map of your prompts, live command output, tables, tool cards with differences, clicks on blocks, paths and links.  ai-tui draws pictures on terminals with kitty graphics or sixel.
-- Any file as an attachment, a question about pasted keys and tokens, quoting, suggested prompts, dictation and reading aloud.  ai-gui can also picture a window, mark up a picture, and put a secret in a file instead of the message.
+- Any file as an attachment, a question about pasted keys and tokens, quoting, suggested prompts, dictation and reading aloud.  A secret can go in a file that expires, and the message names the file.  ai-gui can also picture a window and mark up a picture.
 - ai-gui: pages of agents and MCP Apps in a frame without network, and side questions in a panel.
 
 *** ai-tui and ai-gui: changes and forges
@@ -111,6 +111,7 @@ Nothing else a turn does changes until you ask for it.
 - Sessions of OpenCode (with sqlite3), Cursor and Antigravity can be read, and =ai_cli_client_list_native_sessions_async()= lists what there is.
 
 *** Version control
+- =.ai-glib.yaml='s =run-on-worktree-create= and =run-on-settle= run, each script once you have approved exactly that command, with ten minutes for each and a clear word about one that waits or failed.  A new worktree can be one for every repository of the project.  =ai_project_worktree_create()=, =AiProjectRun=.
 - Checkpoints: a hidden snapshot of the worktree around each turn, and going back to one with a preview, a safety copy and an undo; the index, branches and stash are never touched.  Old ones are pruned, never the newest or one a restore still needs.  =ai checkpoint=, =AiCheckpointStore=.
 - Diffs of a turn, the uncommitted changes, a branch or a commit, drawn unified or side by side with the changed words marked, and review comments that follow their lines.
 - Linked worktrees with ownership and a cleanup that never removes work, one for each agent if you like, and projects of several repositories.  =ai worktree=, =AiWorktrees=.

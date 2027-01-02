@@ -101,7 +101,9 @@ static const gchar * const TAG_NAMES[AI_STYLE_N_TAGS] = {
 	"subheading",
 	"grid",
 	"rule",
-	"math"
+	"math",
+	"added-word",
+	"removed-word"
 };
 
 static void

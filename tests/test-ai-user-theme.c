@@ -14,6 +14,7 @@
 
 #include <glib/gstdio.h>
 
+#include <math.h>
 #include <ai-glib.h>
 
 #include "core/ai-theme.h"
@@ -223,6 +224,59 @@ test_builtins(void)
 	g_assert_null(ai_user_theme_new_from_builtin("nothing"));
 }
 
+static gdouble
+luminance_of(guint colour)
+{
+	gdouble part[3];
+	guint i;
+
+	for (i = 0; i < 3; i++)
+	{
+		part[i] = (gdouble)((colour >> (16 - 8 * i)) & 255) / 255.0;
+		part[i] = part[i] <= 0.03928 ? part[i] / 12.92 : pow((part[i] + 0.055) / 1.055, 2.4);
+	}
+	return 0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2];
+}
+
+static gdouble
+contrast_of(guint a, guint b)
+{
+	gdouble first = luminance_of(a), second = luminance_of(b);
+
+	return (MAX(first, second) + 0.05) / (MIN(first, second) + 0.05);
+}
+
+/* The changed words of a diff can be read in every palette, and told from
+ * the rest of their line without any colour. */
+static void
+test_changed_words(void)
+{
+	static const AiStyleTag WORDS[][2] = {
+		{ AI_STYLE_ADDED_WORD, AI_STYLE_ADDED }, { AI_STYLE_REMOVED_WORD, AI_STYLE_REMOVED }
+	};
+	guint i, k;
+
+	for (k = 0; k < G_N_ELEMENTS(WORDS); k++)
+	{
+		g_assert_cmpint(ai_theme_role_for_tag(WORDS[k][0]), ==, ai_theme_role_for_tag(WORDS[k][1]));
+		g_assert_cmpint(ai_theme_emphasis_for_tag(WORDS[k][0]), !=, ai_theme_emphasis_for_tag(WORDS[k][1]));
+		g_assert_cmpint(ai_style_tag_from_string(ai_style_tag_to_string(WORDS[k][0])), ==, WORDS[k][0]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(AI_THEMES); i++)
+	{
+		const AiTheme *theme = &AI_THEMES[i];
+		const guint inks[] = { theme->green, theme->red };
+
+		for (k = 0; k < G_N_ELEMENTS(inks) && !ai_theme_is_native(theme); k++)
+			/* WCAG's least for bold text is 3; latte's published green is a shade under. */
+			if (contrast_of(inks[k], theme->background) < 2.95)
+			{
+				g_test_message("%s: #%06x is %.2f", theme->name, inks[k], contrast_of(inks[k], theme->background));
+				g_test_fail();
+			}
+	}
+}
+
 /* ================================================================
  * The registry
  * ================================================================ */
@@ -425,6 +479,7 @@ main(int argc, char **argv)
 	g_setenv("XDG_CONFIG_HOME", config, TRUE);
 	g_setenv("XDG_DATA_DIRS", share, TRUE);
 	g_test_add_func("/ai-glib/user-theme/builtins", test_builtins);
+	g_test_add_func("/ai-glib/user-theme/changed-words", test_changed_words);
 	g_test_add_func("/ai-glib/user-theme/own", test_own);
 	g_test_add_func("/ai-glib/user-theme/base16", test_base16);
 	g_test_add_func("/ai-glib/user-theme/vscode", test_vscode);

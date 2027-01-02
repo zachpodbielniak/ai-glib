@@ -17,10 +17,10 @@
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
 | 1 live approvals and questions | done | =src/core/ai-interaction.c=, =src/providers/ai-claude-interact.c=; =bin/ai-tui-asks.h=, =gui/ai-gui-interaction.c= | =test-interactions=, =test-tui-asks=, =test-ai-gui-conversation=; scripted claude, codex and ACP agent |
-| 2 checkpoints and rewind | done; old ones go by =checkpoints.keep= and =keep-days= | =src/vcs/ai-checkpoint-store.c=; both clients around each turn | =test-vcs-checkpoint=, =/tui/turns/go-back=, =/ai-gui/session/checkpoints=, =configured=; real git |
+| 2 checkpoints and rewind | done; old ones go when a session is opened (=checkpoints.keep=, =keep-days=), all of them with the thread | =src/vcs/ai-checkpoint-store.c=; both clients around each turn | =test-vcs-checkpoint=, =/tui/turns/go-back=, =/tui/turns/old-snapshots=, =/ai-gui/session/checkpoints=, =configured=; real git |
 | 3 usage-limit recovery | done | =src/harness/ai-limit-recovery.c=, =ai-loop-runner.c= | =test-limit-recovery=, =test-ai-loop-runner= |
 | 4 a worktree for each agent | done; ai-gui did not set it until this check | =src/vcs/ai-worktree-isolation.c= | =test-vcs-worktrees=, =/ai-gui/session/agents-have-places=, =/tui/turns/agents-have-places= |
-| 5 context meter and compaction | done; by itself with =context.compact-at= and =compact-idle=, off at first | =src/view/ai-context-meter.c=, =ai-conversation-history.c= | =test-conversation-context=; mock provider |
+| 5 context meter and compaction | done; by itself only with =context.compact-at= or =context.compact-idle= | =src/view/ai-context-meter.c=, =ai-conversation-history.c= | =test-conversation-context=; mock provider |
 | 6 events that wake a session | done; a watch started in a client ends with it, a schedule's does not | =src/automation/ai-watch.c=, =ai-webhooks.c=, =ai-notifier.c= | =test-automation-watch=, =-webhooks=, =-notifier=; stand-in =gh=, loopback, private bus |
 
 ** Agents
@@ -59,12 +59,12 @@
 |-----+-------+-------+-----------|
 | 25 commit, push, pull requests | done | =src/vcs/ai-forge.c= | =test-vcs-forge=, =/gui/panels/commit=; stand-ins for =gh=, =glab=, =tea= |
 | 26 review comments on diffs | done; on GitLab they are one note, not threads on lines | =src/vcs/ai-review.c= | =test-vcs-review=, =test-tui-page-diff= |
-| 27 shared project file | partly: a script marked =run-on-worktree-create=, =run-on-settle= or =stop-on-settle= is shown as such and not run by itself | =src/vcs/ai-project-file.c= | =test-vcs-project-file=, =/gui/panels/script= |
+| 27 shared project file | done: marked scripts run by themselves, each once its exact command was allowed | =src/vcs/ai-project-file.c=, =ai-project-run.c=, =ai-project-worktree.c= | =test-vcs-project-file=, =test-vcs-project-run=, =/tui/sessions/project-scripts=, =/gui/panels/script= |
 | 28 worktree cleanup | done, when asked: nothing is removed by itself | =ai_worktrees_cleanup()=, =ai worktree clean= | =test-vcs-worktrees=, =/tui-page/worktrees/life= |
 | 29 generated text | done | =src/store/ai-text-generator.c= | =test-store-text=; mock provider |
-| 30 several repositories | partly: changes of all in one list; worktrees across them only in the library | =src/vcs/ai-repository-set.c= | =test-vcs-repositories= |
+| 30 several repositories | done: changes of all in one list, and a worktree of each in one step | =src/vcs/ai-repository-set.c= | =test-vcs-repositories=, =/vcs/project-run/several= |
 | 31 Jira, Linear, Bitbucket | done; an issue of either can be linked. Bitbucket is dropped: its issue tracker has gone | =src/vcs/ai-jira-tracker.c=, =ai-linear-tracker.c=, =gui/ai-gui-panel-issues.c= | =test-vcs-issues=, =/gui/panels/trackers=; loopback |
-| 48 full diff view | partly: in ai-tui changed words inside a line are not marked | =src/vcs/ai-diff.c=; =diff= in both clients | =test-vcs-diff=, =test-tui-page-diff=, =/gui/panels/large-diff= |
+| 48 full diff view | done; changed words have style tags of their own | =src/vcs/ai-diff.c=; =diff= in both clients | =test-vcs-diff=, =test-tui-page-diff=, =/gui/panels/large-diff= |
 | 51 dev servers | done | =src/vcs/ai-dev-servers.c= | =test-vcs-dev-servers= |
 
 ** Automation and usage
@@ -73,13 +73,13 @@
 | 32 schedules without a session | done; =ai schedule run= or systemd has to run them | =src/automation/ai-scheduler.c= | =test-automation-schedule=; no systemd manager was used |
 | 33 scripted threads | done | =src/automation/ai-thread*.c=, =ai thread= | =test-automation-thread=, =test-thread-cli= |
 | 34 cost history | done; what has no published price is unknown | =src/store/ai-usage-ledger.c=, =data/prices.yaml= | =test-store-usage= |
-| 35 pooled quotas | partly: in =ai usage= and ai-gui, not in ai-tui | =src/store/ai-quota-pool.c= | =test-store-usage= |
+| 35 pooled quotas | done | =src/store/ai-quota-pool.c= | =test-store-usage=, =/tui-page/usage/accounts= |
 
 ** Writing and reading
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
 | 36 any attachment | done | =src/model/ai-attachment.c= | =test-ai-attachment=, =/tui/turns/attach=, =/ai-gui/conversation/long-paste= |
-| 37 pasted secrets | partly: ai-tui blacks the value out or sends it; only ai-gui puts the value in a file | =src/core/ai-secret-scan.c=, =ai-secret-vault.c= | =test-ai-secrets=, =/tui/turns/secret=, =/ai-gui/conversation/secret= |
+| 37 pasted secrets | done | =src/core/ai-secret-scan.c=, =ai-secret-vault.c= | =test-ai-secrets=, =/tui/turns/secret=, =secret-file=, =/ai-gui/conversation/secret= |
 | 38 dictation and read-aloud | done | =bin/ai-tui-voice.h=, =gui/ai-gui-voice.c= | =/tui/turns/voice=, =/ai-gui/conversation/voice=; loopback services, no microphone |
 | 39 stash, suggestion, quoting | done | =AiQuote=, =suggest-prompts=, =stash-draft= | =/tui/turns/stash-and-editor=, =test-ai-gui-draft= |
 | 40 keys, translations, screen readers | partly: keys are done; there is a template (=po/ai-gui.pot=) without a translation, the conversation's own words are not in it, and no screen reader was tried | =src/keys/=, =po/= | =test-keymap=, =test-tui-keys=, =make gui-smoke= |
@@ -117,7 +117,7 @@
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
 | 65 clickable rows | done | =bin/ai-tui-keys.h=, =tui/ai-tui-core-rows.c= | =/tui/turns/mouse= |
-| 66 pictures | partly: those of a saved conversation are not drawn again | =bin/ai-tui-graphics.h= | =test-tui-core-graphics=: the sequences; no terminal has shown one |
+| 66 pictures | done, those of a saved conversation too; what an MCP tool returned is not kept | =bin/ai-tui-graphics.h= | =test-tui-core-graphics=: the sequences; =/tui-images/restored=; no terminal has shown one |
 
 The minibuffer of lattice is in both clients (=src/keys/ai-minibuffer.c=, =test-minibuffer=, =test-tui-keys=, =make gui-smoke=).
 
@@ -173,6 +173,7 @@ Each once, with the real program. What was read from a protocol's documentation 
 - A turn that is not streamed is in the ledger and not in the numbers on a session's card in ai-gui.
 
 ** Version control and forges
+- A thread that is taken back out of the trash has its conversation and not its checkpoints. A repository that is not one of the thread's directory or project keeps the checkpoints of a deleted thread.
 - Submodules, empty directories, permissions of directories and hard links are not in a checkpoint. A file larger than 32 MiB that git does not track is named and not stored.
 - Staging is by file, not by hunk. There is no switching of branches and no pull, and only ai-gui discards.
 - A GitLab note cannot carry a commit, so a push between the check and the note is not noticed; approving and merging are checked by GitLab. GitLab's threads are shown as comments.
@@ -189,7 +190,7 @@ Each once, with the real program. What was read from a protocol's documentation 
 - Claims are file locks: two machines on one network home are not supported.
 
 ** ai-tui
-- A path opens in the editor; =attach-window-capture= and =copy-prompt-link= are not there.
+- =attach-window-capture= is not there: a terminal program cannot picture another window. Attach a file, or the picture on the clipboard.
 - Inside tmux a picture is words unless =AI_TUI_IMAGES= says otherwise.
 - Scanning for skills, the loops file and the temporary file of =edit-in-editor= are read and written on the main loop.
 

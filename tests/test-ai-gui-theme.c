@@ -168,7 +168,9 @@ test_theme_roles(void)
 		{ AI_STYLE_SUBHEADING,      AI_THEME_ROLE_ACCENT },
 		{ AI_STYLE_GRID,            AI_THEME_ROLE_DEFAULT },
 		{ AI_STYLE_RULE,            AI_THEME_ROLE_MUTED },
-		{ AI_STYLE_MATH,            AI_THEME_ROLE_CYAN }
+		{ AI_STYLE_MATH,            AI_THEME_ROLE_CYAN },
+		{ AI_STYLE_ADDED_WORD,      AI_THEME_ROLE_GREEN },
+		{ AI_STYLE_REMOVED_WORD,    AI_THEME_ROLE_RED }
 	};
 	guint i;
 

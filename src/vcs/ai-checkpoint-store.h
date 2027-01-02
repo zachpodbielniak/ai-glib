@@ -161,6 +161,7 @@ void               ai_checkpoint_store_apply_config(AiCheckpointStore *self, AiC
 GList             *ai_checkpoint_store_plan_prune(AiCheckpointStore *self, GCancellable *cancellable, GError **error);
 void               ai_checkpoint_store_tidy_async(AiCheckpointStore *self, AiConfig *config, GCancellable *cancellable,
                                                   GAsyncReadyCallback callback, gpointer user_data);
+gint               ai_checkpoint_store_tidy_finish(AiCheckpointStore *self, GAsyncResult *result, GError **error);
 gint               ai_checkpoint_store_prune(AiCheckpointStore *self, GCancellable *cancellable, GError **error);
 void               ai_checkpoint_store_prune_async(AiCheckpointStore *self, GCancellable *cancellable,
                                                    GAsyncReadyCallback callback, gpointer user_data);

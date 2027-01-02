@@ -56,6 +56,8 @@ G_BEGIN_DECLS
  * @AI_STYLE_RULE: lines drawn with characters --- table and diagram borders,
  *   horizontal rules. Fixed width, like %AI_STYLE_GRID
  * @AI_STYLE_MATH: a formula written with Unicode characters
+ * @AI_STYLE_ADDED_WORD: inside an added line, the words that are new
+ * @AI_STYLE_REMOVED_WORD: inside a removed line, the words that are gone
  *
  * How a run of characters should look.
  *
@@ -103,6 +105,8 @@ typedef enum
 	AI_STYLE_GRID,
 	AI_STYLE_RULE,
 	AI_STYLE_MATH,
+	AI_STYLE_ADDED_WORD,
+	AI_STYLE_REMOVED_WORD,
 
     /*< private >*/
     AI_STYLE_N_TAGS

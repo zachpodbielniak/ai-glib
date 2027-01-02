@@ -80,6 +80,7 @@ g_list_free_full(checks, g_object_unref);
 | Function | Takes | What it does |
 |---+---+---|
 | =ai_worktree_isolation_new()= | =directory=, =session= | An =AiAgentIsolation= that gives each agent a linked worktree at the parent's commit |
+| =ai_worktree_isolation_dup_setup_notice()= | =agent_id= | which of the project's scripts for a new worktree wait for approval or failed there; =NULL= when it is ready |
 | =ai_worktree_isolation_dup_kept_reason()= | =agent_id= | why that agent's worktree is still there after teardown; =NULL= when it is not, or is still in use |
 | =ai_worktree_isolation_ref_worktree()= | =agent_id= | that agent's worktree, until it is removed |
 

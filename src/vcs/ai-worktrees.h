@@ -69,6 +69,7 @@ gboolean      ai_worktree_check_get_was_removed(AiWorktreeCheck *self);
 G_DECLARE_FINAL_TYPE(AiWorktreeOptions, ai_worktree_options, AI, WORKTREE_OPTIONS, GObject)
 
 AiWorktreeOptions *ai_worktree_options_new(void);
+AiWorktreeOptions *ai_worktree_options_copy(AiWorktreeOptions *from);
 
 #define AI_TYPE_WORKTREES (ai_worktrees_get_type())
 G_DECLARE_FINAL_TYPE(AiWorktrees, ai_worktrees, AI, WORKTREES, GObject)

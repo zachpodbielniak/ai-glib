@@ -182,6 +182,7 @@ static const GOptionEntry option_entries[] = {
 #include "ai-tui-pages.h"
 #include "ai-tui-graphics.h"
 #include "ai-tui-pickers.h"
+#include "ai-tui-project.h"
 #include "ai-tui-voice.h"
 #include "ai-tui-actions.h"
 #include "ai-tui-draw.h"
@@ -643,6 +644,7 @@ app_clear(App *app)
 	g_clear_object(&app->approvals);
 	g_clear_object(&app->attachments);
 	g_clear_object(&app->ledger);
+	g_clear_object(&app->secrets);
 	g_clear_object(&app->generator);
 	g_clear_object(&app->config);
 	g_clear_object(&app->cancel);
