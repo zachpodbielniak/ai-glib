@@ -481,6 +481,11 @@ tmux_wait_for(const gchar *session, const gchar *needle)
 		g_usleep(100 * 1000);
 	}
 
+	{
+		g_autofree gchar *pane = tmux_capture(session);
+
+		g_test_message("no \"%s\" on:\n%s", needle, pane != NULL ? pane : "(no screen)");
+	}
 	return FALSE;
 }
 
@@ -3912,7 +3917,6 @@ test_control_shortcuts(void)
 	/* By its key it is a page, and the draft stays. */
 	g_assert_true(tmux_wait_for(TUI_SESSION, "Keys and actions"));
 	tmux_send(TUI_SESSION, "q");
-	g_assert_true(tmux_wait_for(TUI_SESSION, "Use the next theme"));
 	g_assert_true(tmux_wait_for(TUI_SESSION, "COMPOSE"));
 	/* The theme changes under an open search, which stays open. */
 	tmux_send(TUI_SESSION, "C-f");

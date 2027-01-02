@@ -172,15 +172,13 @@ static void
 on_setup_health(GObject *source, GAsyncResult *result, gpointer user_data)
 {
 	Setup *setup = user_data;
-	g_autolist(AiProviderHealth) answers = NULL;
+	g_autolist(AiProviderHealth) answers = ai_provider_health_monitor_check_all_finish(AI_PROVIDER_HEALTH_MONITOR(source), result, NULL);
 
-	ai_provider_health_monitor_check_all_finish(AI_PROVIDER_HEALTH_MONITOR(source), result, NULL);
 	if (!setup->app->running)
 	{
 		setup_free(setup);
 		return;
 	}
-	answers = ai_provider_health_monitor_list(setup->health);
 	ai_setup_plan_set_health(setup->plan, answers);
 	setup_ask(setup);
 }

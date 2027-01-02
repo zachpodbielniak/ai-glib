@@ -184,27 +184,26 @@ test_first_run(void)
 
 	/* Not asked again; asked for, and gone through: what is offered first
 	 * will do. */
-	g_free(drive_tmux("kill-server", NULL));
-	g_free(drive_tmux("new-session", "-d", "-s", "a", "-x", "110", "-y", "34", "-c", drive_dir, "bash", "--norc", "-c", command, NULL));
-	drive_see("a", "COMPOSE");
+	g_free(drive_tmux("new-session", "-d", "-s", "b", "-x", "110", "-y", "34", "-c", drive_dir, "bash", "--norc", "-c", command, NULL));
+	drive_see("b", "COMPOSE");
 	g_usleep(1000000);
-	drive_gone("a", "Setup 1/");
-	drive_run("a", "setup");
+	drive_gone("b", "Setup 1/");
+	drive_run("b", "setup");
 	for (i = 1; i <= 7; i++)
 	{
 		g_autofree gchar *step = g_strdup_printf("Setup %u/7", i);
 
-		drive_see("a", step);
+		drive_see("b", step);
 		if (i == 2)
-			drive_type("a", "grok");
+			drive_type("b", "grok");
 		g_usleep(100000);
-		drive_keys("a", "Enter");
+		drive_keys("b", "Enter");
 	}
-	drive_see("a", "Saved.");
+	drive_see("b", "Saved.");
 	written = drive_read(path);
 	g_assert_nonnull(strstr(written, "default_provider: grok-build"));
 	g_assert_nonnull(strstr(written, "permission-mode:"));
-	drive_see("a", "Grok Build");
+	drive_see("b", "Grok Build");
 	drive_end();
 }
 
