@@ -18,6 +18,12 @@
 #include "ai-gui-commands.h"
 #include "ai-gui-queue.h"
 #include "ai-gui-dashboard.h"
+#include "ai-gui-hooks.h"
+#include "ai-gui-i18n.h"
+#include "ai-gui-keys.h"
+#include "ai-gui-panel.h"
+#include "ai-gui-side.h"
+#include "ai-gui-smoke.h"
 #include "ai-gui-composer.h"
 #include "ai-gui-prefs.h"
 #include "ai-gui-quota.h"
@@ -58,6 +64,9 @@ struct _AiGuiWindow
 	GtkWidget *links_list;
 	GtkWidget *dashboard_button;
 	GtkWidget *sidebar_title;
+	AiGuiKeys *keys;
+	GtkWidget *panes;       /* the conversation and the panels beside it */
+	GtkWidget *side;
 
 	gulong turn_id;
 	gulong agent_id;
@@ -450,6 +459,8 @@ window_set_session(
 
 	if (self->quota != NULL)
 		ai_gui_quota_set_session(AI_GUI_QUOTA(self->quota), session);
+	if (self->side != NULL)
+		ai_gui_side_set_session(AI_GUI_SIDE(self->side), session);
 
 	window_update_subtitle(self);
 }
@@ -1911,6 +1922,231 @@ on_close_request(
 }
 
 /* ================================================================
+ * Actions, panels and keys
+ * ================================================================ */
+
+AiMinibuffer *
+ai_gui_window_get_minibuffer(AiGuiWindow *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), NULL);
+	return self->keys != NULL ? ai_gui_keys_get_minibuffer(self->keys) : NULL;
+}
+
+AiActions *
+ai_gui_window_get_actions(AiGuiWindow *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), NULL);
+	return self->keys != NULL ? ai_gui_keys_get_actions(self->keys) : NULL;
+}
+
+AiGuiKeys *
+ai_gui_window_get_keys(AiGuiWindow *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), NULL);
+	return self->keys;
+}
+
+AiGuiSession *
+ai_gui_window_get_session(AiGuiWindow *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), NULL);
+	return self->session;
+}
+
+GtkWidget *
+ai_gui_window_get_chat(AiGuiWindow *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), NULL);
+	return self->chat;
+}
+
+GtkWidget *
+ai_gui_window_get_composer(AiGuiWindow *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), NULL);
+	return self->composer;
+}
+
+static void
+window_show_side(AiGuiWindow *self, gboolean show)
+{
+	gtk_widget_set_visible(self->side, show);
+	if (!show && self->composer != NULL)
+		ai_gui_composer_focus(AI_GUI_COMPOSER(self->composer));
+}
+
+gboolean
+ai_gui_window_open_panel(AiGuiWindow *self, const gchar *id, const gchar *argument)
+{
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), FALSE);
+
+	if (!ai_gui_side_open(AI_GUI_SIDE(self->side), id, argument))
+		return FALSE;
+	window_show_side(self, TRUE);
+	return TRUE;
+}
+
+void
+ai_gui_window_close_panel(AiGuiWindow *self, GtkWidget *panel)
+{
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+
+	ai_gui_side_close(AI_GUI_SIDE(self->side), panel);
+	if (ai_gui_side_get_n_panels(AI_GUI_SIDE(self->side)) == 0)
+		window_show_side(self, FALSE);
+}
+
+void
+ai_gui_window_panel_changed(AiGuiWindow *self, GtkWidget *panel, const gchar *title)
+{
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+	ai_gui_side_set_panel_title(AI_GUI_SIDE(self->side), panel, title);
+}
+
+void
+ai_gui_window_compose(AiGuiWindow *self, const gchar *text)
+{
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+
+	if (text != NULL)
+		ai_gui_composer_insert(AI_GUI_COMPOSER(self->composer), text);
+	ai_gui_composer_focus(AI_GUI_COMPOSER(self->composer));
+}
+
+/* An action of the table that one of the window's own GActions does. */
+typedef struct
+{
+	const gchar *name;
+	const gchar *win;
+} WindowHandler;
+
+static const WindowHandler HANDLERS[] = {
+	{ "new-session",       "win.new-session" },
+	{ "open-project",      "win.open-project" },
+	{ "stop",              "win.stop" },
+	{ "focus-composer",    "win.focus-composer" },
+	{ "toggle-sidebar",    "win.toggle-sidebar" },
+	{ "search-transcript", "win.search" },
+	{ "dashboard",         "win.dashboard" },
+	{ "next-theme",        "win.cycle-theme" },
+	{ "preferences",       "win.preferences" },
+	{ "agents",            "win.agents" },
+	{ "edit-queue",        "win.queue" },
+	{ "loops",             "win.loops" },
+	{ "clear-session",     "win.clear" },
+	{ "pin-session",       "win.pin" },
+	{ "rename-session",    "win.rename" },
+	{ "export",            "win.export" }
+};
+
+static void
+run_window_action(AiActions *actions, const gchar *argument, gpointer user_data)
+{
+	AiGuiWindow *self = user_data;
+	const gchar *name = g_object_get_data(G_OBJECT(self), "ai-running");
+
+	gtk_widget_activate_action(GTK_WIDGET(self), name, NULL);
+}
+
+typedef struct
+{
+	AiGuiWindow *window;
+	const gchar *win;
+} Bound;
+
+static void
+on_bound_action(AiActions *actions, const gchar *argument, gpointer user_data)
+{
+	Bound *bound = user_data;
+
+	g_object_set_data(G_OBJECT(bound->window), "ai-running", (gpointer)bound->win);
+	run_window_action(actions, argument, bound->window);
+}
+
+static void
+on_toggle_panel(AiActions *actions, const gchar *argument, gpointer user_data)
+{
+	AiGuiWindow *self = user_data;
+
+	window_show_side(self, !gtk_widget_get_visible(self->side));
+}
+
+static void
+on_panel_action(AiActions *actions, const gchar *argument, gpointer user_data)
+{
+	Bound *bound = user_data;
+
+	ai_gui_window_open_panel(bound->window, bound->win, argument);
+	ai_gui_side_focus(AI_GUI_SIDE(bound->window->side));
+}
+
+static Bound *
+bound_new(AiGuiWindow *self, const gchar *win)
+{
+	Bound *bound = g_new0(Bound, 1);
+
+	bound->window = self;
+	bound->win = win;
+	return bound;
+}
+
+static gboolean
+window_key_filter(const gchar *key, gboolean typing, gpointer user_data)
+{
+	AiGuiWindow *self = user_data;
+	GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(self));
+
+	return focus != NULL && !ai_gui_keys_is_typing(self->keys) &&
+		ai_gui_side_contains(AI_GUI_SIDE(self->side), focus) &&
+		ai_gui_side_key(AI_GUI_SIDE(self->side), key);
+}
+
+static void
+window_register_actions(AiGuiWindow *self)
+{
+	AiActions *actions = ai_gui_keys_get_actions(self->keys);
+	const AiGuiPanelClass * const *panels = ai_gui_panel_list();
+	gsize i;
+
+	for (i = 0; i < G_N_ELEMENTS(HANDLERS); i++)
+		ai_actions_register(actions, HANDLERS[i].name, NULL, NULL, on_bound_action,
+			bound_new(self, HANDLERS[i].win), g_free);
+	ai_actions_register(actions, "toggle-panel", NULL, NULL, on_toggle_panel, self, NULL);
+	for (i = 0; panels[i] != NULL; i++)
+	{
+		if (panels[i]->action != NULL)
+			ai_actions_register(actions, panels[i]->action, NULL, NULL, on_panel_action,
+				bound_new(self, panels[i]->id), g_free);
+	}
+	ai_gui_keys_set_filter(self->keys, window_key_filter, self);
+
+#define REGISTER(file) \
+	if (ai_gui_##file##_register != NULL) \
+		ai_gui_##file##_register(self);
+	AI_GUI_HOOK_FILES(REGISTER)
+#undef REGISTER
+}
+
+void
+ai_gui_window_describe(AiGuiWindow *self, JsonBuilder *builder)
+{
+	const gchar *panel = ai_gui_side_get_current(AI_GUI_SIDE(self->side));
+
+	json_builder_set_member_name(builder, "title");
+	json_builder_add_string_value(builder, self->session != NULL ? ai_gui_session_get_title(self->session) : "");
+	json_builder_set_member_name(builder, "panel");
+	json_builder_add_string_value(builder,
+		gtk_widget_get_visible(self->side) ? (panel != NULL ? panel : "none") : "");
+}
+
+/* "win.run::ACTION": how a menu reaches an action of the table. */
+static void
+action_run(GtkWidget *widget, const gchar *name, GVariant *parameter)
+{
+	ai_actions_run(ai_gui_keys_get_actions(AI_GUI_WINDOW(widget)->keys), g_variant_get_string(parameter, NULL));
+}
+
+/* ================================================================
  * Construction
  * ================================================================ */
 
@@ -2150,7 +2386,16 @@ window_build_content(AiGuiWindow *self)
 	                 G_CALLBACK(on_dashboard_closed), self);
 	gtk_stack_add_named(GTK_STACK(self->stack), self->dashboard, "dashboard");
 
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), self->stack);
+	self->side = ai_gui_side_new(self, self->keys);
+	gtk_widget_set_visible(self->side, FALSE);
+	gtk_widget_set_size_request(self->side, 340, -1);
+	self->panes = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+	gtk_paned_set_start_child(GTK_PANED(self->panes), self->stack);
+	gtk_paned_set_end_child(GTK_PANED(self->panes), self->side);
+	gtk_paned_set_resize_end_child(GTK_PANED(self->panes), FALSE);
+	gtk_paned_set_shrink_start_child(GTK_PANED(self->panes), FALSE);
+	gtk_paned_set_shrink_end_child(GTK_PANED(self->panes), FALSE);
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), self->panes);
 
 	return toolbar;
 }
@@ -2171,6 +2416,11 @@ ai_gui_window_new(
 	self->settings = ai_gui_settings_load(NULL);
 	ai_gui_style_add_changed(on_appearance_changed, self);
 	self->store = ai_gui_session_store_new(NULL);
+	{
+		g_autoptr(AiConfig) keys_config = ai_config_new();
+
+		self->keys = ai_gui_keys_new(ADW_APPLICATION_WINDOW(self), keys_config);
+	}
 
 	self->split = adw_overlay_split_view_new();
 	adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(self->split),
@@ -2183,7 +2433,7 @@ ai_gui_window_new(
 		ADW_OVERLAY_SPLIT_VIEW(self->split), 380.0);
 
 	self->toasts = adw_toast_overlay_new();
-	adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(self->toasts), self->split);
+	adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(self->toasts), ai_gui_keys_wrap(self->keys, self->split));
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self),
 	                                   self->toasts);
 
@@ -2205,6 +2455,7 @@ ai_gui_window_new(
 		                                      breakpoint);
 	}
 
+	window_register_actions(self);
 	g_signal_connect(self, "close-request", G_CALLBACK(on_close_request),
 	                 NULL);
 	g_signal_connect(self, "notify::is-active", G_CALLBACK(on_active_changed),
@@ -2262,6 +2513,7 @@ ai_gui_window_dispose(GObject *object)
 		g_clear_object(&self->update);
 	}
 	window_disconnect_session(self);
+	g_clear_pointer(&self->keys, ai_gui_keys_free);
 	g_clear_object(&self->session);
 	g_clear_object(&self->store);
 	g_clear_pointer(&self->settings, ai_gui_settings_free);
@@ -2324,35 +2576,7 @@ ai_gui_window_class_init(AiGuiWindowClass *klass)
 	gtk_widget_class_install_action(widget_class, "win.shortcuts", NULL,
 	                                action_shortcuts);
 
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_n,
-		GDK_CONTROL_MASK, "win.new-session", NULL);
-	/* Ctrl+Shift+O: plain Ctrl+O attaches files to the message. */
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_o,
-		GDK_CONTROL_MASK | GDK_SHIFT_MASK, "win.open-project", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_f,
-		GDK_CONTROL_MASK, "win.search", NULL);
-
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_l,
-		GDK_CONTROL_MASK, "win.focus-composer", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_comma,
-		GDK_CONTROL_MASK, "win.preferences", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_F9,
-		0, "win.toggle-sidebar", NULL);
-	/* The keys ai-tui uses, so one habit covers both front-ends. */
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_backslash,
-		GDK_CONTROL_MASK, "win.dashboard", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_t,
-		GDK_CONTROL_MASK, "win.cycle-theme", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_question,
-		GDK_CONTROL_MASK, "win.shortcuts", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_e,
-		GDK_CONTROL_MASK | GDK_SHIFT_MASK, "win.export", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_g,
-		GDK_CONTROL_MASK | GDK_SHIFT_MASK, "win.agents", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_q,
-		GDK_ALT_MASK, "win.queue", NULL);
-	gtk_widget_class_add_binding_action(widget_class, GDK_KEY_l,
-		GDK_CONTROL_MASK | GDK_SHIFT_MASK, "win.loops", NULL);
+	gtk_widget_class_install_action(widget_class, "win.run", "s", action_run);
 }
 
 static void
