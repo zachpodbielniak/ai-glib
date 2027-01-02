@@ -566,6 +566,7 @@ typedef struct
 
 	/* The log thread's own: a line not yet complete, per stream. */
 	GString      *buffers[N_BUFFERS];
+	gboolean      in_key[N_BUFFERS];   /* between the lines of a PEM key */
 } WireExchange;
 
 /* One thing to write, queued. */
@@ -860,6 +861,7 @@ wire_record_set_text(
 	g_autofree gchar *valid = NULL;
 	g_autofree gchar *clean = NULL;
 	gsize total = length;
+	gsize keep = WIRE_MAX_TEXT;
 
 	length = MIN(length, (gsize)WIRE_MAX_TEXT + WIRE_CUT_MARGIN);
 	if (!g_utf8_validate(data, (gssize)length, NULL) && length == total)
@@ -867,9 +869,15 @@ wire_record_set_text(
 	valid = g_utf8_make_valid(data, (gssize)length);
 	clean = wire_redact(recorder->literals, valid);
 
-	if (strlen(clean) > WIRE_MAX_TEXT)
+	/* What was replaced made it shorter: the margin, where half a secret
+	 * may lie, is then not past the cut but before it. */
+	if (length < total)
+		keep = MIN(keep, strlen(clean) > WIRE_CUT_MARGIN
+			? strlen(clean) - WIRE_CUT_MARGIN : 0);
+
+	if (strlen(clean) > keep)
 	{
-		gchar *cut = g_utf8_find_prev_char(clean, clean + WIRE_MAX_TEXT + 1);
+		gchar *cut = g_utf8_find_prev_char(clean, clean + keep + 1);
 
 		if (cut != NULL)
 			*cut = '\0';
@@ -882,6 +890,27 @@ static void
 wire_write_text(WireJob *job, const gchar *data, gsize length, gboolean whole)
 {
 	g_autoptr(JsonObject) object = NULL;
+	gboolean *in_key = &job->exchange->in_key[job->buffer];
+
+	/*
+	 * A private key that came as lines: a prompt on stdin, or what a
+	 * program printed.  No rule can tell the lines inside it from other
+	 * base64, so they go by the ones around them.
+	 */
+	if (*in_key)
+	{
+		*in_key = g_strstr_len(data, (gssize)length, "-----END ") == NULL;
+		data = REDACTED;
+		length = strlen(REDACTED);
+	}
+	else
+	{
+		const gchar *begin = g_strstr_len(data, (gssize)length, "-----BEGIN ");
+
+		*in_key = begin != NULL &&
+			g_strstr_len(begin, (gssize)length - (begin - data), "PRIVATE KEY-----") != NULL &&
+			g_strstr_len(begin, (gssize)length - (begin - data), "-----END ") == NULL;
+	}
 
 	object = wire_record_new(job->kind, job->exchange->number, job->offset);
 	wire_record_set_text(job->recorder, object, data, length);

@@ -18,6 +18,7 @@
 
 #include "ai-glib.h"
 #include "core/ai-json-util.h"
+#include "core/ai-visible-text-private.h"
 #include "mcp/ai-mcp-servers-private.h"
 
 #define DECISIONS_MAX_BYTES (4 * 1024 * 1024)
@@ -149,15 +150,17 @@ static gchar *
 summarise(JsonObject *object)
 {
 	g_autoptr(GString) out = g_string_new(NULL);
+	/* `make` with an LD_PRELOAD is not `make`; a header is what is sent. */
+	JsonObject        *also = ai_json_get_object(object,
+		ai_json_get_string(object, "command", NULL) != NULL ? "env" : "headers");
+	g_autoptr(GList)   names = also != NULL ? json_object_get_members(also) : NULL;
+	GList             *l;
 	const gchar       *command = ai_json_get_string(object, "command", NULL);
 	JsonArray         *args = ai_json_get_array(object, "args");
 	guint              i;
 
-	if (command == NULL)
-		return g_strescape(ai_json_get_string(object, "url", "(nothing to run)"), NULL);
-
-	g_string_append(out, command);
-	for (i = 0; args != NULL && i < json_array_get_length(args); i++)
+	g_string_append(out, command != NULL ? command : ai_json_get_string(object, "url", "(nothing to run)"));
+	for (i = 0; command != NULL && args != NULL && i < json_array_get_length(args); i++)
 	{
 		const gchar      *arg = ai_json_array_get_string(args, i, "");
 		gsize             plain = strspn(arg, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./:=@%+,");
@@ -165,6 +168,9 @@ summarise(JsonObject *object)
 
 		g_string_append_printf(out, " %s", *arg != '\0' && arg[plain] == '\0' ? arg : quoted);
 	}
+	for (l = names; l != NULL; l = l->next)
+		g_string_append_printf(out, "%s%s%s", l == names ? " (with " : ", ", (const gchar *)l->data,
+		                       l->next == NULL ? " set)" : "");
 	return g_strescape(out->str, "\"\\");
 }
 
@@ -258,6 +264,7 @@ read_definition(
 	const gchar * const  *env
 ){
 	AiMcpDefinition       *definition = g_new0(AiMcpDefinition, 1);
+	g_autofree gchar      *written = json_to_string(node, TRUE);
 	g_autoptr(JsonObject)  expanded = NULL;
 	g_autoptr(JsonNode)    expanded_node = NULL;
 	g_autoptr(GError)      error = NULL;
@@ -268,7 +275,8 @@ read_definition(
 	definition->name = g_strdup(name);
 	definition->source = g_strdup(source->path);
 	definition->trusted = source->trusted;
-	definition->definition = json_to_string(node, TRUE);
+	/* Shown in the question whether to run it, so nothing hides in it. */
+	definition->definition = ai_visible_text(written, AI_VISIBLE_PROSE, NULL);
 	definition->fingerprint = fingerprint(name, node);
 
 	if (!JSON_NODE_HOLDS_OBJECT(node) || *name == '\0' || strlen(name) > 128)

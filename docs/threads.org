@@ -39,14 +39,14 @@ A plain =send= to a thread that asked a question is the answer too. To one waiti
 
 ** What each provider can ask
 - *HTTP providers* run their tools in the thread's own process, so every call passes one check. The model also gets an =ask_user= tool.
-- *CLI providers* run their own tools and, in print mode, are refused what they may not do instead of asking. A refused call is recognised in what the CLI reports (Claude Code's wording; others are added in =note_cli_result()=) and the thread parks when the turn ends. =allow= then runs one more turn with exactly that command or file allowed, through the CLI's own allow-list. When its syntax cannot name the call alone, the thread says so and keeps waiting. =AskUserQuestion= parks it the same way.
+- *CLI providers* run their own tools and, in print mode, are refused what they may not do instead of asking. A refused call is recognised in what the CLI reports (Claude Code's wording; others are added in =note_cli_result()=) and the thread parks when the turn ends. =allow= then runs one more turn with exactly that command or file allowed, through the CLI's own allow-list. When its syntax cannot name the call alone, the question says that a yes is for every use of the tool, or the thread says so and keeps waiting. =AskUserQuestion= parks it the same way.
 - A CLI that refuses without saying it in words we know ends its turn as done, with its own account of what it could not do.
 
 * Permission modes
 | Mode | HTTP providers | Claude Code, Grok Build | Codex | Other CLIs |
 |------+----------------+-------------------------+-------+------------|
 | =supervised= | reads run, the rest asks | =manual= / =default= | read-only sandbox | approval on |
-| =accept-edits= | file edits run too | =acceptEdits= | workspace-write | as supervised |
+| =accept-edits= | file edits in the thread's directory run too, not in a =.git= | =acceptEdits= | workspace-write | as supervised |
 | =auto= | as accept-edits | =auto= | workspace-write | as supervised |
 | =full-access= | everything runs | permissions skipped | sandbox off | permissions skipped |
 | =plan= | reads only, and a plan | =plan= | read-only | its plan mode, or an error |

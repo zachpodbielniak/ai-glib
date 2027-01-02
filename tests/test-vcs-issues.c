@@ -196,6 +196,7 @@ static void
 test_credentials(void)
 {
 	static const struct { guint status; GIOErrorEnum code; } cases[] = {
+		{ 410, G_IO_ERROR_NOT_SUPPORTED },
 		{ 401, G_IO_ERROR_PERMISSION_DENIED }, { 403, G_IO_ERROR_PERMISSION_DENIED }, { 404, G_IO_ERROR_NOT_FOUND },
 		{ 429, G_IO_ERROR_BUSY }, { 500, G_IO_ERROR_HOST_UNREACHABLE }, { 418, G_IO_ERROR_FAILED },
 	};

@@ -50,6 +50,8 @@ Any kind can be denied, and any kind can be closed with =ai_interaction_cancel()
 
 *Show =detail=.* It is where a request says it wants more than its command line shows: a host on the network, a wider sandbox, a whole directory. A text longer than 64 KiB is cut and says so, and a cut request is never remembered.
 
+*What is shown is what runs.* A control character, a bidirectional override, a character with no width, and in a command or a path an odd space or joiner, is spelled out as =<U+202E>= before a frontend sees it, and a NUL in a CLI's line is shown as =␀= with what follows it. Such a request is never remembered. Do not undo it.
+
 *Options are the answers on offer*, in the order yes to no; only those are taken. A lasting one says in its label exactly what it will remember.
 
 * Who can ask
@@ -73,7 +75,7 @@ A subagent's request carries its name in =ai_interaction_get_agent()=. Several c
 | Mode | claude-code, claude-tmux | codex-cli | grok-build | antigravity | cursor | opencode | acp | local tools |
 |------+--------------------------+-----------+------------+-------------+--------+----------+-----+-------------|
 | supervised | =manual= | read-only; asks for all but known-safe commands | =default= | default | proposes only | --- | asks | asks for what changes or reaches anything |
-| accept-edits | =acceptEdits= | workspace-write; asks to leave the sandbox | =acceptEdits= | =accept-edits= | --- | --- | --- | writes inside the directory unasked |
+| accept-edits | =acceptEdits= | workspace-write; asks to leave the sandbox | =acceptEdits= | =accept-edits= | --- | --- | --- | writes inside the directory unasked, but not in a =.git= |
 | auto | =auto= | workspace-write, codex's own reviewer (app-server only) | =auto= | --- | --- | --- | --- | --- |
 | full-access | bypass | bypass | bypass | bypass | =--force= | =--auto= | allows all | allows all |
 | plan | =plan= | read-only, plan collaboration mode | =plan= | =plan= | =plan= | the =plan= agent | --- | reading tools only |
@@ -82,6 +84,8 @@ A subagent's request carries its name in =ai_interaction_get_agent()=. Several c
 
 - *The property is =access-mode=*, on =AiCliClient= and =AiConversation=: claude-code, claude-tmux and grok-build already have a =permission-mode= with the CLI's own words in it.
 - *It writes the old settings.* =skip-permissions=, =permission-mode=, =mode=, =agent= and =sandbox= are what a mode is made of, so they still work and whichever is set last wins; setting one by hand puts =access-mode= back to =default=.
+- *A yes to a plan ends a kept process with the turn.* It has left the mode it was started in, and a later turn in plan mode must not find it.
+- *Fetching and searching the web ask* under supervised and accept-edits when ai-glib runs the tools: an address can carry what was read.
 - *codex's accept-edits* lets commands run unasked inside its sandbox, which keeps them in the workspace and off the network. That is codex's own boundary, not a check of ours.
 - *Without a handler*, supervised and accept-edits refuse what they would have asked.
 - *ACP agents* have modes of their own: =session-mode= sets one, and an agent that lacks it fails the turn before the prompt.
@@ -99,8 +103,8 @@ A rule is exactly what was shown:
 
 | Kind | Matches |
 |------+---------|
-| command | the same command line, character for character, in the same directory, from the same provider and tool, in the same project |
-| path | the same tool on the same file, as long as it leads to the same place: a file replaced by a link is asked about again |
+| command | the same command line, character for character, in the same directory as long as that leads to the same place, from the same provider and tool, in the same project |
+| path | the same tool on the same file, as long as it leads to the same place: a file replaced by a link is asked about again. The place is the one looked up for the question, not for the answer, and a link that leads away says where in =detail= |
 | tool | a whole tool, while its name, description and input schema are what they were. Only for tools ai-glib runs, whose definition it knows |
 
 Never offered: a command line with any of =; & | < > ` $ ( ) { } [ ] * ? ~ # ! \= or a line break in it, quoted or not; several files at once; a request that grants more than it shows; an MCP tool a CLI runs by itself. In plan mode nothing remembered is used.

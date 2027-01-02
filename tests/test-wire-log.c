@@ -391,6 +391,47 @@ test_http_chat(void)
 	run_http(FALSE);
 }
 
+/*
+ * A key that comes as lines, on stdin and on stderr, and a secret that lies
+ * across the place a long text is cut at once other secrets in it have made
+ * it shorter.
+ */
+static void
+test_cli_lines(void)
+{
+	g_autofree gchar *cli = write_script("lines",
+		"#!/bin/bash\ncat > /dev/null\n"
+		"printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\nstderrkeyline1\\n-----END OPENSSH PRIVATE KEY-----\\nafter\\n' >&2\n"
+		"for ((i = 0; i < 2000; i++)); do printf '%s ' \"$SOME_SERVICE_TOKEN\"; done\n"
+		"printf '%0*d' $((256 * 1024 + 4096 - 2000 * (${#SOME_SERVICE_TOKEN} + 1) - 10)) 0\n"
+		"printf '%s\\n' \"$SOME_SERVICE_TOKEN\"\n");
+	g_autofree gchar *dir = g_build_filename(home, "lines-log", NULL);
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *data = NULL;
+	g_autofree gchar *half = g_strndup(CONFIG_SECRET, 10);
+	g_autoptr(AiWireLog) log = ai_wire_log_new(dir);
+	g_autoptr(AiGrokBuildClient) client = ai_grok_build_client_new();
+	Answer answer;
+
+	ai_cli_client_set_executable_path(AI_CLI_CLIENT(client), cli);
+	ai_cli_client_set_env(AI_CLI_CLIENT(client), "SOME_SERVICE_TOKEN", CONFIG_SECRET);
+	ai_wire_log_attach(log, G_OBJECT(client));
+	ask(G_OBJECT(client),
+	    "use this:\n-----BEGIN RSA PRIVATE KEY-----\nstdinkeyline1\nstdinkeyline2\n"
+	    "-----END RSA PRIVATE KEY-----\nand go on", FALSE, &answer);
+	answer_clear(&answer);
+	g_assert_true(ai_wire_log_flush(log, 10000));
+
+	path = only_file(dir);
+	g_assert_true(g_file_get_contents(path, &data, NULL, NULL));
+	assert_absent(data, "stdinkeyline");
+	assert_absent(data, "stderrkeyline");
+	g_assert_nonnull(strstr(data, "and go on"));
+	g_assert_nonnull(strstr(data, "after"));
+	if (strstr(data, half) != NULL)
+		g_error("the recording holds the first half of a secret");
+}
+
 /* ── Bounds ───────────────────────────────────────────────────────── */
 
 static void
@@ -568,6 +609,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/wire-log/redact/identity", test_redact_identity);
 	g_test_add_func("/wire-log/planted/cli-stream", test_cli_stream);
 	g_test_add_func("/wire-log/planted/cli-chat", test_cli_chat);
+	g_test_add_func("/wire-log/planted/cli-lines", test_cli_lines);
 	g_test_add_func("/wire-log/planted/http-stream", test_http_stream);
 	g_test_add_func("/wire-log/planted/http-chat", test_http_chat);
 	g_test_add_func("/wire-log/bounded", test_bounded);

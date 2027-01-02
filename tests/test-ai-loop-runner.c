@@ -584,6 +584,121 @@ rm_rf(const gchar *path)
 	g_spawn_command_line_sync(cmd, NULL, NULL, NULL, NULL);
 }
 
+/* ---- A usage limit ---- */
+
+static GError *
+limit_error(gint64 reset_us)
+{
+	return g_error_new(AI_ERROR, AI_ERROR_SESSION_LIMIT,
+	                   "the account's session usage limit is reached ai-glib-session-limit: reset=%"
+	                   G_GINT64_FORMAT, reset_us / G_USEC_PER_SEC);
+}
+
+/* A turn that met the limit did no work: it is not a failure, not a turn,
+ * and its time is given back.  Nothing runs before the reset. */
+static void
+test_limit_holds(void)
+{
+	g_autoptr(AiLoopRunner) runner = open_runner("limit", 0);
+	g_autoptr(AiLoopRunner) again = NULL;
+	AiLoopSchedule         *schedule = ai_loop_runner_get_schedule(runner);
+	Frontend                front;
+	Frontend                later;
+	gint64                  now = (gint64)1000000 * G_USEC_PER_SEC;
+	gint64                  reset = now + 5 * HOUR;
+	gint64                  until = 0;
+	gint64                  deadline;
+	g_autoptr(GError)       limit = limit_error(reset);
+	gint                    goal;
+	guint                   i;
+
+	frontend_init(&front, runner);
+	frontend_init(&later, runner);
+	g_free(run(runner, "goal", "--turns 3 --time 2h the tests pass", now));
+	g_free(run(runner, "loop", "5m check the deploy", now));
+	goal = ai_loop_schedule_get_kind(schedule, 0) == AI_LOOP_KIND_GOAL ? 0 : 1;
+	deadline = ai_loop_schedule_get_deadline_us(schedule, (guint)goal);
+
+	g_assert_true(ai_loop_runner_tick(runner, now));
+	g_assert_cmpuint(ai_loop_schedule_get_turns(schedule, (guint)goal), ==, 1);
+	ai_loop_runner_turn_failed(runner, limit, now + MINUTE);
+	g_assert_true(ai_loop_schedule_get_hold(schedule, &until));
+	g_assert_cmpint(until, ==, reset + MINUTE);
+	g_assert_cmpuint(ai_loop_schedule_get_turns(schedule, (guint)goal), ==, 0);
+	g_assert_cmpint(ai_loop_schedule_get_state(schedule, (guint)goal), ==, AI_LOOP_STATE_ACTIVE);
+	g_assert_true(notices_contain(&front, "Usage limit reached; it resets in 4h 59m"));
+
+	/* Neither the goal nor the loop, and the goal's two hours go by. */
+	for (i = 0; i < 10; i++)
+		g_assert_false(ai_loop_runner_tick(runner, now + 30 * i * MINUTE));
+	{
+		g_autofree gchar *status = ai_loop_schedule_dup_status(schedule, (guint)goal, now + HOUR);
+		g_autofree gchar *summary = ai_loop_schedule_dup_summary(schedule, now + HOUR);
+
+		g_assert_cmpstr(status, ==, "usage limit, goes on in 4h 1m");
+		g_assert_nonnull(strstr(summary, "usage limit"));
+	}
+
+	/* It is the file's to know: another program waits the same. */
+	ai_loop_runner_close(runner);
+	again = open_runner("limit", now + 2 * HOUR);
+	schedule = ai_loop_runner_get_schedule(again);
+	g_signal_handlers_disconnect_by_data(runner, &later);
+	frontend_clear(&later);
+	frontend_init(&later, again);
+	g_assert_true(ai_loop_schedule_get_hold(schedule, &until));
+	g_assert_cmpint(until, ==, reset + MINUTE);
+	g_assert_false(ai_loop_runner_tick(again, until - 1));
+	g_assert_true(ai_loop_runner_tick(again, until));
+	g_assert_true(notices_contain(&later, "The usage limit is over"));
+	g_assert_false(ai_loop_schedule_get_hold(schedule, NULL));
+	goal = ai_loop_schedule_get_kind(schedule, 0) == AI_LOOP_KIND_GOAL ? 0 : 1;
+	g_assert_cmpint(ai_loop_schedule_get_deadline_us(schedule, (guint)goal), >, deadline + 4 * HOUR);
+	g_assert_cmpint(ai_loop_schedule_get_state(schedule, (guint)goal), ==, AI_LOOP_STATE_ACTIVE);
+	g_assert_cmpuint(later.fired->len, ==, 1);
+	frontend_clear(&front);
+	frontend_clear(&later);
+}
+
+/* No time given: paused with the reason, until somebody says go. */
+static void
+test_limit_unknown(void)
+{
+	g_autoptr(AiLoopRunner) runner = open_runner("limit-unknown", 0);
+	AiLoopSchedule         *schedule = ai_loop_runner_get_schedule(runner);
+	Frontend                front;
+	gint64                  now = (gint64)1000000 * G_USEC_PER_SEC;
+	g_autoptr(GError)       limit = limit_error(0);
+	g_autoptr(GError)       rate = g_error_new_literal(AI_ERROR, AI_ERROR_RATE_LIMITED, "slow down");
+	g_autofree gchar       *status = NULL;
+	g_autofree gchar       *command = NULL;
+
+	frontend_init(&front, runner);
+	g_free(run(runner, "goal", "the tests pass", now));
+
+	/* A rate limit is a failure like any other. */
+	g_assert_true(ai_loop_runner_tick(runner, now));
+	ai_loop_runner_turn_failed(runner, rate, now);
+	g_assert_false(ai_loop_schedule_get_hold(schedule, NULL));
+	g_assert_cmpuint(ai_loop_schedule_get_turns(schedule, 0), ==, 1);
+
+	/* The old call says the same through the notice in the message. */
+	now += 2 * MINUTE;
+	g_assert_true(ai_loop_runner_tick(runner, now));
+	ai_loop_runner_turn_finished(runner, NULL, limit->message, now);
+	g_assert_true(ai_loop_schedule_get_hold(schedule, NULL));
+	g_assert_cmpuint(ai_loop_schedule_get_turns(schedule, 0), ==, 1);
+	status = ai_loop_schedule_dup_status(schedule, 0, now);
+	g_assert_cmpstr(status, ==, "paused: usage limit");
+	g_assert_false(ai_loop_runner_tick(runner, now + HOUR));
+
+	command = g_strdup_printf("resume %s", ai_loop_schedule_get_id(schedule, 0));
+	g_free(run(runner, "goal", command, now + HOUR));
+	g_assert_false(ai_loop_schedule_get_hold(schedule, NULL));
+	g_assert_true(ai_loop_runner_tick(runner, now + HOUR));
+	frontend_clear(&front);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -612,6 +727,8 @@ main(int argc, char **argv)
 	g_test_add_func("/ai-glib/loop-runner/commands", test_scheduled_commands);
 	g_test_add_func("/ai-glib/loop-runner/fire-needs-claim", test_fire_needs_the_claim);
 	g_test_add_func("/ai-glib/loop-runner/timer", test_timer_on_private_context);
+	g_test_add_func("/ai-glib/loop-runner/limit-holds", test_limit_holds);
+	g_test_add_func("/ai-glib/loop-runner/limit-unknown", test_limit_unknown);
 	status = g_test_run();
 	g_chdir("/");
 	rm_rf(sandbox);

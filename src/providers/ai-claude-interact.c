@@ -274,12 +274,22 @@ cc_edit_preview(JsonObject *input)
 	const gchar *content = ai_json_get_string(input, "content",
 		ai_json_get_string(input, "new_source", NULL));
 	JsonArray *edits = ai_json_get_array(input, "edits");
+	const gchar *how = ai_json_get_string(input, "edit_mode", NULL);
 	GString *out;
 	guint n_edits = edits != NULL ? json_array_get_length(edits) : 1;
 	guint i;
 
-	if (content != NULL)
-		return g_strdup(content);
+	/* A notebook's cell: put in, taken out, or replaced when not said. */
+	if (content != NULL || how != NULL)
+	{
+		const gchar *cell = ai_json_get_string(input, "cell_id", NULL);
+
+		out = g_string_new(NULL);
+		if (how != NULL)
+			g_string_append_printf(out, "(%s%s%s)\n", how,
+			                       cell != NULL ? " cell " : "", cell != NULL ? cell : "");
+		return g_string_free(g_string_append(out, content != NULL ? content : ""), FALSE);
+	}
 
 	out = g_string_new(NULL);
 	for (i = 0; i < n_edits; i++)
@@ -290,6 +300,9 @@ cc_edit_preview(JsonObject *input)
 		const gchar *sides[2];
 		guint side;
 
+		/* The same words, in more places than are shown. */
+		if (ai_json_get_boolean(edit, "replace_all", FALSE))
+			g_string_append(out, "(everywhere in the file)\n");
 		sides[0] = old;
 		sides[1] = new;
 		for (side = 0; side < 2; side++)
@@ -556,6 +569,13 @@ cc_ask(AiCliClient *client, const gchar *request_id, JsonObject *request, GPtrAr
 		{
 			ask->kind = CC_ASK_PLAN;
 			interaction = cc_ask_plan(input, tool_use_id, events);
+			/*
+			 * A yes moves this process to another mode than the one it
+			 * was started in, which is the one a later turn would look
+			 * for.  The answer comes between two lines, where nothing
+			 * can let go of the process, so this does, whatever it is.
+			 */
+			ai_cli_stream_release_process();
 		}
 		else
 		{
