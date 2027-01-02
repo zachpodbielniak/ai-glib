@@ -21,10 +21,10 @@ For any other host set =AiForge:kind=. The program holds the login; for =tea= th
 =ai_forge_get_status_async()= needs no network: branch, upstream, ahead and behind, counts of staged, changed, untracked and conflicted paths, where a push would go, and *which hooks a commit and a push would run*. Show the hooks first; they run programs of the repository's owner and can take minutes.
 
 ** Commit
-=ai_forge_commit_async(forge, message, paths, all, ...)= commits what is staged, or only =paths= whatever else is staged, or everything. Paths are names and never patterns. When a hook refuses nothing is committed, and what was staged stays staged. The message comes from the caller; the text generator of =src/store= can write one.
+=ai_forge_commit_async(forge, message, paths, all, ...)= commits what is staged, or only =paths= whatever else is staged, or everything. Paths are names and never patterns. When a hook refuses nothing is committed, and what was staged stays staged. Everything is refused while files are in conflict: staging one says that it is resolved. The message comes from the caller; the text generator of =src/store= can write one.
 
 ** Push
-One branch goes to the branch of the same name, spelled out on both sides, whatever =push.default= and =push.followTags= say. =FORCE_WITH_LEASE= replaces the remote branch only while it is at the commit this repository last fetched, which is passed by id; =main=, =master= and the remote's default branch are never replaced.
+One branch goes to the branch of the same name, spelled out on both sides, whatever =push.default=, =push.followTags= and =push.recurseSubmodules= say. It goes to the remote git itself would choose: =branch.<name>.pushRemote=, =remote.pushDefault=, the one the branch follows, =origin=. A request for a branch that was pushed to a fork names it as =owner:branch= on GitHub and Gitea. =FORCE_WITH_LEASE= replaces the remote branch only while it is at the commit this repository last fetched, and only when that commit was in the local branch at some time, so a background fetch does not let it replace somebody else's work; =main=, =master= and the remote's default branch, which the remote is asked for, are never replaced.
 
 ** Requests
 Create, get, list, diff, comment, review and merge, and list checks and comments.

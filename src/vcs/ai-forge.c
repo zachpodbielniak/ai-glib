@@ -746,12 +746,29 @@ place_clear(Place *place)
 }
 G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Place, place_clear)
 
+/* `origin`, or the only one there is. */
+static gchar *
+only_remote(AiVcsRepo *repo, GCancellable *cancellable, GError **error)
+{
+	g_autofree gchar *all = ai_vcs_git_line(repo->root, cancellable, error, "remote", NULL);
+	g_auto(GStrv) names = NULL;
+
+	if (all == NULL)
+		return NULL;
+	names = g_strsplit(all, "\n", -1);
+	if (g_strv_contains((const gchar *const *)names, "origin"))
+		return g_strdup("origin");
+	if (g_strv_length(names) == 1 && *names[0] != '\0')
+		return g_strdup(names[0]);
+	g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+	                    *all == '\0' ? "The repository has no remote" : "There are several remotes; name one");
+	return NULL;
+}
+
 static gchar *
 choose_remote(AiForge *self, AiVcsRepo *repo, GCancellable *cancellable, GError **error)
 {
 	g_autofree gchar *branch = NULL;
-	g_autofree gchar *all = NULL;
-	g_auto(GStrv) names = NULL;
 
 	if (self->remote != NULL)
 		return g_strdup(self->remote);
@@ -766,17 +783,34 @@ choose_remote(AiForge *self, AiVcsRepo *repo, GCancellable *cancellable, GError 
 			return followed;
 		g_free(followed);
 	}
-	all = ai_vcs_git_line(repo->root, cancellable, error, "remote", NULL);
-	if (all == NULL)
-		return NULL;
-	names = g_strsplit(all, "\n", -1);
-	if (g_strv_contains((const gchar *const *)names, "origin"))
-		return g_strdup("origin");
-	if (g_strv_length(names) == 1 && *names[0] != '\0')
-		return g_strdup(names[0]);
-	g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
-	                    *all == '\0' ? "The repository has no remote" : "There are several remotes; name one");
-	return NULL;
+	return only_remote(repo, cancellable, error);
+}
+
+/* Git's own order: who fetches from one place and pushes to another, such
+ * as a fork, has said so in one of these two. NULL @branch has only the
+ * second. */
+static gchar *
+choose_push_remote(AiForge *self, AiVcsRepo *repo, const gchar *branch, GCancellable *cancellable, GError **error)
+{
+	g_autofree gchar *own = g_strdup_printf("branch.%s.pushRemote", branch != NULL ? branch : "");
+	g_autofree gchar *follows = g_strdup_printf("branch.%s.remote", branch != NULL ? branch : "");
+	const gchar *keys[3];
+	gsize i;
+
+	if (self->remote != NULL)
+		return g_strdup(self->remote);
+	keys[0] = own;
+	keys[1] = "remote.pushDefault";
+	keys[2] = follows;
+	for (i = branch != NULL ? 0 : 1; i < (branch != NULL ? 3u : 2u); i++)
+	{
+		gchar *name = ai_vcs_git_line(repo->root, cancellable, NULL, "config", "--get", keys[i], NULL);
+
+		if (name != NULL && *name != '\0' && !g_str_equal(name, "."))
+			return name;
+		g_free(name);
+	}
+	return only_remote(repo, cancellable, error);
 }
 
 /* https://host:port/o/r.git, ssh://git@host:22/o/r.git, git@host:o/r.git */
@@ -1174,12 +1208,36 @@ ai_forge_get_status(AiForge *self, GCancellable *cancellable, GError **error)
 	status->push_hooks = find_hooks(repo, push_hooks, cancellable);
 	if (status->branch != NULL)
 	{
-		g_autofree gchar *remote = choose_remote(self, repo, cancellable, NULL);
+		g_autofree gchar *remote = choose_push_remote(self, repo, status->branch, cancellable, NULL);
 
 		if (remote != NULL)
 			status->push_target = g_strdup_printf("%s %s", remote, status->branch);
 	}
 	return g_steal_pointer(&status);
+}
+
+/* Runs git with the names in @paths, NUL-separated, on its stdin. */
+static gboolean
+index_paths(AiVcsRepo *repo, const gchar *option, GPtrArray *paths, GCancellable *cancellable, GError **error)
+{
+	const gchar *args[] = { "update-index", "-z", option, "--stdin", NULL };
+	g_autoptr(GString) text = g_string_new(NULL);
+	g_autoptr(GBytes) input = NULL;
+	g_auto(AiVcsOutput) out = { 0 };
+	AiVcsRun run = { 0 };
+	guint i;
+
+	if (paths->len == 0)
+		return TRUE;
+	for (i = 0; i < paths->len; i++)
+	{
+		g_string_append(text, g_ptr_array_index(paths, i));
+		g_string_append_c(text, '\0');
+	}
+	input = g_bytes_new(text->str, text->len);
+	run.cwd = repo->root;
+	run.input = input;
+	return ai_vcs_git(&run, args, cancellable, &out, error);
 }
 
 /**
@@ -1194,7 +1252,8 @@ ai_forge_get_status(AiForge *self, GCancellable *cancellable, GError **error)
  *
  * Commits what is staged, or @paths, or everything. The repository's hooks
  * run; ai_forge_get_status() says which. When a hook refuses, nothing is
- * committed and what was staged stays staged. Blocks.
+ * committed and what was staged stays staged. With @all nothing is done
+ * while a conflict is unresolved: staging a file says that it is. Blocks.
  *
  * Returns: (transfer full) (nullable): the new commit's id
  */
@@ -1204,6 +1263,7 @@ ai_forge_commit(AiForge *self, const gchar *message, const gchar * const *paths,
 {
 	const gchar *add_all[] = { "add", "-A", NULL };
 	g_autoptr(AiVcsRepo) repo = NULL;
+	g_autoptr(GPtrArray) fresh = NULL;
 	g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GBytes) input = NULL;
 	g_autofree gchar *valid = NULL;
@@ -1226,12 +1286,30 @@ ai_forge_commit(AiForge *self, const gchar *message, const gchar * const *paths,
 		return NULL;
 	run.cwd = repo->root;
 	run.timeout_ms = AI_VCS_NETWORK_TIMEOUT_MS; /* hooks run tests */
+	if (all)
+	{
+		g_autofree gchar *unmerged = ai_vcs_git_line(repo->root, cancellable, error, "ls-files", "-u", NULL);
+
+		if (unmerged == NULL)
+			return NULL;
+		if (*unmerged != '\0')
+		{
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_BUSY,
+			                    "Files are in conflict; stage each one once it is resolved");
+			return NULL;
+		}
+	}
 	if (all && !ai_vcs_git(&run, add_all, cancellable, &out, error))
 		return NULL;
 	if (only)
 	{
-		g_ptr_array_add(argv, g_strdup("add"));
-		g_ptr_array_add(argv, g_strdup("-A"));
+		/* `commit --only` takes tracked files from the disk by itself. Only
+		 * new ones have to be made known to git, and that is undone when
+		 * nothing is committed: what was staged is somebody's choice. */
+		g_ptr_array_add(argv, g_strdup("ls-files"));
+		g_ptr_array_add(argv, g_strdup("-z"));
+		g_ptr_array_add(argv, g_strdup("-o"));
+		g_ptr_array_add(argv, g_strdup("--exclude-standard"));
 		g_ptr_array_add(argv, g_strdup("--"));
 		for (i = 0; paths[i] != NULL; i++)
 		{
@@ -1244,6 +1322,9 @@ ai_forge_commit(AiForge *self, const gchar *message, const gchar * const *paths,
 		}
 		g_ptr_array_add(argv, NULL);
 		if (!ai_vcs_git(&run, (const gchar *const *)argv->pdata, cancellable, &out, error))
+			return NULL;
+		fresh = ai_vcs_split_nul(out.data);
+		if (!index_paths(repo, "--add", fresh, cancellable, error))
 			return NULL;
 		g_ptr_array_set_size(argv, 0);
 	}
@@ -1265,8 +1346,43 @@ ai_forge_commit(AiForge *self, const gchar *message, const gchar * const *paths,
 	run.input = input;
 	run.flags = AI_VCS_RUN_HOOKS;
 	if (!ai_vcs_git(&run, (const gchar *const *)argv->pdata, cancellable, &out, error))
+	{
+		if (fresh != NULL && !index_paths(repo, "--force-remove", fresh, NULL, NULL))
+			g_debug("forge: new files stayed staged");
 		return NULL;
+	}
 	return ai_vcs_git_line(repo->root, NULL, error, "rev-parse", "HEAD", NULL);
+}
+
+/* Pushing one branch must not publish a submodule's commits, which the
+ * configuration can ask for. It is refused when they are not there yet. */
+static const gchar *
+submodules_option(AiVcsRepo *repo, GCancellable *cancellable)
+{
+	g_autofree gchar *push = ai_vcs_git_line(repo->root, cancellable, NULL, "config", "--get", "push.recurseSubmodules", NULL);
+	g_autofree gchar *all = ai_vcs_git_line(repo->root, cancellable, NULL, "config", "--type=bool", "--get",
+	                                        "submodule.recurse", NULL);
+
+	if (push != NULL ? g_ascii_strcasecmp(push, "no") != 0 && g_ascii_strcasecmp(push, "false") != 0
+	                 : g_strcmp0(all, "true") == 0)
+		return "--recurse-submodules=check";
+	return "--recurse-submodules=no";
+}
+
+/* The branch the remote calls its own, asked there: what is known here may
+ * be old or nothing. "" when it has none. */
+static gchar *
+remote_default_branch(AiVcsRepo *repo, const gchar *remote, GCancellable *cancellable, GError **error)
+{
+	g_autofree gchar *answer = ai_vcs_git_line(repo->root, cancellable, error, "ls-remote", "--symref", "--", remote,
+	                                           "HEAD", NULL);
+	static const gchar start[] = "ref: refs/heads/";
+
+	if (answer == NULL)
+		return NULL;
+	if (!g_str_has_prefix(answer, start) || strchr(answer, '\t') == NULL)
+		return g_strdup("");
+	return g_strndup(answer + strlen(start), (gsize)(strchr(answer, '\t') - answer) - strlen(start));
 }
 
 /**
@@ -1278,12 +1394,15 @@ ai_forge_commit(AiForge *self, const gchar *message, const gchar * const *paths,
  * @error: return location for an error
  *
  * Pushes one branch to the branch of the same name, named in full on both
- * sides, whatever push.default says. Nothing else goes: no tags, no other
- * branch. The `pre-push` hook runs. Blocks.
+ * sides, whatever push.default says, in the remote git itself would push
+ * that branch to. Nothing else goes: no tags, no other branch, and no
+ * submodule. The `pre-push` hook runs. Blocks.
  *
  * %AI_FORGE_PUSH_FORCE_WITH_LEASE replaces the remote branch only while it
- * is at the commit this repository last saw there, and never main, master
- * or the remote's default branch.
+ * is at the commit this repository last saw there, and only when that
+ * commit was part of the branch here at some time: what somebody else
+ * pushed is not replaced because it was fetched. Main, master and the
+ * remote's default branch never are.
  *
  * Returns: (transfer full) (nullable): what was pushed, such as
  *   `origin refs/heads/topic`
@@ -1303,8 +1422,7 @@ ai_forge_push(AiForge *self, const gchar *branch, AiForgePushFlags flags, GCance
 
 	g_return_val_if_fail(AI_IS_FORGE(self), NULL);
 	repo = ai_vcs_repo_open(self->directory, cancellable, error);
-	remote = repo != NULL ? choose_remote(self, repo, cancellable, error) : NULL;
-	if (remote == NULL)
+	if (repo == NULL)
 		return NULL;
 	name = branch != NULL ? g_strdup(branch) :
 		ai_vcs_git_line(repo->root, cancellable, NULL, "symbolic-ref", "--quiet", "--short", "HEAD", NULL);
@@ -1313,6 +1431,9 @@ ai_forge_push(AiForge *self, const gchar *branch, AiForgePushFlags flags, GCance
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No branch is checked out; name one to push");
 		return NULL;
 	}
+	remote = choose_push_remote(self, repo, name, cancellable, error);
+	if (remote == NULL)
+		return NULL;
 	ref = g_strconcat("refs/heads/", name, NULL);
 	if (!ai_vcs_git_ok(repo->root, cancellable, "show-ref", "--verify", "--quiet", ref, NULL))
 	{
@@ -1322,16 +1443,19 @@ ai_forge_push(AiForge *self, const gchar *branch, AiForgePushFlags flags, GCance
 	g_ptr_array_add(argv, (gpointer)"push");
 	g_ptr_array_add(argv, (gpointer)"--porcelain");
 	g_ptr_array_add(argv, (gpointer)"--no-follow-tags");
+	g_ptr_array_add(argv, (gpointer)submodules_option(repo, cancellable));
 	if ((flags & AI_FORGE_PUSH_SET_UPSTREAM) != 0)
 		g_ptr_array_add(argv, (gpointer)"--set-upstream");
 	if ((flags & AI_FORGE_PUSH_FORCE_WITH_LEASE) != 0)
 	{
-		g_autofree gchar *head_ref = g_strdup_printf("refs/remotes/%s/HEAD", remote);
-		g_autofree gchar *main_ref = ai_vcs_git_line(repo->root, cancellable, NULL, "symbolic-ref", "--quiet", head_ref, NULL);
+		g_autofree gchar *main_name = NULL;
 		g_autofree gchar *tracked = g_strdup_printf("refs/remotes/%s/%s", remote, name);
 		g_autofree gchar *seen = ai_vcs_git_line(repo->root, cancellable, NULL, "rev-parse", "--verify", "--quiet", tracked, NULL);
 
-		if (g_str_equal(name, "main") || g_str_equal(name, "master") || g_strcmp0(main_ref, tracked) == 0)
+		if (!g_str_equal(name, "main") && !g_str_equal(name, "master") &&
+		    (main_name = remote_default_branch(repo, remote, cancellable, error)) == NULL)
+			return NULL;
+		if (main_name == NULL || g_str_equal(name, main_name))
 		{
 			g_set_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "%s is a main branch and is never replaced", name);
 			return NULL;
@@ -1342,10 +1466,12 @@ ai_forge_push(AiForge *self, const gchar *branch, AiForgePushFlags flags, GCance
 			            "What %s/%s is at is not known here, so it cannot be replaced safely; fetch first", remote, name);
 			return NULL;
 		}
-		/* The commit by name: a bare lease trusts whatever a background
-		 * fetch has moved the tracking branch to. */
-		lease = g_strdup_printf("--force-with-lease=%s:%s", ref, seen);
+		/* A lease alone trusts whatever a background fetch has moved the
+		 * tracking branch to. The second option wants that commit to have
+		 * been in this branch; git drops it when the lease names a commit. */
+		lease = g_strdup_printf("--force-with-lease=%s", ref);
 		g_ptr_array_add(argv, lease);
+		g_ptr_array_add(argv, (gpointer)"--force-if-includes");
 	}
 	spec = g_strdup_printf("%s:%s", ref, ref);
 	g_ptr_array_add(argv, (gpointer)"--");
@@ -1420,6 +1546,34 @@ fetch_request(const Place *place, guint number, GCancellable *cancellable, GErro
 	return item;
 }
 
+/*
+ * What the forge calls @head, which ai_forge_push() may have sent to a fork:
+ * "owner:branch" then. The same name alone would be another branch.
+ */
+static gchar *
+head_on_forge(AiForge *self, const Place *place, const gchar *head, GCancellable *cancellable, GError **error)
+{
+	g_autofree gchar *remote = choose_push_remote(self, place->repo, head, cancellable, NULL);
+	g_autofree gchar *url = NULL;
+	g_autofree gchar *host = NULL;
+	g_autofree gchar *project = NULL;
+
+	if (remote == NULL || g_str_equal(remote, place->remote))
+		return g_strdup(head);
+	url = ai_vcs_git_line(place->repo->root, cancellable, NULL, "remote", "get-url", "--", remote, NULL);
+	if (url == NULL || !parse_remote(url, &host, &project) || g_ascii_strcasecmp(host, place->host) != 0 ||
+	    place->kind == AI_FORGE_GITLAB)
+	{
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+		            "%s is pushed to %s, and a request from there to %s cannot be made here", head, remote, place->remote);
+		return NULL;
+	}
+	if (g_ascii_strcasecmp(project, place->project) == 0)
+		return g_strdup(head);
+	*strchr(project, '/') = '\0';
+	return g_strdup_printf("%s:%s", project, head);
+}
+
 /**
  * ai_forge_create_request:
  * @self: a forge
@@ -1447,6 +1601,7 @@ ai_forge_create_request(AiForge *self, const gchar *title, const gchar *body, co
 	g_autofree gchar *head_name = NULL;
 	g_autofree gchar *base_name = NULL;
 	g_autofree gchar *full_title = NULL;
+	g_autofree gchar *head_ref = NULL;
 	AiForgeRequest *item;
 
 	g_return_val_if_fail(AI_IS_FORGE(self), NULL);
@@ -1470,7 +1625,9 @@ ai_forge_create_request(AiForge *self, const gchar *title, const gchar *body, co
 			return NULL;
 		base_name = g_strdup(ai_json_get_string(node_object(project), "default_branch", NULL));
 	}
-	if (head_name == NULL || base_name == NULL || g_str_equal(head_name, base_name))
+	if (head_name != NULL && (head_ref = head_on_forge(self, &place, head_name, cancellable, error)) == NULL)
+		return NULL;
+	if (head_name == NULL || base_name == NULL || g_str_equal(head_ref, base_name))
 	{
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "A request needs two different branches (%s, %s)",
 		            head_name != NULL ? head_name : "none", base_name != NULL ? base_name : "none");
@@ -1480,10 +1637,10 @@ ai_forge_create_request(AiForge *self, const gchar *title, const gchar *body, co
 	full_title = draft && place.kind == AI_FORGE_GITLAB ? g_strconcat("Draft: ", title, NULL) :
 		draft && place.kind == AI_FORGE_GITEA ? g_strconcat("WIP: ", title, NULL) : g_strdup(title);
 	if (place.kind == AI_FORGE_GITLAB)
-		data = json_strings("title", full_title, "description", body, "source_branch", head_name, "target_branch",
+		data = json_strings("title", full_title, "description", body, "source_branch", head_ref, "target_branch",
 		                    base_name, NULL);
 	else
-		data = json_strings("title", full_title, "body", body, "head", head_name, "base", base_name, NULL);
+		data = json_strings("title", full_title, "body", body, "head", head_ref, "base", base_name, NULL);
 	if (place.kind == AI_FORGE_GITHUB && draft)
 		json_object_set_boolean_member(json_node_get_object(data), "draft", TRUE);
 	if (!request(&place, "POST", request_path(&place), NULL, data, cancellable, &answer, NULL, error))
