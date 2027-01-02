@@ -270,7 +270,8 @@ page_wait(PageFixture *f, const gchar *needle)
 		while (!(condition)) \
 		{ \
 			if (g_get_monotonic_time() > until_) \
-				g_error("%s:%d: never: %s (message: %s)", __FILE__, __LINE__, #condition, (f)->message); \
+				g_error("%s:%d: never: %s (message: %s)\n%s", __FILE__, __LINE__, #condition, (f)->message, \
+				        page_text_at((f), 100, NULL)); \
 			page_spin(); \
 			g_usleep(1000); \
 		} \

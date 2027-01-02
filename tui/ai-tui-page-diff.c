@@ -14,7 +14,8 @@
  *
  * Arguments: nothing or "turn" (the latest), "turn N" or "N",
  * "uncommitted", "branch [BASE]", "commit ID", "between A B" (two trees or
- * commits), "pr N".
+ * commits), "pr N".  "in=PATH" before any of these, percent-escaped, looks
+ * at another worktree.
  */
 
 #include "ai-tui-page-diff.h"
@@ -455,11 +456,22 @@ static void
 diff_start(gpointer page, const gchar *argument)
 {
 	DiffPage *self = page;
-	g_auto(GStrv) words = g_strsplit_set(argument != NULL ? argument : "", " ", 3);
-	const gchar *word = words[0] != NULL ? words[0] : "";
-	const gchar *rest = words[0] != NULL ? words[1] : NULL;
+	g_auto(GStrv) words = NULL;
+	const gchar *word;
+	const gchar *rest;
 
-	self->directory = g_strdup(ai_tui_directory(self));
+	if (argument != NULL && g_str_has_prefix(argument, "in="))
+	{
+		const gchar *space = strchr(argument, ' ');
+
+		self->directory = g_uri_unescape_segment(argument + 3, space, NULL);
+		argument = space != NULL ? space + 1 : "uncommitted";
+	}
+	if (self->directory == NULL)
+		self->directory = g_strdup(ai_tui_directory(self));
+	words = g_strsplit_set(argument != NULL ? argument : "", " ", 3);
+	word = words[0] != NULL ? words[0] : "";
+	rest = words[0] != NULL ? words[1] : NULL;
 	self->loading = g_hash_table_new(NULL, NULL);
 	self->context = 3;
 	self->last_turn = -1;

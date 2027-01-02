@@ -96,6 +96,7 @@ struct _AiTuiBase
 	guint             next_table;
 	gint              hidden;        /* depth inside a folded section */
 	GSource          *timer;
+	GPtrArray        *handlers;
 };
 
 gpointer
@@ -246,6 +247,13 @@ ai_tui_get_open(gpointer page, const gchar *key, gboolean fallback);
 /* Builds again at the next look and asks for one. */
 void
 ai_tui_changed(gpointer page);
+
+/*
+ * Calls @func(page, ...) for a signal of @object while the page lives; NULL
+ * is ai_tui_changed().  The same object and signal twice is once.
+ */
+void
+ai_tui_connect(gpointer page, gpointer object, const gchar *signal, GCallback func);
 
 /* ---- saying ---------------------------------------------------------- */
 

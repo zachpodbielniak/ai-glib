@@ -905,6 +905,46 @@ ai_tui_changed(gpointer page)
 		b->host->redraw(b->host->data);
 }
 
+typedef struct
+{
+	GObject  *object;
+	gchar    *signal;
+	gulong    id;
+} Handler;
+
+static void
+handler_free(gpointer data)
+{
+	Handler *handler = data;
+
+	g_signal_handler_disconnect(handler->object, handler->id);
+	g_object_unref(handler->object);
+	g_free(handler->signal);
+	g_free(handler);
+}
+
+void
+ai_tui_connect(gpointer page, gpointer object, const gchar *signal, GCallback func)
+{
+	AiTuiBase *b = page;
+	Handler *handler;
+	guint i;
+
+	if (object == NULL || b->dead)
+		return;
+	for (i = 0; i < b->handlers->len; i++)
+	{
+		handler = g_ptr_array_index(b->handlers, i);
+		if (handler->object == object && strcmp(handler->signal, signal) == 0)
+			return;
+	}
+	handler = g_new0(Handler, 1);
+	handler->object = g_object_ref(object);
+	handler->signal = g_strdup(signal);
+	handler->id = g_signal_connect_swapped(object, signal, func != NULL ? func : G_CALLBACK(ai_tui_changed), b);
+	g_ptr_array_add(b->handlers, handler);
+}
+
 /* ---- laying out -------------------------------------------------------- */
 
 #define MAX_COLUMNS (16)
@@ -1429,6 +1469,7 @@ ai_tui_page_new(const AiTuiPageClass *page, const AiTuiKind *kind, AiTuiHost *ho
 	b->lines = g_ptr_array_new_with_free_func(line_free);
 	b->places = g_array_new(FALSE, FALSE, sizeof(guint));
 	b->folds = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	b->handlers = g_ptr_array_new_with_free_func(handler_free);
 	b->loads = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	if (argument != NULL && *argument == '\0')
 		argument = NULL;
@@ -1471,6 +1512,7 @@ ai_tui_unref(gpointer page)
 	g_array_unref(b->places);
 	g_hash_table_unref(b->folds);
 	g_hash_table_unref(b->loads);
+	g_ptr_array_unref(b->handlers);
 	g_free(b);
 }
 
@@ -1491,6 +1533,7 @@ ai_tui_page_destroy(gpointer page)
 	}
 	if (b->prompt != NULL)
 		ai_minibuffer_cancel(b->minibuffer);
+	g_ptr_array_set_size(b->handlers, 0);
 	g_cancellable_cancel(b->cancellable);
 	g_hash_table_iter_init(&iter, b->loads);
 	while (g_hash_table_iter_next(&iter, NULL, &value))

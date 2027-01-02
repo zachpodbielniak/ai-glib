@@ -17,5 +17,7 @@ extern const AiTuiPageClass ai_tui_page_diff;
 extern const AiTuiPageClass ai_tui_page_changes;
 extern const AiTuiPageClass ai_tui_page_pr;
 extern const AiTuiPageClass ai_tui_page_issues;
+extern const AiTuiPageClass ai_tui_page_checkpoints;
+extern const AiTuiPageClass ai_tui_page_worktrees;
 
 G_END_DECLS
