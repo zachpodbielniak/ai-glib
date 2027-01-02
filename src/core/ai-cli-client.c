@@ -1501,6 +1501,14 @@ ai_cli_response_add_usage(
                        ai_usage_get_cache_read_tokens(usage)),
         cli_add_tokens(ai_usage_get_cache_write_tokens(before),
                        ai_usage_get_cache_write_tokens(usage)));
+    /* What the context holds is the later one's to say, not a sum. */
+    ai_usage_set_context(total,
+        ai_usage_get_context_tokens(usage) >= 0
+            ? ai_usage_get_context_tokens(usage)
+            : ai_usage_get_context_tokens(before),
+        ai_usage_get_context_window(usage) > 0
+            ? ai_usage_get_context_window(usage)
+            : ai_usage_get_context_window(before));
     ai_response_set_usage(response, total);
 }
 

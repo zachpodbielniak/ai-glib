@@ -482,6 +482,8 @@ test_turn(void)
     g_assert_nonnull(usage);
     g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 5);
     g_assert_cmpint(ai_usage_get_output_tokens(usage), ==, 7);
+    g_assert_cmpint(ai_usage_get_context_tokens(usage), ==, 100);
+    g_assert_cmpint(ai_usage_get_context_window(usage), ==, 1000);
     /* ACP's usage_update cost is the session's cumulative cost: it is the
      * session total, and the turn's own cost is unknown (VENTURE #825). */
     g_assert_cmpint(ai_response_get_session_cost_micros(fx.response), ==, 250000);

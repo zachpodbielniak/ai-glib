@@ -21,6 +21,8 @@ struct _AiUsage
     gint output_tokens;
     gint cache_read_tokens;   /* -1: not reported */
     gint cache_write_tokens;  /* -1: not reported */
+    gint64 context_tokens;    /* -1: not reported */
+    gint64 context_window;    /* -1: not reported */
     gint ref_count;
 };
 
@@ -53,6 +55,8 @@ ai_usage_new(
     self->output_tokens = output_tokens;
     self->cache_read_tokens = -1;
     self->cache_write_tokens = -1;
+    self->context_tokens = -1;
+    self->context_window = -1;
     self->ref_count = 1;
 
     return self;
@@ -78,6 +82,8 @@ ai_usage_copy(const AiUsage *self)
 
     copy = ai_usage_new(self->input_tokens, self->output_tokens);
     copy->cache_read_tokens = self->cache_read_tokens;
+    copy->context_tokens = self->context_tokens;
+    copy->context_window = self->context_window;
     copy->cache_write_tokens = self->cache_write_tokens;
     return copy;
 }
@@ -206,4 +212,63 @@ ai_usage_get_cache_write_tokens(const AiUsage *self)
     g_return_val_if_fail(self != NULL, -1);
 
     return self->cache_write_tokens;
+}
+
+/**
+ * ai_usage_set_context:
+ * @self: an #AiUsage
+ * @tokens: how many tokens were in the model's context after its last
+ *   request, or -1 when the provider does not say
+ * @window: how many it can have, or -1 when the provider does not say
+ *
+ * Says what the context holds now.  The other counts are of everything a
+ * turn used, and a turn that called tools made several requests, each with
+ * nearly all of the context in it: their sum says nothing about its size.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_usage_set_context(
+	AiUsage *self,
+	gint64   tokens,
+	gint64   window
+){
+	g_return_if_fail(self != NULL);
+
+	self->context_tokens = tokens >= 0 ? tokens : -1;
+	self->context_window = window > 0 ? window : -1;
+}
+
+/**
+ * ai_usage_get_context_tokens:
+ * @self: an #AiUsage
+ *
+ * Returns: how many tokens were in the context after the last request, or
+ *   -1 when the provider did not say
+ *
+ * Since: 0.32.0
+ */
+gint64
+ai_usage_get_context_tokens(const AiUsage *self)
+{
+	g_return_val_if_fail(self != NULL, -1);
+
+	return self->context_tokens;
+}
+
+/**
+ * ai_usage_get_context_window:
+ * @self: an #AiUsage
+ *
+ * Returns: how many tokens the context can have, or -1 when the provider
+ *   did not say
+ *
+ * Since: 0.32.0
+ */
+gint64
+ai_usage_get_context_window(const AiUsage *self)
+{
+	g_return_val_if_fail(self != NULL, -1);
+
+	return self->context_window;
 }

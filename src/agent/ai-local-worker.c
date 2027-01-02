@@ -18,6 +18,8 @@
 #include "core/ai-error.h"
 #include "core/ai-event.h"
 #include "core/ai-event-source.h"
+#include "core/ai-interaction-private.h"
+#include "core/ai-interactive.h"
 #include "core/ai-json-util.h"
 #include "core/ai-steerable-private.h"
 #include "core/ai-streamable.h"
@@ -47,6 +49,7 @@ typedef struct
     GString        *output;      /* whatever has been produced so far */
     gulong          event_id;    /* on the executor */
     gulong          approval_id;
+    gulong          interaction_id; /* on a CLI's client; see run_watch() */
     const gchar    *over;        /* static; the ceiling that stopped it */
     gboolean        cli;         /* the provider runs its own tools */
     gboolean        native;      /* ...and holds itself to the schema */
@@ -69,13 +72,16 @@ struct _AiLocalWorker
 };
 
 static void ai_local_worker_worker_init (AiAgentWorkerInterface *iface);
+static void ai_local_worker_interactive_init (AiInteractiveInterface *iface);
 static void run_launch (Run *run);
 static void worker_begin (AiLocalWorker *self, AiAgent *agent,
                           const gchar *prompt, GTask *task);
 
 G_DEFINE_TYPE_WITH_CODE (AiLocalWorker, ai_local_worker, G_TYPE_OBJECT,
                          G_IMPLEMENT_INTERFACE (AI_TYPE_AGENT_WORKER,
-                                                ai_local_worker_worker_init))
+                                                ai_local_worker_worker_init)
+                         G_IMPLEMENT_INTERFACE (AI_TYPE_INTERACTIVE,
+                                                ai_local_worker_interactive_init))
 
 /* Stop listening: what the executor says from here is not this run's. */
 static void
@@ -92,6 +98,13 @@ run_detach (Run *run)
     {
         g_signal_handler_disconnect (run->executor, run->approval_id);
         run->approval_id = 0;
+    }
+
+    if (run->interaction_id != 0)
+    {
+        g_signal_handler_disconnect (ai_agent_get_provider (run->agent),
+                                     run->interaction_id);
+        run->interaction_id = 0;
     }
 }
 
@@ -525,6 +538,75 @@ on_agent_approval (
     return AI_TOOL_APPROVAL_DEFAULT;
 }
 
+/*
+ * An agent that is a CLI asks through its own client, and nobody but this
+ * is connected to that.  It goes to whoever listens to the worker, with the
+ * agent's name on it; a handler that does not take it leaves it to the
+ * client, which refuses.
+ */
+static gboolean
+on_agent_interaction (
+    AiInteractive *provider,
+    AiInteraction *interaction,
+    gpointer       user_data
+){
+    Run              *run = user_data;
+    const gchar      *what = ai_agent_get_description (run->agent);
+    g_autofree gchar *line = g_strdup (what != NULL ? what : "");
+    gboolean          taken = FALSE;
+
+    (void)provider;
+
+    /* One line of it: this is a name on a card. */
+    line[strcspn (line, "\r\n")] = '\0';
+    if (ai_interaction_get_agent (interaction) == NULL)
+        ai_interaction_set_text_internal (interaction, AI_INTERACTION_TEXT_AGENT,
+                                          line[0] != '\0'
+                                              ? line
+                                              : ai_agent_get_id (run->agent));
+
+    if (ai_interactive_has_handler (AI_INTERACTIVE (run->worker)))
+        taken = ai_interactive_offer (AI_INTERACTIVE (run->worker), interaction);
+
+    return taken;
+}
+
+/* Before each launch: a CLI is told to ask, or not to, as it starts. */
+static void
+run_watch (Run *run)
+{
+    AiProvider *provider = ai_agent_get_provider (run->agent);
+    gboolean    wanted = run->cli && AI_IS_INTERACTIVE (provider) &&
+        ai_interactive_has_handler (AI_INTERACTIVE (run->worker));
+
+    if (wanted && run->interaction_id == 0)
+    {
+        run->interaction_id = g_signal_connect (provider, "interaction",
+                                                G_CALLBACK (on_agent_interaction),
+                                                run);
+    }
+    else if (!wanted && run->interaction_id != 0)
+    {
+        g_signal_handler_disconnect (provider, run->interaction_id);
+        run->interaction_id = 0;
+    }
+}
+
+/* It asks nothing itself; what it can pass on is the agent's to say. */
+static gboolean
+ai_local_worker_can_ask (AiInteractive *self, AiInteractionKind kind)
+{
+    (void)self;
+    (void)kind;
+    return TRUE;
+}
+
+static void
+ai_local_worker_interactive_init (AiInteractiveInterface *iface)
+{
+    iface->can_ask = ai_local_worker_can_ask;
+}
+
 /* ================================================================
  * Running
  * ================================================================ */
@@ -748,6 +830,8 @@ run_launch (Run *run)
                                              run);
         ai_tool_executor_set_turn_func (run->executor, on_agent_turn, run);
     }
+
+    run_watch (run);
 
     /* The ceiling is on everything the agent does, so a later run gets
      * what the earlier ones left. */

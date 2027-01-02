@@ -20,6 +20,7 @@
 #include "harness/ai-work-session.h"
 #include "view/ai-conversation.h"
 #include "view/ai-interaction-desk.h"
+#include "view/ai-view-blocks.h"
 
 G_BEGIN_DECLS
 
@@ -65,6 +66,8 @@ struct _AiConversation
 	AiPermissionMode plan_accepted;   /* the mode a plan was accepted into */
 	AiInteractionDesk *desk;
 	gulong          interaction_id;
+	AiAgentWorker  *worker;           /* owned while it is listened to */
+	gulong          worker_interaction_id;
 	GHashTable     *plan_blocks;      /* plan id -> AiViewBlock */
     gboolean        busy;
 	guint           turn_history_length;
@@ -129,10 +132,140 @@ struct _AiConversation
 	gchar          *ledger_project;
 	AiTextGenerator *generator;
 	gchar          *suggested_prompt;
+	gboolean        suggest_prompts;
+	GCancellable   *suggest_cancel;   /* live while one is being written */
+
+	gdouble         compact_at;       /* share of the window; 0: never */
+	gboolean        compact_idle;
+	guint           compact_idle_floor;
+	guint           compact_keep_turns;
+	guint           cache_lifetime;   /* seconds; 0: what is known */
+	gchar          *pinned_facts;
+	gboolean        history_tools;
+	GSource        *idle_source;
+
+	struct _AiCompaction *compaction; /* live only while compacting */
+	GTask          *compact_task;     /* of ai_conversation_compact_async() */
+
+	/* What the last compaction replaced, until the next turn. */
+	gboolean        undo_ready;
+	AiCompactMethod undo_method;
+	GList          *undo_messages;    /* AiMessage, owned */
+	guint           undo_archive;     /* the archive's length before it */
+	gchar          *undo_session;
+	gint64          undo_tokens;
+	AiContextSource undo_source;
+
+	/* Messages no longer sent, for history_search; oldest first. */
+	GPtrArray      *archive;
+	guint           next_number;
+
+	AiUsage        *turn_usage;       /* the turn's so far */
+	gint64          turn_cost;        /* -1 once one was not priced */
+	gboolean        context_said;     /* the meter was told in this turn */
+	guint           turn_tools;       /* calls the provider announced */
+	gint64          request_us;       /* monotonic; the last request began */
+	gboolean        fork_pending;     /* a rewind forked the session */
 };
+
+/* Called by ai-conversation.c; each says when. */
 
 void
 ai_conversation_history_init(AiConversation *self);
+
+/* A turn begins: @block shows it and @message is what is sent. */
+void
+ai_conversation_history_turn_begins(
+	AiConversation *self,
+	AiViewBlock    *block,
+	AiMessage      *message
+);
+
+/* Before the turn's request: compacts first if it is time to.  @go is
+ * called when the request can be made, at once when there is nothing to do. */
+typedef void (*AiConversationGo) (AiConversation *self);
+
+void
+ai_conversation_history_before_request(
+	AiConversation   *self,
+	AiConversationGo  go
+);
+
+/* One request or, with a wrapped CLI, one turn was accounted for. */
+void
+ai_conversation_history_note_usage(
+	AiConversation *self,
+	AiUsage        *usage,
+	gint64          cost_micros
+);
+
+/* The turn is over, and the conversation idle again. */
+void
+ai_conversation_history_turn_ended(
+	AiConversation *self,
+	const GError   *error
+);
+
+/* Another provider: @old is on its way out and not yet let go. */
+void
+ai_conversation_history_provider_changed(AiConversation *self);
+
+/* ai_conversation_clear() did its part. */
+void
+ai_conversation_history_cleared(AiConversation *self);
+
+/* Messages from a session the conversation leaves. */
+void
+ai_conversation_history_archive(
+	AiConversation *self,
+	GList          *messages
+);
+
+/* (transfer full): the carried digest, cut to what the model has room for. */
+gchar *
+ai_conversation_history_dup_digest(AiConversation *self);
+
+gboolean
+ai_conversation_history_get_property(
+	AiConversation *self,
+	const gchar    *name,
+	GValue         *value
+);
+
+gboolean
+ai_conversation_history_set_property(
+	AiConversation *self,
+	const gchar    *name,
+	const GValue   *value
+);
+
+/* Installs the properties and signals of ai-conversation-history.c. */
+void
+ai_conversation_history_class_init(GObjectClass *object_class);
+
+/* In ai-conversation.c. */
+
+gchar *
+ai_conversation_dup_effective_prompt_internal(AiConversation *self);
+
+void
+ai_conversation_set_activity_internal(
+	AiConversation *self,
+	const gchar    *activity
+);
+
+void
+ai_conversation_set_busy_internal(
+	AiConversation *self,
+	gboolean        busy
+);
+
+void
+ai_conversation_say_internal(
+	AiConversation    *self,
+	AiViewStatusKind   kind,
+	const gchar       *text
+);
 
 void
 ai_conversation_history_finalize(AiConversation *self);
