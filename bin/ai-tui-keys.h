@@ -459,7 +459,13 @@ app_key(App *app, const AiTuiEvent *event)
 	}
 	if (app->page_focus && page_top(app) != NULL)
 	{
-		if (!page_key(app, key))
+		/* The way to every command is open from a page too, and the leader
+		 * key where there is one: paging has other keys. */
+		const gchar *action = ai_keymap_lookup(app->keymap, modal ? AI_KEYMAP_STATE_NORMAL : AI_KEYMAP_STATE_GLOBAL, key);
+		gboolean ours = g_strcmp0(action, "execute-command") == 0 || g_strcmp0(action, "command-line") == 0 ||
+			(modal && g_str_equal(key, "SPC"));
+
+		if (ours || !page_key(app, key))
 			ai_actions_handle_key(app->actions, key, !modal);
 		return;
 	}

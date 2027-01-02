@@ -954,7 +954,10 @@ ai_tui_ask_key(AiTuiAsk *self, const gchar *key, gint64 now_us)
 				ai_tui_ask_disturb(self, now_us);
 				return AI_TUI_ASK_EARLY;
 			}
-			ai_tui_ask_disturb(self, now_us);
+			/* Marks of one question follow each other as fast as somebody
+			 * types; anything that brings up something new waits again. */
+			if (!is_question(self) || !((Item *)g_ptr_array_index(self->items, self->item))->multiple || g_str_equal(key, "RET"))
+				ai_tui_ask_disturb(self, now_us);
 			if (is_question(self) && key[1] == '\0')
 				return pick(self, (guint)(key[0] - '1'));
 			if (self->row < 0)

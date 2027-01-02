@@ -126,6 +126,70 @@ app_message(App *app, const gchar *format, ...)
 		ai_minibuffer_message(app->minibuffer, text);
 }
 
+/* How the card in front is answered, from where the keyboard is. */
+static gchar *
+ask_dup_hints(App *app, Ask *ask)
+{
+	g_autofree gchar *yes = NULL;
+	g_autofree gchar *no = NULL;
+	g_autofree gchar *to = NULL;
+
+	if (app->ask_focus)
+		return ai_tui_ask_dup_hints(ask->ask);
+	yes = ai_keymap_where_is(app->keymap, "approve");
+	no = ai_keymap_where_is(app->keymap, "deny");
+	to = ai_keymap_where_is(app->keymap, "other-pane");
+	return yes != NULL && no != NULL ? g_strdup_printf("%s allow  %s deny  %s or a click answers here", yes, no,
+		to != NULL ? to : "M-x other-pane") : g_strdup("a click or M-x answer-question answers here");
+}
+
+/* The same over several lines when the border is too short for it: what an
+ * answer means (how much "always" covers) is never cut.  NULL: it fits. */
+static gchar **
+ask_dup_choices(App *app, Ask *ask, gint width)
+{
+	g_autofree gchar *hints = ask_dup_hints(app, ask);
+	g_auto(GStrv) each = NULL;
+	g_autoptr(GPtrArray) lines = NULL;
+	g_autoptr(GString) line = NULL;
+	guint i;
+
+	if ((gint)ai_style_text_width(hints) + 2 <= width || width < 4)
+		return NULL;
+	lines = g_ptr_array_new();
+	line = g_string_new(NULL);
+	each = g_strsplit(hints, "  ", -1);
+	for (i = 0; each[i] != NULL; i++)
+	{
+		if (line->len > 0 && (gint)(ai_style_text_width(line->str) + ai_style_text_width(each[i])) + 2 > width)
+		{
+			g_ptr_array_add(lines, g_strdup(line->str));
+			g_string_truncate(line, 0);
+		}
+		if (line->len == 0 && (gint)ai_style_text_width(each[i]) > width)
+		{
+			/* One choice wider than the card: broken, not cut. */
+			g_autoptr(AiRenderedText) text = ai_rendered_text_new();
+			g_autoptr(AiRenderedText) wrapped = NULL;
+			g_auto(GStrv) parts = NULL;
+			guint j;
+
+			ai_rendered_text_append(text, each[i], AI_STYLE_DEFAULT);
+			wrapped = ai_rendered_text_wrap(text, (guint)width);
+			parts = g_strsplit(ai_rendered_text_get_text(wrapped), "\n", -1);
+			for (j = 0; parts[j] != NULL; j++)
+				if (*parts[j] != '\0')
+					g_ptr_array_add(lines, g_strdup(parts[j]));
+			continue;
+		}
+		g_string_append_printf(line, "%s%s", line->len > 0 ? "  " : "", each[i]);
+	}
+	if (line->len > 0)
+		g_ptr_array_add(lines, g_strdup(line->str));
+	g_ptr_array_add(lines, NULL);
+	return (gchar **)g_ptr_array_free(g_steal_pointer(&lines), FALSE);
+}
+
 /* ================================================================
  * Where everything is
  * ================================================================ */
@@ -210,8 +274,11 @@ app_layout(App *app)
 		guint line = 0;
 		g_autoptr(AiRenderedText) text = ai_tui_ask_render(ask->ask, (guint)(width - 6), &line);
 
+		g_auto(GStrv) choices = ask_dup_choices(app, ask, width - 6);
+		gint n_choices = choices != NULL ? (gint)g_strv_length(choices) : 0;
+
 		/* All of it when it fits, and never the whole screen. */
-		card_rows = CLAMP((gint)ai_tui_count_lines(text) + 2, 3, MAX(3, (bottom - 3) * 7 / 10));
+		card_rows = CLAMP((gint)ai_tui_count_lines(text) + 2 + n_choices, 3 + n_choices, MAX(3, (bottom - 3) * 7 / 10));
 		app->ask = rect(bottom - 1 - card_rows, left + 1, card_rows, width - 2);
 	}
 	app->transcript = rect(2, left + 1, MAX(0, bottom - 3 - card_rows), width - 2);
@@ -721,9 +788,10 @@ draw_ask(App *app)
 	const Rect *r = &app->ask;
 	Ask *ask = asks_front(app, app->s);
 	g_autoptr(AiRenderedText) text = NULL;
-	g_autofree gchar *hints = NULL;
 	g_autofree gchar *title = NULL;
 	guint cursor = G_MAXUINT, n, rows, i;
+	g_auto(GStrv) choices = NULL;
+	guint n_choices;
 	guint waiting = asks_count(app, app->s);
 	attr_t frame = app->ask_focus ? attr_for_tag(AI_STYLE_TODO_ACTIVE) : attr_for_tag(AI_STYLE_DIM);
 	gint64 now = g_get_monotonic_time();
@@ -732,7 +800,9 @@ draw_ask(App *app)
 		return;
 	text = ai_tui_ask_render(ask->ask, (guint)(r->w - 4), &cursor);
 	n = ai_tui_count_lines(text);
-	rows = (guint)(r->h - 2);
+	choices = ask_dup_choices(app, ask, r->w - 4);
+	n_choices = choices != NULL ? g_strv_length(choices) : 0;
+	rows = (guint)MAX(1, r->h - 2 - (gint)n_choices);
 	if (!ask->scrolled && cursor != G_MAXUINT)
 	{
 		if (cursor < ask->scroll)
@@ -754,18 +824,11 @@ draw_ask(App *app)
 	}
 	for (i = 0; i < rows && ask->scroll + i < n; i++)
 		draw_text_line(r->y + 1 + (gint)i, r->x + 2, r->w - 4, text, ask->scroll + i, &PLAIN);
-	if (app->ask_focus)
-		hints = ai_tui_ask_dup_hints(ask->ask);
-	else
+	for (i = 0; i < n_choices; i++)
+		chrome_text(r->y + r->h - 1 - (gint)n_choices + (gint)i, r->x + 2, r->w - 4, choices[i], attr_for_tag(AI_STYLE_TOOL_NAME));
+	if (n_choices == 0)
 	{
-		g_autofree gchar *yes = ai_keymap_where_is(app->keymap, "approve");
-		g_autofree gchar *no = ai_keymap_where_is(app->keymap, "deny");
-		g_autofree gchar *to = ai_keymap_where_is(app->keymap, "other-pane");
-
-		hints = yes != NULL && no != NULL ? g_strdup_printf("%s allow  %s deny  %s or a click answers here", yes, no,
-			to != NULL ? to : "M-x other-pane") : g_strdup("a click or M-x answer-question answers here");
-	}
-	{
+		g_autofree gchar *hints = ask_dup_hints(app, ask);
 		g_autofree gchar *line = g_strdup_printf(" %s ", hints);
 
 		chrome_text(r->y + r->h - 1, r->x + 2, r->w - 4, line, app->ask_focus ? attr_for_tag(AI_STYLE_TOOL_NAME) : attr_for_tag(AI_STYLE_DIM));

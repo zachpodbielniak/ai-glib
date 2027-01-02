@@ -508,7 +508,7 @@ $(OUTDIR)/examples/tui-page-viewer: CFLAGS += -Itui
 $(OUTDIR)/examples/tui-page-viewer: EXTRA_LINK_OBJECTS = $(TUI_OBJECTS)
 
 # The parts of ai-tui that need no terminal, tested without one.
-TUI_CORE_TESTS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(wildcard $(TESTDIR)/test-tui-core-*.c))
+TUI_CORE_TESTS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(wildcard $(TESTDIR)/test-tui-core-*.c) $(TESTDIR)/test-tui-host.c)
 $(TUI_CORE_TESTS): $(TUI_OBJECTS)
 $(TUI_CORE_TESTS): EXTRA_LINK_OBJECTS += $(TUI_OBJECTS)
 $(TUI_CORE_TESTS): CFLAGS += -Itui
