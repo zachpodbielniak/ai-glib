@@ -123,7 +123,7 @@ test_worktrees(PageFixture *f, gconstpointer data)
 	page_wait(f, "Worktrees (2)");
 	page_go(f, "side");
 	page_press(f, "TAB");
-	g_assert_true(page_has(f, "nothing would be lost"));
+	page_wait(f, "nothing would be lost");
 	g_assert_true(page_has(f, "this session"));
 
 	worktrees = ai_worktrees_new(f->directory);

@@ -83,7 +83,8 @@ read_repo(const gchar *path, const gchar *name, GCancellable *cancellable)
 	Repo *repo = g_new0(Repo, 1);
 
 	repo->path = g_strdup(path);
-	repo->name = g_strdup(name);
+	/* the project's own folder calls itself "." */
+	repo->name = strcmp(name, ".") == 0 ? g_path_get_basename(path) : g_strdup(name);
 	repo->status = ai_forge_get_status(forge, cancellable, &error);
 	if (repo->status != NULL)
 		repo->changes = ai_tui_take_list(ai_git_changes_list(changes, cancellable, &error));

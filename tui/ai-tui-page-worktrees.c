@@ -23,22 +23,6 @@ typedef struct
 	GPtrArray   *plan;        /* AiWorktreeCheck, of a cleanup */
 } WorktreesPage;
 
-typedef struct
-{
-	GPtrArray   *trees;
-	GHashTable  *checks;
-} Loaded;
-
-static void
-loaded_free(gpointer data)
-{
-	Loaded *loaded = data;
-
-	g_clear_pointer(&loaded->trees, g_ptr_array_unref);
-	g_clear_pointer(&loaded->checks, g_hash_table_unref);
-	g_free(loaded);
-}
-
 /* ---- loading -------------------------------------------------------------------- */
 
 static gpointer
@@ -46,44 +30,59 @@ load_trees(AiTuiJob *job, GCancellable *cancellable, GError **error)
 {
 	GError *local = NULL;
 	GList *list = ai_worktrees_list(job->object, cancellable, &local);
-	Loaded *loaded;
-	guint i;
 
 	if (local != NULL)
 	{
 		g_propagate_error(error, local);
 		return NULL;
 	}
-	loaded = g_new0(Loaded, 1);
-	loaded->trees = ai_tui_take_list(list);
-	loaded->checks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
-	for (i = 0; i < loaded->trees->len; i++)
-	{
-		AiWorktree *tree = g_ptr_array_index(loaded->trees, i);
-		AiWorktreeCheck *check;
+	return ai_tui_take_list(list);
+}
 
-		if (ai_worktree_get_is_main(tree) || ai_worktree_get_is_missing(tree))
-			continue;
-		check = ai_worktrees_check(job->object, ai_worktree_get_path(tree), cancellable, NULL);
-		if (check != NULL)
-			g_hash_table_insert(loaded->checks, g_strdup(ai_worktree_get_path(tree)), check);
-	}
-	return loaded;
+static gpointer
+check_tree(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	return ai_worktrees_check(job->object, job->text, cancellable, error);
+}
+
+static void
+on_check(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	WorktreesPage *self = page;
+
+	if (error == NULL)
+		g_hash_table_insert(self->checks, g_strdup(job->text), g_steal_pointer(result));
+	else
+		/* one that cannot be looked at is no reason to say nothing about the others */
+		ai_tui_set_error(self, NULL);
 }
 
 static void
 on_trees(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
 {
 	WorktreesPage *self = page;
-	Loaded *loaded = *result;
+	guint i;
 
 	(void)job;
 	if (error != NULL)
 		return;
 	g_clear_pointer(&self->trees, g_ptr_array_unref);
-	g_clear_pointer(&self->checks, g_hash_table_unref);
-	self->trees = g_steal_pointer(&loaded->trees);
-	self->checks = g_steal_pointer(&loaded->checks);
+	self->trees = g_steal_pointer(result);
+	g_hash_table_remove_all(self->checks);
+	/* Each by itself: looking for everything a removal would lose takes a
+	 * second in a large repository, and the list need not wait for it. */
+	for (i = 0; i < self->trees->len; i++)
+	{
+		AiWorktree *tree = g_ptr_array_index(self->trees, i);
+		AiTuiJob next = { 0 };
+
+		if (ai_worktree_get_is_main(tree) || ai_worktree_get_is_missing(tree))
+			continue;
+		next.object = self->worktrees;
+		next.text = ai_worktree_get_path(tree);
+		next.number = i;
+		ai_tui_load(self, "what is in each of them", &next, check_tree, g_object_unref, on_check);
+	}
 }
 
 static void
@@ -93,7 +92,7 @@ worktrees_load(gpointer page)
 	AiTuiJob job = { 0 };
 
 	job.object = self->worktrees;
-	ai_tui_load(self, "the worktrees", &job, load_trees, loaded_free, on_trees);
+	ai_tui_load(self, "the worktrees", &job, load_trees, (GDestroyNotify)g_ptr_array_unref, on_trees);
 }
 
 static void do_clean(gpointer page);
@@ -104,6 +103,7 @@ worktrees_start(gpointer page, const gchar *argument)
 	WorktreesPage *self = page;
 
 	self->worktrees = ai_worktrees_new(ai_tui_directory(self));
+	self->checks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	if (g_strcmp0(argument, "clean") == 0)
 		do_clean(self);
 }
@@ -151,7 +151,10 @@ build_tree(WorktreesPage *self, AiWorktree *tree)
 	else if (ai_worktree_get_is_locked(tree))
 		state = "locked";
 	else if (check == NULL)
-		state = "?";
+	{
+		state = "...";
+		tag = AI_STYLE_DIM;
+	}
 	else if (ai_worktree_check_get_has_changes(check))
 	{
 		state = "changes";
@@ -168,7 +171,7 @@ build_tree(WorktreesPage *self, AiWorktree *tree)
 		tag = AI_STYLE_TOOL_OK;
 	}
 	else
-		state = ai_worktree_check_get_can_remove(check) ? "clean" : "in use";
+		state = ai_worktree_check_get_can_remove(check) ? "clean" : "kept";
 	ai_tui_cell(self, AI_TUI_CELL_FLEX | AI_TUI_CELL_PATH, AI_STYLE_TOOL_TARGET, display);
 	ai_tui_cell(self, AI_TUI_CELL_LEFT, tag, state);
 	ai_tui_cell(self, AI_TUI_CELL_FLEX, AI_STYLE_DEFAULT, ai_worktree_get_branch(tree) != NULL ? ai_worktree_get_branch(tree) : "no branch");
@@ -366,6 +369,11 @@ do_remove(gpointer page)
 		return;
 	}
 	check = g_hash_table_lookup(self->checks, ai_worktree_get_path(tree));
+	if (check == NULL && self->base.n_loading > 0)
+	{
+		ai_tui_say(self, "Still looking at what is in it");
+		return;
+	}
 	path = g_filename_display_name(ai_worktree_get_path(tree));
 	job.object = self->worktrees;
 	job.text = ai_worktree_get_path(tree);

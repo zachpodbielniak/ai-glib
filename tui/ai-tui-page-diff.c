@@ -113,7 +113,9 @@ AiDiffRendering *
 ai_tui_diff_rendering(gpointer page, AiDiffFile *file, AiTuiLayout layout)
 {
 	guint width = ai_tui_inner_width(page);
-	AiDiffLayout how = choose_layout(layout, width);
+	AiDiffStatus status = ai_diff_file_get_status(file);
+	/* a file with one side only would leave half the page empty */
+	AiDiffLayout how = status == AI_DIFF_ADDED || status == AI_DIFF_DELETED ? AI_DIFF_LAYOUT_UNIFIED : choose_layout(layout, width);
 	gboolean loaded = ai_diff_file_get_is_loaded(file);
 	Drawn *drawn = g_object_get_data(G_OBJECT(file), "ai-tui-drawn");
 
