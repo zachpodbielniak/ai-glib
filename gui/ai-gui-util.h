@@ -117,6 +117,21 @@ gchar *
 ai_gui_format_relative_time(gint64 unix_time);
 
 /**
+ * ai_gui_snooze_until:
+ * @word: "30m", "3h", "2d", "1w", "tonight", "tomorrow" or "monday"
+ * @now_us: real time in microseconds
+ *
+ * A day begins at nine and an evening at six.
+ *
+ * Returns: when that is, or 0 when @word is not a time
+ */
+gint64
+ai_gui_snooze_until(
+	const gchar *word,
+	gint64       now_us
+);
+
+/**
  * ai_gui_summarise_prompt:
  * @text: (nullable): what the user typed
  *

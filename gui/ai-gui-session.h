@@ -258,6 +258,11 @@ ai_gui_session_get_checkpoints(AiGuiSession *self);
 AiMcpTools *
 ai_gui_session_get_mcp(AiGuiSession *self);
 
+/* A usage limit that was reached: ai_limit_recovery_dup_text() is the
+ * line, and resume-at-reset the action. ::limits-changed. */
+AiLimitRecovery *
+ai_gui_session_get_limits(AiGuiSession *self);
+
 /* "always" answers are kept in @store; before the session is opened. */
 void
 ai_gui_session_set_approval_store(

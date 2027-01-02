@@ -92,6 +92,8 @@ struct _AiGuiSession
 	AiCheckpointStore *checkpoints;
 	gboolean           no_checkpoints;
 	GSource           *capture_timer;
+
+	AiLimitRecovery   *limits;    /* going on when a usage limit resets */
 };
 
 G_DEFINE_FINAL_TYPE(AiGuiSession, ai_gui_session, G_TYPE_OBJECT)
@@ -132,6 +134,7 @@ enum
 	SIGNAL_NOTICE,
 	SIGNAL_SAVE,
 	SIGNAL_CHECKPOINT,
+	SIGNAL_LIMITS,
 	N_SIGNALS
 };
 
@@ -1444,14 +1447,69 @@ on_history_changed(AiConversation *conversation, AiHistoryChange change, gpointe
 	session_save(self);
 }
 
+/* Not while something is about to be sent: it would wait for it. */
+static gboolean
+on_hold_compaction(AiConversation *conversation, gpointer user_data)
+{
+	AiGuiSession *self = user_data;
+
+	return self->queue != NULL && ai_prompt_queue_get_length(self->queue) > 0;
+}
+
+/* ---- A usage limit ---- */
+
+static gboolean
+on_limits_should_wait(AiLimitRecovery *limits, gpointer user_data)
+{
+	return on_loops_should_wait(NULL, user_data);
+}
+
+static gboolean
+on_limits_resume(AiLimitRecovery *limits, const gchar *prompt, gpointer user_data)
+{
+	AiGuiSession *self = user_data;
+
+	self->scheduled = TRUE;
+	session_dispatch(self, prompt, NULL, FALSE);
+	self->scheduled = FALSE;
+	return self->sending;
+}
+
+static void
+on_limits_changed(AiLimitRecovery *limits, gpointer user_data)
+{
+	g_signal_emit(user_data, signals[SIGNAL_LIMITS], 0);
+}
+
+static void
+session_start_limits(AiGuiSession *self)
+{
+	self->limits = ai_limit_recovery_new(NULL, ai_thread_get_id(self->thread));
+	g_signal_connect(self->limits, "should-wait", G_CALLBACK(on_limits_should_wait), self);
+	g_signal_connect(self->limits, "resume", G_CALLBACK(on_limits_resume), self);
+	g_signal_connect(self->limits, "changed", G_CALLBACK(on_limits_changed), self);
+	ai_limit_recovery_load_async(self->limits, self->open_cancellable, NULL, NULL);
+	ai_limit_recovery_start(self->limits);
+}
+
+AiLimitRecovery *
+ai_gui_session_get_limits(AiGuiSession *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
+	return self->limits;
+}
+
 /* What the conversation does by itself after a turn: writes down what was
  * used, and says how full the context is. */
 static void
 session_connect_context(AiGuiSession *self)
 {
-	if (g_signal_lookup("history-changed", AI_TYPE_CONVERSATION) != 0)
-		self->history_id = g_signal_connect(self->conversation, "history-changed",
-			G_CALLBACK(on_history_changed), self);
+	self->history_id = g_signal_connect(self->conversation, "history-changed",
+		G_CALLBACK(on_history_changed), self);
+	g_signal_connect(self->conversation, "hold-compaction", G_CALLBACK(on_hold_compaction), self);
+	if (ai_conversation_get_local_tools(self->conversation))
+		g_object_set(self->conversation, "history-tools", TRUE, NULL);
+	session_start_limits(self);
 	if (self->catalog != NULL)
 		ai_conversation_set_model_catalog(self->conversation, self->catalog);
 	if (self->ledger != NULL)
@@ -1465,6 +1523,10 @@ static void
 session_drop_context(AiGuiSession *self)
 {
 	g_clear_signal_handler(&self->history_id, self->conversation);
+	g_signal_handlers_disconnect_by_func(self->conversation, G_CALLBACK(on_hold_compaction), self);
+	g_signal_handlers_disconnect_by_data(self->limits, self);
+	ai_limit_recovery_stop(self->limits);
+	g_clear_object(&self->limits);
 }
 
 static void
@@ -1805,6 +1867,13 @@ on_agents_closed(GObject *source, GAsyncResult *result, gpointer user_data)
 }
 
 static void
+on_limits_flushed(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	ai_limit_recovery_flush_finish(AI_LIMIT_RECOVERY(source), result, NULL);
+	close_step(user_data);
+}
+
+static void
 on_turn_unwound(GObject *session, GParamSpec *pspec, gpointer user_data)
 {
 	if (ai_gui_session_get_busy(AI_GUI_SESSION(session)))
@@ -1865,6 +1934,9 @@ ai_gui_session_close_async(
 		job->mcp = g_object_ref(self->mcp);
 		ai_mcp_tools_shutdown_async(self->mcp, NULL, on_mcp_closed, g_object_ref(task));
 	}
+	job->waiting++;
+	ai_limit_recovery_stop(self->limits);
+	ai_limit_recovery_flush_async(self->limits, NULL, on_limits_flushed, g_object_ref(task));
 	brigade = ai_conversation_get_brigade(self->conversation);
 	if (brigade != NULL && ai_brigade_get_store(brigade) != NULL)
 	{
@@ -2054,6 +2126,10 @@ session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GEr
 		g_signal_emit(self, signals[SIGNAL_TURN_FINISHED], 0, ok,
 		              error != NULL && !cancelled ? error->message : NULL);
 
+	/* After every turn, with NULL for one that went well. */
+	if (command == NULL && self->limits != NULL)
+		ai_limit_recovery_note_error(self->limits, error, ai_gui_session_get_provider_id(self), g_get_real_time());
+
 	/*
 	 * Tell the runner how its turn ended. It ignores a turn it did not
 	 * start, and while one of its own is in flight every other send is
@@ -2062,19 +2138,23 @@ session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GEr
 	 */
 	if (self->loops != NULL && ai_loop_runner_get_active_id(self->loops) != NULL)
 	{
-		if (!ok && (error == NULL || cancelled) && command == NULL)
-			ai_loop_runner_turn_cancelled(self->loops, g_get_real_time());
+		if (!ok && command == NULL)
+		{
+			/* it knows a stop and a usage limit from a failure */
+			if (error == NULL)
+				ai_loop_runner_turn_cancelled(self->loops, g_get_real_time());
+			else
+				ai_loop_runner_turn_failed(self->loops, error, g_get_real_time());
+		}
 		else
 		{
 			g_autofree gchar *reply = NULL;
 			GList *last = g_list_last(ai_conversation_get_messages(self->conversation));
 
-			if (ok && command == NULL && last != NULL && AI_IS_MESSAGE(last->data) &&
+			if (command == NULL && last != NULL && AI_IS_MESSAGE(last->data) &&
 			    ai_message_get_role(AI_MESSAGE(last->data)) == AI_ROLE_ASSISTANT)
 				reply = ai_message_get_text(AI_MESSAGE(last->data));
-			ai_loop_runner_turn_finished(self->loops, reply,
-			                             error != NULL ? error->message : NULL,
-			                             g_get_real_time());
+			ai_loop_runner_turn_finished(self->loops, reply, NULL, g_get_real_time());
 		}
 	}
 
@@ -3410,6 +3490,10 @@ ai_gui_session_class_init(AiGuiSessionClass *klass)
 
 	/* The record is not what is on disk any more. */
 	signals[SIGNAL_SAVE] = g_signal_new("save", G_TYPE_FROM_CLASS(klass),
+		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+
+	/* What ai_gui_session_get_limits() says is another thing. */
+	signals[SIGNAL_LIMITS] = g_signal_new("limits-changed", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 
 	/* The checkpoint after a turn is there: what it changed can be shown. */
