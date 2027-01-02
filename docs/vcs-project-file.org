@@ -35,8 +35,9 @@ preview:
 | =version= | required, =1= |
 | =scripts.<name>.run= | required: a list of arguments, or a line that is split into them the way a shell splits words |
 | =scripts.<name>.directory= | where it runs, inside the repository |
-| =scripts.<name>.run-on-worktree-create= | meant to run in every new worktree |
-| =scripts.<name>.run-on-settle=, =stop-on-settle= | meant to run, or to be stopped, when a session is settled |
+| =scripts.<name>.run-on-worktree-create= | runs in every new worktree, once approved |
+| =scripts.<name>.run-on-settle= | runs when a session is settled, once approved |
+| =scripts.<name>.stop-on-settle= | a client that started it stops it when the session is settled |
 | =worktree.base=, =submodules=, =sparse= | for =AiWorktreeOptions=, where the person has not chosen |
 | =repositories.ignore= | folders that are repositories but not part of the project |
 | =defaults.provider=, =model= | what a new session starts with |
@@ -54,4 +55,29 @@ Whoever can push to the repository can write this file, and pulling a branch bri
 - *There is no shell.* =$HOME=, =|= and =&&= are ordinary text. A script that needs one says so: =[sh, -c, "a && b"]=, and that is what the person sees.
 - *Permissions only get stricter.* Use =ai_project_file_limit_permission_mode(file, chosen)=, never the file's own value.
 
-=run-on-*= and =stop-on-settle= are what the file asks for. The library starts nothing by itself: a frontend does, after asking.
+* Running by themselves
+=ai_project_worktree_create_async(worktrees, options, ...)= is the call behind "start this in a worktree". It makes one with the file's base, submodules and sparse patterns, then runs the scripts marked =run-on-worktree-create= in it, as they are in the file that was checked out there. ai-tui, ai-gui, =ai thread start --worktree=, schedules and the agents' isolation all do this. =ai_project_run_event_async(directory, AI_PROJECT_EVENT_SETTLED, ...)= runs the ones marked =run-on-settle=.
+
+- *An unapproved one does not run and is not an error*: its =AiProjectRun= is =WAITING=. The worktree is there. =ai_project_worktree_dup_notice()= is what to tell the person: each script that waits, with its command, each that failed, with the last thing it said. For a headless thread it is =worktree-note=, and for an agent =ai_worktree_isolation_dup_setup_notice()=.
+- *After the yes*: =ai_project_file_approve_async(ai_project_run_get_file(run), script, ...)= and then =ai_project_run_script_async()=, which runs that one.
+- *Each has ten minutes.* Then it is stopped with everything it started, and the run is =TIMED_OUT=. A cancel does the same. What it leaves running in the background after it ended is left.
+- They run one after another in the order of the file, each whatever became of the one before. Steps that need each other are one script.
+- =ai_project_run_get_output()= is the last 64 KiB it printed, errors included.
+- =AI_GLIB_WORKTREE= is the worktree.
+
+#+begin_src c
+static void
+on_made(GObject *source, GAsyncResult *result, gpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiProjectWorktree) made = ai_project_worktree_create_finish(result, &error);
+	g_autofree gchar *notice = made != NULL ? ai_project_worktree_dup_notice(made) : NULL;
+
+	if (made == NULL)
+		g_printerr("No worktree: %s\n", error->message);
+	else
+		g_print("Work in %s\n%s\n", ai_project_worktree_get_directory(made), notice != NULL ? notice : "");
+}
+#+end_src
+
+=AiWorktreeOptions:all-repositories= makes one of every repository of the project (see [[file:vcs.org][Version control]]), and =run-scripts= set to =FALSE= leaves them unprepared.

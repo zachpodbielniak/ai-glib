@@ -1714,14 +1714,26 @@ test_worktree(Fixture *f, gconstpointer data)
 	g_autofree gchar         *tree = NULL;
 	g_autofree gchar         *branch = NULL;
 	g_autofree gchar         *file = NULL;
+	g_autofree gchar         *project = NULL;
+	g_autofree gchar         *note = NULL;
+	g_autofree gchar         *details = NULL;
 	g_autoptr(AiThreadStore)  store = ai_thread_store_new(f->store);
 	g_autofree gchar         *notice = NULL;
 
 	(void)data;
 	git("init -q .");
-	git("commit -q --allow-empty -m start");
+	project = g_build_filename(work, ".ai-glib.yaml", NULL);
+	g_assert_true(g_file_set_contents(project,
+		"version: 1\nscripts: { setup: { run: [\"true\"], run-on-worktree-create: true } }\n", -1, NULL));
+	git("add .ai-glib.yaml");
+	git("commit -q -m start");
 	g_assert_true(ai_thread_create_worktree(record, &error));
 	g_assert_no_error(error);
+	/* Nobody allowed its script, and nobody is there to ask: it is said. */
+	g_object_get(record, "worktree-note", &note, NULL);
+	g_assert_nonnull(strstr(note, "'setup' waits for your approval"));
+	details = ai_thread_record_dup_details(record);
+	g_assert_nonnull(strstr(details, "Not ready"));
 	g_assert_true(ai_thread_record_save(record, f->store, NULL));
 	g_object_get(record, "worktree", &tree, "branch", &branch, NULL);
 	g_assert_true(g_str_has_prefix(branch, "ai/"));

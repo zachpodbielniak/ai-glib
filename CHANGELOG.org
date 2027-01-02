@@ -109,6 +109,7 @@ Nothing else a turn does changes until you ask for it.
 - Sessions of OpenCode (with sqlite3), Cursor and Antigravity can be read, and =ai_cli_client_list_native_sessions_async()= lists what there is.
 
 *** Version control
+- =.ai-glib.yaml='s =run-on-worktree-create= and =run-on-settle= run, each script once you have approved exactly that command, with ten minutes for each and a clear word about one that waits or failed.  A new worktree can be one for every repository of the project.  =ai_project_worktree_create()=, =AiProjectRun=.
 - Checkpoints: a hidden snapshot of the worktree around each turn, and going back to one with a preview, a safety copy and an undo; the index, branches and stash are never touched.  Old ones are pruned, never the newest or one a restore still needs.  =ai checkpoint=, =AiCheckpointStore=.
 - Diffs of a turn, the uncommitted changes, a branch or a commit, drawn unified or side by side with the changed words marked, and review comments that follow their lines.
 - Linked worktrees with ownership and a cleanup that never removes work, one for each agent if you like, and projects of several repositories.  =ai worktree=, =AiWorktrees=.

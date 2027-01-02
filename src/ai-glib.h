@@ -198,6 +198,8 @@
 #include "vcs/ai-worktrees.h"
 #include "vcs/ai-worktree-isolation.h"
 #include "vcs/ai-project-file.h"
+#include "vcs/ai-project-run.h"
+#include "vcs/ai-project-worktree.h"
 #include "vcs/ai-forge.h"
 #include "vcs/ai-git-changes.h"
 #include "vcs/ai-issue-tracker.h"

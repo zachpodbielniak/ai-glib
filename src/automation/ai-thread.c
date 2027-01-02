@@ -32,7 +32,7 @@
 #include "core/ai-json-util.h"
 #include "model/ai-attachment.h"
 #include "vcs/ai-vcs-private.h"
-#include "vcs/ai-worktrees.h"
+#include "vcs/ai-project-worktree.h"
 
 #define INBOX_MAX      200
 #define TEXT_MAX       (512 * 1024)
@@ -1029,7 +1029,10 @@ open_worktrees(const gchar *directory)
  * from the current commit, and moves the record's directory to the same
  * place inside it. Uncommitted changes stay where they are. Where it goes
  * and how the branch is named are `worktrees.location` and
- * `worktrees.branch-prefix` in the configuration.
+ * `worktrees.branch-prefix` in the configuration. The project's own scripts
+ * prepare it, if the person approved them (ai_project_worktree_create());
+ * #AiThreadRecord:worktree-note says what is missing. Blocks until they have
+ * ended.
  *
  * Returns: %FALSE when there is no repository or git refuses
  */
@@ -1038,32 +1041,24 @@ ai_thread_create_worktree(AiThreadRecord *record, GError **error)
 {
 	g_autoptr(AiWorktrees)       trees = NULL;
 	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
-	g_autoptr(AiWorktree)        made = NULL;
+	g_autoptr(AiProjectWorktree) made = NULL;
 	g_autofree gchar            *directory = NULL;
-	g_autofree gchar            *prefix = NULL;
-	g_autofree gchar            *inside = NULL;
+	g_autofree gchar            *note = NULL;
+	AiWorktree                  *tree;
 
 	g_return_val_if_fail(AI_IS_THREAD_RECORD(record), FALSE);
 	g_object_get(record, "directory", &directory, NULL);
 	trees = open_worktrees(directory);
 	g_object_set(options, "session", ai_thread_record_get_id(record), NULL);
-	made = ai_worktrees_create(trees, options, NULL, error);
+	made = ai_project_worktree_create(trees, options, NULL, error);
 
 	if (made == NULL)
 		return FALSE;
 
-	prefix = ai_vcs_git_line(directory, NULL, NULL, "rev-parse", "--show-prefix", NULL);
-	inside = g_build_filename(ai_worktree_get_path(made), prefix != NULL ? prefix : "", NULL);
-
-	/* A directory nobody has committed does not exist over there. */
-	if (!g_file_test(inside, G_FILE_TEST_IS_DIR))
-	{
-		g_free(inside);
-		inside = g_strdup(ai_worktree_get_path(made));
-	}
-
-	g_object_set(record, "directory", inside, "worktree", ai_worktree_get_path(made),
-	             "branch", ai_worktree_get_branch(made), NULL);
+	tree = ai_project_worktree_get_worktree(made);
+	note = ai_project_worktree_dup_notice(made);
+	g_object_set(record, "directory", ai_project_worktree_get_directory(made), "worktree", ai_worktree_get_path(tree),
+	             "branch", ai_worktree_get_branch(tree), "worktree-note", note, NULL);
 	return TRUE;
 }
 

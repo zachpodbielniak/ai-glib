@@ -52,6 +52,7 @@ enum
 	TEXT_MODEL,
 	TEXT_PERMISSION,
 	TEXT_PERMISSION_NOTE,
+	TEXT_WORKTREE_NOTE,
 	TEXT_SESSION_ID,
 	TEXT_SCHEDULE_ID,
 	TEXT_WORK_SESSION_ID,
@@ -81,6 +82,7 @@ static const struct
 	{ "model", "model", "model", "The model" },
 	{ "permission", "permission", "permission-mode", "The permission mode" },
 	{ "permission-note", "permission_note", NULL, "Why a stricter mode is in force than the one asked for" },
+	{ "worktree-note", "worktree_note", NULL, "What is missing in its worktree, such as a script that waits for approval" },
 	{ "session-id", "session_id", "native-session-id", "The provider's own session" },
 	{ "schedule-id", "schedule", NULL, "The schedule that started it" },
 	{ "work-session-id", "work_session", NULL, "Its row in the dashboards' registry" },
@@ -1150,6 +1152,14 @@ ai_thread_record_dup_details(AiThreadRecord *self)
 	add_line(out, "Title", text_of(self, TEXT_TITLE), NULL);
 	add_line(out, "Directory", text_of(self, TEXT_DIRECTORY), NULL);
 	add_line(out, text_of(self, TEXT_WORKTREE) != NULL ? "Worktree" : "Branch", text_of(self, TEXT_BRANCH), NULL);
+	if (text_of(self, TEXT_WORKTREE_NOTE) != NULL)
+	{
+		g_auto(GStrv) lines = g_strsplit(text_of(self, TEXT_WORKTREE_NOTE), "\n", -1);
+		guint         i;
+
+		for (i = 0; lines[i] != NULL; i++)
+			add_line(out, i == 0 ? "Not ready" : "", lines[i], NULL);
+	}
 	add_line(out, "Provider", text_of(self, TEXT_PROVIDER) != NULL ? text_of(self, TEXT_PROVIDER) : "(saved default)",
 	         model);
 	add_line(out, "Permission", text_of(self, TEXT_PERMISSION), note);

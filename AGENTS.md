@@ -1268,6 +1268,10 @@ people's uncommitted files. `docs/vcs.org`; tests `tests/test-vcs-*.c`.
 - **A project script runs through `ai_project_file_spawn()` only**, which compares
   the hash of what was approved. The file can make permissions stricter, never
   looser. `/vcs/project-file/approval*`.
+- **A worktree somebody starts work in comes from `ai_project_worktree_create()`**, never
+  from `ai_worktrees_create()` alone: that is where the project's approved scripts run and
+  where a waiting or failed one is reported. A new caller shows its notice.
+  `/vcs/project-run/*`.
 - **Connector and server texts are never in an error.** A process is a pid and a
   start time, signalled through a pidfd.
 

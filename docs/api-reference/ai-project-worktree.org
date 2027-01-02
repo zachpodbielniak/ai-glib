@@ -1,0 +1,31 @@
+* AiProjectWorktree
+A new worktree the way the project wants it, and what became of the scripts that prepare it. See [[file:../vcs-project-file.org][The project file]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiProjectWorktree= | What =ai_project_worktree_create()= made |
+| =AiProjectRun= | What became of one script |
+| =AiProjectEvent= | =WORKTREE_CREATED=, =SETTLED= |
+| =AiProjectRunState= | =DONE=, =WAITING= for approval, =FAILED=, =TIMED_OUT=, =CANCELLED= |
+
+** AiProjectWorktree
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_project_worktree_create()= (=_async=) | =worktrees=, =options= | Makes the worktree, or one for each repository with =all-repositories=, and runs the approved scripts. Nothing is left behind on an error |
+| =ai_project_worktree_get_directory()= |  | where a session starts: the same place inside |
+| =ai_project_worktree_get_worktree()=, =_get_worktrees()= |  | the first, all |
+| =ai_project_worktree_get_runs()=, =_get_n_waiting()= |  | the scripts |
+| =ai_project_worktree_dup_notice()= |  | what the person has to be told; =NULL= for nothing |
+
+** AiProjectRun
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_project_run_event()= (=_async=) | =directory=, =event=, =timeout= | Runs the scripts marked for the event, each only if approved as it is now |
+| =ai_project_run_script()= (=_async=) | =file=, =script=, =timeout= | Runs one to its end, such as one that was approved a moment ago |
+| =ai_project_run_get_state()=, =_get_exit_status()=, =_get_output()=, =_get_is_truncated()= |  | what became of it |
+| =ai_project_run_get_file()=, =_get_script()= |  | what to approve it with |
+| =ai_project_run_dup_summary()= |  | a sentence about it |
+| =ai_project_runs_dup_notice()= | =runs= | a line for each that did not simply run |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

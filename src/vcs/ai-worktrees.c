@@ -456,6 +456,8 @@ struct _AiWorktreeOptions
 	gchar     *session;
 	gboolean   submodules;
 	gchar    **sparse;
+	gboolean   all_repositories;
+	gboolean   run_scripts;
 };
 /**
  * AiWorktreeOptions:
@@ -474,6 +476,8 @@ enum
 	OPTION_SESSION,
 	OPTION_SUBMODULES,
 	OPTION_SPARSE,
+	OPTION_ALL_REPOSITORIES,
+	OPTION_RUN_SCRIPTS,
 	N_OPTIONS
 };
 static GParamSpec *option_properties[N_OPTIONS];
@@ -492,6 +496,8 @@ ai_worktree_options_get_property(GObject *object, guint id, GValue *value, GPara
 		case OPTION_SESSION: g_value_set_string(value, self->session); break;
 		case OPTION_SUBMODULES: g_value_set_boolean(value, self->submodules); break;
 		case OPTION_SPARSE: g_value_set_boxed(value, self->sparse); break;
+		case OPTION_ALL_REPOSITORIES: g_value_set_boolean(value, self->all_repositories); break;
+		case OPTION_RUN_SCRIPTS: g_value_set_boolean(value, self->run_scripts); break;
 		default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 	}
 }
@@ -510,6 +516,8 @@ ai_worktree_options_set_property(GObject *object, guint id, const GValue *value,
 		case OPTION_SESSION: g_free(self->session); self->session = g_value_dup_string(value); break;
 		case OPTION_SUBMODULES: self->submodules = g_value_get_boolean(value); break;
 		case OPTION_SPARSE: g_strfreev(self->sparse); self->sparse = g_value_dup_boxed(value); break;
+		case OPTION_ALL_REPOSITORIES: self->all_repositories = g_value_get_boolean(value); break;
+		case OPTION_RUN_SCRIPTS: self->run_scripts = g_value_get_boolean(value); break;
 		default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec);
 	}
 }
@@ -582,13 +590,34 @@ ai_worktree_options_class_init(AiWorktreeOptionsClass *klass)
 	 * everything. Git turns on per-worktree configuration for this.
 	 */
 	option_properties[OPTION_SPARSE] = g_param_spec_boxed("sparse", "Sparse", "What to check out", G_TYPE_STRV, flags);
+	/**
+	 * AiWorktreeOptions:all-repositories:
+	 *
+	 * For ai_project_worktree_create(): a worktree of every repository of
+	 * the project (#AiRepositorySet) in one folder, on branches of the same
+	 * name, and not only of the one the directory is in.
+	 *
+	 * Since: 0.32.0
+	 */
+	option_properties[OPTION_ALL_REPOSITORIES] = g_param_spec_boolean("all-repositories", "All repositories",
+	                                                                  "Whether every repository gets one", FALSE, flags);
+	/**
+	 * AiWorktreeOptions:run-scripts:
+	 *
+	 * For ai_project_worktree_create(): whether to run the project's
+	 * approved scripts that prepare a new worktree.
+	 *
+	 * Since: 0.32.0
+	 */
+	option_properties[OPTION_RUN_SCRIPTS] = g_param_spec_boolean("run-scripts", "Run scripts",
+	                                                             "Whether to prepare it", TRUE, flags);
 	g_object_class_install_properties(object_class, N_OPTIONS, option_properties);
 }
 
 static void
 ai_worktree_options_init(AiWorktreeOptions *self)
 {
-	(void)self;
+	self->run_scripts = TRUE;
 }
 
 /**
@@ -602,8 +631,16 @@ ai_worktree_options_new(void)
 	return g_object_new(AI_TYPE_WORKTREE_OPTIONS, NULL);
 }
 
-static AiWorktreeOptions *
-options_copy(AiWorktreeOptions *from)
+/**
+ * ai_worktree_options_copy:
+ * @from: (nullable): options, or %NULL for the defaults
+ *
+ * Returns: (transfer full): a copy
+ *
+ * Since: 0.32.0
+ */
+AiWorktreeOptions *
+ai_worktree_options_copy(AiWorktreeOptions *from)
 {
 	AiWorktreeOptions *self = ai_worktree_options_new();
 
@@ -616,6 +653,8 @@ options_copy(AiWorktreeOptions *from)
 		self->session = g_strdup(from->session);
 		self->submodules = from->submodules;
 		self->sparse = g_strdupv(from->sparse);
+		self->all_repositories = from->all_repositories;
+		self->run_scripts = from->run_scripts;
 	}
 	return self;
 }
@@ -1223,7 +1262,9 @@ create(AiWorktrees *self, AiWorktreeOptions *options, GCancellable *cancellable,
  * @error: return location for an error
  *
  * Makes a worktree on a branch of its own, at a commit: what is not
- * committed stays where it is. On an error nothing is left behind. Blocks.
+ * committed stays where it is. On an error nothing is left behind. This is
+ * the bare worktree: to start work in one, call
+ * ai_project_worktree_create(), which also prepares it. Blocks.
  *
  * Returns: (transfer full) (nullable): the worktree
  */
@@ -1234,7 +1275,7 @@ ai_worktrees_create(AiWorktrees *self, AiWorktreeOptions *options, GCancellable 
 
 	g_return_val_if_fail(AI_IS_WORKTREES(self), NULL);
 	g_return_val_if_fail(options == NULL || AI_IS_WORKTREE_OPTIONS(options), NULL);
-	copy = options_copy(options);
+	copy = ai_worktree_options_copy(options);
 	return create(self, copy, cancellable, error);
 }
 
@@ -1989,7 +2030,7 @@ ai_worktrees_create_async(AiWorktrees *self, AiWorktreeOptions *options, GCancel
 	g_return_if_fail(AI_IS_WORKTREES(self));
 	g_return_if_fail(options == NULL || AI_IS_WORKTREE_OPTIONS(options));
 	job = g_new0(WorktreeJob, 1);
-	job->options = options_copy(options);
+	job->options = ai_worktree_options_copy(options);
 	ai_vcs_run_async(self, ai_worktrees_create_async, do_create, job, worktree_job_free, g_object_unref, cancellable,
 	                 callback, user_data);
 }
