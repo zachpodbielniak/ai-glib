@@ -6,7 +6,7 @@ release may change the API.
 
 * 0.33.0 - 2027-01-02
 
-A conversation with any provider can now ask, be gone back on, be kept and found again, and go on without a window.  ai-tui and ai-gui are new programs on top of that, with the same sessions, keys and actions in both.  Nothing of it has run against a real provider account, forge or tracker: =docs/specs/t3-parity/outcome.org= says what was tested how, and what to try by hand.  Public classes and interfaces keep their sizes, and enumerations grew at their ends only; rebuild anyway, since =AI_STYLE_N_TAGS= and =AI_TOOL_FEATURE_*= are compiled into programs.
+A conversation with any provider can now ask, be gone back on, be kept and found again, and go on without a window.  ai-tui and ai-gui are rewritten on top of that, with the same sessions, keys and actions in both.  Nothing of it has run against a real provider account, forge or tracker: =docs/specs/t3-parity/outcome.org= says what was tested how, and what to try by hand.  Public classes and interfaces keep their sizes, and enumerations grew at their ends only; rebuild anyway, since =AI_STYLE_N_TAGS= and =AI_TOOL_FEATURE_*= are compiled into programs.
 
 ** Check when upgrading
 *** If you use ai-tui or ai-gui
