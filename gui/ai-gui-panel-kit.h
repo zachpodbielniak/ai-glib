@@ -236,6 +236,10 @@ ai_gui_kit_select(AiGuiKit *self, const gchar *id);
 guint
 ai_gui_kit_get_n_rows(AiGuiKit *self);
 
+/* The row at @index of what the filter lets through, borrowed. */
+AiGuiRow *
+ai_gui_kit_get_row(AiGuiKit *self, guint index);
+
 /* The buttons, when what they can do changed without a new row. */
 void
 ai_gui_kit_update_acts(AiGuiKit *self);
@@ -254,6 +258,11 @@ ai_gui_kit_run_act(AiGuiKit *self, const gchar *key);
 void
 ai_gui_kit_load(AiGuiKit *self, AiGuiWorkFunc work, gpointer input, GDestroyNotify input_free,
                 AiGuiDoneFunc done, GDestroyNotify result_free);
+
+/* The same for what belongs to one row: it does not stop the rows. */
+void
+ai_gui_kit_load_detail(AiGuiKit *self, AiGuiWorkFunc work, gpointer input, GDestroyNotify input_free,
+                       AiGuiDoneFunc done, GDestroyNotify result_free);
 
 /* A change, or a slow look that must not be dropped by a refresh.  @doing
  * is shown with a button that cancels ("Pushing main to origin/main").
@@ -303,6 +312,9 @@ ai_gui_kit_write(AiGuiKit *self, const gchar *title, const gchar *hint, const gc
 GtkWidget *
 ai_gui_card_page(void);
 
+GtkWidget *
+ai_gui_card_heading(const gchar *title);
+
 /* @title may be NULL. */
 GtkWidget *
 ai_gui_card_new(GtkWidget *page, const gchar *title);
@@ -350,6 +362,10 @@ ai_gui_kit_copy(AiGuiKit *self, const gchar *text);
 void
 ai_gui_kit_open_uri(AiGuiKit *self, const gchar *uri);
 
+/* The servers of the conversation: what scripts and terminals started. */
+AiDevServers *
+ai_gui_kit_dev_servers(AiGuiKit *self);
+
 /* ---- An argument for a panel that is open ---- */
 
 typedef void (*AiGuiGoFunc)(AiGuiKit *kit, const gchar *argument);
@@ -381,6 +397,10 @@ ai_gui_row_list_new(GtkSelectionModel *model);
 /* The page's background and text, as the theme has them. */
 void
 ai_gui_page_colour(GdkRGBA *out);
+
+/* For a mark, a cursor, the only series of a chart. */
+void
+ai_gui_accent_colour(GdkRGBA *out);
 
 guint
 ai_gui_rgb(const GdkRGBA *colour);

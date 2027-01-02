@@ -255,8 +255,7 @@ why_comments(AiGuiKit *kit, AiGuiRow *row)
 {
 	Diff *self = ai_gui_kit_state(kit);
 
-	return self->review == NULL || ai_review_get_n_comments(self->review) == 0
-		? g_strdup(_("there are no comments yet; c writes one")) : NULL;
+	return self->review == NULL || ai_review_get_n_comments(self->review) == 0 ? g_strdup("") : NULL;
 }
 
 /* The comments as one prompt, in the composer: the person sends it. */

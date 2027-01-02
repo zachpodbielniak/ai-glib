@@ -26,6 +26,11 @@ ai_gui_panels_register(AiGuiWindow *window);
 gboolean
 ai_gui_panel_go(AiGuiWindow *window, const gchar *id, const gchar *argument);
 
+/* The MCP servers of a conversation, or NULL.  The session's getter when it
+ * was linked in, else what is on it as "ai-mcp-tools". */
+AiMcpTools *
+ai_gui_panels_get_mcp(AiGuiSession *session);
+
 extern const AiGuiPanelClass ai_gui_panel_diff;
 extern const AiGuiPanelClass ai_gui_panel_files;
 extern const AiGuiPanelClass ai_gui_panel_changes;

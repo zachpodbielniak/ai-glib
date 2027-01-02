@@ -172,9 +172,9 @@ struct _AiGuiKit
 	GPtrArray       *key_help;     /* KeyHelp */
 
 	GCancellable    *life;         /* until the panel is gone */
-	GCancellable    *loading;      /* the newest load */
+	GCancellable    *loads[2];     /* the newest of the rows, and of the details */
 	GCancellable    *acting;       /* the change that runs */
-	guint            load_serial;
+	guint            load_serials[2];
 	guint            act_serial;
 
 	GtkWidget       *root;
@@ -318,6 +318,7 @@ typedef struct
 	GWeakRef        kit;
 	GWeakRef        window;
 	gboolean        act;
+	guint           channel;     /* of a load */
 	guint           serial;
 	gchar          *doing;
 	GCancellable   *cancellable;
@@ -368,14 +369,14 @@ on_job(GObject *source, GAsyncResult *result, gpointer user_data)
 	gboolean wanted;
 
 	wanted = self != NULL && !g_cancellable_is_cancelled(self->life) &&
-		(job->act ? job->serial == self->act_serial : job->serial == self->load_serial);
+		(job->act ? job->serial == self->act_serial : job->serial == self->load_serials[job->channel]);
 	if (wanted)
 	{
-		g_clear_object(job->act ? &self->acting : &self->loading);
+		g_clear_object(job->act ? &self->acting : &self->loads[job->channel]);
 		if (job->act)
 			gtk_widget_set_visible(self->doing, FALSE);
 		else
-			gtk_widget_set_visible(self->spinner, FALSE);
+			gtk_widget_set_visible(self->spinner, self->loads[0] != NULL || self->loads[1] != NULL);
 		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 		{
 			if (job->act)
@@ -401,16 +402,17 @@ on_job(GObject *source, GAsyncResult *result, gpointer user_data)
 }
 
 static void
-job_start(AiGuiKit *self, gboolean act, const gchar *doing, guint serial, AiGuiWorkFunc work, gpointer input,
+job_start(AiGuiKit *self, gboolean act, guint channel, const gchar *doing, guint serial, AiGuiWorkFunc work, gpointer input,
           GDestroyNotify input_free, AiGuiDoneFunc done, GDestroyNotify result_free)
 {
-	GCancellable *cancellable = act ? self->acting : self->loading;
+	GCancellable *cancellable = act ? self->acting : self->loads[channel];
 	Job *job = g_new0(Job, 1);
 	g_autoptr(GTask) task = NULL;
 
 	g_weak_ref_init(&job->kit, self);
 	g_weak_ref_init(&job->window, self->window);
 	job->act = act;
+	job->channel = channel;
 	job->serial = serial;
 	job->doing = g_strdup(doing);
 	job->cancellable = g_object_ref(cancellable);
@@ -426,16 +428,30 @@ job_start(AiGuiKit *self, gboolean act, const gchar *doing, guint serial, AiGuiW
 	g_task_run_in_thread(task, job_run);
 }
 
+static void
+load(AiGuiKit *self, guint channel, AiGuiWorkFunc work, gpointer input, GDestroyNotify input_free,
+     AiGuiDoneFunc done, GDestroyNotify result_free)
+{
+	if (self->loads[channel] != NULL)
+		g_cancellable_cancel(self->loads[channel]);
+	g_clear_object(&self->loads[channel]);
+	self->loads[channel] = g_cancellable_new();
+	gtk_widget_set_visible(self->spinner, TRUE);
+	job_start(self, FALSE, channel, NULL, ++self->load_serials[channel], work, input, input_free, done, result_free);
+}
+
 void
 ai_gui_kit_load(AiGuiKit *self, AiGuiWorkFunc work, gpointer input, GDestroyNotify input_free,
                 AiGuiDoneFunc done, GDestroyNotify result_free)
 {
-	if (self->loading != NULL)
-		g_cancellable_cancel(self->loading);
-	g_clear_object(&self->loading);
-	self->loading = g_cancellable_new();
-	gtk_widget_set_visible(self->spinner, TRUE);
-	job_start(self, FALSE, NULL, ++self->load_serial, work, input, input_free, done, result_free);
+	load(self, 0, work, input, input_free, done, result_free);
+}
+
+void
+ai_gui_kit_load_detail(AiGuiKit *self, AiGuiWorkFunc work, gpointer input, GDestroyNotify input_free,
+                       AiGuiDoneFunc done, GDestroyNotify result_free)
+{
+	load(self, 1, work, input, input_free, done, result_free);
 }
 
 gboolean
@@ -460,7 +476,7 @@ ai_gui_kit_act(AiGuiKit *self, const gchar *doing, AiGuiWorkFunc work, gpointer 
 	self->acting = g_cancellable_new();
 	gtk_label_set_text(GTK_LABEL(self->doing_text), line);
 	gtk_widget_set_visible(self->doing, TRUE);
-	job_start(self, TRUE, line, ++self->act_serial, work, input, input_free, done, result_free);
+	job_start(self, TRUE, 0, line, ++self->act_serial, work, input, input_free, done, result_free);
 	ai_gui_kit_update_acts(self);
 	return TRUE;
 }
@@ -647,6 +663,14 @@ guint
 ai_gui_kit_get_n_rows(AiGuiKit *self)
 {
 	return g_list_model_get_n_items(G_LIST_MODEL(self->shown));
+}
+
+AiGuiRow *
+ai_gui_kit_get_row(AiGuiKit *self, guint index)
+{
+	g_autoptr(AiGuiRow) row = g_list_model_get_item(G_LIST_MODEL(self->shown), index);
+
+	return row;   /* the list keeps it */
 }
 
 static gint
@@ -2013,6 +2037,27 @@ ai_gui_page_colour(GdkRGBA *out)
 	out->alpha = 1.0f;
 }
 
+void
+ai_gui_accent_colour(GdkRGBA *out)
+{
+	const AiTheme *theme = ai_theme_find(ai_gui_style_get_theme(), NULL);
+
+	if (theme != NULL && !ai_theme_is_native(theme))
+	{
+		out->red = (gfloat)((theme->accent >> 16) & 255) / 255.0f;
+		out->green = (gfloat)((theme->accent >> 8) & 255) / 255.0f;
+		out->blue = (gfloat)(theme->accent & 255) / 255.0f;
+		out->alpha = 1.0f;
+	}
+	else
+	{
+		AdwStyleManager *manager = adw_style_manager_get_default();
+
+		adw_accent_color_to_standalone_rgba(adw_style_manager_get_accent_color(manager),
+		                                    adw_style_manager_get_dark(manager), out);
+	}
+}
+
 guint
 ai_gui_rgb(const GdkRGBA *colour)
 {
@@ -2102,14 +2147,18 @@ static void
 ai_gui_kit_dispose(GObject *object)
 {
 	AiGuiKit *self = AI_GUI_KIT(object);
+	guint i;
 
 	g_cancellable_cancel(self->life);
 	if (self->question != NULL)
 		question_end(self, NULL);
 	/* A look is pointless now; a change is not stopped half way. */
-	if (self->loading != NULL)
-		g_cancellable_cancel(self->loading);
-	g_clear_object(&self->loading);
+	for (i = 0; i < G_N_ELEMENTS(self->loads); i++)
+	{
+		if (self->loads[i] != NULL)
+			g_cancellable_cancel(self->loads[i]);
+		g_clear_object(&self->loads[i]);
+	}
 	g_clear_object(&self->acting);
 	drop_source(&self->tick);
 	drop_source(&self->relayout);
@@ -2346,17 +2395,21 @@ ai_gui_card_page(void)
 }
 
 GtkWidget *
+ai_gui_card_heading(const gchar *title)
+{
+	GtkWidget *label = row_label("ai-card-title");
+
+	gtk_label_set_text(GTK_LABEL(label), title);
+	return label;
+}
+
+GtkWidget *
 ai_gui_card_new(GtkWidget *page, const gchar *title)
 {
 	GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
 	if (title != NULL)
-	{
-		GtkWidget *label = row_label("ai-card-title");
-
-		gtk_label_set_text(GTK_LABEL(label), title);
-		gtk_box_append(GTK_BOX(page), label);
-	}
+		gtk_box_append(GTK_BOX(page), ai_gui_card_heading(title));
 	gtk_widget_add_css_class(card, "card");
 	gtk_widget_add_css_class(card, "ai-card");
 	gtk_box_append(GTK_BOX(page), card);
@@ -2518,4 +2571,20 @@ ai_gui_kit_open_uri(AiGuiKit *self, const gchar *uri)
 	}
 	launcher = gtk_uri_launcher_new(uri);
 	gtk_uri_launcher_launch(launcher, GTK_IS_WINDOW(root) ? GTK_WINDOW(root) : NULL, NULL, NULL, NULL);
+}
+
+AiDevServers *
+ai_gui_kit_dev_servers(AiGuiKit *self)
+{
+	AiDevServers *servers;
+
+	if (self->session == NULL || ai_gui_kit_session_id(self) == NULL)
+		return NULL;
+	servers = g_object_get_data(G_OBJECT(self->session), "ai-dev-servers");
+	if (servers == NULL)
+	{
+		servers = ai_dev_servers_new(ai_gui_kit_session_id(self));
+		g_object_set_data_full(G_OBJECT(self->session), "ai-dev-servers", servers, g_object_unref);
+	}
+	return servers;
 }

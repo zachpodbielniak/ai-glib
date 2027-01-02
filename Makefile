@@ -466,6 +466,23 @@ GUI_OBJECTS = $(patsubst $(GUIDIR)/%.c,$(OBJDIR)/gui/%.o,$(GUI_SOURCES))
 GUI_DEPS    = $(GUI_OBJECTS:.o=.d)
 GUI_BINARY  = $(OUTDIR)/bin/ai-gui
 
+# VTE for GTK 4 (a terminal panel) and GtkSourceView 5 (the editor's
+# colours).  Optional each: without one the panel says what is missing, or
+# edits in a plain text view.  HAVE_VTE=0 and HAVE_GTKSOURCE=0 build
+# without them even where they are installed.
+HAVE_VTE ?= $(shell $(PKG_CONFIG) --exists vte-2.91-gtk4 && echo 1 || echo 0)
+HAVE_GTKSOURCE ?= $(shell $(PKG_CONFIG) --exists gtksourceview-5 && echo 1 || echo 0)
+ifeq ($(HAVE_GTK),1)
+ifeq ($(HAVE_VTE),1)
+GTK_CFLAGS += $(shell $(PKG_CONFIG) --cflags vte-2.91-gtk4) -DAI_HAVE_VTE
+GTK_LIBS   += $(shell $(PKG_CONFIG) --libs vte-2.91-gtk4)
+endif
+ifeq ($(HAVE_GTKSOURCE),1)
+GTK_CFLAGS += $(shell $(PKG_CONFIG) --cflags gtksourceview-5) -DAI_HAVE_GTKSOURCE
+GTK_LIBS   += $(shell $(PKG_CONFIG) --libs gtksourceview-5)
+endif
+endif
+
 # The GTK-free half of gui/: the session model, its store and the
 # helpers. tests/test-ai-gui-session.c links these directly, which is
 # only possible because none of them includes a toolkit header -- and is

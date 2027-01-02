@@ -26,6 +26,12 @@ ai_gui_plain_line(const gchar *text);
 gchar *
 ai_gui_plain_text(const gchar *text);
 
+/* Output of a program as plain text: escape sequences go, a carriage return
+ * begins the line again.  @rest keeps a character that was cut in two; it
+ * starts empty and goes in front of the next piece. */
+gchar *
+ai_gui_output_text(const gchar *data, gsize length, GByteArray *rest);
+
 /* ---- Numbers ---- */
 
 /* "1.2M", "340k", "12"; -1 is "unknown". */

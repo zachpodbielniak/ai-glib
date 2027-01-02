@@ -331,7 +331,7 @@ draw_row(AiGuiDiffView *self, GtkSnapshot *snapshot, gint index, gdouble y, gint
 	{
 		gboolean first = row->row == 0;
 
-		colour_for(self, AI_STYLE_LINK, &colour);
+		ai_gui_accent_colour(&colour);
 		fill(snapshot, colour, 0.13, EDGE * 2, y, width - EDGE * 3, self->row_height);
 		fill(snapshot, colour, 0.9, EDGE * 2, y, 3, self->row_height);
 		if (first)
@@ -398,7 +398,7 @@ draw_row(AiGuiDiffView *self, GtkSnapshot *snapshot, gint index, gdouble y, gint
 		}
 		else if (row->kind == AI_GUI_DIFF_HUNK)
 		{
-			colour_for(self, AI_STYLE_LINK, &colour);
+			ai_gui_accent_colour(&colour);
 			fill(snapshot, colour, 0.07, 0, y, width, self->row_height);
 		}
 	}
@@ -424,7 +424,7 @@ ai_gui_diff_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
 	gtk_snapshot_push_clip(snapshot, &area);
 	first = (gint)(top / self->row_height);
 	ai_gui_diff_view_get_range(self, &from, &to);
-	colour_for(self, AI_STYLE_LINK, &mark);
+	ai_gui_accent_colour(&mark);
 	for (i = first; i < count && i * self->row_height - top < height; i++)
 	{
 		gdouble y = i * self->row_height - top;

@@ -12,6 +12,26 @@
 /* This table is the registration: a panel is one line here. */
 static const AiGuiPanelClass * const PANELS[] = {
 	&ai_gui_panel_diff,
+	&ai_gui_panel_files,
+	&ai_gui_panel_changes,
+	&ai_gui_panel_pr,
+	&ai_gui_panel_issues,
+	&ai_gui_panel_checkpoints,
+	&ai_gui_panel_worktrees,
+	&ai_gui_panel_agents,
+	&ai_gui_panel_agent,
+	&ai_gui_panel_fanout,
+	&ai_gui_panel_terminal,
+	&ai_gui_panel_scripts,
+	&ai_gui_panel_devservers,
+	&ai_gui_panel_context,
+	&ai_gui_panel_usage,
+	&ai_gui_panel_loops,
+	&ai_gui_panel_schedules,
+	&ai_gui_panel_threads,
+	&ai_gui_panel_mcp,
+	&ai_gui_panel_approvals,
+	&ai_gui_panel_providers,
 	NULL
 };
 
@@ -57,6 +77,18 @@ static const struct
 	{ "schedules",        "schedules",   NULL },
 	{ "mcp-servers",      "mcp",         NULL }
 };
+
+/* gui/ai-gui-session.c gains it on another branch: weak until then. */
+AiMcpTools *
+ai_gui_session_get_mcp(AiGuiSession *self) __attribute__((weak));
+
+AiMcpTools *
+ai_gui_panels_get_mcp(AiGuiSession *session)
+{
+	AiMcpTools *tools = ai_gui_session_get_mcp != NULL ? ai_gui_session_get_mcp(session) : NULL;
+
+	return tools != NULL ? tools : g_object_get_data(G_OBJECT(session), "ai-mcp-tools");
+}
 
 static const gchar PANELS_CSS[] =
 	".ai-panel { background: transparent; }\n"
@@ -116,7 +148,17 @@ static const gchar PANELS_CSS[] =
 	".ai-big { font-size: 1.5em; font-weight: bold; font-feature-settings: \"tnum\"; }\n"
 	".ai-editor { font-family: monospace; font-size: 0.95em; }\n"
 	".ai-segment { margin: 0 12px 8px 12px; }\n"
-	".ai-segment button { padding: 3px 10px; min-height: 24px; font-size: 0.9em; }\n"
+	".ai-segment toggle { padding: 3px 7px; min-height: 22px; font-size: 0.88em; }\n"
+	".ai-diff { font-size: 0.92em; }\n"
+	".ai-clear, .ai-clear text { background: transparent; }\n"
+	".ai-column-marked { outline: 2px solid alpha(@accent_bg_color, 0.55); outline-offset: -2px; }\n"
+	".ai-tile { border-radius: 12px; padding: 10px 14px; }\n"
+	".ai-chart { padding: 12px; }\n"
+	".ai-limit trough { min-height: 6px; border-radius: 3px; background: alpha(currentColor, 0.10); }\n"
+	".ai-limit progress { min-height: 6px; border-radius: 3px; background: @accent_bg_color; }\n"
+	".ai-limit-warn progress { background: @warning_color; }\n"
+	".ai-limit-bad progress { background: @error_color; }\n"
+	".ai-table { font-size: 0.95em; }\n"
 	".ai-terminal { padding: 6px 2px 2px 8px; }\n"
 	".ai-column { border-radius: 12px; }\n";
 

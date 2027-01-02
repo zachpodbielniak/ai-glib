@@ -83,6 +83,98 @@ ai_gui_plain_text(const gchar *text)
 	return plain(text, TRUE);
 }
 
+/* How many bytes at @p are one escape sequence; 0 when it is cut off. */
+static gsize
+escape_length(const gchar *p, gsize left)
+{
+	gsize i;
+
+	if (left < 2)
+		return 0;
+	if (p[1] == '[')
+	{
+		for (i = 2; i < left; i++)
+			if ((guchar)p[i] >= 0x40 && (guchar)p[i] <= 0x7e)
+				return i + 1;
+		return left > 128 ? 2 : 0;
+	}
+	if (p[1] == ']' || p[1] == 'P' || p[1] == '_' || p[1] == '^')
+	{
+		/* A title or a link: up to BEL or ESC \\. */
+		for (i = 2; i < left; i++)
+		{
+			if (p[i] == '\a')
+				return i + 1;
+			if (p[i] == '\033' && i + 1 < left)
+				return i + 2;
+		}
+		return left > 4096 ? 2 : 0;
+	}
+	if (p[1] == '(' || p[1] == ')')
+		return left >= 3 ? 3 : 0;
+	return 2;
+}
+
+gchar *
+ai_gui_output_text(const gchar *data, gsize length, GByteArray *rest)
+{
+	g_autoptr(GString) out = g_string_new(NULL);
+	g_autofree gchar *joined = NULL;
+	const gchar *p, *end;
+	gsize all = rest->len + length;
+
+	joined = g_malloc(all + 1);
+	if (rest->len > 0)
+		memcpy(joined, rest->data, rest->len);
+	if (length > 0)
+		memcpy(joined + rest->len, data, length);
+	joined[all] = '\0';
+	g_byte_array_set_size(rest, 0);
+	end = joined + all;
+	for (p = joined; p < end; )
+	{
+		gunichar c;
+
+		if (*p == '\033')
+		{
+			gsize skip = escape_length(p, (gsize)(end - p));
+
+			if (skip == 0)
+				break;
+			p += skip;
+			continue;
+		}
+		if (*p == '\r')
+		{
+			/* A progress line that draws itself again keeps its last look. */
+			if (p + 1 == end)
+				break;
+			if (p[1] != '\n')
+			{
+				gchar *line = strrchr(out->str, '\n');
+
+				g_string_truncate(out, line != NULL ? (gsize)(line - out->str) + 1 : 0);
+			}
+			p++;
+			continue;
+		}
+		c = g_utf8_get_char_validated(p, end - p);
+		if (c == (gunichar)-2)
+			break;
+		if (c == (gunichar)-1)
+		{
+			g_string_append_unichar(out, 0xfffd);
+			p++;
+			continue;
+		}
+		if (c == '\n' || c == '\t' || (c >= 32 && c != 127 && !is_hidden_mark(c)))
+			g_string_append_unichar(out, c);
+		p += MAX(g_utf8_next_char(p) - p, 1);
+	}
+	g_byte_array_append(rest, (const guint8 *)p, (guint)(end - p));
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
 /* ================================================================
  * Numbers
  * ================================================================ */
