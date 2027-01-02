@@ -187,13 +187,39 @@ side_free(gpointer data)
 	g_free(self);
 }
 
+/* "Try again", and "Stop", of a row in here. */
 static void
-on_side_notice(
-	GtkWidget   *chat,
-	const gchar *text,
-	gpointer     user_data
+on_side_action(
+	AiGuiChatView *chat,
+	const gchar   *line,
+	gpointer       user_data
 ){
-	/* The chat view tells the window itself. */
+	SideChat *self = user_data;
+	AiTranscript *transcript;
+	guint i;
+
+	if (self->branch == NULL)
+		return;
+	if (g_strcmp0(line, "stop") == 0)
+	{
+		ai_conversation_cancel(self->branch);
+		return;
+	}
+	if (g_strcmp0(line, "retry") != 0)
+		return;
+	transcript = ai_conversation_get_transcript(self->branch);
+	for (i = ai_transcript_get_n_blocks(transcript); i > 0; i--)
+	{
+		AiViewBlock *block = ai_transcript_get_block(transcript, i - 1);
+
+		if (AI_IS_VIEW_TURN_BLOCK(block))
+		{
+			g_autofree gchar *text = g_strdup(ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)));
+
+			side_ask(self, text);
+			return;
+		}
+	}
 }
 
 static GtkWidget *
@@ -211,7 +237,7 @@ side_create(
 	g_set_weak_pointer(&self->window, window);
 	self->chat = ai_gui_chat_view_new();
 	gtk_widget_set_vexpand(self->chat, TRUE);
-	g_signal_connect(self->chat, "notice", G_CALLBACK(on_side_notice), self);
+	g_signal_connect(self->chat, "action", G_CALLBACK(on_side_action), self);
 	gtk_box_append(GTK_BOX(self->box), self->chat);
 
 	self->back = gtk_button_new_with_label("Bring back");

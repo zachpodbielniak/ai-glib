@@ -41,6 +41,7 @@ typedef struct
 	gchar       *origin;
 	gchar       *insert;       /* what takes the place of the word */
 	gchar       *thread;       /* a conversation: attached, not inserted */
+	guint        start;        /* of the word, as its source counts it */
 	gboolean     is_directory;
 } Completion;
 
@@ -1360,7 +1361,7 @@ composer_accept_completion(
 	insert = item->is_directory ? g_strdup(item->insert) : g_strdup_printf("%s ", item->insert);
 	again = item->is_directory;
 	thread = g_strdup(item->thread);
-	composer_replace_bytes(self, text, self->completion_start,
+	composer_replace_bytes(self, text, item->start,
 		MIN(self->completion_end, (guint)strlen(text)), insert);
 	composer_hide_completion(self);
 	if (thread != NULL && composer_may_attach(self))
@@ -1496,6 +1497,7 @@ completion_add(
 	item->label = g_strdup(label);
 	item->detail = g_strdup(detail);
 	item->insert = g_strdup(insert);
+	item->start = self->completion_start;
 	g_ptr_array_add(self->completions, item);
 	return item;
 }

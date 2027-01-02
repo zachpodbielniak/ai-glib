@@ -21,6 +21,22 @@
 #define LONGEST_US (10 * 60 * G_USEC_PER_SEC)
 
 static gchar *voice_input;        /* the microphone that was chosen */
+static gchar *voice_output;
+
+void
+ai_gui_voice_set_devices(
+	const gchar *input,
+	const gchar *output
+){
+	g_set_str(&voice_input, input);
+	g_set_str(&voice_output, output);
+}
+
+const gchar *
+ai_gui_voice_get_input(void)
+{
+	return voice_input;
+}
 
 /* ================================================================
  * What is configured
@@ -822,6 +838,8 @@ ai_gui_voice_read(
 	self->voice = AI_SPEECH_SYNTHESIZER(ai_http_synthesizer_new(url));
 	self->transport = AI_AUDIO_TRANSPORT(ai_local_audio_transport_new());
 	g_object_set(self->transport, "input", SILENT_INPUT, NULL);
+	if (voice_output != NULL)
+		g_object_set(self->transport, "output", voice_output, NULL);
 	g_set_weak_pointer(&self->window, GTK_WIDGET(window));
 	g_signal_connect(self->voice, "audio", G_CALLBACK(on_voice_audio), self);
 	reading = self;

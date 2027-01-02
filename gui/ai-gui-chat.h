@@ -40,7 +40,9 @@ AiGuiSession *
 ai_gui_chat_view_get_session(AiGuiChatView *self);
 
 /* Shows a transcript without a session: an agent's, a side question's.
- * @directory is what paths are relative to. */
+ * @directory is what paths are relative to.  The window's actions are for
+ * its own conversation, so here a block can be copied, and what else a row
+ * offers ("retry") comes as ::action (line). */
 void
 ai_gui_chat_view_set_transcript(
 	AiGuiChatView *self,

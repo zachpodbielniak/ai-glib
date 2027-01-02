@@ -19,6 +19,8 @@
 
 #ifdef AI_TEST_GTK
 #include "core/ai-interaction-private.h"
+#include "mcp/ai-mcp-app-private.h"
+#include "test-server.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -37,6 +39,7 @@
 #include "ai-gui-queue.h"
 #include "ai-gui-style.h"
 #include "ai-gui-toolcard.h"
+#include "ai-gui-voice.h"
 #include "ai-gui-waiting.h"
 
 void
@@ -885,6 +888,197 @@ test_secret(Fixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(draft, "please"));
 }
 
+/* ---- what is offered while typing ---- */
+
+static void
+picture_of(GtkWidget *native, const gchar *name)
+{
+	const gchar *directory = g_getenv("AI_GUI_DEMONSTRATE");
+	g_autoptr(GdkPaintable) paintable = gtk_widget_paintable_new(native);
+	g_autoptr(GskRenderNode) node = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	g_autofree gchar *path = NULL;
+	GtkSnapshot *snapshot = gtk_snapshot_new();
+
+	gdk_paintable_snapshot(paintable, GDK_SNAPSHOT(snapshot), gtk_widget_get_width(native), gtk_widget_get_height(native));
+	node = gtk_snapshot_free_to_node(snapshot);
+	if (directory == NULL || node == NULL)
+		return;
+	texture = gsk_renderer_render_texture(gtk_native_get_renderer(GTK_NATIVE(native)), node, NULL);
+	path = g_strdup_printf("%s/%s.png", directory, name);
+	g_assert_true(gdk_texture_save_to_png(texture, path));
+}
+
+static void
+type_text(Fixture *f, const gchar *text)
+{
+	GtkWidget *view = find(GTK_WIDGET(f->composer), GTK_TYPE_TEXT_VIEW);
+
+	gtk_text_buffer_insert_at_cursor(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), text, -1);
+}
+
+static void
+test_completion(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *draft = NULL;
+	GtkWidget *list;
+	GtkListBoxRow *row;
+
+	g_assert_true(g_file_set_contents("release-notes.org", "x", -1, NULL));
+	g_mkdir("resources", 0700);
+	type_text(f, "see @re");
+	spin(200);
+	list = find(GTK_WIDGET(f->composer), GTK_TYPE_LIST_BOX);
+	g_assert_nonnull(list);
+	UNTIL(label_has(list, "release-notes.org"));
+	picture_of(gtk_widget_get_ancestor(list, GTK_TYPE_POPOVER), "completion");
+	for (row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 0); row != NULL;
+	     row = GTK_LIST_BOX_ROW(gtk_widget_get_next_sibling(GTK_WIDGET(row))))
+		if (label_has(GTK_WIDGET(row), "release-notes.org"))
+			break;
+	g_assert_nonnull(row);
+	g_signal_emit_by_name(list, "row-activated", row);
+	draft = ai_gui_composer_get_text(f->composer);
+	g_assert_cmpstr(draft, ==, "see @release-notes.org ");
+	ai_gui_composer_set_text(f->composer, "");
+}
+
+/* ---- speaking and hearing, with GStreamer's own test sound ---- */
+
+static void
+test_voice(Fixture *f, gconstpointer data)
+{
+	AiActions *actions = ai_gui_window_get_actions(AI_GUI_WINDOW(f->window));
+	AiGuiDictation *dictation = AI_GUI_DICTATION(ai_gui_composer_get_dictation(f->composer));
+	g_autofree gchar *draft = NULL;
+
+	g_assert_true(ai_gui_voice_can_listen());
+	ai_gui_voice_set_devices("audiotestsrc is-live=true volume=0.5", "fakesink sync=false");
+	ai_actions_run(actions, "dictate");
+	spin(700);
+	g_assert_true(ai_gui_dictation_is_recording(dictation));
+	g_assert_nonnull(button(f->window, "Cancel"));
+	picture(f->window, "recording");
+	ai_actions_run(actions, "dictate");
+	UNTIL(!ai_gui_dictation_is_recording(dictation));
+	draft = ai_gui_composer_get_text(f->composer);
+	g_assert_cmpstr(draft, ==, "hello from the microphone ");
+
+	/* given up: nothing is written down */
+	ai_gui_composer_set_text(f->composer, "");
+	ai_actions_run(actions, "dictate");
+	spin(300);
+	g_assert_true(ai_gui_composer_quit(f->composer));
+	spin(300);
+	g_free(draft);
+	draft = ai_gui_composer_get_text(f->composer);
+	g_assert_cmpstr(draft, ==, "");
+
+	add(f, prose("One sentence. And `another`."), 0, 0);
+	spin(100);
+	ai_actions_run(actions, "read-aloud");
+	g_assert_true(ai_gui_voice_is_reading());
+	UNTIL(!ai_gui_voice_is_reading());
+	ai_actions_run(actions, "read-aloud");
+	ai_actions_run(actions, "read-aloud");
+	g_assert_false(ai_gui_voice_is_reading());
+	spin(300);
+}
+
+/* ---- a side question ---- */
+
+static void
+test_aside(Fixture *f, gconstpointer data)
+{
+	AiActions *actions = ai_gui_window_get_actions(AI_GUI_WINDOW(f->window));
+	guint before;
+
+	fill_demo(f);
+	before = ai_transcript_get_n_blocks(f->transcript);
+	g_assert_true(ai_actions_run(actions, "side-question why?"));
+	spin(600);
+	/* the branch has a client of its own (an ollama that is not there), so
+	 * the question ends in an error, and here nothing happened */
+	g_assert_nonnull(button(f->window, "Bring back"));
+	g_assert_cmpuint(ai_transcript_get_n_blocks(f->transcript), ==, before);
+	g_assert_cmpuint(ai_mock_provider_get_call_count(f->mock) + ai_mock_provider_get_stream_call_count(f->mock), ==, 0);
+	picture(f->window, "side-question");
+
+	/* "Try again" in there asks there again, and not here */
+	before = ai_transcript_get_n_blocks(f->transcript);
+	press(f->window, "Try again");
+	spin(300);
+	g_assert_cmpuint(ai_transcript_get_n_blocks(f->transcript), ==, before);
+	g_assert_cmpuint(ai_mock_provider_get_call_count(f->mock) + ai_mock_provider_get_stream_call_count(f->mock), ==, 0);
+}
+
+/* ---- a page ---- */
+
+static void
+on_said(AiMcpApp *app, const gchar *json, GPtrArray *said)
+{
+	g_ptr_array_add(said, g_strdup(json));
+}
+
+static void
+on_poke(gpointer data)
+{
+}
+
+static void
+test_page(Fixture *f, gconstpointer data)
+{
+	AiMcpIo *io = ai_mcp_io_new();
+	AiMcpLinkConfig *config = g_new0(AiMcpLinkConfig, 1);
+	g_autoptr(AiMcpLink) link = NULL;
+	TServer *elsewhere = tserver_new();
+	g_autoptr(GPtrArray) said = g_ptr_array_new_with_free_func(g_free);
+	AiMcpAppDocument *document = g_new0(AiMcpAppDocument, 1);
+	g_autoptr(AiMcpApp) app = NULL;
+	AiViewBlock *tools = ai_view_tool_block_new();
+
+	if (!ai_gui_html_available())
+	{
+		tserver_free(elsewhere);
+		g_object_unref(tools);
+		g_test_skip("built without webkitgtk-6.0");
+		return;
+	}
+	document->html = g_strdup_printf("<!DOCTYPE html><html><body style=\"font:16px sans-serif;background:#fff\"><h1>A page</h1>"
+		"<img src=\"%s/image\"><script>"
+		"fetch('%s/fetch').catch(()=>{});"
+		"try{top.location='%s/navigate';}catch(e){}"
+		"try{window.open('%s/open');}catch(e){}"
+		"parent.postMessage({jsonrpc:'2.0',id:1,method:'ui/initialize',params:{protocolVersion:'2026-01-26',appInfo:{name:'t',version:'1'},appCapabilities:{}}},'*');"
+		"</script></body></html>", elsewhere->base_url, elsewhere->base_url, elsewhere->base_url, elsewhere->base_url);
+	document->csp = g_strdup_printf("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src %s; img-src %s",
+		elsewhere->base_url, elsewhere->base_url);
+	config->name = g_strdup("charts");
+	link = ai_mcp_link_new(io, config, on_poke, NULL, NULL);
+	app = ai_mcp_app_new_internal(link, "chart", "page1", "ui://chart", "{}", "{}", 1000, document);
+	g_signal_connect(app, "send-message", G_CALLBACK(on_said), said);
+	ai_gui_html_offer_app(app);
+	add_call(tools, "page1", "chart", "{}", "drawn", FALSE);
+	ai_view_block_set_expanded(tools, TRUE);
+	add(f, tools, 0, 0);
+	UNTIL(button(f->window, "Open the page") != NULL);
+	press(f->window, "Open the page");
+	UNTIL(said->len > 0);                        /* it came up, and its hello was answered */
+	g_test_message("the page was told: %.120s", (const gchar *)g_ptr_array_index(said, 0));
+	spin(600);
+	/* and of all it tried, nothing left the window */
+	g_assert_cmpuint(tserver_hits(elsewhere), ==, 0);
+	UNTIL(label_has(f->window, "It cannot unless you allow it"));
+
+	/* with a yes it may reach what it named, and still goes nowhere: this
+	 * is also what shows that the silence before was the walls' doing */
+	press(f->window, "Allow");
+	UNTIL(tserver_hits(elsewhere) >= 2);
+	spin(300);
+	g_assert_cmpuint(tserver_hits(elsewhere), ==, 2);
+	tserver_free(elsewhere);
+}
+
 /* ================================================================
  * Marking up, and pages
  * ================================================================ */
@@ -990,6 +1184,16 @@ main(int argc, char **argv)
 		g_setenv("OLLAMA_HOST", "http://127.0.0.1:1", TRUE);
 		g_setenv("AI_GLIB_NO_UPDATE_CHECK", "1", TRUE);
 		g_assert_cmpint(g_chdir(sandbox), ==, 0);
+		{
+			TServer *ears = tserver_new();
+			TServer *mouth = tserver_new();
+			g_autofree gchar *pcm = g_strnfill(6400, 'A');
+
+			tserver_set_response(ears, 200, "{\"text\":\"hello from the microphone\"}");
+			tserver_set_response_full(mouth, 200, pcm, "audio/pcm");
+			g_setenv("AI_VOICE_STT_URL", ears->base_url, TRUE);
+			g_setenv("AI_VOICE_TTS_URL", mouth->base_url, TRUE);
+		}
 		g_assert_true(gtk_init_check());
 		adw_init();
 		ai_gui_style_init("terminal", "dark");
@@ -1007,6 +1211,10 @@ main(int argc, char **argv)
 		TEST("send", test_send);
 		TEST("compact-and-again", test_compact_and_again);
 		TEST("secret", test_secret);
+		TEST("completion", test_completion);
+		TEST("voice", test_voice);
+		TEST("aside", test_aside);
+		TEST("page", test_page);
 		g_test_add_func("/ai-gui/conversation/annotate", test_annotate);
 		g_test_add_func("/ai-gui/conversation/page-walls", test_page_walls);
 		return g_test_run();

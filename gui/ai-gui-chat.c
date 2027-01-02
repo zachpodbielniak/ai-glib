@@ -48,6 +48,7 @@ struct _AiGuiChatView
 	GtkWidget *toolbar_quote;
 	GtkWidget *toolbar_edit;
 	GtkWidget *toolbar_read;
+	GtkWidget *toolbar_more;
 	GtkWidget *quote_pill;      /* beside text that was selected */
 	GtkWidget *menu;
 
@@ -93,6 +94,7 @@ enum
 {
 	SIGNAL_NOTICE,
 	SIGNAL_SEARCH_CHANGED,
+	SIGNAL_ACTION,
 	N_SIGNALS
 };
 
@@ -114,6 +116,18 @@ chat_run(
 	GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(self));
 	AiActions *actions = AI_GUI_IS_WINDOW(root) ? ai_gui_window_get_actions(AI_GUI_WINDOW(root)) : NULL;
 
+	if (self->session == NULL && !g_str_has_prefix(line, "view-file"))
+	{
+		if (g_str_has_prefix(line, "copy-block") && self->selected != NULL)
+		{
+			g_autofree gchar *text = ai_gui_block_dup_text(self->selected, AI_EXPORT_FORMAT_TEXT);
+
+			gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(self)), text);
+			return;
+		}
+		g_signal_emit(self, signals[SIGNAL_ACTION], 0, line);
+		return;
+	}
 	if (actions != NULL)
 		ai_actions_run(actions, line);
 }
@@ -416,8 +430,8 @@ on_row_selection_changed(
 	AiGuiChatView *self = user_data;
 	g_autoptr(AiQuote) quote = ai_gui_block_row_dup_quote(row);
 
-	self->quote_row = quote != NULL ? row : NULL;
-	gtk_widget_set_visible(self->quote_pill, quote != NULL);
+	self->quote_row = quote != NULL && self->session != NULL ? row : NULL;
+	gtk_widget_set_visible(self->quote_pill, self->quote_row != NULL);
 	gtk_widget_queue_allocate(self->overlay);
 }
 
@@ -944,9 +958,10 @@ chat_show_toolbar(
 		gtk_widget_set_visible(self->toolbar, FALSE);
 		return;
 	}
-	gtk_widget_set_visible(self->toolbar_edit, AI_IS_VIEW_TURN_BLOCK(block) && chat_has_action(self, "edit-from-here"));
-	gtk_widget_set_visible(self->toolbar_quote, AI_IS_VIEW_TEXT_BLOCK(block));
-	gtk_widget_set_visible(self->toolbar_read, AI_IS_VIEW_TEXT_BLOCK(block) && ai_gui_voice_can_speak());
+	gtk_widget_set_visible(self->toolbar_more, self->session != NULL);
+	gtk_widget_set_visible(self->toolbar_edit, self->session != NULL && AI_IS_VIEW_TURN_BLOCK(block) && chat_has_action(self, "edit-from-here"));
+	gtk_widget_set_visible(self->toolbar_quote, self->session != NULL && AI_IS_VIEW_TEXT_BLOCK(block));
+	gtk_widget_set_visible(self->toolbar_read, self->session != NULL && AI_IS_VIEW_TEXT_BLOCK(block) && ai_gui_voice_can_speak());
 	gtk_widget_set_visible(self->toolbar, TRUE);
 	gtk_widget_queue_allocate(self->overlay);
 }
@@ -1079,7 +1094,7 @@ chat_popup_menu(
 	AiViewBlock *block = self->selected;
 	GdkRectangle where = { (gint)x, (gint)y, 1, 1 };
 
-	if (block == NULL)
+	if (block == NULL || self->session == NULL)
 		return;
 	menu_add(self, copy, "Copy", "copy-block");
 	menu_add(self, copy, "Copy as Markdown", "copy-block markdown");
@@ -1560,6 +1575,7 @@ ai_gui_chat_css(void)
 	" box-shadow: 0 2px 8px alpha(black, 0.22), 0 0 0 1px alpha(@window_fg_color, 0.08); }\n"
 	".ai-jump button { border-radius: 999px; min-width: 28px; min-height: 28px; padding: 2px; }\n"
 	".ai-activity { color: alpha(@window_fg_color, 0.65); font-size: 0.88em; font-feature-settings: \"tnum\"; padding: 2px 22px 6px 22px; }\n"
+	".ai-side-bar { padding: 6px 10px 10px 10px; }\n"
 	".ai-empty-title { font-size: 1.5em; font-weight: 800; }\n"
 	".ai-tip-facts { font-size: 0.85em; opacity: 0.75; }\n"
 	"aiminimap { color: @accent_color; }\n";
@@ -1609,6 +1625,8 @@ ai_gui_chat_view_class_init(AiGuiChatViewClass *klass)
 	gtk_widget_class_set_css_name(widget_class, "aichatview");
 
 	signals[SIGNAL_NOTICE] = g_signal_new("notice", G_TYPE_FROM_CLASS(klass),
+		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+	signals[SIGNAL_ACTION] = g_signal_new("action", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 	signals[SIGNAL_SEARCH_CHANGED] = g_signal_new("search-changed", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
@@ -1734,7 +1752,7 @@ ai_gui_chat_view_init(AiGuiChatView *self)
 	self->toolbar_quote = toolbar_button(self, "mail-reply-sender-symbolic", "quote-block", "Quote in the message");
 	self->toolbar_edit = toolbar_button(self, "document-edit-symbolic", "edit-from-here", "Edit this and continue from here");
 	self->toolbar_read = toolbar_button(self, "audio-volume-high-symbolic", "read-aloud", "Read aloud");
-	toolbar_button(self, "view-more-symbolic", "block-actions", "More");
+	self->toolbar_more = toolbar_button(self, "view-more-symbolic", "block-actions", "More");
 	gtk_widget_set_visible(self->toolbar, FALSE);
 	gtk_overlay_add_overlay(GTK_OVERLAY(self->overlay), self->toolbar);
 

@@ -45,6 +45,17 @@ ai_gui_dictation_cancel(AiGuiDictation *self);
 gboolean
 ai_gui_dictation_is_recording(AiGuiDictation *self);
 
+/* The microphone and the loudspeaker as GStreamer describes them, for the
+ * preferences; %NULL is the desktop's own choice. */
+void
+ai_gui_voice_set_devices(
+	const gchar *input,
+	const gchar *output
+);
+
+const gchar *
+ai_gui_voice_get_input(void);
+
 /* Whether speech can be written down, and whether text can be spoken. */
 gboolean
 ai_gui_voice_can_listen(void);
