@@ -245,6 +245,7 @@ test_secret(void)
 static void
 test_secret_file(void)
 {
+	g_autofree gchar *before = g_strdup(g_getenv("XDG_RUNTIME_DIR"));
 	g_autofree gchar *runtime = NULL;
 	g_autofree gchar *all = NULL;
 	g_autofree gchar *files = NULL;
@@ -273,7 +274,10 @@ test_secret_file(void)
 	drive_quit("a");
 	kept = drive_sh("ls '%s'/ai-glib/secrets | wc -l; grep -rl ghp_0123 '%s' | wc -l", runtime, g_getenv("XDG_STATE_HOME"));
 	g_assert_cmpstr(kept, ==, "0\n0\n");
-	g_unsetenv("XDG_RUNTIME_DIR");
+	if (before != NULL)
+		g_setenv("XDG_RUNTIME_DIR", before, TRUE);
+	else
+		g_unsetenv("XDG_RUNTIME_DIR");
 	drive_end();
 }
 

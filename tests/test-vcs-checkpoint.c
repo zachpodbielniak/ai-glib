@@ -1351,8 +1351,22 @@ test_prune_elsewhere(VcsFixture *f, gconstpointer data)
 	g_assert_no_error(error);
 }
 
-/* The snapshots go with the thread, also when its worktree has gone first,
- * and nobody else's do. */
+/* As if the thread had been in the trash for so many days. */
+static void
+age_mark(const gchar *folder, const gchar *id, gint days)
+{
+	g_autofree gchar *name = g_strdup_printf("%s.removed", id);
+	g_autofree gchar *path = g_build_filename(folder, ".trash", name, NULL);
+	g_autofree gchar *when = g_strdup_printf("%" G_GINT64_FORMAT "\n",
+		g_get_real_time() - days * G_TIME_SPAN_DAY);
+
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_set_contents(path, when, -1, NULL));
+}
+
+/* The snapshots wait in the trash with the thread, so one brought back is
+ * whole. They go after as long as any snapshot is kept, or when the trash is
+ * emptied, also when the worktree has gone first, and nobody else's do. */
 static void
 test_deleted_thread(VcsFixture *f, gconstpointer data)
 {
@@ -1361,6 +1375,8 @@ test_deleted_thread(VcsFixture *f, gconstpointer data)
 	g_autofree gchar *linked = g_build_filename(f->root, "linked", NULL);
 	g_autoptr(AiThreadStore) threads = ai_thread_store_new(folder);
 	g_autoptr(AiThread) thread = ai_thread_new("mine");
+	g_autoptr(AiThread) later = ai_thread_new("later");
+	g_autoptr(AiCheckpointStore) again = ai_checkpoint_store_new(f->repo, "mine");
 	g_autoptr(AiCheckpointStore) store = NULL;
 	g_autoptr(AiCheckpointStore) other = ai_checkpoint_store_new(f->repo, "other");
 	g_autoptr(GError) error = NULL;
@@ -1379,6 +1395,34 @@ test_deleted_thread(VcsFixture *f, gconstpointer data)
 	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 1);
 
 	g_assert_true(ai_thread_store_remove(threads, "mine", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 1);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/turns/mine/"), ==, 1);
+	g_assert_true(ai_thread_store_restore(threads, "mine", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 1);
+
+	/* 29 days are not 30. */
+	g_assert_true(ai_thread_store_remove(threads, "mine", NULL, &error));
+	age_mark(folder, "mine", 29);
+	g_assert_true(ai_thread_store_save(threads, later, NULL, &error));
+	g_assert_true(ai_thread_store_remove(threads, "later", NULL, &error));
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 1);
+	g_assert_true(ai_thread_store_restore(threads, "later", NULL, &error));
+	age_mark(folder, "mine", 31);
+	g_assert_true(ai_thread_store_remove(threads, "later", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 0);
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/turns/mine/"), ==, 0);
+
+	/* The conversation itself stays in the trash. */
+	g_assert_true(ai_thread_store_restore(threads, "mine", NULL, &error));
+	g_assert_no_error(error);
+
+	g_object_unref(capture(again, AI_CHECKPOINT_BEFORE_TURN, 2));
+	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 1);
+	g_assert_true(ai_thread_store_remove(threads, "mine", NULL, &error));
+	g_assert_cmpuint(ai_thread_store_prune(threads, G_MAXINT64, NULL, &error), ==, 2);
 	g_assert_no_error(error);
 	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/checkpoints/mine/"), ==, 0);
 	g_assert_cmpuint(n_refs(f->repo, "refs/ai-glib/turns/mine/"), ==, 0);

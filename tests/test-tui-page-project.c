@@ -70,6 +70,7 @@ test_scripts(PageFixture *f, gconstpointer data)
 	page_wait(f, "stopped");
 	page_until(f, ai_tui_scripts_count_running() == 0);
 	/* marked so, it goes when the session in its directory is settled */
+	page_wait(f, "Scripts (2)");
 	page_go(f, "sleep 60");
 	page_press(f, "x");
 	page_until(f, ai_tui_scripts_count_running() == 1);

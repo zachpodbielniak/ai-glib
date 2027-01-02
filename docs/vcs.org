@@ -83,7 +83,7 @@ After a rewind to turn N call =ai_checkpoint_store_forget_turns_after(store, N)=
 - what an interrupted restore needs, in whichever worktree of the repository it happened;
 - the newest safety checkpoint, which undoes the last restore.
 
-=ai_thread_store_remove()= deletes all of a thread's checkpoints, also when its worktree has gone already. They do not come back with =ai_thread_store_restore()=. =ai_checkpoint_store_delete_all_async()= is for a session that is not a thread. Git frees the space at its next =gc=.
+A removed thread's checkpoints wait in the repository while it is in the trash, so =ai_thread_store_restore()= brings back a thread that can still go back to an earlier turn. Once it has been there for =checkpoints.keep-days=, the next =ai_thread_store_remove()= of any thread deletes them, also when its worktree has gone already; with 0 they stay. =ai_thread_store_prune()= deletes them with the thread. =ai_checkpoint_store_delete_all_async()= is for a session that is not a thread. Git frees the space at its next =gc=.
 
 * Diffs
 #+begin_src c

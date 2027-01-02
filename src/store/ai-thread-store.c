@@ -34,6 +34,7 @@
 #include "store/ai-thread-store.h"
 #include "store/ai-thread-private.h"
 #include "store/ai-store-private.h"
+#include "core/ai-config.h"
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
 #include "vcs/ai-checkpoint-store-private.h"
@@ -755,6 +756,123 @@ or_empty(const gchar *text)
 	return text != NULL ? text : "";
 }
 
+/* What a mark says after its time once the thread's checkpoints have gone. */
+#define SWEPT "checkpoints deleted"
+
+/* A thread in the trash whose checkpoints are to go. */
+typedef struct
+{
+	gchar *id;
+	gchar *places[3];
+} Forgotten;
+
+static void
+forgotten_free(gpointer data)
+{
+	Forgotten *gone = data;
+
+	g_free(gone->id);
+	g_free(gone->places[0]);
+	g_free(gone->places[1]);
+	g_free(gone);
+}
+
+/* NULL when its record cannot be read: then nobody knows the repository. */
+static Forgotten *
+forgotten_new(const gchar *trash, const gchar *id)
+{
+	guint damaged;
+	g_autoptr(AiThread) thread = read_record(trash, id, FALSE, &damaged);
+	Forgotten *gone;
+
+	if (thread == NULL)
+		return NULL;
+
+	gone = g_new0(Forgotten, 1);
+	gone->id = g_strdup(id);
+	gone->places[0] = g_strdup(or_empty(ai_thread_get_field(thread, "directory")));
+	gone->places[1] = g_strdup(or_empty(ai_thread_get_field(thread, "project")));
+	return gone;
+}
+
+/*
+ * The checkpoints of threads that have been in the trash as long as any
+ * checkpoint is kept.  Until then they wait with the thread, so that one
+ * brought back is whole.  Nothing else in the trash is touched.  Blocks, on
+ * git, so the store is locked only to look and to note what was done.
+ */
+static void
+sweep_checkpoints(const gchar *directory, GCancellable *cancellable)
+{
+	g_autofree gchar *trash = g_build_filename(directory, TRASH, NULL);
+	g_autoptr(GPtrArray) old = g_ptr_array_new_with_free_func(forgotten_free);
+	g_autoptr(GDir) dir = NULL;
+	gint days = ai_config_get_checkpoints_keep_days(ai_config_get_default());
+	gint64 before = g_get_real_time() - (gint64)days * G_TIME_SPAN_DAY;
+	const gchar *name;
+	guint i;
+	gint fd;
+
+	/* 0 is for ever. */
+	if (days <= 0 || (fd = lock_directory(directory, TRUE, cancellable, NULL)) < 0)
+		return;
+
+	dir = g_dir_open(trash, 0, NULL);
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar *mark = g_build_filename(trash, name, NULL);
+		g_autofree gchar *id = NULL;
+		g_autofree gchar *text = NULL;
+		gint64 when;
+		Forgotten *gone;
+
+		if (!g_str_has_suffix(name, ".removed"))
+			continue;
+
+		id = g_strndup(name, strlen(name) - strlen(".removed"));
+		text = ai_store_read_file(mark, 64, NULL, NULL);
+		when = text != NULL ? g_ascii_strtoll(text, NULL, 10) : 0;
+
+		if (ai_store_id_is_valid(id) && when > 0 && when < before
+		    && strstr(text, SWEPT) == NULL
+		    && (gone = forgotten_new(trash, id)) != NULL)
+			g_ptr_array_add(old, gone);
+	}
+
+	ai_store_unlock(fd);
+
+	for (i = 0; i < old->len && !g_cancellable_is_cancelled(cancellable); i++)
+	{
+		Forgotten *gone = g_ptr_array_index(old, i);
+		g_autofree gchar *mark = thread_path(trash, gone->id, ".removed");
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *noted = NULL;
+
+		/* Brought back since. */
+		if (!exists(mark))
+			continue;
+
+		ai_checkpoints_forget_session((const gchar *const *)gone->places, gone->id, cancellable);
+
+		if (g_cancellable_is_cancelled(cancellable)
+		    || (fd = lock_directory(directory, TRUE, cancellable, NULL)) < 0)
+			return;
+
+		text = ai_store_read_file(mark, 64, NULL, NULL);
+
+		if (text != NULL)
+		{
+			noted = g_strdup_printf("%" G_GINT64_FORMAT "\n" SWEPT "\n",
+			                        g_ascii_strtoll(text, NULL, 10));
+			if (!ai_store_write_file(mark, noted, -1, NULL))
+				g_debug("store: cannot note that the checkpoints of %s are gone", gone->id);
+		}
+
+		ai_store_unlock(fd);
+	}
+}
+
 /*
  * Into the trash, with a mark that says when.  The mark outlives the files:
  * an import must not bring back what somebody removed.
@@ -767,9 +885,7 @@ remove_thread(const gchar *directory, const gchar *id, GCancellable *cancellable
 	g_autofree gchar *mark = NULL;
 	g_autofree gchar *when = g_strdup_printf("%" G_GINT64_FORMAT "\n",
 	                                         g_get_real_time());
-	g_autoptr(AiThread) thread = NULL;
 	guint moved = 0;
-	guint damaged;
 	gboolean ok;
 	gint fd;
 
@@ -789,7 +905,6 @@ remove_thread(const gchar *directory, const gchar *id, GCancellable *cancellable
 		return FALSE;
 
 	mark = thread_path(trash, id, ".removed");
-	thread = read_record(directory, id, FALSE, &damaged);
 	ok = move_thread(directory, trash, id, &moved, error);
 
 	if (ok && moved == 0)
@@ -804,17 +919,10 @@ remove_thread(const gchar *directory, const gchar *id, GCancellable *cancellable
 
 	ai_store_unlock(fd);
 
-	/* Nobody goes back to a turn of a conversation that is gone.  git is
-	 * slow, so this is after the lock. */
-	if (ok && thread != NULL)
-	{
-		const gchar *const places[] = {
-			or_empty(ai_thread_get_field(thread, "directory")),
-			or_empty(ai_thread_get_field(thread, "project")), NULL
-		};
-
-		ai_checkpoints_forget_session(places, id, cancellable);
-	}
+	/* Its own checkpoints wait with it; those of older ones have waited long
+	 * enough.  git is slow, so this is after the lock. */
+	if (ok)
+		sweep_checkpoints(directory, cancellable);
 
 	return ok;
 }
@@ -1572,9 +1680,10 @@ ai_thread_store_list_finish(
  * Moves a thread to the store's trash, from where ai_thread_store_restore()
  * brings it back until ai_thread_store_prune() empties it. Blocks; see
  * ai_thread_store_remove_async(). Loops and goals that belong to the thread
- * are the caller's to remove. Its checkpoints (#AiCheckpointStore) are
- * deleted from the repository of its directory for good: a thread that is
- * brought back has its conversation and not the snapshots of its files.
+ * are the caller's to remove. Its checkpoints (#AiCheckpointStore) stay, so
+ * that a thread brought back is whole. They are deleted from the repository
+ * of its directory by the first removal after it has been in the trash for
+ * `checkpoints.keep-days`, or by ai_thread_store_prune().
  *
  * Returns: whether it was removed
  */
@@ -1706,8 +1815,8 @@ ai_thread_store_restore(
  * @cancellable: (nullable): a #GCancellable
  * @error: return location for a #GError
  *
- * Empties the trash of threads removed before @older_than_us, for good, and
- * deletes images no thread names any more. Reads every conversation that
+ * Empties the trash of threads removed before @older_than_us, for good and
+ * with their checkpoints, and deletes images no thread names any more. Reads every conversation that
  * has images, so this is maintenance for a worker thread, not for a click.
  *
  * Returns: how many threads were deleted
@@ -1722,8 +1831,11 @@ ai_thread_store_prune(
 	g_autofree gchar *trash = NULL;
 	g_autoptr(GDir) dir = NULL;
 	g_autoptr(GDir) live = NULL;
+	g_autoptr(GPtrArray) forgotten = g_ptr_array_new_with_free_func(forgotten_free);
+	Forgotten *gone;
 	const gchar *name;
 	guint deleted = 0;
+	guint n;
 	gint fd;
 
 	g_return_val_if_fail(AI_IS_THREAD_STORE(self), 0);
@@ -1760,6 +1872,10 @@ ai_thread_store_prune(
 		    || g_ascii_strtoll(text, NULL, 10) >= older_than_us)
 			continue;
 
+		/* The record says which repository, so it is read first. */
+		if ((gone = forgotten_new(trash, id)) != NULL)
+			g_ptr_array_add(forgotten, gone);
+
 		for (i = 0; i < G_N_ELEMENTS(suffixes); i++)
 		{
 			g_autofree gchar *path = thread_path(trash, id, suffixes[i]);
@@ -1792,6 +1908,14 @@ ai_thread_store_prune(
 	}
 
 	ai_store_unlock(fd);
+
+	/* Not cancellable: with the records gone, nobody could find them again. */
+	for (n = 0; n < forgotten->len; n++)
+	{
+		gone = g_ptr_array_index(forgotten, n);
+		ai_checkpoints_forget_session((const gchar *const *)gone->places, gone->id, NULL);
+	}
+
 	return deleted;
 }
 
