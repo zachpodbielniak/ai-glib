@@ -321,9 +321,9 @@ on_choose_clicked(GtkButton *button, gpointer user_data)
 }
 
 static void
-on_isolate(GObject *row, GParamSpec *pspec, gpointer user_data)
+on_isolate(GObject *toggle, GParamSpec *pspec, gpointer user_data)
 {
-	((Fanout *)user_data)->isolate = adw_switch_row_get_active(ADW_SWITCH_ROW(row));
+	((Fanout *)user_data)->isolate = gtk_switch_get_active(GTK_SWITCH(toggle));
 }
 
 static void
@@ -409,11 +409,23 @@ compose(Fanout *self)
 		ai_gui_card_text(card, g_ptr_array_index(self->targets, i), TRUE, FALSE);
 	ai_gui_card_button(card, self->targets->len > 0 ? _("Choose others") : _("Choose them"), "list-add-symbolic", G_CALLBACK(on_choose_clicked), self);
 	card = ai_gui_card_new(page, _("Where they work"));
-	row = adw_switch_row_new();
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), _("A worktree for each"));
-	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), _("Needed to keep the changes of one of them"));
-	adw_switch_row_set_active(ADW_SWITCH_ROW(row), self->isolate);
-	g_signal_connect(row, "notify::active", G_CALLBACK(on_isolate), self);
+	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_add_css_class(row, "ai-card-row");
+	{
+		GtkWidget *label = gtk_label_new(_("A worktree for each, which keeping one of them needs"));
+		GtkWidget *toggle = gtk_switch_new();
+
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_widget_set_hexpand(label, TRUE);
+		gtk_box_append(GTK_BOX(row), label);
+		gtk_switch_set_active(GTK_SWITCH(toggle), self->isolate);
+		gtk_widget_set_valign(toggle, GTK_ALIGN_CENTER);
+		gtk_label_set_mnemonic_widget(GTK_LABEL(label), toggle);
+		gtk_accessible_update_property(GTK_ACCESSIBLE(toggle), GTK_ACCESSIBLE_PROPERTY_LABEL, _("A worktree for each"), -1);
+		g_signal_connect(toggle, "notify::active", G_CALLBACK(on_isolate), self);
+		gtk_box_append(GTK_BOX(row), toggle);
+	}
 	ai_gui_card_append(card, row);
 	button = gtk_button_new_with_label(_("Ask them"));
 	gtk_widget_add_css_class(button, "pill");

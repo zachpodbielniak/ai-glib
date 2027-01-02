@@ -2134,11 +2134,17 @@ ai_gui_accent_colour(GdkRGBA *out)
 	}
 }
 
+/* libadwaita's accents can lie outside sRGB: a channel above one. */
+static guint
+byte_of(gfloat part)
+{
+	return (guint)(CLAMP(part, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+
 guint
 ai_gui_rgb(const GdkRGBA *colour)
 {
-	return ((guint)(colour->red * 255.0f + 0.5f) << 16) | ((guint)(colour->green * 255.0f + 0.5f) << 8) |
-		(guint)(colour->blue * 255.0f + 0.5f);
+	return (byte_of(colour->red) << 16) | (byte_of(colour->green) << 8) | byte_of(colour->blue);
 }
 
 /* ---- the widget ---------------------------------------------------------------- */

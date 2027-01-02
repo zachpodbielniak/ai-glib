@@ -17,6 +17,7 @@
 
 #ifdef AI_TEST_GTK
 
+#include "ai-gui-panel-diff-view.h"
 #include "ai-gui-panel-kit.h"
 #include "ai-gui-panel-model.h"
 #include "ai-gui-panels.h"
@@ -150,14 +151,19 @@ picture(GtkWidget *widget, const gchar *name)
 	g_autoptr(GdkTexture) texture = NULL;
 	g_autofree gchar *path = NULL;
 	GtkSnapshot *snapshot;
+	guint i;
 
 	if (directory == NULL)
 		return;
-	turn(150);
 	paintable = gtk_widget_paintable_new(widget);
-	snapshot = gtk_snapshot_new();
-	gdk_paintable_snapshot(paintable, GDK_SNAPSHOT(snapshot), gtk_widget_get_width(widget), gtk_widget_get_height(widget));
-	node = gtk_snapshot_free_to_node(snapshot);
+	/* A window that is being laid out has no picture for a moment. */
+	for (i = 0; node == NULL && i < 20; i++)
+	{
+		turn(i == 0 ? 500 : 60);
+		snapshot = gtk_snapshot_new();
+		gdk_paintable_snapshot(paintable, GDK_SNAPSHOT(snapshot), gtk_widget_get_width(widget), gtk_widget_get_height(widget));
+		node = gtk_snapshot_free_to_node(snapshot);
+	}
 	g_assert_nonnull(node);
 	texture = gsk_renderer_render_texture(gtk_native_get_renderer(gtk_widget_get_native(widget)), node, NULL);
 	path = g_build_filename(directory, name, NULL);
@@ -696,7 +702,8 @@ test_large_diff(void)
 {
 	Stage stage;
 	g_autoptr(GString) text = g_string_new(NULL);
-	g_autoptr(GdkPaintable) picture_of = NULL;
+	g_autoptr(GPtrArray) views = g_ptr_array_new();
+	GtkWidget *view;
 	gint64 began, took;
 	guint i;
 
@@ -706,7 +713,9 @@ test_large_diff(void)
 	stage_open(&stage, "diff", "uncommitted", 900, 700);
 	stage_wait(&stage, "long.txt");
 	turn(2500);
-	picture_of = gtk_widget_paintable_new(stage.panel);
+	collect(stage.panel, AI_GUI_TYPE_DIFF_VIEW, views);
+	g_assert_cmpuint(views->len, ==, 1);
+	view = views->pdata[0];
 	began = g_get_monotonic_time();
 	for (i = 0; i < 100; i++)
 	{
@@ -715,9 +724,10 @@ test_large_diff(void)
 
 		stage.klass->key(stage.panel, "C-d");
 		while (g_main_context_iteration(NULL, FALSE));
-		gdk_paintable_snapshot(picture_of, GDK_SNAPSHOT(snapshot), 900, 700);
+		GTK_WIDGET_GET_CLASS(view)->snapshot(view, snapshot);
 		node = gtk_snapshot_free_to_node(snapshot);
-		g_clear_pointer(&node, gsk_render_node_unref);
+		g_assert_nonnull(node);
+		gsk_render_node_unref(node);
 	}
 	took = (g_get_monotonic_time() - began) / 100;
 	g_test_message("half a page: %" G_GINT64_FORMAT " us", took);
@@ -788,7 +798,16 @@ static const Shot SHOTS[] = {
 	{ "loops", NULL, "Look at the build", "", "loops" },
 	{ "mcp", NULL, "may it run?", "", "mcp" },
 	{ "approvals", NULL, "rule", "", "approvals" },
-	{ "providers", NULL, "ready", "", "providers" }
+	{ "providers", NULL, "ready", "", "providers" },
+	{ "changes", NULL, "changed", "c =local", "commit-sheet" },
+	{ "checkpoints", NULL, "After turn 0", "j RET", "restore-sheet" },
+	{ "pr", NULL, "Wait longer", "RET", "pr-open" },
+	{ "mcp", NULL, "may it run?", "a", "mcp-sheet" },
+	{ "scripts", NULL, "asks first", "j e", "script-sheet" },
+	{ "schedules", NULL, "schedule", "RET", "schedule-open" },
+	{ "diff", "branch", "file", "J J J c", "diff-comment" },
+	{ "diff", "branch", "file", "?", "diff-help" },
+	{ "fanout", "Cap the wait between attempts", "Models", "", "fanout-compose" }
 };
 
 static void
@@ -826,7 +845,13 @@ test_pictures(void)
 			stage_wait(&stage, shot->wait);
 			turn(500);
 			for (n = 0; keys[n] != NULL; n++)
-				if (*keys[n] != '\0')
+				if (*keys[n] == '=' && keys[n][1] != '\0')
+				{
+					g_assert_true(ai_minibuffer_select(minibuffer(), keys[n] + 1));
+					ai_minibuffer_handle_key(minibuffer(), "RET");
+					turn(300);
+				}
+				else if (*keys[n] != '\0')
 					stage_key(&stage, keys[n]);
 			picture(stage.window, name);
 			if (gtk_widget_get_width(stage.panel) > looks[k].width)
