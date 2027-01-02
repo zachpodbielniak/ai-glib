@@ -36,7 +36,7 @@ The argument is what follows the page's action, or what =ai_tui_page_find(id)->c
 | =pr= | =review-pr= | =N= or an address | the pull requests, or one: description, checks, comments |
 | =issues= | =issues= | a search | issues linked to the session, the forge's, and Jira's or Linear's |
 | =checkpoints= | =rewind-files= | a turn | the turns and what each changed; going back |
-| =worktrees= | =worktrees= | =clean= | linked worktrees, whose they are, why one is kept |
+| =worktrees= | =worktrees= | =clean= | linked worktrees, whose they are, why one is kept. =n= makes one, =N= one of every repository of the project, and what the project runs in a new one is asked for once |
 | =agents= | =agents= | | the background agents: state, time, tokens, cost |
 | =agent= | =open-agent= | an id | one agent's transcript as it grows, and what it asks |
 | =fanout= | =fan-out= | a group's id, or a task | several answers to one question, beside each other |

@@ -160,6 +160,48 @@ test_worktrees(PageFixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(f->message, "repository itself"));
 }
 
+/* What the project runs in a new worktree is shown and asked for once. */
+static void
+test_worktree_scripts(PageFixture *f, gconstpointer data)
+{
+	g_autofree gchar *project = NULL;
+	g_autoptr(AiWorktrees) worktrees = NULL;
+	g_autolist(AiWorktree) list = NULL;
+	const gchar *made;
+
+	(void)data;
+	vcs_seed(f->directory);
+	vcs_write(f->directory, ".ai-glib.yaml",
+		"version: 1\nscripts:\n  setup: { run: [sh, -c, \"echo prepared > ready.txt\"], run-on-worktree-create: true }\n");
+	vcs_git(f->directory, "add", "-A");
+	vcs_git(f->directory, "commit", "-qm", "project");
+	page_open(f, "worktrees", NULL);
+	page_wait(f, "Only the repository itself");
+	page_press(f, "N");
+	page_answer(f, "side");
+	page_expect_prompt(f, "Start from");
+	page_answer(f, "");
+	page_wait(f, "waits for your approval");
+	page_expect_prompt(f, "The project wants to run this in it");
+	g_assert_nonnull(strstr(ai_minibuffer_get_note(f->minibuffer), "echo prepared > ready.txt"));
+	worktrees = ai_worktrees_new(f->directory);
+	list = ai_worktrees_list(worktrees, NULL, NULL);
+	made = ai_worktree_get_path(g_list_last(list)->data);
+	g_assert_false(vcs_exists(made, "ready.txt"));
+	page_answer(f, "Yes");
+	page_until(f, vcs_exists(made, "ready.txt"));
+	page_until(f, strstr(f->message, "The worktree is ready") != NULL);
+
+	page_press(f, "n");
+	page_answer(f, "second");
+	page_expect_prompt(f, "Start from");
+	page_answer(f, "");
+	page_wait(f, "Worktrees (3)");
+	project = vcs_git_out(f->directory, "worktree", "list", "--porcelain");
+	g_assert_nonnull(strstr(project, "refs/heads/second"));
+	g_assert_false(page_has(f, "waits for your approval"));
+}
+
 /* `worktrees:` is about the ones made here too. */
 static void
 test_worktree_settings(PageFixture *f, gconstpointer data)
@@ -226,6 +268,7 @@ main(int argc, char *argv[])
 	PAGE_TEST("/tui-page/checkpoints/restore", test_restore);
 	PAGE_TEST("/tui-page/checkpoints/changed-meanwhile", test_changed_meanwhile);
 	PAGE_TEST("/tui-page/worktrees/life", test_worktrees);
+	PAGE_TEST("/tui-page/worktrees/scripts", test_worktree_scripts);
 	PAGE_TEST("/tui-page/worktrees/settings", test_worktree_settings);
 	PAGE_TEST("/tui-page/worktrees/diff", test_diff_elsewhere);
 	PAGE_TEST("/tui-page/closed-early", test_closed_early);

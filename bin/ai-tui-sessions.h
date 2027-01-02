@@ -877,6 +877,7 @@ typedef struct
 	Claims         claims;
 	Session       *replace;      /* the same, as it was looked at */
 	gchar         *line;         /* to be sent once it is open */
+	AiProjectWorktree *made;     /* the worktree it starts in */
 } Open;
 
 static void
@@ -886,6 +887,7 @@ open_free(gpointer data)
 
 	g_clear_object(&open->thread);
 	g_clear_object(&open->work);
+	g_clear_object(&open->made);
 	claims_clear(&open->claims);
 	if (open->replace != NULL)
 		session_unref(open->replace);
@@ -1030,6 +1032,12 @@ session_opened(Open *open)
 		app_message(app, "%u queued message%s from before; Enter on an empty draft sends them",
 			ai_prompt_queue_get_length(s->queue), ai_prompt_queue_get_length(s->queue) == 1 ? "" : "s");
 	app_list_changed(app);
+	if (open->made != NULL)
+	{
+		g_autofree gchar *notice = ai_project_worktree_dup_notice(open->made);
+
+		scripts_tell(s, ai_project_worktree_get_runs(open->made), notice);
+	}
 }
 
 static void
@@ -1168,51 +1176,24 @@ session_fork(Session *s, guint n_messages, guint n_blocks)
 	open_go_on(open);
 }
 
-/* ---- in a worktree ---- */
-
-typedef struct
-{
-	Session     *session;
-	AiWorktrees *worktrees;
-} Worktree;
-
+/* In the worktree that was made for it, with what has to be said of that. */
 static void
-on_worktree_made(GObject *source, GAsyncResult *result, gpointer user_data)
+session_start_made(App *app, AiProjectWorktree *made)
 {
-	Session *s = user_data;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiWorktree) tree = ai_worktrees_create_finish(AI_WORKTREES(source), result, &error);
+	GObject *provider = ai_conversation_get_provider(app->s->conversation);
+	Open *open;
 
-	s->app->busy_work--;
-	if (tree == NULL)
+	if (app->opening)
 	{
-		if (s->app->running)
-			app_message(s->app, "No worktree: %s", error->message);
+		app_message(app, "The worktree is %s; another session is still being opened", ai_project_worktree_get_directory(made));
+		return;
 	}
-	else if (s->app->running)
-	{
-		if (ai_worktree_get_warning(tree) != NULL)
-			say(s, "The new worktree: %s", ai_worktree_get_warning(tree));
-		session_start(s->app, ai_worktree_get_path(tree), NULL);
-	}
-	session_unref(s);
-}
-
-static void
-session_start_in_worktree(Session *s, const gchar *branch)
-{
-	App *app = s->app;
-	g_autofree gchar *root = ai_config_dup_worktree_location(app->config);
-	g_autoptr(AiWorktrees) worktrees = g_object_new(AI_TYPE_WORKTREES,
-		"directory", ai_conversation_get_working_directory(s->conversation),
-		"root", root, "branch-prefix", ai_config_get_worktree_branch_prefix(app->config), NULL);
-	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
-
-	if (branch != NULL && *branch != '\0')
-		g_object_set(options, "branch", branch, NULL);
-	app_message(app, "Making a worktree...");
-	app->busy_work++;
-	ai_worktrees_create_async(worktrees, options, app->cancel, on_worktree_made, session_ref(s));
+	open = open_new(app);
+	open->directory = g_strdup(ai_project_worktree_get_directory(made));
+	open->made = g_object_ref(made);
+	open->provider = ai_provider_factory_dup_name(provider);
+	open->model = g_strdup(current_model_id(provider));
+	open_go_on(open);
 }
 
 /* ================================================================
@@ -1793,6 +1774,8 @@ app_set_lifecycle(App *app, AiThread *thread, AiThreadLifecycle state, gint64 un
 	g_free(app->undo_id);
 	app->undo_id = g_strdup(ai_thread_get_id(thread));
 	app_save_thread(app, thread);
+	if (!back && state == AI_THREAD_SETTLED)
+		scripts_settle(app, thread);
 	{
 		g_autofree gchar *undo = how_to(app, "undo-session");
 

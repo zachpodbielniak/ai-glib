@@ -44,7 +44,7 @@ A session is a saved conversation with its provider, directory, draft, queue and
 |------------+--------+--------------|
 | =C-x b= | =switch-session= | find one by title, project or branch; the one under the cursor is shown as you go |
 | =C-x n= | =new-session= | a new one here |
-| | =new-session-worktree= | a new one in a git worktree of its own; it asks for the branch |
+| | =new-session-worktree= | a new one in a git worktree of its own; it asks for the branch, and in a folder of several repositories whether each gets one. The [[file:vcs-project-file.org][project's scripts]] prepare it: the first time each is shown whole and asked about, and =No= is under the cursor |
 | =C-x >= =C-x <= | =next-session=, =previous-session= | |
 | =M-j= | =next-waiting= | the one that needs you |
 | =C-x k= | =close-session= | closed, not deleted |
@@ -248,6 +248,8 @@ Without any configuration, a few questions come up in the minibuffer: what is in
 
 ** Leaving
 Agents, MCP servers and files are finished with before the program ends, for ten seconds at most, and the last line says so when it takes a moment. Scripts started from the page of project scripts end with it.
+
+=settle-session= runs the project's scripts marked =run-on-settle=, asking in the same way, and stops what was started from that page and is marked =stop-on-settle=.
 
 ** How it looks
 *** Whose turn it is

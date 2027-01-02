@@ -262,35 +262,104 @@ create_tree(AiTuiJob *job, GCancellable *cancellable, GError **error)
 	g_autoptr(AiWorktrees) worktrees = g_object_new(AI_TYPE_WORKTREES, "directory", job->directory, "root", location,
 		"branch-prefix", ai_config_get_worktree_branch_prefix(config), NULL);
 	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
-	g_autoptr(AiProjectFile) file = ai_project_file_load(job->directory, cancellable, NULL);
 
 	g_object_set(options, "session", job->text3, NULL);
 	if (job->text != NULL)
 		g_object_set(options, "branch", job->text, NULL);
 	if (job->text2 != NULL)
 		g_object_set(options, "base", job->text2, NULL);
-	if (file != NULL)
-		ai_project_file_apply_worktree_defaults(file, options);
-	return ai_worktrees_create(worktrees, options, cancellable, error);
+	g_object_set(options, "all-repositories", job->flag, NULL);
+	return ai_project_worktree_create(worktrees, options, cancellable, error);
+}
+
+/* Every script whose command was shown. */
+static gpointer
+allow_scripts(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	GList *done = NULL, *l;
+	gchar *notice;
+
+	for (l = ai_project_worktree_get_runs(job->object); l != NULL; l = l->next)
+	{
+		AiProjectFile *file = ai_project_run_get_file(l->data);
+		AiProjectScript *script = ai_project_run_get_script(l->data);
+
+		if (ai_project_run_get_state(l->data) != AI_PROJECT_RUN_WAITING)
+			continue;
+		if (!ai_project_file_approve(file, script, cancellable, error))
+		{
+			g_list_free_full(done, g_object_unref);
+			return NULL;
+		}
+		done = g_list_append(done, ai_project_run_script(file, script, 0, cancellable));
+	}
+	notice = ai_project_runs_dup_notice(done);
+	g_list_free_full(done, g_object_unref);
+	return notice != NULL ? notice : g_strdup("");
+}
+
+static void
+on_scripts_ran(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	(void)job;
+	if (error == NULL && *(const gchar *)*result != '\0')
+		ai_tui_set_error(page, *result);
+}
+
+static void
+on_scripts_allowed(gpointer page, const gchar *value, AiTuiJob *job)
+{
+	(void)value;
+	ai_tui_act(page, "Running the project's scripts", "The worktree is ready", job, allow_scripts, g_free, on_scripts_ran);
+}
+
+static void
+ask_scripts(gpointer page, AiProjectWorktree *made)
+{
+	g_autoptr(GString) question = g_string_new("The project wants to run this in it. Allow exactly these, now and next time?");
+	AiTuiJob job = { 0 };
+	GList *l;
+
+	for (l = ai_project_worktree_get_runs(made); l != NULL; l = l->next)
+	{
+		AiProjectScript *script = ai_project_run_get_script(l->data);
+		g_autofree gchar *command = ai_project_script_dup_command_line(script);
+
+		if (ai_project_run_get_state(l->data) == AI_PROJECT_RUN_WAITING)
+			g_string_append_printf(question, "\n%s: %s", ai_project_script_get_name(script), command);
+	}
+	job.object = made;
+	ai_tui_confirm(page, question->str, "Yes, allow exactly these, and run them", &job, on_scripts_allowed);
 }
 
 static void
 on_created(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
 {
 	WorktreesPage *self = page;
+	AiWorktree *tree;
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *key = NULL;
+	g_autofree gchar *notice = NULL;
+	guint n;
 
 	(void)job;
 	if (error != NULL)
 		return;
-	path = g_filename_display_name(ai_worktree_get_path(*result));
+	tree = ai_project_worktree_get_worktree(*result);
+	path = g_filename_display_name(ai_worktree_get_path(tree));
 	key = g_strconcat("tree ", path, NULL);
-	if (ai_worktree_get_warning(*result) != NULL)
-		ai_tui_set_error(self, ai_worktree_get_warning(*result));
-	ai_tui_say(self, "Made %s on %s", path, ai_worktree_get_branch(*result));
+	notice = ai_project_worktree_dup_notice(*result);
+	n = g_list_length(ai_project_worktree_get_worktrees(*result));
+	if (n > 1)
+		ai_tui_say(self, "Made %u in %s on %s", n, ai_project_worktree_get_directory(*result), ai_worktree_get_branch(tree));
+	else
+		ai_tui_say(self, "Made %s on %s", path, ai_worktree_get_branch(tree));
 	ai_tui_select(self, key);
 	worktrees_load(self);
+	if (notice != NULL)
+		ai_tui_set_error(self, notice);
+	if (ai_project_worktree_get_n_waiting(*result) > 0)
+		ask_scripts(self, *result);
 }
 
 static void
@@ -312,7 +381,7 @@ on_branch(gpointer page, const gchar *value, AiTuiJob *job)
 }
 
 static void
-do_new(gpointer page)
+ask_new(gpointer page, gboolean all)
 {
 	WorktreesPage *self = page;
 	AiTuiJob job = { 0 };
@@ -320,7 +389,21 @@ do_new(gpointer page)
 	job.object = self->worktrees;
 	job.directory = ai_tui_directory(self);
 	job.text3 = ai_tui_session(self);
-	ai_tui_ask(self, "worktree-branch", "Name of the new branch (empty: one is made up):", NULL, &job, on_branch);
+	job.flag = all;
+	ai_tui_ask(self, "worktree-branch", all ? "Name of the new branch in every repository (empty: one is made up):"
+	           : "Name of the new branch (empty: one is made up):", NULL, &job, on_branch);
+}
+
+static void
+do_new(gpointer page)
+{
+	ask_new(page, FALSE);
+}
+
+static void
+do_new_all(gpointer page)
+{
+	ask_new(page, TRUE);
 }
 
 /* ---- removing -------------------------------------------------------------------------------- */
@@ -638,6 +721,7 @@ do_diff(gpointer page)
 
 static const AiTuiCommand COMMANDS[] = {
 	{ "n", "make a worktree", do_new },
+	{ "N", "the same in every repository of the project", do_new_all },
 	{ "d", "what was changed in it since it was made", do_diff },
 	{ "D", "remove it; asks, and says what it holds", do_remove },
 	{ "C", "clean up: shows which would go and asks", do_clean },

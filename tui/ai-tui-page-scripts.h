@@ -21,6 +21,11 @@ ai_tui_scripts_count_running(void);
 void
 ai_tui_scripts_stop_all(void);
 
+/* Ends the ones marked `stop-on-settle` that were started in the worktree
+ * @directory is in. How many there were. */
+guint
+ai_tui_scripts_stop_on_settle(const gchar *directory);
+
 /* Forgets the ones that ended; for a test's tear-down. */
 void
 ai_tui_scripts_forget(void);

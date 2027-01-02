@@ -164,6 +164,13 @@ agent_build(gpointer page)
 	}
 	if (ai_agent_get_error(agent) != NULL)
 		ai_tui_field(self, "Error", AI_STYLE_ERROR, ai_agent_get_error(agent)->message);
+	if (AI_IS_WORKTREE_ISOLATION(ai_brigade_get_isolation(ai_tui_agents_brigade(self))))
+	{
+		g_autofree gchar *missing = ai_worktree_isolation_dup_setup_notice(
+			AI_WORKTREE_ISOLATION(ai_brigade_get_isolation(ai_tui_agents_brigade(self))), ai_agent_get_id(agent));
+
+		ai_tui_field(self, "Not ready", AI_STYLE_STATUS, missing);
+	}
 	if (ai_agent_get_state(agent) == AI_AGENT_STATE_INTERRUPTED)
 		ai_tui_note(self, AI_STYLE_STATUS, "A restart interrupted it. r lets it go on.");
 	build_question(self, agent);

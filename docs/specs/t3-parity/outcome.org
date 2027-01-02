@@ -17,10 +17,10 @@
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
 | 1 live approvals and questions | done | =src/core/ai-interaction.c=, =src/providers/ai-claude-interact.c=; =bin/ai-tui-asks.h=, =gui/ai-gui-interaction.c= | =test-interactions=, =test-tui-asks=, =test-ai-gui-conversation=; scripted claude, codex and ACP agent |
-| 2 checkpoints and rewind | partly: neither client removes old checkpoints, nor those of a deleted session | =src/vcs/ai-checkpoint-store.c=; both clients around each turn | =test-vcs-checkpoint=, =/tui/turns/go-back=, =/ai-gui/session/checkpoints=; real git |
+| 2 checkpoints and rewind | done; old ones go when a session is opened (=checkpoints.keep=, =keep-days=), all of them with the thread | =src/vcs/ai-checkpoint-store.c=; both clients around each turn | =test-vcs-checkpoint=, =/tui/turns/go-back=, =/tui/turns/old-snapshots=, =/ai-gui/session/checkpoints=; real git |
 | 3 usage-limit recovery | done | =src/harness/ai-limit-recovery.c=, =ai-loop-runner.c= | =test-limit-recovery=, =test-ai-loop-runner= |
 | 4 a worktree for each agent | done; ai-gui did not set it until this check | =src/vcs/ai-worktree-isolation.c= | =test-vcs-worktrees=, =/ai-gui/session/agents-have-places=, =/tui/turns/agents-have-places= |
-| 5 context meter and compaction | partly: compaction by itself (=compact-at=, =compact-idle=) is a property that no client or setting turns on | =src/view/ai-context-meter.c=, =ai-conversation-history.c= | =test-conversation-context=; mock provider |
+| 5 context meter and compaction | done; by itself only with =context.compact-at= or =context.compact-idle= | =src/view/ai-context-meter.c=, =ai-conversation-history.c= | =test-conversation-context=; mock provider |
 | 6 events that wake a session | done; a watch started in a client ends with it, a schedule's does not | =src/automation/ai-watch.c=, =ai-webhooks.c=, =ai-notifier.c= | =test-automation-watch=, =-webhooks=, =-notifier=; stand-in =gh=, loopback, private bus |
 
 ** Agents
@@ -59,12 +59,12 @@
 |-----+-------+-------+-----------|
 | 25 commit, push, pull requests | done | =src/vcs/ai-forge.c= | =test-vcs-forge=, =/gui/panels/commit=; stand-ins for =gh=, =glab=, =tea= |
 | 26 review comments on diffs | done; on GitLab they are one note, not threads on lines | =src/vcs/ai-review.c= | =test-vcs-review=, =test-tui-page-diff= |
-| 27 shared project file | partly: a script marked =run-on-worktree-create=, =run-on-settle= or =stop-on-settle= is shown as such and not run by itself | =src/vcs/ai-project-file.c= | =test-vcs-project-file=, =/gui/panels/script= |
+| 27 shared project file | done: marked scripts run by themselves, each once its exact command was allowed | =src/vcs/ai-project-file.c=, =ai-project-run.c=, =ai-project-worktree.c= | =test-vcs-project-file=, =test-vcs-project-run=, =/tui/sessions/project-scripts=, =/gui/panels/script= |
 | 28 worktree cleanup | done, when asked: nothing is removed by itself | =ai_worktrees_cleanup()=, =ai worktree clean= | =test-vcs-worktrees=, =/tui-page/worktrees/life= |
 | 29 generated text | done | =src/store/ai-text-generator.c= | =test-store-text=; mock provider |
-| 30 several repositories | partly: changes of all in one list; worktrees across them only in the library | =src/vcs/ai-repository-set.c= | =test-vcs-repositories= |
+| 30 several repositories | done: changes of all in one list, and a worktree of each in one step | =src/vcs/ai-repository-set.c= | =test-vcs-repositories=, =/vcs/project-run/several= |
 | 31 Jira, Linear, Bitbucket | partly: ai-gui shows a linked Jira or Linear issue and has no list. Bitbucket is dropped: its issue tracker has gone | =src/vcs/ai-jira-tracker.c=, =ai-linear-tracker.c= | =test-vcs-issues=; loopback |
-| 48 full diff view | partly: in ai-tui changed words inside a line are not marked | =src/vcs/ai-diff.c=; =diff= in both clients | =test-vcs-diff=, =test-tui-page-diff=, =/gui/panels/large-diff= |
+| 48 full diff view | done; changed words have style tags of their own | =src/vcs/ai-diff.c=; =diff= in both clients | =test-vcs-diff=, =test-tui-page-diff=, =/gui/panels/large-diff= |
 | 51 dev servers | done | =src/vcs/ai-dev-servers.c= | =test-vcs-dev-servers= |
 
 ** Automation and usage
@@ -173,7 +173,7 @@ Each once, with the real program. What was read from a protocol's documentation 
 - A turn that is not streamed is in the ledger and not in the numbers on a session's card in ai-gui.
 
 ** Version control and forges
-- *Checkpoints are never removed by a client*: =ai_checkpoint_store_prune_async()= and =_delete_all_async()= are there and nobody calls them. They are objects and refs in the person's repository.
+- A thread that is taken back out of the trash has its conversation and not its checkpoints. A repository that is not one of the thread's directory or project keeps the checkpoints of a deleted thread.
 - Submodules, empty directories, permissions of directories and hard links are not in a checkpoint. A file larger than 32 MiB that git does not track is named and not stored.
 - Staging is by file, not by hunk. There is no discard, no switching of branches, no pull.
 - A GitLab note cannot carry a commit, so a push between the check and the note is not noticed; approving and merging are checked by GitLab. GitLab's threads are shown as comments.

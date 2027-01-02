@@ -704,33 +704,26 @@ work_launch_thread(GTask *task, gpointer source, gpointer data, GCancellable *ca
 	g_autofree gchar *path = g_strdup(job->directory);
 	g_autofree gchar *name = g_path_get_basename(path);
 	g_autofree gchar *result = NULL;
+	g_autofree gchar *notice = NULL;
 	g_autoptr(GPtrArray) args = g_ptr_array_new();
 	guint i;
 	(void)source;
 	if (job->worktree)
 	{
-		g_autofree gchar *uuid = g_uuid_string_random();
-		g_autofree gchar *branch = g_strconcat("ai/", uuid, NULL);
-		g_autofree gchar *parent = g_path_get_dirname(job->directory);
-		g_autofree gchar *leaf = g_strdup_printf("%s-%s", name, uuid);
-		g_autofree gchar *root = g_build_filename(parent, ".ai-worktrees", NULL);
-		g_autoptr(GSubprocess) child = NULL;
+		g_autoptr(AiConfig) config = ai_config_new();
+		g_autofree gchar *root = ai_config_dup_worktree_location(config);
+		g_autoptr(AiWorktrees) worktrees = g_object_new(AI_TYPE_WORKTREES, "directory", job->directory,
+			"root", root, "branch-prefix", ai_config_get_worktree_branch_prefix(config), NULL);
+		g_autoptr(AiProjectWorktree) made = NULL;
 		g_autoptr(GError) error = NULL;
-		if (g_mkdir_with_parents(root, 0700) != 0)
-		{
-			g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot create worktree directory"); return;
-		}
-		g_free(path); path = g_build_filename(root, leaf, NULL);
-		child = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-			&error, "git", "-C", job->directory, "worktree", "add", "-b", branch, path, "HEAD", NULL);
-		if (child == NULL || !ai_subprocess_communicate_utf8_bounded(child, NULL, 30000, cancel, NULL, NULL, &error))
+
+		made = ai_project_worktree_create(worktrees, NULL, cancel, &error);
+		if (made == NULL)
 		{
 			g_task_return_error(task, g_steal_pointer(&error)); return;
 		}
-		if (!g_subprocess_get_successful(child))
-		{
-			g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Git could not create a worktree at %s", path); return;
-		}
+		g_free(path); path = g_strdup(ai_project_worktree_get_directory(made));
+		notice = ai_project_worktree_dup_notice(made);
 	}
 	/* Resolve project identity off the UI thread, including relative paths
 	 * and linked worktrees. A directory removed since selection is an error. */
@@ -772,7 +765,8 @@ work_launch_thread(GTask *task, gpointer source, gpointer data, GCancellable *ca
 		 * do by itself. No attached client (a script, a test) is fine. */
 		const gchar *follow[] = {"switch-client", "-t", result, NULL};
 		g_autofree gchar *ignored = work_tmux(job->socket, follow);
-		g_task_return_boolean(task, TRUE);
+		/* What the person has to know of it, or nothing. */
+		g_task_return_pointer(task, g_steal_pointer(&notice), g_free);
 	}
 }
 
@@ -781,13 +775,15 @@ work_launch_done(GObject *source, GAsyncResult *result, gpointer data)
 {
 	App *app = data;
 	g_autoptr(GError) error = NULL;
+	g_autofree gchar *notice = g_task_propagate_pointer(G_TASK(result), &error);
 	(void)source;
-	g_task_propagate_boolean(G_TASK(result), &error);
+	if (error != NULL)
+		notice = g_strdup(error->message);
 	app->launch_pending--;
 	g_free(app->work_notice);
-	app->work_notice = error != NULL ? g_strdup(error->message) : NULL;
+	app->work_notice = g_strdup(notice);
 	if (app->running) {
-		if (!app->dashboard && error != NULL) say(app->s, "%s", error->message);
+		if (!app->dashboard && notice != NULL) say(app->s, "%s", notice);
 		app_schedule_redraw(app);
 	}
 }

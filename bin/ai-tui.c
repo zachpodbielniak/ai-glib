@@ -182,6 +182,7 @@ static const GOptionEntry option_entries[] = {
 #include "ai-tui-pages.h"
 #include "ai-tui-graphics.h"
 #include "ai-tui-pickers.h"
+#include "ai-tui-project.h"
 #include "ai-tui-voice.h"
 #include "ai-tui-actions.h"
 #include "ai-tui-draw.h"
