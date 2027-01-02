@@ -19,6 +19,7 @@
 #include "config.h"
 
 #include "view/ai-conversation.h"
+#include "view/ai-conversation-private.h"
 
 #include "agent/ai-local-worker.h"
 #include "convenience/ai-tool-executor-private.h"
@@ -45,104 +46,6 @@
 #include "core/ai-streamable.h"
 #include "model/ai-message.h"
 #include "model/ai-image-content.h"
-
-struct _AiConversation
-{
-    GObject         parent_instance;
-
-    GObject        *provider;
-    AiTranscript   *transcript;
-    AiToolExecutor *executor;
-    GList          *messages;         /* AiMessage, owned */
-
-    gchar          *system_prompt;
-    AiWorkSession  *work_session;
-    GList          *request_messages; /* transient linked context; never history */
-
-    /*
-     * The digest of a CLI provider's own transcript, harvested when the
-     * conversation moved off that provider.  Prepended to the system
-     * prompt on every later turn rather than folded into @messages: it
-     * is a text projection, not portable content blocks, and a turn that
-     * mixed the two would send the same exchange in two shapes.
-     *
-     * Kept rather than consumed once, because it stays true --- the new
-     * provider needs it on turn nine as much as on turn one, and a CLI
-     * target sends only the newest message once it has a session id.
-     */
-    gchar          *carried_context;
-    gboolean        import_native_context;
-    guint           native_context_limit;
-
-    gint            max_tokens;
-    gboolean        stream;
-    gboolean        local_tools;
-	gboolean        plan_mode;
-	const gchar    *plan_property;
-	gchar          *plan_previous;
-	gboolean        plan_previous_skip;
-	AiPermissionMode plan_previous_mode;
-
-	/* What the host chose; plan_mode lies over it. */
-	AiPermissionMode access_mode;
-	AiPermissionMode plan_accepted;   /* the mode a plan was accepted into */
-	AiInteractionDesk *desk;
-	gulong          interaction_id;
-	GHashTable     *plan_blocks;      /* plan id -> AiViewBlock */
-    gboolean        busy;
-	guint           turn_history_length;
-
-    GCancellable   *cancellable;      /* live only during a turn */
-    GTask          *task;             /* borrowed; the in-flight send */
-
-    /*
-     * The blocks currently being appended to. Cleared when something else
-     * interrupts them, which is exactly how a tool group ends a paragraph
-     * and starts a new one after it.
-     */
-    AiViewBlock    *open_text;
-    AiViewBlock    *open_thinking;
-    AiViewBlock    *open_tools;
-
-    /*
-     * The todo block, if the model has written one. Kept so an update
-     * mutates it in place rather than appending a ninth copy of a
-     * nine-line list.
-     */
-    AiViewBlock    *todo_block;
-
-    /*
-     * The background-agent panel, on the same terms as the todo block:
-     * one block that keeps being rewritten, because an agent changes
-     * state several times and a transcript is not a log file.
-     */
-    AiViewBlock    *agent_block;
-    AiBrigade      *brigade;
-
-    /* The input pipeline. NULL command_set means slash commands are not
-     * resolved here at all, which is what an embedder that only wants a
-     * transcript gets. */
-    AiCommandSet   *command_set;
-    gchar          *working_directory;
-    AiAgentEndpoint *tool_endpoint;   /* owned, may be NULL */
-    gboolean        passthrough_set;      /* has the caller decided? */
-    gboolean        passthrough;
-
-    /*
-     * What the turn is doing right now, in words --- "Thinking",
-     * "Running bash". NULL when idle. This is model state, not
-     * decoration: a frontend spins its own glyph, but neither ncurses nor
-     * Emacs should have to work out what the events mean.
-     */
-    gchar          *activity;
-    gint64          activity_started_us;
-
-    gulong          event_id;
-    gulong          todos_id;
-    gulong          executor_event_id;
-    gulong          agent_state_id;
-    gulong          agent_finished_id;
-};
 
 static void conversation_interactive_init(AiInteractiveInterface *iface);
 
@@ -2291,6 +2194,7 @@ ai_conversation_finalize(GObject *object)
     g_clear_pointer(&self->plan_blocks, g_hash_table_unref);
 
     g_clear_object(&self->brigade);
+	ai_conversation_history_finalize(self);
 	conversation_plan_overlay(self, FALSE);
     g_clear_object(&self->provider);
     g_clear_object(&self->transcript);
@@ -2760,6 +2664,7 @@ ai_conversation_init(AiConversation *self)
 {
     self->transcript = ai_transcript_new();
     self->executor = ai_tool_executor_new();
+    ai_conversation_history_init(self);
     self->max_tokens = 4096;
     self->stream = TRUE;
     self->local_tools = FALSE;

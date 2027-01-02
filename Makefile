@@ -109,6 +109,7 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/view/ai-transcript.h \
 	$(SRCDIR)/view/ai-turn-index.h \
 	$(SRCDIR)/view/ai-quote.h \
+	$(SRCDIR)/view/ai-context-meter.h \
 	$(SRCDIR)/view/ai-conversation.h \
 	$(SRCDIR)/view/ai-prompt-queue.h \
 	$(SRCDIR)/model/ai-usage.h \
@@ -180,6 +181,7 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/harness/ai-mention.h \
 	$(SRCDIR)/harness/ai-command.h \
 	$(SRCDIR)/harness/ai-completion.h \
+	$(SRCDIR)/harness/ai-limit-recovery.h \
 	$(SRCDIR)/harness/ai-loop.h \
 	$(SRCDIR)/harness/ai-loop-runner.h \
 	$(SRCDIR)/keys/ai-action-table.h \
@@ -295,7 +297,9 @@ LIB_SOURCES = \
 	$(SRCDIR)/view/ai-transcript.c \
 	$(SRCDIR)/view/ai-turn-index.c \
 	$(SRCDIR)/view/ai-quote.c \
+	$(SRCDIR)/view/ai-context-meter.c \
 	$(SRCDIR)/view/ai-conversation.c \
+	$(SRCDIR)/view/ai-conversation-history.c \
 	$(SRCDIR)/view/ai-prompt-queue.c \
 	$(SRCDIR)/model/ai-usage.c \
 	$(SRCDIR)/model/ai-todo.c \
@@ -380,6 +384,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/harness/ai-mention.c \
 	$(SRCDIR)/harness/ai-command.c \
 	$(SRCDIR)/harness/ai-completion.c \
+	$(SRCDIR)/harness/ai-limit-recovery.c \
 	$(SRCDIR)/harness/ai-loop.c \
 	$(SRCDIR)/harness/ai-loop-runner.c \
 	$(SRCDIR)/keys/ai-action-table.c \
