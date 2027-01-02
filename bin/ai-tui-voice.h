@@ -49,6 +49,7 @@ typedef struct
 	guint                at;
 	guint                writes;      /* sounds not heard to their end */
 	gboolean             making;      /* a piece is asked for */
+	gboolean             stopping;    /* flush answers from inside the call */
 } Reading;
 
 struct _Voice
@@ -342,7 +343,7 @@ reading_free(Reading *self)
 static void
 reading_settle(Reading *self)
 {
-	if (!self->making && self->writes == 0 &&
+	if (!self->making && !self->stopping && self->writes == 0 &&
 	    (self->pieces[self->at] == NULL || g_cancellable_is_cancelled(self->cancellable)))
 		reading_free(self);
 }
@@ -478,8 +479,10 @@ reading_stop(App *app)
 		return FALSE;
 	/* What is under way comes back cancelled, and frees it then. */
 	app->voice->reading = NULL;
-	ai_audio_transport_flush(self->transport);
+	self->stopping = TRUE;
 	g_cancellable_cancel(self->cancellable);
+	ai_audio_transport_flush(self->transport);
+	self->stopping = FALSE;
 	reading_settle(self);
 	app_schedule_redraw(app);
 	return TRUE;

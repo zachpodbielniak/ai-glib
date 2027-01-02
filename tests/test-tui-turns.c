@@ -400,6 +400,17 @@ test_mouse(void)
 	drive_end();
 }
 
+/* A service's answer: two seconds of silence, as docs/voice.org has it. */
+static void
+answer_with_silence(TServer *server)
+{
+	static const gchar START[] = "SR=24000\n\0\1\x77\0";
+	g_autofree gchar *data = g_malloc0(13 + 96000 + 4);
+
+	memcpy(data, START, 13);
+	tserver_set_response_bytes(server, "application/octet-stream", data, 13 + 96000 + 4);
+}
+
 /* Spoken into the draft and not sent; an answer read out; and neither when
  * nothing is set up. */
 static void
@@ -407,7 +418,6 @@ test_voice(void)
 {
 	TServer *ears = tserver_new();
 	TServer *mouth = tserver_new();
-	g_autofree gchar *silence = g_strnfill(200000, ' ');
 	g_autofree gchar *heard = NULL;
 	g_autofree gchar *all = NULL;
 
@@ -424,7 +434,7 @@ test_voice(void)
 	g_setenv("AI_TUI_MICROPHONE", "audiotestsrc is-live=true wave=sine freq=440 volume=0.5", TRUE);
 	g_setenv("AI_TUI_SPEAKER", "fakesink sync=true", TRUE);
 	tserver_set_response(ears, 200, "{\"text\":\"spoken words\"}");
-	tserver_set_response_full(mouth, 200, "audio/pcm", silence);
+	answer_with_silence(mouth);
 	drive_start("b", NULL);
 	g_unsetenv("AI_VOICE_STT_URL");
 	g_unsetenv("AI_VOICE_TTS_URL");
@@ -463,6 +473,10 @@ test_voice(void)
 	}
 	heard = tserver_dup_last_body(mouth);
 	g_assert_nonnull(strstr(heard, "An answer to hear. With code."));
+	/* The same again stops it. */
+	drive_see("b", " reading aloud");
+	drive_run("b", "read-aloud");
+	drive_gone("b", " reading aloud");
 	drive_quit("b");
 	drive_end();
 	tserver_free(ears);

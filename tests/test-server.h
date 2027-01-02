@@ -45,6 +45,7 @@ typedef struct
 	/* What to reply with. */
 	guint       status;
 	gchar      *body;
+	gsize       body_length;   /* 0: up to its NUL */
 	gchar      *content_type;
 	/* Fail this many times with `fail_status` before replying normally,
 	 * so retry behaviour can be exercised deterministically. */
@@ -157,7 +158,8 @@ tserver_handler(
 
 	{
 		guint status = ts->status;
-		g_autofree gchar *body = g_strdup(ts->body);
+		gsize length = ts->body_length > 0 ? ts->body_length : strlen(ts->body);
+		g_autofree gchar *body = g_memdup2(ts->body, length + 1);
 		g_autofree gchar *content_type = g_strdup(ts->content_type);
 
 		g_mutex_unlock(&ts->lock);
@@ -174,7 +176,7 @@ tserver_handler(
 
 		soup_server_message_set_status(msg, status, NULL);
 		soup_server_message_set_response(msg, content_type, SOUP_MEMORY_COPY,
-		                                 body, strlen(body));
+		                                 body, length);
 	}
 }
 
@@ -278,6 +280,7 @@ tserver_set_response(TServer *ts, guint status, const gchar *body)
 	ts->status = status;
 	g_free(ts->body);
 	ts->body = g_strdup(body);
+	ts->body_length = 0;
 	g_free(ts->content_type);
 	ts->content_type = g_strdup("application/json");
 	g_mutex_unlock(&ts->lock);
@@ -298,8 +301,22 @@ tserver_set_response_full(
 	ts->status = status;
 	g_free(ts->body);
 	ts->body = g_strdup(body);
+	ts->body_length = 0;
 	g_free(ts->content_type);
 	ts->content_type = g_strdup(content_type);
+	g_mutex_unlock(&ts->lock);
+}
+
+/* As above for a body with zeroes in it, such as audio. */
+static inline void
+tserver_set_response_bytes(TServer *ts, const gchar *content_type, gconstpointer data, gsize length)
+{
+	tserver_set_response_full(ts, 200, content_type, "");
+	g_mutex_lock(&ts->lock);
+	g_free(ts->body);
+	ts->body = g_malloc0(length + 1);
+	memcpy(ts->body, data, length);
+	ts->body_length = length;
 	g_mutex_unlock(&ts->lock);
 }
 
