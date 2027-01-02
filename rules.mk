@@ -40,6 +40,10 @@ BIN_DEPS     := $(addsuffix .d,$(BIN_BINARIES))
 # changes only when the effective flags do. Objects therefore rebuild exactly
 # when the build configuration changes, while repeated identical builds remain
 # incremental.
+#
+# GUI is what its optional packages add after config.mk took its
+# copy of the flags.  Without it HAVE_VTE=0, or a package installed later,
+# rebuilt nothing and the old binary passed for the new one.
 .PHONY: FORCE
 FORCE:
 
@@ -48,6 +52,7 @@ $(BUILD_FLAGS_STAMP): FORCE | $(OUTDIR)
 		printf '%s\n' "CC=$(CC)" \
 			"CFLAGS=$(BUILD_CONFIG_CFLAGS)" \
 			"LDFLAGS=$(BUILD_CONFIG_LDFLAGS)" \
+			"GUI=$(GTK_CFLAGS) $(GTK_LIBS)" \
 			> $@.tmp; \
 		if test -r $@ && cmp -s $@.tmp $@; then \
 			rm -f $@.tmp; \
