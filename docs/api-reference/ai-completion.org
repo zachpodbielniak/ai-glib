@@ -18,7 +18,20 @@ guint ai_completion_context_get_max_items (AiCompletionContext *self);
 AiCompletionResult *ai_completion_context_query (AiCompletionContext *self,
                                          const gchar *buffer,
                                          guint cursor);
+
+/* The same for a main loop: a directory is read on a worker. */
+void ai_completion_context_query_async (AiCompletionContext *self,
+                                         const gchar *buffer,
+                                         guint cursor,
+                                         GCancellable *cancellable,
+                                         GAsyncReadyCallback callback,
+                                         gpointer user_data);
+AiCompletionResult *ai_completion_context_query_finish (AiCompletionContext *self,
+                                         GAsyncResult *result,
+                                         GError **error);
 #+end_src
+
+Ask at every keystroke. One directory is read at a time, and of the queries that come meanwhile only the newest is kept; each one it replaces ends with =G_IO_ERROR_CANCELLED=. The text can have gone on when an answer comes, so compare it before you show the answer.
 
 =cursor= is a byte offset. One past the end is clamped rather than read
 out of bounds.

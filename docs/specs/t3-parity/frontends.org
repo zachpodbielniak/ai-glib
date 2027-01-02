@@ -42,7 +42,7 @@ Layout: rail (projects) | sidebar (sessions) | conversation(s), splittable | rig
 | File | Owner |
 |------+-------|
 | =ai-gui-window.c=, =ai-gui.h=, =main.c=, =ai-gui-sidebar.*=, =ai-gui-style.c=, =ai-gui-prefs.*=, =ai-gui-dashboard.*=, =ai-gui-settings.*=, =ai-gui-session-store.*=, =ai-gui-session.*=, =ai-gui-commands.*=, =ai-gui-util.*=, =ai-gui-work.*=, =ai-gui-update.*=, =data/*.desktop=; new =ai-gui-keys.*=, =ai-gui-rail.*=, =ai-gui-setup.*= ; =docs/gui.org= | guishell |
-| =ai-gui-chat.*=, =ai-gui-block-row.*=, =ai-gui-composer.*=, =ai-gui-content.*=, =ai-gui-preview.*=, =ai-gui-approval.*=, =ai-gui-queue.*=; new =ai-gui-markdown.*=, =ai-gui-interaction.*=, =ai-gui-voice.*=, =ai-gui-annotate.*= ; =docs/gui-conversation.org= | guichat |
+| =ai-gui-chat.*=, =ai-gui-block-row.*=, =ai-gui-composer.*=, =ai-gui-content.*=, =ai-gui-preview.*=, =ai-gui-queue.*=; new =ai-gui-markdown.*=, =ai-gui-interaction.*=, =ai-gui-voice.*=, =ai-gui-annotate.*= ; =docs/gui-conversation.org= | guichat |
 | =ai-gui-panels.c=, new =ai-gui-panel-*.c=, =ai-gui-quota.*=, =ai-gui-agents.*=, =ai-gui-loops.*= ; =docs/gui-panels.org= | guipanels |
 
 Each has its own worktree; the merge is mine. A function another stream must call is declared in a header of yours early, committed first, and named in your notes. =ai-gui-style.c= has one owner: others put their CSS in a =const gchar *ai_gui_<file>_css(void)= that guishell's style loads.

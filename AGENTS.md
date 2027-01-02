@@ -919,6 +919,8 @@ What a *session* knows besides the model: commands, skills and agents on disk,
   metadata and a `g_debug`, and the other files are unaffected. Invalid UTF-8 is the
   one hard failure. An *agent* file that cannot be read as a restriction is not run.
 - **Offsets are byte offsets into UTF-8**, for mentions and completion ranges.
+- **A loop completes paths with `ai_completion_context_query_async()`**: one directory at a
+  time, only the newest waiting query kept, the answer checked against the text.
 - **Scanning is pure; expansion touches the disk.** `ai_mention_scan()` runs on every
   keystroke and never does I/O.
 - **`` !`cmd` `` in a command body is opt-in per file** (`shell: true`), since these

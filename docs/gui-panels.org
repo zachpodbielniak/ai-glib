@@ -57,7 +57,7 @@ Nothing outside the project is written. A symbolic link that leads out of it is 
 [[file:screenshots/gui-panel-files-light-wide.png]]
 
 * Agents (=agents=, =open-agent=, =fan-out=)
-Agents lists those of this conversation. One agent shows its transcript as it grows, what it asks, and a line to write to it; =d= shows what it changed, =K= keeps its work. Comparison asks several models the same thing, each in a worktree of its own, and keeps one: its changes come into your files uncommitted.
+Agents lists those of this conversation. One agent shows its transcript as it grows, what it asks, and a line to write to it; =d= shows what it changed, =K= keeps its work. Comparison asks several models the same thing, each in a worktree of its own, and keeps one: its changes come into your files uncommitted. Either can run on a machine you named under =agents.machines= ([[file:configuration.org][configuration]]): the list has each as =PROVIDER/MODEL on NAME=, and the question before it starts says that the prompt is sent there and that it works in that machine's files with its permissions.
 
 [[file:screenshots/gui-panel-fanout-light-wide.png]]
 

@@ -23,6 +23,7 @@
 #include "ai-gui-panel-kit.h"
 #include "ai-gui-panel-model.h"
 #include "ai-gui-panels.h"
+#include "harness/ai-completion-private.h"
 #include "ai-gui-project.h"
 #include "ai-gui-style.h"
 
@@ -1145,6 +1146,133 @@ test_agent_message(void)
 	stage_close(&stage);
 }
 
+/* An agent and a comparison on a machine of the configuration.  Its ssh is
+ * a script that runs the command here, and its `ai` says what it was told. */
+static void
+test_machine(void)
+{
+	static const gchar *const FAKE[][2] = {
+		{ "ssh", "#!/bin/bash\nPATH=\"${0%/*}:$PATH\" exec /bin/sh -c \"${@: -1}\"\n" },
+		{ "ai", "#!/bin/bash\necho \"buildbox ran: $* < $(cat)\"\n" }
+	};
+	AiBrigade *brigade = ai_conversation_get_brigade(ai_gui_session_get_conversation(session));
+	g_autoptr(AiSshWorker) worker = ai_ssh_worker_new("buildbox.example", NULL);
+	g_autofree gchar *dir = g_dir_make_tmp("ai-gui-machine-XXXXXX", NULL);
+	g_autofree gchar *ssh = g_build_filename(dir, "ssh", NULL);
+	Stage stage;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(FAKE); i++)
+	{
+		g_autofree gchar *path = g_build_filename(dir, FAKE[i][0], NULL);
+
+		g_assert_true(g_file_set_contents_full(path, FAKE[i][1], -1, G_FILE_SET_CONTENTS_NONE, 0755, NULL));
+	}
+	ai_ssh_worker_set_ssh_program(worker, ssh);
+	g_assert_true(ai_brigade_add_machine(brigade, "buildbox", AI_AGENT_WORKER(worker), NULL));
+
+	stage_open(&stage, "agents", NULL, 420, 700);
+	stage_key(&stage, "n");
+	type(&stage, "Count the tests");
+	press(&stage, "Choose a model");
+	choose("buildbox:claude-code");
+	/* Where it goes, and that the prompt goes with it, before the yes. */
+	stage_wait(&stage, "Start an agent on claude-code on buildbox?");
+	stage_wait(&stage, "This prompt is sent to it");
+	press(&stage, "Start it");
+	stage_wait(&stage, "claude-code on buildbox");
+	stage_close(&stage);
+
+	stage_open(&stage, "fanout", "Say where you are", 700, 600);
+	stage_key(&stage, "m");
+	choose("buildbox:");
+	stage_wait(&stage, "buildbox, with what it uses by default");
+	stage_key(&stage, "S");
+	stage_wait(&stage, "the prompt is sent there");
+	press(&stage, "Start 1 run");
+	stage_wait(&stage, "buildbox ran:");
+	stage_wait(&stage, "Say where you are");
+	stage_close(&stage);
+}
+
+/* ---- what the message box completes ---- */
+
+static GMutex gate;
+static GCond opened;
+static gboolean shut;
+
+static void
+slow_directory(const gchar *directory)
+{
+	g_mutex_lock(&gate);
+	while (shut)
+		g_cond_wait(&opened, &gate);
+	g_mutex_unlock(&gate);
+}
+
+static void
+composer_type(const gchar *text)
+{
+	g_autoptr(GPtrArray) views = g_ptr_array_new();
+	GtkTextBuffer *buffer;
+
+	collect(ai_gui_window_get_composer(window), GTK_TYPE_TEXT_VIEW, views);
+	g_assert_cmpuint(views->len, >, 0);
+	buffer = gtk_text_view_get_buffer(g_ptr_array_index(views, 0));
+	gtk_text_buffer_set_text(buffer, "", -1);
+	gtk_text_buffer_insert_at_cursor(buffer, text, -1);
+}
+
+static void
+composer_offers(const gchar *text)
+{
+	guint i;
+
+	for (i = 0; i < 400; i++)
+	{
+		g_autofree gchar *shown = words(ai_gui_window_get_composer(window));
+
+		if (strstr(shown, text) != NULL)
+			return;
+		turn(25);
+	}
+	g_error("the message box never offered \"%s\"", text);
+}
+
+/* '#' has the issues of the forge beside its requests; '@' reads the folder
+ * on a worker, and the window goes on while the folder does not answer. */
+static void
+test_composer_completes(void)
+{
+	guint i;
+
+	ai_gui_window_go_to_session(window, session);
+	turn(200);
+	composer_type("#");
+	composer_offers("Clients retry in step");
+	composer_offers("Wait longer");
+	picture(GTK_WIDGET(window), "issues-complete.png");
+
+	shut = TRUE;
+	ai_completion_before_read_internal = slow_directory;
+	composer_type("@src/net/re");
+	for (i = 0; i < 20; i++)
+		turn(10);
+	{
+		g_autofree gchar *shown = words(ai_gui_window_get_composer(window));
+
+		g_assert_null(strstr(shown, "retry.c"));
+	}
+	g_mutex_lock(&gate);
+	shut = FALSE;
+	g_cond_broadcast(&opened);
+	g_mutex_unlock(&gate);
+	composer_offers("retry.c");
+	ai_completion_before_read_internal = NULL;
+	composer_type("");
+	turn(100);
+}
+
 /* ---- pictures of everything ---------------------------------------------------- */
 
 typedef struct
@@ -1561,6 +1689,8 @@ main(int argc, char **argv)
 	g_test_add_func("/gui/panels/agent-message", test_agent_message);
 	g_test_add_func("/gui/panels/trackers", test_trackers);
 	g_test_add_func("/gui/panels/import", test_import);
+	g_test_add_func("/gui/panels/composer", test_composer_completes);
+	g_test_add_func("/gui/panels/machine", test_machine);
 	g_test_add_func("/gui/panels/worktree-session", test_worktree_session);
 	if (listing)
 		return g_test_run();

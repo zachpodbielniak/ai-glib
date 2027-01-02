@@ -129,7 +129,7 @@ Nothing else a turn does changes until you ask for it.
 *** Agents
 - An agent can be told more with =agent_send= and =ai_brigade_send()=: while it runs where the engine takes it, and after it finished, with everything it knew.
 - Agents survive a restart (=AiFileAgentStore=); what was running comes back interrupted and resumes only when somebody says so.
-- Answers as JSON that fits a schema; one prompt to several models at once, compared, and "keep this one"; work in another project, or on another machine over ssh.
+- Answers as JSON that fits a schema; one prompt to several models at once, compared, and "keep this one"; work in another project, or on another machine over ssh, which both clients offer where an agent or a comparison is started.
 - Every agent has a transcript of its own, and can use the host's callback tools when its list allows it.
 
 *** Providers, models and settings
