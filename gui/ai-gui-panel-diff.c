@@ -1519,6 +1519,6 @@ diff_create(AiGuiWindow *window, const gchar *argument)
 }
 
 const AiGuiPanelClass ai_gui_panel_diff = {
-	"diff", N_("Diff"), "document-edit-symbolic", "diff-turn", FALSE,
+	"diff", N_("Changes"), "document-edit-symbolic", "diff-turn", FALSE,
 	diff_create, ai_gui_kit_set_session, ai_gui_kit_key
 };

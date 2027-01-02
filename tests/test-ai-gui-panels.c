@@ -194,6 +194,23 @@ contents(const gchar *dir, const gchar *name)
 	return text;
 }
 
+/* A machine with much to do takes its time. */
+static void
+until(const gchar *dir, const gchar *name, const gchar *text)
+{
+	guint i;
+
+	for (i = 0; i < 400; i++)
+	{
+		g_autofree gchar *now = contents(dir, name);
+
+		if (g_strcmp0(now, text) == 0)
+			return;
+		turn(25);
+	}
+	g_error("%s never became: %s", name, text);
+}
+
 static void
 put(const gchar *dir, const gchar *name, const gchar *text)
 {
@@ -596,19 +613,14 @@ test_checkpoint(void)
 	stage_key(&stage, "RET");
 	stage_wait(&stage, "src/net/relay.c");
 	press_class(&stage, "destructive-action");
-	turn(1500);
-	g_free(now);
-	now = contents(project, "src/net/relay.c");
-	g_assert_cmpstr(now, ==, "/* nothing */\n");
+	until(project, "src/net/relay.c", "/* nothing */\n");
+	turn(300);
 
 	/* And back. */
 	stage_key(&stage, "u");
 	stage_wait(&stage, "src/net/relay.c");
 	press_class(&stage, "destructive-action");
-	turn(1500);
-	g_free(now);
-	now = contents(project, "src/net/relay.c");
-	g_assert_cmpstr(now, ==, mine);
+	until(project, "src/net/relay.c", mine);
 	stage_close(&stage);
 }
 
@@ -624,9 +636,8 @@ test_editing(void)
 	turn(300);
 	type(&stage, "second\n");
 	stage_key(&stage, "C-s");
-	turn(500);
-	now = contents(project, "plan.txt");
-	g_assert_cmpstr(now, ==, "second\n");
+	until(project, "plan.txt", "second\n");
+	turn(300);
 
 	/* An agent wrote it meanwhile. */
 	type(&stage, "mine\n");
@@ -643,10 +654,7 @@ test_editing(void)
 	stage_open(&stage, "files", "plan.txt", 900, 600);
 	turn(700);
 	stage_key(&stage, "C-s");
-	turn(500);
-	g_free(now);
-	now = contents(project, "plan.txt");
-	g_assert_cmpstr(now, ==, "mine\n");
+	until(project, "plan.txt", "mine\n");
 	stage_close(&stage);
 
 	/* Outside: read, and no more. */
@@ -769,7 +777,8 @@ static const Shot SHOTS[] = {
 	{ "files", "docs/guide.md", "guide.md", "p", "files-page" },
 	{ "changes", NULL, "changed", "j j", "changes" },
 	{ "pr", NULL, "Wait longer", "", "pr" },
-	{ "issues", NULL, "Clients retry", "j j", "issues" },
+	{ "issues", NULL, "Clients retry", "", "issues" },
+	{ "issues", NULL, "Clients retry", "RET", "issue-open" },
 	{ "checkpoints", NULL, "checkpoint", "", "checkpoints" },
 	{ "worktrees", NULL, "checkout", "j", "worktrees" },
 	{ "agents", NULL, "agents", "j", "agents" },

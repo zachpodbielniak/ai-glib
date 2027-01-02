@@ -42,13 +42,13 @@ typedef struct
 	gchar         *outgoing;    /* subjects that are not on the remote */
 	guint          n_outgoing;
 	gchar         *branch_log;  /* what a pull request would have */
-	GPtrArray     *files;       /* "XY path" */
+	GPtrArray     *files;       /* AiGitChange */
 } Repo;
 
 typedef struct
 {
-	Repo  *repo;
-	gchar *path;
+	Repo        *repo;
+	AiGitChange *change;
 } File;
 
 typedef struct
@@ -103,7 +103,7 @@ file_free(gpointer data)
 	File *file = data;
 
 	repo_unref(file->repo);
-	g_free(file->path);
+	g_object_unref(file->change);
 	g_free(file);
 }
 
@@ -134,15 +134,12 @@ count_lines(const gchar *text)
 static Repo *
 repo_read(const gchar *path, const gchar *name, GCancellable *cancellable)
 {
-	static const gchar *const status_args[] = {
-		"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", NULL
-	};
 	static const gchar *const outgoing_args[] = { "log", "--format=%s", "-n", "30", "@{upstream}..HEAD", NULL };
 	g_autoptr(AiForge) forge = ai_forge_new(path);
 	g_autoptr(AiVcsRepo) opened = NULL;
 	g_autoptr(GError) error = NULL;
-	g_auto(AiVcsOutput) out = { 0 };
-	AiVcsRun run = { 0 };
+	g_autoptr(AiGitChanges) changes = ai_git_changes_new(path);
+	GList *list, *l;
 	Repo *repo = g_new0(Repo, 1);
 
 	repo->refs = 1;
@@ -150,13 +147,16 @@ repo_read(const gchar *path, const gchar *name, GCancellable *cancellable)
 	repo->name = g_strdup(name);
 	repo->status = ai_forge_get_status(forge, cancellable, &error);
 	opened = repo->status != NULL ? ai_vcs_repo_open(path, cancellable, &error) : NULL;
-	run.cwd = path;
-	if (opened == NULL || !ai_vcs_git(&run, status_args, cancellable, &out, &error))
+	repo->files = g_ptr_array_new_with_free_func(g_object_unref);
+	list = opened != NULL ? ai_git_changes_list(changes, cancellable, &error) : NULL;
+	for (l = list; l != NULL; l = l->next)
+		g_ptr_array_add(repo->files, l->data);
+	g_list_free(list);
+	if (error != NULL)
 	{
 		repo->error = g_strdup(error->message);
 		return repo;
 	}
-	repo->files = ai_vcs_split_nul(out.data);
 	repo->base = ai_vcs_default_base(opened, cancellable, NULL);
 	repo->outgoing = git_text(path, cancellable, outgoing_args);
 	repo->n_outgoing = count_lines(repo->outgoing);
@@ -194,6 +194,15 @@ do_read(gpointer input, GCancellable *cancellable, GError **error)
 	return repos;
 }
 
+static gint
+part_of(AiGitChange *change)
+{
+	const gchar *state = ai_git_change_get_state(change);
+
+	return strcmp(state, "conflict") == 0 ? ROW_CONFLICT : strcmp(state, "untracked") == 0 ? ROW_NEW
+		: ai_git_change_get_staged(change) ? ROW_STAGED : ROW_CHANGED;
+}
+
 static void
 add_files(GPtrArray *rows, Repo *repo, gint which, const gchar *title)
 {
@@ -202,39 +211,31 @@ add_files(GPtrArray *rows, Repo *repo, gint which, const gchar *title)
 
 	for (i = 0; i < repo->files->len; i++)
 	{
-		const gchar *line = g_ptr_array_index(repo->files, i);
-		gchar staged, work, letter[2] = { 0 };
-		gboolean conflict;
+		AiGitChange *change = g_ptr_array_index(repo->files, i);
+		const gchar *state = ai_git_change_get_state(change), *path = ai_git_change_get_path(change), *old = ai_git_change_get_old_path(change);
 		g_autofree gchar *name = NULL;
 		g_autofree gchar *folder = NULL;
+		g_autofree gchar *about = NULL;
 		g_autofree gchar *id = NULL;
 		AiGuiRow *row;
 		File *file;
 
-		if (strlen(line) < 4)
-			continue;
-		staged = line[0];
-		work = line[1];
-		conflict = staged == 'U' || work == 'U' || (staged == 'A' && work == 'A') || (staged == 'D' && work == 'D');
-		if (which == ROW_CONFLICT ? !conflict : conflict)
-			continue;
-		if ((which == ROW_STAGED && (staged == ' ' || staged == '?')) || (which == ROW_CHANGED && (work == ' ' || work == '?')) ||
-		    (which == ROW_NEW && staged != '?'))
+		if (part_of(change) != which)
 			continue;
 		if (first)
 			g_ptr_array_add(rows, ai_gui_row_new_heading(title));
 		first = FALSE;
-		letter[0] = which == ROW_CONFLICT ? '!' : which == ROW_STAGED ? staged : which == ROW_NEW ? '?' : work;
-		name = g_path_get_basename(line + 3);
-		folder = g_path_get_dirname(line + 3);
-		id = g_strdup_printf("%s\n%d\n%s", repo->path, which, line + 3);
-		row = ai_gui_row_new(id, name, strcmp(folder, ".") == 0 ? NULL : folder);
+		name = g_path_get_basename(path);
+		folder = g_path_get_dirname(path);
+		about = old != NULL ? g_strdup_printf(_("%s, from %s"), folder, old) : strcmp(folder, ".") == 0 ? NULL : g_strdup(folder);
+		id = g_strdup_printf("%s\n%d\n%s", repo->path, which, path);
+		row = ai_gui_row_new(id, name, about);
 		row->tag = which;
-		ai_gui_row_set_badge(row, letter, letter[0] == 'D' || letter[0] == '!' ? AI_GUI_TONE_BAD : letter[0] == 'A' || letter[0] == '?'
-		                     ? AI_GUI_TONE_OK : AI_GUI_TONE_WARN);
+		ai_gui_row_set_badge(row, state, which == ROW_CONFLICT || strcmp(state, "deleted") == 0 ? AI_GUI_TONE_BAD
+		                     : which == ROW_NEW || strcmp(state, "new") == 0 ? AI_GUI_TONE_OK : AI_GUI_TONE_WARN);
 		file = g_new0(File, 1);
 		file->repo = repo_ref(repo);
-		file->path = g_strdup(line + 3);
+		file->change = g_object_ref(change);
 		ai_gui_row_set_data(row, file, file_free);
 		g_ptr_array_add(rows, row);
 	}
@@ -311,8 +312,8 @@ on_read(AiGuiKit *kit, gpointer result, const GError *error)
 		changed += repo->files->len;
 		add_files(rows, repo, ROW_CONFLICT, _("In conflict"));
 		add_files(rows, repo, ROW_STAGED, _("Staged"));
-		add_files(rows, repo, ROW_CHANGED, _("Changed"));
-		add_files(rows, repo, ROW_NEW, _("New"));
+		add_files(rows, repo, ROW_CHANGED, _("Not staged"));
+		add_files(rows, repo, ROW_NEW, _("Untracked"));
 	}
 	caption = changed == 0 ? g_strdup(_("Everything is committed"))
 		: g_strdup_printf(ngettext_gui("%u file changed", "%u files changed", changed), changed);
@@ -374,29 +375,28 @@ row_repo(AiGuiKit *kit, AiGuiRow *row)
 
 typedef struct
 {
-	gchar  *cwd;
-	gchar **argv;
-} Git;
+	gchar    *directory;
+	gchar   **paths;
+	gboolean  stage;
+} Stage;
 
 static void
-git_free(gpointer data)
+stage_free(gpointer data)
 {
-	Git *git = data;
+	Stage *stage = data;
 
-	g_free(git->cwd);
-	g_strfreev(git->argv);
-	g_free(git);
+	g_free(stage->directory);
+	g_strfreev(stage->paths);
+	g_free(stage);
 }
 
 static gpointer
-do_git(gpointer input, GCancellable *cancellable, GError **error)
+do_stage(gpointer input, GCancellable *cancellable, GError **error)
 {
-	Git *git = input;
-	g_auto(AiVcsOutput) out = { 0 };
-	AiVcsRun run = { 0 };
+	Stage *stage = input;
+	g_autoptr(AiGitChanges) changes = ai_git_changes_new(stage->directory);
 
-	run.cwd = git->cwd;
-	return GINT_TO_POINTER(ai_vcs_git(&run, (const gchar *const *)git->argv, cancellable, &out, error));
+	return GINT_TO_POINTER(ai_git_changes_stage(changes, (const gchar *const *)stage->paths, stage->stage, cancellable, error));
 }
 
 static void
@@ -407,53 +407,56 @@ on_changed(AiGuiKit *kit, gpointer result, const GError *error)
 	ai_gui_kit_refresh(kit);
 }
 
+/* The changes of @repo that are (not) staged, or @only. */
 static void
-run_git(AiGuiKit *kit, const gchar *doing, const gchar *cwd, const gchar *const *argv)
+stage_files(AiGuiKit *kit, Repo *repo, AiGitChange *only, gboolean on)
 {
-	Git *git = g_new0(Git, 1);
+	g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *doing = NULL;
+	Stage *stage;
+	guint i;
 
-	git->cwd = g_strdup(cwd);
-	git->argv = g_strdupv((gchar **)argv);
-	ai_gui_kit_act(kit, doing, do_git, git, git_free, on_changed, NULL);
+	for (i = 0; i < repo->files->len; i++)
+	{
+		AiGitChange *change = g_ptr_array_index(repo->files, i);
+
+		if (only != NULL ? change != only : ai_git_change_get_staged(change) == on || part_of(change) == ROW_CONFLICT)
+			continue;
+		g_ptr_array_add(paths, g_strdup(ai_git_change_get_path(change)));
+		/* Of a rename both names, or half of it stays behind. */
+		if (ai_git_change_get_old_path(change) != NULL && strcmp(ai_git_change_get_state(change), "renamed") == 0)
+			g_ptr_array_add(paths, g_strdup(ai_git_change_get_old_path(change)));
+	}
+	if (paths->len == 0)
+	{
+		ai_gui_kit_say(kit, "%s", on ? _("Everything is staged") : _("Nothing is staged"));
+		return;
+	}
+	g_ptr_array_add(paths, NULL);
+	stage = g_new0(Stage, 1);
+	stage->directory = g_strdup(repo->path);
+	stage->paths = g_strdupv((gchar **)paths->pdata);
+	stage->stage = on;
+	doing = g_strdup_printf("%s %s", on ? _("Staging") : _("Unstaging"), only != NULL ? ai_git_change_get_path(only) : _("everything"));
+	ai_gui_kit_act(kit, doing, do_stage, stage, stage_free, on_changed, NULL);
 }
 
-/* A name is a name: `:(top)` or `*` in one is no pattern. */
 static void
 act_stage(AiGuiKit *kit, AiGuiRow *row)
 {
-	File *file = row->data;
-	g_autofree gchar *doing = NULL;
-
 	if (row->tag == ROW_REPOSITORY)
-	{
-		const gchar *all[] = { "add", "--all", "--", ".", NULL };
-
-		run_git(kit, _("Staging everything"), ((Repo *)row->data)->path, all);
-		return;
-	}
-	doing = g_strdup_printf(row->tag == ROW_STAGED ? _("Taking %s out of the next commit") : _("Staging %s"), file->path);
-	if (row->tag == ROW_STAGED)
-	{
-		const gchar *out[] = { "--literal-pathspecs", "reset", "--quiet", "--", file->path, NULL };
-
-		run_git(kit, doing, file->repo->path, out);
-	}
+		stage_files(kit, row->data, NULL, TRUE);
 	else
-	{
-		const gchar *in[] = { "--literal-pathspecs", "add", "--all", "--", file->path, NULL };
-
-		run_git(kit, doing, file->repo->path, in);
-	}
+		stage_files(kit, ((File *)row->data)->repo, ((File *)row->data)->change, row->tag != ROW_STAGED);
 }
 
 static void
 act_unstage_all(AiGuiKit *kit, AiGuiRow *row)
 {
-	const gchar *args[] = { "reset", "--quiet", NULL };
 	Repo *repo = row_repo(kit, row);
 
-	if (repo != NULL)
-		run_git(kit, _("Taking everything out of the next commit"), repo->path, args);
+	if (repo != NULL && repo->files != NULL)
+		stage_files(kit, repo, NULL, FALSE);
 }
 
 static void
@@ -467,7 +470,7 @@ static void
 act_open(AiGuiKit *kit, AiGuiRow *row)
 {
 	File *file = row->data;
-	g_autofree gchar *path = g_build_filename(file->repo->path, file->path, NULL);
+	g_autofree gchar *path = g_build_filename(file->repo->path, ai_git_change_get_path(file->change), NULL);
 
 	if (ai_gui_kit_window(kit) != NULL)
 		ai_gui_window_open_panel(ai_gui_kit_window(kit), "files", path);
@@ -612,9 +615,13 @@ static gpointer
 do_diff_text(gpointer input, GCancellable *cancellable, GError **error)
 {
 	Order *order = input;
-	const gchar *args[] = { "diff", order->all ? "HEAD" : "--cached", "--no-color", "--no-ext-diff", NULL };
-	gchar *text = git_text(order->repo->path, cancellable, args);
+	static const gchar *const args[] = { "diff", "HEAD", "--no-color", "--no-ext-diff", NULL };
+	g_autoptr(AiGitChanges) changes = ai_git_changes_new(order->repo->path);
+	gchar *text;
 
+	if (!order->all)
+		return ai_git_changes_dup_staged_patch(changes, 0, cancellable, error);
+	text = git_text(order->repo->path, cancellable, args);
 	if (text == NULL)
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, _("The changes could not be read"));
 	return text;
@@ -929,6 +936,6 @@ changes_create(AiGuiWindow *window, const gchar *argument)
 }
 
 const AiGuiPanelClass ai_gui_panel_changes = {
-	"changes", N_("Commit"), "media-playlist-consecutive-symbolic", "git-commit", FALSE,
+	"changes", N_("Repository"), "media-playlist-consecutive-symbolic", "git-commit", FALSE,
 	changes_create, ai_gui_kit_set_session, ai_gui_kit_key
 };

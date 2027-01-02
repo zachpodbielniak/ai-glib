@@ -335,7 +335,7 @@ on_refresh(AiGuiKit *kit)
 	{
 		g_autofree gchar *shown = g_utf8_substring(carried, 0, MIN(g_utf8_strlen(carried, -1), 4000));
 
-		card = ai_gui_card_new(self->page, _("Carried over from another provider"));
+		card = ai_gui_card_new(self->page, _("Carried from another provider"));
 		ai_gui_card_text(card, shown, FALSE, FALSE);
 		if (strlen(shown) < strlen(carried))
 			ai_gui_card_text(card, _("There is more. Drop shows all of it."), FALSE, TRUE);

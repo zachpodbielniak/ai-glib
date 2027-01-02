@@ -647,6 +647,6 @@ threads_create(AiGuiWindow *window, const gchar *argument)
 }
 
 const AiGuiPanelClass ai_gui_panel_threads = {
-	"threads", N_("Threads"), "chat-message-new-symbolic", NULL, FALSE,
+	"threads", N_("Threads"), "chat-message-new-symbolic", "threads", FALSE,
 	threads_create, ai_gui_kit_set_session, ai_gui_kit_key
 };

@@ -159,7 +159,7 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 	if (listed->list == NULL)
 	{
 		ai_gui_kit_set_caption(kit, "");
-		ai_gui_kit_show_empty(kit, "alarm-symbolic", _("No schedules"),
+		ai_gui_kit_show_empty(kit, "alarm-symbolic", _("Nothing is scheduled"),
 		                      _("A schedule asks something at a time of its own, with no window open. n makes one."));
 		return;
 	}
@@ -187,7 +187,7 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 		g_ptr_array_add(rows, row);
 	}
 	caption = listed->runs ? g_strdup_printf(ngettext_gui("%u schedule", "%u schedules", rows->len), rows->len)
-		: g_strdup(_("Nothing carries these out now: start `ai schedule run`"));
+		: g_strdup(_("Nothing runs them now. `ai schedule run` does, or the units `ai schedule units` writes."));
 	ai_gui_kit_set_caption(kit, caption);
 	ai_gui_kit_take_rows(kit, rows);
 	ai_gui_kit_update_detail(kit);

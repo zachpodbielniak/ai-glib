@@ -514,7 +514,7 @@ test_context(void)
 	g_list_free(messages);
 	parts = ai_gui_context_parts(conversation);
 	g_assert_cmpuint(parts->len, ==, 3);
-	g_assert_cmpstr(g_array_index(parts, AiGuiContextPart, 0).name, ==, "Your messages");
+	g_assert_cmpstr(g_array_index(parts, AiGuiContextPart, 0).name, ==, "What you said");
 	g_assert_cmpint(g_array_index(parts, AiGuiContextPart, 0).tokens, ==, 2);
 	g_assert_cmpstr(g_array_index(parts, AiGuiContextPart, 2).name, ==, "Tool results");
 	g_assert_cmpint(g_array_index(parts, AiGuiContextPart, 2).tokens, ==, 3);

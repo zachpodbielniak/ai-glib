@@ -439,8 +439,7 @@ on_summed(AiGuiKit *kit, gpointer result, const GError *error)
 	if (all == NULL)
 	{
 		card = ai_gui_card_new(self->spent, _("Used"));
-		ai_gui_card_text(card, _("Nothing is recorded for these days yet. Every turn from now on is. What Claude Code and Codex did by themselves "
-		                         "can be read from their own records: press i."), FALSE, TRUE);
+		ai_gui_card_text(card, _("Nothing was used in these days. i reads what Claude Code or Codex wrote down before."), FALSE, TRUE);
 		ai_gui_kit_show_content(kit);
 		return;
 	}

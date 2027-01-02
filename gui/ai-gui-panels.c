@@ -76,7 +76,10 @@ static const struct
 	{ "loops",            "loops",       "loop" },
 	{ "goals",            "loops",       "goal" },
 	{ "schedules",        "schedules",   NULL },
-	{ "mcp-servers",      "mcp",         NULL }
+	{ "mcp-servers",      "mcp",         NULL },
+	{ "threads",          "threads",     NULL },
+	{ "approvals",        "approvals",   NULL },
+	{ "providers",        "providers",   NULL }
 };
 
 AiMcpTools *

@@ -365,14 +365,14 @@ on_loaded(AiGuiKit *kit, gpointer result, const GError *error)
 		ai_gui_kit_set_caption(kit, "");
 		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
 			ai_gui_kit_show_empty(kit, "utilities-terminal-symbolic", _("No scripts"),
-			                      _("Put them in .ai-glib.yaml at the top of the repository:\n\nversion: 1\nscripts:\n  test: { run: [make, test] }"));
+			                      _("This project has no .ai-glib.yaml. It names the project's scripts, such as setup, dev and test, for everybody who works on it:\n\nversion: 1\nscripts:\n  test: { run: [make, test] }"));
 		else
 			ai_gui_kit_show_error(kit, error->message);
 		return;
 	}
 	if (ai_project_file_get_n_scripts(self->file) == 0)
 	{
-		ai_gui_kit_show_empty(kit, "utilities-terminal-symbolic", _("No scripts"), _("The .ai-glib.yaml of this repository has none."));
+		ai_gui_kit_show_empty(kit, "utilities-terminal-symbolic", _("No scripts"), _("The project file names none."));
 		return;
 	}
 	rows_make(kit);
@@ -563,6 +563,6 @@ scripts_create(AiGuiWindow *window, const gchar *argument)
 }
 
 const AiGuiPanelClass ai_gui_panel_scripts = {
-	"scripts", N_("Scripts"), "media-playback-start-symbolic", "project-scripts", FALSE,
+	"scripts", N_("Project scripts"), "media-playback-start-symbolic", "project-scripts", FALSE,
 	scripts_create, ai_gui_kit_set_session, ai_gui_kit_key
 };

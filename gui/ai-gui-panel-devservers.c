@@ -73,7 +73,7 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 	{
 		ai_gui_kit_set_caption(kit, "");
 		ai_gui_kit_show_empty(kit, "network-server-symbolic", _("No server is running"),
-		                      _("A server that an agent, a script or a terminal of this conversation starts appears here by itself."));
+		                      _("A server the agent, a project script or a terminal starts appears here by itself. One inside a container does not."));
 		return;
 	}
 	rows = g_ptr_array_new_with_free_func(g_object_unref);

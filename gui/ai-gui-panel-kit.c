@@ -2721,6 +2721,15 @@ ai_gui_kit_dup_time(gint64 time_us)
 	return time_us > 0 ? ai_gui_format_relative_time(time_us / G_USEC_PER_SEC) : NULL;
 }
 
+gchar *
+ai_gui_kit_dup_iso_time(const gchar *text)
+{
+	g_autoptr(GTimeZone) utc = g_time_zone_new_utc();
+	g_autoptr(GDateTime) at = text != NULL ? g_date_time_new_from_iso8601(text, utc) : NULL;
+
+	return at != NULL ? ai_gui_format_relative_time(g_date_time_to_unix(at)) : g_strdup(text != NULL ? text : "");
+}
+
 void
 ai_gui_kit_copy(AiGuiKit *self, const gchar *text)
 {

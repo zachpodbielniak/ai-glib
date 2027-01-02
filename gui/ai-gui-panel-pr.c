@@ -501,12 +501,13 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 	for (l = more->notes; l != NULL; l = l->next)
 	{
 		const gchar *path = ai_forge_note_get_path(l->data);
+		g_autofree gchar *when = ai_gui_kit_dup_iso_time(ai_forge_note_get_created(l->data));
 		g_autofree gchar *where = path == NULL ? NULL : ai_forge_note_get_line(l->data) > 0
 			? g_strdup_printf("%s:%u", path, ai_forge_note_get_line(l->data)) : g_strdup(path);
 
 		card = ai_gui_card_new(page, NULL);
 		ai_gui_card_fact(card, ai_forge_note_get_author(l->data) != NULL ? ai_forge_note_get_author(l->data) : "?",
-		                 ai_forge_note_get_created(l->data), AI_GUI_TONE_DIM);
+		                 *when != '\0' ? when : " ", AI_GUI_TONE_DIM);
 		if (where != NULL)
 			ai_gui_card_text(card, where, TRUE, TRUE);
 		ai_gui_card_markdown(card, ai_forge_note_get_body(l->data));

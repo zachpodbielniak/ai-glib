@@ -363,6 +363,10 @@ ai_gui_kit_need_session(AiGuiKit *self);
 gchar *
 ai_gui_kit_dup_time(gint64 time_us);
 
+/* The same for "2026-12-29T08:00:00Z"; what is no time is given back. */
+gchar *
+ai_gui_kit_dup_iso_time(const gchar *text);
+
 void
 ai_gui_kit_copy(AiGuiKit *self, const gchar *text);
 

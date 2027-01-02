@@ -274,6 +274,6 @@ providers_create(AiGuiWindow *window, const gchar *argument)
 }
 
 const AiGuiPanelClass ai_gui_panel_providers = {
-	"providers", N_("Providers"), "preferences-system-symbolic", NULL, FALSE,
+	"providers", N_("Providers"), "preferences-system-symbolic", "providers", FALSE,
 	providers_create, ai_gui_kit_set_session, ai_gui_kit_key
 };

@@ -236,6 +236,6 @@ approvals_create(AiGuiWindow *window, const gchar *argument)
 }
 
 const AiGuiPanelClass ai_gui_panel_approvals = {
-	"approvals", N_("Approvals"), "security-high-symbolic", NULL, FALSE,
+	"approvals", N_("Remembered approvals"), "security-high-symbolic", "approvals", FALSE,
 	approvals_create, ai_gui_kit_set_session, ai_gui_kit_key
 };

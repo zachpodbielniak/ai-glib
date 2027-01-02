@@ -1214,7 +1214,7 @@ enum
 };
 
 static const gchar *const PART_NAMES[N_PARTS] = {
-	"System prompt", "Carried over from another provider", "Your messages", "Answers", "Tool calls",
+	"System prompt", "Carried from another provider", "What you said", "What the model said", "Tool calls",
 	"Tool results", "Images and documents"
 };
 

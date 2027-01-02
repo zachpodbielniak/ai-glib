@@ -679,6 +679,6 @@ fanout_create(AiGuiWindow *window, const gchar *argument)
 }
 
 const AiGuiPanelClass ai_gui_panel_fanout = {
-	"fanout", N_("Compare"), "view-dual-symbolic", "fan-out", FALSE,
+	"fanout", N_("Comparison"), "view-dual-symbolic", "fan-out", FALSE,
 	fanout_create, ai_gui_kit_set_session, ai_gui_kit_key
 };

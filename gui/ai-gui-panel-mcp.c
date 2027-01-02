@@ -100,8 +100,8 @@ on_refresh(AiGuiKit *kit)
 	if (servers == NULL)
 	{
 		ai_gui_kit_set_caption(kit, "");
-		ai_gui_kit_show_empty(kit, "network-server-symbolic", _("No servers"),
-		                      _("Yours go in ~/.config/ai-glib/mcp.json, a project's in its .mcp.json. Press r after writing one."));
+		ai_gui_kit_show_empty(kit, "network-server-symbolic", _("No MCP servers"),
+		                      _("They are read from ai-glib/mcp.json in your configuration directory and from the project's .mcp.json. r reads them again."));
 		return;
 	}
 	rows = g_ptr_array_new_with_free_func(g_object_unref);

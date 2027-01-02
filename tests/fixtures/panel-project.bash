@@ -150,10 +150,14 @@ EOF
 cat > "${answers}/repos_ada_ferry_pulls_41_comments_per_page_100" <<'EOF'
 [{"body":"This overflows for a large attempt.","path":"src/net/retry.c","line":7,"user":{"login":"grace"},"created_at":"2026-12-30T10:02:00Z"}]
 EOF
-cat > "${answers}/50" <<'EOF'
-[{"number":17,"title":"Clients retry in step after an outage","body":"All of them come back at once.","state":"OPEN",
-  "url":"https://github.com/ada/ferry/issues/17","author":{"login":"grace"},"labels":[{"name":"bug"},{"name":"network"}]},
- {"number":12,"title":"Document the relay option","body":"","state":"OPEN","url":"https://github.com/ada/ferry/issues/12","author":{"login":"linus"},"labels":[]}]
+one='{"number":17,"title":"Clients retry in step after an outage","body":"All of them come back **at once**.","state":"open","html_url":"https://github.com/ada/ferry/issues/17","user":{"login":"grace"},"labels":[{"name":"bug"},{"name":"network"}],"assignee":{"login":"ada"}}'
+printf '%s\n' "${one}" > "${answers}/repos_ada_ferry_issues_17"
+cat > "${answers}/repos_ada_ferry_issues_state_open_per_page_100" <<EOF
+[${one},
+ {"number":12,"title":"Document the relay option","body":null,"state":"open","html_url":"https://github.com/ada/ferry/issues/12","user":{"login":"linus"},"labels":[]}]
+EOF
+cat > "${answers}/repos_ada_ferry_issues_17_comments_per_page_100" <<'EOF'
+[{"body":"Seen again on Tuesday, with 400 clients.","user":{"login":"linus"},"created_at":"2026-12-29T08:00:00Z"}]
 EOF
 
 # What is not committed: staged, changed, new, deleted.
