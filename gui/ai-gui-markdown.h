@@ -87,6 +87,19 @@ ai_gui_code_card_new(
 	const gchar    *copy_text
 );
 
+/* @child in something that scrolls sideways and is exactly as tall as the
+ * child is at the width it gets.  (A scrolled window alone asks for the
+ * height of the narrowest it could be.) */
+GtkWidget *
+ai_gui_side_scroller_new(GtkWidget *child);
+
+/* The same, and no taller than @most: then it scrolls both ways. */
+GtkWidget *
+ai_gui_bounded_scroller_new(
+	GtkWidget *child,
+	gint       most
+);
+
 /* Shows where @target goes, next to @x, @y of @widget, and opens it only
  * when that is chosen. */
 void

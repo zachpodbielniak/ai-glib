@@ -181,6 +181,53 @@ test_tables(void)
 	g_assert_cmpint(ai_markup_block_get_align(ai_markup_doc_get_block(again, 0), 1), ==, AI_MARKUP_ALIGN_RIGHT);
 }
 
+static void
+test_folds(void)
+{
+	g_autofree gchar *blob = g_strnfill(5000, 'x');
+	g_autofree gchar *text = g_strconcat("short\n", blob, "\nshort", NULL);
+	g_autofree gchar *folded = ai_gui_fold(text);
+	g_autoptr(GArray) folds = ai_gui_folds(text);
+	g_auto(GStrv) pieces = NULL;
+	g_autofree gchar *again = NULL;
+
+	g_assert_null(ai_gui_folds("short"));
+	g_assert_cmpuint(folds->len, ==, 12);
+	g_assert_cmpuint(g_array_index(folds, guint, 0), ==, 6 + 400);
+	/* nothing is missing: without the line breaks it is the same */
+	pieces = g_strsplit(folded, "\n", -1);
+	again = g_strjoinv("", pieces);
+	g_assert_cmpuint(strlen(again), ==, 5010);
+}
+
+static void
+test_speakable(void)
+{
+	g_auto(GStrv) said = ai_gui_speakable("# Title\n\nSee [the docs](https://example.org/x) and `make`. Then stop.\n\n- [x] done\n\n```c\nint x;\n```\n\n|a|\n|-|\n|1|\n");
+
+	g_assert_cmpuint(g_strv_length(said), ==, 3);
+	g_assert_cmpstr(said[0], ==, "Title");
+	g_assert_cmpstr(said[1], ==, "See the docs and make. Then stop.");
+	g_assert_cmpstr(said[2], ==, "done");
+}
+
+static void
+test_level(void)
+{
+	static const gint16 SILENCE[160] = { 0 };
+	gint16 loud[160];
+	g_autoptr(GBytes) quiet = g_bytes_new_static(SILENCE, sizeof SILENCE);
+	g_autoptr(GBytes) noise = NULL;
+	guint i;
+
+	for (i = 0; i < 160; i++)
+		loud[i] = i % 2 == 0 ? 20000 : -20000;
+	noise = g_bytes_new(loud, sizeof loud);
+	g_assert_cmpfloat(ai_gui_level(quiet), ==, 0.0);
+	g_assert_cmpfloat(ai_gui_level(noise), >, 0.9);
+	g_assert_cmpfloat(ai_gui_level(NULL), ==, 0.0);
+}
+
 /* ---- what waits ---- */
 
 typedef struct { GObject parent; } Asker;
@@ -265,6 +312,9 @@ main(int argc, char **argv)
 	g_test_add_func("/ai-gui/draft/trigger", test_trigger);
 	g_test_add_func("/ai-gui/draft/history", test_history);
 	g_test_add_func("/ai-gui/draft/tables", test_tables);
+	g_test_add_func("/ai-gui/draft/folds", test_folds);
+	g_test_add_func("/ai-gui/draft/speakable", test_speakable);
+	g_test_add_func("/ai-gui/draft/level", test_level);
 	g_test_add_func("/ai-gui/waiting", test_waiting);
 	return g_test_run();
 }

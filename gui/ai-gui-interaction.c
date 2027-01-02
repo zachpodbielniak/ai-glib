@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "ai-gui-content.h"
+#include "ai-gui-draft.h"
 #include "ai-gui-interaction.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-panel.h"
@@ -46,6 +47,7 @@ struct _AiGuiInteractionDock
 	GtkWidget     *words_row;
 	GtkWidget     *words;
 	GtkWidget     *problem;
+	GtkWidget     *who;
 	GPtrArray     *fields;
 	guint          tick_id;
 };
@@ -361,8 +363,9 @@ add_label(
 	gboolean     monospace
 ){
 	GtkWidget *label = ai_gui_text_label_new(monospace);
+	g_autofree gchar *folded = ai_gui_fold(text);
 
-	gtk_label_set_text(GTK_LABEL(label), text);
+	gtk_label_set_text(GTK_LABEL(label), folded);
 	if (css != NULL)
 		gtk_widget_add_css_class(label, css);
 	gtk_box_append(GTK_BOX(box), label);
@@ -377,13 +380,8 @@ add_scrolled(
 	gint         most,
 	const gchar *css
 ){
-	GtkWidget *scroller = gtk_scrolled_window_new();
+	GtkWidget *scroller = ai_gui_bounded_scroller_new(child, most);
 
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
-	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), most);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), child);
-	gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroller), FALSE);
 	gtk_widget_add_css_class(scroller, css);
 	gtk_box_append(GTK_BOX(box), scroller);
 }
@@ -484,8 +482,9 @@ build_permission(
 	if (command != NULL && *command != '\0')
 	{
 		GtkWidget *label = ai_gui_text_label_new(TRUE);
+		g_autofree gchar *folded = ai_gui_fold(command);
 
-		gtk_label_set_text(GTK_LABEL(label), command);
+		gtk_label_set_text(GTK_LABEL(label), folded);
 		add_scrolled(box, label, 200, "ai-ask-command");
 	}
 	if (target != NULL && *target != '\0')
@@ -638,7 +637,7 @@ build_questions(
 				GtkWidget *button = gtk_button_new_from_icon_name("mail-attachment-symbolic");
 
 				gtk_widget_add_css_class(button, "flat");
-				gtk_widget_set_tooltip_text(button, "Answer with a file");
+				gtk_widget_set_tooltip_text(button, "Name a file");
 				g_signal_connect(button, "clicked", G_CALLBACK(on_choose_file), field->entry);
 				gtk_box_append(GTK_BOX(row), button);
 			}
@@ -866,21 +865,34 @@ kind_icon(AiInteractionKind kind)
 	}
 }
 
+/* Who asks, and how many wait: more can come while this one is up. */
+static void
+dock_sync_who(AiGuiInteractionDock *self)
+{
+	const gchar *agent = ai_interaction_get_agent(self->current);
+	const gchar *source = ai_interaction_get_source(self->current);
+	guint n = ai_gui_waiting_count(self->waiting, NULL);
+	g_autoptr(GString) who = g_string_new(NULL);
+
+	if (agent != NULL)
+		g_string_append_printf(who, "%s, ", agent);
+	g_string_append(who, source != NULL && g_strcmp0(source, "local") != 0 ? source : "a tool of this program");
+	if (n > 1)
+		g_string_append_printf(who, " \xc2\xb7 1 of %u", n);
+	gtk_label_set_text(GTK_LABEL(self->who), who->str);
+}
+
 static void
 dock_build(AiGuiInteractionDock *self)
 {
 	AiInteractionKind kind = ai_interaction_get_kind(self->current);
 	GObject *owner = ai_gui_waiting_get_owner(self->waiting, self->current);
-	const gchar *agent = ai_interaction_get_agent(self->current);
-	const gchar *source = ai_interaction_get_source(self->current);
-	guint behind = ai_gui_waiting_count(self->waiting, NULL);
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
 	GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
 	GtkWidget *bar = adw_wrap_box_new();
 	GtkWidget *label;
 	GtkWidget *icon;
 	GtkWidget *button;
-	g_autoptr(GString) who = g_string_new(NULL);
 
 	self->card = box;
 	gtk_widget_add_css_class(box, "ai-ask");
@@ -897,12 +909,8 @@ dock_build(AiGuiInteractionDock *self)
 	gtk_widget_add_css_class(label, "ai-card-title");
 	gtk_widget_set_hexpand(label, TRUE);
 	gtk_box_append(GTK_BOX(head), label);
-	if (agent != NULL)
-		g_string_append_printf(who, "%s, ", agent);
-	g_string_append(who, source != NULL && g_strcmp0(source, "local") != 0 ? source : "a tool of this program");
-	if (behind > 1)
-		g_string_append_printf(who, " \xc2\xb7 1 of %u", behind);
-	label = gtk_label_new(who->str);
+	self->who = label = gtk_label_new(NULL);
+	dock_sync_who(self);
 	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 	gtk_widget_add_css_class(label, "ai-caption");
 	gtk_widget_set_valign(label, GTK_ALIGN_START);
@@ -1014,7 +1022,11 @@ dock_sync(AiGuiInteractionDock *self)
 	     ai_gui_waiting_get_owner(self->waiting, next) != self->owner))
 		next = self->current;
 	if (next == self->current && (next == NULL) == (self->card == NULL))
+	{
+		if (next != NULL)
+			dock_sync_who(self);
 		return;
+	}
 	g_set_object(&self->current, next);
 	g_ptr_array_set_size(self->fields, 0);
 	self->words_row = NULL;

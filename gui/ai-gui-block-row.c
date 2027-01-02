@@ -271,7 +271,15 @@ turn_fill(AiGuiBlockRow *self)
 	rendered = ai_gui_draft_highlight(text);
 	attributes = ai_gui_style_attributes(rendered);
 	ai_gui_mark_needle(attributes, text, self->needle);
-	gtk_label_set_text(GTK_LABEL(self->bubble_label), text);
+	{
+		g_autofree gchar *folded = ai_gui_fold(text);
+		g_autoptr(GArray) folds = ai_gui_folds(text);
+		guint i;
+
+		for (i = folds != NULL ? folds->len : 0; i > 0; i--)
+			pango_attr_list_update(attributes, (gint)g_array_index(folds, guint, i - 1), 0, 1);
+		gtk_label_set_text(GTK_LABEL(self->bubble_label), folded);
+	}
 	gtk_label_set_attributes(GTK_LABEL(self->bubble_label), attributes);
 
 	/* A paste of a thousand lines is there, and is not in the way. */
@@ -451,7 +459,11 @@ error_fill(AiGuiBlockRow *self)
 		gtk_box_append(GTK_BOX(self->error), self->error_bar);
 		gtk_box_append(GTK_BOX(self->content), self->error);
 	}
-	gtk_label_set_text(GTK_LABEL(self->error_label), text != NULL && *text != '\0' ? text : "Something went wrong");
+	{
+		g_autofree gchar *folded = ai_gui_fold(text != NULL && *text != '\0' ? text : "Something went wrong");
+
+		gtk_label_set_text(GTK_LABEL(self->error_label), folded);
+	}
 	while ((child = gtk_widget_get_first_child(self->error_bar)) != NULL)
 		gtk_box_remove(GTK_BOX(self->error_bar), child);
 
@@ -614,6 +626,8 @@ footer_sync(AiGuiBlockRow *self)
 	else
 		words = g_strdup(usage != NULL ? usage : self->footer_text);
 	gtk_label_set_text(GTK_LABEL(self->footer), words != NULL ? words : "");
+	gtk_label_set_xalign(GTK_LABEL(self->footer),
+		self->block != NULL && AI_IS_VIEW_TURN_BLOCK(self->block) ? 1.0f : 0.0f);
 	gtk_widget_set_visible(self->footer, words != NULL);
 }
 
@@ -960,6 +974,7 @@ ai_gui_block_row_css(void)
 	".ai-thinking-body { border-left: 2px solid alpha(@window_fg_color, 0.14); padding-left: 12px; margin-left: 4px;"
 	" color: alpha(@window_fg_color, 0.68); font-size: 0.95em; }\n"
 	".ai-tool-calls { padding: 6px 0 6px 12px; margin-left: 7px; border-left: 2px solid alpha(@window_fg_color, 0.10); }\n"
+	".ai-tool-call { background: none; padding: 0; }\n"
 	".ai-tool-name { font-weight: bold; font-size: 0.92em; }\n"
 	".ai-command { background-color: mix(@window_bg_color, @window_fg_color, 0.045); border-radius: 8px;"
 	" padding: 6px 12px; font-size: 0.92em; }\n"

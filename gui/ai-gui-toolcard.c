@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "ai-gui-content.h"
+#include "ai-gui-draft.h"
 #include "ai-gui-html.h"
 #include "ai-gui-markdown.h"
 #include "ai-gui-style.h"
@@ -48,13 +49,13 @@ diff_text_snapshot(
 ){
 	AiGuiDiffText *self = AI_GUI_DIFF_TEXT(widget);
 	PangoLayout *layout = gtk_label_get_layout(GTK_LABEL(self->label));
-	graphene_rect_t bounds;
+	graphene_point_t origin = GRAPHENE_POINT_INIT(0.0f, 0.0f);
 	gint top = 0;
 	guint i;
 
 	gtk_label_get_layout_offsets(GTK_LABEL(self->label), NULL, &top);
-	if (gtk_widget_compute_bounds(self->label, widget, &bounds))
-		top += (gint)bounds.origin.y;
+	if (gtk_widget_compute_point(self->label, widget, &origin, &origin))
+		top += (gint)origin.y;
 	for (i = 0; i < self->rows->len; i++)
 	{
 		const gint *row = (const gint *)(gpointer)self->rows->data + i * 2;
@@ -108,8 +109,10 @@ ai_gui_diff_text_new(AiDiff *diff)
 	AiRenderedText *text = ai_diff_rendering_get_text(drawn);
 	g_autoptr(PangoAttrList) attributes = ai_gui_style_attributes(text);
 	guint n = ai_diff_rendering_get_n_emphasis(drawn);
+	guint skip = G_MAXUINT;
 	guint i;
 
+	/* Lines are indices here, and -1 is "not on this side". */
 	for (i = 0; i < ai_diff_rendering_get_n_rows(drawn); i++)
 	{
 		AiDiffRowKind kind = AI_DIFF_ROW_FILE;
@@ -119,10 +122,17 @@ ai_gui_diff_text_new(AiDiff *diff)
 		gint row[2];
 
 		if (!ai_diff_rendering_get_row(drawn, i, &kind, &start, NULL, NULL, &old_line, &new_line) ||
-		    kind != AI_DIFF_ROW_LINE || (old_line > 0 && new_line > 0))
+		    kind != AI_DIFF_ROW_LINE)
 			continue;
-		row[0] = (gint)start;
-		row[1] = new_line > 0 ? 1 : -1;
+
+		/* The name of the one file and its place are in the line above
+		 * this card already. */
+		if (skip == G_MAXUINT)
+			skip = ai_diff_get_n_files(diff) == 1 ? start : 0;
+		if (old_line >= 0 && new_line >= 0)
+			continue;
+		row[0] = (gint)(start - skip);
+		row[1] = new_line >= 0 ? 1 : -1;
 		g_array_append_val(self->rows, row);
 	}
 	for (i = 0; i < n; i++)
@@ -146,7 +156,17 @@ ai_gui_diff_text_new(AiDiff *diff)
 		mark->end_index = start + len;
 		pango_attr_list_insert(attributes, mark);
 	}
-	gtk_label_set_text(GTK_LABEL(self->label), ai_rendered_text_get_text(text));
+	if (skip == G_MAXUINT)
+		skip = 0;
+	if (skip > 0)
+		pango_attr_list_update(attributes, 0, (gint)skip, 0);
+	{
+		/* Without the line break the last row ends in. */
+		g_autofree gchar *shown = g_strdup(ai_rendered_text_get_text(text) + skip);
+
+		g_strchomp(shown);
+		gtk_label_set_text(GTK_LABEL(self->label), shown);
+	}
 	gtk_label_set_attributes(GTK_LABEL(self->label), attributes);
 	return GTK_WIDGET(self);
 }
@@ -405,7 +425,7 @@ append_output(
 	guint rest = 0;
 
 	shown = whole ? g_strdup(clean) : some_lines(clean, max, last, &rest);
-	ai_rendered_text_append(rendered, shown, error ? AI_STYLE_ERROR : AI_STYLE_CODE);
+	ai_rendered_text_append(rendered, shown, error ? AI_STYLE_ERROR : AI_STYLE_DEFAULT);
 	card = ai_gui_code_card_new(error ? "error" : "output", rendered, text);
 	gtk_widget_add_css_class(card, "ai-output");
 	if (rest > 0)
@@ -559,7 +579,7 @@ call_new(
 		gtk_widget_add_css_class(label, "ai-removed");
 		gtk_box_append(GTK_BOX(line), label);
 	}
-	if (duration > 0 && !running)
+	if (duration >= G_USEC_PER_SEC / 10 && !running)
 	{
 		g_autofree gchar *words = ai_view_format_duration(duration);
 		GtkWidget *label = gtk_label_new(words);
@@ -588,8 +608,9 @@ call_new(
 		{
 			GtkWidget *label = ai_gui_text_label_new(TRUE);
 			g_autofree gchar *clean = presentable(command);
+			g_autofree gchar *folded = ai_gui_fold(clean);
 
-			gtk_label_set_text(GTK_LABEL(label), clean);
+			gtk_label_set_text(GTK_LABEL(label), folded);
 			gtk_widget_add_css_class(label, "ai-command");
 			gtk_box_append(GTK_BOX(box), label);
 		}
@@ -611,18 +632,14 @@ call_new(
 		if (diff != NULL)
 		{
 			GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-			GtkWidget *scroller = gtk_scrolled_window_new();
 
 			gtk_widget_add_css_class(card, "ai-code-card");
 			gtk_widget_add_css_class(card, "ai-diff");
 			gtk_widget_set_overflow(card, GTK_OVERFLOW_HIDDEN);
-			gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-			gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
 			if (ai_diff_get_additions(diff) + ai_diff_get_deletions(diff) <= DIFF_ROWS ||
 			    g_hash_table_contains(self->whole, ai_tool_call_get_id(call)))
 			{
-				gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), ai_gui_diff_text_new(diff));
-				gtk_box_append(GTK_BOX(card), scroller);
+				gtk_box_append(GTK_BOX(card), ai_gui_side_scroller_new(ai_gui_diff_text_new(diff)));
 			}
 			else
 			{
@@ -630,8 +647,6 @@ call_new(
 					ai_diff_get_additions(diff), ai_diff_get_deletions(diff));
 				GtkWidget *button = gtk_button_new_with_label(words);
 
-				g_object_ref_sink(scroller);
-				g_object_unref(scroller);
 				gtk_widget_add_css_class(button, "flat");
 				g_object_set_data_full(G_OBJECT(button), "ai-call", g_strdup(ai_tool_call_get_id(call)), g_free);
 				g_signal_connect(button, "clicked", G_CALLBACK(on_show_whole), self);

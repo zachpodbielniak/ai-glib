@@ -741,9 +741,7 @@ ai_gui_composer_set_text(
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
 
 	self->updating = TRUE;
-	gtk_text_buffer_begin_user_action(composer_buffer(self));
 	gtk_text_buffer_set_text(composer_buffer(self), text != NULL ? text : "", -1);
-	gtk_text_buffer_end_user_action(composer_buffer(self));
 	gtk_text_buffer_get_end_iter(composer_buffer(self), &end);
 	gtk_text_buffer_place_cursor(composer_buffer(self), &end);
 	self->updating = FALSE;
@@ -2648,7 +2646,7 @@ ai_gui_composer_css(void)
 	".ai-control-plan > button { color: @accent_color; }\n"
 	".ai-control-details { font-size: 0.92em; padding: 2px 4px 6px 4px; }\n"
 	".ai-menu-row { font-weight: normal; padding: 6px 8px; }\n"
-	".ai-send { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 999px; min-width: 34px;"
+	".ai-send { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 999px; min-width: 16px;"
 	" min-height: 34px; padding: 0 9px; margin: 1px; }\n"
 	".ai-send label { font-size: 0.92em; margin-left: 4px; margin-right: 3px; }\n"
 	".ai-send:disabled { background-color: alpha(@window_fg_color, 0.10); color: alpha(@window_fg_color, 0.5); }\n"

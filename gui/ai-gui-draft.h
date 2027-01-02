@@ -121,6 +121,26 @@ ai_gui_history_reset(AiGuiHistory *self);
 GList *
 ai_gui_history_list(AiGuiHistory *self);
 
+/* ---- Lines that are too long to lay out ---- */
+
+/**
+ * ai_gui_folds:
+ * @text: what is to be drawn
+ *
+ * Where to break lines of thousands of characters.  Laying out one line
+ * takes the square of its length, so a base64 blob on a line of its own
+ * would stop the window for minutes.  Folded, all of it is still there.
+ *
+ * Returns: (transfer full) (element-type guint) (nullable): byte offsets,
+ *   ascending; %NULL when nothing has to be folded
+ */
+GArray *
+ai_gui_folds(const gchar *text);
+
+/* @text with its folds in it. */
+gchar *
+ai_gui_fold(const gchar *text);
+
 /* ---- Tables ---- */
 
 /* A table block as tab-separated values, or as a Markdown table with its

@@ -26,16 +26,23 @@ static gchar *voice_input;        /* the microphone that was chosen */
  * What is configured
  * ================================================================ */
 
+/* The library has an address for a service on this machine whether there
+ * is one or not.  Somebody who set one up said so: in the environment, or
+ * with an address of their own.  Without that there is no microphone. */
 static gchar *
 voice_url(const gchar *property)
 {
 	g_autoptr(AiConfig) config = ai_config_new();
-	gchar *url = NULL;
+	GParamSpec *pspec = g_object_class_find_property(G_OBJECT_GET_CLASS(config), property);
+	const gchar *variable = g_str_equal(property, "voice-stt-url") ? "AI_VOICE_STT_URL" : "AI_VOICE_TTS_URL";
+	g_auto(GValue) value = G_VALUE_INIT;
 
-	g_object_get(config, property, &url, NULL);
-	if (url != NULL && *url == '\0')
-		g_clear_pointer(&url, g_free);
-	return url;
+	g_value_init(&value, G_TYPE_STRING);
+	g_object_get_property(G_OBJECT(config), property, &value);
+	if (g_value_get_string(&value) == NULL || *g_value_get_string(&value) == '\0' ||
+	    (g_param_value_defaults(pspec, &value) && g_getenv(variable) == NULL))
+		return NULL;
+	return g_value_dup_string(&value);
 }
 
 gboolean

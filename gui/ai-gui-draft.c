@@ -473,6 +473,74 @@ ai_gui_history_list(AiGuiHistory *self)
 }
 
 /* ================================================================
+ * Lines that are too long to lay out
+ * ================================================================ */
+
+#define FOLD_LINE (2000)
+#define FOLD_AT   (400)
+
+GArray *
+ai_gui_folds(const gchar *text)
+{
+	GArray *folds = NULL;
+	const gchar *line = text;
+
+	g_return_val_if_fail(text != NULL, NULL);
+
+	while (*line != '\0')
+	{
+		const gchar *end = strchr(line, '\n');
+		gsize len = end != NULL ? (gsize)(end - line) : strlen(line);
+
+		if (len > FOLD_LINE)
+		{
+			const gchar *stop = line + len;
+			const gchar *p = line;
+			guint n = 0;
+
+			for (; p < stop; p = g_utf8_next_char(p), n++)
+			{
+				guint at = (guint)(p - text);
+
+				if (n < FOLD_AT)
+					continue;
+				if (folds == NULL)
+					folds = g_array_new(FALSE, FALSE, sizeof(guint));
+				g_array_append_val(folds, at);
+				n = 0;
+			}
+		}
+		if (end == NULL)
+			break;
+		line = end + 1;
+	}
+	return folds;
+}
+
+gchar *
+ai_gui_fold(const gchar *text)
+{
+	g_autoptr(GArray) folds = ai_gui_folds(text);
+	GString *out;
+	guint from = 0;
+	guint i;
+
+	if (folds == NULL)
+		return g_strdup(text);
+	out = g_string_sized_new(strlen(text) + folds->len);
+	for (i = 0; i < folds->len; i++)
+	{
+		guint at = g_array_index(folds, guint, i);
+
+		g_string_append_len(out, text + from, at - from);
+		g_string_append_c(out, '\n');
+		from = at;
+	}
+	g_string_append(out, text + from);
+	return g_string_free(out, FALSE);
+}
+
+/* ================================================================
  * Tables
  * ================================================================ */
 

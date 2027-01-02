@@ -23,15 +23,23 @@
  * Text in a label, and the way back to its source
  * ================================================================ */
 
-/* One run of the library's text inside a label.  Some of its bytes are
- * not in the label (the indent of a continued list item), and @cuts says
- * which, in the run's own offsets and in order. */
+/* One run of the library's text inside a label, and where the two differ:
+ * @cuts has what was taken out (the indent of a continued list item) and
+ * what was put in (the folds of a line that is too long), in the run's
+ * own offsets and in order. */
+typedef struct
+{
+	guint at;
+	guint removed;
+	guint added;
+} TextCut;
+
 typedef struct
 {
 	AiRenderedText *rendered;
 	guint           start;       /* in the label */
 	guint           len;         /* in the label */
-	GArray         *cuts;        /* of guint[2]: offset, length */
+	GArray         *cuts;        /* of TextCut */
 } TextRun;
 
 static void
@@ -52,11 +60,14 @@ text_run_to_rendered(
 
 	for (i = 0; i < run->cuts->len; i++)
 	{
-		const guint *cut = (const guint *)(gpointer)run->cuts->data + i * 2;
+		const TextCut *cut = &g_array_index(run->cuts, TextCut, i);
 
-		if (cut[0] > offset)
+		/* @offset counts as the run does up to here. */
+		if (cut->at > offset)
 			break;
-		offset += cut[1];
+		if (offset < cut->at + cut->added)
+			return cut->at;
+		offset = offset - cut->added + cut->removed;
 	}
 	return offset;
 }
@@ -246,8 +257,131 @@ ai_gui_link_ask(
 }
 
 /* ================================================================
+ * Scrolling sideways
+ * ================================================================ */
+
+#define AI_GUI_TYPE_SIDE_SCROLLER (ai_gui_side_scroller_get_type())
+G_DECLARE_FINAL_TYPE(AiGuiSideScroller, ai_gui_side_scroller, AI_GUI, SIDE_SCROLLER, GtkWidget)
+
+struct _AiGuiSideScroller
+{
+	GtkWidget  parent_instance;
+	GtkWidget *scroller;
+	GtkWidget *child;
+	gint       most;          /* 0: as tall as it is */
+};
+
+G_DEFINE_FINAL_TYPE(AiGuiSideScroller, ai_gui_side_scroller, GTK_TYPE_WIDGET)
+
+static void
+side_scroller_measure(
+	GtkWidget      *widget,
+	GtkOrientation  orientation,
+	gint            for_size,
+	gint           *minimum,
+	gint           *natural,
+	gint           *minimum_baseline,
+	gint           *natural_baseline
+){
+	AiGuiSideScroller *self = AI_GUI_SIDE_SCROLLER(widget);
+	gint least = 0;
+	gint most = 0;
+
+	gtk_widget_measure(self->child, GTK_ORIENTATION_HORIZONTAL, -1, &least, &most, NULL, NULL);
+	if (orientation == GTK_ORIENTATION_HORIZONTAL)
+	{
+		gtk_widget_measure(self->scroller, orientation, -1, minimum, NULL, NULL, NULL);
+		*minimum = MIN(*minimum, 60);
+		*natural = MAX(most, *minimum);
+		return;
+	}
+	gtk_widget_measure(self->child, orientation, MAX(least, for_size < 0 ? most : for_size),
+		minimum, natural, NULL, NULL);
+	if (self->most > 0)
+		*minimum = MIN(*minimum, self->most);
+	*natural = *minimum;
+}
+
+static void
+side_scroller_dispose(GObject *object)
+{
+	AiGuiSideScroller *self = AI_GUI_SIDE_SCROLLER(object);
+
+	self->child = NULL;
+	g_clear_pointer(&self->scroller, gtk_widget_unparent);
+	G_OBJECT_CLASS(ai_gui_side_scroller_parent_class)->dispose(object);
+}
+
+static void
+side_scroller_allocate(
+	GtkWidget *widget,
+	gint       width,
+	gint       height,
+	gint       baseline
+){
+	gtk_widget_allocate(AI_GUI_SIDE_SCROLLER(widget)->scroller, width, height, baseline, NULL);
+}
+
+static void
+ai_gui_side_scroller_class_init(AiGuiSideScrollerClass *klass)
+{
+	G_OBJECT_CLASS(klass)->dispose = side_scroller_dispose;
+	GTK_WIDGET_CLASS(klass)->measure = side_scroller_measure;
+	GTK_WIDGET_CLASS(klass)->size_allocate = side_scroller_allocate;
+}
+
+static void
+ai_gui_side_scroller_init(AiGuiSideScroller *self)
+{
+	self->scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+	gtk_widget_set_parent(self->scroller, GTK_WIDGET(self));
+}
+
+GtkWidget *
+ai_gui_side_scroller_new(GtkWidget *child)
+{
+	AiGuiSideScroller *self = g_object_new(AI_GUI_TYPE_SIDE_SCROLLER, NULL);
+
+	self->child = child;
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->scroller), child);
+	return GTK_WIDGET(self);
+}
+
+GtkWidget *
+ai_gui_bounded_scroller_new(
+	GtkWidget *child,
+	gint       most
+){
+	GtkWidget *widget = ai_gui_side_scroller_new(child);
+	AiGuiSideScroller *self = AI_GUI_SIDE_SCROLLER(widget);
+
+	self->most = most;
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+
+	/* A bar that is always there says that there is more. */
+	gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(self->scroller), FALSE);
+	return widget;
+}
+
+/* ================================================================
  * Labels and code cards
  * ================================================================ */
+
+/* Four columns to a tab, in the font it is drawn in. */
+static void
+on_mono_mapped(
+	GtkWidget *label,
+	gpointer   user_data
+){
+	g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(label, "    ");
+	g_autoptr(PangoTabArray) tabs = NULL;
+	gint width = 0;
+
+	pango_layout_get_size(layout, &width, NULL);
+	tabs = pango_tab_array_new_with_positions(1, FALSE, PANGO_TAB_LEFT, width);
+	gtk_label_set_tabs(GTK_LABEL(label), tabs);
+}
 
 GtkWidget *
 ai_gui_text_label_new(gboolean monospace)
@@ -261,7 +395,10 @@ ai_gui_text_label_new(gboolean monospace)
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_label_set_yalign(GTK_LABEL(label), 0.0f);
 	if (monospace)
+	{
 		gtk_widget_add_css_class(label, "ai-monospace");
+		g_signal_connect(label, "map", G_CALLBACK(on_mono_mapped), NULL);
+	}
 	return label;
 }
 
@@ -321,6 +458,7 @@ code_card_fill(
 	GtkWidget *more = g_object_get_data(G_OBJECT(card), "ai-more");
 	g_autoptr(PangoAttrList) attributes = ai_gui_style_attributes(rendered);
 	const gchar *text = ai_rendered_text_get_text(rendered);
+	g_autofree gchar *folded = NULL;
 	const gchar *p = text;
 	guint lines = 0;
 
@@ -345,13 +483,21 @@ code_card_fill(
 		words = g_strdup_printf("Show %u more lines", rest);
 		gtk_button_set_label(GTK_BUTTON(more), words);
 		gtk_widget_set_visible(more, TRUE);
-		gtk_label_set_text(GTK_LABEL(label), shown);
+		folded = ai_gui_fold(shown);
 	}
 	else
 	{
 		gtk_widget_set_visible(more, FALSE);
-		gtk_label_set_text(GTK_LABEL(label), text);
+		folded = ai_gui_fold(text);
 	}
+	{
+		g_autoptr(GArray) folds = ai_gui_folds(text);
+		guint i;
+
+		for (i = folds != NULL ? folds->len : 0; i > 0; i--)
+			pango_attr_list_update(attributes, (gint)g_array_index(folds, guint, i - 1), 0, 1);
+	}
+	gtk_label_set_text(GTK_LABEL(label), folded);
 	gtk_label_set_attributes(GTK_LABEL(label), attributes);
 }
 
@@ -363,7 +509,6 @@ ai_gui_code_card_new(
 ){
 	GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-	GtkWidget *scroller = gtk_scrolled_window_new();
 	GtkWidget *label = ai_gui_text_label_new(TRUE);
 	GtkWidget *name = gtk_label_new(title != NULL && *title != '\0' ? title : "text");
 	GtkWidget *button;
@@ -396,10 +541,7 @@ ai_gui_code_card_new(
 
 	gtk_label_set_wrap(GTK_LABEL(label), FALSE);
 	gtk_widget_add_css_class(label, "ai-code-text");
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), label);
-	gtk_box_append(GTK_BOX(card), scroller);
+	gtk_box_append(GTK_BOX(card), ai_gui_side_scroller_new(label));
 
 	button = gtk_button_new_with_label("");
 	gtk_widget_add_css_class(button, "flat");
@@ -575,6 +717,17 @@ markdown_label_new(AiGuiMarkdown *self)
 	return label;
 }
 
+static gint
+compare_cuts(
+	gconstpointer a,
+	gconstpointer b
+){
+	const TextCut *one = a;
+	const TextCut *two = b;
+
+	return one->at < two->at ? -1 : one->at > two->at;
+}
+
 /*
  * Blocks [first, first + count) in one label.
  *
@@ -607,12 +760,12 @@ label_fill(
 		guint c;
 
 		run.rendered = ai_markup_doc_render_block(self->doc, first + i, 0);
-		run.cuts = g_array_new(FALSE, FALSE, 2 * sizeof(guint));
+		run.cuts = g_array_new(FALSE, FALSE, sizeof(TextCut));
 		source = ai_rendered_text_get_text(run.rendered);
 		if (i == 0 && skip > 0)
 		{
 			g_autofree gchar *marker = g_strndup(source, skip);
-			guint cut[2] = { 0, skip };
+			TextCut cut = { 0, skip, 0 };
 			const gchar *line;
 
 			columns = (guint)g_utf8_strlen(marker, -1);
@@ -621,11 +774,25 @@ label_fill(
 			{
 				guint spaces = (guint)strspn(line + 1, " ");
 
-				cut[0] = (guint)(line + 1 - source);
-				cut[1] = MIN(spaces, columns);
-				if (cut[1] > 0)
+				cut.at = (guint)(line + 1 - source);
+				cut.removed = MIN(spaces, columns);
+				if (cut.removed > 0)
 					g_array_append_val(run.cuts, cut);
 			}
+		}
+		{
+			g_autoptr(GArray) folds = ai_gui_folds(source);
+
+			for (c = 0; folds != NULL && c < folds->len; c++)
+			{
+				TextCut cut = { g_array_index(folds, guint, c), 0, 1 };
+
+				/* An indent is at the beginning of a line and a fold is
+				 * far into one: the order is kept by sorting them. */
+				g_array_append_val(run.cuts, cut);
+			}
+			if (folds != NULL)
+				g_array_sort(run.cuts, compare_cuts);
 		}
 
 		/* A half line between paragraphs, not a whole empty one. */
@@ -645,21 +812,36 @@ label_fill(
 
 			for (c = 0; c < run.cuts->len; c++)
 			{
-				const guint *cut = (const guint *)(gpointer)run.cuts->data + c * 2;
+				const TextCut *cut = &g_array_index(run.cuts, TextCut, c);
 
-				g_string_append_len(text, source + from, cut[0] - from);
-				from = cut[0] + cut[1];
+				g_string_append_len(text, source + from, cut->at - from);
+				if (cut->added > 0)
+					g_string_append_c(text, '\n');
+				from = cut->at + cut->removed;
 			}
 			g_string_append(text, source + from);
 		}
 		run.len = (guint)text->len - run.start;
 
+		for (c = 0; c < ai_rendered_text_get_n_links(run.rendered); c++)
+		{
+			PangoAttribute *line = pango_attr_underline_new(PANGO_UNDERLINE_SINGLE);
+			guint link = 0;
+			guint len = 0;
+
+			/* To be seen without a colour, too. */
+			ai_rendered_text_get_link(run.rendered, c, &link, &len, NULL);
+			line->start_index = link;
+			line->end_index = link + len;
+			pango_attr_list_insert(attributes, line);
+		}
+
 		/* Attributes go where their bytes went. */
 		for (c = run.cuts->len; c > 0; c--)
 		{
-			const guint *cut = (const guint *)(gpointer)run.cuts->data + (c - 1) * 2;
+			const TextCut *cut = &g_array_index(run.cuts, TextCut, c - 1);
 
-			pango_attr_list_update(attributes, (gint)cut[0], (gint)cut[1], 0);
+			pango_attr_list_update(attributes, (gint)cut->at, (gint)cut->removed, (gint)cut->added);
 		}
 		list = pango_attr_list_get_attributes(attributes);
 		for (at = list; at != NULL; at = at->next)
@@ -761,7 +943,6 @@ table_new(
 	guint headers = ai_markup_block_get_n_header_rows(table);
 	guint shown = self->all ? rows : MIN(rows, TABLE_ROWS_MAX);
 	GtkWidget *overlay = gtk_overlay_new();
-	GtkWidget *scroller = gtk_scrolled_window_new();
 	GtkWidget *grid = gtk_grid_new();
 	GtkWidget *menu;
 	GtkWidget *popover;
@@ -804,7 +985,7 @@ table_new(
 				gtk_widget_add_css_class(label, "ai-table-last");
 
 			run.len = ai_rendered_text_get_length(cell);
-			run.cuts = g_array_new(FALSE, FALSE, 2 * sizeof(guint));
+			run.cuts = g_array_new(FALSE, FALSE, sizeof(TextCut));
 			widest = MAX(widest, ai_style_text_width(ai_rendered_text_get_text(cell)));
 			run.rendered = g_steal_pointer(&cell);
 			runs = g_array_new(FALSE, FALSE, sizeof(TextRun));
@@ -821,11 +1002,7 @@ table_new(
 		for (i = 0; i < seen; i++)
 			gtk_label_set_width_chars(GTK_LABEL(cells[i]), (gint)MIN(widest, 22));
 	}
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-	gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroller), TRUE);
-	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), grid);
-	gtk_overlay_set_child(GTK_OVERLAY(overlay), scroller);
+	gtk_overlay_set_child(GTK_OVERLAY(overlay), ai_gui_side_scroller_new(grid));
 
 	g_object_set_data_full(G_OBJECT(overlay), "ai-table", ai_markup_block_ref(table),
 	                       (GDestroyNotify)ai_markup_block_unref);
@@ -1139,7 +1316,7 @@ markdown_rebuild(
 
 		/* Paragraphs after each other are one label: a selection can go
 		 * over all of them. */
-		while (wanted.kind == PART_TEXT && block + wanted.count < n && wanted.count < 40)
+		while (wanted.kind == PART_TEXT && block + wanted.count < n && wanted.count < 12)
 		{
 			AiMarkupBlock *next = ai_markup_doc_get_block(self->doc, block + wanted.count);
 

@@ -80,6 +80,8 @@ struct _AiGuiChatView
 	gulong turns_id;
 	gulong turn_changed_id;
 
+	gdouble  seen_upper;        /* when the value changed last */
+	gdouble  seen_page;
 	gboolean follow;
 	gboolean moving;            /* this changes the value, nobody else */
 };
@@ -636,12 +638,17 @@ on_value_changed(
 ){
 	AiGuiChatView *self = user_data;
 	gboolean at_bottom = chat_at_bottom(self);
+	gboolean same = gtk_adjustment_get_upper(adjustment) == self->seen_upper &&
+		gtk_adjustment_get_page_size(adjustment) == self->seen_page;
 
-	if (!self->moving && self->follow_tick == 0)
+	/* A value that changes together with what there is to see was moved by
+	 * the list or by the window's size, and by nobody. */
+	self->seen_upper = gtk_adjustment_get_upper(adjustment);
+	self->seen_page = gtk_adjustment_get_page_size(adjustment);
+	if (!self->moving && same)
 		self->follow = at_bottom;
-	else if (!self->moving && !at_bottom)
-		/* Somebody scrolled up while it was still catching up. */
-		self->follow = FALSE;
+	else if (self->follow)
+		chat_queue_follow(self);
 	gtk_widget_set_visible(self->jump, !at_bottom && !self->follow);
 	chat_show_toolbar(self, NULL);
 	gtk_widget_set_visible(self->quote_pill, FALSE);
