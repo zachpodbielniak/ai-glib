@@ -3655,6 +3655,28 @@ ai_gui_session_get_state(AiGuiSession *self)
 		? AI_GUI_SESSION_FAILED : AI_GUI_SESSION_IDLE;
 }
 
+/* What one without a window asks; the cards say it for one that is open. */
+gchar *
+ai_gui_session_dup_waiting_text(AiGuiSession *self)
+{
+	g_autoptr(AiThreadRecord) record = NULL;
+	gchar *text = NULL;
+
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
+
+	if (ai_gui_session_get_state(self) != AI_GUI_SESSION_WAITING)
+		return NULL;
+	if (self->open && self->read_only == NULL)
+	{
+		g_autolist(AiInteraction) waiting = ai_conversation_list_interactions(self->conversation);
+
+		return waiting != NULL ? g_strdup(ai_interaction_get_title(waiting->data)) : NULL;
+	}
+	record = ai_thread_record_new_for_thread(self->thread);
+	g_object_get(record, "waiting-text", &text, NULL);
+	return text;
+}
+
 const gchar *
 ai_gui_session_state_label(AiGuiSessionState state)
 {

@@ -928,6 +928,52 @@ gir install-gir:
 
 endif
 
+# ai-gui on a headless compositor with real keys (tests/gui/): needs
+# mutter, dbus-run-session and PyGObject, and says so when they are not
+# there.  Not part of `test`, like `soak`: it takes a few minutes.
+GUI_SEED = $(OUTDIR)/tests/gui/ai-gui-seed
+
+$(GUI_SEED): $(TESTDIR)/gui/seed.c $(LIB_SHARED)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/../..'
+
+.PHONY: gui-smoke
+gui-smoke: $(GUI_BINARY) $(GUI_SEED)
+	@status=0; \
+	tools/ai-gui-headless.sh python3 -I $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
+	if [ $$status -eq 77 ]; then echo "gui-smoke: skipped"; else exit $$status; fi
+
+.PHONY: gui-shots
+gui-shots: $(GUI_BINARY) $(GUI_SEED)
+	@AI_GUI_TIMEOUT=900 tools/ai-gui-headless.sh --size 2560x1440 \
+		python3 -I $(TESTDIR)/gui/shots.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) $(abspath $(OUTDIR)/shots)
+
+# The strings of ai-gui: po/ai-gui.pot, and a catalogue for each po/*.po.
+# Nothing else needs them; without gettext's tools ai-gui is in English.
+PO_FILES = $(wildcard po/*.po)
+
+.PHONY: pot translations install-translations
+pot:
+	xgettext --from-code=UTF-8 --language=C --keyword=_ --keyword=N_ --keyword=ngettext_gui:1,2 \
+		--package-name=ai-gui --copyright-holder='ai-glib contributors' --sort-by-file \
+		--flag=g_strdup_printf:1:c-format -o po/ai-gui.pot $(sort $(GUI_SOURCES) $(wildcard $(GUIDIR)/*.h))
+
+translations:
+	@for po in $(PO_FILES); do \
+		lang=$$(basename "$$po" .po); \
+		mkdir -p $(OUTDIR)/locale/$$lang/LC_MESSAGES; \
+		msgfmt --check -o $(OUTDIR)/locale/$$lang/LC_MESSAGES/ai-gui.mo "$$po" || exit 1; \
+	done
+
+install-translations: translations
+	@for po in $(PO_FILES); do \
+		lang=$$(basename "$$po" .po); \
+		install -d $(DESTDIR)$(PREFIX)/share/locale/$$lang/LC_MESSAGES; \
+		install -m 644 $(OUTDIR)/locale/$$lang/LC_MESSAGES/ai-gui.mo \
+			$(DESTDIR)$(PREFIX)/share/locale/$$lang/LC_MESSAGES/; \
+	done
+
 # Installation
 .PHONY: install
 # Forces the .pc to be regenerated for this PREFIX before it is copied.

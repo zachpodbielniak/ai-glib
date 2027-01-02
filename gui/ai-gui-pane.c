@@ -35,8 +35,12 @@ struct _AiGuiPane
 	gulong        busy_id;
 	gulong        title_id;
 	gulong        model_id;
+	gulong        read_only_id;
 
 	GtkWidget *box;
+	GtkWidget *reading;        /* in place of the composer */
+	GtkWidget *reading_text;
+	GtkWidget *take_over;
 	GtkWidget *strip;
 	GtkWidget *strip_title;
 	GtkWidget *stack;
@@ -251,6 +255,24 @@ pane_detach(AiGuiPane *self)
 	ai_gui_chat_view_set_session(AI_GUI_CHAT_VIEW(self->chat), NULL);
 }
 
+/* Somebody else runs it: why, where the composer would be. */
+static void
+sync_read_only(AiGuiPane *self)
+{
+	const gchar *reason = self->session != NULL ? ai_gui_session_get_read_only(self->session) : NULL;
+
+	gtk_label_set_text(GTK_LABEL(self->reading_text), reason != NULL ? reason : "");
+	gtk_widget_set_visible(self->reading, reason != NULL);
+	gtk_widget_set_visible(self->composer, reason == NULL);
+	gtk_widget_set_visible(self->take_over, self->session != NULL && ai_gui_session_can_take_over(self->session));
+}
+
+static void
+on_read_only(GObject *session, GParamSpec *pspec, gpointer user_data)
+{
+	sync_read_only(user_data);
+}
+
 static void
 pane_attach(AiGuiPane *self)
 {
@@ -266,6 +288,7 @@ pane_attach(AiGuiPane *self)
 	text = ai_gui_composer_get_text(AI_GUI_COMPOSER(self->composer));
 	if (draft != NULL && (text == NULL || *text == '\0'))
 		ai_gui_composer_set_text(AI_GUI_COMPOSER(self->composer), draft);
+	sync_read_only(self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->stack), "chat");
 	self->draft = g_timeout_source_new_seconds(PANE_DRAFT_SECONDS);
 	g_source_set_callback(self->draft, on_draft_due, self, NULL);
@@ -364,6 +387,7 @@ ai_gui_pane_set_session(AiGuiPane *self, AiGuiSession *session, gboolean focus)
 		g_clear_signal_handler(&self->busy_id, self->session);
 		g_clear_signal_handler(&self->title_id, self->session);
 		g_clear_signal_handler(&self->model_id, self->session);
+		g_clear_signal_handler(&self->read_only_id, self->session);
 	}
 	g_set_object(&self->session, session);
 	sync_title(self);
@@ -376,6 +400,7 @@ ai_gui_pane_set_session(AiGuiPane *self, AiGuiSession *session, gboolean focus)
 	self->busy_id = g_signal_connect(session, "notify::busy", G_CALLBACK(on_busy), self);
 	self->title_id = g_signal_connect(session, "notify::title", G_CALLBACK(on_title), self);
 	self->model_id = g_signal_connect(session, "notify::model", G_CALLBACK(on_model), self);
+	self->read_only_id = g_signal_connect(session, "notify::read-only", G_CALLBACK(on_read_only), self);
 	if (ai_gui_session_get_open(session))
 		pane_attach(self);
 	else
@@ -539,6 +564,21 @@ ai_gui_pane_new(AiGuiWindow *window, AiGuiHub *hub)
 	self->composer = ai_gui_composer_new();
 	gtk_widget_add_css_class(self->composer, "ai-pane-composer");
 	gtk_box_append(GTK_BOX(chat_page), self->composer);
+	self->reading = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	gtk_widget_add_css_class(self->reading, "ai-card");
+	gtk_widget_add_css_class(self->reading, "ai-pane-composer");
+	gtk_box_append(GTK_BOX(self->reading), gtk_image_new_from_icon_name("changes-prevent-symbolic"));
+	self->reading_text = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(self->reading_text), 0.0f);
+	gtk_label_set_wrap(GTK_LABEL(self->reading_text), TRUE);
+	gtk_widget_set_hexpand(self->reading_text, TRUE);
+	gtk_box_append(GTK_BOX(self->reading), self->reading_text);
+	self->take_over = gtk_button_new_with_label(_("Stop and take over"));
+	gtk_widget_set_valign(self->take_over, GTK_ALIGN_CENTER);
+	ai_gui_keys_bind_button(keys, self->take_over, "take-over", _("Stop it, and go on here"));
+	gtk_box_append(GTK_BOX(self->reading), self->take_over);
+	gtk_widget_set_visible(self->reading, FALSE);
+	gtk_box_append(GTK_BOX(chat_page), self->reading);
 	g_signal_connect(self->composer, "submit", G_CALLBACK(on_submit), self);
 	g_signal_connect(self->composer, "stop", G_CALLBACK(on_stop), self);
 	g_signal_connect(self->composer, "notice", G_CALLBACK(on_notice), self);
