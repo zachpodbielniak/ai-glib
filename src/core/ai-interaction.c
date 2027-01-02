@@ -21,6 +21,7 @@
 
 #include "core/ai-interaction-private.h"
 #include "core/ai-json-util.h"
+#include "core/ai-visible-text-private.h"
 
 /* Bounds on what an engine can put in front of a person. */
 #define INTERACTION_TEXT_MAX      (64 * 1024)
@@ -66,6 +67,7 @@ struct _AiInteraction
 	AiPlan                *plan;
 	JsonNode              *schema;
 	gboolean               unrepeatable;
+	gchar                 *real;      /* under @lock; never changes once set */
 
 	/* The answer, under @lock */
 	GMutex                 lock;
@@ -246,6 +248,7 @@ ai_interaction_finalize(GObject *object)
 		self->resolver_destroy(self->resolver_data);
 
 	g_free(self->id);
+	g_free(self->real);
 	for (i = 0; i < AI_INTERACTION_N_TEXTS; i++)
 		g_free(self->texts[i]);
 	g_ptr_array_unref(self->options);
@@ -382,6 +385,15 @@ ai_interaction_new_internal(AiInteractionKind kind)
 	return self;
 }
 
+/* @text as it can be shown: valid, and with nothing in it that hides. */
+static gchar *
+interaction_visible(const gchar *text, AiVisibleFlags flags, gboolean *hidden)
+{
+	g_autofree gchar *valid = g_utf8_make_valid(text != NULL ? text : "", -1);
+
+	return ai_visible_text(valid, flags, hidden);
+}
+
 void
 ai_interaction_set_text_internal(
 	AiInteraction     *self,
@@ -390,6 +402,7 @@ ai_interaction_set_text_internal(
 ){
 	gsize max = which == AI_INTERACTION_TEXT_DIFF ? INTERACTION_DIFF_MAX
 	                                              : INTERACTION_TEXT_MAX;
+	gboolean hidden = FALSE;
 
 	g_return_if_fail(AI_IS_INTERACTION(self));
 	g_return_if_fail(which < AI_INTERACTION_N_TEXTS);
@@ -397,7 +410,15 @@ ai_interaction_set_text_internal(
 	g_clear_pointer(&self->texts[which], g_free);
 	if (text == NULL || *text == '\0')
 		return;
-	self->texts[which] = g_utf8_make_valid(text, -1);
+	self->texts[which] = interaction_visible(text,
+		which == AI_INTERACTION_TEXT_TITLE || which == AI_INTERACTION_TEXT_AGENT ||
+		which == AI_INTERACTION_TEXT_TOOL ? AI_VISIBLE_LINE
+		: which == AI_INTERACTION_TEXT_DETAIL || which == AI_INTERACTION_TEXT_DIFF
+		? AI_VISIBLE_PROSE : AI_VISIBLE_COMMAND, &hidden);
+	/* Spelled out it is not what will be asked for the next time. */
+	if (hidden && which != AI_INTERACTION_TEXT_TITLE &&
+	    which != AI_INTERACTION_TEXT_DETAIL && which != AI_INTERACTION_TEXT_DIFF)
+		self->unrepeatable = TRUE;
 	if (strlen(self->texts[which]) > max)
 	{
 		gchar *valid = self->texts[which];
@@ -433,7 +454,7 @@ ai_interaction_add_option_internal(
 		return;
 	option = g_new0(InteractionOption, 1);
 	option->choice = choice;
-	option->label = g_utf8_make_valid(label != NULL ? label : "", -1);
+	option->label = interaction_visible(label, AI_VISIBLE_LINE, NULL);
 	option->engine_id = g_strdup(engine_id);
 
 	/* In the order of the enum, whoever adds what: yes before no. */
@@ -490,8 +511,8 @@ ai_interaction_add_question_internal(
 
 	question = g_new0(InteractionQuestion, 1);
 	question->id = g_strdup(id);
-	question->header = g_utf8_make_valid(header != NULL ? header : "", -1);
-	question->text = g_utf8_make_valid(text != NULL ? text : "", -1);
+	question->header = interaction_visible(header, AI_VISIBLE_LINE, NULL);
+	question->text = interaction_visible(text, AI_VISIBLE_PROSE, NULL);
 	question->multiple = multiple;
 	question->free_text = free_text;
 	question->secret = secret;
@@ -581,6 +602,26 @@ gboolean
 ai_interaction_is_unrepeatable_internal(AiInteraction *self)
 {
 	return self->unrepeatable;
+}
+
+void
+ai_interaction_set_real_internal(AiInteraction *self, const gchar *real)
+{
+	g_mutex_lock(&self->lock);
+	if (self->real == NULL)
+		self->real = g_strdup(real != NULL ? real : "");
+	g_mutex_unlock(&self->lock);
+}
+
+const gchar *
+ai_interaction_real_internal(AiInteraction *self)
+{
+	const gchar *real;
+
+	g_mutex_lock(&self->lock);
+	real = self->real;
+	g_mutex_unlock(&self->lock);
+	return real;
 }
 
 void
