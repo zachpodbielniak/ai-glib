@@ -37,7 +37,10 @@ typedef enum
 	CASE_MODELS_OK,
 	CASE_MODELS_OVER,
 	CASE_SYNC_ORDINARY,
-	CASE_SYNC_OVER
+	CASE_SYNC_OVER,
+	CASE_LIMIT_MOST,
+	CASE_LIMIT_NONE,
+	CASE_LONG_ERROR
 } CaseKind;
 
 typedef struct
@@ -629,7 +632,14 @@ run_case (const Case *c)
 		break;
 	case CASE_AUTH_SMALL:
 	case CASE_ORDINARY_ERROR:
+	case CASE_LONG_ERROR:
 		limit = 64 * 1024;
+		break;
+	case CASE_LIMIT_MOST:
+		limit = G_MAXUINT64;
+		break;
+	case CASE_LIMIT_NONE:
+		limit = 0;
 		break;
 	case CASE_STREAM_OK:
 		payload = c->prov->sse;
@@ -696,6 +706,19 @@ run_case (const Case *c)
 
 		g_mutex_unlock (&bs->lock);
 		bserver_set (bs, 400, "application/json",
+		             (const guint8 *) err, strlen (err), REPLY_BYTES);
+		g_mutex_lock (&bs->lock);
+	}
+	else if (c->kind == CASE_LONG_ERROR)
+	{
+		/* The message stands behind some kilobytes of details. */
+		g_autofree gchar *details = g_strnfill (6000, 'd');
+		g_autofree gchar *err = g_strdup_printf (
+			"{\"error\":{\"details\":\"%s\",\"message\":\"slow down\"}}",
+			details);
+
+		g_mutex_unlock (&bs->lock);
+		bserver_set (bs, 429, "application/json",
 		             (const guint8 *) err, strlen (err), REPLY_BYTES);
 		g_mutex_lock (&bs->lock);
 	}
@@ -801,6 +824,8 @@ run_case (const Case *c)
 	case CASE_ORDINARY:
 	case CASE_SYNC_ORDINARY:
 	case CASE_STREAM_OK:
+	case CASE_LIMIT_MOST:
+	case CASE_LIMIT_NONE:
 		g_assert_no_error (done.error);
 		g_assert_nonnull (done.response);
 		{
@@ -851,6 +876,12 @@ run_case (const Case *c)
 		g_assert_nonnull (strstr (done.error->message, "HTTP 400"));
 		g_assert_nonnull (strstr (done.error->message, "nope"));
 		break;
+	case CASE_LONG_ERROR:
+		g_assert_null (done.response);
+		g_assert_error (done.error, AI_ERROR, AI_ERROR_RATE_LIMITED);
+		g_assert_cmpstr (done.error->message, ==,
+		                 "Rate limited (HTTP 429): slow down");
+		break;
 	case CASE_MODELS_OK:
 		g_assert_no_error (done.error);
 		g_assert_nonnull (done.models);
@@ -895,14 +926,16 @@ main (int argc, char *argv[])
 		CASE_CHUNKED, CASE_CHUNKED_OVER, CASE_REDIRECT, CASE_AUTH_LARGE,
 		CASE_AUTH_SMALL, CASE_ORDINARY, CASE_ORDINARY_ERROR, CASE_CANCEL,
 		CASE_STREAM_OK, CASE_STREAM_OVER, CASE_MODELS_OK, CASE_MODELS_OVER,
-		CASE_SYNC_ORDINARY, CASE_SYNC_OVER
+		CASE_SYNC_ORDINARY, CASE_SYNC_OVER, CASE_LIMIT_MOST,
+		CASE_LIMIT_NONE, CASE_LONG_ERROR
 	};
 	static const gchar *kind_names[] = {
 		"at-limit", "one-over", "gzip-over", "endless",
 		"chunked", "chunked-over", "redirect", "auth-large",
 		"auth-small", "ordinary", "ordinary-error", "cancel",
 		"stream-ok", "stream-over", "models-ok", "models-over",
-		"sync-ordinary", "sync-over"
+		"sync-ordinary", "sync-over", "limit-most",
+		"limit-none", "long-error"
 	};
 
 	g_test_init (&argc, &argv, NULL);

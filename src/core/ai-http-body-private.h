@@ -30,12 +30,12 @@ void ai_http_message_hold(SoupMessage *message);
 
 /*
  * soup_session_send_async(), then the decoded body in 64 KiB reads into
- * a GByteArray.  A success body longer than @max_bytes (0: no cap) fails
+ * a GByteArray.  A success body longer than @max_bytes (0: 2 GiB) fails
  * with AI_ERROR_RESPONSE_TOO_LARGE once one byte past the cap has been
  * seen, and the message names AiClient:max-response-bytes.  The count is
  * after Content-Encoding, because the session's decoder sits on the
- * stream.  A non-success status is not a too-large error: only a short
- * prefix is kept, so the caller's existing status text (a 401 in
+ * stream.  A non-success status is not a too-large error: only the first
+ * 64 KiB are kept, so the caller's existing status text (a 401 in
  * particular) stays what it was.
  *
  * Finish with ai_http_read_bounded_finish().  The GBytes is the body.

@@ -283,7 +283,8 @@ ai_client_class_init(AiClientClass *klass)
      * The most of one HTTP response body to keep, counted after
      * decompression.  A larger body fails with
      * %AI_ERROR_RESPONSE_TOO_LARGE instead of being buffered.  0
-     * disables the cap.  The default is 64 MiB.
+     * disables the cap, but a body that is not streamed is never longer
+     * than 2 GiB.  The default is 64 MiB.
      *
      * Streaming counts the same way: a single line or event, and the
      * text collected from the stream, stop at this many bytes.

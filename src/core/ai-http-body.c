@@ -24,12 +24,15 @@
 #define AI_HTTP_READ_CHUNK ((gsize) 64 * 1024)
 
 /*
- * How much of a non-success body is kept.  Matches the streaming error
- * path (ai_http_error_return_from_stream), so a short 401 still parses
- * and the text libreclaw matches is unchanged.  The rest is not read.
+ * How much of a non-success body is kept; the rest is not read.  It has to
+ * hold the whole JSON of an error, or the provider's message cannot be taken
+ * out of it: Gemini sends some kilobytes of details beside the message.
  */
-#define AI_HTTP_ERROR_READ_CAP \
-    ((guint64) (AI_HTTP_ERROR_EXCERPT * 2))
+#define AI_HTTP_ERROR_READ_CAP ((guint64) 64 * 1024)
+
+/* The most a body may have with any setting: what a GByteArray holds with
+ * room for one more read. */
+#define AI_HTTP_BODY_MOST ((guint64) G_MAXINT)
 
 static void
 ai_http_body_too_large(GError  **error,
@@ -293,6 +296,15 @@ read_op_free(gpointer data)
     g_free(op);
 }
 
+/* The cap that a body is read with: 0 and what is too large to count up to
+ * are the most there can be. */
+static guint64
+read_op_cap(guint64 max_bytes)
+{
+    return max_bytes == 0 ? AI_HTTP_BODY_MOST
+                          : MIN(max_bytes, AI_HTTP_BODY_MOST);
+}
+
 static gsize
 read_op_want(ReadOp *op)
 {
@@ -307,10 +319,6 @@ read_op_want(ReadOp *op)
             return 0;
 
         room = AI_HTTP_ERROR_READ_CAP - (guint64) op->body->len;
-    }
-    else if (op->limit == 0)
-    {
-        return want;
     }
     else
     {
@@ -343,7 +351,7 @@ read_op_consider(ReadOp  *op,
     if (op->error_status)
         return TRUE;
 
-    if (op->limit > 0 && (guint64) op->body->len > op->limit)
+    if ((guint64) op->body->len > op->limit)
     {
         ai_http_body_too_large(error, op->limit);
         return FALSE;
@@ -458,7 +466,7 @@ ai_http_read_bounded_async(SoupSession         *session,
     op->message = g_object_ref(message);
     op->body = g_byte_array_new();
     op->chunk = g_malloc(AI_HTTP_READ_CHUNK);
-    op->limit = max_bytes;
+    op->limit = read_op_cap(max_bytes);
     g_task_set_task_data(task, op, read_op_free);
 
     soup_session_send_async(session, message, G_PRIORITY_DEFAULT, cancellable,
@@ -510,7 +518,7 @@ ai_http_read_bounded_sync(SoupSession   *session,
     op.stream = stream;
     op.body = g_byte_array_new();
     op.chunk = g_malloc(AI_HTTP_READ_CHUNK);
-    op.limit = max_bytes;
+    op.limit = read_op_cap(max_bytes);
     op.error_status = !SOUP_STATUS_IS_SUCCESSFUL(soup_message_get_status(message));
     body = op.body;
     chunk = op.chunk;
