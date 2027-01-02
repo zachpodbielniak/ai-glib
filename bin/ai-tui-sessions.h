@@ -66,6 +66,7 @@ session_unref(Session *s)
 	g_clear_list(&s->held_blocks, g_object_unref);
 	ai_tui_composer_clear(&s->draft);
 	g_clear_pointer(&s->usage, ai_usage_free);
+	g_clear_object(&s->dev_servers);
 	g_free(s->holder);
 	g_free(s->watch_status);
 	g_free(s->watch_question);
@@ -561,16 +562,41 @@ session_stop_mcp(Session *s)
 	g_clear_object(&s->mcp);
 }
 
+/* What the pages need and only this program has one of. */
+static void
+session_share(Session *s)
+{
+	App *app = s->app;
+	struct
+	{
+		const gchar *name;
+		gpointer     object;
+	} lent[] = {
+		{ "mcp-tools", s->mcp }, { "loop-runner", s->loops }, { "dev-servers", s->dev_servers }, { "thread-store", app->store },
+		{ "ledger", app->ledger }, { "models", app->catalog }, { "text-generator", app->generator }
+	};
+	guint i;
+
+	if (!app->interactive)
+		return;
+	for (i = 0; i < G_N_ELEMENTS(lent); i++)
+		ai_tui_share(s->conversation, lent[i].name, lent[i].object != NULL ? g_object_ref(lent[i].object) : NULL,
+			lent[i].object != NULL ? g_object_unref : NULL);
+	ai_tui_share(s->conversation, "quota", &app->usage, NULL);
+}
+
 /* One for a conversation that runs its own tools; a CLI has its own. */
 static void
 session_start_mcp(Session *s)
 {
 	session_stop_mcp(s);
+	session_share(s);
 	if (!ai_conversation_get_local_tools(s->conversation) || s->app->dump_loop != NULL)
 		return;
 	s->mcp = ai_mcp_tools_new(ai_conversation_get_working_directory(s->conversation));
 	ai_mcp_tools_set_executor(s->mcp, ai_conversation_get_executor(s->conversation));
 	g_signal_connect(s->mcp, "servers-changed", G_CALLBACK(on_mcp_changed), s);
+	session_share(s);
 	s->app->busy_work++;
 	ai_mcp_tools_start_async(s->mcp, s->app->cancel, on_mcp_started, session_ref(s));
 }
@@ -681,6 +707,9 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 		"max-length", (guint)opt_queue_limit, NULL);
 	ai_tui_composer_init(&s->draft);
 
+	/* What it starts can be told from what others start. */
+	if (AI_IS_CLI_CLIENT(provider) && app->interactive)
+		ai_cli_client_set_env(AI_CLI_CLIENT(provider), "AI_GLIB_SESSION", s->id);
 	s->conversation = ai_conversation_new(provider);
 	g_object_set(s->conversation, "work-session", work, NULL);
 	ai_conversation_set_stream(s->conversation, !opt_no_stream);
@@ -753,6 +782,9 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 		g_signal_connect(s->limit, "changed", G_CALLBACK(limit_changed), s);
 		ai_limit_recovery_load_async(s->limit, NULL, limit_loaded, session_ref(s));
 	}
+	if (app->interactive)
+		s->dev_servers = ai_dev_servers_new(s->id);
+	session_share(s);
 	g_ptr_array_add(app->sessions, s);
 	return s;
 }
@@ -1164,13 +1196,12 @@ static void
 session_start_in_worktree(Session *s, const gchar *branch)
 {
 	App *app = s->app;
-	g_autoptr(AiWorktrees) worktrees = ai_worktrees_new(ai_conversation_get_working_directory(s->conversation));
-	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
 	g_autofree gchar *root = ai_config_dup_worktree_location(app->config);
+	g_autoptr(AiWorktrees) worktrees = g_object_new(AI_TYPE_WORKTREES,
+		"directory", ai_conversation_get_working_directory(s->conversation),
+		"root", root, "branch-prefix", ai_config_get_worktree_branch_prefix(app->config), NULL);
+	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
 
-	if (root != NULL)
-		g_object_set(worktrees, "root", root, NULL);
-	g_object_set(worktrees, "branch-prefix", ai_config_get_worktree_branch_prefix(app->config), NULL);
 	if (branch != NULL && *branch != '\0')
 		g_object_set(options, "branch", branch, NULL);
 	app_message(app, "Making a worktree...");

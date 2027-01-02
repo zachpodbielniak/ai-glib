@@ -319,7 +319,7 @@ typedef struct
 	gboolean     selected;
 	gint         from;
 	gint         to;
-	const AiTuiRow *row;
+	const AiTuiScreenRow *row;
 	const gchar *needle;
 } Look;
 

@@ -27,7 +27,7 @@ struct _AiTuiRows
 static void
 row_free(gpointer data)
 {
-	AiTuiRow *row = data;
+	AiTuiScreenRow *row = data;
 
 	g_clear_pointer(&row->rendered, ai_rendered_text_unref);
 	g_free(row->right);
@@ -61,7 +61,7 @@ ai_tui_rows_invalidate(AiTuiRows *self, guint from)
 
 	self->dirty_from = MIN(self->dirty_from, from);
 	/* A row borrows its block, so rows go as soon as a block may have. */
-	while (keep > 0 && ((AiTuiRow *)g_ptr_array_index(self->rows, keep - 1))->block_index >= self->dirty_from)
+	while (keep > 0 && ((AiTuiScreenRow *)g_ptr_array_index(self->rows, keep - 1))->block_index >= self->dirty_from)
 		keep--;
 	g_ptr_array_set_size(self->rows, (gint)keep);
 }
@@ -75,10 +75,10 @@ ai_tui_rows_set_image_rows(AiTuiRows *self, guint rows)
 	ai_tui_rows_invalidate(self, 0);
 }
 
-static AiTuiRow *
+static AiTuiScreenRow *
 add_row(AiTuiRows *self, AiTuiRowKind kind, AiViewBlock *block, guint index)
 {
-	AiTuiRow *row = g_new0(AiTuiRow, 1);
+	AiTuiScreenRow *row = g_new0(AiTuiScreenRow, 1);
 
 	row->kind = kind;
 	row->block = block;
@@ -111,7 +111,7 @@ begins_answer(AiTuiRows *self, guint index)
 static void
 add_heading(AiTuiRows *self, AiViewBlock *block, guint index, const gchar *who, gint64 now_us)
 {
-	AiTuiRow *row = add_row(self, AI_TUI_ROW_HEADING, block, index);
+	AiTuiScreenRow *row = add_row(self, AI_TUI_ROW_HEADING, block, index);
 
 	row->text = who;
 	row->right = ai_view_format_time(ai_view_block_get_created_at(block), now_us);
@@ -138,7 +138,7 @@ add_block(AiTuiRows *self, guint index, gint64 now_us)
 	for (;;)
 	{
 		const gchar *end = strchr(line, '\n');
-		AiTuiRow *row;
+		AiTuiScreenRow *row;
 
 		/* The newline that ends the last line begins no row. */
 		if (end == NULL && *line == '\0' && line != text)
@@ -158,7 +158,7 @@ add_block(AiTuiRows *self, guint index, gint64 now_us)
 
 		for (i = 0; i < MAX(1, self->image_rows); i++)
 		{
-			AiTuiRow *row = add_row(self, AI_TUI_ROW_IMAGE, block, index);
+			AiTuiScreenRow *row = add_row(self, AI_TUI_ROW_IMAGE, block, index);
 
 			row->image = n;
 			row->image_row = i;
@@ -191,7 +191,7 @@ ai_tui_rows_get_n(AiTuiRows *self)
 	return self->rows->len;
 }
 
-const AiTuiRow *
+const AiTuiScreenRow *
 ai_tui_rows_get(AiTuiRows *self, guint index)
 {
 	return index < self->rows->len ? g_ptr_array_index(self->rows, index) : NULL;
@@ -206,18 +206,18 @@ ai_tui_rows_find_block(AiTuiRows *self, guint block_index, guint *first, guint *
 	{
 		guint middle = low + (high - low) / 2;
 
-		if (((AiTuiRow *)g_ptr_array_index(self->rows, middle))->block_index < block_index)
+		if (((AiTuiScreenRow *)g_ptr_array_index(self->rows, middle))->block_index < block_index)
 			low = middle + 1;
 		else
 			high = middle;
 	}
-	if (low >= self->rows->len || ((AiTuiRow *)g_ptr_array_index(self->rows, low))->block_index != block_index)
+	if (low >= self->rows->len || ((AiTuiScreenRow *)g_ptr_array_index(self->rows, low))->block_index != block_index)
 		return FALSE;
 	for (i = low; i + 1 < self->rows->len &&
-	     ((AiTuiRow *)g_ptr_array_index(self->rows, i + 1))->block_index == block_index; i++)
+	     ((AiTuiScreenRow *)g_ptr_array_index(self->rows, i + 1))->block_index == block_index; i++)
 		;
 	/* The space above it is not it. */
-	if (((AiTuiRow *)g_ptr_array_index(self->rows, low))->kind == AI_TUI_ROW_SPACE && low < i)
+	if (((AiTuiScreenRow *)g_ptr_array_index(self->rows, low))->kind == AI_TUI_ROW_SPACE && low < i)
 		low++;
 	*first = low;
 	*last = i;
@@ -225,7 +225,7 @@ ai_tui_rows_find_block(AiTuiRows *self, guint block_index, guint *first, guint *
 }
 
 gchar *
-ai_tui_row_dup_text(const AiTuiRow *row)
+ai_tui_row_dup_text(const AiTuiScreenRow *row)
 {
 	g_autofree gchar *raw = NULL;
 
@@ -245,7 +245,7 @@ ai_tui_row_dup_text(const AiTuiRow *row)
 }
 
 gboolean
-ai_tui_row_find(const AiTuiRow *row, const gchar *needle, guint from, guint *start, guint *len)
+ai_tui_row_find(const AiTuiScreenRow *row, const gchar *needle, guint from, guint *start, guint *len)
 {
 	const gchar *text, *p, *end;
 	gboolean exact = FALSE;

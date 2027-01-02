@@ -183,7 +183,7 @@ graphics_begin(App *app)
 
 /* The transcript draws the row a picture begins on. */
 static void
-graphics_place(App *app, gint y, gint x, gint width, const AiTuiRow *row)
+graphics_place(App *app, gint y, gint x, gint width, const AiTuiScreenRow *row)
 {
 	const Rect *r = &app->transcript;
 	AiImageContent *image;

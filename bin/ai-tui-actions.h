@@ -171,7 +171,7 @@ static gint
 current_turn(App *app)
 {
 	Session *s = app->s;
-	const AiTuiRow *row = ai_tui_rows_get(s->rows, (guint)MAX(0, s->scroll));
+	const AiTuiScreenRow *row = ai_tui_rows_get(s->rows, (guint)MAX(0, s->scroll));
 
 	if (s->selected >= 0)
 		return ai_turn_index_find(s->turns, (guint)s->selected);
@@ -452,6 +452,28 @@ checkpoint_before(Session *s, gint index)
 			number = (guint)g_ascii_strtoull(name, NULL, 10);
 	}
 	return number;
+}
+
+/* The turn that transcript block @index belongs to, as the snapshots count
+ * them; -1 for one from before they were taken. */
+static gint
+session_turn_number(Session *s, guint index)
+{
+	AiTranscript *transcript = ai_conversation_get_transcript(s->conversation);
+	gint turn = -1;
+	guint position, i;
+
+	while (index > 0 && ai_view_block_get_kind(ai_transcript_get_block(transcript, index)) != AI_VIEW_BLOCK_TURN)
+		index--;
+	position = session_thread_position(s, index);
+	for (i = 0; i < ai_thread_get_n_checkpoints(s->thread); i++)
+	{
+		guint n_blocks = 0;
+
+		if (ai_thread_get_checkpoint(s->thread, i, NULL, NULL, NULL, &n_blocks, NULL) && n_blocks == position)
+			turn = (gint)i + 1;
+	}
+	return turn;
 }
 
 typedef struct
@@ -814,7 +836,23 @@ ACTION(act_new_session)
 		session_start(app, path, NULL);
 }
 
-ACTION(act_new_worktree) { session_start_in_worktree(((App *)user_data)->s, argument); }
+static void
+on_worktree_branch(const gchar *value, const AiCandidate *candidate, gpointer user_data)
+{
+	if (value != NULL)
+		session_start_in_worktree(((App *)user_data)->s, value);
+}
+
+ACTION(act_new_worktree)
+{
+	App *app = user_data;
+
+	if (argument != NULL)
+		session_start_in_worktree(app->s, argument);
+	else
+		ai_minibuffer_read(app->minibuffer, "worktree-branch", "New branch (empty: one is named for you):", NULL, NULL, FALSE,
+			on_worktree_branch, app, NULL);
+}
 
 static void
 step_session(App *app, gint step)
@@ -2072,21 +2110,157 @@ static const struct
 	{ "copy-prompt-link", "nothing opens such a link yet" }
 };
 
-/* A page's own action, when it has no function here: the page opens. */
+/*
+ * The pages.  A key or the palette opens one; the same action typed as a
+ * slash command goes into the transcript, as it always did, where there is
+ * a form of it in words.
+ */
 typedef struct
 {
-	App                  *app;
-	const AiTuiPageClass *klass;
+	App          *app;
+	const gchar  *id;         /* of the page */
+	gchar        *argument;   /* what it is opened with, before the action's own */
+	AiActionFunc  words;
 } PageAction;
+
+static void
+page_action_free(gpointer data)
+{
+	PageAction *page = data;
+
+	g_free(page->argument);
+	g_free(page);
+}
 
 ACTION(act_page)
 {
 	PageAction *page = user_data;
+	App *app = page->app;
+	g_autofree gchar *whole = page->argument == NULL ? g_strdup(argument)
+		: argument == NULL || *argument == '\0' ? g_strdup(page->argument) : g_strconcat(page->argument, " ", argument, NULL);
 
-	if (page->app->dump_loop != NULL)
-		say(page->app->s, "/%s needs an interactive session.", page->klass->id);
+	if (page->words != NULL && (app->dump_loop != NULL || app->from_slash))
+		page->words(actions, argument, app);
+	else if (app->dump_loop != NULL)
+		say(app->s, "/%s needs an interactive session.", page->id);
 	else
-		page_open(page->app, page->klass->id, argument);
+		page_open(app, page->id, whole);
+}
+
+/* The turn of the selected block, or the latest. */
+ACTION(act_diff_turn)
+{
+	App *app = user_data;
+	Session *s = app->s;
+	g_autofree gchar *which = NULL;
+	gint turn = argument != NULL && g_ascii_isdigit(*argument) ? count_of(argument) : -1;
+
+	if (turn < 0 && s->selected >= 0)
+		turn = session_turn_number(s, (guint)s->selected);
+	which = turn > 0 ? g_strdup_printf("turn %d", turn) : g_strdup("turn");
+	page_open(app, "diff", which);
+}
+
+static void
+on_commit_chosen(const gchar *value, const AiCandidate *candidate, gpointer user_data)
+{
+	g_autofree gchar *which = value != NULL && *value != '\0' ? g_strconcat("commit ", value, NULL) : NULL;
+
+	if (which != NULL)
+		page_open(user_data, "diff", which);
+}
+
+static void
+on_commits_read(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	Session *s = user_data;
+	App *app = s->app;
+	g_autofree gchar *out = NULL;
+	g_auto(GStrv) lines = NULL;
+	GList *list = NULL;
+	guint i;
+
+	app->busy_work--;
+	if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &out, NULL, NULL) || out == NULL || *out == '\0')
+	{
+		if (!s->closing)
+			app_message(app, "There are no commits here");
+		session_unref(s);
+		return;
+	}
+	lines = g_strsplit(out, "\n", -1);
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		g_auto(GStrv) parts = g_strsplit(lines[i], "\t", 3);
+
+		if (g_strv_length(parts) == 3)
+			list = add_candidate(list, AI_CANDIDATE_PLAIN, parts[2], parts[1], parts[0]);
+	}
+	if (!s->closing && s == app->s && app->running)
+		ai_minibuffer_read(app->minibuffer, "diff-commits", "Commit:", NULL, list, FALSE, on_commit_chosen, app, NULL);
+	free_candidates(list);
+	session_unref(s);
+}
+
+ACTION(act_diff_commits)
+{
+	App *app = user_data;
+	g_autoptr(GSubprocess) child = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (argument != NULL && *argument != '\0')
+	{
+		on_commit_chosen(argument, NULL, app);
+		return;
+	}
+	child = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error,
+		"git", "-C", ai_conversation_get_working_directory(app->s->conversation), "log", "-100", "--format=%h%x09%cr%x09%s", NULL);
+	if (child == NULL)
+	{
+		app_message(app, "%s", error->message);
+		return;
+	}
+	app->busy_work++;
+	g_subprocess_communicate_utf8_async(child, NULL, app->cancel, on_commits_read, session_ref(app->s));
+}
+
+/* Without a selection the checkpoints are a page; with one, or a number,
+ * the plan for that turn is shown and asked about at once. */
+ACTION(act_rewind)
+{
+	App *app = user_data;
+
+	if (argument == NULL && app->s->selected < 0 && !app->from_slash && app->dump_loop == NULL)
+		page_open(app, "checkpoints", NULL);
+	else
+		act_rewind_files(actions, argument, user_data);
+}
+
+/* Actions that are a page seen from one side. */
+static const struct
+{
+	const gchar *action;
+	const gchar *page;
+	const gchar *argument;
+} PAGE_SIDES[] = {
+	{ "diff-uncommitted", "diff", "uncommitted" }, { "diff-branch", "diff", "branch" },
+	{ "comment-on-diff", "diff", NULL }, { "git-push", "changes", NULL }, { "create-pr", "changes", NULL },
+	{ "merge-pr", "pr", NULL }
+};
+
+static void
+register_page(App *app, const gchar *action, const gchar *id, const gchar *argument)
+{
+	PageAction *page = g_new0(PageAction, 1);
+	guint i;
+
+	page->app = app;
+	page->id = id;
+	page->argument = g_strdup(argument);
+	for (i = 0; i < G_N_ELEMENTS(HANDLERS); i++)
+		if (g_str_equal(HANDLERS[i].name, action))
+			page->words = HANDLERS[i].func;
+	ai_actions_register(app->actions, action, NULL, NULL, act_page, page, page_action_free);
 }
 
 /* Why an action cannot be done now, or NULL.  Looks at memory only. */
@@ -2133,20 +2307,19 @@ actions_init(App *app)
 		act_undo_compaction, app, NULL);
 	ai_actions_register(app->actions, "take-over-session", "Stop the background process of this session and go on here", "Sessions",
 		act_take_over, app, NULL);
-	/* A page is how an action is carried out best, so it wins. */
 	for (page = ai_tui_page_list(); *page != NULL; page++)
 	{
 		g_auto(GStrv) names = (*page)->action != NULL ? g_strsplit((*page)->action, "|", -1) : NULL;
 
 		for (i = 0; names != NULL && names[i] != NULL; i++)
-		{
-			PageAction *action = g_new0(PageAction, 1);
-
-			action->app = app;
-			action->klass = *page;
-			ai_actions_register(app->actions, names[i], NULL, NULL, act_page, action, g_free);
-		}
+			register_page(app, names[i], (*page)->id, NULL);
 	}
+	register_page(app, "goals", "loops", NULL);
+	for (i = 0; i < G_N_ELEMENTS(PAGE_SIDES); i++)
+		register_page(app, PAGE_SIDES[i].action, PAGE_SIDES[i].page, PAGE_SIDES[i].argument);
+	ai_actions_register(app->actions, "diff-turn", NULL, NULL, act_diff_turn, app, NULL);
+	ai_actions_register(app->actions, "diff-commits", NULL, NULL, act_diff_commits, app, NULL);
+	ai_actions_register(app->actions, "rewind-files", NULL, NULL, act_rewind, app, NULL);
 	ai_actions_set_enabled_func(app->actions, why_not, app, NULL);
 }
 

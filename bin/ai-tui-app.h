@@ -18,6 +18,8 @@
 #include <ai-glib.h>
 
 #include "ai-tui-core-ask.h"
+#include "ai-tui-page-util.h"
+#include "ai-tui-page-scripts.h"
 #include "ai-tui-core-composer.h"
 #include "ai-tui-core-input.h"
 #include "ai-tui-core-list.h"
@@ -156,6 +158,7 @@ struct _Session
 	gboolean         titled;
 
 	AiMcpTools      *mcp;
+	AiDevServers    *dev_servers;
 	gchar           *system_prompt;  /* the person's own */
 	AiLimitRecovery *limit;
 	AiLoopRunner    *loops;
@@ -270,6 +273,7 @@ struct _App
 	const AiTheme   *theme_before;   /* while one is only looked at */
 
 	guint            interrupt_id;
+	gchar           *dropped;        /* the draft the first ^C took */
 	gboolean         approve_all;
 	AiPermissionMode mode;           /* what new sessions begin with */
 	AiMcpHost       *mcp_host;

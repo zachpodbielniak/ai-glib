@@ -474,7 +474,7 @@ selection_text(App *app)
 	out = g_string_new(NULL);
 	for (i = first; i <= last; i++)
 	{
-		const AiTuiRow *row = ai_tui_rows_get(app->s->rows, (guint)i);
+		const AiTuiScreenRow *row = ai_tui_rows_get(app->s->rows, (guint)i);
 		g_autofree gchar *text = row != NULL ? ai_tui_row_dup_text(row) : g_strdup("");
 		g_autofree gchar *part = NULL;
 		gint from, to;
@@ -527,7 +527,7 @@ draw_welcome(App *app)
 }
 
 static void
-draw_row(App *app, gint y, const AiTuiRow *row, gint index, gboolean selected)
+draw_row(App *app, gint y, const AiTuiScreenRow *row, gint index, gboolean selected)
 {
 	const Rect *r = &app->transcript;
 	AiViewBlockKind kind = ai_view_block_get_kind(row->block);
@@ -586,7 +586,7 @@ draw_map(App *app, AiTuiRows *rows, gint first)
 
 		for (i = from; i < MAX(to, from + 1) && i < n && !prompt; i++)
 		{
-			const AiTuiRow *row = ai_tui_rows_get(rows, i);
+			const AiTuiScreenRow *row = ai_tui_rows_get(rows, i);
 
 			prompt = row->kind == AI_TUI_ROW_HEADING && ai_view_block_get_kind(row->block) == AI_VIEW_BLOCK_TURN;
 		}
@@ -641,7 +641,7 @@ draw_transcript(App *app)
 	}
 	for (i = 0; i < r->h && first + i < n; i++)
 	{
-		const AiTuiRow *row = ai_tui_rows_get(rows, (guint)(first + i));
+		const AiTuiScreenRow *row = ai_tui_rows_get(rows, (guint)(first + i));
 
 		draw_row(app, r->y + i, row, preview ? -1 : first + i, !preview && s->selected == (gint)row->block_index);
 	}

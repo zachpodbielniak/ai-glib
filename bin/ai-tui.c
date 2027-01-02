@@ -659,6 +659,7 @@ app_clear(App *app)
 	g_clear_pointer(&app->input, ai_tui_input_free);
 	preview_clear(app);
 	g_free(app->search);
+	g_free(app->dropped);
 	g_free(app->feedback);
 	g_free(app->undo_id);
 	g_free(app->pop_out);
@@ -799,6 +800,7 @@ run_terminal(App *app, Begin *begin, const gchar *prompt)
 	for (i = 0; app->title_pending && i < 100; i++)
 		g_main_context_iteration(NULL, TRUE);
 	tui_update_stop(app);
+	ai_tui_scripts_stop_all();
 	ai_quota_stop(&app->usage);
 	ai_quota_drain(&app->usage);
 	ai_quota_clear(&app->usage);

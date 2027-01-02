@@ -137,8 +137,8 @@ test_worktree(void)
 	drive_begin();
 	drive_git();
 	drive_start("a", NULL);
-	drive_run("a", "new-worktree-session");
-	drive_see("a", "ranch");
+	drive_run("a", "new-session-worktree");
+	drive_see("a", "RET accept");
 	drive_keys("a", "C-u");
 	drive_send("a", "topic");
 	drive_see("a", "topic");
@@ -174,7 +174,9 @@ test_search(void)
 static gchar *
 only_thread(void)
 {
-	g_autoptr(AiThreadStore) store = ai_thread_store_new(NULL);
+	/* GLib remembers the directories of the first test. */
+	g_autofree gchar *path = g_build_filename(g_getenv("XDG_STATE_HOME"), "ai-glib", "threads", NULL);
+	g_autoptr(AiThreadStore) store = ai_thread_store_new(path);
 	g_autolist(AiThread) threads = ai_thread_store_list(store, NULL, NULL);
 
 	g_assert_cmpuint(g_list_length(threads), ==, 1);

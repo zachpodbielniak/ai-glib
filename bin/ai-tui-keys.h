@@ -44,6 +44,7 @@ on_interrupt_expired(gpointer user_data)
 	App *app = user_data;
 
 	app->interrupt_id = 0;
+	g_clear_pointer(&app->dropped, g_free);
 	app_schedule_redraw(app);
 	return G_SOURCE_REMOVE;
 }
@@ -99,6 +100,8 @@ handle_interrupt(App *app)
 	}
 	else if (s->draft.text->len > 0 || s->attachments != NULL)
 	{
+		g_free(app->dropped);
+		app->dropped = g_strdup(s->draft.text->str);
 		ai_tui_composer_key(&s->draft, "C-u");
 		g_clear_list(&s->attachments, g_object_unref);
 		composer_changed(s);
@@ -114,6 +117,9 @@ handle_interrupt(App *app)
 	else if (app->interrupt_id != 0)
 	{
 		interrupt_disarm(app);
+		/* ^C ^C is leaving, not throwing away what was being written. */
+		if (app->dropped != NULL && ai_tui_composer_is_blank(&s->draft))
+			ai_tui_composer_set(&s->draft, app->dropped);
 		app_quit(app);
 	}
 	else
@@ -560,7 +566,7 @@ app_paste(App *app, const gchar *text)
 /* The run of text at column @col of @row that leads somewhere: a link's
  * address, or a path.  Which runs those are is the view layer's answer. */
 static gchar *
-target_at(const AiTuiRow *row, gint col, gboolean *is_link)
+target_at(const AiTuiScreenRow *row, gint col, gboolean *is_link)
 {
 	const gchar *text, *p;
 	guint offset, from, to;
@@ -667,7 +673,7 @@ static void
 click_transcript(App *app, gint row_index, gint col, gboolean twice)
 {
 	Session *s = app->s;
-	const AiTuiRow *row = ai_tui_rows_get(s->rows, (guint)row_index);
+	const AiTuiScreenRow *row = ai_tui_rows_get(s->rows, (guint)row_index);
 	gboolean is_link = FALSE;
 	g_autofree gchar *target = target_at(row, col, &is_link);
 	AiViewBlock *block;

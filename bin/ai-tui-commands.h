@@ -839,6 +839,8 @@ apply_provider(Session *s, const gchar *requested)
 	gboolean ok;
 
 	replacement = build_provider_named(requested, NULL, FALSE, &error);
+	if (AI_IS_CLI_CLIENT(replacement) && app->interactive)
+		ai_cli_client_set_env(AI_CLI_CLIENT(replacement), "AI_GLIB_SESSION", s->id);
 	ok = replacement != NULL && (app->mcp_host != NULL && s == g_ptr_array_index(app->sessions, 0)
 		? ai_mcp_host_set_provider(app->mcp_host, replacement, mcp_executable, !opt_mcp_no_inject, &error)
 		: ai_conversation_set_provider(s->conversation, replacement, &error));

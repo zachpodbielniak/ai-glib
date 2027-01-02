@@ -259,7 +259,12 @@ drive_start_sized(const gchar *name, guint columns, guint rows, const gchar *arg
 		"--no-animation %s 2>'%s'; echo \"LEFT $?\"; exec sleep 600", drive_binary, arguments != NULL ? arguments : "", errors);
 
 	g_free(drive_tmux("new-session", "-d", "-s", name, "-x", x, "-y", y, "-c", drive_dir, "bash", "--norc", "-c", command, NULL));
-	drive_see(name, "╭");
+	if (!drive_wait_(name, "╭", TRUE, __LINE__))
+	{
+		g_autofree gchar *said = drive_read(errors);
+
+		g_error("ai-tui did not start: %s", said);
+	}
 }
 
 static inline void

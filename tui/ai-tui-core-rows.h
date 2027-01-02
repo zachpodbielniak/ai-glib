@@ -43,7 +43,7 @@ typedef struct
 	gchar          *right;
 	guint           image;
 	guint           image_row;
-} AiTuiRow;
+} AiTuiScreenRow;
 
 typedef struct _AiTuiRows AiTuiRows;
 
@@ -68,7 +68,7 @@ ai_tui_rows_update(AiTuiRows *self, guint width, gint64 now_us);
 guint
 ai_tui_rows_get_n(AiTuiRows *self);
 
-const AiTuiRow *
+const AiTuiScreenRow *
 ai_tui_rows_get(AiTuiRows *self, guint index);
 
 /* The first and last row of a block, its heading included. */
@@ -77,12 +77,12 @@ ai_tui_rows_find_block(AiTuiRows *self, guint block_index, guint *first, guint *
 
 /* (transfer full): what a row says, clean. */
 gchar *
-ai_tui_row_dup_text(const AiTuiRow *row);
+ai_tui_row_dup_text(const AiTuiScreenRow *row);
 
 /* Where @needle is in @row, from byte @from on, without regard to case
  * unless it has a capital.  Offsets are into @rendered. */
 gboolean
-ai_tui_row_find(const AiTuiRow *row, const gchar *needle, guint from, guint *start, guint *len);
+ai_tui_row_find(const AiTuiScreenRow *row, const gchar *needle, guint from, guint *start, guint *len);
 
 /* The pictures that belong to a block: a GList of AiImageContent. */
 void
