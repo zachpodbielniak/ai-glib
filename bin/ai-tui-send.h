@@ -507,7 +507,7 @@ session_flush_queue(Session *s)
 	g_autofree gchar *line = NULL;
 	const gchar *name_end;
 
-	if (s->watching || app_is_busy(s) || s->loading || s->attaching || ai_prompt_queue_get_length(s->queue) == 0 || ai_prompt_queue_get_paused(s->queue))
+	if (s->watching || app_is_busy(s) || s->loading || s->attaching || s->moving || ai_prompt_queue_get_length(s->queue) == 0 || ai_prompt_queue_get_paused(s->queue))
 		return FALSE;
 	line = ai_prompt_queue_pop(s->queue, &blocks);
 	session_queue_changed(s);
@@ -666,6 +666,14 @@ session_dispatch(Session *s, const gchar *line, GList *blocks, gboolean other)
 			ai_thread_set_title(s->thread, first, AI_THREAD_TITLE_PROMPT);
 			g_object_set(s->work, "title", first, NULL);
 		}
+	}
+	if (s->moving)
+	{
+		/* It was written for the directory it is on its way to. */
+		if (session_enqueue(s, line, blocks))
+			ai_prompt_queue_set_paused(s->queue, FALSE);
+		g_list_free_full(blocks, g_object_unref);
+		return;
 	}
 	if (!app_is_busy(s))
 	{
@@ -906,10 +914,14 @@ session_submit(Session *s, gboolean other)
 	{
 		const gchar *rest = line + strcspn(line, " \t\r\n");
 
-		if (app_is_busy(s) && waits_for_turn(action))
+		if (s->moving || (app_is_busy(s) && waits_for_turn(action)))
 		{
 			if (session_enqueue(s, line, NULL))
+			{
 				session_take_draft(s, line);
+				if (s->moving)
+					ai_prompt_queue_set_paused(s->queue, FALSE);
+			}
 			return;
 		}
 		/* A question that is refused keeps its words in the draft. */

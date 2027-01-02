@@ -175,7 +175,7 @@ loop_should_wait(AiLoopRunner *runner, gpointer user_data)
 	}
 
 	return !s->app->running || s->loading || app_is_busy(s) || ai_prompt_queue_get_length(s->queue) > 0 ||
-		asks_count(s->app, s) > 0 || s->decision_pending || s->attaching || s->queue_edit >= 0 ||
+		asks_count(s->app, s) > 0 || s->decision_pending || s->attaching || s->moving || s->queue_edit >= 0 ||
 		/* What is being looked at or answered is not to change under it. */
 		(s == s->app->s && (s->app->dashboard ||
 		 ai_minibuffer_get_state(s->app->minibuffer) == AI_MINIBUFFER_PROMPT)) ||

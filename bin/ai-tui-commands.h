@@ -973,6 +973,7 @@ on_moved(GObject *source, GAsyncResult *result, gpointer user_data)
 	Session *s = user_data;
 	g_autoptr(AiWorkSession) location = g_task_propagate_pointer(G_TASK(result), NULL);
 
+	s->moving = FALSE;
 	if (location != NULL && !s->closing)
 	{
 		if (app_is_busy(s))
@@ -980,6 +981,9 @@ on_moved(GObject *source, GAsyncResult *result, gpointer user_data)
 		else
 			move_to(s, location);
 	}
+	/* What was entered meanwhile was written for the new directory. */
+	if (!s->closing)
+		session_flush_queue(s);
 	session_unref(s);
 }
 
@@ -1010,6 +1014,7 @@ change_directory(Session *s, const gchar *path)
 		g_autoptr(GTask) task = g_task_new(NULL, NULL, on_moved, session_ref(s));
 
 		g_task_set_task_data(task, g_strdup(resolved), g_free);
+		s->moving = TRUE;
 		g_task_run_in_thread(task, locate_thread);
 	}
 }

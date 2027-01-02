@@ -80,6 +80,7 @@ struct _Session
 	gint             lock_fd;
 	gint             claim_fd;       /* the right to run its turns, or -1 */
 	gboolean         claiming;
+	gboolean         moving;         /* /cwd is finding out what is there; what is entered meanwhile waits */
 	gboolean         registered;
 	AiThread        *thread;
 	gboolean         stored;         /* the store has it */
