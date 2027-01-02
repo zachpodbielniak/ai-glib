@@ -501,7 +501,7 @@ there and =FALSE= for an HTTP provider.
 Two consequences:
 
 - An unknown =/name= is an error for an HTTP provider and a passthrough
-  for a CLI one. =/compact= means something to claude and nothing here;
+  for a CLI one. =/vim-mode= means something to claude and nothing here;
   refusing it would take away a feature the wrapped tool has.
 - Built-ins still run locally either way, because the wrapped CLI has no
   opinion about this program's transcript.

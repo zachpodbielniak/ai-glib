@@ -400,6 +400,35 @@ test_mouse(void)
 	drive_end();
 }
 
+/* A tool of this program's own: what it prints is seen while it runs. */
+static void
+test_live_output(void)
+{
+	TServer *api = tserver_new();
+
+	drive_begin();
+	g_setenv("OPENAI_API_KEY", "test-key", TRUE);
+	g_setenv("OPENAI_BASE_URL", api->base_url, TRUE);
+	tserver_set_response(api, 200, "{\"id\":\"t\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\","
+		"\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"for i in 1 2 3; do echo build-step-$i; done; while [ ! -f go ]; do sleep 0.05; done; echo finished-late\\\"}\"}}]},"
+		"\"finish_reason\":\"tool_calls\"}]}");
+	drive_start("a", "-p openai --local-tools --yes --no-stream");
+	g_unsetenv("OPENAI_API_KEY");
+	g_unsetenv("OPENAI_BASE_URL");
+	drive_send("a", "build it");
+	drive_see("a", "build-step-3");
+	drive_gone("a", "| finished-late");
+	/* However long the command, how to stop it is there. */
+	drive_see("a", "^C to stop");
+	drive_shot("a", "tui-live-output");
+	tserver_set_response(api, 200, "{\"id\":\"t\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"It is built\"},\"finish_reason\":\"stop\"}]}");
+	drive_write("go", "", 0600);
+	drive_see("a", "It is built");
+	drive_quit("a");
+	drive_end();
+	tserver_free(api);
+}
+
 /* A service's answer: two seconds of silence, as docs/voice.org has it. */
 static void
 answer_with_silence(TServer *server)
@@ -498,6 +527,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/tui/turns/select", test_select);
 	g_test_add_func("/tui/turns/go-back", test_go_back);
 	g_test_add_func("/tui/turns/mouse", test_mouse);
+	g_test_add_func("/tui/turns/live-output", test_live_output);
 	g_test_add_func("/tui/turns/voice", test_voice);
 	return drive_finish();
 }

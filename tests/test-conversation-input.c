@@ -374,7 +374,7 @@ test_cli_provider_defaults_to_passthrough(void)
 	/*
 	 * The default is by provider kind, and it is the whole point: grok,
 	 * claude-code and opencode resolve @ and / themselves, so expanding
-	 * first would fight them and /compact would never arrive.
+	 * first would fight them and /vim-mode would never arrive.
 	 */
 	g_assert_true(ai_conversation_get_passthrough_commands(conversation));
 	g_assert_false(ai_conversation_get_passthrough_commands(http));
@@ -433,13 +433,13 @@ test_unknown_command_passes_through(void)
 	ai_conversation_set_passthrough_commands(conversation, TRUE);
 	ai_mock_provider_push_text(mock, "compacted");
 
-	send_input(conversation, "/compact", &outcome);
+	send_input(conversation, "/vim-mode", &outcome);
 
-	/* /compact means something to claude and nothing here. Refusing it
+	/* /vim-mode means something to claude and nothing here. Refusing it
 	 * would take away a feature the wrapped CLI has. */
 	g_assert_no_error(outcome.error);
 	g_assert_null(outcome.command);
-	g_assert_cmpstr(last_user_message(conversation), ==, "/compact");
+	g_assert_cmpstr(last_user_message(conversation), ==, "/vim-mode");
 
 	outcome_clear(&outcome);
 }

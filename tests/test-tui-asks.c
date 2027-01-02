@@ -391,6 +391,45 @@ test_acp(void)
 	drive_end();
 }
 
+/*
+ * A headless thread asks.  It is seen from here, a key goes to it, and the
+ * answer reaches the process that waits for it.
+ */
+static void
+test_headless(void)
+{
+	g_autofree gchar *from = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *out = NULL;
+
+	drive_begin();
+	script(OPEN BASH("r1", "make release") CLOSE);
+	from = g_build_filename(drive_fixtures, "fake-claude.bash", NULL);
+	text = drive_read(from);
+	path = g_build_filename(drive_dir, "..", "bin", "claude", NULL);
+	drive_write(path, text, 0700);
+	g_setenv("FAKE_CLAUDE_DIR", drive_dir, TRUE);
+	g_setenv("CLAUDE_CODE_PATH", path, TRUE);
+	out = drive_sh("'%s' thread start -p claude-code --permission supervised 'release it' 2>&1", drive_ai);
+	g_test_message("%s", out);
+	drive_start_sized("a", 130, 34, NULL);
+	drive_see("a", "needs you");
+	drive_keys("a", "M-j");
+	drive_see("a", "$ make release");
+	drive_see("a", "read-only: running headless (needs you");
+	g_usleep(500000);
+	drive_shot("a", "tui-headless-asks");
+	not_heard("'behavior'");
+	drive_keys("a", "y");
+	heard("'behavior':'allow'");
+	drive_see("a", "All done");
+	drive_gone("a", "needs you");
+	g_unsetenv("CLAUDE_CODE_PATH");
+	drive_quit("a");
+	drive_end();
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -408,5 +447,6 @@ main(int argc, char *argv[])
 	g_test_add_func("/tui/asks/codex-secret", test_codex_secret);
 	g_test_add_func("/tui/asks/codex-form", test_codex_form);
 	g_test_add_func("/tui/asks/acp", test_acp);
+	g_test_add_func("/tui/asks/headless", test_headless);
 	return drive_finish();
 }

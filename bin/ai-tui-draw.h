@@ -381,16 +381,17 @@ draw_status(App *app)
 	}
 	else if (app_is_busy(s))
 	{
-		const gchar *activity = ai_conversation_get_activity(s->conversation);
+		const gchar *activity = s->capturing && s->held_line != NULL ? "Saving the files" : ai_conversation_get_activity(s->conversation);
 		g_autofree gchar *elapsed = format_elapsed(ai_conversation_get_activity_elapsed(s->conversation));
 		guint queued = ai_prompt_queue_get_length(s->queue);
 
-		if (s->capturing && s->held_line != NULL)
-			activity = "Saving the files";
-		g_string_append_printf(left, "%s %s... (%s, %s)", opt_no_animation || !g_get_charset(NULL) ? "*"
-			: SPINNER_FRAMES[app->spinner_frame], activity != NULL ? activity : "Working", elapsed, stop_key(app));
-		if (queued > 0)
-			g_string_append_printf(left, "  %u queued", queued);
+		/* What is cut is what it does, never how it is stopped. */
+		g_autofree gchar *rest = queued > 0 ? g_strdup_printf("... (%s, %s)  %u queued", elapsed, stop_key(app), queued)
+			: g_strdup_printf("... (%s, %s)", elapsed, stop_key(app));
+		g_autofree gchar *doing = ai_tui_fit(activity != NULL ? activity : "Working", MAX(4, r->w - (gint)strlen(rest) - 14));
+
+		g_string_append_printf(left, "%s %s%s", opt_no_animation || !g_get_charset(NULL) ? "*"
+			: SPINNER_FRAMES[app->spinner_frame], doing, g_str_has_suffix(doing, "…") ? rest + 3 : rest);
 	}
 	else if (app->interrupt_id != 0)
 		g_string_append(left, "^C again to quit");

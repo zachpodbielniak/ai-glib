@@ -862,6 +862,21 @@ ACTION(act_next_waiting)
 		app_schedule_redraw(app);
 		return;
 	}
+	/* A headless one, or one of another program, that is not open here. */
+	{
+		g_autoptr(GPtrArray) items = app_list_items(app, FALSE);
+
+		for (i = 0; i < items->len; i++)
+		{
+			AiTuiListItem *item = g_ptr_array_index(items, i);
+
+			if (item->mark == AI_TUI_MARK_WAITING && !item->open)
+			{
+				session_open(app, item->id);
+				return;
+			}
+		}
+	}
 	app_message(app, asks_count(app, app->s) > 0 ? "This is the one that waits" : "No session is waiting for you");
 }
 

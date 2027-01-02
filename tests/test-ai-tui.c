@@ -3901,10 +3901,17 @@ test_control_shortcuts(void)
 	g_assert_nonnull(strstr(pane, "catppuccin-mocha"));
 	g_assert_nonnull(strstr(pane, "MAKE SOMETHING WORTH SHIPPING."));
 	g_assert_nonnull(strstr(pane, "SESSION"));
+	/* Typed, help is words in the transcript. */
+	tmux_send(TUI_SESSION, "/help");
+	tmux_send(TUI_SESSION, "Enter");
+	g_assert_true(tmux_wait_for(TUI_SESSION, "Use the next theme"));
 	tmux_send(TUI_SESSION, "/pro");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "List providers or switch"));
 	g_assert_true(tmux_wait_for(TUI_SESSION, "COMMANDS"));
 	tmux_send(TUI_SESSION, "C-o");
+	/* By its key it is a page, and the draft stays. */
+	g_assert_true(tmux_wait_for(TUI_SESSION, "Keys and actions"));
+	tmux_send(TUI_SESSION, "q");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "Use the next theme"));
 	g_assert_true(tmux_wait_for(TUI_SESSION, "COMPOSE"));
 	/* The theme changes under an open search, which stays open. */
