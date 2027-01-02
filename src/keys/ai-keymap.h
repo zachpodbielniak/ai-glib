@@ -321,6 +321,12 @@ GList *
 ai_keymap_dup_conflicts(AiKeymap *self);
 
 gchar *
+ai_keymap_dup_shown(
+	AiKeymap    *self,
+	const gchar *sequence
+);
+
+gchar *
 ai_keymap_where_is(
 	AiKeymap    *self,
 	const gchar *action

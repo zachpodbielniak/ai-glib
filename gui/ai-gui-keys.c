@@ -882,10 +882,7 @@ ai_gui_keys_dup_hint(AiGuiKeys *self, const gchar *text, const gchar *action)
 	}
 	if (where == NULL)
 		return g_strdup(text);
-	/* written out for people with desktop shortcuts, as Emacs writes it
-	 * for the others */
-	shown = ai_keymap_get_profile(self->keymap) == AI_KEYMAP_PROFILE_NONE
-		? ai_key_sequence_describe(where) : g_strdup(where);
+	shown = ai_keymap_dup_shown(self->keymap, where);
 	return g_strdup_printf("%s (%s)", text, shown);
 }
 

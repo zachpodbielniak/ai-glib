@@ -490,6 +490,42 @@ test_random_keys(void)
 	}
 }
 
+/* Somebody with desktop shortcuts is not shown Emacs's spelling, and the
+ * others are; a change of profile counts at once. */
+static void
+test_written_for_the_profile(void)
+{
+	g_autoptr(AiMinibuffer) mb = ai_minibuffer_new();
+	g_autoptr(AiKeymap) keymap = ai_keymap_new(AI_KEYMAP_PROFILE_NONE, AI_KEYMAP_FRONTEND_DESKTOP);
+	g_autoptr(AiActions) actions = ai_actions_new(mb, keymap);
+	static const struct { AiKeymapProfile profile; const gchar *prompt; const gchar *keys; const gchar *hint; } rows[] = {
+		{ AI_KEYMAP_PROFILE_NONE, "Run:", "(Ctrl+Shift+P)", "Enter" },
+		{ AI_KEYMAP_PROFILE_EMACS, "M-x", "(M-x)", "RET" },
+		{ AI_KEYMAP_PROFILE_NONE, "Run:", "(Ctrl+Shift+P)", "Enter" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++)
+	{
+		GList *list, *l, *hints;
+		gboolean found = FALSE;
+
+		ai_keymap_set_profile(keymap, rows[i].profile);
+		list = ai_actions_list(actions);
+		for (l = list; l != NULL; l = l->next)
+			if (g_strcmp0(ai_candidate_get_value(l->data), "execute-command") == 0)
+				found = strstr(ai_candidate_get_detail(l->data), rows[i].keys) != NULL;
+		g_list_free_full(list, (GDestroyNotify)ai_candidate_free);
+		g_assert_true(found);
+		g_assert_true(ai_actions_run(actions, "execute-command"));
+		g_assert_cmpstr(ai_minibuffer_get_prompt(mb), ==, rows[i].prompt);
+		hints = ai_minibuffer_dup_hints(mb);
+		g_assert_cmpstr(ai_key_hint_get_key(hints->data), ==, rows[i].hint);
+		g_list_free_full(hints, (GDestroyNotify)ai_key_hint_free);
+		ai_minibuffer_cancel(mb);
+	}
+}
+
 int
 main(
 	int    argc,
@@ -505,5 +541,6 @@ main(
 	g_test_add_func("/ai-glib/actions/search-keys", test_search_keys);
 	g_test_add_func("/ai-glib/actions/without", test_without);
 	g_test_add_func("/ai-glib/actions/random-keys", test_random_keys);
+	g_test_add_func("/actions/written-for-the-profile", test_written_for_the_profile);
 	return g_test_run();
 }

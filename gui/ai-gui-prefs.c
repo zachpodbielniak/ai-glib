@@ -956,8 +956,7 @@ sync_key(Prefs *prefs, GtkWidget *label, const gchar *action)
 
 		for (i = 0; keys[i] != NULL && i < 3; i++)
 		{
-			g_autofree gchar *shown = ai_keymap_get_profile(keymap) == AI_KEYMAP_PROFILE_NONE
-				? ai_key_sequence_describe(keys[i]) : g_strdup(keys[i]);
+			g_autofree gchar *shown = ai_keymap_dup_shown(keymap, keys[i]);
 
 			g_string_append_printf(joined, "%s%s", i > 0 ? "   " : "", shown);
 		}
