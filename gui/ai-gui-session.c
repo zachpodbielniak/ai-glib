@@ -105,6 +105,13 @@ struct _AiGuiSession
 
 	AiLimitRecovery   *limits;    /* going on when a usage limit resets */
 
+	/* What this turn has used: input, output, cache read, cache write. */
+	gint64   used[4];
+	gint64   used_cost;       /* -1: nobody said */
+	gboolean used_any;
+	GObject *used_source;     /* weak */
+	gulong   used_id;
+
 	/* One program at a time runs the turns: ai_thread_claim(). */
 	AiThreadStore *threads;       /* NULL: nobody else knows of it */
 	gint           claim;         /* ours while it is >= 0 */
@@ -179,6 +186,7 @@ static void session_follow_begin(AiGuiSession *self);
 static void session_follow_end(AiGuiSession *self);
 static void session_release_claim(AiGuiSession *self);
 static void session_offer_asked(AiGuiSession *self);
+static void session_count_end(AiGuiSession *self);
 static gboolean mode_too_loose(AiPermissionMode mode);
 
 /* ================================================================
@@ -1300,6 +1308,46 @@ on_mcp_started(GObject *source, GAsyncResult *result, gpointer user_data)
 	}
 }
 
+/* The person's own words, then what the servers say about themselves,
+ * which is labelled as theirs. */
+static void
+session_sync_system(AiGuiSession *self)
+{
+	g_autofree gchar *servers = self->mcp != NULL ? ai_mcp_tools_dup_instructions(self->mcp) : NULL;
+	g_autofree gchar *whole = NULL;
+
+	if (self->conversation == NULL)
+		return;
+	if (servers == NULL || *servers == '\0')
+		whole = g_strdup(self->base_system);
+	else
+		whole = self->base_system != NULL ? g_strdup_printf("%s\n\n%s", self->base_system, servers) : g_strdup(servers);
+	if (g_strcmp0(whole, ai_conversation_get_system_prompt(self->conversation)) != 0)
+		ai_conversation_set_system_prompt(self->conversation, whole);
+}
+
+const gchar *
+ai_gui_session_get_system(AiGuiSession *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
+	return self->base_system;
+}
+
+void
+ai_gui_session_set_system(AiGuiSession *self, const gchar *text)
+{
+	g_return_if_fail(AI_GUI_IS_SESSION(self));
+	g_set_str(&self->base_system, text != NULL && *text != '\0' ? text : NULL);
+	g_set_str(&self->options->system, self->base_system);
+	session_sync_system(self);
+}
+
+static void
+on_mcp_tools_changed(AiMcpTools *mcp, gpointer user_data)
+{
+	session_sync_system(user_data);
+}
+
 /* Servers as tools, where the tools run here. A wrapped CLI runs its own. */
 static void
 session_start_mcp(AiGuiSession *self)
@@ -1310,6 +1358,7 @@ session_start_mcp(AiGuiSession *self)
 		!ai_conversation_get_local_tools(self->conversation))
 		return;
 	self->mcp = ai_mcp_tools_new(self->working_directory);
+	g_signal_connect_object(self->mcp, "tools-changed", G_CALLBACK(on_mcp_tools_changed), self, 0);
 	ai_mcp_tools_set_executor(self->mcp, ai_conversation_get_executor(self->conversation));
 	ai_mcp_tools_start_async(self->mcp, self->open_cancellable, on_mcp_started, g_object_ref(self));
 }
@@ -2066,6 +2115,7 @@ session_drop_live(AiGuiSession *self)
 	if (!self->open)
 		return;
 	session_follow_end(self);
+	session_count_end(self);
 	ai_gui_session_sync_thread(self);
 	self->open = FALSE;
 	self->sending = FALSE;
@@ -2448,6 +2498,64 @@ ai_gui_session_set_thread_store(AiGuiSession *self, AiThreadStore *threads)
 static void
 session_capture_after(AiGuiSession *self);
 
+static void
+on_turn_event(AiEventSource *source, AiEvent *event, gpointer user_data)
+{
+	AiGuiSession *self = user_data;
+	AiUsage *usage;
+
+	if (ai_event_get_kind(event) != AI_EVENT_USAGE)
+		return;
+	usage = ai_event_get_usage(event);
+	if (usage != NULL)
+	{
+		self->used_any = TRUE;
+		self->used[0] += MAX(ai_usage_get_input_tokens(usage), 0);
+		self->used[1] += MAX(ai_usage_get_output_tokens(usage), 0);
+		self->used[2] += MAX(ai_usage_get_cache_read_tokens(usage), 0);
+		self->used[3] += MAX(ai_usage_get_cache_write_tokens(usage), 0);
+	}
+	if (ai_event_get_cost_micros(event) >= 0)
+		self->used_cost = MAX(self->used_cost, 0) + ai_event_get_cost_micros(event);
+}
+
+/* The one that answers this turn: the executor says again what the
+ * provider behind it does, and both would count everything twice. */
+static void
+session_count_begin(AiGuiSession *self)
+{
+	GObject *source = ai_conversation_get_local_tools(self->conversation)
+		? G_OBJECT(ai_conversation_get_executor(self->conversation)) : ai_conversation_get_provider(self->conversation);
+
+	memset(self->used, 0, sizeof self->used);
+	self->used_cost = -1;
+	self->used_any = FALSE;
+	if (source == NULL || !AI_IS_EVENT_SOURCE(source))
+		return;
+	g_set_weak_pointer(&self->used_source, source);
+	self->used_id = g_signal_connect(source, "event", G_CALLBACK(on_turn_event), self);
+}
+
+/* Into the record: a row's card and the usage of a session read it. The
+ * ledger is the conversation's. */
+static void
+session_count_end(AiGuiSession *self)
+{
+	if (self->used_source != NULL)
+		g_clear_signal_handler(&self->used_id, self->used_source);
+	self->used_id = 0;
+	g_clear_weak_pointer(&self->used_source);
+	if (self->used_any || self->used_cost >= 0)
+	{
+		g_autoptr(AiUsage) usage = ai_usage_new((gint)MIN(self->used[0], G_MAXINT), (gint)MIN(self->used[1], G_MAXINT));
+
+		ai_usage_set_cache_tokens(usage, (gint)MIN(self->used[2], G_MAXINT), (gint)MIN(self->used[3], G_MAXINT));
+		ai_thread_add_usage(self->thread, self->used_any ? usage : NULL, self->used_cost);
+	}
+	self->used_any = FALSE;
+	self->used_cost = -1;
+}
+
 /* A turn is over, however it ended. */
 static void
 session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GError *error)
@@ -2464,6 +2572,7 @@ session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GEr
 	 * symptom is a stop button that stays red after the answer arrives.
 	 */
 	self->sending = FALSE;
+	session_count_end(self);
 
 	/*
 	 * DONE means this turn finished, never that the task is finished.
@@ -2706,6 +2815,7 @@ session_send_now(Dispatch *dispatch)
 	transcript = ai_conversation_get_transcript(self->conversation);
 	before = ai_transcript_get_n_blocks(transcript);
 	session_connect_interactions(self);
+	session_count_begin(self);
 
 	if (self->options->expand && dispatch->expand)
 		ai_conversation_send_input_blocks_async(self->conversation, dispatch->text,
@@ -4106,6 +4216,7 @@ ai_gui_session_init(AiGuiSession *self)
 {
 	self->work_lock = -1;
 	self->claim = -1;
+	self->used_cost = -1;
 	self->work_directory = ai_work_session_default_directory();
 }
 

@@ -286,6 +286,17 @@ ai_gui_session_take_over(AiGuiSession *self);
 void
 ai_gui_session_follow(AiGuiSession *self);
 
+/* The person's own system prompt: what the conversation is given has the
+ * words of its MCP servers after it. */
+const gchar *
+ai_gui_session_get_system(AiGuiSession *self);
+
+void
+ai_gui_session_set_system(
+	AiGuiSession *self,
+	const gchar  *text
+);
+
 /* Where others find it. */
 void
 ai_gui_session_set_thread_store(

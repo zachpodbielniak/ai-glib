@@ -20,6 +20,7 @@ gpointer ai_gui_waiting_get_default(void) __attribute__((weak));
 #define PANE_DRAFT_SECONDS (2)
 /* Opening is usually quicker than a page that says so. */
 #define PANE_LOADING_DELAY_MS (200)
+#define PANE_COLUMN (880)
 
 struct _AiGuiPane
 {
@@ -544,6 +545,8 @@ ai_gui_pane_new(AiGuiWindow *window, AiGuiHub *hub)
 	AiGuiPane *self = g_object_new(AI_GUI_TYPE_PANE, NULL);
 	AiGuiKeys *keys = ai_gui_window_get_keys(window);
 	GtkWidget *chat_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	GtkWidget *below = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	GtkWidget *clamp = adw_clamp_new();
 	GtkEventController *focus = gtk_event_controller_focus_new();
 
 	self->window = window;
@@ -578,7 +581,7 @@ ai_gui_pane_new(AiGuiWindow *window, AiGuiHub *hub)
 		self->cards = ai_gui_interaction_dock_new(ai_gui_waiting_get_default());
 		gtk_widget_add_css_class(self->cards, "ai-pane-composer");
 		gtk_widget_set_visible(self->cards, FALSE);
-		gtk_box_append(GTK_BOX(chat_page), self->cards);
+		gtk_box_append(GTK_BOX(below), self->cards);
 	}
 	self->reading = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 	gtk_widget_add_css_class(self->reading, "ai-card");
@@ -594,7 +597,11 @@ ai_gui_pane_new(AiGuiWindow *window, AiGuiHub *hub)
 	ai_gui_keys_bind_button(keys, self->take_over, "take-over", _("Stop it, and go on here"));
 	gtk_box_append(GTK_BOX(self->reading), self->take_over);
 	gtk_widget_set_visible(self->reading, FALSE);
-	gtk_box_append(GTK_BOX(chat_page), self->reading);
+	gtk_box_append(GTK_BOX(below), self->reading);
+	/* as wide as the message box it stands in for */
+	adw_clamp_set_maximum_size(ADW_CLAMP(clamp), PANE_COLUMN);
+	adw_clamp_set_child(ADW_CLAMP(clamp), below);
+	gtk_box_append(GTK_BOX(chat_page), clamp);
 	g_signal_connect(self->composer, "submit", G_CALLBACK(on_submit), self);
 	g_signal_connect(self->composer, "stop", G_CALLBACK(on_stop), self);
 	g_signal_connect(self->composer, "notice", G_CALLBACK(on_notice), self);

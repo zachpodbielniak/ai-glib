@@ -329,10 +329,8 @@ static void
 on_system(AdwEntryRow *row, gpointer user_data)
 {
 	Prefs *prefs = user_data;
-	const gchar *text = gtk_editable_get_text(GTK_EDITABLE(row));
 
-	ai_conversation_set_system_prompt(ai_gui_session_get_conversation(prefs->session), *text != '\0' ? text : NULL);
-	g_set_str(&ai_gui_session_get_options(prefs->session)->system, *text != '\0' ? text : NULL);
+	ai_gui_session_set_system(prefs->session, gtk_editable_get_text(GTK_EDITABLE(row)));
 }
 
 static GtkWidget *
@@ -385,7 +383,7 @@ build_general(Prefs *prefs)
 		row = switch_row(group, _("Run tools in this window"), _("For providers over HTTP. A wrapped CLI runs its own."),
 			ai_conversation_get_local_tools(conversation));
 		g_signal_connect(row, "notify::active", G_CALLBACK(on_local_tools), prefs);
-		row = entry_row(group, _("System prompt"), ai_conversation_get_system_prompt(conversation));
+		row = entry_row(group, _("System prompt"), ai_gui_session_get_system(prefs->session));
 		g_signal_connect(row, "apply", G_CALLBACK(on_system), prefs);
 		row = adw_action_row_new();
 		row_text(row, _("Working directory"), ai_gui_session_get_working_directory(prefs->session));
