@@ -52,4 +52,12 @@ ai_gui_agents_follow(AiGuiKit *kit, AiGuiRefreshFunc func);
 GList *
 ai_gui_agents_targets(AiGuiKit *kit);
 
+/* The machine of a target ("buildbox:claude-code/opus"), or NULL here. */
+gchar *
+ai_gui_agents_dup_machine(const gchar *target);
+
+/* A target for people: "claude-code/opus on buildbox". */
+gchar *
+ai_gui_agents_dup_where(const gchar *target);
+
 G_END_DECLS

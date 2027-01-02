@@ -31,7 +31,7 @@
 | 9 agents that survive | done | =src/agent/ai-file-agent-store.c= | =test-agent-store= |
 | 10 typed results | done | =src/agent/ai-json-schema.c= | =test-agent-schema= |
 | 11 one prompt to several models | done | =src/agent/ai-agent-group.c=; the comparison in both clients | =test-agent-group=, =/tui-page/agents/fan-out=; in ai-gui the start has no test |
-| 12 other projects and machines | partly: a model chooses a machine with =agent_spawn=, a person has no command for it; neither client used =agents.machines= until this check | =src/agent/ai-ssh-worker.c=, =ai-ssh-machines.c= | =test-agent-ssh= with a scripted =ssh=; the two =agents-have-places= |
+| 12 other projects and machines | done: a model chooses a machine with =agent_spawn=, a person where an agent or a comparison is started, in both clients | =src/agent/ai-ssh-worker.c=, =ai-ssh-machines.c= | =test-agent-ssh= with a scripted =ssh=; the two =agents-have-places=, =/gui/panels/machine= |
 | 45 open a background agent | done | =tui/ai-tui-page-agent.c=, =gui/ai-gui-panel-agent.c= | =/tui-page/agents/list-and-talk=, =/gui/panels/agent-message= |
 
 ** Providers
@@ -196,12 +196,10 @@ Each once, with the real program. What was read from a protocol's documentation 
 
 ** ai-gui
 - A conversation that ai-tui has can be read and not taken over.
-- A file named in an answer is a link only where the library tags it. =#= completes pull requests, not issues.
-- Completion reads directories on the main loop at each letter; a slow network folder will be felt.
+- A file named in an answer is a link only where the library tags it.
 - The preview while going through =switch-session= shows only what is open already.
 - A signal that ends ai-gui does not ask about unsaved files.
 - The tree looks at the folder every five seconds. The chart of usage is by day.
-- =gui/ai-gui-approval.c= is not called by anything any more.
 
 ** ai-call
 - A preset (=copilot= and the others) cannot be its default provider: it still resolves a type.

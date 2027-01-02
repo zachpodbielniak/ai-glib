@@ -40,7 +40,7 @@ typedef void         (*AiGuiRegisterFunc)(AiGuiWindow *window);
 /* One line per file that may have hooks: the one list they are read from. */
 #define AI_GUI_HOOK_FILES(X) \
 	X(rail) X(sidebar) X(dashboard) X(prefs) X(setup) \
-	X(chat) X(block_row) X(composer) X(content) X(preview) X(approval) \
+	X(chat) X(block_row) X(composer) X(content) X(preview) \
 	X(queue) X(markdown) X(interaction) X(voice) X(annotate) \
 	X(panels) X(panel_diff) X(panel_files) X(panel_file) X(panel_git) \
 	X(panel_agent) X(panel_agents) X(panel_usage) X(panel_context) \

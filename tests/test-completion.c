@@ -18,6 +18,8 @@
 
 #include <string.h>
 
+#include "harness/ai-completion-private.h"
+
 /* ----------------------------------------------------------------
  * Harness
  * ---------------------------------------------------------------- */
@@ -758,6 +760,134 @@ test_repeated_queries_are_clean(void)
 	}
 }
 
+/* ---- without waiting ---- */
+
+static GMutex gate;
+static GCond opened;
+static gboolean shut;
+static gint inside;      /* directories being read or waited for */
+
+/* A directory that does not answer until the gate is open. */
+static void
+slow_directory(const gchar *directory)
+{
+	g_atomic_int_inc(&inside);
+	g_mutex_lock(&gate);
+	while (shut)
+		g_cond_wait(&opened, &gate);
+	g_mutex_unlock(&gate);
+}
+
+typedef struct
+{
+	guint done;
+	guint replaced;
+	gchar *last;       /* the first candidate of the last answer */
+} Answers;
+
+static void
+on_answer(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	Answers *answers = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiCompletionResult) found = ai_completion_context_query_finish(AI_COMPLETION_CONTEXT(source), result, &error);
+
+	answers->done++;
+	if (found == NULL)
+	{
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+		answers->replaced++;
+		return;
+	}
+	g_clear_pointer(&answers->last, g_free);
+	if (ai_completion_result_get_n_items(found) > 0)
+		answers->last = g_strdup(ai_completion_result_get_item(found, 0)->text);
+}
+
+static gboolean
+on_beat(gpointer user_data)
+{
+	(*(guint *)user_data)++;
+	return G_SOURCE_CONTINUE;
+}
+
+static void
+test_slow_directory_holds_nothing_up(void)
+{
+	static const gchar *TYPED[] = { "@", "@s", "@sr", "@src", "@src/", "@src/core" };
+	g_autoptr(AiCompletionContext) context = ai_completion_context_new(NULL, sandbox);
+	Answers answers = { 0, 0, NULL };
+	gint64 end;
+	guint beats = 0;
+	guint beat = g_timeout_add(5, on_beat, &beats);
+	guint i;
+
+	shut = TRUE;
+	g_atomic_int_set(&inside, 0);
+	ai_completion_before_read_internal = slow_directory;
+	for (i = 0; i < G_N_ELEMENTS(TYPED); i++)
+		ai_completion_context_query_async(context, TYPED[i], (guint)strlen(TYPED[i]), NULL, on_answer, &answers);
+	end = g_get_monotonic_time() + 300 * 1000;
+	while (g_get_monotonic_time() < end)
+		g_main_context_iteration(NULL, TRUE);
+
+	/* The loop ran, one thread is in the directory and not six, and those
+	 * in between have given up their place. */
+	g_assert_cmpuint(beats, >, 20);
+	g_assert_cmpint(g_atomic_int_get(&inside), ==, 1);
+	g_assert_cmpuint(answers.done, ==, G_N_ELEMENTS(TYPED) - 2);
+	g_assert_cmpuint(answers.replaced, ==, G_N_ELEMENTS(TYPED) - 2);
+
+	g_mutex_lock(&gate);
+	shut = FALSE;
+	g_cond_broadcast(&opened);
+	g_mutex_unlock(&gate);
+	while (answers.done < G_N_ELEMENTS(TYPED))
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpstr(answers.last, ==, "src/core/");
+	g_assert_cmpint(g_atomic_int_get(&inside), ==, 2);
+	ai_completion_before_read_internal = NULL;
+	g_source_remove(beat);
+	g_free(answers.last);
+}
+
+static void
+test_async_answers_the_same(void)
+{
+	static const gchar *TYPED[] = { "", "hello", "@src/core/ai-", "see (@REA", "@nowhere/x", "/git", "a@b" };
+	g_autoptr(AiCompletionContext) context = context_with_commands();
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(TYPED); i++)
+	{
+		g_autoptr(AiCompletionResult) now = ai_completion_context_query(context, TYPED[i], (guint)strlen(TYPED[i]));
+		Answers answers = { 0, 0, NULL };
+		const AiCompletionItem *first = ai_completion_result_get_item(now, 0);
+
+		ai_completion_context_query_async(context, TYPED[i], (guint)strlen(TYPED[i]), NULL, on_answer, &answers);
+		g_assert_cmpuint(answers.done, ==, 0);
+		while (answers.done == 0)
+			g_main_context_iteration(NULL, TRUE);
+		g_assert_cmpuint(answers.replaced, ==, 0);
+		g_assert_cmpstr(answers.last, ==, first != NULL ? first->text : NULL);
+		g_free(answers.last);
+	}
+}
+
+static void
+test_async_cancelled(void)
+{
+	g_autoptr(AiCompletionContext) context = ai_completion_context_new(NULL, sandbox);
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	Answers answers = { 0, 0, NULL };
+
+	g_cancellable_cancel(cancellable);
+	ai_completion_context_query_async(context, "@s", 2, cancellable, on_answer, &answers);
+	while (answers.done == 0)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(answers.replaced, ==, 1);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -822,6 +952,9 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/completion/prefix-utf8",
 	                test_common_prefix_never_splits_a_character);
 
+	g_test_add_func("/ai-glib/completion/slow-directory", test_slow_directory_holds_nothing_up);
+	g_test_add_func("/ai-glib/completion/async-same", test_async_answers_the_same);
+	g_test_add_func("/ai-glib/completion/async-cancelled", test_async_cancelled);
 	g_test_add_func("/ai-glib/completion/max-items", test_max_items_is_enforced);
 	g_test_add_func("/ai-glib/completion/large-buffer", test_large_buffer);
 	g_test_add_func("/ai-glib/completion/item-fields",

@@ -74,7 +74,7 @@ What waits for an answer is a card above the message box: who asks, the exact co
 The one round button says what it will do: send, add to the running turn, queue, or stop.
 
 - Shift+Enter starts a line and continues a Markdown list. In a code fence Enter does too.
-- =@= completes files, sessions and agents, =/= commands and skills, =#= pull requests.
+- =@= completes files, sessions and agents, =/= commands and skills, =#= issues and pull requests (of the forge, and of Jira and Linear when they are set up). A folder is read beside the window, so a slow one holds nothing up.
 - During a turn =steer= puts words into it where the provider takes them and =queue-message= keeps them for after it. The queue is above the box: drag or move, edit, send now, remove. Up in an empty box takes the newest back.
 - =stash-draft= and =pop-stash= put a draft aside with its attachments, in the conversation's record. Up and Down go through what was sent.
 - A suggested next prompt is shown in grey, Tab takes it, and nothing sends it. It is off until it is turned on in the preferences (=text-generation.suggest-prompts=), since it costs a request for each turn.

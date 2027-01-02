@@ -151,6 +151,23 @@ ai_completion_context_query(
     guint                cursor
 );
 
+void
+ai_completion_context_query_async(
+    AiCompletionContext *self,
+    const gchar         *buffer,
+    guint                cursor,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+);
+
+AiCompletionResult *
+ai_completion_context_query_finish(
+    AiCompletionContext  *self,
+    GAsyncResult         *result,
+    GError              **error
+);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AiCompletionItem, ai_completion_item_free)
 
 G_END_DECLS

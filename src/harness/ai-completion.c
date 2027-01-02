@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "harness/ai-completion.h"
+#include "harness/ai-completion-private.h"
 #include "harness/ai-command-match.h"
 #include "harness/ai-mention.h"
 
@@ -351,6 +352,9 @@ struct _AiCompletionContext
     AiCommandSet *commands;
     gchar        *working_directory;
     guint         max_items;
+
+    gboolean      reading;   /* a worker is in a directory */
+    GTask        *next;      /* the one query that waits for it */
 };
 
 enum
@@ -373,6 +377,7 @@ ai_completion_context_finalize(GObject *object)
 
     g_clear_object(&self->commands);
     g_clear_pointer(&self->working_directory, g_free);
+    g_clear_object(&self->next);
 
     G_OBJECT_CLASS(ai_completion_context_parent_class)->finalize(object);
 }
@@ -722,10 +727,14 @@ complete_commands(
     g_list_free_full(commands, g_object_unref);
 }
 
-/* Complete an `@path` against the filesystem. */
+void (*ai_completion_before_read_internal)(const gchar *directory) = NULL;
+
+/* Complete an `@path` against the filesystem.  On any thread: it is given
+ * all it needs and has nothing of the context. */
 static void
 complete_paths(
-    AiCompletionContext *self,
+    const gchar         *working_directory,
+    guint                max_items,
     AiCompletionResult  *result,
     const gchar         *fragment
 ){
@@ -752,11 +761,16 @@ complete_paths(
 
     search_dir = ai_mention_resolve(
         directory_part[0] != '\0' ? directory_part : ".",
-        self->working_directory);
+        working_directory);
 
     if (search_dir == NULL)
     {
         return;
+    }
+
+    if (ai_completion_before_read_internal != NULL)
+    {
+        ai_completion_before_read_internal(search_dir);
     }
 
     dir = g_dir_open(search_dir, 0, &local_error);
@@ -804,7 +818,7 @@ complete_paths(
                         completion_item_new(text, entry, NULL, NULL,
                                             AI_COMPLETION_PATH, is_dir));
 
-        if (result->items->len >= self->max_items)
+        if (result->items->len >= max_items)
         {
             break;
         }
@@ -812,6 +826,14 @@ complete_paths(
 
     g_ptr_array_sort_values(result->items, compare_items);
 }
+
+static AiCompletionResult *
+query_token(
+    AiCompletionContext  *self,
+    const gchar          *buffer,
+    guint                 cursor,
+    gchar               **out_path
+);
 
 /**
  * ai_completion_context_query:
@@ -832,6 +854,9 @@ complete_paths(
  * fuzzily against each name --- prefix, a hyphenated segment, substring,
  * then subsequence --- so `/git` offers `skill-git-worktree`.
  *
+ * For a path this reads a directory, which can take as long as its file
+ * system does.  ai_completion_context_query_async() does not wait.
+ *
  * Returns: (transfer full): the result, never %NULL. A result with no
  *   items and kind %AI_COMPLETION_NONE means "nothing to do here".
  */
@@ -841,12 +866,34 @@ ai_completion_context_query(
     const gchar         *buffer,
     guint                cursor
 ){
+    g_autofree gchar   *path = NULL;
+    AiCompletionResult *result;
+
+    g_return_val_if_fail(AI_IS_COMPLETION_CONTEXT(self), NULL);
+
+    result = query_token(self, buffer, cursor, &path);
+
+    if (path != NULL)
+    {
+        complete_paths(self->working_directory, self->max_items, result, path);
+    }
+
+    return result;
+}
+
+/* Everything but reading a directory: that is left to the caller, who gets
+ * the path it is about in @out_path. */
+static AiCompletionResult *
+query_token(
+    AiCompletionContext  *self,
+    const gchar          *buffer,
+    guint                 cursor,
+    gchar               **out_path
+){
     g_autoptr(AiCompletionResult) result = NULL;
     g_autofree gchar             *fragment = NULL;
     gsize                         len;
     gsize                         start;
-
-    g_return_val_if_fail(AI_IS_COMPLETION_CONTEXT(self), NULL);
 
     result = g_object_new(AI_TYPE_COMPLETION_RESULT, NULL);
 
@@ -931,7 +978,188 @@ ai_completion_context_query(
     result->start = (guint)start + 1;
     result->end = cursor;
 
-    complete_paths(self, result, fragment);
+    *out_path = g_steal_pointer(&fragment);
 
     return (AiCompletionResult *)g_steal_pointer(&result);
+}
+
+/* ================================================================
+ * Querying without waiting
+ * ================================================================ */
+
+typedef struct
+{
+    gchar              *working_directory;
+    guint               max_items;
+    gchar              *fragment;
+    AiCompletionResult *result;
+} PathRead;
+
+static void
+path_read_free(gpointer data)
+{
+    PathRead *read = data;
+
+    g_free(read->working_directory);
+    g_free(read->fragment);
+    g_clear_object(&read->result);
+    g_free(read);
+}
+
+static void
+path_read_thread(
+    GTask        *task,
+    gpointer      source,
+    gpointer      data,
+    GCancellable *cancellable
+){
+    PathRead *read = data;
+
+    complete_paths(read->working_directory, read->max_items, read->result,
+                   read->fragment);
+    g_task_return_boolean(task, TRUE);
+}
+
+static void
+start_read(
+    AiCompletionContext *self,
+    GTask               *query
+);
+
+/* The worker is out of the directory: its query is answered and the one
+ * that waited goes in. */
+static void
+on_path_read(
+    GObject      *source,
+    GAsyncResult *result,
+    gpointer      user_data
+){
+    AiCompletionContext *self = AI_COMPLETION_CONTEXT(source);
+    g_autoptr(GTask)     query = user_data;
+    g_autoptr(GTask)     next = g_steal_pointer(&self->next);
+    PathRead            *read = g_task_get_task_data(query);
+
+    self->reading = FALSE;
+
+    if (next != NULL)
+    {
+        start_read(self, next);
+    }
+
+    if (!g_task_return_error_if_cancelled(query))
+    {
+        g_task_return_pointer(query, g_steal_pointer(&read->result),
+                              g_object_unref);
+    }
+}
+
+static void
+start_read(
+    AiCompletionContext *self,
+    GTask               *query
+){
+    /* A task of its own, never cancelled: what it ends is the reading. */
+    g_autoptr(GTask) worker = g_task_new(self, NULL, on_path_read,
+                                         g_object_ref(query));
+
+    self->reading = TRUE;
+    g_task_set_task_data(worker, g_task_get_task_data(query), NULL);
+    g_task_run_in_thread(worker, path_read_thread);
+}
+
+/**
+ * ai_completion_context_query_async:
+ * @self: an #AiCompletionContext
+ * @buffer: (nullable): the whole input line
+ * @cursor: a byte offset into @buffer
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called with the answer
+ * @user_data: for @callback
+ *
+ * ai_completion_context_query() for a main loop: a directory is read on a
+ * worker thread, so a slow one holds nothing up.
+ *
+ * Call it at every keystroke.  One directory is read at a time, and of the
+ * queries that come meanwhile only the newest is kept: each one it replaces
+ * ends with %G_IO_ERROR_CANCELLED.  A query can therefore be answered after
+ * the text went on, and the caller checks that the answer is still about
+ * what is there.  One that is cancelled while its directory is read ends
+ * when the directory has answered.
+ *
+ * Use one context from one thread only.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_completion_context_query_async(
+    AiCompletionContext *self,
+    const gchar         *buffer,
+    guint                cursor,
+    GCancellable        *cancellable,
+    GAsyncReadyCallback  callback,
+    gpointer             user_data
+){
+    g_autoptr(GTask)              task = NULL;
+    g_autoptr(AiCompletionResult) result = NULL;
+    g_autofree gchar             *path = NULL;
+    PathRead                     *read;
+
+    g_return_if_fail(AI_IS_COMPLETION_CONTEXT(self));
+
+    task = g_task_new(self, cancellable, callback, user_data);
+    g_task_set_source_tag(task, ai_completion_context_query_async);
+    result = query_token(self, buffer, cursor, &path);
+
+    if (path == NULL)
+    {
+        g_task_return_pointer(task, g_steal_pointer(&result), g_object_unref);
+        return;
+    }
+
+    read = g_new0(PathRead, 1);
+    read->working_directory = g_strdup(self->working_directory);
+    read->max_items = self->max_items;
+    read->fragment = g_steal_pointer(&path);
+    read->result = g_steal_pointer(&result);
+    g_task_set_task_data(task, read, path_read_free);
+
+    if (!self->reading)
+    {
+        start_read(self, task);
+        return;
+    }
+
+    if (self->next != NULL)
+    {
+        g_autoptr(GTask) old = g_steal_pointer(&self->next);
+
+        g_task_return_new_error(old, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                "a later query took its place");
+    }
+
+    self->next = g_steal_pointer(&task);
+}
+
+/**
+ * ai_completion_context_query_finish:
+ * @self: an #AiCompletionContext
+ * @result: what the callback was given
+ * @error: (out) (optional): %G_IO_ERROR_CANCELLED when it was cancelled or
+ *   a later query took its place
+ *
+ * Returns: (transfer full) (nullable): what
+ *   ai_completion_context_query() returns, or %NULL with @error set
+ *
+ * Since: 0.32.0
+ */
+AiCompletionResult *
+ai_completion_context_query_finish(
+    AiCompletionContext  *self,
+    GAsyncResult         *result,
+    GError              **error
+){
+    g_return_val_if_fail(AI_IS_COMPLETION_CONTEXT(self), NULL);
+    g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+
+    return g_task_propagate_pointer(G_TASK(result), error);
 }
