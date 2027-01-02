@@ -395,7 +395,7 @@ test_fails_closed(void)
 #define CACHED_USAGE \
     "send {'method':'item/completed','params':{'threadId':'thr-1','turnId':'turn-1','completedAtMs':3,'item':{'type':'agentMessage','id':'msg-1','text':'Hello'}}}\n" \
     "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':100,'outputTokens':10,'cachedInputTokens':60,'reasoningOutputTokens':0,'totalTokens':110}}}}\n" \
-    "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':50,'outputTokens':4,'cachedInputTokens':40,'reasoningOutputTokens':0,'totalTokens':54}}}}\n"
+    "send {'method':'thread/tokenUsage/updated','params':{'threadId':'thr-1','turnId':'turn-1','tokenUsage':{'last':{'inputTokens':50,'outputTokens':4,'cachedInputTokens':40,'reasoningOutputTokens':0,'totalTokens':54},'modelContextWindow':272000}}}\n"
 
 static void
 test_cached_input_priced(void)
@@ -408,6 +408,9 @@ test_cached_input_priced(void)
     g_assert_no_error(fx.stream_error);
     usage = ai_response_get_usage(fx.response);
     g_assert_nonnull(usage);
+    /* The last response's, cached included, and not the turn's sum. */
+    g_assert_cmpint(ai_usage_get_context_tokens(usage), ==, 54);
+    g_assert_cmpint(ai_usage_get_context_window(usage), ==, 272000);
     /* The count stays codex's, cached included. */
     g_assert_cmpint(ai_usage_get_input_tokens(usage), ==, 150);
     g_assert_cmpint(ai_response_get_cost_micros(fx.response), ==, 1300);

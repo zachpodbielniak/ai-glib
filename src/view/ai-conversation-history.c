@@ -487,8 +487,7 @@ typedef struct _AiCompaction
 	AiCompactMethod  method;
 	gchar           *instructions;
 	GList           *tail;		/* AiMessage: waiting to be sent, not part of it */
-	guint            n_all;		/* messages before the tail */
-	guint            n_old;		/* of them, to be summarised */
+	guint            n_old;		/* messages to be summarised */
 	guint            skip;		/* of them, left out of the request: too long */
 	guint            tries;
 	GList           *request;
@@ -497,8 +496,8 @@ typedef struct _AiCompaction
 	gchar           *session;
 	gulong           boundary_id;
 	gboolean         boundary;
+	gboolean         abandoned;	/* the history was cleared under it */
 	CompactDone      done;
-	AiConversationGo go;
 } AiCompaction;
 
 static void
@@ -829,6 +828,12 @@ on_summary(GObject *source, GAsyncResult *result, gpointer user_data)
 	if (error == NULL && self->cancellable != NULL)
 		g_cancellable_set_error_if_cancelled(self->cancellable, &error);
 
+	if (c->abandoned)
+	{
+		g_clear_error(&error);
+		error = g_error_new_literal(AI_ERROR, AI_ERROR_CANCELLED,
+			"the conversation was cleared while it was being compacted");
+	}
 	if (error == NULL && (text == NULL || *text == '\0'))
 		error = g_error_new_literal(AI_ERROR, AI_ERROR_INVALID_RESPONSE,
 			"the model wrote no summary; the conversation is as it was");
@@ -1015,7 +1020,8 @@ compact_start(
 		self->messages = g_list_remove_link(self->messages, last);
 		c->tail = last;
 	}
-	c->n_all = g_list_length(self->messages);
+	/* A branch made meanwhile takes this much. */
+	self->turn_history_length = g_list_length(self->messages);
 	c->n_old = compact_boundary(self, self->messages);
 	self->compaction = c;
 	ai_conversation_set_activity_internal(self, "Compacting the conversation");
@@ -1580,6 +1586,8 @@ ai_conversation_history_dup_digest(AiConversation *self)
 void
 ai_conversation_history_cleared(AiConversation *self)
 {
+	if (self->compaction != NULL && self->compaction->method == AI_COMPACT_SUMMARY)
+		self->compaction->abandoned = TRUE;
 	stop_idle(self);
 	forget_undo(self);
 	set_suggestion(self, NULL);

@@ -804,6 +804,53 @@ test_native_compaction(void)
 	wait_clear(&wait);
 }
 
+/* An agent that met the account's limit has not failed at its task: the
+ * model that started it hears which, and until when. */
+static void
+test_agent_limit(void)
+{
+	g_autofree gchar *dir = stub_claude("agent-limit");
+	g_autofree gchar *path = g_build_filename(dir, "claude", NULL);
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(mock));
+	g_autoptr(AiClaudeCodeClient) client = ai_claude_code_client_new();
+	AiBrigade *brigade = ai_conversation_enable_background_agents(conversation, 2);
+	g_autoptr(AiAgent) agent = NULL;
+	gint64 reset = 0;
+	guint i;
+
+	ai_cli_client_set_executable_path(AI_CLI_CLIENT(client), path);
+	stage(dir, 1, S1, "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\","
+		"\"content\":[{\"type\":\"text\",\"text\":\"You've hit your session limit · resets 6:50pm (UTC)\"}],"
+		"\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n", "");
+	agent = ai_agent_new("helper", AI_PROVIDER(client));
+	ai_agent_set_description(agent, "look around");
+	g_assert_false(ai_agent_get_limit(agent, NULL));
+	g_assert_true(ai_brigade_start(brigade, agent, "go", NULL));
+	for (i = 0; i < 500 && ai_agent_get_state(agent) != AI_AGENT_STATE_FAILED; i++)
+		spin(10);
+	g_assert_true(ai_agent_get_limit(agent, &reset));
+	g_assert_cmpint(reset, >, g_get_real_time());
+
+	ai_conversation_set_local_tools(conversation, TRUE);
+	ai_mock_provider_push_text(mock, "first");
+	ai_mock_provider_push_text(mock, "then");
+	send(conversation, "how is it going?");
+	{
+		GString *all = g_string_new(NULL);
+		GList *l;
+
+		for (l = ai_mock_provider_get_last_messages(mock); l != NULL; l = l->next)
+		{
+			g_autofree gchar *text = ai_message_get_text(l->data);
+
+			g_string_append(all, text != NULL ? text : "");
+		}
+		assert_has(all->str, "Background agent 'helper' failed: look around (Usage limit reached; it resets in");
+		g_string_free(all, TRUE);
+	}
+}
+
 /* ---- Rewinding ---- */
 
 static void
@@ -1278,6 +1325,33 @@ test_tool_blocks_end(void)
 	g_assert_cmpuint(seen, ==, 1);
 }
 
+/* Cleared or branched while a summary is being written: what was cleared
+ * does not come back in it, and the branch has the whole history. */
+static void
+test_compact_interrupted(void)
+{
+	AiMockProvider *mock;
+	g_autoptr(AiConversation) conversation = talk(&mock, 4);
+	g_autoptr(AiMockProvider) owned = mock;
+	g_autoptr(AiMockProvider) other = ai_mock_provider_new();
+	g_autoptr(AiConversation) branch = NULL;
+	g_autoptr(GError) error = NULL;
+	Wait wait = { FALSE, FALSE, NULL, NULL };
+
+	ai_mock_provider_set_delay_ms(mock, 30);
+	ai_mock_provider_push_text(mock, "SECRET SUMMARY");
+	ai_conversation_compact_async(conversation, NULL, NULL, on_compacted, &wait);
+	branch = ai_conversation_fork(conversation, G_OBJECT(other), &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_list_length(ai_conversation_get_messages(branch)), ==, 8);
+	ai_conversation_clear(conversation);
+	run_until(&wait.done);
+	g_assert_nonnull(wait.error);
+	g_assert_null(ai_conversation_get_messages(conversation));
+	g_assert_cmpuint(ai_transcript_get_n_blocks(ai_conversation_get_transcript(conversation)), ==, 0);
+	wait_clear(&wait);
+}
+
 /* ---- The loop keeps turning ---- */
 
 static gboolean
@@ -1334,6 +1408,8 @@ main(int argc, char *argv[])
 	g_test_add_func("/conversation/compact/idle", test_compact_idle);
 	g_test_add_func("/conversation/compact/native", test_native_compaction);
 	g_test_add_func("/conversation/compact/heartbeat", test_heartbeat);
+	g_test_add_func("/conversation/compact/interrupted", test_compact_interrupted);
+	g_test_add_func("/conversation/agent-limit", test_agent_limit);
 	g_test_add_func("/conversation/rewind/history", test_rewind);
 	g_test_add_func("/conversation/rewind/native", test_rewind_native);
 	g_test_add_func("/conversation/restore", test_restore);

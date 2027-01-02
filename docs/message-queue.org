@@ -84,6 +84,10 @@ The TUI can construct independent clients for the built-in HTTP and CLI client
 families. Custom provider hosts supply their own independent client through the
 library fork API.
 
+* What can be attached
+
+=ai_conversation_send_blocks_async()= and =ai_prompt_queue_push()= take =AiImageContent=, =AiDocumentContent= and =AiTextContent=, which is what =ai_attachment_store_prepare_finish()= gives. The transcript says =[Images attached]= when there are only images, and names them otherwise: =[Attached: plan.pdf, image]=. A queue with documents survives =ai_prompt_queue_to_json()= and =_load_json()= like one with images, and so do a thread's messages and draft. =ai_conversation_send_images_async()= still takes images alone.
+
 * Library APIs
 
 =AiPromptQueue= is a final GObject, independent of terminal code. Its properties
