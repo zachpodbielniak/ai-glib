@@ -1125,13 +1125,14 @@ image_new(
 	}
 	else
 	{
-		words = g_strdup_printf("%s (on the web, not loaded)", ai_rendered_text_get_text(rendered));
+		words = g_strdup_printf("%s, on the web and not loaded", ai_rendered_text_get_text(rendered));
 		button = gtk_button_new_with_label(words);
 		g_signal_connect_data(button, "clicked", G_CALLBACK(on_remote_image_clicked),
 		                      g_strdup(target != NULL ? target : ""), free_target, 0);
 	}
 	gtk_widget_set_tooltip_text(button, target);
 	gtk_widget_add_css_class(button, "ai-picture-button");
+	gtk_label_set_ellipsize(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), PANGO_ELLIPSIZE_MIDDLE);
 	gtk_widget_set_halign(button, GTK_ALIGN_START);
 	return button;
 }

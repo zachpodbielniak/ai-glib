@@ -267,11 +267,15 @@ state_class(AiToolCallState state)
 	}
 }
 
-/* Text of a program, fit to be drawn: valid, without escape sequences and
- * control characters.  The copy button gives what it really was. */
+/* Text of a program, fit to be drawn: valid, without the escape sequences
+ * that colour it, and with every other character that is not seen spelled
+ * out.  In a command nothing is left out at all: what runs is what is
+ * shown.  The copy button gives what it really was. */
 static gchar *
-presentable(const gchar *text)
-{
+presentable(
+	const gchar *text,
+	gboolean     command
+){
 	g_autofree gchar *valid = g_utf8_make_valid(text, -1);
 	GString *out = g_string_sized_new(strlen(valid));
 	const gchar *p = valid;
@@ -280,7 +284,7 @@ presentable(const gchar *text)
 	{
 		gunichar c = g_utf8_get_char(p);
 
-		if (c == 0x1b)
+		if (c == 0x1b && !command)
 		{
 			p++;
 			if (*p == '[')
@@ -300,16 +304,20 @@ presentable(const gchar *text)
 			}
 			continue;
 		}
-		if (c == '\r' && p[1] != '\n' && p[1] != '\0')
+		if (c == '\r' && !command && p[1] != '\n' && p[1] != '\0')
 		{
 			/* A progress bar draws over its line: keep the last. */
 			gchar *line = strrchr(out->str, '\n');
 
 			g_string_truncate(out, line != NULL ? (gsize)(line + 1 - out->str) : 0);
 		}
-		else if (c == '\n' || c == '\t' || !g_unichar_iscntrl(c))
+		else if (c == '\n' || c == '\t' || (!g_unichar_iscntrl(c) && g_unichar_type(c) != G_UNICODE_FORMAT))
 		{
 			g_string_append_unichar(out, c);
+		}
+		else if (c != '\r' || command)
+		{
+			g_string_append_printf(out, "<U+%04X>", c);
 		}
 		p = g_utf8_next_char(p);
 	}
@@ -417,7 +425,7 @@ append_output(
 	gboolean       error
 ){
 	gboolean whole = g_hash_table_contains(self->whole, ai_tool_call_get_id(call));
-	g_autofree gchar *clean = presentable(text);
+	g_autofree gchar *clean = presentable(text, FALSE);
 	g_autofree gchar *shown = NULL;
 	g_autoptr(AiRenderedText) rendered = ai_rendered_text_new();
 	GtkWidget *card;
@@ -607,7 +615,7 @@ call_new(
 		if (command != NULL && *command != '\0')
 		{
 			GtkWidget *label = ai_gui_text_label_new(TRUE);
-			g_autofree gchar *clean = presentable(command);
+			g_autofree gchar *clean = presentable(command, TRUE);
 			g_autofree gchar *folded = ai_gui_fold(clean);
 
 			gtk_label_set_text(GTK_LABEL(label), folded);

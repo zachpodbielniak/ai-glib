@@ -1356,7 +1356,7 @@ on_send_ready(
 	g_autoptr(GError) error = NULL;
 	gboolean ok;
 
-	ok = ai_conversation_send_input_images_finish(AI_CONVERSATION(source),
+	ok = ai_conversation_send_input_blocks_finish(AI_CONVERSATION(source),
 	                                              result, &command, &error);
 
 	/*
@@ -1399,7 +1399,7 @@ on_send_ready(
 	/*
 	 * A built-in resolved instead of a turn.
 	 *
-	 * ai_conversation_send_input_images_finish() hands back a command
+	 * ai_conversation_send_input_blocks_finish() hands back a command
 	 * and sends nothing, so a frontend that only looked at the boolean
 	 * would swallow every /help in silence -- which is exactly what this
 	 * one did before the signal existed.
@@ -1491,13 +1491,13 @@ session_dispatch(
 
 	if (self->options->expand && expand)
 	{
-		ai_conversation_send_input_images_async(self->conversation, text,
+		ai_conversation_send_input_blocks_async(self->conversation, text,
 		                                        images, self->cancellable,
 		                                        on_send_ready, self);
 	}
 	else
 	{
-		ai_conversation_send_images_async(self->conversation, text, text,
+		ai_conversation_send_blocks_async(self->conversation, text, text,
 		                                  images, self->cancellable,
 		                                  on_send_ready, self);
 	}

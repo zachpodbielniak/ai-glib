@@ -788,7 +788,7 @@ build_form(
 		field->required = array_has(required, name);
 		field->checks = g_ptr_array_new();
 		g_ptr_array_add(self->fields, field);
-		words = g_strdup_printf("%s%s", title != NULL ? title : name, field->required ? "" : " (if you like)");
+		words = g_strdup_printf("%s%s", title != NULL ? title : name, field->required ? "" : " (optional)");
 		add_label(box, words, "ai-ask-question", FALSE);
 		if (description != NULL)
 			add_label(box, description, "ai-caption", FALSE);
@@ -969,7 +969,10 @@ dock_build(AiGuiInteractionDock *self)
 			}
 			else
 			{
-				build_form(self, box);
+				GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+
+				build_form(self, body);
+				add_scrolled(box, body, 420, "ai-ask-body");
 				add_button(bar, "Answer", G_CALLBACK(on_submit), self);
 			}
 			button = add_button(bar, "Decline", G_CALLBACK(on_option), self);
@@ -980,12 +983,17 @@ dock_build(AiGuiInteractionDock *self)
 		case AI_INTERACTION_QUESTION:
 		case AI_INTERACTION_SECRET:
 		default:
-			build_questions(self, box);
+		{
+			GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+
+			build_questions(self, body);
+			add_scrolled(box, body, 420, "ai-ask-body");
 			add_button(bar, "Answer", G_CALLBACK(on_submit), self);
 			button = add_button(bar, "Do not answer", G_CALLBACK(on_option), self);
 			g_object_set_data(G_OBJECT(button), "ai-choice", GINT_TO_POINTER(AI_INTERACTION_CHOICE_DENY));
 			gtk_widget_add_css_class(button, "ai-answer-no");
 			break;
+		}
 	}
 	button = add_button(bar, "Stop", G_CALLBACK(on_stop_all), self);
 	gtk_widget_add_css_class(button, "ai-answer-no");

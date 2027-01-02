@@ -350,6 +350,10 @@ chat_sync_row(
 				g_clear_pointer(&footer, g_free);
 		}
 	}
+	ai_gui_block_row_set_undo(row, self->session != NULL && AI_IS_VIEW_STATUS_BLOCK(block) &&
+		g_str_has_prefix(ai_view_status_block_get_text(AI_VIEW_STATUS_BLOCK(block)) != NULL
+			? ai_view_status_block_get_text(AI_VIEW_STATUS_BLOCK(block)) : "", "Conversation compacted") &&
+		ai_conversation_can_undo_compaction(ai_gui_session_get_conversation(self->session)));
 	ai_gui_block_row_set_context(row, divider, footer);
 	ai_gui_block_row_set_cursor(row, block == self->selected);
 	ai_gui_block_row_set_needle(row, self->needle);
@@ -886,7 +890,9 @@ ai_gui_chat_view_move_turn(
 	at = self->selected != NULL ? chat_position_of(self, self->selected) : -1;
 	if (at < 0)
 	{
-		AiGuiBlockRow *row = chat_row_at(self, 8.0);
+		/* From the end while that is what is read, else from the top of
+		 * the screen. */
+		AiGuiBlockRow *row = chat_at_bottom(self) ? NULL : chat_row_at(self, 8.0);
 
 		at = row != NULL ? GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "ai-position"))
 		                 : (gint)chat_n_blocks(self) - 1;

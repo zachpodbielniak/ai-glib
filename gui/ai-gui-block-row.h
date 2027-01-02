@@ -64,6 +64,13 @@ ai_gui_block_row_set_context(
 	const gchar   *footer
 );
 
+/* Offers to undo what the note in it says (a compaction). */
+void
+ai_gui_block_row_set_undo(
+	AiGuiBlockRow *self,
+	gboolean       undo
+);
+
 /* The keyboard's cursor is on this block. */
 void
 ai_gui_block_row_set_cursor(

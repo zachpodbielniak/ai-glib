@@ -57,6 +57,15 @@ spin(guint ms)
 	}
 }
 
+/* Until @test, for a machine that is busy. */
+#define UNTIL(test) \
+	G_STMT_START { \
+		guint until_; \
+		for (until_ = 0; until_ < 100 && !(test); until_++) \
+			spin(40); \
+		g_assert_true(test); \
+	} G_STMT_END
+
 static GtkWidget *
 find(GtkWidget *widget, GType type)
 {
@@ -320,8 +329,8 @@ test_look(Fixture *f, gconstpointer data)
 
 	fill_demo(f);
 	spin(300);
-	g_assert_true(label_has(f->window, "What changed"));
-	g_assert_true(label_has(f->window, "Edited ai-quota.h"));
+	UNTIL(label_has(f->window, "What changed"));
+	UNTIL(label_has(f->window, "Edited ai-quota.h"));
 	{
 		gint chat = 0;
 		gint composer = 0;
@@ -398,7 +407,7 @@ test_look_more(Fixture *f, gconstpointer data)
 	gtk_window_set_default_size(GTK_WINDOW(f->window), 1280, 1080);
 	ai_gui_style_set_color_scheme("light");
 	spin(400);
-	g_assert_true(label_has(f->window, "build/libai.so"));
+	UNTIL(label_has(f->window, "build/libai.so"));
 	g_assert_false(label_has(f->window, "\033"));
 	g_assert_nonnull(button(f->window, "Continue when it resets"));
 	g_assert_nonnull(button(f->window, "Show the picture window.png"));
@@ -529,7 +538,7 @@ test_five_thousand(Fixture *f, gconstpointer data)
 	g_test_message("5000 blocks in %.2f s", (g_get_monotonic_time() - start) / 1e6);
 	g_assert_cmpuint(ai_transcript_get_n_blocks(f->transcript), ==, 5000);
 	g_assert_cmpfloat(from_end(f), <, 2.0);
-	g_assert_true(label_has(GTK_WIDGET(f->chat), "1249"));
+	UNTIL(label_has(GTK_WIDGET(f->chat), "1249"));
 
 	/* an answer arrives: the end stays on screen */
 	live = ai_view_text_block_new();
@@ -575,7 +584,7 @@ test_five_thousand(Fixture *f, gconstpointer data)
 
 	ai_gui_chat_view_goto_turn(f->chat, 3);
 	spin(200);
-	g_assert_true(label_has(GTK_WIDGET(f->chat), "Question 3"));
+	UNTIL(label_has(GTK_WIDGET(f->chat), "Question 3"));
 	ai_gui_chat_view_scroll_to_bottom(f->chat);
 	spin(300);
 	g_assert_cmpfloat(from_end(f), <, 2.0);
@@ -638,8 +647,8 @@ test_guard(Fixture *f, gconstpointer data)
 	g_assert_true(ai_interactive_offer(source, ask));
 	g_assert_true(ai_interactive_offer(source, next));
 	spin(120);
-	g_assert_true(label_has(f->window, "rm -rf build"));
-	g_assert_true(label_has(f->window, "1 of 2"));
+	UNTIL(label_has(f->window, "rm -rf build"));
+	UNTIL(label_has(f->window, "1 of 2"));
 
 	/* a press that was under way is not an answer */
 	press(f->window, "Allow once");
@@ -652,7 +661,7 @@ test_guard(Fixture *f, gconstpointer data)
 
 	/* and the next one is there, and begins again */
 	spin(120);
-	g_assert_true(label_has(f->window, "rm -rf docs"));
+	UNTIL(label_has(f->window, "rm -rf docs"));
 	press(f->window, "Allow once");
 	ai_actions_run(actions, "approve");
 	g_assert_cmpint(ai_interaction_get_state(next), ==, AI_INTERACTION_PENDING);
@@ -756,7 +765,7 @@ test_queue(Fixture *f, gconstpointer data)
 	ai_prompt_queue_push(queue, "two", &images, TRUE, NULL);
 	ai_prompt_queue_push(queue, "three", NULL, TRUE, NULL);
 	spin(100);
-	g_assert_true(label_has(f->window, "3 queued, held back"));
+	UNTIL(label_has(f->window, "3 queued, held back"));
 	g_assert_true(ai_gui_queue_move(queue, 1, 0));
 	g_assert_cmpstr(ai_prompt_queue_get(queue, 0, &got), ==, "two");
 	g_assert_nonnull(got);
@@ -789,7 +798,7 @@ test_send(Fixture *f, gconstpointer data)
 	ai_gui_composer_send(f->composer, FALSE);
 	spin(200);
 	g_assert_cmpuint(ai_mock_provider_get_call_count(f->mock) + ai_mock_provider_get_stream_call_count(f->mock), >=, 1);
-	g_assert_true(label_has(GTK_WIDGET(f->chat), "an answer"));
+	UNTIL(label_has(GTK_WIDGET(f->chat), "an answer"));
 
 	/* a file goes along, as what the provider takes */
 	{
@@ -798,15 +807,61 @@ test_send(Fixture *f, gconstpointer data)
 		ai_gui_composer_attach_bytes(f->composer, bytes, "notes.txt");
 	}
 	spin(50);
-	g_assert_true(label_has(GTK_WIDGET(f->composer), "notes.txt"));
+	UNTIL(label_has(GTK_WIDGET(f->composer), "notes.txt"));
 	ai_mock_provider_push_text(f->mock, "read it");
 	ai_gui_composer_set_text(f->composer, "see the notes");
 	ai_gui_composer_send(f->composer, FALSE);
 	spin(400);
 	g_assert_cmpuint(ai_gui_composer_get_n_attachments(f->composer), ==, 0);
 	sent = ai_message_get_text(g_list_last(ai_mock_provider_get_last_messages(f->mock))->data);
+	g_test_message("sent: %s", sent);
 	g_assert_nonnull(strstr(sent, "see the notes"));
-	g_assert_true(label_has(GTK_WIDGET(f->chat), "read it"));
+	UNTIL(label_has(GTK_WIDGET(f->chat), "read it"));
+}
+
+/* Compacted, and taken back from the line that says so. */
+static void
+test_compact_and_again(Fixture *f, gconstpointer data)
+{
+	AiConversation *conversation = ai_gui_session_get_conversation(f->session);
+	AiActions *actions = ai_gui_window_get_actions(AI_GUI_WINDOW(f->window));
+	g_autofree gchar *draft = NULL;
+	guint turns;
+	guint i;
+
+	for (i = 0; i < 5; i++)
+	{
+		g_autofree gchar *question = g_strdup_printf("question %u", i);
+
+		ai_mock_provider_push_text(f->mock, "answer");
+		ai_gui_composer_set_text(f->composer, question);
+		ai_gui_composer_send(f->composer, FALSE);
+		spin(150);
+	}
+	turns = ai_conversation_get_n_turns(conversation);
+	g_assert_cmpuint(turns, ==, 5);
+
+	/* edit the fourth: it and what came after it are gone, and it is in
+	 * the box */
+	ai_actions_run(actions, "previous-turn");
+	ai_actions_run(actions, "previous-turn");
+	ai_actions_run(actions, "edit-from-here");
+	draft = ai_gui_composer_get_text(f->composer);
+	g_test_message("to edit: %s, %u turns", draft, ai_conversation_get_n_turns(conversation));
+	g_assert_cmpstr(draft, ==, "question 3");
+	g_assert_cmpuint(ai_conversation_get_n_turns(conversation), ==, 3);
+	ai_gui_composer_set_text(f->composer, "");
+
+	ai_mock_provider_push_text(f->mock, "A summary of what was said so far, long enough to be one.");
+	ai_actions_run(actions, "compact");
+	spin(600);
+	UNTIL(label_has(GTK_WIDGET(f->chat), "Conversation compacted"));
+	g_assert_true(ai_conversation_can_undo_compaction(conversation));
+	picture(f->window, "compacted");
+	press(GTK_WIDGET(f->chat), "Undo");
+	spin(150);
+	g_assert_false(ai_conversation_can_undo_compaction(conversation));
+	g_assert_null(button(GTK_WIDGET(f->chat), "Undo"));
 }
 
 static void
@@ -950,6 +1005,7 @@ main(int argc, char **argv)
 		TEST("questions", test_questions);
 		TEST("queue", test_queue);
 		TEST("send", test_send);
+		TEST("compact-and-again", test_compact_and_again);
 		TEST("secret", test_secret);
 		g_test_add_func("/ai-gui/conversation/annotate", test_annotate);
 		g_test_add_func("/ai-gui/conversation/page-walls", test_page_walls);

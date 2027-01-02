@@ -67,6 +67,7 @@ struct _AiGuiBlockRow
 	GtkWidget *thinking_body;
 	GtkWidget *tools;
 	GtkWidget *note;
+	GtkWidget *undo;
 	GtkWidget *error;
 	GtkWidget *error_label;
 	GtkWidget *error_bar;
@@ -106,7 +107,7 @@ static guint signals[N_SIGNALS];
 /* Notes that say the history is not what it was: a line across.  Only how
  * it is drawn hangs on this, never what it means. */
 static const gchar *const DIVIDER_NOTES[] = {
-	"Compacted", "Switched ", "Rewound", "Checkpoint", "Restored", "Cleared", "Forked", NULL
+	"Conversation compacted", "Compacted", "Switched ", "Rewound", "Checkpoint", "Restored", "Cleared", "Forked", NULL
 };
 
 static RowFace
@@ -578,6 +579,35 @@ on_thumbnail_clicked(
 }
 
 static void
+on_document_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	AiDocumentContent *document = g_object_get_data(G_OBJECT(button), "ai-document");
+	g_autofree gchar *text = ai_document_content_dup_text(document);
+
+	ai_gui_preview_present_text(GTK_WIDGET(button), ai_document_content_get_name(document),
+		text != NULL ? text : "This file has no text to show.");
+}
+
+static GtkWidget *
+document_chip(AiDocumentContent *document)
+{
+	GtkWidget *button = gtk_button_new();
+	GtkWidget *content = adw_button_content_new();
+	const gchar *name = ai_document_content_get_name(document);
+
+	adw_button_content_set_icon_name(ADW_BUTTON_CONTENT(content), "text-x-generic-symbolic");
+	adw_button_content_set_label(ADW_BUTTON_CONTENT(content), name != NULL ? name : "document");
+	gtk_button_set_child(GTK_BUTTON(button), content);
+	gtk_widget_add_css_class(button, "ai-picture-button");
+	gtk_widget_set_valign(button, GTK_ALIGN_END);
+	g_object_set_data_full(G_OBJECT(button), "ai-document", g_object_ref(document), g_object_unref);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_document_clicked), NULL);
+	return button;
+}
+
+static void
 attachments_fill(AiGuiBlockRow *self)
 {
 	GList *images = ai_gui_content_get_images(G_OBJECT(self->block));
@@ -592,9 +622,13 @@ attachments_fill(AiGuiBlockRow *self)
 		gtk_box_remove(GTK_BOX(self->attachments), child);
 	for (; images != NULL; images = images->next, index++)
 	{
-		GtkWidget *thumbnail = ai_gui_preview_thumbnail(images->data, 120);
+		GtkWidget *thumbnail = NULL;
 		GtkWidget *button;
 
+		if (AI_IS_DOCUMENT_CONTENT(images->data))
+			gtk_box_append(GTK_BOX(self->attachments), document_chip(images->data));
+		else if (AI_IS_IMAGE_CONTENT(images->data))
+			thumbnail = ai_gui_preview_thumbnail(images->data, 120);
 		if (thumbnail == NULL)
 			continue;
 		button = gtk_button_new();
@@ -807,6 +841,23 @@ ai_gui_block_row_set_context(
 }
 
 void
+ai_gui_block_row_set_undo(
+	AiGuiBlockRow *self,
+	gboolean       undo
+){
+	g_return_if_fail(AI_GUI_IS_BLOCK_ROW(self));
+
+	if (undo && self->undo == NULL)
+	{
+		self->undo = action_button(self, "Undo", "compact undo");
+		gtk_widget_set_halign(self->undo, GTK_ALIGN_CENTER);
+		gtk_box_append(GTK_BOX(self->column), self->undo);
+	}
+	if (self->undo != NULL)
+		gtk_widget_set_visible(self->undo, undo);
+}
+
+void
 ai_gui_block_row_set_cursor(
 	AiGuiBlockRow *self,
 	gboolean       cursor
@@ -959,7 +1010,7 @@ ai_gui_block_row_css(void)
 	".ai-code-text { padding: 4px 14px 12px 14px; font-size: 0.92em; }\n"
 	".ai-output .ai-code-text, .ai-diff .ai-code-text { font-size: 0.88em; }\n"
 	".ai-diff .ai-code-text { padding-top: 8px; }\n"
-	".ai-diagram .ai-code-text { line-height: 1.0; }\n"
+	".ai-diagram .ai-code-text { line-height: 0.94; }\n"
 	".ai-small-button { min-width: 24px; min-height: 24px; padding: 0 4px; color: alpha(@window_fg_color, 0.65); }\n"
 	".ai-table { border: 1px solid alpha(@window_fg_color, 0.12); border-radius: 10px; }\n"
 	".ai-table-cell { padding: 6px 12px; border-bottom: 1px solid alpha(@window_fg_color, 0.08); }\n"
@@ -967,7 +1018,7 @@ ai_gui_block_row_css(void)
 	".ai-table-last { border-bottom: none; }\n"
 	".ai-table-copy { margin: 2px; opacity: 0; }\n"
 	".ai-table:hover .ai-table-copy, .ai-table-copy:focus-within { opacity: 1; background-color: @popover_bg_color; border-radius: 8px; }\n"
-	".ai-picture-button { border-radius: 10px; }\n"
+	".ai-picture-button { border-radius: 999px; font-weight: normal; font-size: 0.92em; padding: 3px 14px; min-height: 26px; }\n"
 	/* thinking and tools: quiet until they are wanted */
 	".ai-tool-header { padding: 2px 8px; min-height: 26px; margin-left: -8px; font-weight: normal; border-radius: 8px;"
 	" color: alpha(@window_fg_color, 0.78); }\n"
