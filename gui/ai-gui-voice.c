@@ -153,11 +153,14 @@ dictation_stop_tick(AiGuiDictation *self)
 static void
 dictation_close_microphone(AiGuiDictation *self)
 {
-	if (self->transport == NULL)
+	/* Taken first: leaving may end a join that is under way at once, and its
+	 * callback must not find a transport that is still ours. */
+	g_autoptr(AiAudioTransport) transport = g_steal_pointer(&self->transport);
+
+	if (transport == NULL)
 		return;
-	g_signal_handlers_disconnect_by_data(self->transport, self);
-	ai_audio_transport_leave_async(self->transport, NULL, on_left, NULL);
-	g_clear_object(&self->transport);
+	g_signal_handlers_disconnect_by_data(transport, self);
+	ai_audio_transport_leave_async(transport, NULL, on_left, NULL);
 }
 
 static void
