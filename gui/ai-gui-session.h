@@ -309,6 +309,16 @@ ai_gui_session_set_thread_store(
 gboolean
 ai_gui_session_get_external(AiGuiSession *self);
 
+/* In words: the mode's label, or what applies where no mode was chosen.
+ * @out_detail says what that means, and why it is not the mode somebody
+ * asked for. */
+gchar *
+ai_gui_session_dup_access(
+	AiGuiSession      *self,
+	AiPermissionMode  *out_mode,
+	gchar            **out_detail
+);
+
 /* Like the conversation's, and with the bound of an external one. */
 gboolean
 ai_gui_session_supports_access_mode(

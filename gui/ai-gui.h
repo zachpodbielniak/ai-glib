@@ -243,6 +243,14 @@ ai_gui_window_start_draft(
 	const gchar *note
 );
 
+/* FALSE for one that shows a single conversation. */
+gboolean
+ai_gui_window_get_is_main(AiGuiWindow *self);
+
+/* Closes it, and the others with it, without asking about unsaved files. */
+void
+ai_gui_window_leave(AiGuiWindow *self);
+
 /* An ai-glib:// link (gui/ai-gui-uri.h): a draft, and where it is from. */
 void
 ai_gui_window_open_uri(

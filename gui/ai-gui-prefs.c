@@ -288,6 +288,53 @@ new_page(void)
 	return adw_preferences_page_new();
 }
 
+static void
+on_own_switch(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+	gboolean *member = g_object_get_data(row, "ai-member");
+
+	*member = adw_switch_row_get_active(ADW_SWITCH_ROW(row));
+	own_changed(user_data);
+}
+
+static void
+on_own_spin(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+	gint *member = g_object_get_data(row, "ai-member");
+
+	*member = (gint)adw_spin_row_get_value(ADW_SPIN_ROW(row));
+	own_changed(user_data);
+}
+
+static void
+on_own_combo(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+	gchar **values = g_object_get_data(row, "ai-values");
+	gchar **member = g_object_get_data(row, "ai-member");
+	guint at = adw_combo_row_get_selected(ADW_COMBO_ROW(row));
+
+	if (at == GTK_INVALID_LIST_POSITION)
+		return;
+	g_set_str(member, values[at]);
+	own_changed(user_data);
+}
+
+static void
+own_row(Prefs *prefs, GtkWidget *row, const gchar *signal, GCallback callback, gpointer member)
+{
+	g_object_set_data(G_OBJECT(row), "ai-member", member);
+	g_signal_connect(row, signal, callback, prefs);
+}
+
+static void
+on_own_entry(AdwEntryRow *row, gpointer user_data)
+{
+	const gchar *text = gtk_editable_get_text(GTK_EDITABLE(row));
+
+	g_set_str((gchar **)g_object_get_data(G_OBJECT(row), "ai-member"), *text != '\0' ? text : NULL);
+	own_changed(user_data);
+}
+
 /* ================================================================
  * General
  * ================================================================ */
@@ -367,6 +414,23 @@ build_general(Prefs *prefs)
 	group = add_group(page, _("Updates"), _("In config.yaml, for every ai-glib program."));
 	config_switch(prefs, group, _("Look for updates"), _("In the background; off until it is turned on"),
 		"updates.check", TRUE, updates);
+
+	{
+		AiGuiSettings *settings = ai_gui_hub_get_settings(prefs->hub);
+		GtkWidget *row;
+
+		group = add_group(page, _("The message box"), NULL);
+		row = switch_row(group, _("Enter goes into a running turn"),
+			_("Where the provider takes words in the middle of a turn. Off puts them behind it."), settings->prefer_steer);
+		own_row(prefs, row, "notify::active", G_CALLBACK(on_own_switch), &settings->prefer_steer);
+		row = switch_row(group, _("Suggest what to ask next"),
+			_("A request to the provider after every turn, which most of them charge for"), settings->suggest_prompts);
+		own_row(prefs, row, "notify::active", G_CALLBACK(on_own_switch), &settings->suggest_prompts);
+		row = entry_row(group, _("Microphone (empty for the desktop's)"), settings->voice_input);
+		own_row(prefs, row, "apply", G_CALLBACK(on_own_entry), &settings->voice_input);
+		row = entry_row(group, _("Loudspeaker (empty for the desktop's)"), settings->voice_output);
+		own_row(prefs, row, "apply", G_CALLBACK(on_own_entry), &settings->voice_output);
+	}
 
 	if (prefs->session != NULL)
 	{
@@ -1262,44 +1326,6 @@ on_follow(GObject *row, GParamSpec *pspec, gpointer user_data)
 	if (!settings->follow_scheme)
 		ai_gui_style_set_theme(settings->theme);
 	own_changed(prefs);
-}
-
-static void
-on_own_switch(GObject *row, GParamSpec *pspec, gpointer user_data)
-{
-	gboolean *member = g_object_get_data(row, "ai-member");
-
-	*member = adw_switch_row_get_active(ADW_SWITCH_ROW(row));
-	own_changed(user_data);
-}
-
-static void
-on_own_spin(GObject *row, GParamSpec *pspec, gpointer user_data)
-{
-	gint *member = g_object_get_data(row, "ai-member");
-
-	*member = (gint)adw_spin_row_get_value(ADW_SPIN_ROW(row));
-	own_changed(user_data);
-}
-
-static void
-on_own_combo(GObject *row, GParamSpec *pspec, gpointer user_data)
-{
-	gchar **values = g_object_get_data(row, "ai-values");
-	gchar **member = g_object_get_data(row, "ai-member");
-	guint at = adw_combo_row_get_selected(ADW_COMBO_ROW(row));
-
-	if (at == GTK_INVALID_LIST_POSITION)
-		return;
-	g_set_str(member, values[at]);
-	own_changed(user_data);
-}
-
-static void
-own_row(Prefs *prefs, GtkWidget *row, const gchar *signal, GCallback callback, gpointer member)
-{
-	g_object_set_data(G_OBJECT(row), "ai-member", member);
-	g_signal_connect(row, signal, callback, prefs);
 }
 
 static void

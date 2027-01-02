@@ -71,6 +71,8 @@ struct _AiGuiWindow
 	GtkWidget *attention;
 	GtkWidget *side_button;
 	GtkWidget *find_button;
+	gboolean   asking_to_leave;
+	gboolean   no_questions;
 	GtkWidget *quota;
 	GtkWidget *links_button;
 	GtkWidget *links_list;

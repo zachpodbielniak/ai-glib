@@ -12,6 +12,8 @@
  * said last.
  */
 
+#include <string.h>
+
 #include "ai-gui-hooks.h"
 #include "ai-gui-i18n.h"
 #include "ai-gui-rail.h"
@@ -136,12 +138,13 @@ short_time(gint64 unix_time)
 		return g_strdup("");
 	if (g_date_time_get_year(then) == g_date_time_get_year(now) &&
 		g_date_time_get_day_of_year(then) == g_date_time_get_day_of_year(now))
-		return g_date_time_format(then, "%H:%M");
+		return ai_gui_format_clock(then);
 	days = g_date_time_difference(now, then) / G_TIME_SPAN_DAY;
 	if (days < 6)
 		return g_date_time_format(then, "%a");
 	if (g_date_time_get_year(then) == g_date_time_get_year(now))
-		return g_date_time_format(then, "%-d %b");
+		return ai_gui_format_day(then);
+	/* "3 Jan" or "Jan 3": the day's order is the locale's */
 	return g_date_time_format(then, "%b %Y");
 }
 

@@ -685,7 +685,10 @@ do_snooze_session(AiActions *actions, const gchar *argument, gpointer user_data)
 	{
 		g_autoptr(GDateTime) then = g_date_time_new_from_unix_local(
 			ai_gui_snooze_until(times[i][0], g_get_real_time()) / G_USEC_PER_SEC);
-		g_autofree gchar *when = then != NULL ? g_date_time_format(then, "%a %-d %b, %H:%M") : NULL;
+		g_autofree gchar *weekday = then != NULL ? g_date_time_format(then, "%a") : NULL;
+		g_autofree gchar *day = then != NULL ? ai_gui_format_day(then) : NULL;
+		g_autofree gchar *clock = then != NULL ? ai_gui_format_clock(then) : NULL;
+		g_autofree gchar *when = then != NULL ? g_strdup_printf("%s %s, %s", weekday, day, clock) : NULL;
 
 		list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, _(times[i][1]), when, times[i][0]));
 	}

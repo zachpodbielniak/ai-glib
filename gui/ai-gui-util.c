@@ -7,6 +7,7 @@
  * This file is part of ai-glib.
  */
 
+#include <langinfo.h>
 #include <string.h>
 
 #include "ai-gui-util.h"
@@ -431,4 +432,26 @@ ai_gui_snooze_until(const gchar *word, gint64 now_us)
 	else
 		return 0;
 	return now_us + n * G_USEC_PER_SEC;
+}
+
+/* The locale's own format has the seconds and the year, which a row has no
+ * room for: what is taken from it is the order and the clock. */
+gchar *
+ai_gui_format_clock(GDateTime *then)
+{
+	const gchar *format = nl_langinfo(T_FMT);
+
+	return g_date_time_format(then, strstr(format, "%r") != NULL || strstr(format, "%I") != NULL ||
+		strstr(format, "%l") != NULL ? "%-I:%M %p" : "%H:%M");
+}
+
+gchar *
+ai_gui_format_day(GDateTime *then)
+{
+	const gchar *format = nl_langinfo(D_FMT);
+	const gchar *month = strpbrk(format, "mbBD");
+	const gchar *day = strpbrk(format, "de");
+
+	/* %D is month/day/year */
+	return g_date_time_format(then, month == NULL || (day != NULL && day < month) ? "%-d %b" : "%b %-d");
 }

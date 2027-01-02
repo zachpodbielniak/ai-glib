@@ -13,6 +13,7 @@
 
 #include "ai-gui-claim.h"
 #include "ai-gui-content.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-session.h"
 #include "ai-gui-work.h"
 
@@ -116,6 +117,7 @@ struct _AiGuiSession
 	AiThreadStore *threads;       /* NULL: nobody else knows of it */
 	gint           claim;         /* ours while it is >= 0 */
 	gchar         *read_only;     /* why it can only be read */
+	gchar         *access_note;   /* why the mode is not the one that was asked for */
 	gboolean       background;    /* run by a process that can be stopped */
 	gboolean       following;     /* it is being read again */
 	gboolean       follow_again;
@@ -1447,6 +1449,7 @@ session_start_mode(AiGuiSession *self)
 	if (mode == AI_PERMISSION_MODE_DEFAULT)
 		return;
 	ai_conversation_set_access_mode(self->conversation, mode, &reason);
+	g_set_str(&self->access_note, reason);
 	if (reason != NULL)
 		session_note(self, AI_VIEW_STATUS_INFO, reason, FALSE);
 }
@@ -3336,6 +3339,43 @@ ai_gui_session_get_access_mode(AiGuiSession *self)
 	return mode;
 }
 
+/* What applies where no mode was chosen, or the provider has none. */
+gchar *
+ai_gui_session_dup_access(AiGuiSession *self, AiPermissionMode *out_mode, gchar **out_detail)
+{
+	AiPermissionMode mode;
+	const gchar *label;
+	const gchar *detail;
+	GObject *provider;
+
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
+
+	mode = ai_gui_session_get_access_mode(self);
+	label = ai_permission_mode_get_label(mode);
+	detail = ai_permission_mode_get_description(mode);
+	provider = self->conversation != NULL ? ai_conversation_get_provider(self->conversation) : NULL;
+	if (mode == AI_PERMISSION_MODE_DEFAULT && (self->approve_all || self->options->skip_permissions))
+	{
+		mode = AI_PERMISSION_MODE_FULL_ACCESS;
+		label = ai_permission_mode_get_label(mode);
+		detail = ai_permission_mode_get_description(mode);
+	}
+	else if (mode == AI_PERMISSION_MODE_DEFAULT && provider != NULL && !AI_IS_CLI_CLIENT(provider))
+	{
+		gboolean tools = ai_conversation_get_local_tools(self->conversation);
+
+		label = tools ? _("Asks first") : _("No tools");
+		detail = tools ? _("Every tool asks before it runs") : _("It only answers: no tool runs in this conversation");
+	}
+	else if (mode == AI_PERMISSION_MODE_DEFAULT)
+		label = _("Provider's own");
+	if (out_mode != NULL)
+		*out_mode = mode;
+	if (out_detail != NULL)
+		*out_detail = self->access_note != NULL ? g_strdup_printf("%s\n%s", detail, self->access_note) : g_strdup(detail);
+	return g_strdup(label);
+}
+
 /* The modes in which a command runs without a question: what somebody else
  * wrote could ask for one. The same bound a thread without a window has. */
 static gboolean
@@ -3408,7 +3448,13 @@ ai_gui_session_set_access_mode(AiGuiSession *self, AiPermissionMode mode, gchar 
 	 * the newer word. */
 	self->approve_all = FALSE;
 	self->options->skip_permissions = FALSE;
-	return ai_conversation_set_access_mode(self->conversation, mode, reason);
+	g_clear_pointer(&self->access_note, g_free);
+	mode = ai_conversation_set_access_mode(self->conversation, mode, &self->access_note);
+	if (reason != NULL)
+		*reason = g_strdup(self->access_note);
+	/* the same mode with another reason is news as well */
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ACCESS_MODE]);
+	return mode;
 }
 
 AiMcpTools *
@@ -3879,6 +3925,7 @@ ai_gui_session_set_approve_all(
 ){
 	g_return_if_fail(AI_GUI_IS_SESSION(self));
 	self->approve_all = approve_all && !ai_gui_session_get_external(self);
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ACCESS_MODE]);
 }
 
 AiGuiOptions *
@@ -4053,6 +4100,7 @@ ai_gui_session_finalize(GObject *object)
 	g_free(self->work_outcome);
 	g_free(self->loop_summary);
 	g_free(self->read_only);
+	g_free(self->access_note);
 
 	G_OBJECT_CLASS(ai_gui_session_parent_class)->finalize(object);
 }
