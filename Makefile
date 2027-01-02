@@ -468,6 +468,8 @@ GUI_BINARY  = $(OUTDIR)/bin/ai-gui
 # or fail by whose machine ran it.
 GUI_MODEL_SOURCES = \
 	$(GUIDIR)/ai-gui-content.c \
+	$(GUIDIR)/ai-gui-draft.c \
+	$(GUIDIR)/ai-gui-waiting.c \
 	$(GUIDIR)/ai-gui-settings.c \
 	$(GUIDIR)/ai-gui-session.c \
 	$(GUIDIR)/ai-gui-session-store.c \
@@ -709,6 +711,12 @@ $(OUTDIR)/tests/test-ai-gui-work: $(TESTDIR)/test-ai-gui-work.c $(GUIDIR)/ai-gui
 $(OUTDIR)/tests/test-ai-gui-update: $(TESTDIR)/test-ai-gui-update.c $(GUIDIR)/ai-gui-update.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-update.c $(GUIDIR)/ai-gui-update.c -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
+# The conversation's halves that decide without drawing.
+$(OUTDIR)/tests/test-ai-gui-draft: $(TESTDIR)/test-ai-gui-draft.c $(GUIDIR)/ai-gui-draft.c $(GUIDIR)/ai-gui-waiting.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-draft.c $(GUIDIR)/ai-gui-draft.c $(GUIDIR)/ai-gui-waiting.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 ifeq ($(HAVE_GTK),1)

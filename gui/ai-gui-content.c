@@ -307,65 +307,32 @@ gchar **
 ai_gui_content_code_blocks(const gchar *markdown)
 {
 	g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func(g_free);
-	g_auto(GStrv) lines = NULL;
-	g_autoptr(GString) current = NULL;
+	g_autoptr(AiMarkupDoc) doc = NULL;
 	guint i;
 
-	if (markdown == NULL)
+	/* The renderer's own parser decides what a fence is.  One that never
+	 * closed is still the code somebody wants to copy. */
+	doc = ai_markup_doc_new(markdown != NULL ? markdown : "");
+	for (i = 0; i < ai_markup_doc_get_n_blocks(doc); i++)
 	{
-		g_ptr_array_add(blocks, NULL);
-		return (gchar **)g_ptr_array_free(g_steal_pointer(&blocks), FALSE);
-	}
+		AiMarkupBlock *block = ai_markup_doc_get_block(doc, i);
+		AiMarkupKind kind = ai_markup_block_get_kind(block);
+		g_autofree gchar *code = NULL;
 
-	lines = g_strsplit(markdown, "\n", -1);
-
-	for (i = 0; lines[i] != NULL; i++)
-	{
-		const gchar *line = lines[i];
-		const gchar *scan = line;
-
-		/*
-		 * g_strsplit() on text ending in a newline yields a final empty
-		 * element that is not a line. Keeping it would add a blank line
-		 * to every block whose source ends the way all of them do.
-		 */
-		if (lines[i + 1] == NULL && *line == '\0')
+		if (kind != AI_MARKUP_CODE && kind != AI_MARKUP_DIAGRAM)
 			continue;
-
-		/* Up to three spaces of indent, as CommonMark allows. */
-		while (*scan == ' ' && scan - line < 3)
-			scan++;
-
-		if (g_str_has_prefix(scan, "```") || g_str_has_prefix(scan, "~~~"))
+		code = ai_markup_block_dup_content(block);
+		if (code == NULL || *code == '\0')
 		{
-			if (current == NULL)
-			{
-				current = g_string_new(NULL);
-			}
-			else
-			{
-				g_ptr_array_add(blocks, g_string_free(
-					g_steal_pointer(&current), FALSE));
-			}
-
+			/* An empty fence that is closed is an empty block. */
+			if (!ai_markup_block_get_complete(block))
+				continue;
+			g_ptr_array_add(blocks, g_strdup(""));
 			continue;
 		}
-
-		if (current != NULL)
-		{
-			g_string_append(current, line);
-			g_string_append_c(current, '\n');
-		}
+		g_ptr_array_add(blocks, g_str_has_suffix(code, "\n")
+			? g_steal_pointer(&code) : g_strconcat(code, "\n", NULL));
 	}
-
-	/*
-	 * A fence that never closed is still the code somebody wants to
-	 * copy --- which is exactly the state a streaming answer is in
-	 * while it is still arriving.
-	 */
-	if (current != NULL && current->len > 0)
-		g_ptr_array_add(blocks, g_string_free(g_steal_pointer(&current), FALSE));
-
 	g_ptr_array_add(blocks, NULL);
 
 	return (gchar **)g_ptr_array_free(g_steal_pointer(&blocks), FALSE);
@@ -424,6 +391,11 @@ ai_gui_content_span_at(
 		if (out_tag != NULL)
 			*out_tag = tag;
 
+		/* A label can say anything; where it goes is what counts. */
+		if (tag == AI_STYLE_LINK &&
+		    ai_rendered_text_get_link_at(rendered, index) != NULL)
+			return g_strdup(ai_rendered_text_get_link_at(rendered, index));
+
 		return g_strndup(text + start, len);
 	}
 
@@ -473,4 +445,335 @@ ai_gui_content_get_images(GObject *object)
 	g_return_val_if_fail(G_IS_OBJECT(object), NULL);
 
 	return g_object_get_data(object, AI_GUI_CONTENT_IMAGE_KEY);
+}
+
+/* ================================================================
+ * What a tool call was about
+ * ================================================================ */
+
+gchar *
+ai_gui_content_split_location(
+	const gchar *reference,
+	guint       *out_line
+){
+	g_autofree gchar *path = NULL;
+	gchar *colon;
+	guint64 numbers[2] = { 0, 0 };
+	guint n = 0;
+
+	g_return_val_if_fail(reference != NULL, NULL);
+	if (out_line != NULL)
+		*out_line = 0;
+	path = g_strdup(reference);
+
+	colon = strstr(path, "#L");
+	if (colon != NULL && g_ascii_isdigit(colon[2]))
+	{
+		if (out_line != NULL)
+			*out_line = (guint)MIN(g_ascii_strtoull(colon + 2, NULL, 10), G_MAXINT);
+		*colon = '\0';
+		return g_steal_pointer(&path);
+	}
+	while (n < 2 && (colon = strrchr(path, ':')) != NULL && colon != path)
+	{
+		gchar *end = NULL;
+
+		if (!g_ascii_isdigit(colon[1]))
+			break;
+		numbers[n] = g_ascii_strtoull(colon + 1, &end, 10);
+		/* ":12-20" is a range; its first line is where to go. */
+		if (*end == '-' && g_ascii_isdigit(end[1]))
+			end += 1 + strspn(end + 1, "0123456789");
+		if (*end != '\0')
+			break;
+		*colon = '\0';
+		n++;
+	}
+	if (out_line != NULL && n > 0)
+		*out_line = (guint)MIN(numbers[n - 1], G_MAXINT);
+	return g_steal_pointer(&path);
+}
+
+void
+ai_gui_hit_free(AiGuiHit *self)
+{
+	if (self == NULL)
+		return;
+	g_free(self->path);
+	g_free(self->text);
+	g_free(self);
+}
+
+/* A word that could be a path: something before the colon, no sentence. */
+static gboolean
+looks_like_path(
+	const gchar *text,
+	gsize        len
+){
+	gboolean mark = FALSE;
+	gsize i;
+
+	if (len == 0 || len > 1024)
+		return FALSE;
+	for (i = 0; i < len; i++)
+	{
+		if ((guchar)text[i] < ' ' || text[i] == '<' || text[i] == '>' || text[i] == '"')
+			return FALSE;
+		if (text[i] == '/' || text[i] == '.')
+			mark = TRUE;
+		if (text[i] == ' ' && !mark)
+			return FALSE;
+	}
+	return mark;
+}
+
+GPtrArray *
+ai_gui_content_parse_hits(
+	const gchar *result,
+	guint        max,
+	guint       *out_more
+){
+	g_autoptr(GPtrArray) hits = NULL;
+	const gchar *line = result;
+	guint total = 0;
+	guint matched = 0;
+
+	if (out_more != NULL)
+		*out_more = 0;
+	if (result == NULL)
+		return NULL;
+	hits = g_ptr_array_new_with_free_func((GDestroyNotify)ai_gui_hit_free);
+
+	while (*line != '\0')
+	{
+		const gchar *end = strchr(line, '\n');
+		gsize len = end != NULL ? (gsize)(end - line) : strlen(line);
+		const gchar *colon;
+		AiGuiHit *hit = NULL;
+
+		while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' '))
+			len--;
+		if (len == 0)
+			goto next;
+		total++;
+
+		/* The first colon with digits after it ends the path. */
+		for (colon = memchr(line, ':', len); colon != NULL;
+		     colon = memchr(colon + 1, ':', len - (gsize)(colon + 1 - line)))
+		{
+			gsize at = (gsize)(colon - line) + 1;
+			gsize digits = at;
+
+			while (digits < len && g_ascii_isdigit(line[digits]))
+				digits++;
+			if (digits == at || digits - at > 9 ||
+			    (digits < len && line[digits] != ':' && line[digits] != '-'))
+				continue;
+			if (!looks_like_path(line, (gsize)(colon - line)))
+				break;
+			hit = g_new0(AiGuiHit, 1);
+			hit->path = g_strndup(line, (gsize)(colon - line));
+			hit->line = (guint)g_ascii_strtoull(line + at, NULL, 10);
+			if (digits + 1 < len)
+				hit->text = g_strndup(line + digits + 1, MIN(len - digits - 1, 400));
+			break;
+		}
+		if (hit == NULL && memchr(line, ':', len) == NULL && looks_like_path(line, len))
+		{
+			hit = g_new0(AiGuiHit, 1);
+			hit->path = g_strndup(line, len);
+		}
+		if (hit != NULL)
+		{
+			matched++;
+			if (hit->text != NULL)
+			{
+				gchar *valid = g_utf8_make_valid(g_strstrip(hit->text), -1);
+
+				g_free(hit->text);
+				hit->text = valid;
+			}
+			if (hits->len < max)
+				g_ptr_array_add(hits, hit);
+			else
+				ai_gui_hit_free(hit);
+		}
+next:
+		if (end == NULL)
+			break;
+		line = end + 1;
+	}
+
+	/* Three lines in four, or it is something else and a list of it would
+	 * hide the rest. */
+	if (matched == 0 || matched * 4 < total * 3)
+		return NULL;
+	if (out_more != NULL)
+		*out_more = total - hits->len;
+	return g_steal_pointer(&hits);
+}
+
+/* The old and the new text under the names the tools use. */
+static const gchar *
+input_text(
+	JsonObject  *input,
+	const gchar *const *names
+){
+	guint i;
+
+	for (i = 0; names[i] != NULL; i++)
+	{
+		JsonNode *node = json_object_get_member(input, names[i]);
+
+		if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+		    json_node_get_value_type(node) == G_TYPE_STRING)
+			return json_node_get_string(node);
+	}
+	return NULL;
+}
+
+static const gchar *const OLD_NAMES[] = { "old_string", "old_text", "oldText", "old_str", NULL };
+static const gchar *const NEW_NAMES[] = { "new_string", "new_text", "newText", "new_str", NULL };
+static const gchar *const WHOLE_NAMES[] = { "content", "contents", "file_text", "new_source", NULL };
+static const gchar *const PATCH_NAMES[] = { "patch", "diff", "unified_diff", "patch_text", NULL };
+
+AiDiff *
+ai_gui_content_call_diff(AiToolCall *call)
+{
+	AiToolUse *use;
+	JsonNode *root;
+	JsonNode *node;
+	JsonObject *input;
+	const gchar *path;
+	const gchar *before;
+	const gchar *after;
+	const gchar *text;
+
+	g_return_val_if_fail(AI_IS_TOOL_CALL(call), NULL);
+
+	use = ai_tool_call_get_tool_use(call);
+	root = use != NULL ? ai_tool_use_get_input(use) : NULL;
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+		return NULL;
+	input = json_node_get_object(root);
+	path = ai_tool_call_get_target(call);
+	if (path == NULL || *path == '\0')
+		path = "file";
+
+	text = input_text(input, PATCH_NAMES);
+	if (text != NULL)
+	{
+		AiDiff *diff = ai_diff_new_from_patch(text, -1, NULL);
+
+		if (diff != NULL && ai_diff_get_n_files(diff) > 0)
+			return diff;
+		g_clear_object(&diff);
+	}
+
+	before = input_text(input, OLD_NAMES);
+	after = input_text(input, NEW_NAMES);
+	if (before != NULL && after != NULL)
+		return ai_diff_new_from_texts(path, before, after, 3, FALSE);
+
+	/* Several replacements in one file: joined, each after the other,
+	 * with a line between that both sides have. */
+	node = json_object_get_member(input, "edits");
+	if (node != NULL && JSON_NODE_HOLDS_ARRAY(node))
+	{
+		g_autoptr(GString) old_all = g_string_new(NULL);
+		g_autoptr(GString) new_all = g_string_new(NULL);
+		JsonArray *edits = json_node_get_array(node);
+		guint i;
+
+		for (i = 0; i < json_array_get_length(edits); i++)
+		{
+			JsonNode *item = json_array_get_element(edits, i);
+
+			if (!JSON_NODE_HOLDS_OBJECT(item))
+				continue;
+			before = input_text(json_node_get_object(item), OLD_NAMES);
+			after = input_text(json_node_get_object(item), NEW_NAMES);
+			if (before == NULL || after == NULL)
+				continue;
+			if (old_all->len + new_all->len > 0)
+			{
+				g_string_append(old_all, "\n\xe2\x80\xa6\n");
+				g_string_append(new_all, "\n\xe2\x80\xa6\n");
+			}
+			g_string_append(old_all, before);
+			g_string_append(new_all, after);
+		}
+		if (old_all->len + new_all->len > 0)
+			return ai_diff_new_from_texts(path, old_all->str, new_all->str, 3, FALSE);
+	}
+
+	text = ai_tool_call_get_category(call) == AI_TOOL_CATEGORY_FILE_WRITE
+		? input_text(input, WHOLE_NAMES) : NULL;
+	return text != NULL ? ai_diff_new_from_texts(path, "", text, 3, FALSE) : NULL;
+}
+
+AiGuiLinkKind
+ai_gui_content_link_kind(const gchar *target)
+{
+	g_autofree gchar *scheme = NULL;
+	const gchar *p;
+
+	if (target == NULL || *target == '\0' || !g_utf8_validate(target, -1, NULL))
+		return AI_GUI_LINK_REFUSED;
+
+	/* Nothing that is not drawn, or that turns the line around: the
+	 * address is shown before it is opened and must be all there. */
+	for (p = target; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		if (g_unichar_iscntrl(c) || g_unichar_type(c) == G_UNICODE_FORMAT ||
+		    g_unichar_type(c) == G_UNICODE_LINE_SEPARATOR ||
+		    g_unichar_type(c) == G_UNICODE_PARAGRAPH_SEPARATOR)
+			return AI_GUI_LINK_REFUSED;
+	}
+	if (*target == '#')
+		return AI_GUI_LINK_ANCHOR;
+	scheme = g_uri_parse_scheme(target);
+	if (scheme == NULL || strlen(scheme) == 1)
+		return AI_GUI_LINK_FILE;
+	if (g_ascii_strcasecmp(scheme, "http") == 0 || g_ascii_strcasecmp(scheme, "https") == 0 ||
+	    g_ascii_strcasecmp(scheme, "mailto") == 0)
+		return AI_GUI_LINK_WEB;
+	if (g_ascii_strcasecmp(scheme, "file") == 0)
+	{
+		g_autofree gchar *path = ai_gui_content_link_path(target);
+
+		return path != NULL ? AI_GUI_LINK_FILE : AI_GUI_LINK_REFUSED;
+	}
+
+	/* "src/a.c:12" has no scheme a browser knows, but it has a place. */
+	p = strchr(target, ':');
+	if (p != NULL && g_ascii_isdigit(p[1]) && strchr(target, '/') == NULL && strchr(scheme, '.') != NULL)
+		return AI_GUI_LINK_FILE;
+	return AI_GUI_LINK_REFUSED;
+}
+
+gchar *
+ai_gui_content_link_path(const gchar *target)
+{
+	if (target == NULL || *target == '\0')
+		return NULL;
+	if (g_ascii_strncasecmp(target, "file:", 5) == 0)
+	{
+		g_autofree gchar *host = NULL;
+		gchar *path = g_filename_from_uri(target, &host, NULL);
+
+		if (host != NULL && *host != '\0' && g_ascii_strcasecmp(host, "localhost") != 0)
+			g_clear_pointer(&path, g_free);
+		return path;
+	}
+	if (strchr(target, '%') != NULL)
+	{
+		gchar *plain = g_uri_unescape_string(target, NULL);
+
+		if (plain != NULL)
+			return plain;
+	}
+	return g_strdup(target);
 }
