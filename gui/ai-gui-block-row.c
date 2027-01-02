@@ -1007,8 +1007,10 @@ ai_gui_block_row_css(void)
 	".ai-code-card { background-color: mix(@window_bg_color, @window_fg_color, 0.045);"
 	" border: 1px solid alpha(@window_fg_color, 0.09); border-radius: 12px; }\n"
 	".ai-code-bar { padding: 2px 4px 0 14px; min-height: 26px; }\n"
-	".ai-code-text { padding: 4px 14px 12px 14px; font-size: 0.92em; }\n"
-	".ai-output .ai-code-text, .ai-diff .ai-code-text { font-size: 0.88em; }\n"
+	/* Whole pixels: at 11.73px, which is 0.88 of GNOME's text, GTK draws
+	 * Fedora's monospace without the top row of its f and l. */
+	".ai-code-text { padding: 4px 14px 12px 14px; font-size: round(0.92em, 1px); }\n"
+	".ai-output .ai-code-text, .ai-diff .ai-code-text { font-size: round(0.88em, 1px); }\n"
 	".ai-diff .ai-code-text { padding-top: 8px; }\n"
 	".ai-diagram .ai-code-text { line-height: 0.94; }\n"
 	".ai-small-button { min-width: 24px; min-height: 24px; padding: 0 4px; color: alpha(@window_fg_color, 0.65); }\n"
@@ -1028,8 +1030,8 @@ ai_gui_block_row_css(void)
 	".ai-tool-call { background: none; padding: 0; }\n"
 	".ai-tool-name { font-weight: bold; font-size: 0.92em; }\n"
 	".ai-command { background-color: mix(@window_bg_color, @window_fg_color, 0.045); border-radius: 8px;"
-	" padding: 6px 12px; font-size: 0.92em; }\n"
-	".ai-target { font-family: monospace; font-size: 0.9em; font-weight: normal; padding: 0 6px; min-height: 22px;"
+	" padding: 6px 12px; font-size: round(0.92em, 1px); }\n"
+	".ai-target { font-family: monospace; font-size: round(0.9em, 1px); font-weight: normal; padding: 0 6px; min-height: 22px;"
 	" color: @accent_color; }\n"
 	".ai-more { font-size: 0.85em; font-weight: normal; padding: 0 8px; min-height: 22px; color: alpha(@window_fg_color, 0.7); }\n"
 	".ai-added { color: @success_color; font-size: 0.88em; font-feature-settings: \"tnum\"; }\n"

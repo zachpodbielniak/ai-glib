@@ -21,6 +21,9 @@ Gaps 1, 18, 36--39, 41, 43, 44, 46, 47, 49, 50, 56 and 63. What it does is in [[
 | =gui/ai-gui-session.c= | the weak =ai_gui_html_watch_servers()= between =ai_mcp_tools_new()= and =_start_async()= |
 | =config.mk= | =HAVE_WEBKIT=, optional |
 | =Makefile= | two model sources, two test rules, =gui-conversation= |
+| =gui/ai-gui-panel-context.c= | =compact undo= and =compact WHAT TO KEEP= reach the panel; it knew only the bare word, and the rest was lost |
+| =gui/ai-gui-panel-scripts.c= | a project file read after the session went is dropped |
+| =tests/test-ai-gui-panels.c= | a panel that is not made of the kit is opened and closed, and its acts are not looked for |
 
 * Still to be called by others
 - guishell, preferences: =ai_gui_composer_set_prefer_steer()= (Enter during a turn steers), =ai_gui_voice_set_devices()=, and =AiConversation:suggest-prompts=. Until then Enter queues, devices last for one run, and nothing is suggested. Suggestions cost a model call for each turn, so they stay off by default.
@@ -35,6 +38,8 @@ Gaps 1, 18, 36--39, 41, 43, 44, 46, 47, 49, 50, 56 and 63. What it does is in [[
 - "Put files back" opens the checkpoints; it does not choose the one of that turn.
 - Not tried with a real microphone, a real portal, a real MCP App or a real agent: all of these are stand-ins in the tests.
 
+- A file named in prose is a link only where the library tags it, which it does for what you type after =@= and for tool targets. In an answer "src/core/ai-quota.h" is plain text.
+
 * Changelog
 - ai-gui: the conversation is new. Markdown as widgets, tool cards with diffs and live output, a cursor for the keyboard, a toolbar and menu on each row, times and durations, and marks beside the scroll bar.
 - ai-gui: requests, questions, forms and plans are cards above the message box, for every session and agent. The approval dialog is gone.
@@ -45,6 +50,8 @@ Gaps 1, 18, 36--39, 41, 43, 44, 46, 47, 49, 50, 56 and 63. What it does is in [[
 - *Model text is never markup.* No =gtk_label_set_markup()= on anything from a model, a tool or a server; =/ai-gui/conversation/hostile= looks for it.
 - *A line that may be long goes through =ai_gui_fold()=* before it is in a label. Pango takes the square of a line's length: a 160 KB line stopped the window for minutes.
 - *A request is answered from =AiGuiWaiting= only*, which holds the 400 ms guard and refuses a request whose asker is gone. No card has a default button.
+- *The rule a card shows is the rule that is kept*: =ai_gui_stored_rule()= makes it from the request and gives it only when the option's label says the same. An engine's own lasting option is shown as the engine's words. Changing the wording in =ai-interaction-desk.c= means changing it there; =/ai-gui/conversation/lasting= fails otherwise.
+- *Code text has a whole pixel size*: =round(0.88em, 1px)=. At 11.73px GTK draws Noto Sans Mono without the top of its f and l.
 - *Nothing a command has in it is hidden.* Output may lose escape sequences; a command has every invisible character spelled out.
 - *A page gets its network only from =ai_gui_html_without_network()= and a yes.* =/ai-gui/conversation/page= has a server that counts what reaches it.
 - *Nothing the desktop or the person made is deleted*, a screenshot included.

@@ -345,9 +345,8 @@ permission(const gchar *command)
 	ai_interaction_set_text_internal(ask, AI_INTERACTION_TEXT_CWD, "/srv/project");
 	ai_interaction_set_text_internal(ask, AI_INTERACTION_TEXT_DETAIL, "It wants to reach the network: example.org");
 	ai_interaction_add_option_internal(ask, AI_INTERACTION_CHOICE_ALLOW_ONCE, "Allow once", NULL);
-	ai_interaction_add_option_internal(ask, AI_INTERACTION_CHOICE_ALLOW_ALWAYS, "Always allow \"make install\" in this project", NULL);
-	ai_interaction_add_option_internal(ask, AI_INTERACTION_CHOICE_DENY, "Refuse", NULL);
-	ai_interaction_add_option_internal(ask, AI_INTERACTION_CHOICE_DENY_FEEDBACK, "Refuse, with a reason", NULL);
+	ai_interaction_add_option_internal(ask, AI_INTERACTION_CHOICE_DENY, "Deny", NULL);
+	ai_interaction_add_option_internal(ask, AI_INTERACTION_CHOICE_DENY_FEEDBACK, "Deny and say why", NULL);
 	return ask;
 }
 
@@ -713,6 +712,180 @@ test_guard(Fixture *f, gconstpointer data)
 	g_assert_false(label_has(f->window, "rm -rf docs"));
 }
 
+/* The buttons of the card, from the left. */
+static void
+buttons_of(GtkWidget *widget, GPtrArray *into)
+{
+	GtkWidget *child;
+
+	if (GTK_IS_BUTTON(widget) && gtk_widget_has_css_class(widget, "ai-answer"))
+		g_ptr_array_add(into, widget);
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		buttons_of(child, into);
+}
+
+typedef struct
+{
+	Fixture *f;
+	guint    step;
+	guint    ticks;      /* since the card of this step was seen */
+} Person;
+
+/*
+ * Reads and presses, from a timer: a tool of this program waits for its
+ * answer in a loop of its own, so nothing after the sending runs until then.
+ */
+static gboolean
+on_person(gpointer user_data)
+{
+	Person *person = user_data;
+	Fixture *f = person->f;
+	GtkWidget *dock = ai_gui_composer_get_dock(f->composer);
+	AiInteraction *ask = ai_gui_interaction_dock_get_current(AI_GUI_INTERACTION_DOCK(dock));
+	g_autoptr(GPtrArray) buttons = g_ptr_array_new();
+	guint i;
+
+	if (ask == NULL)
+	{
+		person->ticks = 0;
+		return G_SOURCE_CONTINUE;
+	}
+	if (++person->ticks < 12)        /* past the guard */
+		return G_SOURCE_CONTINUE;
+	person->ticks = 0;
+	if (person->step++ == 0)
+	{
+		/* shown: the rule whole, and short words on every button */
+		g_assert_cmpstr(ai_interaction_get_command(ask), ==, "echo hello");
+		g_assert_true(label_has(dock, "and no other"));
+		buttons_of(dock, buttons);
+		g_assert_cmpuint(buttons->len, >=, 5);
+		g_assert_true(says(g_ptr_array_index(buttons, 0), "Deny"));
+		for (i = 0; i < buttons->len; i++)
+		{
+			PangoContext *context = gtk_widget_get_pango_context(gtk_button_get_child(g_ptr_array_index(buttons, i)));
+
+			/* none of them stands out */
+			g_assert_cmpint(pango_font_description_get_weight(pango_context_get_font_description(context)), ==, PANGO_WEIGHT_NORMAL);
+			g_assert_false(gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "suggested-action"));
+		}
+		g_assert_null(gtk_window_get_default_widget(GTK_WINDOW(f->window)));
+		picture(f->window, "lasting");
+		press(dock, "Always in this project");
+		return G_SOURCE_CONTINUE;
+	}
+
+	/* the same again was not asked about; what only begins with it is, and
+	 * it cannot be allowed for good */
+	g_assert_cmpstr(ai_interaction_get_command(ask), ==, "echo hello && rm -rf /srv/none");
+	g_assert_null(button(dock, "Always in this project"));
+	g_assert_null(button(dock, "For this session"));
+	press(dock, "Deny");
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * From a model's call to the file the approvals are in: what the card shows,
+ * what the option says and what is kept are one thing, and it covers that
+ * command and no longer one.
+ */
+static void
+test_lasting(Fixture *f, gconstpointer data)
+{
+	AiApprovalStore *store = ai_gui_hub_get_approvals(f->hub);
+	AiConversation *conversation = ai_gui_session_get_conversation(f->session);
+	GtkWidget *dock = ai_gui_composer_get_dock(f->composer);
+	g_autoptr(AiInteraction) theirs = permission("make install");
+	Person person = { f, 0, 0 };
+	GList *rules;
+	guint i;
+
+	g_timeout_add(50, on_person, &person);
+
+	ai_conversation_set_local_tools(conversation, TRUE);
+	g_assert_true(ai_gui_session_set_access_mode(f->session, AI_PERMISSION_MODE_SUPERVISED, NULL));
+	ai_mock_provider_push_tool_use(f->mock, "bash", "{\"command\":\"echo hello\"}");
+	ai_mock_provider_push_text(f->mock, "said hello");
+	ai_gui_composer_set_text(f->composer, "say hello");
+	ai_gui_composer_send(f->composer, FALSE);
+	UNTIL(label_has(GTK_WIDGET(f->chat), "said hello"));
+
+	/* kept: that */
+	for (i = 0, rules = NULL; i < 50 && rules == NULL; i++)
+	{
+		spin(40);
+		rules = ai_approval_store_list(store, NULL, NULL);
+	}
+	g_assert_cmpuint(g_list_length(rules), ==, 1);
+	g_assert_cmpint(ai_approval_rule_get_kind(rules->data), ==, AI_APPROVAL_RULE_COMMAND);
+	g_assert_cmpstr(ai_approval_rule_get_value(rules->data), ==, "echo hello");
+	g_list_free_full(rules, g_object_unref);
+
+	/* covers: that, and not what begins with it */
+	ai_mock_provider_push_tool_use(f->mock, "bash", "{\"command\":\"echo hello\"}");
+	ai_mock_provider_push_tool_use(f->mock, "bash", "{\"command\":\"echo hello && rm -rf /srv/none\"}");
+	ai_mock_provider_push_text(f->mock, "done twice");
+	ai_gui_composer_set_text(f->composer, "again");
+	ai_gui_composer_send(f->composer, FALSE);
+	UNTIL(label_has(GTK_WIDGET(f->chat), "done twice"));
+	g_assert_cmpuint(person.step, ==, 2);
+
+	/* an engine's own answer: its words, and that it is the one to keep it */
+	ai_interaction_add_option_internal(theirs, AI_INTERACTION_CHOICE_ALLOW_ALWAYS, "Always allow make:*", NULL);
+	g_assert_null(ai_gui_stored_rule(theirs, 3));
+	g_assert_true(ai_interactive_offer(AI_INTERACTIVE(conversation), theirs));
+	UNTIL(button(dock, "Always allow make:*") != NULL);
+	g_assert_true(label_has(dock, "is the answer claude-code offers"));
+	picture(f->window, "lasting-engine");
+}
+
+/*
+ * Code is drawn at whole pixels, whatever the size of the text around it:
+ * at 11.73px (0.88 of GNOME's 11pt) GTK leaves out the top row of Noto Sans
+ * Mono's f and l, and a fraction is what every size in em gives.
+ */
+static void
+test_code_size(Fixture *f, gconstpointer data)
+{
+	static const gchar *const CLASSES[][2] = {
+		{ "ai-output", "ai-code-text" }, { "ai-diff", "ai-code-text" }, { "ai-card", "ai-code-text" },
+		{ "ai-card", "ai-command" }, { "ai-card", "ai-target" }, { "ai-card", "ai-ask-target" }
+	};
+	static const gint POINTS[] = { 9, 10, 11, 12, 13, 15 };
+	guint i;
+	guint p;
+
+	for (p = 0; p < G_N_ELEMENTS(POINTS); p++)
+	{
+		g_autoptr(GtkCssProvider) provider = gtk_css_provider_new();
+		g_autofree gchar *css = g_strdup_printf("window { font-size: %dpt; }", POINTS[p]);
+
+		gtk_css_provider_load_from_string(provider, css);
+		gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(provider),
+			GTK_STYLE_PROVIDER_PRIORITY_USER);
+		for (i = 0; i < G_N_ELEMENTS(CLASSES); i++)
+		{
+			GtkWidget *window = gtk_window_new();
+			GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+			GtkWidget *label = ai_gui_text_label_new(TRUE);
+			gdouble size;
+
+			gtk_widget_add_css_class(box, CLASSES[i][0]);
+			gtk_widget_add_css_class(label, CLASSES[i][1]);
+			gtk_box_append(GTK_BOX(box), label);
+			gtk_window_set_child(GTK_WINDOW(window), box);
+			gtk_window_present(GTK_WINDOW(window));
+			spin(40);
+			size = pango_font_description_get_size(pango_context_get_font_description(
+				gtk_widget_get_pango_context(label))) / (gdouble)PANGO_SCALE;
+			g_test_message("%s at %dpt: %.3f", CLASSES[i][1], POINTS[p], size);
+			g_assert_cmpfloat_with_epsilon(size, (gdouble)(gint)(size + 0.5), 0.01);
+			gtk_window_destroy(GTK_WINDOW(window));
+		}
+		gtk_style_context_remove_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(provider));
+	}
+}
+
 static void
 test_questions(Fixture *f, gconstpointer data)
 {
@@ -894,15 +1067,13 @@ test_compact_and_again(Fixture *f, gconstpointer data)
 	ai_gui_composer_set_text(f->composer, "");
 
 	ai_mock_provider_push_text(f->mock, "A summary of what was said so far, long enough to be one.");
-	ai_actions_run(actions, "compact");
-	spin(600);
+	ai_conversation_compact_async(conversation, NULL, NULL, NULL, NULL);
 	UNTIL(label_has(GTK_WIDGET(f->chat), "Conversation compacted"));
 	g_assert_true(ai_conversation_can_undo_compaction(conversation));
 	picture(f->window, "compacted");
 	press(GTK_WIDGET(f->chat), "Undo");
-	spin(150);
-	g_assert_false(ai_conversation_can_undo_compaction(conversation));
-	g_assert_null(button(GTK_WIDGET(f->chat), "Undo"));
+	UNTIL(!ai_conversation_can_undo_compaction(conversation));
+	UNTIL(button(GTK_WIDGET(f->chat), "Undo") == NULL);
 }
 
 /* A session of its own after the first turn, with that turn and no more. */
@@ -1505,6 +1676,8 @@ main(int argc, char **argv)
 		TEST("five-thousand", test_five_thousand);
 		TEST("cursor", test_cursor);
 		TEST("guard", test_guard);
+		TEST("lasting", test_lasting);
+		TEST("code-size", test_code_size);
 		TEST("questions", test_questions);
 		TEST("queue", test_queue);
 		TEST("send", test_send);

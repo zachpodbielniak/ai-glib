@@ -314,7 +314,16 @@ side_key(
 	return TRUE;
 }
 
+/* Another conversation is in front: a side question is a branch of the one
+ * it was asked in, and stays that. */
+static void
+side_set_session(
+	GtkWidget    *panel,
+	AiGuiSession *session
+){
+}
+
 const AiGuiPanelClass ai_gui_panel_side = {
 	"side", "Side question", "chat-message-new-symbolic", "side-question", TRUE,
-	side_create, NULL, side_key
+	side_create, side_set_session, side_key
 };

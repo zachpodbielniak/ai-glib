@@ -91,4 +91,23 @@ ai_gui_waiting_may_answer(
 	gint64         now_us
 );
 
+/**
+ * ai_gui_stored_rule:
+ * @interaction: a request for permission
+ * @option: one of its options
+ *
+ * What ai-glib would remember if this option were chosen.  The rule is made
+ * from the request the way the library makes it, and it is given only if the
+ * option says the very same: a rule that is shown is the rule that is kept.
+ *
+ * Returns: (transfer full) (nullable): the rule; %NULL for an answer that
+ *   does not last, and for a lasting one of the engine's own, which the
+ *   engine remembers and nobody here can describe
+ */
+AiApprovalRule *
+ai_gui_stored_rule(
+	AiInteraction *interaction,
+	guint          option
+);
+
 G_END_DECLS
