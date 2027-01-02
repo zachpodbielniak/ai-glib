@@ -102,6 +102,7 @@ For programs that link the library.  Nothing else a turn does changes until you 
 - An empty =config.yaml=, or one of comments only, is an empty configuration and no longer an error; a file that is not used because of a mistake in it is named on stderr, with the key and why.
 
 ** Fixed
+- =make uninstall= removes =ai=, =ai-tui=, =ai-call= and =ai-voiceprint-server=, which it left behind, and nothing that =make install= did not put there.
 - =AiConversation= shows the results of local tools; it never did.
 - An agent that inherited the conversation's provider shared the object, so the conversation's words turned up in the agent's output.
 - =agent_wait= dropped an agent that was still queued, before it ran.

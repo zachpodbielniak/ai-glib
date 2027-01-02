@@ -761,11 +761,19 @@ $(OUTDIR)/tests/test-thread-cli: $(BIN_BINARIES)
 test-parallel: check-headers check-http-constructors check-docs $(TEST_BINARIES) $(BIN_BINARIES)
 	@build-aux/run-tests.bash $(TEST_BINARIES)
 	@$(MAKE) --no-print-directory test-gir-clean
+	@$(MAKE) --no-print-directory check-install
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
 
 # The links, names, commands and environment variables in the documents,
 # against the tree and the --help of what was built.
+# `make install` and `make uninstall` in a temporary directory.  After the
+# tests, never beside them: install depends on all, which may relink the
+# library they have loaded.
+.PHONY: check-install
+check-install:
+	@tests/check-install.bash
+
 .PHONY: check-docs
 check-docs: $(BIN_BINARIES)
 	@tests/check-docs.bash --self-test $(OUTDIR)/bin
@@ -786,6 +794,7 @@ test: check-headers check-http-constructors check-docs $(TEST_BINARIES) $(BIN_BI
 		env -u CLAUDE_CONFIG_DIR -u G_MESSAGES_DEBUG $$test || exit 1; \
 	done
 	@$(MAKE) --no-print-directory test-gir-clean
+	@$(MAKE) --no-print-directory check-install
 	@$(MAKE) --no-print-directory test-version
 	@echo "All tests passed!"
 
@@ -1007,19 +1016,26 @@ endif
 	install -m 644 $(PROJECT_NAME)-1.0.pc $(DESTDIR)$(PKGCONFIGDIR)/
 	@echo "Installation complete!"
 
+# Only what `install` put there.  The directories are shared: a distribution
+# keeps its config.yaml in share/ai-glib and anybody may add a theme, so a
+# directory goes only once it is empty.  Every program this tree can build is
+# named, whether or not this machine could build it.
+#
+INSTALLED_PROGRAMS = $(notdir $(basename $(wildcard $(BINDIR)/*.c))) ai-gui
+
 .PHONY: uninstall
 uninstall:
 	@echo "Uninstalling from $(PREFIX)..."
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/bin/,$(INSTALLED_PROGRAMS))
 	rm -f $(DESTDIR)$(LIBDIR)/$(LIB_NAME).so*
 	rm -f $(DESTDIR)$(LIBDIR)/$(LIB_NAME).a
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/$(PROJECT_NAME)-1.0
 	rm -f $(DESTDIR)$(PKGCONFIGDIR)/$(PROJECT_NAME)-1.0.pc
-	rm -f $(DESTDIR)$(PREFIX)/bin/ai-gui
-	rm -f $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/prices.yaml
-	-rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME) 2>/dev/null || true
-	rm -rf $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes/,$(notdir $(wildcard $(DATADIR)/themes/*.yaml)))
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/,prices.yaml models.yaml)
+	@rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME)/themes 2>/dev/null || true
+	@rmdir $(DESTDIR)$(PREFIX)/share/$(PROJECT_NAME) 2>/dev/null || true
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/org.copyleft.AiGlib.Gui.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/ai-glib/models.yaml
 	rm -f $(DESTDIR)$(LIBDIR)/girepository-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).typelib
 	rm -f $(DESTDIR)$(PREFIX)/share/gir-1.0/$(GIR_NAMESPACE)-$(GIR_VERSION).gir
 	@echo "Uninstallation complete!"
