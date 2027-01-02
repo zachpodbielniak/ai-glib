@@ -45,6 +45,15 @@ class Agent(object):
         self.command: str = os.path.join(self.directory, 'agent.bash')
         shutil.copy(os.path.join(root, 'tests', 'fixtures', 'fake-acp-agent.bash'), self.command)
         os.chmod(self.command, 0o755)
+        # the same program signs in when it is told to, as ACP has it
+        player: str = self.command
+        self.command = os.path.join(self.directory, 'ferry-agent')
+        self.signed: str = os.path.join(self.directory, 'signed-in')
+        with open(self.command, 'w', encoding='utf-8') as stream:
+            stream.write('#!/bin/bash\nif [[ "$1" == "--login" ]]\nthen\n'
+                         f'\techo "Welcome back, Ada."\n\techo "$LOGIN_MODE" > {self.signed!r}\n\texit 0\nfi\n'
+                         f'exec {player!r} "$@"\n')
+        os.chmod(self.command, 0o755)
 
     def script(self, lines: list[str]) -> None:
         log: str = os.path.join(self.directory, 'requests.log')
@@ -173,6 +182,38 @@ def main() -> int:
     gui.run('clear-draft')
     gui.run('stop')
     time.sleep(0.6)
+
+    # signed out: the agent's own way in, named first and run on a yes
+    agent.script([
+        'read', 'send {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":['
+        '{"id":"tty","name":"Sign in to Ferry","description":"Asks who you are.","type":"terminal","args":["--login"],'
+        '"env":{"LOGIN_MODE":"here"}}]}}',
+        'read', 'send {"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}', 'eof'])
+    gui.type('who am I')
+    gui.keys('RET')
+    # the queue was held back above; the button lets it go once the turn ended
+    gui.wait(lambda: gui.click('Send what is queued'), 8.0, 'the end of the slow turn')
+    gui.wait(lambda: gui.click('How to sign in'), 10.0, 'the way to sign in')
+    offered: dict = agent.requests()[0]['params']['clientCapabilities']
+    check(gui, 'the agent is told of the terminal', offered.get('auth') == {'terminal': True})
+    time.sleep(0.5)
+    gui.screenshot(os.path.join(shots, 'sign-in.png'))
+    check(gui, 'nothing is run before the yes', not os.path.exists(agent.signed))
+    if gui.click('Run it here'):
+        gui.wait(lambda: os.path.exists(agent.signed), 8.0, 'the sign-in')
+        time.sleep(0.8)
+        with open(agent.signed, encoding='utf-8') as stream:
+            check(gui, 'it has what the agent asked for', stream.read().strip() == 'here')
+        gui.screenshot(os.path.join(shots, 'signed-in.png'))
+        agent.script(HELLO + [TEXT % '"You are Ada."', DONE])
+        check(gui, 'the turn can be sent again from there', gui.click('Send the last message again'))
+        gui.wait(lambda: 'who am I' in agent.prompt(), 8.0, 'the turn again')
+        time.sleep(0.5)
+        gui.run('toggle-panel')
+    else:
+        # built without VTE: the command is there to copy
+        check(gui, 'the command can be copied', gui.click('Copy it'))
+    time.sleep(0.4)
 
     # the pointer: a block's toolbar, and the message box again
     hand: Hand = Hand(gui)

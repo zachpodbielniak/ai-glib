@@ -1489,10 +1489,20 @@ terminal is in `tui/`: `ai-tui-core-*` and the pages. `docs/tui.org`, `docs/tui-
   `/ai-gui/conversation/hostile`.
 - **A command hides nothing**: every invisible character is spelled out.
   `/ai-gui/conversation/hidden`.
+- **Discarding goes through `ai_git_changes_discard()`**, which keeps a checkpoint first
+  and refuses what it cannot keep. `/vcs/changes/discard`, `discard-too-large`.
+- **A sign-in that is a program runs after a yes to its whole command**, and is the program
+  that is configured with the agent's words after it (`ai_acp_client_get_terminal_login()`).
+- **The registry of agents is somebody else's file**: fetched on a button, its command
+  shown whole, and that command kept word by word (`ai_acp_presets_keep()`). Nothing is
+  installed. `/ai-gui/conversation/registry`.
 - **A link, a panel or a file makes a draft.** Nothing from outside sends or chooses a
   mode. `/ai-gui/uri/*`. Full access is chosen, never reached by pressing a key again.
 - **A page has no network** without a yes (`ai_gui_html_without_network()`).
   `/ai-gui/conversation/page`, `page-walls`.
+- **The code of an answer is drawn by its block** (`ai_view_text_block_render_part()`),
+  which has the language server's colours; servers have threads of their own, two at most.
+  `/ai-glib/lsp/silent`, `/ai-gui/conversation/colours`.
 - **A document is written against what was read** (`ai_gui_document_write()`): a digest
   decides, a link is not followed, a file outside is refused. `/gui/panel-model/document`.
 - **An attachment is a content block, never a bare `AiImage`**, and an image is known by

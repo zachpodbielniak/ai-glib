@@ -289,7 +289,8 @@ Everything else =src/=, =bin/= and =gui/= read. =tests/check-docs.bash= fails wh
 | =AI_TUI_NOTIFY= | How ai-tui tells you: =desktop=, =bell=, =osc9=, =osc777= or =none= |
 | =AI_TUI_MICROPHONE=, =AI_TUI_SPEAKER= | GStreamer descriptions for ai-tui's dictation and read-aloud |
 | =AI_GUI_HEADLESS=, =AI_GUI_SMOKE= | Tests only, both set to 1: ai-gui answers questions about its window on the session bus. =tools/ai-gui-headless.sh= sets the first, for a bus of its own |
-| =AI_LSP= | Semantic colours in code: =auto=, or =LANGUAGE=SERVER= pairs with commas between; unset and =off= are off, and ai-tui sets =auto= |
+| =AI_LSP= | Semantic colours in code: =auto=, or =LANGUAGE=SERVER= pairs with commas between; unset and =off= are off, and ai-tui and ai-gui set =auto= |
+| =AI_ACP_REGISTRY= | The list of ACP agents to ask for in place of the public one |
 | =AI_LOOP_DISABLE= | No loop, goal or schedule runs |
 | =AI_GLIB_PRICES= | The price file to read in place of the shipped one; yours in =prices.yaml= still goes over it. See [[file:store.org][The store]] |
 | =AI_GLIB_WIRE_LOG= | A directory: every client is recorded there, redacted; see [[file:tracing.org][tracing]] |

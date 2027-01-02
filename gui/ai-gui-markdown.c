@@ -497,7 +497,9 @@ code_card_fill(
 		for (i = folds != NULL ? folds->len : 0; i > 0; i--)
 			pango_attr_list_update(attributes, (gint)g_array_index(folds, guint, i - 1), 0, 1);
 	}
-	gtk_label_set_text(GTK_LABEL(label), folded);
+	/* Only other colours: what is marked in it stays marked. */
+	if (strcmp(gtk_label_get_text(GTK_LABEL(label)), folded) != 0)
+		gtk_label_set_text(GTK_LABEL(label), folded);
 	gtk_label_set_attributes(GTK_LABEL(label), attributes);
 }
 
@@ -596,6 +598,8 @@ struct _AiGuiMarkdown
 	AiMarkupDoc *doc;
 	gchar       *directory;
 	gchar       *needle;
+	AiViewTextBlock *block;     /* who knows the colours of the code */
+	guint        coloured;      /* which of its colours are drawn */
 	gboolean     all;
 	guint        selection_id;
 };
@@ -1189,7 +1193,9 @@ part_fill(
 		case PART_CODE:
 		case PART_DIAGRAM:
 		{
-			g_autoptr(AiRenderedText) rendered = ai_markup_doc_render_block(self->doc, part->first, 0);
+			g_autoptr(AiRenderedText) rendered = self->block != NULL
+				? ai_view_text_block_render_part(self->block, self->doc, part->first)
+				: ai_markup_doc_render_block(self->doc, part->first, 0);
 			g_autofree gchar *code = ai_markup_block_dup_content(block);
 			const gchar *language = ai_markup_block_get_language(block);
 			GtkWidget *name = g_object_get_data(G_OBJECT(part->inner), "ai-name");
@@ -1413,6 +1419,39 @@ ai_gui_markdown_set_text(
 }
 
 void
+ai_gui_markdown_set_block(
+	AiGuiMarkdown   *self,
+	AiViewTextBlock *block
+){
+	guint coloured = 0;
+	gboolean other;
+	guint i;
+
+	g_return_if_fail(AI_GUI_IS_MARKDOWN(self));
+	g_return_if_fail(block == NULL || AI_IS_VIEW_TEXT_BLOCK(block));
+
+	/* One that is complete is asked about once, one that has colours is
+	 * drawn with them: only the code again, and nothing that was marked
+	 * in the prose is lost. */
+	if (block != NULL && ai_view_block_get_complete(AI_VIEW_BLOCK(block)))
+		coloured = 1 + ai_view_text_block_get_colours(block);
+	other = g_set_object(&self->block, block);
+	if ((!other && coloured == self->coloured) || block == NULL || self->doc == NULL)
+	{
+		self->coloured = coloured;
+		return;
+	}
+	self->coloured = coloured;
+	for (i = 0; i < self->parts->len; i++)
+	{
+		Part *part = g_ptr_array_index(self->parts, i);
+
+		if (part->kind == PART_CODE)
+			part_fill(self, part);
+	}
+}
+
+void
 ai_gui_markdown_set_directory(
 	AiGuiMarkdown *self,
 	const gchar   *directory
@@ -1570,6 +1609,7 @@ ai_gui_markdown_dispose(GObject *object)
 	g_clear_pointer(&self->box, gtk_widget_unparent);
 	g_clear_pointer(&self->parts, g_ptr_array_unref);
 	g_clear_pointer(&self->doc, ai_markup_doc_unref);
+	g_clear_object(&self->block);
 	g_clear_pointer(&self->directory, g_free);
 	g_clear_pointer(&self->needle, g_free);
 	G_OBJECT_CLASS(ai_gui_markdown_parent_class)->dispose(object);

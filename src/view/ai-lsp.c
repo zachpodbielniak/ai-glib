@@ -59,45 +59,58 @@ server_for(const gchar *language)
 	return NULL;
 }
 
-const gchar *
-ai_lsp_command_for_language(const gchar *language)
+/* What AI_LSP says: a program to look for, or one somebody named. */
+static const gchar *
+configured_program(const gchar *language, gboolean *out_look)
 {
 	const gchar *env = g_getenv("AI_LSP");
 	const Server *server;
-	gchar **parts = NULL;
+	g_auto(GStrv) parts = NULL;
 	guint i;
-	const gchar *found = NULL;
 
-	if (env == NULL || env[0] == '\0' || g_ascii_strcasecmp(env, "off") == 0 || g_strcmp0(env, "0") == 0)
+	*out_look = FALSE;
+	if (language == NULL || env == NULL || env[0] == '\0' || g_ascii_strcasecmp(env, "off") == 0 || g_strcmp0(env, "0") == 0)
 		return NULL;
 	server = server_for(language);
-	if (g_ascii_strcasecmp(env, "auto") != 0)
+	if (g_ascii_strcasecmp(env, "auto") == 0)
 	{
-		parts = g_strsplit(env, ",", -1);
-		for (i = 0; parts[i] != NULL; i++)
-		{
-			gchar *eq = strchr(parts[i], '=');
-
-			if (eq == NULL)
-				continue;
-			*eq = '\0';
-			if (name_in(server != NULL ? server->languages : language, parts[i]) ||
-			    g_strcmp0(parts[i], language) == 0)
-			{
-				found = g_intern_string(eq + 1);
-				break;
-			}
-		}
-		g_strfreev(parts);
-		return found;
+		*out_look = TRUE;
+		return server != NULL ? server->program : NULL;
 	}
-	if (server == NULL)
-		return NULL;
+	parts = g_strsplit(env, ",", -1);
+	for (i = 0; parts[i] != NULL; i++)
 	{
-		g_autofree gchar *path = g_find_program_in_path(server->program);
+		gchar *eq = strchr(parts[i], '=');
 
-		return path != NULL ? server->program : NULL;
+		if (eq == NULL)
+			continue;
+		*eq = '\0';
+		if (name_in(server != NULL ? server->languages : language, parts[i]) ||
+		    g_strcmp0(parts[i], language) == 0)
+			return g_intern_string(eq + 1);
 	}
+	return NULL;
+}
+
+gboolean
+ai_lsp_language_is_configured(const gchar *language)
+{
+	gboolean look;
+
+	return configured_program(language, &look) != NULL;
+}
+
+const gchar *
+ai_lsp_command_for_language(const gchar *language)
+{
+	gboolean look;
+	const gchar *program = configured_program(language, &look);
+	g_autofree gchar *path = NULL;
+
+	if (program == NULL || !look)
+		return program;
+	path = g_find_program_in_path(program);
+	return path != NULL ? program : NULL;
 }
 
 static void

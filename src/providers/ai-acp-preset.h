@@ -152,7 +152,10 @@ gboolean
 ai_acp_presets_unregister(const gchar *id);
 
 gboolean
-ai_acp_presets_save(
+ai_acp_presets_load_kept(GError **error);
+
+gboolean
+ai_acp_presets_keep(
 	AiAcpPreset  *preset,
 	GError      **error
 );

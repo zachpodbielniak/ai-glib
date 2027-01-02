@@ -704,6 +704,7 @@ ai_gui_block_row_refresh(AiGuiBlockRow *self)
 				gtk_box_append(GTK_BOX(self->content), self->prose);
 			}
 			prose_fill(self, self->prose, ai_view_text_block_get_text(AI_VIEW_TEXT_BLOCK(self->block)));
+			ai_gui_markdown_set_block(AI_GUI_MARKDOWN(self->prose), AI_VIEW_TEXT_BLOCK(self->block));
 			gtk_widget_set_visible(self->prose, TRUE);
 			break;
 		case FACE_THINKING:
@@ -779,6 +780,9 @@ ai_gui_block_row_set_block(
 		g_clear_signal_handler(&self->changed_id, self->block);
 	g_clear_object(&self->block);
 	self->bubble_whole = FALSE;
+	/* The last one to hold an answer ends a server that works on it. */
+	if (self->prose != NULL)
+		ai_gui_markdown_set_block(AI_GUI_MARKDOWN(self->prose), NULL);
 	if (block == NULL)
 	{
 		/* Let go of it, and keep the widgets as they are: the next block

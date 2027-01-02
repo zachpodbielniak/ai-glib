@@ -7,7 +7,8 @@
  * This file is part of ai-glib.
  *
  * Arguments: "run COMMAND" puts COMMAND on the prompt and does not press
- * Enter; "in DIRECTORY" starts there.
+ * Enter; "in DIRECTORY" starts there.  ai_gui_terminal_run() runs one
+ * program in place of the shell, for an agent's sign-in.
  *
  * VTE for GTK 4 is optional.  Without it the panel says which package is
  * missing.
@@ -32,9 +33,29 @@ typedef struct
 	GPid        pid;
 	gchar      *typed;       /* to put on the prompt */
 	gchar      *directory;
+	gchar     **program;     /* in place of a shell, or NULL */
+	gchar     **variables;
 	gboolean    started;
 	gboolean    over;
+	gboolean    worked;      /* the program ended, and well */
 } Terminal;
+
+/* From ai_gui_terminal_run() to the panel it opens. */
+typedef struct
+{
+	gchar **program;
+	gchar **variables;
+} Order;
+
+static void
+order_free(gpointer data)
+{
+	Order *order = data;
+
+	g_strfreev(order->program);
+	g_strfreev(order->variables);
+	g_free(order);
+}
 
 static void
 terminal_free(gpointer data)
@@ -43,6 +64,8 @@ terminal_free(gpointer data)
 
 	g_free(self->typed);
 	g_free(self->directory);
+	g_strfreev(self->program);
+	g_strfreev(self->variables);
 	g_free(self);
 }
 
@@ -109,6 +132,9 @@ on_spawned(VteTerminal *terminal, GPid pid, GError *error, gpointer user_data)
 		return;
 	}
 	self->pid = pid;
+	/* it asks, and the person is there to answer */
+	if (self->program != NULL)
+		gtk_widget_grab_focus(self->terminal);
 	if (ai_gui_kit_dev_servers(kit) != NULL)
 		ai_dev_servers_add_process(ai_gui_kit_dev_servers(kit), (gint)pid);
 	if (self->typed != NULL)
@@ -128,7 +154,7 @@ start(Terminal *self)
 	const gchar *session = ai_gui_kit_session_id(self->kit);
 	g_autofree gchar *shell = vte_get_user_shell();
 	gchar *argv[2] = { NULL, NULL };
-	g_auto(GStrv) environ_ = g_get_environ();
+	g_auto(GStrv) environ_ = self->variables != NULL ? g_strdupv(self->variables) : g_get_environ();
 	GWeakRef *ref;
 
 	if (self->started || directory == NULL)
@@ -141,7 +167,9 @@ start(Terminal *self)
 	environ_ = g_environ_setenv(environ_, "COLORTERM", "truecolor", TRUE);
 	ref = g_new0(GWeakRef, 1);
 	g_weak_ref_init(ref, self->kit);
-	vte_terminal_spawn_async(VTE_TERMINAL(self->terminal), VTE_PTY_DEFAULT, directory, argv, environ_, G_SPAWN_DEFAULT,
+	self->worked = FALSE;
+	vte_terminal_spawn_async(VTE_TERMINAL(self->terminal), VTE_PTY_DEFAULT, directory, self->program != NULL ? self->program : argv,
+	                         environ_, self->program != NULL ? G_SPAWN_SEARCH_PATH : G_SPAWN_DEFAULT,
 	                         NULL, NULL, NULL, -1, ai_gui_kit_get_cancellable(self->kit), on_spawned, ref);
 	{
 		g_autofree gchar *name = g_path_get_basename(directory);
@@ -173,6 +201,14 @@ on_exited(VteTerminal *terminal, gint status, gpointer user_data)
 	self->over = TRUE;
 	self->pid = 0;
 	vte_terminal_feed(terminal, "\r\n\033[2m[ended; press R for a new shell]\033[0m\r\n", -1);
+	if (self->program != NULL)
+	{
+		self->worked = status == 0;
+		if (self->worked)
+			ai_gui_kit_say(self->kit, _("It ended well. Send the message again to go on."));
+		else
+			ai_gui_kit_show_error(self->kit, _("It did not end well, so you may not be signed in. What it said is below."));
+	}
 	ai_gui_kit_update_acts(self->kit);
 }
 
@@ -183,6 +219,9 @@ act_restart(AiGuiKit *kit, AiGuiRow *row)
 
 	self->over = FALSE;
 	self->started = FALSE;
+	self->worked = FALSE;
+	g_clear_pointer(&self->program, g_strfreev);
+	g_clear_pointer(&self->variables, g_strfreev);
 	vte_terminal_reset(VTE_TERMINAL(self->terminal), TRUE, TRUE);
 	start(self);
 	gtk_widget_grab_focus(self->terminal);
@@ -193,6 +232,19 @@ static gchar *
 why_restart(AiGuiKit *kit, AiGuiRow *row)
 {
 	return ((Terminal *)ai_gui_kit_state(kit))->over ? NULL : g_strdup("");
+}
+
+static void
+act_retry(AiGuiKit *kit, AiGuiRow *row)
+{
+	if (ai_gui_kit_window(kit) != NULL)
+		ai_actions_run(ai_gui_window_get_actions(ai_gui_kit_window(kit)), "retry");
+}
+
+static gchar *
+why_retry(AiGuiKit *kit, AiGuiRow *row)
+{
+	return ((Terminal *)ai_gui_kit_state(kit))->worked ? NULL : g_strdup("");
 }
 
 static void
@@ -271,6 +323,7 @@ on_terminal_key(GtkEventControllerKey *controller, guint keyval, guint code, Gdk
 static const AiGuiAct ACTS[] = {
 	{ NULL, N_("Put the selection in the message (Ctrl+Shift+E)"), "mail-send-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_compose, NULL },
 	{ NULL, N_("Another terminal"), "tab-new-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_another, NULL },
+	{ "t", N_("Send the last message again"), "mail-forward-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_retry, why_retry },
 	{ "R", N_("A new shell"), "view-refresh-symbolic", AI_GUI_ACT_PANEL | AI_GUI_ACT_PRIMARY, act_restart, why_restart },
 	{ NULL, NULL, NULL, 0, NULL, NULL }
 };
@@ -300,6 +353,17 @@ terminal_create(AiGuiWindow *window, const gchar *argument)
 		mark = strrchr(self->directory, '#');
 		if (mark != NULL)
 			*mark = '\0';
+	}
+	else if (argument != NULL && g_str_has_prefix(argument, "program#") && window != NULL)
+	{
+		Order *order = g_object_steal_data(G_OBJECT(window), "ai-terminal-order");
+
+		if (order != NULL)
+		{
+			self->program = g_steal_pointer(&order->program);
+			self->variables = g_steal_pointer(&order->variables);
+			order_free(order);
+		}
 	}
 	self->terminal = vte_terminal_new();
 	vte_terminal_set_scrollback_lines(VTE_TERMINAL(self->terminal), 10000);
@@ -336,7 +400,36 @@ terminal_key(GtkWidget *panel, const gchar *key)
 	return gtk_widget_has_focus(self->terminal) ? FALSE : ai_gui_kit_key(panel, key);
 }
 
+gboolean
+ai_gui_terminal_is_built(void)
+{
+	return TRUE;
+}
+
+void
+ai_gui_terminal_run(AiGuiWindow *window, const gchar * const *argv, const gchar * const *env)
+{
+	g_autofree gchar *argument = g_strdup_printf("program#%u", g_random_int_range(1, 1000000));
+	Order *order = g_new0(Order, 1);
+
+	order->program = g_strdupv((gchar **)argv);
+	order->variables = g_strdupv((gchar **)env);
+	g_object_set_data_full(G_OBJECT(window), "ai-terminal-order", order, order_free);
+	ai_gui_window_open_panel(window, "terminal", argument);
+}
+
 #else
+
+gboolean
+ai_gui_terminal_is_built(void)
+{
+	return FALSE;
+}
+
+void
+ai_gui_terminal_run(AiGuiWindow *window, const gchar * const *argv, const gchar * const *env)
+{
+}
 
 static void
 on_refresh(AiGuiKit *kit)

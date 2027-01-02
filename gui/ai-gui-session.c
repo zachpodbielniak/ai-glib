@@ -401,6 +401,35 @@ provider_set(GObject *provider, const gchar *name, gboolean value)
 		g_object_set(provider, name, value, NULL);
 }
 
+/* For the sessions that are opened from now on. */
+static gboolean keep_processes = TRUE;
+
+/* Whether the command line has a word on @name. */
+static gboolean
+session_is_overridden(AiGuiSession *self, const gchar *name)
+{
+	gsize length = strlen(name);
+	guint i;
+
+	for (i = 0; self->options->sets != NULL && self->options->sets[i] != NULL; i++)
+		if (strncmp(self->options->sets[i], name, length) == 0 &&
+		    (self->options->sets[i][length] == '\0' || self->options->sets[i][length] == '='))
+			return TRUE;
+	return FALSE;
+}
+
+void
+ai_gui_session_set_keep_process(AiGuiSession *self, gboolean keep)
+{
+	g_return_if_fail(self == NULL || AI_GUI_IS_SESSION(self));
+
+	if (self == NULL)
+		keep_processes = keep;
+	else if (self->conversation != NULL && self->options->stream && !session_is_overridden(self, "keep-process"))
+		/* off ends the one that waits */
+		provider_set(ai_conversation_get_provider(self->conversation), "keep-process", keep);
+}
+
 /*
  * Build a provider the way ai-tui does.
  *
@@ -477,13 +506,17 @@ session_build_provider(
 	/*
 	 * What a window can do that a script cannot: put words into a running
 	 * turn, and answer a question in the middle of one. Both need the
-	 * engine's two-way protocol. A --set below can still say otherwise.
+	 * engine's two-way protocol, and with it a process can stay for the
+	 * next turn. A --set below can still say otherwise.
 	 */
 	if (options->stream)
 	{
 		GParamSpec *transport = g_object_class_find_property(G_OBJECT_GET_CLASS(provider), "transport");
 
 		provider_set(provider, "steerable", TRUE);
+		provider_set(provider, "keep-process", keep_processes);
+		/* an agent's own sign-in is run in the terminal panel, after a yes */
+		provider_set(provider, "terminal-auth", TRUE);
 		if (AI_IS_CODEX_CLI_CLIENT(provider) && transport != NULL && G_IS_PARAM_SPEC_STRING(transport))
 			g_object_set(provider, "transport", "app-server", NULL);
 	}
@@ -1491,6 +1524,11 @@ session_configure(AiGuiSession *self, AiResourceRegistry *registry)
 		ai_conversation_set_approval_store(self->conversation, self->approvals,
 			ai_gui_session_get_project(self));
 	config = ai_config_new();
+	ai_conversation_apply_config(self->conversation, config);
+	/* On a worker; outside git it does nothing. */
+	if (self->checkpoints == NULL)
+		self->checkpoints = ai_checkpoint_store_new(self->working_directory, ai_thread_get_id(self->thread));
+	ai_checkpoint_store_tidy_async(self->checkpoints, config, self->open_cancellable, NULL, NULL);
 	session_start_mode(self, config);
 	session_start_agents(self, config);
 	session_start_mcp(self);
@@ -3135,6 +3173,18 @@ ai_gui_session_cancel(AiGuiSession *self)
 		g_cancellable_cancel(self->cancellable);
 
 	ai_conversation_cancel(self->conversation);
+}
+
+void
+ai_gui_session_interrupt(AiGuiSession *self)
+{
+	g_return_if_fail(AI_GUI_IS_SESSION(self));
+
+	if (!self->open)
+		return;
+	/* first: the end of the turn is what sends the next one */
+	ai_prompt_queue_set_paused(self->queue, FALSE);
+	ai_gui_session_cancel(self);
 }
 
 void

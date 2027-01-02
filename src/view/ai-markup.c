@@ -1092,15 +1092,19 @@ compare_tokens(gconstpointer a, gconstpointer b)
 }
 
 /* The code with a language server's colours, or NULL when it has none for
- * this block. */
+ * this block.  What the server does not name keeps the lexer's colour:
+ * clangd, for one, says nothing about keywords and strings. */
 static AiRenderedText *
 colour_tokens(Renderer *r, AiMarkupBlock *block)
 {
+	g_autoptr(AiRenderedText) plain = NULL;
+	g_autofree gchar *body = NULL;
 	AiRenderedText *out;
 	guint from = block->content.start;
 	guint to = from + block->content.len;
 	guint low = 0;
 	guint high;
+	guint row = 0;          /* where the line begins in @plain */
 	guint i;
 
 	if (r->tokens == NULL || r->tokens->len == 0)
@@ -1118,6 +1122,9 @@ colour_tokens(Renderer *r, AiMarkupBlock *block)
 	}
 	if (low >= r->tokens->len || g_array_index(r->tokens, AiMarkupToken, low).start >= to)
 		return NULL;
+	body = ai_markup_block_dup_content(block);
+	plain = ai_rendered_text_new();
+	ai_markup_emit_code_internal(plain, body, strlen(body), block->language);
 	out = ai_rendered_text_new();
 	for (i = 0; i < block->lines->len; i++)
 	{
@@ -1144,10 +1151,14 @@ colour_tokens(Renderer *r, AiMarkupBlock *block)
 			/* A server counts in its own way; never cut a character. */
 			while (stop < end && ((guchar)r->src[stop] & 0xc0) == 0x80)
 				stop++;
-			ai_rendered_text_append_len_internal(out, r->src + at, stop - at,
-				token != NULL && token->start <= at ? token->tag : AI_STYLE_CODE);
+			if (token != NULL && token->start <= at)
+				ai_rendered_text_append_len_internal(out, r->src + at, stop - at, token->tag);
+			else
+				ai_rendered_text_append_range_internal(out, plain,
+					row + at - line->start, row + stop - line->start);
 			at = stop;
 		}
+		row += line->len + 1;
 	}
 	return out;
 }
@@ -1458,23 +1469,31 @@ renderer_init(Renderer *r, AiMarkupDoc *doc, AiRenderedText *out)
 	r->out = out;
 }
 
+/* In the order of the text, which a server need not keep. */
+static GArray *
+sort_tokens(GArray *tokens)
+{
+	GArray *sorted;
+
+	if (tokens == NULL || tokens->len == 0)
+		return NULL;
+	sorted = g_array_sized_new(FALSE, FALSE, sizeof(AiMarkupToken), tokens->len);
+	g_array_append_vals(sorted, tokens->data, tokens->len);
+	g_array_sort(sorted, compare_tokens);
+	return sorted;
+}
+
 AiRenderedText *
 ai_markup_render_doc_internal(AiMarkupDoc *doc, GArray *tokens)
 {
-	g_autoptr(GArray) sorted = NULL;
+	g_autoptr(GArray) sorted = sort_tokens(tokens);
 	AiRenderedText *out = ai_rendered_text_new();
 	gsize length = strlen(doc->source);
 	Renderer r;
 	guint i;
 
 	renderer_init(&r, doc, out);
-	if (tokens != NULL && tokens->len > 0)
-	{
-		sorted = g_array_sized_new(FALSE, FALSE, sizeof(AiMarkupToken), tokens->len);
-		g_array_append_vals(sorted, tokens->data, tokens->len);
-		g_array_sort(sorted, compare_tokens);
-		r.tokens = sorted;
-	}
+	r.tokens = sorted;
 	for (i = 0; i < doc->rows->len; i++)
 	{
 		AiMarkupBlock *block = g_ptr_array_index(doc->rows, i);
@@ -1568,6 +1587,24 @@ ai_markup_doc_render(
 	return ai_rendered_text_wrap(raw, width);
 }
 
+AiRenderedText *
+ai_markup_doc_render_block_internal(AiMarkupDoc *self, guint index_, guint width, GArray *tokens)
+{
+	g_autoptr(AiRenderedText) raw = NULL;
+	g_autoptr(GArray) sorted = NULL;
+	Renderer r;
+
+	if (index_ >= self->blocks->len)
+		return NULL;
+	raw = ai_rendered_text_new();
+	sorted = sort_tokens(tokens);
+	renderer_init(&r, self, raw);
+	r.bare = TRUE;
+	r.tokens = sorted;
+	put_block(&r, g_ptr_array_index(self->blocks, index_));
+	return ai_rendered_text_wrap(raw, width);
+}
+
 /**
  * ai_markup_doc_render_block:
  * @self: an #AiMarkupDoc
@@ -1585,18 +1622,8 @@ ai_markup_doc_render_block(
 	guint        index_,
 	guint        width
 ){
-	g_autoptr(AiRenderedText) raw = NULL;
-	Renderer r;
-
 	g_return_val_if_fail(self != NULL, NULL);
-
-	if (index_ >= self->blocks->len)
-		return NULL;
-	raw = ai_rendered_text_new();
-	renderer_init(&r, self, raw);
-	r.bare = TRUE;
-	put_block(&r, g_ptr_array_index(self->blocks, index_));
-	return ai_rendered_text_wrap(raw, width);
+	return ai_markup_doc_render_block_internal(self, index_, width, NULL);
 }
 
 /**

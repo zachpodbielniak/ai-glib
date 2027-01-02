@@ -46,7 +46,9 @@ Nothing else a turn does changes until you ask for it.
 *** ai-tui and ai-gui: sessions
 - Several conversations run at once, in a list by project that says which one runs, needs you, failed or is unread.  Switch with a preview, fork, rename, pin, snooze, settle, archive, and undo; search what was said in all of them.  Drafts, queues and stashes are there after a restart.
 - A conversation started in one program goes on in the other, or headless.  While somebody else runs it you can read along and answer what it asks; a headless one can be taken over.
+- ai-gui takes over sessions of Claude Code, Codex, Grok Build, OpenCode, Cursor and Antigravity (=import-sessions=), after showing what was said.
 - ai-gui: a rail of projects, up to six conversations side by side, windows of their own, and one thing at a time on a narrow screen.  =ai-glib://new?prompt=...= opens a draft and never sends it.
+- ai-gui: more agents from the ACP registry, after seeing the command that would run.  Nothing is fetched before you ask and nothing is installed.
 - A first start that says what is installed and signed in, and shows the command that fixes the rest.
 
 *** ai-tui and ai-gui: keys and the minibuffer
@@ -56,7 +58,7 @@ Nothing else a turn does changes until you ask for it.
 *** ai-tui and ai-gui: answering an agent
 - Permissions, questions, plans and forms come as cards, one queue for all sessions and agents, with the whole command, the files and the difference.  A key or click that was meant for something else does not answer, and nothing is allowed by default.
 - The access mode is always in sight, and =Shift-Tab= changes it.
-- Enter during a turn queues, steers, or in ai-tui interrupts (=ui.while-busy=); the queue is edited and sorted.
+- Enter during a turn queues, steers or interrupts (=ui.while-busy=); the queue is edited and sorted.
 
 *** ai-tui and ai-gui: the conversation
 - Retry, edit from an earlier prompt, fork there, and put the files back, with the plan shown first.
@@ -65,7 +67,7 @@ Nothing else a turn does changes until you ask for it.
 - ai-gui: pages of agents and MCP Apps in a frame without network, and side questions in a panel.
 
 *** ai-tui and ai-gui: changes and forges
-- Diffs of a turn, the uncommitted changes, a branch, a commit or a pull request, with comments that go to the agent or to the forge.  Stage, commit, push, open, review and merge; issues, checkpoints and worktrees.  What writes history, tells a forge or overwrites a file says what it will do and asks first.
+- Diffs of a turn, the uncommitted changes, a branch, a commit or a pull request, with comments that go to the agent or to the forge.  Stage, commit, push, open, review and merge; ai-gui discards files, after a checkpoint; issues, checkpoints and worktrees.  What writes history, tells a forge or overwrites a file says what it will do and asks first.
 - Project scripts and dev servers.  ai-gui also has an editor for files and a terminal.
 
 *** ai-tui and ai-gui: agents and automation
@@ -87,7 +89,7 @@ Nothing else a turn does changes until you ask for it.
 - "For this session" and "always" approvals, exact, listed and revocable, in =$XDG_STATE_HOME/ai-glib/approvals.json= (=AiApprovalStore=).
 - Live command output from Codex, ACP agents and local =bash=, and plans as data and as a block of the transcript.
 - =keep-process= for Codex's app-server and for ACP agents.
-- ACP: sign-in, session modes, options and models, forms, and protocol version 2 as an opt-in preview.
+- ACP: sign-in, also in a terminal (=terminal-auth=), session modes, options and models, forms, and protocol version 2 as an opt-in preview.
 
 *** The conversation
 - =AiContextMeter=: how full the context is, in one line every client shows, and "unknown" where nobody knows.
@@ -114,7 +116,7 @@ Nothing else a turn does changes until you ask for it.
 - Checkpoints: a hidden snapshot of the worktree around each turn, and going back to one with a preview, a safety copy and an undo; the index, branches and stash are never touched.  Old ones are pruned, never the newest or one a restore still needs.  =ai checkpoint=, =AiCheckpointStore=.
 - Diffs of a turn, the uncommitted changes, a branch or a commit, drawn unified or side by side with the changed words marked, and review comments that follow their lines.
 - Linked worktrees with ownership and a cleanup that never removes work, one for each agent if you like, and projects of several repositories.  =ai worktree=, =AiWorktrees=.
-- Commit, push, and pull or merge requests on GitHub, GitLab, Forgejo and Gitea, through their own programs.  A review, an approval and a merge are for the commit that was shown.  Issues in Jira Cloud and Linear.  None of it has run against a real service yet.
+- Commit, push, and pull or merge requests on GitHub, GitLab, Forgejo and Gitea, through their own programs.  A review, an approval and a merge are for the commit that was shown.  Issues in Jira Cloud and Linear: yours, searched, and linked to a session like those of a forge.  None of it has run against a real service yet.
 - =.ai-glib.yaml=: a repository's scripts, each run only once approved, and its defaults.
 - The dev servers a session started, and stopping one.
 

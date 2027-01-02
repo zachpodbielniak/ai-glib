@@ -94,6 +94,7 @@ struct _AiGuiWindow
 	GCancellable *decision_cancel;
 	gboolean      decision_pending;
 	guint         decision_generation;
+	gboolean      semantic_colours; /* as what is on screen was drawn */
 	gchar        *theme_before;    /* while the theme prompt is open */
 };
 

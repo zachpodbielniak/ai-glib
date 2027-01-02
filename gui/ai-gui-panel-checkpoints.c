@@ -22,6 +22,8 @@
 typedef struct
 {
 	gint undo;       /* number of the safety checkpoint of the last restore */
+	gint number;     /* asked for with the panel: a checkpoint, */
+	gint turn;       /* or the files as they were before a turn */
 } State;
 
 typedef struct
@@ -29,6 +31,7 @@ typedef struct
 	gchar            *directory;
 	gchar            *session;
 	guint             number;
+	gint              turn;       /* in place of a number, when not 0 */
 	gchar            *label;
 	AiCheckpointPlan *plan;
 	gint              flags;
@@ -115,6 +118,7 @@ title_of(AiCheckpoint *checkpoint)
 }
 
 static void restore_from(AiGuiKit *kit, guint number);
+static void go_on(AiGuiKit *kit);
 
 static void
 on_listed(AiGuiKit *kit, gpointer result, const GError *error)
@@ -166,6 +170,8 @@ on_listed(AiGuiKit *kit, gpointer result, const GError *error)
 	ai_gui_kit_take_rows(kit, rows);
 	if (listed->interrupted > 0)
 		restore_from(kit, listed->interrupted);
+	else
+		go_on(kit);
 }
 
 static void
@@ -213,8 +219,16 @@ do_plan(gpointer input, GCancellable *cancellable, GError **error)
 {
 	Ask *ask = input;
 	g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(ask->directory, ask->session);
-	g_autoptr(AiCheckpoint) target = ai_checkpoint_store_get(store, ask->number, cancellable, error);
+	g_autoptr(GError) problem = NULL;
+	g_autoptr(AiCheckpoint) target = ask->turn > 0
+		? ai_checkpoint_store_get_for_turn(store, ask->turn, AI_CHECKPOINT_BEFORE_TURN, cancellable, &problem)
+		: ai_checkpoint_store_get(store, ask->number, cancellable, &problem);
 
+	if (target == NULL && ask->turn > 0 && (problem == NULL || g_error_matches(problem, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)))
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		            _("There is no checkpoint from before turn %d. Old ones go after a while; those that are here are in the list."), ask->turn);
+	else if (problem != NULL)
+		g_propagate_error(error, g_steal_pointer(&problem));
 	return target != NULL ? ai_checkpoint_store_plan_restore(store, target, cancellable, error) : NULL;
 }
 
@@ -328,6 +342,39 @@ restore_from(AiGuiKit *kit, guint number)
 	ai_gui_kit_act(kit, _("Working out what would change"), do_plan, ask_new(kit, number), ask_free, on_plan, g_object_unref);
 }
 
+/* What the panel was opened for, once the list is there. */
+static void
+go_on(AiGuiKit *kit)
+{
+	State *self = ai_gui_kit_state(kit);
+	Ask *ask;
+
+	if (self->turn == 0 && self->number == 0)
+		return;
+	ask = ask_new(kit, (guint)self->number);
+	ask->turn = self->turn;
+	self->turn = 0;
+	self->number = 0;
+	ai_gui_kit_act(kit, _("Working out what would change"), do_plan, ask, ask_free, on_plan, g_object_unref);
+}
+
+/* "12" is a checkpoint, as in ai-tui; "turn 3" the files before that turn. */
+static void
+on_go(AiGuiKit *kit, const gchar *argument)
+{
+	State *self = ai_gui_kit_state(kit);
+
+	self->turn = 0;
+	self->number = 0;
+	if (argument == NULL)
+		return;
+	if (g_str_has_prefix(argument, "turn "))
+		self->turn = (gint)CLAMP(g_ascii_strtoll(argument + 5, NULL, 10), 0, G_MAXINT);
+	else
+		self->number = (gint)CLAMP(g_ascii_strtoll(argument, NULL, 10), 0, G_MAXINT);
+	ai_gui_kit_refresh(kit);
+}
+
 static void
 act_restore(AiGuiKit *kit, AiGuiRow *row)
 {
@@ -411,7 +458,11 @@ checkpoints_create(AiGuiWindow *window, const gchar *argument)
 	ai_gui_kit_set_filter(kit, TRUE);
 	ai_gui_kit_set_detail(kit, on_detail);
 	ai_gui_kit_set_refresh(kit, on_refresh);
-	ai_gui_kit_refresh(kit);
+	ai_gui_kit_set_go(kit, "checkpoints", on_go);
+	if (argument != NULL)
+		on_go(kit, argument);
+	else
+		ai_gui_kit_refresh(kit);
 	return panel;
 }
 

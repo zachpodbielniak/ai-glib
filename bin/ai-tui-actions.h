@@ -2213,7 +2213,8 @@ static const struct
 	const gchar *name;
 	const gchar *why;
 } NOT_HERE[] = {
-	{ "attach-window-capture", "a terminal cannot picture another window" }
+	{ "attach-window-capture", "a terminal cannot picture another window" },
+	{ "import-sessions", "ai-tui -p PROVIDER -c goes on with the latest one of a program" }
 };
 
 /*

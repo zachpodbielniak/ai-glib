@@ -15,6 +15,7 @@
 
 #include <gio/gio.h>
 
+#include "vcs/ai-checkpoint-store.h"
 #include "vcs/ai-diff.h"
 
 G_BEGIN_DECLS
@@ -41,6 +42,10 @@ GList *ai_git_changes_list_finish(AiGitChanges *self, GAsyncResult *result, GErr
 gboolean ai_git_changes_stage(AiGitChanges *self, const gchar * const *paths, gboolean stage, GCancellable *cancellable, GError **error);
 void ai_git_changes_stage_async(AiGitChanges *self, const gchar * const *paths, gboolean stage, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data);
 gboolean ai_git_changes_stage_finish(AiGitChanges *self, GAsyncResult *result, GError **error);
+
+AiCheckpoint *ai_git_changes_discard(AiGitChanges *self, GList *changes, const gchar *session, GCancellable *cancellable, GError **error);
+void ai_git_changes_discard_async(AiGitChanges *self, GList *changes, const gchar *session, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data);
+AiCheckpoint *ai_git_changes_discard_finish(AiGitChanges *self, GAsyncResult *result, GError **error);
 
 AiDiff *ai_git_changes_diff(AiGitChanges *self, AiGitChange *change, GCancellable *cancellable, GError **error);
 void ai_git_changes_diff_async(AiGitChanges *self, AiGitChange *change, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data);

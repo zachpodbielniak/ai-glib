@@ -93,6 +93,14 @@ ai_gui_value_from_string(
 	const gchar *text
 );
 
+/* "NAME='value' program 'a word'", as one would type it, for a person to
+ * read and to copy.  @env may be NULL. */
+gchar *
+ai_gui_command_line(
+	const gchar * const *argv,
+	const gchar * const *env
+);
+
 /**
  * ai_gui_value_to_string:
  * @object: the object holding the property

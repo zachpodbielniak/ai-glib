@@ -12,6 +12,7 @@
 #include "ai-gui-panel-kit.h"
 #include "ai-gui-panel-model.h"
 #include "ai-gui-panels.h"
+#include "ai-gui-project.h"
 
 #include <string.h>
 
@@ -27,7 +28,6 @@ typedef struct
 	gchar            *directory;
 	gchar            *session;
 	gchar            *path;
-	gchar            *branch;
 	gboolean          force;
 	gboolean          dry_run;
 } Ask;
@@ -50,7 +50,6 @@ ask_free(gpointer data)
 	g_free(ask->directory);
 	g_free(ask->session);
 	g_free(ask->path);
-	g_free(ask->branch);
 	g_free(ask);
 }
 
@@ -223,47 +222,17 @@ on_refresh(AiGuiKit *kit)
 
 /* ---- making and opening --------------------------------------------------------------- */
 
-static gpointer
-do_create(gpointer input, GCancellable *cancellable, GError **error)
-{
-	Ask *ask = input;
-	/* Where and under which name, as everywhere a worktree is made. */
-	g_autoptr(AiConfig) config = ai_config_new();
-	g_autofree gchar *location = ai_config_dup_worktree_location(config);
-	g_autoptr(AiWorktrees) worktrees = g_object_new(AI_TYPE_WORKTREES, "directory", ask->directory, "root", location,
-		"branch-prefix", ai_config_get_worktree_branch_prefix(config), NULL);
-	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
-	g_autoptr(AiProjectFile) file = ai_project_file_load(ask->directory, cancellable, NULL);
-
-	if (ask->branch != NULL && *ask->branch != '\0')
-		g_object_set(options, "branch", ask->branch, NULL);
-	if (file != NULL)
-		ai_project_file_apply_worktree_defaults(file, options);
-	return ai_worktrees_create(worktrees, options, cancellable, error);
-}
-
-static void
-on_created(AiGuiKit *kit, gpointer result, const GError *error)
-{
-	if (error != NULL)
-	{
-		ai_gui_kit_show_error(kit, error->message);
-		return;
-	}
-	if (ai_worktree_get_warning(result) != NULL)
-		ai_gui_kit_say(kit, "%s", ai_worktree_get_warning(result));
-	if (ai_gui_kit_window(kit) != NULL)
-		ai_gui_window_open_project(ai_gui_kit_window(kit), ai_worktree_get_path(result));
-	ai_gui_kit_refresh(kit);
-}
-
+/* With a conversation in it, as new-session-worktree. */
 static void
 on_branch(AiGuiKit *kit, const gchar *value, gpointer data)
 {
-	Ask *ask = ask_new(kit, NULL);
+	AiGuiStart *start;
 
-	ask->branch = g_strstrip(g_strdup(value));
-	ai_gui_kit_act(kit, _("Making a worktree"), do_create, ask, ask_free, on_created, g_object_unref);
+	if (ai_gui_kit_window(kit) == NULL || ai_gui_kit_directory(kit) == NULL)
+		return;
+	start = g_new0(AiGuiStart, 1);
+	start->branch = g_strstrip(g_strdup(value));
+	ai_gui_project_start(ai_gui_kit_window(kit), ai_gui_kit_directory(kit), start);
 }
 
 static void

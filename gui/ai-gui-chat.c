@@ -24,6 +24,7 @@
 #include "ai-gui-panel.h"
 #include "ai-gui-preview.h"
 #include "ai-gui-html.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-style.h"
 #include "ai-gui-voice.h"
 
@@ -1144,9 +1145,13 @@ chat_popup_menu(
 				number++;
 		changed = g_strdup_printf("diff-turn %u", number);
 		if (number > 0)
-			menu_add(self, turn, "What this turn changed", changed);
+		{
+			g_autofree gchar *back = g_strdup_printf("rewind-files turn %u", number);
+
+			menu_add(self, turn, _("What this turn changed"), changed);
+			menu_add(self, turn, _("Put the files back as before this turn…"), back);
+		}
 	}
-	menu_add(self, turn, "Put files back\xe2\x80\xa6", "rewind-files");
 	menu_add(self, turn, "Branch after this turn", "fork-from-here");
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(copy));
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(use));

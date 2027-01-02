@@ -47,6 +47,7 @@ void             ai_review_clear(AiReview *self);
 guint            ai_review_get_n_comments(AiReview *self);
 AiReviewComment *ai_review_get_comment(AiReview *self, guint index_);
 guint            ai_review_reanchor(AiReview *self, AiDiff *diff);
+guint            ai_review_reanchor_file(AiReview *self, AiDiffFile *file);
 gchar           *ai_review_dup_prompt(AiReview *self);
 
 gboolean         ai_review_save(AiReview *self, GCancellable *cancellable, GError **error);

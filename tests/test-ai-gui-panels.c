@@ -17,14 +17,17 @@
 
 #ifdef AI_TEST_GTK
 
+#include "ai-gui-composer.h"
 #include "ai-gui-hub.h"
 #include "ai-gui-panel-diff-view.h"
 #include "ai-gui-panel-kit.h"
 #include "ai-gui-panel-model.h"
 #include "ai-gui-panels.h"
+#include "ai-gui-project.h"
 #include "ai-gui-style.h"
 
 #include "core/ai-interaction-private.h"
+#include "test-server.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -611,6 +614,84 @@ test_commit(void)
 	stage_close(&stage);
 }
 
+/* Several files at once, and one that is thrown away: named whole, kept
+ * first, and no other with it. */
+static void
+test_several(void)
+{
+	static const gchar *const NAMES[] = { "mark-a.txt", "mark-b.txt", "mark-c.txt" };
+	Stage stage;
+	g_autofree gchar *staged = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(NAMES); i++)
+		put(project, NAMES[i], "mine\n");
+	stage_open(&stage, "changes", NULL, 320, 640);
+	stage_wait(&stage, "mark-c.txt");
+	for (i = 0; i < 2; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("%s\n4\n%s", project, NAMES[i]);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+		stage_key(&stage, "m");
+	}
+	g_assert_cmpuint(ai_gui_kit_get_n_marked(AI_GUI_KIT(stage.panel)), ==, 2);
+	picture(stage.window, "changes-marked.png");
+	stage_key(&stage, "SPC");
+	for (i = 0; i < 200; i++)
+	{
+		g_free(staged);
+		staged = git_says("diff", "--cached", "--name-only");
+		if (strstr(staged, "mark-b.txt") != NULL)
+			break;
+		turn(25);
+	}
+	g_assert_nonnull(strstr(staged, "mark-a.txt"));
+	g_assert_null(strstr(staged, "mark-c.txt"));
+	g_assert_cmpuint(ai_gui_kit_get_n_marked(AI_GUI_KIT(stage.panel)), ==, 0);
+	turn(400);
+
+	{
+		g_autofree gchar *id = g_strdup_printf("%s\n4\n%s", project, NAMES[2]);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+	}
+	stage_key(&stage, "x");
+	stage_wait(&stage, "Discard the changes of mark-c.txt?");
+	{
+		g_autofree gchar *shown = words(stage.panel);
+		g_autofree gchar *whole = g_build_filename(project, NAMES[2], NULL);
+
+		g_assert_nonnull(strstr(shown, whole));
+		g_assert_nonnull(strstr(shown, "is deleted"));
+	}
+	picture(stage.window, "changes-discard.png");
+	press(&stage, "Cancel");
+	until(project, NAMES[2], "mine\n");
+	stage_key(&stage, "x");
+	stage_wait(&stage, "Discard the changes of mark-c.txt?");
+	press_class(&stage, "destructive-action");
+	until(project, NAMES[2], NULL);
+	until(project, NAMES[0], "mine\n");
+	{
+		g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(project,
+			ai_gui_kit_session_id(AI_GUI_KIT(stage.panel)));
+		GList *list;
+		GList *l;
+		gboolean kept = FALSE;
+
+		turn(300);
+		list = ai_checkpoint_store_list(store, NULL, NULL);
+		for (l = list; l != NULL; l = l->next)
+			kept = kept || g_strcmp0(ai_checkpoint_get_label(l->data), "Before discarding mark-c.txt") == 0;
+		g_list_free_full(list, g_object_unref);
+		g_assert_true(kept);
+	}
+	stage_close(&stage);
+	g_free(git_says("rm", "-fq", "mark-a.txt"));
+	g_free(git_says("rm", "-fq", "mark-b.txt"));
+}
+
 static void
 test_checkpoint(void)
 {
@@ -639,6 +720,17 @@ test_checkpoint(void)
 	stage_wait(&stage, "src/net/relay.c");
 	press_class(&stage, "destructive-action");
 	until(project, "src/net/relay.c", mine);
+	stage_close(&stage);
+
+	/* From the menu of a turn: its own plan at once, and a word when it
+	 * has none. */
+	stage_open(&stage, "checkpoints", "turn 1", 900, 600);
+	stage_wait(&stage, "Go back to");
+	stage_wait(&stage, "src/net/relay.c");
+	press(&stage, "Cancel");
+	stage_close(&stage);
+	stage_open(&stage, "checkpoints", "turn 99", 320, 600);
+	stage_wait(&stage, "no checkpoint from before turn 99");
 	stage_close(&stage);
 }
 
@@ -678,6 +770,60 @@ test_editing(void)
 	/* Outside: read, and no more. */
 	stage_open(&stage, "files", "outside-link", 900, 600);
 	stage_wait(&stage, "Outside the project");
+	stage_close(&stage);
+}
+
+/* Comments on lines of a file: they follow the lines, are there again, and
+ * go into the message and nowhere by themselves. */
+static void
+test_file_comments(void)
+{
+	AiGuiComposer *composer = AI_GUI_COMPOSER(ai_gui_window_get_composer(window));
+	Stage stage;
+
+	put(project, "notes.txt", "alpha\nbeta\ngamma\ndelta\n");
+	stage_open(&stage, "files", "notes.txt:3", 900, 640);
+	stage_wait(&stage, "notes.txt");
+	turn(500);
+	stage_key(&stage, "c");
+	{
+		g_autoptr(GPtrArray) views = g_ptr_array_new();
+		guint i;
+
+		/* the field, not the text */
+		collect(stage.panel, GTK_TYPE_TEXT_VIEW, views);
+		for (i = 0; i < views->len; i++)
+			if (gtk_widget_get_mapped(g_ptr_array_index(views, i)) && !gtk_widget_has_css_class(g_ptr_array_index(views, i), "aip-editor"))
+				gtk_text_buffer_set_text(gtk_text_view_get_buffer(g_ptr_array_index(views, i)), "why not epsilon?", -1);
+	}
+	press_class(&stage, "circular");
+	stage_wait(&stage, "notes.txt:3  why not epsilon?");
+	picture(stage.window, "files-comments.png");
+	type(&stage, "new first line\nalpha\nbeta\ngamma\ndelta\n");
+	stage_key(&stage, "S");
+	{
+		g_autofree gchar *draft = ai_gui_composer_get_text(composer);
+
+		g_assert_nonnull(strstr(draft, "1. notes.txt:4\n```\ngamma\n```\nwhy not epsilon?"));
+	}
+	ai_gui_composer_set_text(composer, "");
+	turn(300);
+	stage_close(&stage);
+
+	/* kept for the next time, and deleted when that is said */
+	stage_open(&stage, "files", NULL, 900, 640);
+	stage_wait(&stage, "why not epsilon?");
+	stage_key(&stage, "D");
+	stage_wait(&stage, "Delete every comment");
+	press_class(&stage, "destructive-action");
+	turn(300);
+	{
+		g_autofree gchar *shown = words(stage.panel);
+		g_autofree gchar *path = g_build_filename(project, "notes.txt", NULL);
+
+		g_assert_null(strstr(shown, "why not epsilon?"));
+		g_unlink(path);
+	}
 	stage_close(&stage);
 }
 
@@ -762,6 +908,228 @@ test_large_diff(void)
 
 		g_unlink(path);
 	}
+}
+
+/* Jira's list: mine at first, then what is searched for, with its comments,
+ * and a beginning for work on one.  Without a tracker, how to have one. */
+static void
+test_trackers(void)
+{
+	static const gchar answer[] =
+		"{\"key\":\"FER-7\",\"fields\":{\"summary\":\"Relays lose the first message\",\"description\":\"Only after a *restart*.\","
+		"\"status\":{\"name\":\"In Progress\"},\"assignee\":{\"displayName\":\"Ada\"},\"labels\":[\"relay\"],"
+		"\"comment\":{\"comments\":[{\"author\":{\"displayName\":\"Grace\"},\"body\":\"Seen twice today\",\"created\":\"2026-12-30T08:00:00Z\"}]}},"
+		"\"issues\":[{\"key\":\"FER-7\",\"fields\":{\"summary\":\"Relays lose the first message\",\"status\":{\"name\":\"In Progress\"},"
+		"\"assignee\":{\"displayName\":\"Ada\"},\"labels\":[\"relay\"]}}]}";
+	TServer *jira;
+	Stage stage;
+	g_autofree gchar *asked = NULL;
+	g_autofree gchar *url = NULL;
+	g_auto(GStrv) links = NULL;
+	AiGuiComposer *composer = AI_GUI_COMPOSER(ai_gui_window_get_composer(window));
+
+	stage_open(&stage, "issues", NULL, 900, 640);
+	stage_wait(&stage, "Jira and Linear are not set up");
+	g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), "set up"));
+	stage_wait(&stage, "JIRA_API_TOKEN");
+	picture(stage.window, "issues-no-tracker.png");
+	stage_close(&stage);
+
+	jira = tserver_new();
+	tserver_set_response(jira, 200, answer);
+	g_setenv("JIRA_URL", jira->base_url, TRUE);
+	g_setenv("JIRA_EMAIL", "ada@example.org", TRUE);
+	g_setenv("JIRA_API_TOKEN", "not-a-secret", TRUE);
+	stage_open(&stage, "issues", NULL, 900, 640);
+	stage_wait(&stage, "Jira: yours");
+	stage_wait(&stage, "Relays lose the first message");
+	g_assert_nonnull(strstr(jira->last_query, "currentUser()"));
+	url = g_strdup_printf("%s/browse/FER-7", jira->base_url);
+	{
+		g_autofree gchar *id = g_strdup_printf("tracker %s", url);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+	}
+	stage_wait(&stage, "Seen twice today");
+	picture(stage.window, "issues-jira.png");
+
+	stage_key(&stage, "f");
+	ai_minibuffer_insert(minibuffer(), "lost message");
+	ai_minibuffer_handle_key(minibuffer(), "RET");
+	stage_wait(&stage, "lost message");
+	asked = g_strdup(jira->last_query);
+	g_assert_nonnull(strstr(asked, "text ~ \"lost message\""));
+
+	stage_wait(&stage, "Relays lose the first message");
+	{
+		g_autofree gchar *id = g_strdup_printf("tracker %s", url);
+
+		g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), id));
+	}
+	stage_key(&stage, "w");
+	choose("here");
+	if (ai_gui_session_get_work(session) != NULL)
+	{
+		links = ai_work_session_dup_links(ai_gui_session_get_work(session));
+		g_assert_true(g_strv_contains((const gchar * const *)links, url));
+		ai_work_session_remove_link(ai_gui_session_get_work(session), url);
+	}
+	{
+		g_autofree gchar *draft = ai_gui_composer_get_text(composer);
+
+		g_assert_nonnull(strstr(draft, "FER-7 Relays lose the first message"));
+		g_assert_nonnull(strstr(draft, url));
+		/* what others wrote is not put into the person's mouth */
+		g_assert_null(strstr(draft, "restart"));
+	}
+	ai_gui_composer_set_text(composer, "");
+	stage_close(&stage);
+	g_unsetenv("JIRA_URL");
+	g_unsetenv("JIRA_EMAIL");
+	g_unsetenv("JIRA_API_TOKEN");
+	tserver_free(jira);
+}
+
+static void
+native_session(const gchar *directory, const gchar *id, const gchar *question, const gchar *answer)
+{
+	g_autofree gchar *name = g_strdup(directory);
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *file = g_strdup_printf("%s.jsonl", id);
+	g_autofree gchar *text = g_strdup_printf(
+		"{\"type\":\"user\",\"cwd\":\"%s\",\"sessionId\":\"%s\",\"timestamp\":\"2026-12-30T08:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"%s\"}}\n"
+		"{\"type\":\"assistant\",\"cwd\":\"%s\",\"sessionId\":\"%s\",\"timestamp\":\"2026-12-30T08:01:00Z\",\"message\":{\"role\":\"assistant\",\"content\":"
+		"[{\"type\":\"text\",\"text\":\"%s\"}]}}\n", directory, id, question, directory, id, answer);
+	gchar *p;
+
+	for (p = name; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p))
+			*p = '-';
+	folder = g_build_filename(g_get_home_dir(), ".claude", "projects", name, NULL);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
+	put(folder, file, text);
+}
+
+static AdwDialog *
+wait_dialog(const gchar *text)
+{
+	guint i;
+
+	for (i = 0; i < 400; i++)
+	{
+		AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
+		g_autofree gchar *shown = dialog != NULL ? words(GTK_WIDGET(dialog)) : NULL;
+
+		if (shown != NULL && strstr(shown, text) != NULL)
+			return dialog;
+		turn(25);
+	}
+	g_error("no question with \"%s\"", text);
+	return NULL;
+}
+
+/* A conversation in a worktree of its own: what the project wants to run in
+ * it is asked about with its command, and runs on a yes only. */
+static void
+test_worktree_session(void)
+{
+	guint i;
+
+	for (i = 0; i < 2; i++)
+	{
+		AiGuiStart *start = g_new0(AiGuiStart, 1);
+		AdwDialog *dialog;
+		AiGuiSession *made;
+		const gchar *url = NULL;
+		g_autofree gchar *ran = NULL;
+
+		start->branch = g_strdup_printf("work/ready-%u", i);
+		start->url = g_strdup("https://github.com/ada/ferry/issues/17");
+		start->title = g_strdup("Clients retry in step");
+		start->draft = g_strdup("Work on it");
+		ai_gui_project_start(window, project, start);
+		dialog = wait_dialog("make deps");
+		if (i == 0)
+			picture(GTK_WIDGET(window), "worktree-script.png");
+		made = ai_gui_window_get_session(window);
+		g_assert_cmpstr(ai_gui_session_get_working_directory(made), !=, project);
+		g_assert_true(ai_thread_get_link(ai_gui_session_get_thread(made), 0, &url, NULL, NULL, NULL));
+		g_assert_cmpstr(url, ==, "https://github.com/ada/ferry/issues/17");
+		ran = g_build_filename(ai_gui_session_get_working_directory(made), "deps-are-here", NULL);
+		g_assert_false(g_file_test(ran, G_FILE_TEST_EXISTS));
+		g_signal_emit_by_name(dialog, i == 0 ? "response::no" : "response::allow", i == 0 ? "no" : "allow");
+		adw_dialog_force_close(dialog);
+		if (i == 1)
+			until(ai_gui_session_get_working_directory(made), "deps-are-here", "");
+		turn(200);
+		g_assert_true(g_file_test(ran, G_FILE_TEST_EXISTS) == (i == 1));
+	}
+	turn(300);
+}
+
+/* Another program's conversation: seen before it is taken, taken once, and
+ * left as it is over there. */
+static void
+test_import(void)
+{
+	Stage stage;
+	AiGuiSession *taken;
+	AiGuiSessionStore *store = ai_gui_hub_get_store(hub);
+	guint before = ai_gui_session_store_get_n_sessions(store);
+
+	native_session(project, "0aa1", "Why does the relay wait twice?", "Because `retry()` is called in **both** places.");
+	native_session("/srv/gone/harbour", "0bb2", "Rename the harbour module", "Done.");
+
+	stage_open(&stage, "import", NULL, 900, 640);
+	stage_wait(&stage, "1 session of this project");
+	stage_wait(&stage, "Why does the relay wait twice?");
+	stage_wait(&stage, "is called in both places");
+	picture(stage.window, "import.png");
+	stage_key(&stage, "a");
+	stage_wait(&stage, "2 sessions of every project");
+	stage_wait(&stage, "harbour");
+	stage_key(&stage, "a");
+	stage_wait(&stage, "1 session of this project");
+	stage_key(&stage, "i");
+	stage_wait(&stage, "here");
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, before + 1);
+	taken = ai_gui_window_find_native(window, "claude-code", "0aa1");
+	g_assert_nonnull(taken);
+	g_assert_cmpstr(ai_gui_session_get_title(taken), ==, "Why does the relay wait twice?");
+	g_assert_cmpstr(ai_gui_session_get_working_directory(taken), ==, project);
+	g_assert_cmpuint(ai_thread_get_n_messages(ai_gui_session_get_thread(taken)), ==, 2);
+	/* again: it goes there and makes no second one */
+	stage_key(&stage, "i");
+	turn(200);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, before + 1);
+	g_assert_true(ai_gui_window_get_session(window) == taken);
+
+	/* one whose folder has gone goes on here, with the words */
+	stage_key(&stage, "a");
+	stage_wait(&stage, "2 sessions of every project");
+	stage_key(&stage, "G");
+	stage_key(&stage, "g");
+	{
+		guint i;
+
+		for (i = 0; i < ai_gui_kit_get_n_rows(AI_GUI_KIT(stage.panel)); i++)
+		{
+			AiGuiRow *row = ai_gui_kit_get_row(AI_GUI_KIT(stage.panel), i);
+
+			if (strstr(row->title, "harbour") != NULL)
+				g_assert_true(ai_gui_kit_select(AI_GUI_KIT(stage.panel), row->id));
+		}
+	}
+	stage_key(&stage, "i");
+	{
+		guint i;
+
+		for (i = 0; i < 200 && ai_gui_session_store_get_n_sessions(store) != before + 2; i++)
+			turn(25);
+	}
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(store), ==, before + 2);
+	g_assert_null(ai_gui_window_find_native(window, "claude-code", "0bb2"));
+	stage_close(&stage);
 }
 
 static void
@@ -967,6 +1335,7 @@ make_checkpoints(void)
 	g_autofree gchar *text = NULL;
 	g_autoptr(AiCheckpoint) first = NULL;
 	g_autoptr(AiCheckpoint) second = NULL;
+	g_autoptr(AiCheckpoint) next = NULL;
 	g_autoptr(AiCheckpoint) third = NULL;
 
 	first = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, 0, NULL, NULL, &error);
@@ -974,6 +1343,7 @@ make_checkpoints(void)
 	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
 	g_assert_true(g_file_set_contents(path, "/* nothing */\n", -1, NULL));
 	second = ai_checkpoint_store_capture(store, AI_CHECKPOINT_AFTER_TURN, 0, NULL, NULL, &error);
+	next = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, 1, NULL, NULL, &error);
 	g_assert_true(g_file_set_contents(path, text, -1, NULL));
 	third = ai_checkpoint_store_capture(store, AI_CHECKPOINT_MANUAL, -1, "Before the big rename", NULL, &error);
 	g_assert_no_error(error);
@@ -1182,11 +1552,16 @@ main(int argc, char **argv)
 	g_test_add_func("/gui/panels/confirm", test_confirm);
 	g_test_add_func("/gui/panels/review-refused", test_review_refused);
 	g_test_add_func("/gui/panels/commit", test_commit);
+	g_test_add_func("/gui/panels/several", test_several);
 	g_test_add_func("/gui/panels/checkpoint", test_checkpoint);
 	g_test_add_func("/gui/panels/editing", test_editing);
+	g_test_add_func("/gui/panels/file-comments", test_file_comments);
 	g_test_add_func("/gui/panels/script", test_script);
 	g_test_add_func("/gui/panels/large-diff", test_large_diff);
 	g_test_add_func("/gui/panels/agent-message", test_agent_message);
+	g_test_add_func("/gui/panels/trackers", test_trackers);
+	g_test_add_func("/gui/panels/import", test_import);
+	g_test_add_func("/gui/panels/worktree-session", test_worktree_session);
 	if (listing)
 		return g_test_run();
 	g_assert_true(gtk_init_check());

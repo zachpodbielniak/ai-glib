@@ -41,6 +41,15 @@ ai_gui_markdown_set_text(
 	const gchar   *text
 );
 
+/* The answer the text is from, so that code has a language server's colours
+ * once they have come; %NULL for text that is no answer.  Call it after
+ * ai_gui_markdown_set_text(), and again when the block changed. */
+void
+ai_gui_markdown_set_block(
+	AiGuiMarkdown   *self,
+	AiViewTextBlock *block
+);
+
 /* What is relative in the text is relative to this. */
 void
 ai_gui_markdown_set_directory(

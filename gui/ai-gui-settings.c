@@ -98,8 +98,8 @@ static const Setting SETTINGS[] = {
 	FIELD("sidebar-hidden", BOOL, sidebar_hidden, 0, 0),
 	FIELD("side-shown",     BOOL, side_shown, 0, 0),
 	FIELD("show-archived",  BOOL, show_archived, 0, 0),
-	FIELD("prefer-steer",   BOOL, prefer_steer, 0, 0),
-	FIELD("suggest-prompts", BOOL, suggest_prompts, 0, 0),
+	FIELD("keep-process",   BOOL, keep_process, 0, 0),
+	FIELD("semantic-colours", BOOL, semantic_colours, 0, 0),
 	FIELD("voice-input",    TEXT, voice_input, 0, 0),
 	FIELD("voice-output",   TEXT, voice_output, 0, 0),
 	FIELD("set-up",         BOOL, set_up, 0, 0),
@@ -230,6 +230,8 @@ ai_gui_settings_load(const gchar *directory)
 	self->dark_theme = g_strdup(ai_theme_get(0)->name);
 	self->motion = g_strdup("system");
 	self->zoom = 100;
+	self->keep_process = TRUE;
+	self->semantic_colours = TRUE;
 	self->histories = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_history);
 
 	if (g_stat(path, &info) != 0 || info.st_size > AI_GUI_SETTINGS_MAX_BYTES)

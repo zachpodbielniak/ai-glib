@@ -118,7 +118,7 @@ An =AiDiff= is a =GListModel= of =AiDiffFile=. The list has names, renames, mode
 Tabs are expanded, wrapped rows keep their line, and control characters and text direction marks are drawn as pictures: a file cannot drive the terminal.
 
 * Staging
-=AiGitChanges= lists every file that is staged, changed, untracked or in conflict, with one word for what happened to it; a file that is staged and was changed again is there twice. =ai_git_changes_stage_async()= puts files into the index or takes them out again, by name and never by pattern, and leaves the files themselves alone. =ai_git_changes_diff_async()= is what the next commit takes of a staged file, or what it does not take yet of another. This is the one part of =src/vcs= that writes the person's index.
+=AiGitChanges= lists every file that is staged, changed, untracked or in conflict, with one word for what happened to it; a file that is staged and was changed again is there twice. =ai_git_changes_stage_async()= puts files into the index or takes them out again, by name and never by pattern, and leaves the files themselves alone. =ai_git_changes_diff_async()= is what the next commit takes of a staged file, or what it does not take yet of another. =ai_git_changes_discard_async()= throws changes away, after a checkpoint that has them: a staged file goes back to the commit, another one to what is staged, an untracked one is deleted. What no checkpoint can keep, and a file in conflict, is refused. This is the one part of =src/vcs= that writes the person's index.
 
 * Reviews
 #+begin_src c
@@ -129,7 +129,7 @@ ai_review_save_async(review, NULL, NULL, NULL);
 prompt = ai_review_dup_prompt(review);                /* send it as the next turn */
 #+end_src
 
-A comment keeps the lines it was made on and three around them. =ai_review_reanchor()= finds them again in a newer diff; when they are gone the comment is outdated and still quotes what it was about. Comments are kept in =$XDG_STATE_HOME/ai-glib/reviews/=; an empty review leaves no file. =ai_forge_review_request_async()= posts the same object to a pull request, for the commit that was shown.
+On a file that is read and not on a diff, =ai_diff_new_from_texts(path, "", text, 0, FALSE)= has every line to comment on, and =ai_review_reanchor_file()= finds them again. A comment keeps the lines it was made on and three around them. =ai_review_reanchor()= finds them again in a newer diff; when they are gone the comment is outdated and still quotes what it was about. Comments are kept in =$XDG_STATE_HOME/ai-glib/reviews/=; an empty review leaves no file. =ai_forge_review_request_async()= posts the same object to a pull request, for the commit that was shown.
 
 * Worktrees
 #+begin_src c

@@ -904,6 +904,14 @@ main(int argc, char *argv[])
 		return status;
 
 	ai_theme_registry_load(ai_theme_registry_get_default());
+
+	/* Agents a person chose in ai-gui are providers by name here as well. */
+	{
+		g_autoptr(GError) unread = NULL;
+
+		if (!ai_acp_presets_load_kept(&unread))
+			g_printerr("ai-tui: %s\n", unread->message);
+	}
 	if (opt_list_themes)
 	{
 		guint i;

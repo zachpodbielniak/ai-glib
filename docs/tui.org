@@ -603,8 +603,9 @@ has finished, and =AI_LSP= is not =off=, ai-tui asks a language server on
 for semantic tokens and recolors the fence when the answer arrives.
 =AI_LSP=auto= is the default in ai-tui. =AI_LSP=off= keeps the lexer.
 =AI_LSP=python=/path/to/server,c=/path/to/server= pins the executables.
-The library itself does not start a server: ai-gui renders the same
-blocks and stays on the lexer. A server that does not answer within
+What the server does not name keeps the lexer's colour. The library itself
+does not start a server; ai-tui and ai-gui ask it to. At most two run at a
+time. A server that does not answer within
 three seconds is stopped and reaped, and the fence keeps the lexer colours.
 
 See [[file:provider-switching.org][Provider switching]] for the exact

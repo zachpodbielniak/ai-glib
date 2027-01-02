@@ -14,6 +14,7 @@
 #include <gst/gst.h>
 
 #include "ai-gui-draft.h"
+#include "ai-gui-hub.h"
 #include "ai-gui-voice.h"
 
 #define SPEAKER "local"
@@ -397,39 +398,33 @@ ai_gui_dictation_get_bar(AiGuiDictation *self)
 	return self->bar;
 }
 
-/* ---- which microphone ---- */
-
-typedef struct
-{
-	gchar *name;
-	gchar *description;     /* for GStreamer */
-} Microphone;
+/* ---- which microphone, which loudspeaker ---- */
 
 static void
-microphone_free(gpointer data)
+device_free(gpointer data)
 {
-	Microphone *microphone = data;
+	AiGuiAudioDevice *device = data;
 
-	g_free(microphone->name);
-	g_free(microphone->description);
-	g_free(microphone);
+	g_free(device->name);
+	g_free(device->description);
+	g_free(device);
 }
 
 static void
-microphones_thread(
+devices_thread(
 	GTask        *task,
 	gpointer      source,
 	gpointer      data,
 	GCancellable *cancellable
 ){
-	GPtrArray *found = g_ptr_array_new_with_free_func(microphone_free);
+	GPtrArray *found = g_ptr_array_new_with_free_func(device_free);
 	GstDeviceMonitor *monitor;
 	GList *devices;
 	GList *at;
 
 	gst_init(NULL, NULL);
 	monitor = gst_device_monitor_new();
-	gst_device_monitor_add_filter(monitor, "Audio/Source", NULL);
+	gst_device_monitor_add_filter(monitor, GPOINTER_TO_INT(data) ? "Audio/Sink" : "Audio/Source", NULL);
 	devices = gst_device_monitor_start(monitor) ? gst_device_monitor_get_devices(monitor) : NULL;
 	for (at = devices; at != NULL; at = at->next)
 	{
@@ -445,23 +440,23 @@ microphones_thread(
 		factory = gst_element_get_factory(element);
 		for (i = 0; factory != NULL && WHERE[i] != NULL; i++)
 		{
-			g_autofree gchar *device = NULL;
+			g_autofree gchar *id = NULL;
 			GParamSpec *pspec = g_object_class_find_property(G_OBJECT_GET_CLASS(element), WHERE[i]);
 
 			if (pspec == NULL || pspec->value_type != G_TYPE_STRING)
 				continue;
-			g_object_get(element, WHERE[i], &device, NULL);
+			g_object_get(element, WHERE[i], &id, NULL);
 
 			/* Into a description that is parsed: nothing that could end
 			 * the quotation. */
-			if (device != NULL && *device != '\0' && strpbrk(device, "\"\\!\n") == NULL)
+			if (id != NULL && *id != '\0' && strpbrk(id, "\"\\!\n") == NULL)
 			{
-				Microphone *microphone = g_new0(Microphone, 1);
+				AiGuiAudioDevice *device = g_new0(AiGuiAudioDevice, 1);
 
-				microphone->name = g_strdup(name);
-				microphone->description = g_strdup_printf("%s %s=\"%s\"",
-					gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), WHERE[i], device);
-				g_ptr_array_add(found, microphone);
+				device->name = g_strdup(name);
+				device->description = g_strdup_printf("%s %s=\"%s\"",
+					gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), WHERE[i], id);
+				g_ptr_array_add(found, device);
 				break;
 			}
 		}
@@ -472,14 +467,45 @@ microphones_thread(
 	g_task_return_pointer(task, found, (GDestroyNotify)g_ptr_array_unref);
 }
 
+void
+ai_gui_voice_list_devices_async(
+	gboolean             output,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = g_task_new(NULL, cancellable, callback, user_data);
+
+	g_task_set_task_data(task, GINT_TO_POINTER(output), NULL);
+	g_task_run_in_thread(task, devices_thread);
+}
+
+GPtrArray *
+ai_gui_voice_list_devices_finish(
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
 static void
 on_microphone_chosen(
 	GtkButton *button,
 	gpointer   user_data
 ){
 	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(button));
 
 	g_set_str(&voice_input, g_object_get_data(G_OBJECT(button), "ai-input"));
+	/* the same choice as in the preferences, so it is kept there */
+	if (AI_GUI_IS_WINDOW(root))
+	{
+		AiGuiHub *hub = ai_gui_window_get_hub(AI_GUI_WINDOW(root));
+
+		g_set_str(&ai_gui_hub_get_settings(hub)->voice_input, voice_input);
+		ai_gui_hub_settings_changed(hub);
+	}
 	gtk_popover_popdown(GTK_POPOVER(popover));
 }
 
@@ -507,7 +533,7 @@ on_microphones(
 	gpointer      user_data
 ){
 	g_autoptr(GtkWidget) box = user_data;
-	g_autoptr(GPtrArray) found = g_task_propagate_pointer(G_TASK(result), NULL);
+	g_autoptr(GPtrArray) found = ai_gui_voice_list_devices_finish(result, NULL);
 	GtkWidget *child;
 	guint i;
 
@@ -516,9 +542,9 @@ on_microphones(
 	add_microphone(box, "The desktop's own choice", NULL);
 	for (i = 0; found != NULL && i < found->len; i++)
 	{
-		Microphone *microphone = g_ptr_array_index(found, i);
+		AiGuiAudioDevice *device = g_ptr_array_index(found, i);
 
-		add_microphone(box, microphone->name, microphone->description);
+		add_microphone(box, device->name, device->description);
 	}
 }
 
@@ -527,10 +553,8 @@ on_devices_open(
 	GtkWidget *popover,
 	gpointer   user_data
 ){
-	g_autoptr(GTask) task = g_task_new(NULL, NULL, on_microphones,
+	ai_gui_voice_list_devices_async(FALSE, NULL, on_microphones,
 		g_object_ref(gtk_popover_get_child(GTK_POPOVER(popover))));
-
-	g_task_run_in_thread(task, microphones_thread);
 }
 
 /* ---- the widgets ---- */

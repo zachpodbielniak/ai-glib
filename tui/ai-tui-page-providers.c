@@ -377,7 +377,7 @@ save_preset(AiTuiJob *job, GCancellable *cancellable, GError **error)
 	g_autoptr(AiAcpPreset) preset = ai_acp_presets_lookup(job->text);
 
 	(void)cancellable;
-	return GINT_TO_POINTER(preset != NULL && ai_acp_presets_save(preset, error));
+	return GINT_TO_POINTER(preset != NULL && ai_acp_presets_keep(preset, error));
 }
 
 static void
@@ -525,6 +525,15 @@ on_registry_file(gpointer page, const gchar *value, AiTuiJob *job)
 		ai_acp_registry_load_async(file, b->cancellable, on_registry, registry_read(page, FALSE));
 }
 
+/* AI_ACP_REGISTRY names another list, as in ai-gui. */
+static const gchar *
+registry_url(void)
+{
+	const gchar *other = g_getenv("AI_ACP_REGISTRY");
+
+	return other != NULL && *other != '\0' ? other : AI_ACP_REGISTRY_URL;
+}
+
 static void
 on_registry_source(gpointer page, const gchar *value, AiTuiJob *job)
 {
@@ -536,7 +545,7 @@ on_registry_source(gpointer page, const gchar *value, AiTuiJob *job)
 	if (g_str_equal(value, "file"))
 		ai_tui_ask(page, "acp-registry", "The registry's file:", NULL, NULL, on_registry_file);
 	else if (g_str_equal(value, "official"))
-		ai_acp_registry_fetch_async(NULL, b->cancellable, on_registry, registry_read(page, TRUE));
+		ai_acp_registry_fetch_async(registry_url(), b->cancellable, on_registry, registry_read(page, TRUE));
 }
 
 static void
@@ -544,7 +553,7 @@ do_add(gpointer page)
 {
 	GList *list = NULL;
 
-	list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, "Fetch the official list", AI_ACP_REGISTRY_URL, "official"));
+	list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, "Fetch the official list", registry_url(), "official"));
 	list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, "Read a file", "one that was downloaded, or your own", "file"));
 	ai_tui_choose(page, NULL, "Agents that speak the Agent Client Protocol, from:", list, NULL, on_registry_source);
 }
@@ -577,12 +586,19 @@ static void
 do_forget(gpointer page)
 {
 	AiProviderHealth *health = ai_tui_current_item(page, ROW_PROVIDER, "a provider");
+	g_autoptr(AiAcpPreset) preset = NULL;
 	g_autofree gchar *question = NULL;
 	AiTuiJob job = { 0 };
 
 	if (health == NULL)
 		return;
 	job.text = ai_provider_health_get_provider(health);
+	preset = ai_acp_presets_lookup(job.text);
+	if (preset == NULL || ai_acp_preset_get_source(preset) == AI_ACP_PRESET_SOURCE_BUILTIN)
+	{
+		ai_tui_say(page, "%s was not added by you", job.text);
+		return;
+	}
 	question = g_strdup_printf("Forget the agent \"%s\" that was added?\nSessions that used it cannot go on with it.", job.text);
 	ai_tui_confirm(page, question, "Yes, forget it", &job, on_forget_confirmed);
 }

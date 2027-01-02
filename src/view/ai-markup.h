@@ -73,6 +73,10 @@ ai_markup_render(const gchar *text, GArray *tokens);
 AiRenderedText *
 ai_markup_render_doc_internal(AiMarkupDoc *doc, GArray *tokens);
 
+/* ai_markup_doc_render_block() with a language server's tokens. */
+AiRenderedText *
+ai_markup_doc_render_block_internal(AiMarkupDoc *self, guint index_, guint width, GArray *tokens);
+
 /* The code of a fence without a language server, by the language's name. */
 void
 ai_markup_emit_code_internal(

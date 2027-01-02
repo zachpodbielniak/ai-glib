@@ -478,6 +478,71 @@ test_checkpoints(Fixture *fixture, gconstpointer data)
 	g_assert_cmpuint(ai_thread_get_n_checkpoints(ai_gui_session_get_thread(session)), ==, 1);
 }
 
+/* What the configuration says of every conversation: how many checkpoints
+ * stay, when it is compacted, whether a next prompt is asked for. */
+static void
+test_configured(Fixture *fixture, gconstpointer data)
+{
+	g_autofree gchar *path = g_build_filename(g_get_user_config_dir(), "ai-glib", "config.yaml", NULL);
+	g_autofree gchar *parent = g_path_get_dirname(path);
+	g_autofree gchar *file = g_build_filename(fixture->cwd, "a.txt", NULL);
+	g_autoptr(AiGuiSession) session = NULL;
+	g_autoptr(AiCheckpointStore) store = NULL;
+	g_autoptr(GError) error = NULL;
+	gdouble compact_at = 0.0;
+	gboolean idle = FALSE;
+	gboolean suggest = TRUE;
+	guint i;
+	guint left = 0;
+	gboolean done = FALSE;
+
+	g_assert_true(g_file_set_contents(file, "0\n", -1, NULL));
+	run_git(fixture, "init -q");
+	run_git(fixture, "add a.txt");
+	run_git(fixture, "commit -qm first");
+	session = mock_session(fixture, NULL);
+	g_object_get(ai_gui_session_get_conversation(session), "suggest-prompts", &suggest, "compact-at", &compact_at, NULL);
+	g_assert_false(suggest);
+	g_assert_cmpfloat(compact_at, ==, 0.0);
+	ai_gui_session_close_async(session, 2000, flag_done, &done);
+	WAIT_FOR(done);
+	store = ai_checkpoint_store_new(fixture->cwd, ai_gui_session_get_id(session));
+	for (i = 1; i <= 5; i++)
+	{
+		g_autofree gchar *text = g_strdup_printf("%u\n", i);
+		g_autoptr(AiCheckpoint) made = NULL;
+
+		g_assert_true(g_file_set_contents(file, text, -1, NULL));
+		made = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, i, NULL, NULL, &error);
+		g_assert_no_error(error);
+	}
+
+	g_assert_cmpint(g_mkdir_with_parents(parent, 0700), ==, 0);
+	g_file_set_contents(path, "checkpoints:\n  keep: 2\ncontext:\n  compact-at: 0.8\n  compact-idle: true\ntext-generation:\n  suggest-prompts: true\n", -1, &error);
+	g_assert_no_error(error);
+	done = FALSE;
+	ai_gui_session_open_async(session, NULL, NULL, flag_done, &done);
+	WAIT_FOR(done);
+	g_object_get(ai_gui_session_get_conversation(session), "suggest-prompts", &suggest, "compact-at", &compact_at,
+	             "compact-idle", &idle, NULL);
+	g_assert_true(suggest);
+	g_assert_true(idle);
+	g_assert_cmpfloat_with_epsilon(compact_at, 0.8, 0.001);
+	for (i = 0; i < 500; i++)
+	{
+		GList *list = ai_checkpoint_store_list(store, NULL, NULL);
+
+		left = g_list_length(list);
+		g_list_free_full(list, g_object_unref);
+		if (left <= 2)
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(10000);
+	}
+	g_assert_cmpuint(left, ==, 2);
+	g_unlink(path);
+}
+
 /* Outside a repository there are none, and no line about it. */
 static void
 test_no_checkpoints(Fixture *fixture, gconstpointer data)
@@ -536,6 +601,76 @@ test_steer_falls_back(Fixture *fixture, gconstpointer data)
 	g_assert_cmpuint(ai_gui_session_get_queued(session), ==, 1);
 	g_assert_nonnull(notice);
 	g_assert_nonnull(strstr(notice, "queued"));
+}
+
+/* A wrapped program stays between turns unless the preferences or the
+ * command line say otherwise, and a change reaches one that is open. */
+static void
+test_keep_process(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
+	g_autoptr(AiGuiSession) kept = NULL;
+	g_autoptr(AiGuiSession) told = NULL;
+	g_autoptr(AiGuiSession) later = NULL;
+	g_autoptr(AiGuiSession) whole = NULL;
+	g_autoptr(GError) error = NULL;
+	gchar *sets[] = { "keep-process=false", NULL };
+	gboolean keep = FALSE;
+	guint idle = 0;
+
+	kept = ai_gui_session_new(options, "claude-code", NULL, &error);
+	g_assert_no_error(error);
+	g_object_get(ai_gui_session_get_provider(kept), "keep-process", &keep, "keep-process-idle-ms", &idle, NULL);
+	g_assert_true(keep);
+	g_assert_cmpuint(idle, ==, 300000);
+
+	options->sets = g_strdupv(sets);
+	told = ai_gui_session_new(options, "claude-code", NULL, &error);
+	g_assert_no_error(error);
+	ai_gui_session_set_keep_process(told, TRUE);
+	g_object_get(ai_gui_session_get_provider(told), "keep-process", &keep, NULL);
+	g_assert_false(keep);
+	g_clear_pointer(&options->sets, g_strfreev);
+
+	ai_gui_session_set_keep_process(NULL, FALSE);
+	ai_gui_session_set_keep_process(kept, FALSE);
+	g_object_get(ai_gui_session_get_provider(kept), "keep-process", &keep, NULL);
+	g_assert_false(keep);
+	later = ai_gui_session_new(options, "claude-code", NULL, &error);
+	g_assert_no_error(error);
+	g_object_get(ai_gui_session_get_provider(later), "keep-process", &keep, NULL);
+	g_assert_false(keep);
+	ai_gui_session_set_keep_process(NULL, TRUE);
+
+	/* only a turn that is streamed can be kept */
+	options->stream = FALSE;
+	whole = ai_gui_session_new(options, "claude-code", NULL, &error);
+	g_assert_no_error(error);
+	g_object_get(ai_gui_session_get_provider(whole), "keep-process", &keep, NULL);
+	g_assert_false(keep);
+}
+
+/* What shall not wait ends the turn and is sent, although the queue was
+ * stopped before. */
+static void
+test_interrupt(Fixture *fixture, gconstpointer data)
+{
+	AiMockProvider *mock = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, &mock);
+	g_autoptr(GError) error = NULL;
+
+	ai_mock_provider_set_delay_ms(mock, 60000);
+	g_assert_true(ai_gui_session_send(session, "first", NULL, &error));
+	g_assert_true(ai_gui_session_get_busy(session));
+	g_assert_true(ai_gui_session_send(session, "instead", NULL, &error));
+	g_assert_cmpuint(ai_gui_session_get_queued(session), ==, 1);
+	ai_prompt_queue_set_paused(ai_gui_session_get_queue(session), TRUE);
+	WAIT_FOR(ai_conversation_get_busy(ai_gui_session_get_conversation(session)));
+	ai_mock_provider_set_delay_ms(mock, 0);
+	ai_gui_session_interrupt(session);
+	WAIT_FOR(ai_gui_session_get_queued(session) == 0 && !ai_gui_session_get_busy(session));
+	g_assert_cmpstr(ai_gui_session_get_field(session, "status"), ==, "DONE");
+	g_object_unref(mock);
 }
 
 /* ---- Interactions ---- */
@@ -1248,8 +1383,11 @@ main(
 	ADD("session/lifecycle", test_lifecycle);
 	ADD("session/checkpoints", test_checkpoints);
 	ADD("session/no-checkpoints", test_no_checkpoints);
+	ADD("session/configured", test_configured);
 	ADD("session/fork", test_fork);
 	ADD("session/steer-falls-back", test_steer_falls_back);
+	ADD("session/keep-process", test_keep_process);
+	ADD("session/interrupt", test_interrupt);
 	ADD("session/interaction", test_interaction);
 	ADD("session/two-holders", test_two_holders);
 	ADD("session/claimed-before-the-first-turn", test_claimed_before_the_first_turn);

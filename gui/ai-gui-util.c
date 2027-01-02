@@ -455,3 +455,29 @@ ai_gui_format_day(GDateTime *then)
 	/* %D is month/day/year */
 	return g_date_time_format(then, month == NULL || (day != NULL && day < month) ? "%-d %b" : "%b %-d");
 }
+
+gchar *
+ai_gui_command_line(
+	const gchar * const *argv,
+	const gchar * const *env
+){
+	g_autoptr(GString) line = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; env != NULL && env[i] != NULL; i++)
+	{
+		const gchar *value = strchr(env[i], '=');
+		g_autofree gchar *quoted = g_shell_quote(value != NULL ? value + 1 : "");
+
+		g_string_append_printf(line, "%.*s=%s ", (gint)(value != NULL ? (gsize)(value - env[i]) : strlen(env[i])), env[i], quoted);
+	}
+	for (i = 0; argv[i] != NULL; i++)
+	{
+		gboolean plain = argv[i][0] != '\0' && strspn(argv[i],
+			"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./@:=+,%") == strlen(argv[i]);
+		g_autofree gchar *quoted = plain ? g_strdup(argv[i]) : g_shell_quote(argv[i]);
+
+		g_string_append_printf(line, "%s%s", i > 0 ? " " : "", quoted);
+	}
+	return g_string_free(g_steal_pointer(&line), FALSE);
+}
