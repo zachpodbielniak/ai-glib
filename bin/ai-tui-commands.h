@@ -877,7 +877,7 @@ apply_mode(Session *s, AiPermissionMode mode)
 {
 	AiPermissionMode before = ai_conversation_get_access_mode(s->conversation);
 	g_autofree gchar *reason = NULL;
-	AiPermissionMode now = ai_conversation_set_access_mode(s->conversation, mode, &reason);
+	AiPermissionMode now = session_set_mode(s, mode, &reason);
 
 	session_sync_settings(s);
 	if (reason != NULL)

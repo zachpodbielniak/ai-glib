@@ -341,6 +341,9 @@ last_thread_here(App *app, const gchar *native)
 			continue;
 		if (best != NULL && ai_thread_get_updated(l->data) <= ai_thread_get_updated(best))
 			continue;
+		if (ai_thread_get_lifecycle(l->data, g_get_real_time()) == AI_THREAD_ARCHIVED ||
+		    ai_thread_is_running(NULL, ai_thread_get_id(l->data)))
+			continue;
 		fd = claim_session(app->work_directory, ai_thread_get_id(l->data));
 		if (fd < 0)
 			continue;
@@ -751,14 +754,23 @@ run_terminal(App *app, Begin *begin, const gchar *prompt)
 	/* The library stays off unless this frontend asks. */
 	ai_view_text_block_set_semantic_highlight(TRUE);
 
-	session_bind_checkpoints(app->s);
-	session_start_mcp(app->s);
-	work_claim_pane(app, app->s);
+	if (app->s->watching)
+		watch_look(app->s);
+	else
+	{
+		session_bind_checkpoints(app->s);
+		session_start_mcp(app->s);
+		session_claim(app->s);
+		work_claim_pane(app, app->s);
+	}
 	if (app->dashboard)
 		work_refresh(app);
 	app_redraw(app);
-	loop_open(app->s);
-	ai_loop_runner_start(app->s->loops);
+	if (!app->s->watching)
+	{
+		loop_open(app->s);
+		ai_loop_runner_start(app->s->loops);
+	}
 	if (ai_interactive_get_refusal(AI_INTERACTIVE(app->s->conversation)) != NULL &&
 	    ai_conversation_get_access_mode(app->s->conversation) != AI_PERMISSION_MODE_DEFAULT)
 		app_message(app, "%s", ai_interactive_get_refusal(AI_INTERACTIVE(app->s->conversation)));
@@ -816,7 +828,8 @@ main(int argc, char *argv[])
 	AiMcpHost *mcp_host __attribute__((cleanup(mcp_cleanup))) = NULL;
 	Begin begin = { NULL, NULL };
 	App app;
-	gint status, lock_fd = -1;
+	gint status;
+	Claims claims = { -1, -1, FALSE, FALSE };
 	gboolean one_shot;
 
 	setlocale(LC_ALL, "");
@@ -1015,17 +1028,16 @@ main(int argc, char *argv[])
 	g_object_set(begin.work, "socket", "", "pane", "", NULL);
 	if (app.interactive)
 	{
-		lock_fd = claim_session(app.work_directory, ai_work_session_get_id(begin.work));
-		if (lock_fd < 0)
+		claims_take(&claims, app.work_directory, ai_work_session_get_id(begin.work), begin.thread != NULL);
+		if (claims.held && begin.thread == NULL)
 		{
 			g_printerr("ai-tui: that session is open in another terminal or window\n");
 			g_clear_object(&begin.work);
-			g_clear_object(&begin.thread);
 			app_clear(&app);
 			return 2;
 		}
 	}
-	app.s = session_new(&app, provider, begin.work, begin.thread != NULL ? g_object_ref(begin.thread) : NULL, lock_fd);
+	app.s = session_new(&app, provider, begin.work, begin.thread != NULL ? g_object_ref(begin.thread) : NULL, &claims);
 	if (opt_local_tools && !ai_conversation_get_local_tools(app.s->conversation))
 		g_printerr("ai-tui: note: %s runs its own tools; --local-tools ignored\n", G_OBJECT_TYPE_NAME(provider));
 	if (opt_plan && !ai_conversation_get_plan_mode(app.s->conversation))

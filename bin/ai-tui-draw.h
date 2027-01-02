@@ -299,7 +299,14 @@ draw_status(App *app)
 	gint right_width;
 
 	fill_rect(r->y, r->x, 1, r->w, theme_attr(PAIR_SURFACE));
-	if (app_is_busy(s))
+	if (s->watching)
+	{
+		g_autofree gchar *words = watch_dup_words(s);
+
+		g_string_append(left, words);
+		tone = s->watch_question != NULL ? AI_STYLE_TODO_ACTIVE : AI_STYLE_DIM;
+	}
+	else if (app_is_busy(s))
 	{
 		const gchar *activity = ai_conversation_get_activity(s->conversation);
 		g_autofree gchar *elapsed = format_elapsed(ai_conversation_get_activity_elapsed(s->conversation));
@@ -821,6 +828,8 @@ draw_composer(App *app, gint *cursor_y, gint *cursor_x)
 
 	if (s->queue_edit >= 0)
 		title = g_strdup(" EDIT QUEUED MESSAGE ");
+	else if (s->watching)
+		title = g_strdup(" READ-ONLY / following ");
 	else if (busy && queued > 0)
 		title = g_strdup_printf(" QUEUED %u / waiting for turn ", queued);
 	else if (busy)

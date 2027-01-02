@@ -140,6 +140,8 @@ typedef struct
 static void
 fixture_init(Fixture *f, GObject *provider)
 {
+	Claims none = { -1, -1, FALSE, FALSE };
+
 	app_init(&f->app);
 	f->loop = g_main_loop_new(NULL, FALSE);
 	f->app.loop = f->app.dump_loop = f->loop;
@@ -147,7 +149,7 @@ fixture_init(Fixture *f, GObject *provider)
 	f->app.store = ai_thread_store_new(NULL);
 	f->app.transcript = rect(2, 1, 20, 78);
 	f->app.tiny = FALSE;
-	f->s = f->app.s = session_new(&f->app, provider, ai_work_session_new("/"), NULL, -1);
+	f->s = f->app.s = session_new(&f->app, provider, ai_work_session_new("/"), NULL, &none);
 }
 
 static void

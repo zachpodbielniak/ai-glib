@@ -130,7 +130,7 @@ on_interaction(AiConversation *conversation, AiInteraction *interaction, gpointe
 	if (!app->running || s->closing)
 		return FALSE;
 	/* --yes is for the tools this program runs itself. */
-	if (app->approve_all && ai_interaction_get_kind(interaction) == AI_INTERACTION_PERMISSION &&
+	if (app->approve_all && !thread_is_exposed(s->thread) && ai_interaction_get_kind(interaction) == AI_INTERACTION_PERMISSION &&
 	    g_strcmp0(ai_interaction_get_source(interaction), "local") == 0 &&
 	    ai_interaction_allow(interaction, AI_INTERACTION_CHOICE_ALLOW_ONCE, NULL))
 		return TRUE;
@@ -160,7 +160,12 @@ asks_drop_session(App *app, Session *s)
 		ask_free(ask);
 		if (interaction != NULL)
 		{
-			ai_interaction_dismiss(interaction);
+			/* Refusing it would be an answer; the turn it belongs to is
+			 * somebody else's and goes on waiting. */
+			if (s->watching)
+				ai_interaction_cancel(interaction, NULL);
+			else
+				ai_interaction_dismiss(interaction);
 			g_object_unref(interaction);
 		}
 	}

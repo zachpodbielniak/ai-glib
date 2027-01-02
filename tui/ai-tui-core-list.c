@@ -166,6 +166,8 @@ ai_tui_list_render(GPtrArray *items, const gchar *current, guint width, gint64 n
 
 		if (item->mark == AI_TUI_MARK_WAITING)
 			g_string_append(second, "needs you");
+		if (item->outside)
+			g_string_append_printf(second, "%soutside text", second->len > 0 ? ", " : "");
 		if (item->lifecycle == AI_THREAD_PINNED)
 			g_string_append_printf(second, "%spinned", second->len > 0 ? ", " : "");
 		if (item->queued > 0)

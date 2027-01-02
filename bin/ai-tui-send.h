@@ -507,7 +507,7 @@ session_flush_queue(Session *s)
 	g_autofree gchar *line = NULL;
 	const gchar *name_end;
 
-	if (app_is_busy(s) || s->loading || s->attaching || ai_prompt_queue_get_length(s->queue) == 0 || ai_prompt_queue_get_paused(s->queue))
+	if (s->watching || app_is_busy(s) || s->loading || s->attaching || ai_prompt_queue_get_length(s->queue) == 0 || ai_prompt_queue_get_paused(s->queue))
 		return FALSE;
 	line = ai_prompt_queue_pop(s->queue, &blocks);
 	session_queue_changed(s);
@@ -896,6 +896,12 @@ session_submit(Session *s, gboolean other)
 	}
 
 	action = own_command(s, line);
+	if (s->watching && action == NULL)
+	{
+		if (!session_ask_about_secrets(s, other))
+			watch_submit(s, line);
+		return;
+	}
 	if (action != NULL)
 	{
 		const gchar *rest = line + strcspn(line, " \t\r\n");

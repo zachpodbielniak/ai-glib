@@ -40,6 +40,7 @@ typedef struct
 	gint64             updated;
 	AiTuiMark          mark;
 	AiThreadLifecycle  lifecycle;
+	gboolean      outside;      /* text of somebody unknown has reached it */
 	gboolean           open;
 	gboolean           draft;
 	guint              queued;

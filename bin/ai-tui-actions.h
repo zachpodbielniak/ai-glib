@@ -880,6 +880,8 @@ on_new_title(const gchar *value, const AiCandidate *candidate, gpointer user_dat
 	app_list_changed(app);
 }
 
+ACTION(act_take_over) { session_take_over(((App *)user_data)->s, NULL); }
+
 ACTION(act_rename)
 {
 	App *app = user_data;
@@ -2096,6 +2098,10 @@ why_not(AiActions *actions, const gchar *name, gpointer user_data)
 
 	if (s == NULL)
 		return NULL;
+	if (s->watching && needs_claim(name))
+		return g_strdup(s->holder != NULL ? "Somebody has this session open elsewhere" : "Take it over first: take-over-session");
+	if (g_str_equal(name, "take-over-session") && !s->watching)
+		return g_strdup("It is run from here already");
 	if (app_is_busy(s) && waits_for_turn(name) && !g_str_equal(name, "context"))
 		return g_strdup("A turn is running");
 	if ((g_str_equal(name, "split-right") || g_str_equal(name, "split-below") || g_str_equal(name, "pop-out")) &&
@@ -2125,6 +2131,8 @@ actions_init(App *app)
 		act_undo_session, app, NULL);
 	ai_actions_register(app->actions, "undo-compaction", "Bring the compacted history back", "Context",
 		act_undo_compaction, app, NULL);
+	ai_actions_register(app->actions, "take-over-session", "Stop the background process of this session and go on here", "Sessions",
+		act_take_over, app, NULL);
 	/* A page is how an action is carried out best, so it wins. */
 	for (page = ai_tui_page_list(); *page != NULL; page++)
 	{

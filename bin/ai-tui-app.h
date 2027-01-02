@@ -75,6 +75,8 @@ struct _Session
 	/* what it is called and where it is recorded */
 	AiWorkSession   *work;
 	gint             lock_fd;
+	gint             claim_fd;       /* the right to run its turns, or -1 */
+	gboolean         claiming;
 	gboolean         registered;
 	AiThread        *thread;
 	gboolean         stored;         /* the store has it */
@@ -86,6 +88,16 @@ struct _Session
 	gboolean         told_unsaved;
 	gboolean         loading;
 	gboolean         closing;
+
+	/* somebody else's: ai-tui-watch.h */
+	gboolean         watching;
+	gboolean         held;           /* a process runs it at this moment */
+	gchar           *holder;         /* the window that has it, or NULL */
+	gchar           *watch_status;
+	gchar           *watch_question;
+	gboolean         looking;
+	gboolean         look_again;
+	gboolean         taking;
 
 	/* harness: what /name and @path mean in its directory */
 	AiResourceRegistry  *registry;
@@ -325,6 +337,16 @@ static void session_sync_settings(Session *s);
 static void session_bind_harness(Session *s, const gchar *directory);
 static void session_bind_checkpoints(Session *s);
 static void session_start_mcp(Session *s);
+static AiViewBlock *session_dup_block(AiThread *thread, guint index);
+static void session_reopen(Session *s, const gchar *line);
+static void session_take_draft(Session *s, const gchar *line);
+static void watch_look(Session *s);
+static void watch_submit(Session *s, const gchar *line);
+static AiPermissionMode session_set_mode(Session *s, AiPermissionMode mode, gchar **reason);
+static void session_claim(Session *s);
+static gint claim_session(const gchar *directory, const gchar *id);
+static void ask_add(App *app, Session *s, AiTuiAsk *card);
+static void asks_drop_session(App *app, Session *s);
 static void app_list_changed(App *app);
 static void app_reload_threads(App *app);
 

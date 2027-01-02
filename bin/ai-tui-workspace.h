@@ -419,6 +419,7 @@ work_tick(gpointer data)
 				work_fetch_link(s, links[s->link_cursor++ % g_strv_length(links)], FALSE);
 		}
 	}
+	watch_tick(app);
 	app_look_elsewhere(app);
 	if (ai_quota_refresh(&app->usage, ai_conversation_get_provider(app->s->conversation),
 		app->running && app->panel.h > 0 && !app->dashboard))
@@ -439,7 +440,7 @@ work_toggle(App *app)
 		work_refresh(app);
 	else
 	{
-		app->s->registered = TRUE;
+		app->s->registered = !app->s->watching;
 		work_publish(app->s);
 	}
 	clearok(curscr, TRUE);

@@ -66,6 +66,9 @@ session_unref(Session *s)
 	g_clear_list(&s->held_blocks, g_object_unref);
 	ai_tui_composer_clear(&s->draft);
 	g_clear_pointer(&s->usage, ai_usage_free);
+	g_free(s->holder);
+	g_free(s->watch_status);
+	g_free(s->watch_question);
 	g_free(s->secret_ok);
 	g_free(s->queue_draft);
 	g_free(s->held_line);
@@ -116,6 +119,7 @@ on_session_saved(GObject *source, GAsyncResult *result, gpointer user_data)
 	else
 	{
 		s->stored = TRUE;
+		session_claim(s);
 		if (s->save_again)
 			session_save(s);
 	}
@@ -125,7 +129,7 @@ on_session_saved(GObject *source, GAsyncResult *result, gpointer user_data)
 static void
 session_save(Session *s)
 {
-	if (!s->app->interactive || (!s->stored && !session_is_worth_keeping(s)))
+	if (!s->app->interactive || s->watching || (!s->stored && !session_is_worth_keeping(s)))
 		return;
 	if (s->saving)
 	{
@@ -134,6 +138,9 @@ session_save(Session *s)
 	}
 	s->save_again = FALSE;
 	s->saving = TRUE;
+	/* How it stands, for whoever finds it in the store. */
+	ai_thread_set_field(s->thread, "status", asks_count(s->app, s) > 0 ? "INPUT" : app_is_busy(s) ? "WORK"
+		: s->failed ? "ERROR" : "DONE");
 	s->app->busy_work++;
 	ai_thread_store_save_async(s->app->store, s->thread, NULL, on_session_saved, session_ref(s));
 }
@@ -153,7 +160,7 @@ on_save_due(gpointer user_data)
 static void
 session_save_soon(Session *s)
 {
-	if (!s->app->interactive || s->closing)
+	if (!s->app->interactive || s->closing || s->watching)
 		return;
 	if (s->save_id != 0)
 		g_source_remove(s->save_id);
@@ -174,6 +181,8 @@ session_sync_settings(Session *s)
 {
 	GObject *provider = ai_conversation_get_provider(s->conversation);
 
+	if (s->watching)
+		return;
 	ai_thread_set_provider(s->thread, AI_PROVIDER(provider));
 	ai_thread_set_field(s->thread, "directory", ai_conversation_get_working_directory(s->conversation));
 	ai_thread_set_field(s->thread, "project", work_field(s->work, "project"));
@@ -198,6 +207,8 @@ session_flush_thread(Session *s, gboolean all)
 	gint64 now = g_get_real_time();
 	GList *l;
 
+	if (s->watching)
+		return;
 	for (; s->thread_blocks < ai_transcript_get_n_blocks(transcript); s->thread_blocks++)
 	{
 		AiViewBlock *block = ai_transcript_get_block(transcript, s->thread_blocks);
@@ -221,6 +232,8 @@ session_touch(Session *s)
 {
 	gint64 now = g_get_real_time();
 
+	if (s->watching)
+		return;
 	ai_thread_record_activity(s->thread, now);
 	if (s == s->app->s && s->app->focused && !s->app->dashboard)
 		ai_thread_mark_seen(s->thread, now);
@@ -626,18 +639,21 @@ session_connect(Session *s)
 	}
 }
 
+#include "ai-tui-watch.h"
+
 /*
  * session_new:
  * @provider: who answers
  * @work: (transfer full): the record, with the id everything goes by
  * @thread: (transfer full) (nullable): what was said before
- * @lock_fd: the claim on it, or -1
+ * @claims: what it may do; taken.  Without them a session with a person in
+ *   front of it is only looked at.
  *
  * Nothing here reads a disk except the harness's own scan; what does was
  * done before, on a worker.
  */
 static Session *
-session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, gint lock_fd)
+session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, Claims *claims)
 {
 	Session *s = g_new0(Session, 1);
 	const gchar *directory = work_field(work, "directory");
@@ -648,14 +664,17 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 	s->refs = 1;
 	s->id = g_strdup(ai_work_session_get_id(work));
 	s->work = work;
-	s->lock_fd = lock_fd;
+	s->lock_fd = claims->lock_fd;
+	s->claim_fd = claims->claim_fd;
+	claims->lock_fd = claims->claim_fd = -1;
+	s->watching = app->interactive && s->lock_fd < 0;
 	s->stored = thread != NULL;
 	s->thread = thread != NULL ? thread : ai_thread_new(s->id);
 	s->selected = -1;
 	s->follow = TRUE;
 	s->queue_edit = -1;
 	s->cost = -1;
-	s->registered = app->interactive && !app->dashboard;
+	s->registered = app->interactive && !app->dashboard && !s->watching;
 	s->system_prompt = g_strdup(opt_system);
 	s->side_questions = g_ptr_array_new_with_free_func(g_object_unref);
 	s->queue = g_object_new(AI_TYPE_PROMPT_QUEUE, "coalesce", !opt_no_coalesce,
@@ -706,13 +725,13 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 	{
 		g_autofree gchar *reason = NULL;
 
-		ai_conversation_set_access_mode(s->conversation, mode, &reason);
+		session_set_mode(s, mode, &reason);
 		if (reason != NULL)
 			say(s, "%s: %s", ai_permission_mode_get_label(ai_conversation_get_access_mode(s->conversation)), reason);
 	}
 	/* Agents' sandboxes are worktrees named after this session, which is
 	 * what finds them again after a restart. */
-	if (!opt_no_agents && app->interactive)
+	if (!opt_no_agents && app->interactive && !s->watching)
 	{
 		AiBrigade *brigade = ai_conversation_get_brigade(s->conversation);
 		g_autoptr(AiWorktreeIsolation) isolation = ai_worktree_isolation_new(directory, s->id);
@@ -726,7 +745,7 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 				ai_brigade_restore_async(brigade, NULL, on_agents_restored, session_ref(s));
 		}
 	}
-	if (app->interactive)
+	if (app->interactive && !s->watching)
 	{
 		s->limit = ai_limit_recovery_new(NULL, s->id);
 		g_signal_connect(s->limit, "should-wait", G_CALLBACK(limit_should_wait), s);
@@ -736,6 +755,20 @@ session_new(App *app, GObject *provider, AiWorkSession *work, AiThread *thread, 
 	}
 	g_ptr_array_add(app->sessions, s);
 	return s;
+}
+
+static AiViewBlock *
+session_dup_block(AiThread *thread, guint index)
+{
+	AiViewBlock *block = ai_thread_dup_view_block(thread, index);
+	const gchar *text = NULL;
+
+	if (block != NULL)
+		return block;
+	/* A kind this version does not know still has its place, or every count
+	 * after it would be off by one. */
+	ai_thread_get_block(thread, index, NULL, &text, NULL);
+	return ai_view_status_block_new(AI_VIEW_STATUS_INFO, text != NULL ? text : "");
 }
 
 /* What was said before, back into the conversation and on the screen. */
@@ -752,22 +785,21 @@ session_restore(Session *s)
 	s->loading = TRUE;
 	for (i = 0; i < ai_thread_get_n_blocks(s->thread); i++)
 	{
-		g_autoptr(AiViewBlock) block = ai_thread_dup_view_block(s->thread, i);
+		g_autoptr(AiViewBlock) block = session_dup_block(s->thread, i);
 
-		if (block == NULL)
-		{
-			/* A kind this version does not know still has its place, or
-			 * every count after it would be off by one. */
-			const gchar *text = NULL;
-
-			ai_thread_get_block(s->thread, i, NULL, &text, NULL);
-			block = ai_view_status_block_new(AI_VIEW_STATUS_INFO, text != NULL ? text : "");
-		}
 		ai_transcript_append(transcript, block);
 		if (ai_view_block_get_kind(block) == AI_VIEW_BLOCK_TURN)
 			ai_tui_composer_remember(&s->draft, ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)));
 	}
 	s->thread_blocks = ai_transcript_get_n_blocks(transcript);
+	if (s->watching)
+	{
+		title = ai_thread_get_field(s->thread, "title");
+		g_object_set(s->work, "title", title != NULL ? title : "", NULL);
+		s->loading = FALSE;
+		watch_look(s);
+		return;
+	}
 	l = ai_thread_get_messages(s->thread);
 	if (l != NULL && !ai_conversation_set_messages(s->conversation, l, &error) &&
 	    ai_thread_get_field(s->thread, "native-session-id") == NULL)
@@ -804,8 +836,9 @@ typedef struct
 	gboolean       quietly;      /* open it, and stay here */
 	AiThread      *thread;       /* a fork, not saved yet */
 	AiWorkSession *work;
-	gint           lock_fd;
-	gboolean       locked;       /* by another program */
+	Claims         claims;
+	Session       *replace;      /* the same, as it was looked at */
+	gchar         *line;         /* to be sent once it is open */
 } Open;
 
 static void
@@ -815,8 +848,10 @@ open_free(gpointer data)
 
 	g_clear_object(&open->thread);
 	g_clear_object(&open->work);
-	if (open->lock_fd >= 0)
-		close(open->lock_fd);
+	claims_clear(&open->claims);
+	if (open->replace != NULL)
+		session_unref(open->replace);
+	g_free(open->line);
 	g_free(open->id);
 	g_free(open->directory);
 	g_free(open->title);
@@ -873,12 +908,12 @@ open_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
 				g_object_set(open->work, "loop-owner", ai_work_session_get_field(l->data, "loop-owner"), NULL);
 			}
 	}
-	open->lock_fd = claim_session(registry, ai_work_session_get_id(open->work));
-	open->locked = open->lock_fd < 0;
+	claims_take(&open->claims, registry, ai_work_session_get_id(open->work), open->id != NULL);
 	g_task_return_boolean(task, TRUE);
 }
 
 static void work_focus_id(App *app, const gchar *id);
+static void session_close(Session *s);
 
 static void
 session_opened(Open *open)
@@ -895,10 +930,14 @@ session_opened(Open *open)
 	gboolean is_fork = thread != NULL && open->id == NULL;
 	Session *s;
 
-	if (open->locked)
-	{
-		app_message(app, "That session is open in another terminal or window");
+	/* A terminal of ours that has it is where to go; anything else is
+	 * looked at from here. */
+	if (open->claims.held && open->id != NULL && g_hash_table_contains(app->elsewhere, open->id) && app->tmux_socket != NULL)
 		work_focus_id(app, open->id);
+	if (open->claims.held && open->replace != NULL)
+	{
+		app_message(app, "Somebody else took it");
+		watch_look(open->replace);
 		return;
 	}
 	provider = build_provider_named(name, model, FALSE, &error);
@@ -919,14 +958,21 @@ session_opened(Open *open)
 			set_if_any(provider, "fork-session", GINT_TO_POINTER(TRUE));
 		}
 	}
-	s = session_new(app, provider, g_object_ref(open->work), thread != NULL ? g_object_ref(thread) : NULL, open->lock_fd);
-	open->lock_fd = -1;
+	s = session_new(app, provider, g_object_ref(open->work), thread != NULL ? g_object_ref(thread) : NULL, &open->claims);
 	s->stored = open->id != NULL;
 	if (thread != NULL)
 		session_restore(s);
 	session_sync_settings(s);
 	if (open->title != NULL)
 		ai_thread_set_title(s->thread, open->title, AI_THREAD_TITLE_PERSON);
+	if (s->watching)
+	{
+		if (!open->quietly)
+			session_switch(app, s);
+		watch_look(s);
+		app_list_changed(app);
+		return;
+	}
 	session_bind_checkpoints(s);
 	session_start_mcp(s);
 	loop_open(s);
@@ -935,6 +981,13 @@ session_opened(Open *open)
 		session_save(s);
 	if (!open->quietly)
 		session_switch(app, s);
+	if (open->replace != NULL)
+		session_close(open->replace);
+	if (open->line != NULL)
+	{
+		ai_tui_composer_set(&s->draft, open->line);
+		session_submit(s, FALSE);
+	}
 	if (ai_prompt_queue_get_length(s->queue) > 0)
 		app_message(app, "%u queued message%s from before; Enter on an empty draft sends them",
 			ai_prompt_queue_get_length(s->queue), ai_prompt_queue_get_length(s->queue) == 1 ? "" : "s");
@@ -993,7 +1046,7 @@ open_new(App *app)
 	Open *open = g_new0(Open, 1);
 
 	open->app = app;
-	open->lock_fd = -1;
+	open->claims.lock_fd = open->claims.claim_fd = -1;
 	app->opening = TRUE;
 	app->busy_work++;
 	return open;
@@ -1019,6 +1072,25 @@ session_open(App *app, const gchar *id)
 	open = open_new(app);
 	open->id = g_strdup(id);
 	ai_thread_store_load_async(app->store, id, NULL, on_thread_loaded, open);
+}
+
+/* The one that was looked at, as this program's own; @line is sent then. */
+static void
+session_reopen(Session *s, const gchar *line)
+{
+	App *app = s->app;
+	Open *open;
+
+	if (app->opening)
+	{
+		app_message(app, "Another session is still being opened");
+		return;
+	}
+	open = open_new(app);
+	open->id = g_strdup(s->id);
+	open->line = g_strdup(line);
+	open->replace = session_ref(s);
+	ai_thread_store_load_async(app->store, s->id, NULL, on_thread_loaded, open);
 }
 
 /* A new one in @directory, on what the present one runs on. */
@@ -1244,7 +1316,7 @@ session_close(Session *s)
 		app->busy_work++;
 		ai_brigade_shutdown_async(ai_conversation_get_brigade(s->conversation), 3000, on_brigade_down, app);
 	}
-	if (app->interactive && app->store != NULL && (s->stored || session_is_worth_keeping(s)))
+	if (app->interactive && app->store != NULL && !s->watching && (s->stored || session_is_worth_keeping(s)))
 	{
 		ai_thread_set_draft(s->thread, s->draft.text->str, (gint)s->draft.cursor, NULL, g_get_real_time());
 		app->busy_work++;
@@ -1255,6 +1327,9 @@ session_close(Session *s)
 	if (s->lock_fd >= 0)
 		close(s->lock_fd);
 	s->lock_fd = -1;
+	if (s->claim_fd >= 0)
+		close(s->claim_fd);
+	s->claim_fd = -1;
 	g_ptr_array_remove(app->sessions, s);
 	session_unref(s);
 }
@@ -1408,7 +1483,7 @@ session_reset(Session *s)
 			ai_conversation_set_text_generator(s->conversation, app->generator);
 	}
 	if (mode != AI_PERMISSION_MODE_DEFAULT)
-		ai_conversation_set_access_mode(s->conversation, mode, NULL);
+		session_set_mode(s, mode, NULL);
 
 	/* Forget drafts and navigation as well as the visible conversation. */
 	ai_loop_runner_clear(s->loops);
@@ -1476,10 +1551,16 @@ item_for(App *app, AiThread *thread, Session *s, gint64 now)
 	{
 		const gchar *draft = ai_thread_get_draft(thread, NULL, NULL);
 
+		g_autoptr(AiThreadRecord) record = ai_thread_record_new_for_thread(thread);
+		AiThreadState state = ai_thread_record_get_state(record);
+
 		item->draft = draft != NULL && *draft != '\0';
 		item->mark = status != NULL ? (g_str_equal(status, "INPUT") ? AI_TUI_MARK_WAITING : AI_TUI_MARK_ELSEWHERE)
+			: state == AI_THREAD_STATE_WAITING ? AI_TUI_MARK_WAITING
+			: state == AI_THREAD_STATE_WORKING ? AI_TUI_MARK_RUNNING
 			: ai_thread_get_unread(thread) ? AI_TUI_MARK_UNREAD : AI_TUI_MARK_NONE;
 	}
+	item->outside = thread_is_exposed(thread);
 	return item;
 }
 
@@ -1587,11 +1668,15 @@ app_reload_threads(App *app)
 static void
 on_store_changed(AiThreadStore *store, const gchar *id, gpointer user_data)
 {
+	Session *s = session_find(user_data, id);
+
+	if (s != NULL)
+		watch_look(s);
 	app_reload_threads(user_data);
 }
 
 /* Another program rewrote a thread this one has open: ours goes on as a
- * thread of its own.  The claim, the loops and the agents stay under the
+ * thread of its own.  The loops and the agents stay under the
  * name they were opened with. */
 static void
 on_store_split(AiThreadStore *store, AiThread *thread, const gchar *old_id, gpointer user_data)
@@ -1603,6 +1688,10 @@ on_store_split(AiThreadStore *store, AiThread *thread, const gchar *old_id, gpoi
 		return;
 	g_free(s->id);
 	s->id = g_strdup(ai_thread_get_id(thread));
+	if (s->claim_fd >= 0)
+		close(s->claim_fd);
+	s->claim_fd = -1;
+	session_claim(s);
 	say(s, "Another program changed this conversation. Both are kept: this one goes on as a copy.");
 	app_reload_threads(app);
 }
