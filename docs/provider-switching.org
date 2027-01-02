@@ -105,7 +105,8 @@ A digest may take a quarter of the new model's context window, when =AiModelCata
 | =local-tools= | Preserved for HTTP; forced off for a CLI target |
 | Default command passthrough | Recomputed for HTTP versus CLI |
 | Explicit =passthrough-commands= override | Preserved |
-| Target model, effort, credentials and permission properties | Taken from the target object; not copied |
+| Target model, effort, credentials and its own permission properties | Taken from the target object; not copied |
+| =access-mode=, when somebody chose one | Goes along; =supervised= where the target does not enforce it; refused where it enforces neither |
 | Target CLI =session-id= / =continue-session= | Cleared |
 | Old CLI provider's native history | Read, projected to text, carried in the system prompt |
 | Old provider's native session id | Never mapped or handed to the target |
@@ -126,8 +127,9 @@ if (!ai_conversation_set_provider(conversation, G_OBJECT(cursor), &error))
 #+end_src
 
 The model does not migrate because model ids are provider-specific. Nor do
-permission modes: copying ="acceptEdits"= from one CLI to another would assign
-meaning to a string the target may interpret differently.
+the CLIs' own permission words: copying ="acceptEdits"= from one to another would
+assign meaning to a string the target may interpret differently. What is common
+to all is =AiConversation:access-mode=; see [[file:interactions.org][Interactions]].
 
 ** CLI projection
 A CLI wrapper cannot receive a provider-neutral content-block array. On the
@@ -251,7 +253,8 @@ amber
 
 Names are the same ones accepted by =-p=: =claude=, =openai=, =gemini=,
 =grok=, =ollama=, =claude-code=, =claude-tmux=, =opencode=,
-=grok-build=, =antigravity= (or =agy=), and =cursor=.
+=grok-build=, =antigravity= (or =agy=), =cursor=, =codex-cli=, =pi=, =acp=, and the
+[[file:providers/acp-presets.org][ACP presets]].
 
 A failed construction or migration prints =Provider unchanged: ...=. The
 command is refused while a turn is running. Switching to a CLI may also print
@@ -267,8 +270,7 @@ switch when the target's default model is not the one you want.
 - Only completed in-process =AiMessage= history is portable. A turn in flight
   cannot be switched.
 - History that exists only in a provider's native session is imported for
-  the four CLI wrappers that write JSONL, and not for the three that use
-  SQLite. Starting =ai-tui -c= resumes a provider, and a later =/provider=
+  seven CLI wrappers, and not for =pi= or an ACP agent. Starting =ai-tui -c= resumes a provider, and a later =/provider=
   does carry that resumed backlog --- as text in the system prompt, not as
   native session state.
 - CLI projection is text. Tool structure is labelled; image bytes and other
@@ -277,6 +279,8 @@ switch when the target's default model is not the one you want.
   model, credentials, sandbox, permissions and other knobs on the target.
 - Context-window limits still apply. Switching does not compact or truncate
   the canonical history on its own; the target may reject an oversized turn.
+  =AiContextMeter= shows how full the new window is, and
+  =ai_conversation_compact_async()= makes room. See [[file:context.org][The context window]].
 
 ** See also
 - [[file:native-session.org][Native session import]]

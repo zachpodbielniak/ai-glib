@@ -1,0 +1,78 @@
+* AiProviderHealth and AiSetupPlan
+Whether each provider is installed, signed in and reachable, with a sentence and the command that fixes it, and the steps of a first run. No login, no model call, no credential read. See [[file:../provider-health.org][Provider health and the first run]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiProviderHealthMonitor= | Checks the providers and keeps the last answer of each |
+| =AiProviderHealth= | One answer (boxed) |
+| =AiSetupPlan= | The steps and rules of a first run, and saving the answers |
+| =AiSetupChoice= | One thing to choose in a step (boxed) |
+
+** Example
+#+begin_src c
+static void
+on_changed(AiProviderHealthMonitor *monitor, const gchar *name, gpointer user_data)
+{
+	g_autoptr(AiProviderHealth) health = ai_provider_health_monitor_get(monitor, name);
+	const gchar *fix;
+
+	if (health == NULL)
+		return;
+	g_print("%s: %s\n", ai_provider_health_get_name(health), ai_provider_health_get_message(health));
+	fix = ai_provider_health_get_fix_command(health);
+	if (fix != NULL)
+		g_print("  %s\n", fix);   /* offer it; never run it unasked */
+}
+
+AiProviderHealthMonitor *monitor = ai_provider_health_monitor_new(NULL);
+
+g_signal_connect(monitor, "changed", G_CALLBACK(on_changed), NULL);
+ai_provider_health_monitor_check_all_async(monitor, NULL, NULL, NULL);
+#+end_src
+
+** AiProviderHealthMonitor
+- Properties: =checking= (read), =config=, =timeout-ms=
+- Signals: =changed=
+- Read with =ai_provider_health_monitor_is_checking()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_provider_health_monitor_new()= | =config= | a new =AiProviderHealthMonitor=, which checks nothing until it is asked to |
+| =ai_provider_health_monitor_check_all_async()= |  | Checks every provider the factory knows, presets included |
+| =ai_provider_health_monitor_check_async()= | =name= | Checks one provider; see =ai_provider_health_check_async()= |
+| =ai_provider_health_monitor_get()= | =name= | the last answer, or =NULL= when =name= was not checked yet |
+| =ai_provider_health_monitor_list()= |  | the last answer for every provider checked so far, in the factory's order |
+| =ai_provider_health_monitor_set_provider()= | =name=, =provider= | Checks this client when =name= is checked: one with an account directory or an executable of its own, say |
+
+** AiProviderHealth
+- Read with =ai_provider_health_get_account()=, =ai_provider_health_get_api_key_source()=, =ai_provider_health_get_checked_at()=, =ai_provider_health_get_checked_version()=, =ai_provider_health_get_endpoint()=, =ai_provider_health_get_executable()=, =ai_provider_health_get_fix_command()=, =ai_provider_health_get_has_api_key()=, =ai_provider_health_get_installed()=, =ai_provider_health_get_is_program()=, =ai_provider_health_get_latest_version()=, =ai_provider_health_get_login_command()=, =ai_provider_health_get_message()=, =ai_provider_health_get_minimum_version()=, =ai_provider_health_get_name()=, =ai_provider_health_get_provider()=, =ai_provider_health_get_reachable()=, =ai_provider_health_get_signed_in()=, =ai_provider_health_get_state()=, =ai_provider_health_get_update_available()=, =ai_provider_health_get_update_command()=, =ai_provider_health_get_version()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_provider_health_check_async()= | =provider=, =timeout_ms= | Finds out whether =provider= can be used |
+
+** AiSetupPlan
+- Signals: =changed=
+- Read with =ai_setup_plan_get_step()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_setup_plan_new()= | =catalog= | Starts a plan with the recommended permissions, keys and theme, and no provider: that is for =ai_setup_plan_set_health()= to recommend and for a person to choose |
+| =ai_setup_plan_back()= |  | Goes to the step before; the answers stay |
+| =ai_setup_plan_choose()= | =step=, =value= | Answers a step |
+| =ai_setup_plan_dup_problem()= | =step= | What is wrong with a step's answer, as a sentence |
+| =ai_setup_plan_dup_summary()= |  | every answer, a line each |
+| =ai_setup_plan_get_choice()= | =step= | what was chosen, or =NULL= when nothing was |
+| =ai_setup_plan_get_step_help()= | =step= | a sentence under the heading |
+| =ai_setup_plan_get_step_title()= | =step= | the step's heading |
+| =ai_setup_plan_list_choices()= | =step= | What can be chosen in =step=, in the order to show it. =AI_SETUP_STEP_AGENTS= lists the providers too, each with its state and what to do about it, but nothing is chosen there. =AI_SETUP_STEP_REVIEW= has none; see =ai_setup_plan_dup_summary()= |
+| =ai_setup_plan_list_settings()= |  | Every answer as =ai_config_save_settings()= takes it: what =ai_setup_plan_save()= writes, and what a host applies to what is running |
+| =ai_setup_plan_next()= |  | Goes to the next step |
+| =ai_setup_plan_save()= (=_async=) | =config=, =app= | Writes every answer with =ai_config_save_settings()=: all of them or none |
+| =ai_setup_plan_set_health()= | =answers= | Says what is installed |
+
+** AiSetupChoice
+- Read with =ai_setup_choice_get_detail()=, =ai_setup_choice_get_fix_command()=, =ai_setup_choice_get_label()=, =ai_setup_choice_get_recommended()=, =ai_setup_choice_get_selected()=, =ai_setup_choice_get_state()=, =ai_setup_choice_get_value()=
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

@@ -186,7 +186,7 @@ Grok uses an OpenAI-compatible API:
 - *Video Generation*: Text, image and reference generation via =AiVideoGenerator=
 
 ** Tool Calling
-Grok's API is OpenAI-compatible, so ai-glib uses the same wire-format serializer as the OpenAI client. See the [[file:openai.org#tool-calling][OpenAI Tool Calling section]] for the details --- the behavior is identical: tool definitions wrapped in ={type:"function", ...}=, prior assistant tool calls round-tripped as =tool_calls=, and tool results emitted as separate =role:"tool"= messages.
+Grok's API is OpenAI-compatible, so ai-glib uses the same wire-format serializer as the OpenAI client. See the [[file:openai.org::*Tool Calling][OpenAI Tool Calling section]] for the details --- the behavior is identical: tool definitions wrapped in ={type:"function", ...}=, prior assistant tool calls round-tripped as =tool_calls=, and tool results emitted as separate =role:"tool"= messages.
 
 ** Image Generation
 =AiImageGenerator= supports generation and JSON editing. The current defaults and complete capability matrix are listed under “Imagine image and video APIs” below. =AI_GROK_IMAGE_DEFAULT_MODEL= resolves to =AI_GROK_IMAGE_MODEL_GROK_IMAGINE_2_0=. Existing Imagine and retired Grok 2 image constants remain source-compatible.

@@ -28,6 +28,11 @@ struct _AiDiffCommit
 	gchar   *author;
 	gint64   time;
 };
+/**
+ * AiDiffCommit:
+ *
+ * A commit to choose from.
+ */
 G_DEFINE_TYPE(AiDiffCommit, ai_diff_commit, G_TYPE_OBJECT)
 
 static void
@@ -116,6 +121,12 @@ struct _AiDiffSource
 	gboolean  ignore_whitespace;
 	gint64    max_file_size;
 };
+/**
+ * AiDiffSource:
+ *
+ * Makes the diffs of a worktree: a turn, the uncommitted changes, a
+ * branch, a commit.
+ */
 G_DEFINE_TYPE(AiDiffSource, ai_diff_source, G_TYPE_OBJECT)
 
 enum

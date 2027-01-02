@@ -1,0 +1,145 @@
+* Keys and the minibuffer
+Emacs-style key sequences, which-key, a fuzzy prompt and named actions, without a toolkit. A frontend names each key it reads, gives it to =AiActions=, and draws what =AiMinibuffer= says. See [[file:../keys.org][Keys and the minibuffer]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiKeymap= | Turns keys into actions: a profile, a frontend's own keys and the user's bindings, in layers |
+| =AiKeyHint= | One key that may follow a half-typed sequence, or one binding (boxed) |
+| =AiMinibuffer= | What a prompt, a which-key list or a message looks like now, and what typing does to it |
+| =AiCandidate= | One choice in a prompt (boxed) |
+| =AiActions= | Named things a frontend can do, run by a key, by M-x, by a slash command or by name |
+
+** Example
+#+begin_src c
+static void
+on_next_theme(AiActions *actions, const gchar *argument, gpointer user_data)
+{
+	ai_minibuffer_message(ai_actions_get_minibuffer(actions), "Theme changed");
+}
+
+g_autoptr(AiConfig) config = ai_config_new();
+g_autoptr(AiKeymap) keymap = ai_keymap_new_from_config(config, "ai-tui", AI_KEYMAP_FRONTEND_TERMINAL);
+g_autoptr(AiMinibuffer) minibuffer = ai_minibuffer_new();
+g_autoptr(AiActions) actions = ai_actions_new(minibuffer, keymap);
+
+/* NULL: the description and the group are the action table's */
+ai_actions_register(actions, "next-theme", NULL, NULL, on_next_theme, NULL, NULL);
+
+/* each key; FALSE means it is ordinary typing */
+if (!ai_actions_handle_key(actions, "C-c", TRUE))
+	g_print("the composer's\n");
+#+end_src
+
+** AiKeymap
+- Properties: =frontend=, =profile=
+- Signals: =changed=
+- Read with =ai_keymap_get_frontend()=, =ai_keymap_get_pending()=, =ai_keymap_get_profile()=, =ai_keymap_is_modal()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_keymap_new()= | =profile=, =frontend= | a keymap with =profile='s bindings |
+| =ai_keymap_new_from_config()= | =config=, =app=, =frontend= | The keymap =ui.keymap= and =ui.bindings= describe |
+| =ai_keymap_binding_is_valid()= | =line= | Checks an entry without binding it: what a settings page does before it saves one |
+| =ai_keymap_bind()= | =state=, =sequence=, =action= | A frontend's own key: over the profile, under the user's |
+| =ai_keymap_bind_from_string()= | =line= | Adds one of the user's bindings, over everything else |
+| =ai_keymap_dup_conflicts()= |  | Bindings that can never run although nothing replaced them: a sequence that is also the beginning of another one in the same layer |
+| =ai_keymap_dup_continuations()= | =typing= | The which-key list: every key that may follow the half-typed sequence, with the action it runs or, for a key that starts a longer sequence, its label ("+file") |
+| =ai_keymap_dup_keys()= | =action= | every sequence that runs =action=, those that work while typing first |
+| =ai_keymap_dup_picker_hints()= | =typing= | The keys worth showing under a picker, in the profile's style |
+| =ai_keymap_feed()= | =key=, =typing=, =action= | What =key= means to the keymap (see the top of this file) |
+| =ai_keymap_feed_picker()= | =key=, =typing= | What =key= does in a list or grid of the frontend's own, in the profile's style |
+| =ai_keymap_list_bindings()= |  | Every binding in force, the user's first, then the frontend's, then the profile's in the action table's order (describe-bindings) |
+| =ai_keymap_lookup()= | =state=, =sequence= | the action bound to =sequence= in =state=, with its argument when the binding has one, or =NULL= |
+| =ai_keymap_reset()= |  | Forgets a half-typed sequence (focus moved, a click, a dialog opened) |
+| =ai_keymap_set_prefix_label()= | =prefix=, =text= | Names a group of keys in the which-key list |
+| =ai_keymap_set_profile()= | =profile= | Swaps the profile's own bindings; the frontend's and the user's stay |
+| =ai_keymap_set_user_bindings()= | =lines= | Replaces all of the user's bindings, as when the settings changed |
+| =ai_keymap_where_is()= | =action= | the sequence to show beside =action= in a menu, one that works while typing if there is one, or =NULL= when no key runs it |
+
+** AiKeyHint
+- Read with =ai_key_hint_get_action()=, =ai_key_hint_get_description()=, =ai_key_hint_get_is_prefix()=, =ai_key_hint_get_key()=, =ai_key_hint_get_state()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_key_hint_new()= | =key=, =action=, =description=, =is_prefix= | a hint |
+
+** AiMinibuffer
+- Properties: =which-key-delay=
+- Signals: =changed=, =input-changed=, =selection-changed=
+- Read with =ai_minibuffer_get_cursor()=, =ai_minibuffer_get_input()=, =ai_minibuffer_get_message()=, =ai_minibuffer_get_multiple()=, =ai_minibuffer_get_n_marked()=, =ai_minibuffer_get_n_matches()=, =ai_minibuffer_get_name()=, =ai_minibuffer_get_note()=, =ai_minibuffer_get_prompt()=, =ai_minibuffer_get_require_match()=, =ai_minibuffer_get_searching()=, =ai_minibuffer_get_selected()=, =ai_minibuffer_get_sequence()=, =ai_minibuffer_get_state()=, =ai_minibuffer_get_which_key_delay()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_minibuffer_new()= |  | an empty minibuffer (one per window) |
+| =ai_minibuffer_complete_files()= | =input=, =directory=, =directories_only=, =query= | The entries of the directory =input= names up to its last '/' (~ is the home directory), directories first, each valued in the user's own spelling ("~/Documents/") |
+| =ai_minibuffer_expand_path()= | =path=, =directory= | the absolute path, "~" expanded and "." and ".." folded; a trailing '/' is gone |
+| =ai_minibuffer_cancel()= |  | Closes an open prompt without an answer (its callback gets =NULL=) |
+| =ai_minibuffer_choose()= | =index= | Chooses a match as RET on it would: a click on its row |
+| =ai_minibuffer_dup_answers()= |  | What the last prompt was answered with: the marked candidates in the order they were marked, or the one chosen |
+| =ai_minibuffer_dup_hints()= |  | The hint line: the prompt's keys, or the keys that may follow a half-typed sequence once the delay is over |
+| =ai_minibuffer_dup_history()= | =name= | what was answered to the prompts of that name, the newest first |
+| =ai_minibuffer_dup_match_positions()= | =index=, =detail=, =n_positions= | the character offsets the input matched, ascending, to highlight; =NULL= when there are none |
+| =ai_minibuffer_echo()= | =sequence=, =hints= | Shows a half-typed sequence at once and =hints= after =AiMinibuffer:which-key-delay= |
+| =ai_minibuffer_get_first_visible()= | =rows= | the first match to show so the selection is in view, near the middle when it can be |
+| =ai_minibuffer_get_match()= | =index= | the =index='th match, best first |
+| =ai_minibuffer_get_n_actions()= |  | How many of the matches, at their end, are prompt actions (=AI_CANDIDATE_PROMPT_ACTION=) |
+| =ai_minibuffer_handle_key()= | =key= | Handles a key while a prompt is open (see the top of this file) |
+| =ai_minibuffer_insert()= | =text= | Types text into the open prompt, as a paste does |
+| =ai_minibuffer_is_marked()= | =index= | whether the =index='th match is marked |
+| =ai_minibuffer_list_histories()= |  | the prompt names that have a history, to save them all |
+| =ai_minibuffer_message()= | =text= | While a prompt is open the message is shown beside its input ("[No match]"). "Quit" again while "Quit" still shows clears it instead: a second C-g dismisses the message, as the user does not want to wait it out |
+| =ai_minibuffer_read()= | =name=, =prompt=, =initial=, =candidates=, =require_match=, =done=, =done_data=, =done_destroy= | Opens a prompt; a prompt already open is cancelled first |
+| =ai_minibuffer_read_file()= | =name=, =prompt=, =initial=, =directory=, =directories_only=, =done=, =done_data=, =done_destroy= | Opens a prompt for a file's name, completed from the disk |
+| =ai_minibuffer_read_search()= | =name=, =prompt=, =initial=, =done=, =done_data=, =done_destroy= | Opens an incremental search: what is typed is looked for at once, in place, by the function =ai_minibuffer_set_search_func()= sets |
+| =ai_minibuffer_refresh()= |  | Asks an open prompt's completer for its candidates again, without a change of input: for a completer whose answers arrive later |
+| =ai_minibuffer_select()= | =value= | Moves the selection to the candidate with =value=, as the arrow keys would: it stays there while more candidates arrive, until something is typed |
+| =ai_minibuffer_set_action_func()= | =func=, =destroy= | Lets an open prompt offer rows that act without closing it (searching older sessions too): RET on one calls =func=, and the prompt stays open with the typed words |
+| =ai_minibuffer_set_candidates()= | =candidates=, =query= | Replaces the open prompt's candidates: answers that arrived |
+| =ai_minibuffer_set_completer()= | =completer=, =destroy= | Has the open prompt's candidates computed again on every key |
+| =ai_minibuffer_set_history()= | =name=, =entries= | Puts back a history saved with =ai_minibuffer_dup_history()= |
+| =ai_minibuffer_set_multiple()= | =multiple= | C-SPC then marks candidates, and RET answers with all of them: =ai_minibuffer_dup_answers()= in the prompt's callback, whose value is the first one |
+| =ai_minibuffer_set_note()= | =note= | Says something about the open prompt's matches as a whole (how far back a search reached, "3 of 17") |
+| =ai_minibuffer_set_prefer_input()= | =prefer_input= | For a prompt where the typed text is the answer and the candidates are help (a command line, a new branch's name): RET takes the input, unless the user moved to a candidate |
+| =ai_minibuffer_set_preview_func()= | =func=, =destroy= | Shows what the selected candidate would do while the user moves (a theme, a session). =func= is not called for the candidate that is selected now, so select the current theme first (=ai_minibuffer_select()=) and nothing flickers |
+| =ai_minibuffer_set_search_func()= | =func=, =destroy= | Says who searches |
+| =ai_minibuffer_set_which_key_delay()= | =delay_ms= | Sets =AiMinibuffer:which-key-delay= |
+| =ai_minibuffer_toggle_mark()= | =index= | Marks or unmarks a match, as C-SPC on it would: a Ctrl+click on its row |
+
+** AiCandidate
+- Read with =ai_candidate_get_detail()=, =ai_candidate_get_disabled_reason()=, =ai_candidate_get_icon()=, =ai_candidate_get_kind()=, =ai_candidate_get_label()=, =ai_candidate_get_value()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_candidate_new()= | =kind=, =label=, =detail=, =value= | a candidate |
+| =ai_candidate_set_disabled_reason()= | =reason= | A disabled candidate is still listed, drawn dimmed: knowing that something exists and why it is off is worth more than not finding it |
+| =ai_candidate_set_icon()= | =icon= | A frontend that can draw pictures shows it small; the others show the label alone, or a glyph by the candidate's kind |
+
+** AiActions
+- Properties: =keymap=, =minibuffer=
+- Signals: =action-run=
+- Read with =ai_actions_get_keymap()=, =ai_actions_get_minibuffer()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_actions_new()= | =minibuffer=, =keymap= | a registry with the actions about keys themselves, and nothing else yet |
+| =ai_actions_describe_key()= | =sequence=, =typing= | what they do, one sentence |
+| =ai_actions_dup_missing()= |  | The table's actions this frontend has no handler for, so that a test of the frontend can name each one it leaves out on purpose |
+| =ai_actions_dup_recent()= |  | the actions chosen in M-x, the last one first, to save them |
+| =ai_actions_dup_unhandled()= |  | The actions a key is bound to that nobody registered: a typo in =ui.bindings=, or an action of the other frontend |
+| =ai_actions_get_description()= | =name= | what it does, or =NULL= when it is not registered |
+| =ai_actions_get_group()= | =name= | the heading it is listed under, or =NULL= when it is not registered |
+| =ai_actions_handle_key()= | =key=, =typing= | Gives a key to whoever it belongs to: the open prompt, a count, the keymap |
+| =ai_actions_has()= | =name= | whether =name= is registered |
+| =ai_actions_is_enabled()= | =name=, =reason= | whether =name= is registered and can be done now |
+| =ai_actions_list()= |  | Every registered action, as M-x shows them: the label its name, the detail what it does and the keys that run it ("Attach a file (C-x C-f)"), the value its name |
+| =ai_actions_list_bindings()= |  | Every key in force that runs a registered action, as describe-bindings and a help page show them: the label the keys, the detail the action and what it does, the value what to give =ai_actions_run()= |
+| =ai_actions_register()= | =name=, =description=, =group=, =func=, =destroy= | Adds an action, or replaces the handler of one that is there |
+| =ai_actions_reset()= |  | Forgets half-typed keys and a count: the focus moved, a click, a dialog opened |
+| =ai_actions_run()= | =line= | Carries out the action |
+| =ai_actions_run_command_line()= | =line= | Carries out an editor command: =:q= (close the pane, else quit), =:qa=, =:w [FILE]= (export), =:e NAME= and =:b NAME= (switch-session), =:enew=, =:bn=, =:bp=, =:bd=, =:sp=, =:vs=, =:only=, =:cd DIR=, =:r FILE= (attach), =:ter=, =:colo THEME=, =:map=, =:set=, =:h=; a number goes to that turn and =$= to the last block; any action's name or built-in slash command works too, with its argument |
+| =ai_actions_run_slash()= | =line= | Carries out the action a built-in slash command stands for |
+| =ai_actions_search_keys()= | =query= | The actions with a key that go with =query=, the best first: a settings page shows them beside the settings it found |
+| =ai_actions_set_enabled_func()= | =func=, =destroy= | An action that cannot be done is listed with the reason, and says it when it is asked for, rather than doing nothing |
+| =ai_actions_set_recent()= | =names= | Puts back what =ai_actions_dup_recent()= gave, so M-x lists them first |
+| =ai_actions_unregister()= | =name= | Forgets an action |

@@ -50,6 +50,9 @@ The branch is always asked for just before, which gives the message above. What 
 
 What a program prints when it fails may hold a token, so an error says what kind of failure it was and not the program's words.
 
+** Issues
+=ai_forge_list_issues_async()= and =ai_forge_get_issue_async()= read the issues kept beside the code, as the =AiIssue= the trackers give: a hundred at most, without pull requests, and one with its comments. Writing to them is not here.
+
 * Issue trackers
 =AiIssueTracker= is an interface: get, search, comment, set state.
 

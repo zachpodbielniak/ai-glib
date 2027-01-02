@@ -1,0 +1,138 @@
+* AiSchedule and AiScheduler
+Prompts at a time, or when something happens, with no session open. Each run is a headless thread. Everything of =AiScheduler= but =start=, =stop=, =wake= and the signals may touch files: call it on a worker. See [[file:../automation.org][Automation]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiSchedule= | When a prompt runs, what it may do and spend, and its runs so far |
+| =AiScheduler= | Keeps the schedules in files and starts what is due |
+| =AiWatch= | Reads a pull or merge request now and then and says what changed |
+| =AiWatchChange= | One change |
+| =AiWebhooks= | Turns a signed HTTP delivery into a run |
+| =AiNotifier= | Tells a person who is looking elsewhere |
+
+** Example
+#+begin_src c
+g_autoptr(AiScheduler) scheduler = ai_scheduler_new(NULL);
+g_autoptr(AiSchedule) schedule = ai_schedule_new("summarise what changed since yesterday");
+g_autoptr(AiNotifier) notifier = ai_notifier_new();
+g_autoptr(GError) error = NULL;
+gint64 now = g_get_real_time();
+
+g_object_set(schedule, "directory", directory, "provider", "claude-code", NULL);
+if (!ai_schedule_set_when(schedule, "weekdays 08:30", now, &error) ||
+    !ai_schedule_set_permission(schedule, "supervised", &error) ||
+    !ai_scheduler_save(scheduler, schedule, &error))
+{
+	ai_notifier_notify(notifier, AI_NOTIFY_KIND_FAILED, "schedule", error->message, NULL, now);
+	return;
+}
+ai_scheduler_start(scheduler);   /* polls on a worker, from this main context */
+#+end_src
+
+** AiSchedule
+- Properties: =allow-network=, =directory=, =hook-dedupe=, =hook-rate=, =hook-secret= (read), =hook-signature-header=, =hook-token= (read), =hook-tolerance=, =max-cost-micros= (read), =max-duration-us= (read), =max-turns= (read), =missed=, =model=, =name=, =permission= (read), =prompt=, =provider=, =resume-at-reset=, =target=, =thread-id=, =watch-state=, =watch-url=, =worktree=
+- Read with =ai_schedule_get_id()=, =ai_schedule_get_kind()=, =ai_schedule_get_n_runs()=, =ai_schedule_get_next_us()=, =ai_schedule_get_running_id()=, =ai_schedule_get_state()=, =ai_schedule_get_time_zone()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_schedule_new()= | =prompt= | An event schedule in the machine's time zone, supervised, with a new thread per run |
+| =ai_schedule_new_hook_secret()= |  | a signing secret, 256 bits from the kernel |
+| =ai_schedule_when_help()= |  | The ways to say when, one per line, for =--help= and a slash command |
+| =ai_schedule_compute_next()= | =after_us= | The first slot strictly after =after_us=, from the definition alone: nothing is changed and the state is not looked at |
+| =ai_schedule_disable_hook()= |  | Forgets the webhook address and its secret |
+| =ai_schedule_dup_details()= | =now_us= | everything about it, over several lines |
+| =ai_schedule_dup_hook_filters()= |  | the conditions |
+| =ai_schedule_dup_json()= | =now_us= | Everything about it as one JSON object, with the status text every frontend shows |
+| =ai_schedule_dup_line()= | =now_us= | one line: id, status, time, name or prompt |
+| =ai_schedule_dup_status()= | =now_us= | "needs you", "running", "active, next in 4m", "paused", "finished" |
+| =ai_schedule_dup_when()= |  | The time in the words =ai_schedule_set_when()= reads |
+| =ai_schedule_enable_hook()= | =secret= | Gives the schedule a new webhook address |
+| =ai_schedule_get_run()= | =index=, =run_id=, =trigger=, =slot_us=, =started_us=, =ended_us=, =outcome=, =thread_id=, =detail= | =FALSE= when there is no such run |
+| =ai_schedule_pause()= |  | Keeps it without running it |
+| =ai_schedule_resume()= | =now_us= | Runs again from the next slot |
+| =ai_schedule_set_bounds()= | =max_turns=, =max_duration_us=, =max_cost_micros= | What one run may spend |
+| =ai_schedule_set_hook_filters()= | =filters= | A delivery runs only when every condition holds |
+| =ai_schedule_set_permission()= | =mode= | What a run may do without asking |
+| =ai_schedule_set_time_zone()= | =identifier=, =now_us= | Moves daily, weekly and cron slots to that zone's clock |
+| =ai_schedule_set_when()= | =when=, =now_us= | Gives the schedule its time, read in its zone: set the zone first |
+| =ai_schedule_trigger()= | =trigger=, =prompt=, =now_us= | Asks for a run now |
+
+** AiScheduler
+- Properties: =directory=, =program=, =thread-store=, =watches=
+- Signals: =notice=, =run-changed=, =run-started=
+- Read with =ai_scheduler_get_directory()=, =ai_scheduler_is_claimed()=, =ai_scheduler_is_polling()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_scheduler_new()= | =directory= | Everything but start, stop, wake and the signals may block on files and can be called from any thread |
+| =ai_scheduler_default_directory()= |  | =$XDG_STATE_HOME/ai-glib/schedules= |
+| =ai_scheduler_install_units()= | =units=, =directory= | Writes the files and nothing else: no unit is reloaded, enabled or started |
+| =ai_scheduler_claim()= |  | Says this process is the one running these schedules |
+| =ai_scheduler_dup_units()= | =program=, =timers=, =notes= | systemd user units, as text |
+| =ai_scheduler_find()= | =text= | the schedule; a typo is an error that names the ids that exist |
+| =ai_scheduler_list()= |  | Every schedule, the next to run first |
+| =ai_scheduler_pause()= | =id= | =ai_schedule_pause()= on the stored schedule |
+| =ai_scheduler_poll()= | =only_id=, =now_us=, =next_us= | One pass: learn how the runs in progress went, and start what is due |
+| =ai_scheduler_remove()= | =id= | Deletes the schedule and its delivery log |
+| =ai_scheduler_resume()= | =id=, =now_us= | =ai_schedule_resume()= on the stored schedule |
+| =ai_scheduler_save()= | =schedule= | Writes it |
+| =ai_scheduler_start()= |  | Polls from the thread-default main context, on a worker: at every slot, once a second while something runs, and every five seconds otherwise to pick up what other programs asked for |
+| =ai_scheduler_stop()= |  | Starts nothing more and emits nothing more |
+| =ai_scheduler_trigger()= | =id=, =trigger=, =prompt=, =now_us= | Asks for a run |
+| =ai_scheduler_wake()= |  | Polls now instead of at the next time, when this process has just changed something |
+
+** AiWatch
+- Properties: =debounce-ms=, =ignore-authors=, =include-own=, =interval-ms=, =max-comment-wakes=, =max-failures=
+- Signals: =changed=, =finished=, =polled=
+- Read with =ai_watch_get_finished_reason()=, =ai_watch_get_next_poll_us()=, =ai_watch_get_title()=, =ai_watch_get_url()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_watch_new()= | =url= | Nothing is read until =ai_watch_start()= or =ai_watch_tick()= |
+| =ai_watch_dup_prompt()= | =changes= | The changes as a message for a model |
+| =ai_watch_dup_state()= |  | What it has seen, so a later process does not announce it again |
+| =ai_watch_has_changes()= |  | Whether changes are being held until they settle |
+| =ai_watch_restore_state()= | =state= | Goes on from there |
+| =ai_watch_start()= |  | Ticks on the thread-default main context until =ai_watch_stop()= or ::finished |
+| =ai_watch_stop()= |  | Stops reading |
+| =ai_watch_take_changes()= |  | What ::changed is about, oldest first |
+| =ai_watch_tick()= | =now_us= | Announces changes that have settled and starts a read when one is due |
+
+** AiWatchChange
+- Read with =ai_watch_change_get_author()=, =ai_watch_change_get_kind()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_watch_change_get_summary()= |  | One line for a person |
+| =ai_watch_change_get_text()= |  | Exactly what was written on the forge |
+
+** AiWebhooks
+- Properties: =address=, =max-body-bytes=, =port=, =scheduler=
+- Signals: =delivery=
+- Read with =ai_webhooks_get_port()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_webhooks_new()= | =scheduler= | Nothing listens until =ai_webhooks_start()= |
+| =ai_webhooks_dup_deliveries()= | =scheduler=, =schedule_id= | The last 100 deliveries, newest first, as JSON: =at_us=, =status=, =outcome=, =detail=, =from= and =bytes= |
+| =ai_webhooks_render_prompt()= | =template_text=, =body= | Puts a delivery's values into a prompt |
+| =ai_webhooks_dup_url()= | =token= | the address to give a sender |
+| =ai_webhooks_start()= |  | Listens, on the thread-default main context |
+| =ai_webhooks_stop()= |  | Closes the port |
+
+** AiNotifier
+- Properties: =app-name=, =coalesce-ms=, =connection=, =desktop=, =focused-key=, =include-content=, =terminal=, =tmux=
+- Signals: =activated=, =terminal=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_notifier_new()= |  | a notifier that shows titles on the desktop |
+| =ai_notifier_configure()= | =config= | Takes =notifications:= from =config=: which kinds, whether they may show what was said, and the program to run |
+| =ai_notifier_flush()= | =now_us= | Shows what a burst held back, as one notification |
+| =ai_notifier_get_kind_enabled()= | =kind= | whether it is told about |
+| =ai_notifier_notify()= | =kind=, =key=, =title=, =content=, =now_us= | Tells the person, now or together with the rest of a burst |
+| =ai_notifier_set_command()= | =command= | Runs a program for every notification, with the kind, the title and -- when :include-content is on -- the text as its last arguments, and the same in =AI_NOTIFY_KIND=, =AI_NOTIFY_TITLE=, =AI_NOTIFY_CONTENT= and =AI_NOTIFY_KEY= |
+| =ai_notifier_set_command_argv()= | =argv= | =ai_notifier_set_command()= with the words already apart, as =notifications.command= in the configuration has them |
+| =ai_notifier_set_kind_enabled()= | =kind=, =enabled= | Every kind starts enabled |
+| =ai_notifier_withdraw()= | =key= | Takes a notification back, because it has been dealt with somewhere else |

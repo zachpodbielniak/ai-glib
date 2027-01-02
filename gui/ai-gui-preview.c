@@ -249,7 +249,7 @@ on_save_chosen(
 	g_autoptr(GBytes) bytes = user_data;
 	g_autoptr(GFile) file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), result, NULL);
 
-	if (file != NULL)
+	if (file != NULL && g_bytes_get_size(bytes) > 0)
 		g_file_replace_contents_bytes_async(file, bytes, NULL, FALSE, G_FILE_CREATE_NONE, NULL, on_written, NULL);
 }
 

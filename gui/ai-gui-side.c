@@ -7,6 +7,7 @@
  * This file is part of ai-glib.
  */
 
+#include "ai-gui-hooks.h"
 #include "ai-gui-i18n.h"
 #include "ai-gui-side.h"
 
@@ -102,20 +103,74 @@ on_selected(AdwTabView *tabs, GParamSpec *pspec, gpointer user_data)
 	side_changed(self);
 }
 
-static gboolean
-on_close_page(AdwTabView *tabs, AdwTabPage *page, gpointer user_data)
+/* Files with words in them that are nowhere else. */
+AdwDialog *
+ai_gui_unsaved_dialog_new(gchar **paths, const gchar *what, const gchar *yes)
 {
-	AiGuiSide *self = user_data;
+	g_autoptr(GString) body = g_string_new(NULL);
+	AdwDialog *dialog;
+	guint i;
+
+	for (i = 0; paths[i] != NULL && i < 8; i++)
+	{
+		g_autofree gchar *name = g_path_get_basename(paths[i]);
+
+		g_string_append_printf(body, "%s\n", name);
+	}
+	if (paths[i] != NULL)
+		g_string_append(body, "…\n");
+	g_string_append_printf(body, "\n%s", what);
+	dialog = adw_alert_dialog_new(_("Not saved"), body->str);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "keep", _("Keep it open"), "close", yes, NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "close", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "keep");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "keep");
+	return dialog;
+}
+
+static void
+close_page(AiGuiSide *self, AdwTabPage *page, gboolean yes)
+{
 	SidePanel *panel = panel_of(adw_tab_page_get_child(page));
 
-	if (panel != NULL)
+	if (yes && panel != NULL)
 	{
 		g_ptr_array_add(self->closed, panel_line(panel));
 		if (self->closed->len > SIDE_CLOSED_MAX)
 			g_ptr_array_remove_index(self->closed, 0);
 	}
-	adw_tab_view_close_page_finish(tabs, page, TRUE);
+	adw_tab_view_close_page_finish(self->tabs, page, yes);
 	side_changed(self);
+}
+
+static void
+on_close_answer(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiSide) self = user_data;
+	AdwTabPage *page = g_object_get_data(source, "ai-page");
+	gboolean yes = g_strcmp0(adw_alert_dialog_choose_finish(ADW_ALERT_DIALOG(source), result), "close") == 0;
+
+	if (self->tabs != NULL)
+		close_page(self, page, yes);
+}
+
+static gboolean
+on_close_page(AdwTabView *tabs, AdwTabPage *page, gpointer user_data)
+{
+	AiGuiSide *self = user_data;
+	g_auto(GStrv) unsaved = ai_gui_files_dup_unsaved != NULL
+		? ai_gui_files_dup_unsaved(adw_tab_page_get_child(page)) : NULL;
+
+	if (unsaved != NULL && unsaved[0] != NULL)
+	{
+		AdwDialog *dialog = ai_gui_unsaved_dialog_new(unsaved,
+			_("What was typed is kept as long as this window is open. Opening the file again shows it."), _("Close the panel"));
+
+		g_object_set_data_full(G_OBJECT(dialog), "ai-page", g_object_ref(page), g_object_unref);
+		adw_alert_dialog_choose(ADW_ALERT_DIALOG(dialog), GTK_WIDGET(self), NULL, on_close_answer, g_object_ref(self));
+		return GDK_EVENT_STOP;
+	}
+	close_page(self, page, TRUE);
 	return GDK_EVENT_STOP;
 }
 

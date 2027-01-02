@@ -1,0 +1,45 @@
+* AiModelCatalog
+What is known about each provider's models: limits, modalities, efforts, status. From a dated table, your =models.yaml= and the provider's own list. A figure nobody states is 0 or unset, never a guess. See [[file:../models.org][Models]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiModelCatalog= | The models of every provider |
+| =AiModelInfo= | One model (boxed) |
+
+** Example
+#+begin_src c
+g_autoptr(AiModelCatalog) catalog = ai_model_catalog_new();
+g_autoptr(AiModelInfo) model = ai_model_catalog_lookup(catalog, "claude-code", "opus");
+
+if (model != NULL && ai_model_info_get_context_window(model) > 0)
+	g_print("%s: %" G_GINT64_FORMAT " tokens\n", ai_model_info_get_name(model),
+	        ai_model_info_get_context_window(model));
+#+end_src
+
+** AiModelCatalog
+- Properties: =admin-file=, =cache-file=, =installed-file=, =user-file=
+- Signals: =changed=
+- Read with =ai_model_catalog_get_updated()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_model_catalog_new()= |  | A catalog of the models ai-glib ships with |
+| =ai_model_catalog_add_data()= | =yaml=, =length= | Adds a document over what is there: its models are new ones, or corrections of the fields they state |
+| =ai_model_catalog_get_age()= | =provider= | how many seconds ago the provider's own list was read, or -1 when it never was |
+| =ai_model_catalog_get_context_window()= | =provider=, =model= | how many tokens the model can have in context, or 0 when that is not known |
+| =ai_model_catalog_get_default()= | =provider= | the model the provider is used with when none is named, or =NULL= when nothing says |
+| =ai_model_catalog_list()= | =provider=, =include_retired= | The models of a provider: the shipped table's order, the newest and largest first, then what only the provider's own list names |
+| =ai_model_catalog_list_providers()= |  | the providers it has models of, in the order it has them |
+| =ai_model_catalog_load_async()= |  | Reads =AiModelCatalog:installed-file=, =AiModelCatalog:admin-file=, =AiModelCatalog:user-file= and =AiModelCatalog:cache-file= on a worker thread, replacing what an earlier call read |
+| =ai_model_catalog_lookup()= | =provider=, =model= | Finds a model however it is written |
+| =ai_model_catalog_refresh_async()= | =provider=, =max_age= | Asks a provider which models it has, and adds the answer |
+
+** AiModelInfo
+- Read with =ai_model_info_get_aliases()=, =ai_model_info_get_context_window()=, =ai_model_info_get_default_effort()=, =ai_model_info_get_efforts()=, =ai_model_info_get_id()=, =ai_model_info_get_input_modalities()=, =ai_model_info_get_is_default()=, =ai_model_info_get_listed()=, =ai_model_info_get_max_output()=, =ai_model_info_get_name()=, =ai_model_info_get_origin()=, =ai_model_info_get_output_modalities()=, =ai_model_info_get_provider()=, =ai_model_info_get_replacement()=, =ai_model_info_get_source()=, =ai_model_info_get_status()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_model_info_takes_input()= | =modality= | whether the model reads =modality=; =AI_TRI_UNSET= when nothing says |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

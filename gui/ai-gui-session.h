@@ -286,6 +286,17 @@ ai_gui_session_take_over(AiGuiSession *self);
 void
 ai_gui_session_follow(AiGuiSession *self);
 
+/* The person's own system prompt: what the conversation is given has the
+ * words of its MCP servers after it. */
+const gchar *
+ai_gui_session_get_system(AiGuiSession *self);
+
+void
+ai_gui_session_set_system(
+	AiGuiSession *self,
+	const gchar  *text
+);
+
 /* Where others find it. */
 void
 ai_gui_session_set_thread_store(
@@ -297,6 +308,16 @@ ai_gui_session_set_thread_store(
  * network are asked about. */
 gboolean
 ai_gui_session_get_external(AiGuiSession *self);
+
+/* In words: the mode's label, or what applies where no mode was chosen.
+ * @out_detail says what that means, and why it is not the mode somebody
+ * asked for. */
+gchar *
+ai_gui_session_dup_access(
+	AiGuiSession      *self,
+	AiPermissionMode  *out_mode,
+	gchar            **out_detail
+);
 
 /* Like the conversation's, and with the bound of an external one. */
 gboolean

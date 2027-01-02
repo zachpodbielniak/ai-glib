@@ -9,9 +9,8 @@
 
 #include <string.h>
 
-#include "ai-gui-agents.h"
 #include "ai-gui-commands.h"
-#include "ai-gui-loops.h"
+#include "ai-gui-panel.h"
 #include "ai-gui-queue.h"
 #include "ai-gui-work.h"
 
@@ -433,7 +432,7 @@ ai_gui_commands_handle(
 	else if (g_strcmp0(name, "todos") == 0)
 		commands_todos(session);
 	else if (g_strcmp0(name, "running") == 0)
-		ai_gui_agents_present(GTK_WIDGET(window), session);
+		ai_actions_run(ai_gui_window_get_actions(window), "agents");
 	else if (g_strcmp0(name, "kill") == 0)
 		commands_kill(session, arguments);
 	else if (g_strcmp0(name, "decide") == 0)
@@ -572,7 +571,7 @@ ai_gui_commands_handle(
 	else if ((g_strcmp0(name, "loop") == 0 || g_strcmp0(name, "goal") == 0) &&
 		(arguments == NULL || *arguments == '\0'))
 	{
-		ai_gui_loops_present(GTK_WIDGET(window), session);
+		ai_actions_run(ai_gui_window_get_actions(window), "loops");
 	}
 	else if (g_strcmp0(name, "loop") == 0 || g_strcmp0(name, "goal") == 0)
 	{

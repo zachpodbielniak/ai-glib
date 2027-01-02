@@ -362,7 +362,7 @@ chat_sync_row(
 	{
 		g_autoptr(GDateTime) when = g_date_time_new_from_unix_local(created / G_USEC_PER_SEC);
 
-		footer = when != NULL ? g_date_time_format(when, "%H:%M") : NULL;
+		footer = when != NULL ? ai_gui_format_clock(when) : NULL;
 	}
 	/* A line that only says what was done needs no time under it. */
 	else if (turn >= 0 && !(AI_IS_VIEW_STATUS_BLOCK(block) &&

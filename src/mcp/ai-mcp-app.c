@@ -54,6 +54,11 @@ enum
 
 static guint signals[N_SIGNALS];
 
+/**
+ * AiMcpApp:
+ *
+ * The user interface a tool brings with it, and the messages it exchanges.
+ */
 G_DEFINE_FINAL_TYPE(AiMcpApp, ai_mcp_app, G_TYPE_OBJECT)
 
 /* ------------------------------------------------------------------

@@ -133,8 +133,9 @@ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 	if (!gtk_style_context_lookup_color(context, name, &rgba))
 		return g_strdup(fallback);
 G_GNUC_END_IGNORE_DEPRECATIONS
-	return g_strdup_printf("#%02x%02x%02x", (guint)(rgba.red * 255.0 + 0.5),
-		(guint)(rgba.green * 255.0 + 0.5), (guint)(rgba.blue * 255.0 + 0.5));
+	/* libadwaita's accents can lie outside sRGB */
+	return g_strdup_printf("#%02x%02x%02x", (guint)(CLAMP(rgba.red, 0.0, 1.0) * 255.0 + 0.5),
+		(guint)(CLAMP(rgba.green, 0.0, 1.0) * 255.0 + 0.5), (guint)(CLAMP(rgba.blue, 0.0, 1.0) * 255.0 + 0.5));
 }
 
 /* @text as markup with the matched characters marked.  Nothing in it is
@@ -715,7 +716,13 @@ ai_gui_keys_is_typing(AiGuiKeys *self)
 		return FALSE;
 	if (GTK_IS_TEXT_VIEW(focus))
 		return gtk_text_view_get_editable(GTK_TEXT_VIEW(focus));
-	return GTK_IS_TEXT(focus) || GTK_IS_EDITABLE(focus);
+	if (GTK_IS_TEXT(focus) || GTK_IS_EDITABLE(focus))
+		return TRUE;
+	/* something that takes letters in its own way, such as a shell */
+	for (; focus != NULL; focus = gtk_widget_get_parent(focus))
+		if (g_object_get_data(G_OBJECT(focus), "ai-gui-typing") != NULL)
+			return TRUE;
+	return FALSE;
 }
 
 static void

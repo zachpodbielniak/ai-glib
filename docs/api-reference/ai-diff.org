@@ -1,0 +1,110 @@
+* AiDiff and AiReview
+What changed, one way to draw it, and comments on it. An =AiDiff= is a =GListModel= of =AiDiffFile=; a file's lines are read when it is loaded. See [[file:../vcs.org][Version control]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiDiffSource= | Makes the diffs of a worktree: a turn, the uncommitted changes, a branch, a commit |
+| =AiDiff= | A list of changed files |
+| =AiDiffFile= | One changed file, with its hunks and lines once it is loaded |
+| =AiDiffRendering= | A diff as text and styled spans, with what each row stands for |
+| =AiDiffCommit= | A commit to choose from |
+| =AiReview= | Comments on a diff, kept across edits and restarts |
+| =AiReviewComment= | One comment and the lines it was made on |
+
+** Example
+#+begin_src c
+g_autoptr(AiDiffSource) source = ai_diff_source_new(directory, session_id);
+g_autoptr(AiReview) review = ai_review_new(session_id);
+g_autoptr(AiDiff) diff = NULL;
+g_autoptr(AiDiffRendering) drawn = NULL;
+g_autoptr(GError) error = NULL;
+g_autofree gchar *prompt = NULL;
+AiDiffFile *file;
+
+/* on a worker thread: these block */
+diff = ai_diff_source_load(source, AI_DIFF_KIND_UNCOMMITTED, NULL, NULL, &error);
+file = diff != NULL ? ai_diff_get_file(diff, 0) : NULL;
+if (file == NULL || !ai_diff_file_load(file, NULL, &error))
+	return;
+drawn = ai_diff_render_file(file, AI_DIFF_LAYOUT_UNIFIED, 80);
+g_print("%s\n", ai_rendered_text_get_text(ai_diff_rendering_get_text(drawn)));
+if (ai_review_add(review, file, AI_DIFF_SIDE_NEW, 12, 14, "why not a switch?", &error) != NULL)
+	prompt = ai_review_dup_prompt(review);   /* the next turn */
+#+end_src
+
+** AiDiffSource
+- Properties: =context-lines=, =directory=, =ignore-whitespace=, =max-file-size=, =session=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_diff_source_new()= | =directory=, =session= | a source |
+| =ai_diff_source_between()= (=_async=) | =from=, =to=, =title= | Compares any two moments |
+| =ai_diff_source_dup_default_base()= |  | Blocks |
+| =ai_diff_source_list_commits()= (=_async=) | =limit= | For a list to pick an =AI_DIFF_KIND_COMMIT= from |
+| =ai_diff_source_load()= (=_async=) | =kind=, =argument= | Lists the files |
+
+** AiDiff
+- Read with =ai_diff_get_additions()=, =ai_diff_get_deletions()=, =ai_diff_get_is_truncated()=, =ai_diff_get_n_files()=, =ai_diff_get_title()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_diff_new_from_patch()= | =patch=, =length= | Every file is loaded at once |
+| =ai_diff_new_from_texts()= | =path=, =old_text=, =new_text=, =context_lines=, =ignore_whitespace= | Compares two texts without git: for an edit tool's before and after |
+| =ai_diff_render_file()= | =file=, =layout=, =width= | Draws one file: its name, its hunks, its lines with their numbers |
+| =ai_diff_dup_summary()= |  | such as =3 files +21-6= |
+| =ai_diff_find_file()= | =path= | the file at that path |
+| =ai_diff_get_file()= | =index= | that file |
+| =ai_diff_load_all()= (=_async=) | =max_lines= | Loads the files in order |
+| =ai_diff_render()= | =layout=, =width= | Draws every file one under another |
+
+** AiDiffFile
+- Properties: =loaded= (read)
+- Read with =ai_diff_file_get_additions()=, =ai_diff_file_get_deletions()=, =ai_diff_file_get_is_binary()=, =ai_diff_file_get_is_loaded()=, =ai_diff_file_get_is_submodule()=, =ai_diff_file_get_n_hunks()=, =ai_diff_file_get_n_lines()=, =ai_diff_file_get_new_mode()=, =ai_diff_file_get_new_path()=, =ai_diff_file_get_note()=, =ai_diff_file_get_old_mode()=, =ai_diff_file_get_old_path()=, =ai_diff_file_get_path()=, =ai_diff_file_get_status()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_diff_file_dup_display_path()= |  | the path, or =old -> new= for a rename, as UTF-8 with control characters spelled out |
+| =ai_diff_file_find_line()= | =side=, =number= | the index of that line, or -1 when no hunk shows it |
+| =ai_diff_file_get_emphasis()= | =line=, =index=, =start=, =length= | =FALSE= when there is no such range |
+| =ai_diff_file_get_hunk()= | =index=, =old_start=, =old_count=, =new_start=, =new_count=, =first_line=, =n_lines=, =section= | =FALSE= when =index_= is out of range |
+| =ai_diff_file_get_line()= | =index=, =kind=, =old_number=, =new_number=, =text=, =no_newline= | =FALSE= when =index_= is out of range |
+| =ai_diff_file_get_n_emphasis()= | =line= | how many ranges of that line changed within it; 0 also when the whole line is new |
+| =ai_diff_file_load()= (=_async=) |  | Reads the hunks and lines, unless they are there |
+
+** AiDiffRendering
+- Read with =ai_diff_rendering_get_n_emphasis()=, =ai_diff_rendering_get_n_rows()=, =ai_diff_rendering_get_text()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_diff_rendering_find_row()= | =file=, =kind=, =line= | the first such row, or -1 |
+| =ai_diff_rendering_get_emphasis()= | =index=, =start=, =length=, =kind= | To draw stronger than the rest of its line -- bold, reversed, a darker background -- over the span that is already there |
+| =ai_diff_rendering_get_row()= | =row=, =kind=, =start=, =length=, =file=, =old_line=, =new_line= | For a click, a cursor and a comment: what is at this row |
+| =ai_diff_rendering_get_row_at()= | =offset= | the row that holds it, or -1 |
+
+** AiDiffCommit
+- Read with =ai_diff_commit_get_author()=, =ai_diff_commit_get_id()=, =ai_diff_commit_get_subject()=, =ai_diff_commit_get_time()=
+
+** AiReview
+- Properties: =directory=, =id=, =summary=
+- Read with =ai_review_get_id()=, =ai_review_get_n_comments()=, =ai_review_get_summary()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_review_new()= | =id= | Creates an empty review. =ai_review_load_async()= brings back the one that was saved for =id= |
+| =ai_review_add()= | =file=, =side=, =start=, =end=, =body= | Comments on lines the diff shows |
+| =ai_review_clear()= |  | Removes every comment and the summary, as after they were sent |
+| =ai_review_copy()= |  | For a worker, which must not read a review somebody is still writing |
+| =ai_review_dup_prompt()= |  | Every comment in one message for the agent: where it is, the lines it is about, and what was said, by file and line |
+| =ai_review_edit()= | =comment_id=, =body= | whether there is such a comment and =body= is not empty |
+| =ai_review_get_comment()= | =index= | that comment |
+| =ai_review_load()= (=_async=) |  | Replaces the comments with those that were saved |
+| =ai_review_reanchor()= | =diff= | Finds each comment's lines again: by what they say, then by their surroundings, then by the nearest place |
+| =ai_review_remove()= | =comment_id= | whether there was such a comment |
+| =ai_review_save()= (=_async=) |  | Blocks |
+| =ai_review_set_summary()= | =summary= | Sets the comment on the whole, which is posted above those on lines |
+
+** AiReviewComment
+- Read with =ai_review_comment_get_body()=, =ai_review_comment_get_end()=, =ai_review_comment_get_id()=, =ai_review_comment_get_is_outdated()=, =ai_review_comment_get_path()=, =ai_review_comment_get_quoted()=, =ai_review_comment_get_side()=, =ai_review_comment_get_start()=
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

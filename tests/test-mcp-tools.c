@@ -18,6 +18,7 @@
 #include <glib/gstdio.h>
 
 #include "ai-glib.h"
+#include "test-last-ref.h"
 #include "mcp/ai-mcp-types-private.h"
 
 static gchar *sandbox;
@@ -168,7 +169,7 @@ teardown(Fixture *f, gconstpointer data)
 	(void)data;
 
 	shut_down(f);
-	g_assert_finalize_object(f->tools);
+	test_finalize_object(f->tools);
 	g_clear_object(&f->executor);
 	remove_tree(f->dir);
 	remove_tree(f->data);
@@ -772,7 +773,7 @@ test_dropped(Fixture *f, gconstpointer data)
 	configure(f, "spawn");
 	start(f);
 	server = first_pid(f, 0);
-	g_assert_finalize_object(f->tools);
+	test_finalize_object(f->tools);
 	g_assert_null(ai_tool_executor_get_tools(f->executor));
 	while (kill(server, 0) == 0)
 	{

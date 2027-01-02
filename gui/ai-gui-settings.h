@@ -69,6 +69,10 @@ typedef struct
 	gboolean  sidebar_hidden;
 	gboolean  side_shown;
 	gboolean  show_archived;
+	gboolean  prefer_steer;     /* Enter during a turn goes into it */
+	gboolean  suggest_prompts;  /* after a turn; a request each time */
+	gchar    *voice_input;      /* a device's name, or NULL for the usual one */
+	gchar    *voice_output;
 	gboolean  set_up;           /* the welcome page was finished or skipped */
 	gchar   **panels;
 	gchar   **panes;

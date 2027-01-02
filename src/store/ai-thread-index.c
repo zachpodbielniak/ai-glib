@@ -85,6 +85,11 @@ struct _AiThreadHit
 	GArray *title_spans;
 };
 
+/**
+ * AiThreadHit:
+ *
+ * One result, with what matched.
+ */
 G_DEFINE_FINAL_TYPE(AiThreadHit, ai_thread_hit, G_TYPE_OBJECT)
 
 static void
@@ -370,6 +375,11 @@ struct _AiThreadIndex
 #endif
 };
 
+/**
+ * AiThreadIndex:
+ *
+ * Search by title, branch, project, link and text.
+ */
 G_DEFINE_FINAL_TYPE(AiThreadIndex, ai_thread_index, G_TYPE_OBJECT)
 
 enum { PROP_0, PROP_FULL_TEXT, N_PROPS };

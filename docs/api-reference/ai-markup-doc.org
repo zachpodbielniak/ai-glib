@@ -1,0 +1,89 @@
+* AiMarkupDoc, AiTurnIndex and AiQuote
+Prose as blocks for a frontend with widgets, the turns of a transcript as a list, and quoting what was said. One parser decides where a block begins: do not look for a fence or a table anywhere else. See [[file:../transcript.org][The transcript]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiMarkupDoc= | Markdown or Org as a list of blocks (boxed) |
+| =AiMarkupBlock= | One block: a paragraph, a table, code, a list item (boxed) |
+| =AiTurnIndex= | The turns of an =AiTranscript=, as a =GListModel= that follows it |
+| =AiTurn= | One turn: what was asked, its tools, its lines, its time |
+| =AiQuote= | Words taken out of a transcript, with where they came from (boxed) |
+
+** Example
+#+begin_src c
+g_autoptr(AiMarkupDoc) doc = ai_markup_doc_new("| a | b |\n|---|---|\n| 1 | 2 |\n");
+g_autoptr(AiTurnIndex) turns = ai_turn_index_new(ai_conversation_get_transcript(conversation));
+guint i;
+
+for (i = 0; i < ai_markup_doc_get_n_blocks(doc); i++)
+{
+	AiMarkupBlock *block = ai_markup_doc_get_block(doc, i);
+
+	if (ai_markup_block_get_kind(block) == AI_MARKUP_TABLE)
+	{
+		g_autofree gchar *cell = ai_markup_block_dup_cell(block, 1, 0);
+
+		g_print("%u columns, %s\n", ai_markup_block_get_n_columns(block), cell);
+	}
+}
+g_print("%u turns\n", ai_turn_index_get_n_turns(turns));
+#+end_src
+
+** AiMarkupDoc
+- Read with =ai_markup_doc_get_n_blocks()=, =ai_markup_doc_get_source()=, =ai_markup_doc_is_org()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_markup_doc_new()= | =text= | Parses a document |
+| =ai_markup_doc_dup_blocks()= |  | every block, in order |
+| =ai_markup_doc_get_block()= | =index= | the block, or =NULL= past the end |
+| =ai_markup_doc_render()= | =width= | The whole document as text, the way a text block of a transcript is |
+| =ai_markup_doc_render_block()= | =index=, =width= | One block by itself, without the bars of a quotation or its indent, for a frontend that puts blocks into widgets and draws those as margins |
+| =ai_markup_doc_render_cell()= | =index=, =row=, =column= | One cell of a table with its inline markup drawn, for a real table widget |
+
+** AiMarkupBlock
+- Read with =ai_markup_block_get_check()=, =ai_markup_block_get_complete()=, =ai_markup_block_get_indent()=, =ai_markup_block_get_kind()=, =ai_markup_block_get_language()=, =ai_markup_block_get_level()=, =ai_markup_block_get_n_columns()=, =ai_markup_block_get_n_header_rows()=, =ai_markup_block_get_n_rows()=, =ai_markup_block_get_ordered()=, =ai_markup_block_get_quote_depth()=, =ai_markup_block_get_target()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_markup_block_dup_cell()= | =row=, =column= | a cell as source, "" when there is none |
+| =ai_markup_block_dup_content()= |  | The content with the indent and the quotation marks of each line taken off: what a button that copies code should copy |
+| =ai_markup_block_get_align()= | =column= | how it is aligned |
+| =ai_markup_block_get_cell_range()= | =row=, =column=, =out_start=, =out_len= | =FALSE= when the row has no such cell, which a short row does not |
+| =ai_markup_block_get_content_range()= | =out_start=, =out_len= | What the block says: the code without its fences, a heading without its marks, the formula without its dollar signs, the words of an image |
+| =ai_markup_block_get_range()= | =out_start=, =out_len= | The whole block: a code block with its fences, a list item with its marker |
+
+** AiTurnIndex
+- Properties: =busy=, =transcript=
+- Signals: =turn-changed=
+- Read with =ai_turn_index_get_busy()=, =ai_turn_index_get_n_turns()=, =ai_turn_index_get_transcript()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_turn_index_new()= | =transcript= | The turns of =transcript=, as a =GListModel= of =AiTurn= that follows it |
+| =ai_turn_index_find()= | =position= | the turn that block belongs to, or -1 when it comes before the first |
+| =ai_turn_index_get_turn()= | =index= | the turn, or =NULL= past the end |
+| =ai_turn_index_next()= | =position= | the position the next turn begins at, or -1 after the last |
+| =ai_turn_index_previous()= | =position= | From inside a turn this is its own beginning, and from there the turn before, which is how "up" works in an editor |
+| =ai_turn_index_render()= | =width=, =height=, =position=, =out_first= | The turns as a narrow list for the side of a transcript: one line each, the one that holds =position= marked, and beside the title what the turn took when there is room for it |
+| =ai_turn_index_set_busy()= | =busy= | Sets =AiTurnIndex:busy= |
+
+** AiTurn
+- Properties: =duration-us= (read), =lines-added= (read), =lines-removed= (read), =n-errors= (read), =n-failed= (read), =n-tools= (read), =position= (read), =running= (read), =started-at= (read), =title= (read)
+- Read with =ai_turn_get_block_id()=, =ai_turn_get_lines_added()=, =ai_turn_get_lines_removed()=, =ai_turn_get_n_blocks()=, =ai_turn_get_n_errors()=, =ai_turn_get_n_failed()=, =ai_turn_get_n_tools()=, =ai_turn_get_position()=, =ai_turn_get_running()=, =ai_turn_get_started_at()=, =ai_turn_get_title()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_turn_dup_summary()= |  | What the turn took: "3 tools, 1 failed +21-6 12s" |
+| =ai_turn_get_duration_us()= |  | From the question to the last thing that happened in the turn, or to now while it is being answered |
+
+** AiQuote
+- Read with =ai_quote_get_block_id()=, =ai_quote_get_kind()=, =ai_quote_get_text()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_quote_new()= | =block=, =rendered=, =start=, =len= | Quotes a selection |
+| =ai_quote_new_from_source()= | =block=, =start=, =len= | Quotes a range of what a block was made from: what =AiMarkupDoc= and =ai_rendered_text_get_source_range()= give |
+| =ai_quote_format()= | =format= | The quotation as it goes into a message: a line that says whose words these are and when, and the words as a block quote |
+| =ai_quote_get_source_range()= | =out_start=, =out_len= | =FALSE= when the words are from the rendering and have no place in a source |

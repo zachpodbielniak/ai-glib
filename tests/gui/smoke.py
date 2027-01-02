@@ -115,6 +115,15 @@ def shell_run() -> int:
     gui.run('permission-mode supervised')
     gui.expect('back', mode='supervised')
 
+    # the mode is in the message box in words, and the meter after a turn
+    gui.run('focus-composer')
+    gui.type('how full')
+    gui.keys('RET')
+    gui.expect('a turn with usage', busy=False, access='Supervised', meter=lambda text: text != '')
+    gui.run('permission-mode full-access')
+    gui.expect('full access says so', access='Full access')
+    gui.run('permission-mode supervised')
+
     gui.run('focus-composer')
     gui.type('please ask')
     gui.keys('RET')
@@ -147,6 +156,11 @@ def shell_run() -> int:
     # a thread without a window: read, answered, taken over
     gui.run('switch-session Review of pull')
     gui.expect('it can be read', title='Review of pull request 118', read_only=prompt('headless'))
+    if gui.state()['cards']:
+        # what it asks is here, and can be answered
+        gui.run('dashboard')
+        gui.run('dashboard')
+        gui.expect('its question is shown', waiting=lambda n: n >= 1)
     gui.run('take-over')
     gui.expect('ours now', read_only='', open=True)
     gui.expect('never without questions', mode=lambda m: m in ('supervised', 'accept-edits'))

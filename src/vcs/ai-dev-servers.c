@@ -48,6 +48,11 @@ struct _AiDevServer
 	gchar    *command;
 	gchar    *url;
 };
+/**
+ * AiDevServer:
+ *
+ * One of them.
+ */
 G_DEFINE_TYPE(AiDevServer, ai_dev_server, G_TYPE_OBJECT)
 
 static void
@@ -159,6 +164,11 @@ struct _AiDevServers
 	GMutex   lock;
 	GArray  *known;   /* Process: started by the session, or found before */
 };
+/**
+ * AiDevServers:
+ *
+ * The listening servers a session's programs started.
+ */
 G_DEFINE_TYPE(AiDevServers, ai_dev_servers, G_TYPE_OBJECT)
 
 enum

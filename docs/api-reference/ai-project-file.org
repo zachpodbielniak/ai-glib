@@ -1,0 +1,55 @@
+* AiProjectFile
+The checked-in =.ai-glib.yaml=: a repository's scripts and defaults. A script runs only as it was approved, and the file can make permissions stricter and never looser. See [[file:../vcs-project-file.org][The project file]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiProjectFile= | A parsed =.ai-glib.yaml= |
+| =AiProjectScript= | One script in it |
+
+** Example
+#+begin_src c
+g_autoptr(AiProjectFile) file = NULL;
+g_autoptr(GSubprocess) process = NULL;
+g_autoptr(GError) error = NULL;
+AiProjectScript *script;
+
+/* on a worker thread: these block */
+file = ai_project_file_load(directory, NULL, &error);
+script = file != NULL ? ai_project_file_find_script(file, "test") : NULL;
+if (script == NULL)
+	return;
+if (!ai_project_script_get_is_approved(script))
+{
+	g_autofree gchar *line = ai_project_script_dup_command_line(script);
+
+	g_print("Run this? %s\n", line);        /* ask, and only then: */
+	if (!ai_project_file_approve(file, script, NULL, &error))
+		return;
+}
+process = ai_project_file_spawn(file, script, G_SUBPROCESS_FLAGS_NONE, NULL, &error);
+#+end_src
+
+** AiProjectFile
+- Read with =ai_project_file_get_ignored_repositories()=, =ai_project_file_get_model()=, =ai_project_file_get_n_scripts()=, =ai_project_file_get_preview_url()=, =ai_project_file_get_provider()=, =ai_project_file_get_root()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_project_file_new_from_data()= | =data=, =length=, =root= | Parses without reading anything from disk, so no script is approved yet |
+| =ai_project_file_load()= (=_async=) | =directory= | Reads .ai-glib.yaml at the top of the worktree that holds =directory=, or in =directory= itself outside a repository |
+| =ai_project_file_apply_worktree_defaults()= | =options= | Fills in the base, submodules and sparse patterns the file gives, where =options= does not already say something |
+| =ai_project_file_approve()= (=_async=) | =script= | Records that the person, having been shown =ai_project_script_dup_command_line()=, allows it |
+| =ai_project_file_find_script()= | =name= | the script with that name |
+| =ai_project_file_get_permission_mode()= |  | What the file asks for |
+| =ai_project_file_get_script()= | =index= | that script |
+| =ai_project_file_limit_permission_mode()= | =mode= | The stricter of the two |
+| =ai_project_file_spawn()= (=_async=) | =script=, =flags= | Starts a script, with no shell, if it is still exactly what was approved. =AI_GLIB_WORKTREE= is set to the worktree |
+
+** AiProjectScript
+- Read with =ai_project_script_get_argv()=, =ai_project_script_get_directory()=, =ai_project_script_get_is_approved()=, =ai_project_script_get_name()=, =ai_project_script_get_run_on_settle()=, =ai_project_script_get_run_on_worktree_create()=, =ai_project_script_get_stop_on_settle()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_project_script_dup_command_line()= |  | the command as it must be shown to the person who is asked to approve it, every argument quoted that needs it and control characters spelled out |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

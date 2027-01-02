@@ -104,7 +104,7 @@ $(OUTDIR)/tests: | $(OUTDIR)
 # Example compilation rule
 # $ORIGIN for the same reason as the test rule above.
 $(OUTDIR)/examples/%: $(EXAMPLEDIR)/%.c $(LIB_SHARED) | $(OUTDIR)/examples
-	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< -o $@ -L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) $< $(EXTRA_LINK_OBJECTS) -o $@ -L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 $(OUTDIR)/examples: | $(OUTDIR)
 	mkdir -p $@
@@ -177,6 +177,7 @@ help:
 	@echo "  test-gi      - Run the PyGObject binding smoke test (needs python3-gobject)"
 	@echo "  test-gir-clean - Assert g-ir-scanner emits zero warnings"
 	@echo "  test-version - Assert CHANGELOG.org's newest heading matches config.mk"
+	@echo "  check-install - Install and uninstall in a temporary directory (run by test)"
 	@echo "  check-http-constructors - Fail on a bare soup_message_new*/soup_session_new* (run by test)"
 	@echo "  examples     - Build example programs"
 	@echo "  binaries     - Build installable CLI binaries (the 'ai' front-end)"

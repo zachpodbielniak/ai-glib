@@ -610,8 +610,8 @@ Carried 12.4 KiB of that session's own history, including its tool calls.
 #+end_example
 
 The line appears only when something was actually carried. Nothing on disk
-yet, or a provider whose history lives in SQLite (=opencode=, =cursor=,
-=antigravity=), switches quietly on the portable history alone.
+yet, or a provider whose sessions are not read (=pi=, an ACP agent),
+switches quietly on the portable history alone.
 
 This migration is handled by =AiConversation=, including when ai-tui has an MCP host enabled. Terminal regression tests inspect the receiving CLI's actual system prompt and message input to verify that the original system instructions, portable conversation, and harvested native tool history survive a provider switch; they also check that a subsequent =/model NAME= reaches the child's model argument.
 

@@ -368,6 +368,6 @@ on_response(GObject *source, GAsyncResult *result, gpointer user_data)
 
 ** See Also
 - [[file:ai-message.org][AiMessage]] - Message class
-- [[file:ai-usage.org][AiUsage]] - Token usage
-- [[file:ai-tool-use.org][AiToolUse]] - Tool use content
-- [[file:index.org#aistopreason][AiStopReason]] - Stop reason enumeration
+- [[file:index.org::*Model Classes][AiUsage]] - Token usage
+- [[file:index.org::*Content Block Classes][AiToolUse]] - Tool use content
+- [[file:index.org::*AiStopReason][AiStopReason]] - Stop reason enumeration

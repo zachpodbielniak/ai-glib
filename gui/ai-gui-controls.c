@@ -10,6 +10,7 @@
 #include <math.h>
 
 #include "ai-gui-controls.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-panel.h"
 
 typedef struct
@@ -139,12 +140,17 @@ mode_sync(gpointer data)
 {
 	Control *self = data;
 	AiPermissionMode mode = AI_PERMISSION_MODE_DEFAULT;
+	g_autofree gchar *words = NULL;
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *spoken = NULL;
 
 	if (self->session != NULL)
-		mode = ai_conversation_get_access_mode(ai_gui_session_get_conversation(self->session));
+		words = ai_gui_session_dup_access(self->session, &mode, &detail);
 	gtk_image_set_from_icon_name(GTK_IMAGE(self->icon), mode_icon(mode));
-	gtk_label_set_text(GTK_LABEL(self->label), mode == AI_PERMISSION_MODE_DEFAULT
-		? "Access" : ai_permission_mode_get_label(mode));
+	gtk_label_set_text(GTK_LABEL(self->label), words != NULL ? words : "");
+	gtk_widget_set_tooltip_text(self->button, detail);
+	spoken = g_strdup_printf("%s: %s", _("What it may do without asking"), words != NULL ? words : "");
+	gtk_accessible_update_property(GTK_ACCESSIBLE(self->button), GTK_ACCESSIBLE_PROPERTY_LABEL, spoken, -1);
 	if (mode == AI_PERMISSION_MODE_FULL_ACCESS)
 		gtk_widget_add_css_class(self->button, "ai-control-loose");
 	else
@@ -174,7 +180,7 @@ on_mode_open(
 	for (i = 0; i < G_N_ELEMENTS(MODES); i++)
 	{
 		g_autofree gchar *reason = NULL;
-		gboolean can = ai_conversation_supports_access_mode(conversation, MODES[i], &reason);
+		gboolean can = ai_gui_session_supports_access_mode(self->session, MODES[i], &reason);
 		GtkWidget *row = gtk_button_new();
 		GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 		GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -215,7 +221,7 @@ ai_gui_mode_button_new(void)
 	self->sync = mode_sync;
 	self->icon = gtk_image_new();
 	self->label = gtk_label_new(NULL);
-	gtk_label_set_ellipsize(GTK_LABEL(self->label), PANGO_ELLIPSIZE_END);
+	/* never shortened: in a narrow window the model's name is */
 	gtk_widget_add_css_class(self->label, "ai-control-label");
 	gtk_box_append(GTK_BOX(line), self->icon);
 	gtk_box_append(GTK_BOX(line), self->label);
@@ -262,12 +268,19 @@ meter_sync(gpointer data)
 	AiContextMeter *meter = self->session != NULL
 		? ai_conversation_get_context_meter(ai_gui_session_get_conversation(self->session)) : NULL;
 	g_autofree gchar *words = meter != NULL ? ai_context_meter_dup_text(meter) : NULL;
+	g_autofree gchar *shown = NULL;
 	AiContextLevel level = meter != NULL ? ai_context_meter_get_level(meter) : AI_CONTEXT_UNKNOWN;
 
 	self->share = meter != NULL ? ai_context_meter_get_share(meter) : -1.0;
 
-	/* Nothing known is nothing shown: an empty ring would say "empty". */
-	gtk_widget_set_visible(self->button, self->share >= 0.0);
+	/* Nothing known is nothing shown, on purpose: an empty ring would say
+	 * "empty". Tokens without a window have no share, and are shown. */
+	shown = meter != NULL ? ai_context_meter_dup_short_text(meter) : NULL;
+	gtk_widget_set_visible(self->button, shown != NULL);
+	gtk_label_set_text(GTK_LABEL(self->label), shown != NULL ? shown : "");
+	gtk_widget_set_visible(self->ring, self->share >= 0.0);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(self->button), GTK_ACCESSIBLE_PROPERTY_LABEL,
+		words != NULL ? words : _("Context used"), -1);
 	gtk_widget_set_tooltip_text(self->button, words != NULL && *words != '\0' ? words : "Context used");
 	gtk_widget_remove_css_class(self->button, "ai-control-near");
 	gtk_widget_remove_css_class(self->button, "ai-control-loose");
@@ -328,14 +341,19 @@ on_meter_open(
 GtkWidget *
 ai_gui_meter_new(void)
 {
-	Control *self = control_new("Context used");
+	Control *self = control_new(_("Context used"));
+	GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 
 	self->sync = meter_sync;
 	self->ring = gtk_drawing_area_new();
 	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(self->ring), 18);
 	gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(self->ring), 18);
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(self->ring), on_ring_draw, self, NULL);
-	gtk_menu_button_set_child(GTK_MENU_BUTTON(self->button), self->ring);
+	self->label = gtk_label_new(NULL);
+	gtk_widget_add_css_class(self->label, "ai-control-label");
+	gtk_box_append(GTK_BOX(line), self->ring);
+	gtk_box_append(GTK_BOX(line), self->label);
+	gtk_menu_button_set_child(GTK_MENU_BUTTON(self->button), line);
 	g_signal_connect(gtk_menu_button_get_popover(GTK_MENU_BUTTON(self->button)), "show",
 		G_CALLBACK(on_meter_open), self);
 	meter_sync(self);
@@ -369,7 +387,7 @@ ai_gui_control_set_session(
 		}
 		else
 		{
-			self->watched = g_object_ref(G_OBJECT(conversation));
+			self->watched = g_object_ref(G_OBJECT(session));
 			self->notify_id = g_signal_connect(self->watched, "notify::access-mode",
 				G_CALLBACK(on_watched_notify), self);
 		}

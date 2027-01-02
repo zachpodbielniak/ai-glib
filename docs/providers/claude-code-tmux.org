@@ -53,7 +53,7 @@ exists or is accepted.
 | =AI_CLAUDE_TMUX_MODEL_SONNET_5=   | ="claude-sonnet-5"=   |
 | =AI_CLAUDE_TMUX_MODEL_HAIKU_5_5=  | ="claude-haiku-5-5"=  |
 
-=ai_provider_list_models()= reports all of these: the four aliases, then the pinned IDs. The minor version follows a hyphen (=claude-opus-5-6=), and there is no =claude-haiku-5=: Haiku went from 4.5 to 5.5.
+=ai_provider_list_models_async()= reports all of these: the four aliases, then the pinned IDs. The minor version follows a hyphen (=claude-opus-5-6=), and there is no =claude-haiku-5=: Haiku went from 4.5 to 5.5.
 
 ** Dedicated tmux socket (=-L=)
 Every tmux command this client runs is pinned to its own server socket via
@@ -109,7 +109,7 @@ prefix are unchanged. Verify the exact command with:
 =ai -p claude-tmux -m ollama/glm-5.2:cloud --dry-run "hi"=.
 
 ** How It Works
-Each call to =ai_provider_chat_sync()= (or its async equivalent) goes through this sequence:
+Each call to =ai_cli_client_chat_sync()= (or =ai_provider_chat_async()=) goes through this sequence:
 
 1. *Generate a session UUID* (or reuse the configured one). If a transcript already exists for that UUID the session is /resumed/ (=claude --resume=) rather than created fresh (=claude --session-id=).
 2. *Write the prompt* to a temp file atomically.
@@ -217,15 +217,8 @@ int main(void)
     g_autoptr(GError) error = NULL;
     GList *messages = g_list_append(NULL, msg);
 
-    response = ai_provider_chat_sync(
-        AI_PROVIDER(client),
-        messages,
-        "You are a helpful assistant.",
-        4096,
-        NULL,
-        NULL,
-        &error
-    );
+    ai_cli_client_set_system_prompt(AI_CLI_CLIENT(client), "You are a helpful assistant.");
+    response = ai_cli_client_chat_sync(AI_CLI_CLIENT(client), messages, NULL, &error);
 
     if (error != NULL)
     {

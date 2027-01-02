@@ -36,6 +36,11 @@ struct _AiRepository
 	gchar    *common_dir;
 	gboolean  submodule;
 };
+/**
+ * AiRepository:
+ *
+ * One repository of an #AiRepositorySet.
+ */
 G_DEFINE_TYPE(AiRepository, ai_repository, G_TYPE_OBJECT)
 
 static void
@@ -112,6 +117,11 @@ struct _AiRepositorySet
 	gchar    *session;
 	gchar   **ignored;
 };
+/**
+ * AiRepositorySet:
+ *
+ * A project that is several repositories.
+ */
 G_DEFINE_TYPE(AiRepositorySet, ai_repository_set, G_TYPE_OBJECT)
 
 enum

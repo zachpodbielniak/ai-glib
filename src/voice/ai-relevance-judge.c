@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include "core/ai-json-util.h"
 #include "voice/ai-relevance-judge.h"
 #include "model/ai-message.h"
 #include "model/ai-response.h"
@@ -134,11 +135,9 @@ ai_relevance_judge_parse_reply(const gchar *text, gchar **reason)
 				gdouble value = json_node_get_value_type(s) == G_TYPE_INT64
 									? (gdouble)json_node_get_int(s)
 									: json_node_get_double(s);
-				if (json_object_has_member(o, "reason") &&
-					JSON_NODE_HOLDS_VALUE(json_object_get_member(o, "reason"))) {
-					g_free(*reason);
-					*reason = g_strstrip(g_strdup(json_object_get_string_member(o, "reason")));
-				}
+				/* A reason that is a number or null is no reason. */
+				g_free(*reason);
+				*reason = g_strstrip(g_strdup(ai_json_get_string(o, "reason", "")));
 				return value <= 0 ? 0 : value >= 10 ? 10 : (guint)(value + 0.5);
 			}
 		}

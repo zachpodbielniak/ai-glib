@@ -1,0 +1,126 @@
+#+title: The pages of ai-tui
+#+description: Every page beside the conversation: what it shows, its keys, and how to add one
+#+authors: ai-glib contributors
+#+categories: ai-glib
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+* What a page is
+A page is everything in ai-tui that is not the conversation: a diff, the repository, an agent's transcript, the schedules. It stands beside the conversation when the terminal is wide and over it when it is not. Every page works from 60 columns on; narrower ones leave columns out, the least needed first.
+
+* Keys on every page
+| Key | Does |
+|-----+------|
+| =j= =k=, =n= =p=, arrows | next and previous line; the cursor walks through text too |
+| =M-n= =M-p= | next and previous section |
+| =<= =>=, =Home= =End=, =G= | first and last line |
+| =TAB=, =S-TAB= | fold or unfold this, everything |
+| =RET=, a double click | open |
+| =/= | show only lines that contain a text; an empty answer shows everything again |
+| =g=, =F5= | read it again |
+| =?= | the keys of this page |
+| =q=, =ESC= | close it (ai-tui's own) |
+
+On something without a fold of its own =TAB= folds what it is in. The cursor stays on the same thing when a list changes under it, and goes to what took its place when it is gone.
+
+*Nothing is changed by one key.* Whatever writes files or history, tells a forge, runs a program or costs a turn asks in the minibuffer first, in words that name it: the branch, the remote, the pull request and its commit, the exact command. "No" is under the cursor, so a stray Enter does nothing. Staging, pausing and taking a permission back are the exceptions, since each is undone by its opposite.
+
+* The pages
+The argument is what follows the page's action, or what =ai_tui_page_find(id)->create()= is given.
+
+| Page | Action | Argument | Shows |
+|------+--------+----------+-------|
+| =diff= | =diff-turn= and the other =diff-= actions | =turn N=, =uncommitted=, =branch [BASE]=, =commit ID=, =between A B=, =pr N=; =in=PATH= before one of them for another worktree | files and hunks, unified or side by side, with your comments |
+| =changes= | =git-commit= | a directory | what is staged, changed, untracked or in conflict, for each repository of the project |
+| =pr= | =review-pr= | =N= or an address | the pull requests, or one: description, checks, comments |
+| =issues= | =issues= | a search | issues linked to the session, the forge's, and Jira's or Linear's |
+| =checkpoints= | =rewind-files= | a turn | the turns and what each changed; going back |
+| =worktrees= | =worktrees= | =clean= | linked worktrees, whose they are, why one is kept |
+| =agents= | =agents= | | the background agents: state, time, tokens, cost |
+| =agent= | =open-agent= | an id | one agent's transcript as it grows, and what it asks |
+| =fanout= | =fan-out= | a group's id, or a task | several answers to one question, beside each other |
+| =schedules= | =schedules= | an id | prompts at a time, and their runs |
+| =threads= | | an id | every program's threads; the ones that work by themselves are answered and told more here |
+| =loops= | =loops= | | this session's loops and goals |
+| =usage= | =usage= | | what is left of each allowance; what was used by day, model and project |
+| =context= | =context= | | what fills the context window |
+| =servers= | =mcp-servers= | | MCP servers, their definitions and tools |
+| =approvals= | | | what was allowed for good |
+| =scripts= | =project-scripts= | a name | =.ai-glib.yaml='s scripts, and the output of the ones that run |
+| =devservers= | =dev-servers= | | what this session serves on this machine |
+| =providers= | =switch-provider= | a name | each provider's health, the command that puts it right, its models |
+| =tools= | =tools= | | what the model may call, with its parameters |
+| =skills= | =skills= | =skills=, =commands= or =agents= | the definitions from files, and which hides which |
+| =help= | =help= | a search | every action with its keys in this profile |
+| =files= | =files= | a search | the project's files, with a look inside |
+
+** diff
+=c= comments on the line under the cursor. For several lines =m= marks the first and =c= on the last comments on all of them; a range is either of added or of removed lines. =s= sends all comments to the agent as one prompt, =S= posts them as a review of the pull request. Comments are kept between runs and follow their lines when the file changes. =]= =[= walk the hunks, =}= ={= the files, =(= =)= the turns. =e= opens =$EDITOR= at the line. =u= changes the layout, =w= ignores whitespace, =+= and =-= show more or fewer lines around, =t= chooses what is compared.
+
+A review, like a merge, is about the commit that was on the page. When somebody pushed since then the forge is told nothing, the page says so and offers to read again, and what you wrote stays.
+
+** changes
+=s= and =u= stage and unstage the file under the cursor, or its whole section; =S= and =U= everything. =TAB= shows a file's diff. =c= commits: type one line, write it in =$EDITOR=, or have it written by the model set up under =text-generation:=. The question says how many files, which branch and which hooks run. =P= pushes the branch to the branch of the same name; =F= replaces that branch, which is refused when somebody else pushed. =r= opens a pull request, also as a draft.
+
+** checkpoints
+=R= on a turn goes back to the files as they were before or after it. The page draws the plan first, every file with what happens to it, also those that are left alone and why. What the files are now is stored before anything is written, and =u= goes back to that.
+
+** agents, agent, fanout
+=m= tells an agent something: now if its engine can take it, otherwise when it is done; one that has finished starts again. =a= answers what it asks, with "Leave it open" first. In a comparison =y= keeps the agent under the cursor: its changes are merged into your files, uncommitted, and the others are put aside. A worktree with work in it stays until =D= discards it.
+
+** schedules and threads
+Nothing in ai-tui runs schedules; the page says so when nobody does. =e= changes one thing at a time and keeps what another program changed meanwhile. A schedule that a webhook or a pull request starts asks before it runs a command, uses the network or reads outside its directory, since that text can tell it to send a file somewhere; =allow-network= takes that away.
+
+A thread marked "outside text" has read such a text. A thread that another program has open is read-only here, with the name of that program. An answer is for the question that was shown: if the thread asks something else by then, nothing is sent.
+
+** usage
+A cost nobody knows is "unknown", and a =+= behind a sum says that some of its turns are. =i= adds what Claude Code or Codex wrote down before, from their transcripts; =e= writes a CSV file and never over one that exists.
+
+** servers and scripts
+Both run what somebody else wrote down, so both show it whole before they ask. What is allowed is exactly what was shown; any change asks again. A script runs on when its page is closed.
+
+* Writing one
+A page is a file =tui/ai-tui-page-<id>.c= and a line in =tui/ai-tui-pages.c=. It knows no ncurses: it is given a width and answers with an =AiRenderedText=, and it is given key names.
+
+#+begin_src c
+typedef struct { AiTuiBase base; GPtrArray *things; } ThingsPage;
+
+static void
+things_build(gpointer page)
+{
+	ThingsPage *self = page;
+
+	if (self->things == NULL)
+		return;                                   /* the base says "Loading the things..." */
+	if (self->things->len == 0)
+		ai_tui_note(self, AI_STYLE_DIM, "None yet. n makes one.");
+	for (...)
+	{
+		ai_tui_row(self, key, ROW_THING, g_object_ref(thing), g_object_unref, FALSE);
+		ai_tui_cell(self, AI_TUI_CELL_FLEX, AI_STYLE_DEFAULT, name);
+		ai_tui_cell(self, AI_TUI_CELL_DROP_1, AI_STYLE_DIM, when);
+	}
+}
+
+static const AiTuiKind KIND = { sizeof(ThingsPage), COMMANDS, NULL, things_load, things_build, ... };
+AI_TUI_DEFINE_PAGE(ai_tui_page_things, "things", "Things", "things", KIND, "RET open  n new  ? keys")
+#+end_src
+
+- *Say what is there and let the base lay it out* (=tui/ai-tui-page-util.h=). It owns folds, cursor, columns, filter, clicks and the key list. One writer puts down every character, so nothing is wider than it may be and no control or direction character gets out.
+- *A row's key names the thing*, the same after a reload. The cursor and the folds go by it.
+- *=build()= does no I/O.* =ai_tui_load()= reads on a worker and is stopped when the page closes; a second one takes the place of the first. =ai_tui_act()= changes something: one at a time, it finishes although the page closes, and then says what came of it. Starting a load from =build()= needs a note that it was started, because =build()= runs again meanwhile.
+- *A question carries what it was about.* =ai_tui_confirm()= copies the job when it asks; the answer never looks at the cursor again.
+- *An act may end its page.* Opening another page can close this one from inside the call. The base holds a reference; do not touch =page->base.host= afterwards.
+
+** Looking at one
+#+begin_src sh
+make examples
+build/release/examples/tui-page-viewer --list
+build/release/examples/tui-page-viewer changes
+build/release/examples/tui-page-viewer --print --width 60 --press "j TAB" worktrees
+#+end_src
+The conversation behind it is a mock, and what a page sends is shown instead of sent. The acts are real: in =changes= it commits.
+
+** Testing one
+=tests/tui-page-test.h= has a host without a terminal, a repository of its own, a stand-in forge and =page_wait()=, =page_press()=, =page_answer()= and =page_confirm()=. =page_text()= draws at 160, 61, 24 and 8 columns and checks widths, spans and characters every time. =/tui-page/every-page= runs over the whole table, so a new page is in it from its first line.

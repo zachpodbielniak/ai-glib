@@ -1,0 +1,1493 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR ai-glib contributors
+# This file is distributed under the same license as the ai-gui package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: ai-gui\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2027-01-01 20:25-0500\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+#: gui/ai-gui-actions.c:70
+msgid "No conversation is open."
+msgstr ""
+
+#: gui/ai-gui-actions.c:221 gui/ai-gui-actions.c:1819
+#, c-format
+msgid "No session is called \"%s\"."
+msgstr ""
+
+#: gui/ai-gui-actions.c:224
+msgid "Switch to session:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:239
+msgid "Nothing is waiting for you."
+msgstr ""
+
+#: gui/ai-gui-actions.c:303 gui/ai-gui-dashboard.c:251
+msgid "Untitled"
+msgstr ""
+
+#: gui/ai-gui-actions.c:309
+msgid "Nothing found"
+msgstr ""
+
+#: gui/ai-gui-actions.c:310 gui/ai-gui-dashboard.c:342
+#, c-format
+msgid "%u session"
+msgid_plural "%u sessions"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ai-gui-actions.c:358
+msgid "Search every session:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:361
+msgid ""
+"Words anywhere in title, branch, project or conversation; \"together\", "
+"project:name, after:7d, is:archived"
+msgstr ""
+
+#: gui/ai-gui-actions.c:403
+#, c-format
+msgid "No worktree was made: %s"
+msgstr ""
+
+#: gui/ai-gui-actions.c:415
+#, c-format
+msgid "On branch %s in %s"
+msgstr ""
+
+#: gui/ai-gui-actions.c:433
+msgid "Open a project first."
+msgstr ""
+
+#: gui/ai-gui-actions.c:442
+msgid "Making a worktree…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:477
+msgid "from what is in the draft"
+msgstr ""
+
+#: gui/ai-gui-actions.c:479
+msgid "New branch (empty for a generated name):"
+msgstr ""
+
+#: gui/ai-gui-actions.c:525
+#, c-format
+msgid "\"%s\" is closed. Its loops and goals rest until it is opened again."
+msgstr ""
+
+#: gui/ai-gui-actions.c:554
+msgid "New name:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:609
+msgid "Back in the list."
+msgstr ""
+
+#: gui/ai-gui-actions.c:612
+msgid "Archived"
+msgstr ""
+
+#: gui/ai-gui-actions.c:612 gui/ai-gui-actions.c:2482
+msgid "Settled"
+msgstr ""
+
+#: gui/ai-gui-actions.c:613
+msgid "Snoozed"
+msgstr ""
+
+#: gui/ai-gui-actions.c:615
+#, c-format
+msgid "%s: %u session"
+msgid_plural "%s: %u sessions"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ai-gui-actions.c:653
+#, c-format
+msgid "\"%s\" is not a time: 30m, 3h, 2d, 1w, tonight, tomorrow, monday"
+msgstr ""
+
+#: gui/ai-gui-actions.c:669
+msgid "In an hour"
+msgstr ""
+
+#: gui/ai-gui-actions.c:670
+msgid "In three hours"
+msgstr ""
+
+#: gui/ai-gui-actions.c:671
+msgid "This evening"
+msgstr ""
+
+#: gui/ai-gui-actions.c:672
+msgid "Tomorrow morning"
+msgstr ""
+
+#: gui/ai-gui-actions.c:673
+msgid "Next Monday"
+msgstr ""
+
+#: gui/ai-gui-actions.c:692
+msgid "Hide until (or 30m, 2d, 1w):"
+msgstr ""
+
+#: gui/ai-gui-actions.c:717
+#, c-format
+msgid "Deleted: %s"
+msgstr ""
+
+#: gui/ai-gui-actions.c:734
+#, c-format
+msgid "Delete \"%s\"?"
+msgstr ""
+
+#: gui/ai-gui-actions.c:735
+#, c-format
+msgid "Delete %u sessions?"
+msgstr ""
+
+#: gui/ai-gui-actions.c:737
+msgid ""
+"It goes to the trash with everything that was said, and its loops and goals "
+"are removed. The provider's own record of it is not touched."
+msgstr ""
+
+#: gui/ai-gui-actions.c:739
+msgid "Cancel"
+msgstr ""
+
+#: gui/ai-gui-actions.c:739
+msgid "Delete"
+msgstr ""
+
+#: gui/ai-gui-actions.c:762
+msgid "Nothing was deleted."
+msgstr ""
+
+#: gui/ai-gui-actions.c:790
+msgid "A new session, from here on. The other one stays as it is."
+msgstr ""
+
+#: gui/ai-gui-actions.c:814
+msgid "The conversation is empty."
+msgstr ""
+
+#: gui/ai-gui-actions.c:859
+msgid "Open project:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:873
+msgid "That folder is not on this machine's file system."
+msgstr ""
+
+#: gui/ai-gui-actions.c:883 gui/ai-gui-dashboard.c:687
+msgid "Open a project"
+msgstr ""
+
+#: gui/ai-gui-actions.c:949
+msgid "Switch to project:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:967 gui/ai-gui-actions.c:1183
+msgid "It is working. Switch when the turn has ended."
+msgstr ""
+
+#: gui/ai-gui-actions.c:980 gui/ai-gui-sidebar.c:380
+msgid "default model"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1025
+#, c-format
+msgid "%s context"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1030 gui/ai-gui-pane.c:134 gui/ai-gui-sidebar.c:210
+msgid "default"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1076
+msgid "Model:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1161
+msgid "Provider:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1187
+#, c-format
+msgid "Effort: %s"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1187
+msgid "the model's own"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1215
+msgid "The model's own"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1219
+msgid "Effort:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1270
+#, c-format
+msgid "\"%s\" is not a permission mode."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1299 gui/ai-gui-actions.c:2297
+msgid "Not with this provider"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1302
+msgid "What runs without asking:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1340
+msgid "This provider has one permission mode."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1398
+msgid "The whole history is back."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1403
+msgid "Summarising the history…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1424
+msgid "It goes on when the limit resets."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1450
+msgid "Stopping…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1453
+msgid "Nothing is running."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1536
+msgid "Attach file:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1580
+msgid "Find:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1638
+msgid "There is no prompt to link to."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1643
+msgid "Copied a link that opens this prompt as a draft."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1672
+msgid "Nothing is selected."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1677
+#, c-format
+msgid "Copied %ld character"
+msgid_plural "Copied %ld characters"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ai-gui-actions.c:1702
+#, c-format
+msgid "Exported to %s"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1763
+msgid "Export the transcript"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1786
+msgid "Copied the transcript."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1810
+msgid "There is no room for two here."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1812
+msgid "Six at once is enough."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1824
+msgid "Show beside this one:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1825
+msgid "Show below this one:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:1860
+msgid "This is the only pane."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1935
+msgid "No panel was closed."
+msgstr ""
+
+#: gui/ai-gui-actions.c:1964
+msgid "Only the conversation. The same again brings the rest back."
+msgstr ""
+
+#: gui/ai-gui-actions.c:2003
+msgid "no colours"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2004
+msgid "the desktop's own"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2005
+msgid "dark"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2005
+msgid "light"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2013
+msgid "Theme:"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2026
+#, c-format
+msgid "Theme: %s"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2104
+msgid ""
+"A desktop front end over ai-glib's conversation and harness layers, the same "
+"model ai-tui draws in a terminal."
+msgstr ""
+
+#: gui/ai-gui-actions.c:2244
+msgid "Delete this session"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2245
+msgid "Bring the last deleted session back"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2246
+msgid "Stop the program that runs this session, and go on here"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2247
+msgid "Mark this session as not read"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2248
+msgid "Copy the whole transcript as Markdown"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2249
+msgid "Open a project with the desktop's file dialog"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2250
+msgid "Expand every block"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2251
+msgid "Collapse every block"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2252
+msgid "Filter the session list"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2253
+msgid "Open the panel that was closed last"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2254
+msgid "Fill the screen, or not"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2255
+msgid "Show only the conversation"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2256
+msgid "Make everything larger"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2257
+msgid "Make everything smaller"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2258
+msgid "Back to the normal size"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2259
+msgid "Show the first-run page again"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2260
+msgid "Say what this is, and which version"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2282
+msgid "The window is closing."
+msgstr ""
+
+#: gui/ai-gui-actions.c:2284
+msgid "That is in the main window."
+msgstr ""
+
+#: gui/ai-gui-actions.c:2287
+msgid "It is this window's already."
+msgstr ""
+
+#: gui/ai-gui-actions.c:2301
+msgid "No usage limit was reached here."
+msgstr ""
+
+#: gui/ai-gui-actions.c:2411 gui/ai-gui-dashboard.c:686
+msgid "New session"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2412 gui/ai-gui-window.c:2117
+msgid "New session in a worktree…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2413
+msgid "Open a folder…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2414
+msgid "Fork this session"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2416
+msgid "Split right…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2417
+msgid "Split below…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2418 gui/ai-gui-actions.c:2477
+msgid "Open in its own window"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2419
+msgid "Only the conversation"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2421
+msgid "Find…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2422
+msgid "Expand everything"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2423
+msgid "Collapse everything"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2424
+msgid "Copy the transcript"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2425
+msgid "Export…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2426
+msgid "Clear the conversation"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2428
+msgid "Run any action…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2429 gui/ai-gui-prefs.c:1172 gui/ai-gui-prefs.c:1696
+msgid "Keys"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2430
+msgid "Theme…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2431 gui/ai-gui-prefs.c:1830 gui/ai-gui-prefs.c:1881
+msgid "Preferences"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2432 gui/ai-gui-setup.c:445
+msgid "First steps"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2433
+msgid "Check for updates"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2434
+msgid "About ai-gui"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2435
+msgid "Quit"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2475
+msgid "Rename"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2476
+msgid "Fork"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2480
+msgid "Pin"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2480
+msgid "Unpin"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2481
+msgid "Snooze…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2482
+msgid "Not settled"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2483
+msgid "Archive"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2483
+msgid "Bring back from the archive"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2484
+msgid "Mark as not read"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2487 gui/ai-gui-dashboard.c:671
+msgid "Close"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2488
+msgid "Delete them…"
+msgstr ""
+
+#: gui/ai-gui-actions.c:2488
+msgid "Delete…"
+msgstr ""
+
+#: gui/ai-gui-claim.c:64
+msgid ""
+"Running headless: it stopped to ask you something, and goes on from your "
+"answer."
+msgstr ""
+
+#: gui/ai-gui-claim.c:66
+#, c-format
+msgid ""
+"Running in %s. You can read along; it can be used here once it is closed "
+"there."
+msgstr ""
+
+#: gui/ai-gui-claim.c:68
+msgid "Running headless. You can read along, or stop it and take over."
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:238
+msgid " · started by text from outside"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:285
+msgid "Go on with it in a new conversation"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:288
+msgid "New conversation in a worktree of this checkout"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:337
+#, c-format
+msgid "New conversation in %s"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:344
+#, c-format
+msgid ", %u unread"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:456
+#, c-format
+msgid "%u for you, %u working, %u in all"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:461 gui/ai-gui-sidebar.c:191
+msgid "Needs you"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:462 gui/ai-gui-sidebar.c:199
+msgid "Working"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:471
+msgid "In other windows"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:474
+msgid "Recent"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:477 gui/ai-gui-rail.c:338
+msgid "Projects"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:582
+msgid "The registry of running sessions cannot be read."
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:667 gui/ai-gui-rail.c:295 gui/ai-gui-window.c:578
+#: gui/ai-gui-window.c:580
+msgid "Dashboard"
+msgstr ""
+
+#: gui/ai-gui-dashboard.c:688 gui/ai-gui-rail.c:297
+msgid "Search every session"
+msgstr ""
+
+#: gui/ai-gui-pane.c:131
+#, c-format
+msgid ""
+"Still answering: this follow-up uses %s · %s. Switch once the turn ends."
+msgstr ""
+
+#: gui/ai-gui-pane.c:144
+msgid "The provider was not switched."
+msgstr ""
+
+#: gui/ai-gui-pane.c:498
+msgid "Try again"
+msgstr ""
+
+#: gui/ai-gui-pane.c:499
+msgid "Use another provider…"
+msgstr ""
+
+#: gui/ai-gui-pane.c:503
+msgid "This conversation could not be opened"
+msgstr ""
+
+#: gui/ai-gui-pane.c:519
+msgid "Opening…"
+msgstr ""
+
+#: gui/ai-gui-pane.c:536
+msgid "No conversation"
+msgstr ""
+
+#: gui/ai-gui-pane.c:537
+msgid "Start one, or choose one from the list."
+msgstr ""
+
+#: gui/ai-gui-pane.c:567
+msgid "Close this pane"
+msgstr ""
+
+#: gui/ai-gui-pane.c:595
+msgid "Stop and take over"
+msgstr ""
+
+#: gui/ai-gui-pane.c:597
+msgid "Stop it, and go on here"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:341
+msgid "New conversations"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:342
+msgid ""
+"In config.yaml, for ai-gui. --provider and --model on the command line win."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:358 gui/ai-gui-prefs.c:1535
+msgid "Provider"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:361 gui/ai-gui-prefs.c:1539
+msgid "Model (empty for the provider's own)"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:363
+msgid "Start on the dashboard"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:364
+msgid "With nothing on the command line that says which conversation is wanted"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:367 gui/ai-gui-prefs.c:1569
+msgid "In config.yaml, for every ai-glib program."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:367
+msgid "Updates"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:368
+msgid "In the background; off until it is turned on"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:368
+msgid "Look for updates"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:376
+msgid "This conversation"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:377
+msgid "Most tokens in an answer"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:380
+msgid "Off waits for the whole turn"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:380
+msgid "Show text as it arrives"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:383
+msgid "For providers over HTTP. A wrapped CLI runs its own."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:383
+msgid "Run tools in this window"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:386
+msgid "System prompt"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:389
+msgid "Working directory"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:406 gui/ai-gui-setup.c:93
+msgid "Copied. Run it in a terminal, then check again."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:450
+#, c-format
+msgid "Copy: %s"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:657
+msgid "Installed and signed in"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:658
+msgid "Only looked at: nothing is asked of a model, and nobody is signed in."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:660 gui/ai-gui-setup.c:431
+msgid "Check again"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:670
+#, c-format
+msgid "%s, in this conversation"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:672
+msgid ""
+"The same settings as ai --set. They last as long as the conversation is open."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:789
+msgid "Ask again from now on"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:800
+msgid "Nothing is allowed for good"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:801
+msgid "The file is not used until it is cleared."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:804
+msgid "Clear it"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:834
+msgid "What runs without asking"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:835
+msgid ""
+"For new conversations. The one on screen has its own: the button in the "
+"message box, or Shift+Tab."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:840
+msgid "The provider's own"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:847
+msgid "Permission mode"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:856
+msgid "Allowed for good"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:857
+msgid ""
+"What was answered with \"always\", exactly as it was shown then, and nothing "
+"like it."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:996
+#, c-format
+msgid "%s is taken"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:997
+#, c-format
+msgid "It runs \"%s\". Shall it run \"%s\" instead?"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1004
+msgid "Keep it"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1004
+msgid "Take it"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1069
+msgid "Press the keys…"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1136
+msgid "Back to the profile's key"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1153
+msgid "Doom Emacs: modal, Space as the leader"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1153
+msgid "None: the desktop's usual shortcuts"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1154
+msgid "GNU Emacs: chords, C-c as the leader"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1154
+msgid "vim: modal, g as the leader"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1162
+msgid "Style"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1162
+msgid "ui.keymap in config.yaml. docs/keys.org has every key."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1174
+msgid "Which-key delay"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1175
+msgid "Milliseconds before the keys that may follow are listed"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1181
+msgid "A shorter one of yours begins them."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1181
+msgid "Bindings that can never run"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1207
+msgid "Choose a row and press the keys. A pause ends them."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1338
+msgid "The desktop's own"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1371
+#, c-format
+msgid "Imported the theme %s"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1395
+msgid "Import a theme"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1404
+msgid "Dark"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1404
+msgid "Follow the desktop"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1404
+msgid "Light"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1405
+msgid "As the desktop says"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1405
+msgid "Full"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1405
+msgid "Reduced"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1408 gui/ai-gui-prefs.c:1422
+msgid "Theme"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1409
+msgid ""
+"The palettes ai-tui has as well. Themes of your own go into ~/.config/ai-"
+"glib/themes."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1411
+msgid "Import…"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1419
+msgid "An ai-glib, base16 or VS Code theme file"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1422
+msgid "The theme prompt (M-x themes) tries each one as you go through them"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1425
+msgid "Changes with the desktop"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1425
+msgid "One for light and one for dark"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1427
+msgid "When it is light"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1431
+msgid "When it is dark"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1435
+msgid "For the themes without colours of their own, and for the two above"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1435
+msgid "Light or dark"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1439
+msgid "Text and room"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1440
+msgid "Font"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1441
+msgid "Code font"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1442
+msgid "Points; 0 is the desktop's"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1442
+msgid "Text size"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1444
+msgid "Percent of everything; Ctrl++, Ctrl+- and Ctrl+0"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1444
+msgid "Zoom"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1446
+msgid "Compact"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1446
+msgid "Less room around rows"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1449
+msgid "Easier on the eyes"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1450
+msgid "Motion"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1452
+msgid "No transparency"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1452
+msgid "Plain surfaces without shadows"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1482
+msgid "A permission, a question or a plan to look at"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1482
+msgid "Something needs you"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1483
+msgid "A turn has finished"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1484
+msgid "A turn has failed"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1485
+msgid "A usage limit is over"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1486
+msgid "A watched pull request changed"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1490
+msgid "Tell me when"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1491
+msgid ""
+"And you are not looking at that conversation. In config.yaml, for every ai-"
+"glib program."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1500
+msgid "How"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1501
+msgid "Notifications can be read on a locked screen"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1501
+msgid "Show what was said"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1509
+msgid "Run a program as well"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1519
+msgid "Titles, branch names, commit messages"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1520
+msgid ""
+"Worked out on this machine unless a provider is chosen here. Each of them is "
+"a request, and most providers charge for it."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1526
+msgid "None"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1563
+msgid "Its branch was merged"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1564
+msgid "Nobody has used it for a while"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1565
+msgid "Its session is settled"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1569
+msgid "New worktrees"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1575
+msgid "Where they go (empty for beside the repository)"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1576
+msgid "Branch names begin with"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1578
+msgid "Removed by itself when"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1579
+msgid ""
+"And there is nothing in it that is not somewhere else: changes, commits, "
+"ignored files. Off removes none."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1590
+msgid "A while is"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1590
+msgid "Days"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1617
+#, c-format
+msgid "%u models, as of %s. US dollars for a million tokens, in and out."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1638
+msgid "no price known"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1654
+#, c-format
+msgid "Copied %s"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1662
+msgid "Your own prices"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1663
+msgid ""
+"A file of the same form as the one ai-glib ships; what it says wins. docs/"
+"store.org has an example."
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1668 gui/ai-gui-prefs.c:1701
+msgid "Prices"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1671
+msgid "Copy the path"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1675
+msgid "This provider's models"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1693
+msgid "General"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1694
+msgid "Providers"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1695
+msgid "Permissions"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1697
+msgid "Appearance"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1698
+msgid "Notifications"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1699
+msgid "Small texts"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1700
+msgid "Worktrees"
+msgstr ""
+
+#: gui/ai-gui-prefs.c:1859
+msgid "Search the settings"
+msgstr ""
+
+#: gui/ai-gui-rail.c:210
+msgid "session"
+msgid_plural "sessions"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ai-gui-rail.c:214
+msgid "All projects"
+msgstr ""
+
+#: gui/ai-gui-rail.c:294
+msgid "Open a directory as a project"
+msgstr ""
+
+#: gui/ai-gui-rail.c:298
+msgid "Settings"
+msgstr ""
+
+#: gui/ai-gui-setup.c:184
+msgid "recommended"
+msgstr ""
+
+#: gui/ai-gui-setup.c:201
+msgid "Copy the command"
+msgstr ""
+
+#: gui/ai-gui-setup.c:287 gui/ai-gui-setup.c:488
+msgid "Next"
+msgstr ""
+
+#: gui/ai-gui-setup.c:287
+msgid "Start"
+msgstr ""
+
+#: gui/ai-gui-setup.c:446
+msgid "Skip"
+msgstr ""
+
+#: gui/ai-gui-setup.c:473
+msgid "Choices"
+msgstr ""
+
+#: gui/ai-gui-setup.c:484
+msgid "For ai and ai-tui as well, not only for this window"
+msgstr ""
+
+#: gui/ai-gui-setup.c:486 gui/ai-gui-window.c:2182
+msgid "Back"
+msgstr ""
+
+#: gui/ai-gui-side.c:462
+msgid "Open a panel"
+msgstr ""
+
+#: gui/ai-gui-side.c:471 gui/ai-gui-side.c:472
+msgid "Open another panel"
+msgstr ""
+
+#: gui/ai-gui-side.c:474 gui/ai-gui-side.c:492
+msgid "Hide the panel"
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:203
+msgid "Failed"
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:248
+msgid "unread"
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:321
+msgid "New name"
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:395
+#, c-format
+msgid "%s tokens in, %s out%s"
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:405 gui/ai-gui-sidebar.c:565
+msgid "Started by text from outside: commands and the network are asked about"
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:723
+msgid ""
+"No session matches. Search every session, with what was said in it, from the "
+"magnifier on the left."
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:724
+msgid "No sessions yet"
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:827
+msgid "Filter sessions"
+msgstr ""
+
+#: gui/ai-gui-sidebar.c:843 gui/ai-gui-window.c:1593 gui/ai-gui-window.c:2113
+msgid "Sessions"
+msgstr ""
+
+#: gui/ai-gui-window.c:293
+msgid "Undo"
+msgstr ""
+
+#: gui/ai-gui-window.c:607
+#, c-format
+msgid "%u needs you"
+msgid_plural "%u need you"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ai-gui-window.c:1161
+msgid "Dismiss"
+msgstr ""
+
+#: gui/ai-gui-window.c:1200
+msgid "This draft came from a link. Read it before you send it."
+msgstr ""
+
+#: gui/ai-gui-window.c:1212
+#, c-format
+msgid " %u invisible character was taken out."
+msgid_plural " %u invisible characters were taken out."
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ai-gui-window.c:1215
+#, c-format
+msgid " It starts in %s."
+msgstr ""
+
+#: gui/ai-gui-window.c:1215
+#, c-format
+msgid " There is no directory %s here."
+msgstr ""
+
+#: gui/ai-gui-window.c:1218
+#, c-format
+msgid " There is no provider \"%s\"."
+msgstr ""
+
+#: gui/ai-gui-window.c:1275
+#, c-format
+msgid "No theme called '%s'."
+msgstr ""
+
+#: gui/ai-gui-window.c:1336
+msgid "The answer is complete."
+msgstr ""
+
+#: gui/ai-gui-window.c:1337
+msgid "Stopped."
+msgstr ""
+
+#: gui/ai-gui-window.c:1353
+#, c-format
+msgid "Agent %s: %s"
+msgstr ""
+
+#: gui/ai-gui-window.c:1546
+#, c-format
+msgid "It is working. Move it to %s when it is done."
+msgstr ""
+
+#: gui/ai-gui-window.c:1547
+#, c-format
+msgid ""
+"Its history belongs to the directory it began in. Start a session in %s "
+"instead."
+msgstr ""
+
+#: gui/ai-gui-window.c:1551
+#, c-format
+msgid "Moved to %s"
+msgstr ""
+
+#: gui/ai-gui-window.c:1662
+msgid ""
+"Only a session that ended, with a session id of its provider, can be resumed."
+msgstr ""
+
+#: gui/ai-gui-window.c:1943
+msgid "Leave now"
+msgstr ""
+
+#: gui/ai-gui-window.c:1945
+msgid "Finishing up"
+msgstr ""
+
+#: gui/ai-gui-window.c:1947
+msgid ""
+"Turns are being stopped and everything that was said is being saved. This "
+"takes a few seconds at most."
+msgstr ""
+
+#: gui/ai-gui-window.c:2116
+msgid "New session in this project"
+msgstr ""
+
+#: gui/ai-gui-window.c:2118
+msgid "Show archived sessions"
+msgstr ""
+
+#: gui/ai-gui-window.c:2119
+msgid "Undo the last removal"
+msgstr ""
+
+#: gui/ai-gui-window.c:2122 gui/ai-gui-window.c:2123
+msgid "What the list shows"
+msgstr ""
+
+#: gui/ai-gui-window.c:2186
+msgid "Show or hide the session list"
+msgstr ""
+
+#: gui/ai-gui-window.c:2193
+msgid "Go to the session that needs you"
+msgstr ""
+
+#: gui/ai-gui-window.c:2202 gui/ai-gui-window.c:2203
+msgid "Menu"
+msgstr ""
+
+#: gui/ai-gui-window.c:2206
+msgid "Show or hide the panel"
+msgstr ""
+
+#: gui/ai-gui-window.c:2209
+msgid "Find in this conversation"
+msgstr ""
+
+#: gui/ai-gui-window.c:2216
+msgid "Linked issues and pull requests"
+msgstr ""
+
+#: gui/ai-gui-window.c:2229
+msgid "Update"
+msgstr ""
