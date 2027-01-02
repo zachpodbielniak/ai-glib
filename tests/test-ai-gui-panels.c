@@ -250,6 +250,23 @@ press(Stage *stage, const gchar *label)
 	turn(40);
 }
 
+/* The one on screen with that look; what it does may take the others away. */
+static void
+press_class(Stage *stage, const gchar *css)
+{
+	g_autoptr(GPtrArray) buttons = g_ptr_array_new();
+	GtkWidget *found = NULL;
+	guint i;
+
+	collect(stage->panel, GTK_TYPE_BUTTON, buttons);
+	for (i = 0; i < buttons->len && found == NULL; i++)
+		if (gtk_widget_get_mapped(g_ptr_array_index(buttons, i)) && gtk_widget_has_css_class(g_ptr_array_index(buttons, i), css))
+			found = g_ptr_array_index(buttons, i);
+	g_assert_nonnull(found);
+	g_signal_emit_by_name(found, "clicked");
+	turn(40);
+}
+
 static void
 type(Stage *stage, const gchar *text)
 {
@@ -463,15 +480,7 @@ test_review_refused(void)
 	stage_key(&stage, "J");
 	stage_key(&stage, "c");
 	type(&stage, "Is this still right for a large attempt?");
-	{
-		g_autoptr(GPtrArray) buttons = g_ptr_array_new();
-		guint i;
-
-		collect(stage.panel, GTK_TYPE_BUTTON, buttons);
-		for (i = 0; i < buttons->len; i++)
-			if (gtk_widget_get_mapped(g_ptr_array_index(buttons, i)) && gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "circular"))
-				g_signal_emit_by_name(g_ptr_array_index(buttons, i), "clicked");
-	}
+	press_class(&stage, "circular");
 	stage_wait(&stage, "1 comment");
 
 	parts = g_strsplit(old_answer, head, -1);
@@ -586,15 +595,7 @@ test_checkpoint(void)
 	/* The plan names every file, so the button does as well. */
 	stage_key(&stage, "RET");
 	stage_wait(&stage, "src/net/relay.c");
-	{
-		g_autoptr(GPtrArray) buttons = g_ptr_array_new();
-		guint i;
-
-		collect(stage.panel, GTK_TYPE_BUTTON, buttons);
-		for (i = 0; i < buttons->len; i++)
-			if (gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "destructive-action"))
-				g_signal_emit_by_name(g_ptr_array_index(buttons, i), "clicked");
-	}
+	press_class(&stage, "destructive-action");
 	turn(1500);
 	g_free(now);
 	now = contents(project, "src/net/relay.c");
@@ -603,15 +604,7 @@ test_checkpoint(void)
 	/* And back. */
 	stage_key(&stage, "u");
 	stage_wait(&stage, "src/net/relay.c");
-	{
-		g_autoptr(GPtrArray) buttons = g_ptr_array_new();
-		guint i;
-
-		collect(stage.panel, GTK_TYPE_BUTTON, buttons);
-		for (i = 0; i < buttons->len; i++)
-			if (gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "destructive-action"))
-				g_signal_emit_by_name(g_ptr_array_index(buttons, i), "clicked");
-	}
+	press_class(&stage, "destructive-action");
 	turn(1500);
 	g_free(now);
 	now = contents(project, "src/net/relay.c");
@@ -753,15 +746,7 @@ test_agent_message(void)
 	stage_open(&stage, "agent", "agent-1", 320, 600);
 	stage_wait(&stage, "three callers");
 	type(&stage, "Also look in tests/");
-	{
-		g_autoptr(GPtrArray) buttons = g_ptr_array_new();
-		guint i;
-
-		collect(stage.panel, GTK_TYPE_BUTTON, buttons);
-		for (i = 0; i < buttons->len; i++)
-			if (gtk_widget_has_css_class(g_ptr_array_index(buttons, i), "circular"))
-				g_signal_emit_by_name(g_ptr_array_index(buttons, i), "clicked");
-	}
+	press_class(&stage, "circular");
 	stage_wait(&stage, "Also look in tests/");
 	stage_close(&stage);
 }
