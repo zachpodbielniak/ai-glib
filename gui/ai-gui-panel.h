@@ -106,6 +106,20 @@ ai_gui_window_work_in_worktree(
 	const gchar *draft
 );
 
+/* Whether this build has a terminal. */
+gboolean
+ai_gui_terminal_is_built(void);
+
+/* Runs @argv with @env (NAME=value) over the environment, in a terminal
+ * panel where the person can type, and says what came of it.  Only a
+ * command the person has seen and agreed to. */
+void
+ai_gui_terminal_run(
+	AiGuiWindow         *window,
+	const gchar * const *argv,
+	const gchar * const *env
+);
+
 /* Text at the composer's cursor, and the keyboard with it. */
 void
 ai_gui_window_compose(AiGuiWindow *self, const gchar *text);

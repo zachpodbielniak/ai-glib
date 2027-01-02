@@ -1487,6 +1487,8 @@ terminal is in `tui/`: `ai-tui-core-*` and the pages. `docs/tui.org`, `docs/tui-
   `/ai-gui/conversation/hidden`.
 - **Discarding goes through `ai_git_changes_discard()`**, which keeps a checkpoint first
   and refuses what it cannot keep. `/vcs/changes/discard`, `discard-too-large`.
+- **A sign-in that is a program runs after a yes to its whole command**, and is the program
+  that is configured with the agent's words after it (`ai_acp_client_get_terminal_sign_in()`).
 - **The registry of agents is somebody else's file**: fetched on a button, its command
   shown whole, and that command kept word by word (`ai_acp_presets_keep()`). Nothing is
   installed. `/ai-gui/conversation/registry`.

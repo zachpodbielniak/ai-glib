@@ -17,6 +17,7 @@
 #include "ai-gui-panel-model.h"
 #include "ai-gui-panel.h"
 #include "ai-gui-registry.h"
+#include "ai-gui-util.h"
 
 typedef struct
 {
@@ -47,32 +48,13 @@ registry_free(gpointer data)
 	g_free(self);
 }
 
-/* "VARIABLE=value program 'a word' ...", as one would type it. */
 static gchar *
 command_of(const AiAcpPreset *preset)
 {
-	const gchar * const *argv = ai_acp_preset_get_argv(preset);
-	const gchar * const *env = ai_acp_preset_get_environment(preset);
-	g_autoptr(GString) line = g_string_new(NULL);
-	guint i;
+	g_autofree gchar *line = ai_gui_command_line(ai_acp_preset_get_argv(preset), ai_acp_preset_get_environment(preset));
 
-	for (i = 0; env != NULL && env[i] != NULL; i++)
-	{
-		const gchar *value = strchr(env[i], '=');
-		g_autofree gchar *quoted = g_shell_quote(value != NULL ? value + 1 : "");
-
-		g_string_append_printf(line, "%.*s=%s ", (gint)(value != NULL ? value - env[i] : (gssize)strlen(env[i])), env[i], quoted);
-	}
-	for (i = 0; argv[i] != NULL; i++)
-	{
-		gboolean plain = argv[i][0] != '\0' && strspn(argv[i],
-			"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./@:=+,%") == strlen(argv[i]);
-		g_autofree gchar *quoted = plain ? g_strdup(argv[i]) : g_shell_quote(argv[i]);
-
-		g_string_append_printf(line, "%s%s", i > 0 ? " " : "", quoted);
-	}
 	/* every character that would hide something spelled out */
-	return ai_gui_plain_text(line->str);
+	return ai_gui_plain_text(line);
 }
 
 static GtkWidget *

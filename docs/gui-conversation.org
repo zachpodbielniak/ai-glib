@@ -92,6 +92,9 @@ A picture can be zoomed, moved, copied, saved and marked up: pen, arrow, box, te
 
 =attach-window-capture= asks the desktop's screenshot portal, which lets you choose. The file the desktop makes is left where it is.
 
+* Signing in
+/How to sign in/ on an error, or =sign-in=, shows what the provider says about it. An ACP agent may have a way of its own that is a program for a terminal: its command is shown whole, and *Run it here* runs it in the terminal panel, where you answer what it asks. When it has ended well, the panel has a button that sends the last message again. Without VTE the command is there to copy.
+
 * Asking aside
 =side-question= (=/btw=) branches the conversation into a panel. Nothing said there reaches the conversation until *Bring back* puts the answer into the message box.
 

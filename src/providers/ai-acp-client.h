@@ -99,4 +99,14 @@ ai_acp_client_set_shutdown_timeout_ms(
 gchar *
 ai_acp_client_dup_session_settings(AiAcpClient *self);
 
+gboolean
+ai_acp_client_get_terminal_sign_in(
+	AiAcpClient  *self,
+	guint         index_,
+	gchar       **out_name,
+	gchar       **out_description,
+	gchar      ***out_argv,
+	gchar      ***out_env
+);
+
 G_END_DECLS
