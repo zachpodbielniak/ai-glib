@@ -723,7 +723,7 @@ show_help(Session *s)
 	g_string_append_printf(out, "\nKeys (profile %s; ui.keymap in config.yaml changes it)\n",
 		ai_keymap_profile_to_string(ai_keymap_get_profile(app->keymap)));
 	g_string_append(out,
-		"  Enter            send; during a turn, queue it (TAB puts it into the turn)\n"
+		"  Enter            send; during a turn, queue it (Tab puts it into the turn)\n"
 		"  Alt+Enter        a new line (Shift+Enter where the terminal tells them apart)\n"
 		"  Tab              complete /command or @path; take a suggested prompt\n"
 		"  Up, Down         lines of the draft, then earlier prompts\n"

@@ -29,7 +29,7 @@ test_several(void)
 
 	/* The list finds by words, shows before it goes. */
 	drive_keys("a", "C-x b");
-	drive_see("a", "RET accept");
+	drive_see("a", "accept  ");
 	drive_type("a", "alpha");
 	drive_see("a", "first answer");
 	drive_keys("a", "Escape");
@@ -138,7 +138,7 @@ test_worktree(void)
 	drive_git();
 	drive_start("a", NULL);
 	drive_run("a", "new-session-worktree");
-	drive_see("a", "RET accept");
+	drive_see("a", "accept  ");
 	drive_keys("a", "C-u");
 	drive_send("a", "topic");
 	drive_see("a", "topic");

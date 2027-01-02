@@ -68,7 +68,7 @@ on_setup_saved(GObject *source, GAsyncResult *result, gpointer user_data)
 			app->mode = mode;
 			apply_mode(app->s, mode);
 		}
-		app_message(app, "Saved. M-x setup or preferences changes it.");
+		app_message(app, "Saved. The actions setup and preferences change it.");
 	}
 	app_schedule_redraw(app);
 	setup_free(setup);
@@ -109,7 +109,11 @@ on_setup_answer(const gchar *value, const AiCandidate *candidate, gpointer user_
 	if (value == NULL)
 	{
 		setup_mark_seen(app);
-		app_message(app, "Setup left; M-x setup comes back to it");
+		{
+			g_autofree gchar *again = how_to(app, "setup");
+
+			app_message(app, "Setup left; %s comes back to it", again);
+		}
 		setup_free(setup);
 		return;
 	}

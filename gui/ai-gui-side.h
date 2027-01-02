@@ -93,4 +93,13 @@ ai_gui_side_restore_state(
 	const gchar * const *state
 );
 
+/* "Not saved", the files' names, @what closing means, and @yes: the
+ * response "close", or "keep". */
+AdwDialog *
+ai_gui_unsaved_dialog_new(
+	gchar       **paths,
+	const gchar  *what,
+	const gchar  *yes
+);
+
 G_END_DECLS

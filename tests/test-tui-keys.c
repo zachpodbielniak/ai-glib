@@ -174,8 +174,8 @@ test_encodings(void)
 		const gchar *then;
 	} CASES[] = {
 		/* C-p: as a byte, CSI u (kitty, gst), modifyOtherKeys (xterm) */
-		{ "\020", "M-x" }, { "\033[112;5u", "M-x" }, { "\033[27;5;112~", "M-x" },
-		{ "\033[112:80;5:1u", "M-x" },
+		{ "\020", "Run:" }, { "\033[112;5u", "Run:" }, { "\033[27;5;112~", "Run:" },
+		{ "\033[112:80;5:1u", "Run:" },
 		/* M-m */
 		{ "\033m", "Model:" }, { "\033[109;3u", "Model:" }, { "\033[27;3;109~", "Model:" },
 		/* F1 */
@@ -229,7 +229,7 @@ test_preview(void)
 	drive_start("a", NULL);
 	drive_see("a", "catppuccin-mocha");
 	drive_run("a", "themes");
-	drive_see("a", "RET accept");
+	drive_see("a", "accept  ");
 	drive_type("a", "nord");
 	drive_see("a", "  nord");
 	drive_keys("a", "Escape");

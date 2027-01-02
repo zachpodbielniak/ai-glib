@@ -76,10 +76,12 @@ test_sizes(void)
 			drive_keys("a", g_str_equal(PROFILES[j], "none") ? "C-p" : "M-x");
 			if (!g_str_equal(PROFILES[j], "vim"))
 			{
-				drive_see("a", "M-x");
+				const gchar *prompt = g_str_equal(PROFILES[j], "none") ? "Run:" : "M-x";
+
+				drive_see("a", prompt);
 				check_screen("a", SIZES[i][0]);
 				drive_keys("a", "Escape");
-				drive_gone("a", "M-x ");
+				drive_gone("a", "accept  ");
 			}
 		}
 		drive_end();
@@ -176,7 +178,7 @@ test_first_run(void)
 	check_screen("a", 110);
 	/* Left: nothing is written, and it can be had again. */
 	drive_keys("a", "Escape");
-	drive_see("a", "M-x setup");
+	drive_see("a", "setup comes back to it");
 	path = g_build_filename(g_getenv("XDG_CONFIG_HOME"), "ai-glib", "config.yaml", NULL);
 	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
 	drive_keys("a", "C-c C-c");

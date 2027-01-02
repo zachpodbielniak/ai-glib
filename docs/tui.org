@@ -68,7 +68,7 @@ Who holds a session's claim runs its turns: this program, [[file:gui.org][ai-gui
 A session started by a webhook or a pull request, or with =ai thread start --external=, says =outside text= in the list. In =auto= and =full access= commands run unasked and a command can send anything anywhere, so those two are not available in it: it stays at =accept edits=, and =--yes= does not count. =ai schedule add --allow-network= is how the owner says otherwise.
 
 ** Keys
-Every action has a name. =C-p= (=M-x= in the other profiles) runs one by name, with what it does and its key beside it; an unfinished sequence shows what may follow. =ai-tui --list-keys= prints all of them for the profile in force, and [[file:keys.org][keys.org]] has the tables and how to bind your own.
+Every action has a name. Keys are written here as Emacs does (=C-x= is Ctrl+X, =M-j= Alt+J); without a profile the program itself writes =Ctrl+X=. =C-p= (=M-x= in the other profiles) runs one by name, with what it does and its key beside it; an unfinished sequence shows what may follow. =ai-tui --list-keys= prints all of them for the profile in force, and [[file:keys.org][keys.org]] has the tables and how to bind your own.
 
 #+begin_src yaml
 ui:
@@ -142,7 +142,7 @@ A pasted newline never sends. Much text (more than 32 KiB) becomes an attached f
 Click a block to select it, a folded one to open it, a session to go to it, a mark of the map to go to that turn. On a path or a link the first click says where it leads, and the second opens it, in the editor or the browser. A double click on a block lists what can be done with it. The wheel moves what is under it. Dragging over the transcript copies, and =Shift= with a drag stays the terminal's own. In tmux =set -g mouse on= is needed.
 
 ** What needs you
-Permissions, questions, plans and forms of every provider that can ask, and MCP servers a project wants to start, come to one card above the draft. Another session's is counted in the status line: =1 waiting elsewhere (M-j)=.
+Permissions, questions, plans and forms of every provider that can ask, and MCP servers a project wants to start, come to one card above the draft. Another session's is counted in the status line: =1 waiting elsewhere (Alt+J)=.
 
 #+include: "screenshots/tui-approval-diff.txt" example
 

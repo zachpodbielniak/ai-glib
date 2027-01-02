@@ -327,6 +327,7 @@ static gboolean app_is_busy(Session *s);
 /* A line of this program's own in the transcript. */
 static void say(Session *s, const gchar *format, ...) G_GNUC_PRINTF(2, 3);
 /* A word in the minibuffer, gone after a few seconds. */
+static gchar *how_to(App *app, const gchar *action);
 static void app_message(App *app, const gchar *format, ...) G_GNUC_PRINTF(2, 3);
 static void ui_feedback(App *app, const gchar *text, AiStyleTag style);
 

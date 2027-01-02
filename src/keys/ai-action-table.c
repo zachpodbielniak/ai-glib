@@ -372,7 +372,7 @@ static const AiActionRow ACTIONS[] = {
 	  NULL, NULL, FALSE,
 	  NULL, "M-y", "M-y", NULL, "y", NULL },
 	{ "approve-always", "Waiting for you",
-	  "Allow it, and do not ask again for the like",
+	  "Allow it, and do not ask again for exactly this",
 	  NULL, NULL, FALSE,
 	  NULL, "M-a", "M-a", NULL, "Y", NULL },
 	{ "deny", "Waiting for you",

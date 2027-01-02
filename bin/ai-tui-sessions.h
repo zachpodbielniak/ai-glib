@@ -1786,7 +1786,11 @@ app_set_lifecycle(App *app, AiThread *thread, AiThreadLifecycle state, gint64 un
 	g_free(app->undo_id);
 	app->undo_id = g_strdup(ai_thread_get_id(thread));
 	app_save_thread(app, thread);
-	app_message(app, "%s. M-x undo-session takes it back", DONE[back ? AI_THREAD_ACTIVE : state]);
+	{
+		g_autofree gchar *undo = how_to(app, "undo-session");
+
+		app_message(app, "%s. %s takes it back", DONE[back ? AI_THREAD_ACTIVE : state], undo);
+	}
 }
 
 /* ---- who else has one open ---- */

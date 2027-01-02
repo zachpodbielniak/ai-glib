@@ -55,6 +55,12 @@ typedef struct
     gchar            *waiting_prompt;
 
     gboolean          reported;  /* its finish has been announced */
+
+    /* A choice made while the work was still being measured: an
+     * ai_brigade_keep_async() that goes on when that is done. */
+    GTask            *keep_waiting;
+    gchar            *keep_group;
+    gboolean          keep_running;
 } Track;
 
 struct _AiBrigade
@@ -126,6 +132,7 @@ static guint signals[N_SIGNALS];
 static void track_free (gpointer data);
 static void brigade_drop_sandboxes (AiBrigade *self);
 static void sandbox_maybe_end (AiBrigade *self, AiAgent *agent);
+static void keep_go_on (AiBrigade *self, AiAgent *agent);
 static void brigade_forget (AiBrigade *self, AiAgent *agent);
 static void brigade_schedule_mail (AiBrigade *self);
 static void shutdown_check (AiBrigade *self);
@@ -454,6 +461,15 @@ static void
 track_free (gpointer data)
 {
     Track *track = data;
+
+    if (track->keep_waiting != NULL)
+    {
+        g_autoptr(GTask) keep = g_steal_pointer(&track->keep_waiting);
+
+        g_task_return_new_error(keep, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                "the agent was removed before its work was kept");
+    }
+    g_free(track->keep_group);
 
     if (track->mail != NULL) g_string_free(track->mail, TRUE);
     g_clear_object(&track->isolation);
@@ -1101,6 +1117,7 @@ on_sandbox_ended (GObject *source, GAsyncResult *result, gpointer user_data)
         brigade_dispatch(self, call->agent, prompt);
     }
 
+    keep_go_on(self, call->agent);
     shutdown_check(self);
 }
 
@@ -1220,7 +1237,10 @@ on_worker_started (GObject *source, GAsyncResult *result, gpointer user_data)
     if (track->discard && track->phase == SANDBOX_NONE && track->working == 0)
         brigade_forget(self, call->agent);
     else
+    {
         sandbox_maybe_end(self, call->agent);
+        keep_go_on(self, call->agent);
+    }
 
     shutdown_check(self);
 }
@@ -2787,6 +2807,8 @@ on_kept (GObject *source, GAsyncResult *result, gpointer user_data)
 
     (void)source;
 
+    if (track != NULL) track->keep_running = FALSE;
+
     if (job->measured)
         ai_agent_set_diffstat_internal(keep->agent, job->files, job->added,
                                        job->removed);
@@ -2812,40 +2834,20 @@ on_kept (GObject *source, GAsyncResult *result, gpointer user_data)
     shutdown_check(self);
 }
 
-/**
- * ai_brigade_keep_async:
- * @self: an #AiBrigade
- * @group_id: a group from ai_brigade_fan_out()
- * @agent_id: (nullable): the one to keep, or %NULL for none of them
- * @cancellable: (nullable): a #GCancellable
- * @callback: (scope async): called when it is done
- * @user_data: data for @callback
- *
- * Decides a group.  The chosen agent's work is taken out of its sandbox
- * (ai_agent_isolation_keep()); then the others are stopped and forgotten,
- * sandboxes and all.  The order matters: when the work cannot be taken
- * out, nothing has been thrown away.
- *
- * The chosen agent stays, and a later message to it works on the kept
- * work, not in a sandbox.  The group stays too, so the comparison can
- * still be shown, except with %NULL, which forgets it.
- */
-void
-ai_brigade_keep_async (AiBrigade *self, const gchar *group_id,
-                       const gchar *agent_id, GCancellable *cancellable,
-                       GAsyncReadyCallback callback, gpointer user_data)
+/* Decides @group_id, now or when the agent's work has been measured.
+ * Takes @task. */
+static void
+keep_decide (AiBrigade *self, GTask *taken, const gchar *group_id,
+             const gchar *agent_id)
 {
-    g_autoptr(GTask)  task = NULL;
+    g_autoptr(GTask)  task = taken;
     AiAgentGroup     *group;
     AiAgent          *agent = NULL;
     AiAgentIsolation *isolation;
     Track            *track;
     Keep             *keep;
 
-    g_return_if_fail(AI_IS_BRIGADE(self));
-
-    task = g_task_new(self, cancellable, callback, user_data);
-    g_task_set_source_tag(task, ai_brigade_keep_async);
+    if (g_task_return_error_if_cancelled(task)) return;
 
     group = ai_brigade_get_group(self, group_id);
 
@@ -2884,11 +2886,21 @@ ai_brigade_keep_async (AiBrigade *self, const gchar *group_id,
 
     track = track_of(self, agent);
 
-    if (track->phase == SANDBOX_ENDING || track->working > 0)
+    if (track->keep_running || track->keep_waiting != NULL)
     {
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_BUSY,
-                                "agent '%s' has only just stopped and its work "
-                                "is still being measured", agent_id);
+                                "agent '%s' is being kept already", agent_id);
+        return;
+    }
+
+    /* It has only just stopped and its work is still being measured.  That
+     * is over in a moment, and a person who was told that it is done should
+     * not be told that it is not. */
+    if (track->phase == SANDBOX_ENDING || track->working > 0)
+    {
+        track->keep_waiting = g_steal_pointer(&task);
+        g_free(track->keep_group);
+        track->keep_group = g_strdup(group_id);
         return;
     }
 
@@ -2916,8 +2928,63 @@ ai_brigade_keep_async (AiBrigade *self, const gchar *group_id,
     }
 
     track->phase = SANDBOX_ENDING;
+    track->keep_running = TRUE;
     sandbox_run(isolation, agent, SANDBOX_KEEP, on_kept,
                 g_steal_pointer(&task));
+}
+
+/* The agent's run is over, or its work has been measured: what waited for
+ * that is looked at from the start, since the group may have been decided
+ * meanwhile. */
+static void
+keep_go_on (AiBrigade *self, AiAgent *agent)
+{
+    Track            *track = track_of(self, agent);
+    g_autoptr(GTask)  task = NULL;
+    g_autofree gchar *group_id = NULL;
+
+    if (track == NULL || track->keep_waiting == NULL || track->working > 0 ||
+        track->phase == SANDBOX_ENDING)
+        return;
+
+    task = g_steal_pointer(&track->keep_waiting);
+    group_id = g_steal_pointer(&track->keep_group);
+    keep_decide(self, g_steal_pointer(&task), group_id, ai_agent_get_id(agent));
+}
+
+/**
+ * ai_brigade_keep_async:
+ * @self: an #AiBrigade
+ * @group_id: a group from ai_brigade_fan_out()
+ * @agent_id: (nullable): the one to keep, or %NULL for none of them
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called when it is done
+ * @user_data: data for @callback
+ *
+ * Decides a group.  The chosen agent's work is taken out of its sandbox
+ * (ai_agent_isolation_keep()); then the others are stopped and forgotten,
+ * sandboxes and all.  The order matters: when the work cannot be taken
+ * out, nothing has been thrown away.
+ *
+ * An agent that has only just stopped is waited for: what it did is still
+ * being measured.
+ *
+ * The chosen agent stays, and a later message to it works on the kept
+ * work, not in a sandbox.  The group stays too, so the comparison can
+ * still be shown, except with %NULL, which forgets it.
+ */
+void
+ai_brigade_keep_async (AiBrigade *self, const gchar *group_id,
+                       const gchar *agent_id, GCancellable *cancellable,
+                       GAsyncReadyCallback callback, gpointer user_data)
+{
+    GTask *task;
+
+    g_return_if_fail(AI_IS_BRIGADE(self));
+
+    task = g_task_new(self, cancellable, callback, user_data);
+    g_task_set_source_tag(task, ai_brigade_keep_async);
+    keep_decide(self, task, group_id, agent_id);
 }
 
 /**

@@ -12,6 +12,8 @@
  * said last.
  */
 
+#include <string.h>
+
 #include "ai-gui-hooks.h"
 #include "ai-gui-i18n.h"
 #include "ai-gui-rail.h"
@@ -136,12 +138,13 @@ short_time(gint64 unix_time)
 		return g_strdup("");
 	if (g_date_time_get_year(then) == g_date_time_get_year(now) &&
 		g_date_time_get_day_of_year(then) == g_date_time_get_day_of_year(now))
-		return g_date_time_format(then, "%H:%M");
+		return ai_gui_format_clock(then);
 	days = g_date_time_difference(now, then) / G_TIME_SPAN_DAY;
 	if (days < 6)
 		return g_date_time_format(then, "%a");
 	if (g_date_time_get_year(then) == g_date_time_get_year(now))
-		return g_date_time_format(then, "%-d %b");
+		return ai_gui_format_day(then);
+	/* "3 Jan" or "Jan 3": the day's order is the locale's */
 	return g_date_time_format(then, "%b %Y");
 }
 
@@ -389,7 +392,10 @@ on_query_card(GtkWidget *widget, gint x, gint y, gboolean keyboard, GtkTooltip *
 	{
 		g_autofree gchar *money = cost >= 0 ? g_strdup_printf(", $%.2f", (gdouble)cost / 1e6) : g_strdup("");
 
-		used = g_strdup_printf(_("%" G_GINT64_FORMAT " tokens in, %" G_GINT64_FORMAT " out%s"), input, output, money);
+		g_autofree gchar *in = g_strdup_printf("%" G_GINT64_FORMAT, input);
+		g_autofree gchar *out = g_strdup_printf("%" G_GINT64_FORMAT, output);
+
+		used = g_strdup_printf(_("%s tokens in, %s out%s"), in, out, money);
 	}
 	loops = ai_gui_session_dup_loop_summary(session);
 

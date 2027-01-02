@@ -14,6 +14,7 @@
 #   - the display is a headless mutter on a socket inside that runtime dir;
 #   - the session bus is private and has no service directories, so no
 #     portal, gvfs or dconf can start on it;
+#   - $EDITOR and $VISUAL are gone: one could talk to an editor that runs;
 #   - no provider key and no path of a real CLI is in its environment.
 #
 # $AI_GUI_SCRATCH is the directory with all of it; without one a temporary
@@ -74,7 +75,8 @@ main () {
 		esac
 	done < <(env)
 
-	env "${unset_args[@]}" -u SWAYSOCK -u NIRI_SOCKET -u I3SOCK -u NO_COLOR \
+	env "${unset_args[@]}" -u EDITOR -u VISUAL -u GIT_EDITOR -u SUDO_ASKPASS \
+		-u SWAYSOCK -u NIRI_SOCKET -u I3SOCK -u NO_COLOR \
 		HOME="${scratch}/home" XDG_CONFIG_HOME="${scratch}/home/.config" \
 		XDG_DATA_HOME="${scratch}/home/.local/share" XDG_STATE_HOME="${scratch}/home/.local/state" \
 		XDG_CACHE_HOME="${scratch}/home/.cache" \

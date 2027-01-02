@@ -1,6 +1,6 @@
   ai  edit it                                                         Claude Code / sonnet / medium
   project  ~/source/project
- │  YOU  20:50
+ │  YOU  21:22
  │ > edit it
 
    ○ claude: init
@@ -25,10 +25,10 @@
  │ -int b;                                                                                        │
  │ +long b;                                                                                       │
  │ y Allow once  s Allow for this session: Edit on /etc/a.c  a Always allow: Edit on /etc/a.c     │
- │ n Deny  r Deny and say why  d stop  ESC later                                                  │
+ │ n Deny  r Deny and say why  d stop  Esc later                                                  │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
  * Waiting for your answer... (0s, ^C to stop)
  ╭─ DRAFT / waiting for turn ─────────────────────────────────────────────────────────────────────╮
  │ Ask, build, investigate...  / commands  @ files                                                │
- ╰─ Supervised  S-TAB ────────────────────────────────────────────────────────────────────────────╯
- Page Up/Down read all of it  ESC back to the draft
+ ╰─ Supervised  Shift+Tab ────────────────────────────────────────────────────────────────────────╯
+ Page Up/Down read all of it  Esc back to the draft

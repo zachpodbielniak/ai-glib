@@ -487,6 +487,67 @@ test_keep_none(void)
 	spin_for(50);
 }
 
+static void
+keep_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+	(void)source;
+	*(GAsyncResult **)data = g_object_ref(result);
+}
+
+/* "Everybody has answered" is said before the work has been measured.  A
+ * choice made then is carried out a moment later and not refused; one that is
+ * taken back, or whose agent goes, throws nothing away. */
+static void
+test_keep_at_once(gconstpointer data)
+{
+	gint                      mode = GPOINTER_TO_INT(data);   /* 0 plain, 1 cancelled, 2 removed */
+	g_autoptr(MockSandbox)    sandbox = NULL;
+	g_autoptr(AiBrigade)      brigade = sandboxed_brigade(&sandbox);
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	g_autoptr(AiAgentGroup)   group = NULL;
+	g_autoptr(GCancellable)   cancel = g_cancellable_new();
+	g_autoptr(GAsyncResult)   first = NULL;
+	g_autoptr(GAsyncResult)   second = NULL;
+	g_autoptr(GError)         error = NULL;
+	guint                     settled = 0;
+
+	sandbox->slow_ms = 150;
+	g_signal_connect(brigade, "group-settled", G_CALLBACK(on_settled), &settled);
+	group = g_object_ref(fan_out(brigade, mock, TRUE));
+	spin_until(settled == 1);
+	ai_brigade_keep_async(brigade, "group-1", "a1", cancel, keep_done, &first);
+	ai_brigade_keep_async(brigade, "group-1", "a1", NULL, keep_done, &second);
+	spin_until(second != NULL);
+	g_assert_false(ai_brigade_keep_finish(brigade, second, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_BUSY);
+	g_clear_error(&error);
+	g_assert_null(first);
+	g_assert_cmpuint(count(sandbox, "keep"), ==, 0);
+
+	if (mode == 1)
+		g_cancellable_cancel(cancel);
+	else if (mode == 2)
+		ai_brigade_remove(brigade, "a1");
+	spin_until(first != NULL);
+	if (mode == 0)
+	{
+		g_assert_true(ai_brigade_keep_finish(brigade, first, &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(ai_agent_group_get_kept(group), ==, "a1");
+		g_assert_cmpuint(count(sandbox, "keep"), ==, 1);
+		spin_until(g_atomic_int_get(&sandbox->open) == 0);
+	}
+	else
+	{
+		g_assert_false(ai_brigade_keep_finish(brigade, first, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+		g_assert_null(ai_agent_group_get_kept(group));
+		g_assert_cmpuint(count(sandbox, "keep"), ==, 0);
+		g_assert_nonnull(ai_brigade_get_group(brigade, "group-1"));
+	}
+	spin_for(400);
+}
+
 /* Everything that can be checked is checked before anybody is asked. */
 static void
 test_targets(void)
@@ -645,6 +706,9 @@ main(int argc, char *argv[])
 	g_test_add_func("/ai-glib/agent-sandbox/none-is-a-failure", test_no_sandbox_is_a_failure);
 	g_test_add_func("/ai-glib/agent-group/compare-and-keep", test_compare_and_keep);
 	g_test_add_func("/ai-glib/agent-group/keep-none", test_keep_none);
+	g_test_add_data_func("/ai-glib/agent-group/keep-at-once", GINT_TO_POINTER(0), test_keep_at_once);
+	g_test_add_data_func("/ai-glib/agent-group/keep-at-once/cancelled", GINT_TO_POINTER(1), test_keep_at_once);
+	g_test_add_data_func("/ai-glib/agent-group/keep-at-once/removed", GINT_TO_POINTER(2), test_keep_at_once);
 	g_test_add_func("/ai-glib/agent-group/targets", test_targets);
 	g_test_add_func("/ai-glib/agent-group/offered", test_offered_where_there_is_one);
 

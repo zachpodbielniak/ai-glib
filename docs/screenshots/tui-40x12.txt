@@ -9,4 +9,4 @@
  ╭─ COMPOSE ──────────────────────────╮
  │ still here                         │
  ╰─ provider's default ───────────────╯
- RET send  C-p commands  M-m model
+ Enter send  Ctrl+P commands

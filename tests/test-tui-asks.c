@@ -137,7 +137,7 @@ test_deny_with_words(void)
 	drive_see("a", "NEEDS YOU");
 	g_usleep(500000);
 	drive_keys("a", "r");
-	drive_see("a", "RET accept");
+	drive_see("a", "accept  ");
 	drive_send("a", "use make test");
 	heard("'behavior':'deny','message':'use make test'");
 	drive_see("a", "All done");
@@ -242,7 +242,7 @@ test_plan(void)
 	g_usleep(500000);
 	drive_shot("a", "tui-plan");
 	drive_keys("a", "r");
-	drive_see("a", "RET accept");
+	drive_see("a", "accept  ");
 	drive_send("a", "keep the lexer where it is");
 	heard("keep the lexer where it is");
 	drive_see("a", "All done");
@@ -296,7 +296,7 @@ test_elsewhere(void)
 	drive_keys("a", "C-x n");
 	drive_see("a", "MAKE SOMETHING");
 	drive_type("a", "elsewhere");
-	drive_see("a", "1 waiting elsewhere (M-j)");
+	drive_see("a", "1 waiting elsewhere (Alt+J)");
 	drive_shot("a", "tui-waiting-elsewhere");
 	drive_keys("a", "M-j");
 	drive_see("a", "$ make");
@@ -335,7 +335,7 @@ test_codex_secret(void)
 	drive_see("a", "Password?");
 	g_usleep(500000);
 	drive_keys("a", "1");
-	drive_see("a", "RET accept");
+	drive_see("a", "accept  ");
 	drive_type("a", "hunter2");
 	g_usleep(200000);
 	drive_gone("a", "hunter2");

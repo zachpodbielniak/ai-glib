@@ -9,6 +9,7 @@
 
 #include "ai-gui-panels.h"
 #include "ai-gui-session.h"
+#include "ai-gui-sidechat.h"
 
 /* This table is the registration: a panel is one line here. */
 static const AiGuiPanelClass * const PANELS[] = {
@@ -33,6 +34,7 @@ static const AiGuiPanelClass * const PANELS[] = {
 	&ai_gui_panel_mcp,
 	&ai_gui_panel_approvals,
 	&ai_gui_panel_providers,
+	&ai_gui_panel_side,
 	NULL
 };
 

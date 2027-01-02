@@ -116,6 +116,13 @@ ai_gui_value_to_string(
 gchar *
 ai_gui_format_relative_time(gint64 unix_time);
 
+/* "14:05" or "2:05 PM", and "3 Jan" or "Jan 3", as the locale has them. */
+gchar *
+ai_gui_format_clock(GDateTime *then);
+
+gchar *
+ai_gui_format_day(GDateTime *then);
+
 /**
  * ai_gui_snooze_until:
  * @word: "30m", "3h", "2d", "1w", "tonight", "tomorrow" or "monday"

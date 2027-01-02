@@ -221,11 +221,25 @@ ai_actions_finalize(GObject *object)
 static void
 register_own(AiActions *self);
 
+/* A prompt names its keys the way the profile's person knows them. */
+static void
+follow_profile(AiActions *self)
+{
+	if (self->minibuffer != NULL && self->keymap != NULL)
+		ai_minibuffer_set_plain_keys(self->minibuffer,
+		                             ai_keymap_get_profile(self->keymap) == AI_KEYMAP_PROFILE_NONE);
+}
+
 static void
 ai_actions_constructed(GObject *object)
 {
+	AiActions *self = AI_ACTIONS(object);
+
 	G_OBJECT_CLASS(ai_actions_parent_class)->constructed(object);
-	register_own(AI_ACTIONS(object));
+	if (self->keymap != NULL)
+		g_signal_connect_object(self->keymap, "notify::profile", G_CALLBACK(follow_profile), self, G_CONNECT_SWAPPED);
+	follow_profile(self);
+	register_own(self);
 }
 
 static void
@@ -1047,7 +1061,11 @@ ai_actions_list(AiActions *self)
 		if (self->keymap != NULL)
 			keys = ai_keymap_where_is(self->keymap, action->name);
 		if (keys != NULL)
-			g_string_append_printf(detail, " (%s)", keys);
+		{
+			g_autofree gchar *shown = ai_keymap_dup_shown(self->keymap, keys);
+
+			g_string_append_printf(detail, " (%s)", shown);
+		}
 		if (!ai_actions_is_enabled(self, action->name, &reason))
 			g_string_append_printf(detail, " -- %s", reason);
 		candidate = ai_candidate_new(AI_CANDIDATE_ACTION, action->name, detail->str, action->name);
@@ -1090,13 +1108,15 @@ ai_actions_list_bindings(AiActions *self)
 		g_autofree gchar *name = split_line(action, &argument);
 		g_autofree gchar *detail = NULL;
 		g_autofree gchar *reason = NULL;
+		g_autofree gchar *shown = NULL;
 		AiCandidate *candidate;
 
 		if (!ai_actions_has(self, name))
 			continue;
 		detail = g_strdup_printf("%s: %s%s", action, ai_actions_get_description(self, name),
 		                         ai_key_hint_get_state(hint) == AI_KEYMAP_STATE_NORMAL ? " (normal state)" : "");
-		candidate = ai_candidate_new(AI_CANDIDATE_ACTION, ai_key_hint_get_key(hint), detail, action);
+		shown = ai_keymap_dup_shown(self->keymap, ai_key_hint_get_key(hint));
+		candidate = ai_candidate_new(AI_CANDIDATE_ACTION, shown, detail, action);
 		if (!ai_actions_is_enabled(self, name, &reason))
 			ai_candidate_set_disabled_reason(candidate, reason);
 		out = g_list_prepend(out, candidate);
@@ -1386,8 +1406,10 @@ do_execute_command(
 	gpointer     user_data
 ){
 	GList *list = ai_actions_list(self);
+	gboolean plain = self->keymap != NULL && ai_keymap_get_profile(self->keymap) == AI_KEYMAP_PROFILE_NONE;
 
-	ai_minibuffer_read(self->minibuffer, "execute-command", "M-x", argument, list, FALSE,
+	/* M-x means nothing to somebody with desktop shortcuts */
+	ai_minibuffer_read(self->minibuffer, "execute-command", plain ? "Run:" : "M-x", argument, list, FALSE,
 	                   on_action_chosen, keep(self), unkeep);
 	free_candidates(list);
 }

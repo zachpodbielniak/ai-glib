@@ -2492,12 +2492,12 @@ test_permission_modes(gconstpointer data)
 	tmux_start_tui_with_options(TUI_SESSION, stub->dir, NULL, NULL,
 		initial_skip ? "--skip-permissions --no-animation" : "--no-animation");
 	g_assert_true(tmux_wait_for(TUI_SESSION, initial_skip
-		? "Full access  S-TAB" : "provider's default  S-TAB"));
+		? "Full access  Shift+Tab" : "provider's default  Shift+Tab"));
 
 	for (i = 0; i < 5; i++)
 	{
 		static const gchar * const LABELS[] = {
-			"Supervised  S-TAB", "Accept edits  S-TAB", "Auto  S-TAB", "Full access  S-TAB", "Plan  S-TAB"
+			"Supervised  Shift+Tab", "Accept edits  Shift+Tab", "Auto  Shift+Tab", "Full access  Shift+Tab", "Plan  Shift+Tab"
 		};
 		guint at = ((initial_skip ? 4 : 0) + i) % 5;
 		guint mode = at == 4 ? 1 : at == 3 ? 2 : 0;
@@ -3933,7 +3933,7 @@ test_control_shortcuts(void)
 	g_assert_true(tmux_wait_for(TUI_SESSION, "COMPOSE"));
 	/* Ctrl+P is the palette: any action, by name. */
 	tmux_send(TUI_SESSION, "C-p");
-	g_assert_true(tmux_wait_for(TUI_SESSION, "M-x"));
+	g_assert_true(tmux_wait_for(TUI_SESSION, "Run:"));
 	tmux_send(TUI_SESSION, "toggle-panel");
 	tmux_send(TUI_SESSION, "Enter");
 	g_assert_true(tmux_wait_for(TUI_SESSION, "Panel shown"));

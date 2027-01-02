@@ -235,4 +235,105 @@ ai_gui_content_attach_images(
 GList *
 ai_gui_content_get_images(GObject *object);
 
+/* ================================================================
+ * What a tool call was about
+ * ================================================================ */
+
+/**
+ * ai_gui_content_split_location:
+ * @reference: a path as a model or a tool writes it
+ * @out_line: (out) (optional): the line, 0 for none
+ *
+ * Takes `:12`, `:12:3` and `#L12` off the end of a path.
+ *
+ * Returns: (transfer full): the path alone
+ */
+gchar *
+ai_gui_content_split_location(
+	const gchar *reference,
+	guint       *out_line
+);
+
+/**
+ * AiGuiHit:
+ * @path: where
+ * @line: the line, 0 for none
+ * @text: (nullable): what is there
+ *
+ * One line of a search's answer.
+ */
+typedef struct
+{
+	gchar *path;
+	guint  line;
+	gchar *text;
+} AiGuiHit;
+
+void
+ai_gui_hit_free(AiGuiHit *self);
+
+/**
+ * ai_gui_content_parse_hits:
+ * @result: what a search or a listing printed
+ * @max: at most this many
+ * @out_more: (out) (optional): lines left out
+ *
+ * `path:line:text`, `path:line` and bare paths.  %NULL when the output is
+ * not mostly that: then it is shown as it is.
+ *
+ * Returns: (transfer full) (element-type AiGuiHit) (nullable): the hits
+ */
+GPtrArray *
+ai_gui_content_parse_hits(
+	const gchar *result,
+	guint        max,
+	guint       *out_more
+);
+
+/**
+ * ai_gui_content_call_diff:
+ * @call: a call
+ *
+ * What an edit changed, from what was asked for: old and new text, a
+ * list of edits, a whole file, or a patch.  Never reads the file.
+ *
+ * Returns: (transfer full) (nullable): the diff, %NULL when the call does
+ *   not say
+ */
+AiDiff *
+ai_gui_content_call_diff(AiToolCall *call);
+
+/* What went wrong, as far as it decides which button to offer.  The
+ * words are the library's own sentences and the servers' usual ones. */
+typedef enum
+{
+	AI_GUI_ERROR_OTHER = 0,      /* try again */
+	AI_GUI_ERROR_LIMIT,          /* continue when the limit resets */
+	AI_GUI_ERROR_SIGN_IN,        /* sign in */
+	AI_GUI_ERROR_CONTEXT,        /* make room */
+	AI_GUI_ERROR_CANCELLED       /* somebody stopped it: nothing is wrong */
+} AiGuiErrorKind;
+
+AiGuiErrorKind
+ai_gui_content_error_kind(const gchar *text);
+
+typedef enum
+{
+	AI_GUI_LINK_REFUSED = 0,     /* not opened at all */
+	AI_GUI_LINK_WEB,             /* http, https, mailto: shown, then opened */
+	AI_GUI_LINK_FILE,            /* a path: looked at inside */
+	AI_GUI_LINK_ANCHOR           /* #name, inside the document */
+} AiGuiLinkKind;
+
+/* What a link's address may do.  file: of another machine, javascript:,
+ * data: and everything unknown is refused; so is an address with
+ * characters that hide where it goes. */
+AiGuiLinkKind
+ai_gui_content_link_kind(const gchar *target);
+
+/* A file's path from a link's target, file: or not, percent signs
+ * decoded.  NULL when it is not a local file. */
+gchar *
+ai_gui_content_link_path(const gchar *target);
+
 G_END_DECLS

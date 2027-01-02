@@ -167,7 +167,7 @@ These work in every profile: =S-TAB= (next permission mode), =C-\= (dashboard), 
 | Action | What it does | Slash | Chord | After =C-c= =SPC= =g= | Normal state | none, window | none, terminal |
 |--------+--------------+-------+-------+----------------------+--------------+--------------+----------------|
 | =approve= | Allow what is waiting for permission |  |  | =y= |  | =M-y= | =M-y= |
-| =approve-always= | Allow it, and do not ask again for the like |  |  | =Y= |  | =M-a= | =M-a= |
+| =approve-always= | Allow it, and do not ask again for exactly this |  |  | =Y= |  | =M-a= | =M-a= |
 | =deny= | Refuse what is waiting for permission |  |  | =n= |  | =M-n= | =M-n= |
 | =answer-question= | Answer the question that is waiting |  |  | =r= |  |  |  |
 | =review-plan= | Read the proposed plan, and accept or send it back |  |  | =R= |  |  |  |

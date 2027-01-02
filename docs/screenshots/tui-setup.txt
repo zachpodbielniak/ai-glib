@@ -13,10 +13,10 @@
    MAKE SOMETHING WORTH SHIPPING.                                               This provider has no account
                                                                                 report
    Ask a question or give a task. @path brings a file, / a command.
-   C-p         every command, by name                                           TOOLS
-   C-x b       go to another session                                            Local tools disabled
-   M-m         choose the model                                                 provider's default
-   C-o         all commands and keys
+   Ctrl+P      every command, by name                                           TOOLS
+   Ctrl+X b    go to another session                                            Local tools disabled
+   Alt+M       choose the model                                                 provider's default
+   Ctrl+O      all commands and keys
                                                                                 THEME
                                                                                 catppuccin-mocha
 › Go on               what is installed here is listed below
@@ -31,4 +31,4 @@
   The ACP agent       The ACP agent has no command: set its `command` property or AI_ACP_COMMAND.
  What was found on this machine, and how to fix what was not.
  Setup 1/7, Agents and services:
- RET accept   TAB complete   C-j/C-k move   C-g cancel
+ Enter accept   Tab complete   Up/Down move   Esc cancel

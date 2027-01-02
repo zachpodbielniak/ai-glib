@@ -320,7 +320,7 @@ static inline void
 drive_run(const gchar *name, const gchar *action)
 {
 	drive_keys(name, "C-p");
-	drive_see(name, "M-x");
+	drive_see(name, "Run:");
 	drive_type(name, action);
 	drive_see(name, action);
 	g_usleep(50000);

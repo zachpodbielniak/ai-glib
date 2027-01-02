@@ -1,0 +1,129 @@
+#+title: The conversation in ai-gui
+#+description: What a row shows, how requests are answered, the message box, pictures, voice and pages, and how it is built and tested
+#+authors: ai-glib contributors
+#+categories: ai-glib gui
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+The middle of the [[file:gui.org][ai-gui]] window: the transcript, the message box under it, and between the two whatever waits for you. Keys are named by action here; the key itself depends on the profile and is in every tooltip and in =describe-bindings= ([[file:keys.org][keys]]).
+
+[[file:screenshots/gui-chat-dark.png]]
+
+* Reading
+** Rows
+| Row | How it looks |
+|-----+--------------|
+| what you sent | a soft bubble on the right, its time below |
+| an answer | open prose over the whole width |
+| tool calls | one quiet line ("Edited ai-quota.h, ran make test"), which opens into a card for each call |
+| reasoning | one dimmed line ("Thought for 14s"), which opens |
+| plan, to-do list | a card with the steps and their states |
+| an error | a card with the words and the buttons that help |
+| a note, a new day, a compaction, another provider | a divider |
+
+Below the last row of a turn: how many tools ran, what changed, how long it took, and the tokens where they are known. A time that was not measured is not shown.
+
+Only the rows on screen exist as widgets. The view follows the newest line for as long as you are at the end, and stays where you are once you scroll up.
+
+** Markdown
+Text from a model is never Pango markup. =AiMarkupDoc= parses it and each part becomes a widget:
+
+- *Code* has its language, highlighting, a copy button and a wrap button. A long block is cut short until asked for.
+- *Tables* scroll sideways when they are wide and can be copied as TSV or Markdown.
+- *Links* are underlined. A click shows the whole address and asks before anything is opened.
+- *Pictures* are buttons. A file on this machine is shown after a click; one on the web is named and never loaded, because loading it would tell its server that you read the message.
+- *Maths* is Unicode text and *Mermaid* is the library's box drawing. Neither has a graphical layout.
+- A line of more than 2000 characters is folded every 400, since laying it out takes the square of its length. Copying gives the line as it was.
+
+** Tool cards
+An edit shows its diff, a read or a search its hits, and paths with their lines open the files panel (or a viewer, where there is no panel). A command shows the command and its output; while it runs, the output follows and has a stop button. Escape sequences are removed from output. In a *command* nothing is removed: a character that cannot be seen is spelled out, as in =<U+202E>=.
+
+** Doing something with a row
+The toolbar appears under the pointer, the menu with the right button or =block-actions=, and =select-next= / =select-previous= move a cursor for the keyboard.
+
+| Action | What it does |
+|--------+--------------|
+| =copy-block=, =copy-block markdown=, =copy-block org=, =copy-code= | to the clipboard |
+| =quote-block= | quotes the selected text, or the row, into the message |
+| =retry= | sends the turn again in place of what followed |
+| =edit-from-here= | takes the message back into the box, and it and what followed out of the conversation |
+| =fork-from-here= | a new session that goes on after this turn |
+| =diff-turn=, =rewind-files= | what the turn changed; the checkpoints |
+| =side-question= | asks aside |
+| =read-aloud= | with a voice set up |
+
+After =retry= and =edit-from-here= a line says what became of the wrapped program's own session: forked at that point, or begun anew with the words only.
+
+=search-transcript= finds text with =search-next= and =search-previous=. The marks beside the scroll bar are your turns; hold the pointer over one to read it.
+
+* Being asked
+[[file:screenshots/gui-chat-requests-dark.png]]
+
+What waits for an answer is a card above the message box: who asks, the exact command, files and diff, and the folder. Requests of agents and of other sessions come here as well, oldest first, with "1 of 3" and a way to the session.
+
+- What a lasting yes covers is on the card before you choose it. "For this session" and "Always in this project" keep one rule, shown in full: one exact command in one folder, one tool on one file, or every use of a tool of ai-glib's own. A compound command has no such buttons, since nothing may be kept for it ([[file:interactions.org][rules]]).
+- A lasting answer of the engine's own is shown in its words, with a line that the engine keeps it and decides what it covers.
+- The refusals come first, all buttons look alike, and none is the default: Enter in the message box never allows anything.
+- A click or a key within 400 ms of a card appearing does not count. It was meant for what was there before.
+- =approve=, =approve-always=, =deny [WORDS]= and =answer-question= do it from the keyboard.
+- Questions have choices, several where that is allowed, free text and a file; forms come from their JSON schema; a plan can be approved, sent back with words, or planned further.
+- When whoever asked is gone, the request is refused and the card goes away.
+
+* Writing
+The one round button says what it will do: send, add to the running turn, queue, or stop.
+
+- Shift+Enter starts a line and continues a Markdown list. In a code fence Enter does too.
+- =@= completes files, sessions and agents, =/= commands and skills, =#= pull requests.
+- During a turn =steer= puts words into it where the provider takes them and =queue-message= keeps them for after it. The queue is above the box: drag or move, edit, send now, remove. Up in an empty box takes the newest back.
+- =stash-draft= and =pop-stash= put a draft aside with its attachments, in the conversation's record. Up and Down go through what was sent.
+- A suggested next prompt is shown in grey, Tab takes it, and nothing sends it.
+
+** Attachments
+The =+= button, a drop, a paste or =find-file=. Up to 40 for one message. A long paste becomes a file.
+
+** Secrets
+Pasted text, and the message before it is sent, is searched for things that look like keys. *Secure* puts the value in a file only you can read and its name in the message, *Redact* removes it, and *Keep as it is* leaves it. A long paste is searched as well, and is not attached before you have answered. Files you attach yourself are not searched.
+
+* Pictures
+[[file:screenshots/gui-chat-annotate.png]]
+
+A picture can be zoomed, moved, copied, saved and marked up: pen, arrow, box, text, blur, crop, undo. Blur replaces each block of at least 24 pixels with one colour, so what was there is not in the file any more.
+
+=attach-window-capture= asks the desktop's screenshot portal, which lets you choose. The file the desktop makes is left where it is.
+
+* Asking aside
+=side-question= (=/btw=) branches the conversation into a panel. Nothing said there reaches the conversation until *Bring back* puts the answer into the message box.
+
+* Voice
+Only with a speech service: =AI_VOICE_STT_URL= and =AI_VOICE_TTS_URL=, or the =voice= section of the configuration with an address other than the default. =dictate= starts and ends a recording, with a level meter, the time, the microphone and *Cancel* in a red bar. What was said goes into the box and is not sent. =read-aloud= leaves out code and tables.
+
+* Pages
+=render_html= and MCP Apps make a card in the tool group; *Open the page* shows it. This needs =webkitgtk-6.0= (Fedora: =webkitgtk6.0-devel=). Without it a page is its text, and servers are not told that apps can be shown.
+
+- The page is in a frame with =sandbox="allow-scripts"=: an origin of its own without cookies, storage or popups.
+- It reaches no host. If its metadata names some, a bar lists them and *Allow* loads it again with exactly those.
+- Every navigation but the first is refused, and the view keeps nothing.
+- Out of the frame come only messages that =ai_mcp_app_receive()= has checked. A tool call is asked about, a link is shown first, and words for the model go into the message box.
+
+* How it is built
+| File in =gui/= | What |
+|----------------+------|
+| =ai-gui-draft=, =ai-gui-waiting=, =ai-gui-content= | every decision, without GTK, tested without a display |
+| =ai-gui-chat=, =ai-gui-chat-actions=, =ai-gui-block-row=, =ai-gui-minimap= | the list, its actions, one row |
+| =ai-gui-markdown=, =ai-gui-toolcard= | the widgets in a row |
+| =ai-gui-composer=, =ai-gui-controls=, =ai-gui-queue= | the message box and the queue |
+| =ai-gui-interaction= | the cards that ask |
+| =ai-gui-preview=, =ai-gui-annotate=, =ai-gui-capture= | pictures |
+| =ai-gui-voice=, =ai-gui-html=, =ai-gui-sidechat= | voice, pages, the side panel |
+| =ai-gui-conversation.h= | what the window asks of all this |
+
+* Testing
+#+begin_src sh
+build/release/tests/test-ai-gui-draft                     # no display
+AI_GUI_UI_TEST=1 tools/ai-gui-headless.sh --size 2000x1100 \
+    build/release/tests/test-ai-gui-conversation          # widgets; AI_GUI_DEMONSTRATE=DIR keeps pictures
+make gui-conversation                                     # real keys and clicks, scripted ACP agent
+#+end_src
+
+Neither touches your display, home directory or session bus, and no model is called.

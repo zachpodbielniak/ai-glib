@@ -531,7 +531,9 @@ watch_submit(Session *s, const gchar *line)
 	}
 	if (s->attachments != NULL)
 	{
-		app_message(s->app, "Take it over to attach something: M-x take-over-session");
+		g_autofree gchar *take = how_to(s->app, "take-over-session");
+
+		app_message(s->app, "Take it over to attach something: %s", take);
 		return;
 	}
 	session_take_draft(s, line);

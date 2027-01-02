@@ -1,11 +1,11 @@
   ai  plan it                                                         Claude Code / sonnet / medium
   project  ~/source/project
- │  YOU  20:50
+ │  YOU  21:22
  │ > plan it
 
    ○ claude: init
 
-    ASSISTANT  20:50
+    ASSISTANT  21:22
    Proposed plan
    Split the parser
 
@@ -25,10 +25,10 @@
  │ asked by claude-code                                                                           │
  │ The plan is the block above; nothing is changed until you accept it.                           │
  │ y Go ahead, asking before changes  s Go ahead and accept edits  n Keep planning                │
- │ r Keep planning and say why  d stop  ESC later                                                 │
+ │ r Keep planning and say why  d stop  Esc later                                                 │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
  * Waiting for your answer... (0s, ^C to stop)
  ╭─ DRAFT / waiting for turn ─────────────────────────────────────────────────────────────────────╮
  │ Ask, build, investigate...  / commands  @ files                                                │
- ╰─ Plan  S-TAB ──────────────────────────────────────────────────────────────────────────────────╯
- Page Up/Down read all of it  ESC back to the draft
+ ╰─ Plan  Shift+Tab ──────────────────────────────────────────────────────────────────────────────╯
+ Page Up/Down read all of it  Esc back to the draft

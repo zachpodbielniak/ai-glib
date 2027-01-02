@@ -1,16 +1,73 @@
 #+title: Notes: guishell
-#+description: The seams of ai-gui's window for the other two streams, rules, changelog lines, limits
+#+description: The seams of ai-gui's window, edits outside its files, changelog lines, rules for AGENTS.md, and what is missing
 #+authors: ai-glib contributors
 #+categories: ai-glib specs
 #+created: 2027-01-01T00:00:00-05:00
 #+updated: 2027-01-01T00:00:00-05:00
-#+version: 1
+#+version: 2
 
-* For guichat and guipanels
-- *Hooks* (=gui/ai-gui-hooks.h=): define =const gchar *ai_gui_<file>_css(void)= and =void ai_gui_<file>_register(AiGuiWindow *)= and they are found, without an edit in the window or the style. A file that is not in the list there: add one =X(name)=.
-- *Actions*: register handlers in your =_register()= with =ai_actions_register(ai_gui_window_get_actions(window), "copy-block", NULL, NULL, func, window, NULL)=. Ask =ai_gui_window_get_chat()= and =ai_gui_window_get_composer()= when the action runs: with a split they are the pane with the keyboard. =_register()= runs after the window's own, so yours wins.
-- *A panel's action opens it by itself*: =AiGuiPanelClass.action= is registered for every row of =gui/ai-gui-panels.c=.
-- *Buttons*: =ai_gui_keys_icon_button(keys, icon, action, text)= or =ai_gui_keys_bind_button()= with =ai_gui_window_get_keys(window)=: runs the action, has an accessible name, and a tooltip with the key of the profile in force. In a menu: =win.run= with the action's line as its target.
-- *Words*: =_("...")= from =gui/ai-gui-i18n.h=.
-- *Keys*: the window sees every key first. What stays in a widget is editing. The composer's cases for Ctrl+O, Ctrl+Shift+V, Ctrl+\ and Alt+Q can go.
-- *Looking at it*: =tools/ai-gui-headless.sh python3 -I tests/gui/smoke.py build/release=; =tests/gui/drive.py= types real keys and takes pictures.
+Gaps 5, 20, 21, 24, 40, 52--55, 57, 58, 60 and 64, and the window the other GUI streams are in. What it does is in [[file:../../gui.org][docs/gui.org]]. This branch has =feat/t3-parity= (with guipanels) and =feat/t3-guichat= in it: nothing of the two is left to join, =gui/ai-gui-panels.c= included.
+
+* Seams
+- *Hooks* (=gui/ai-gui-hooks.h=): =const gchar *ai_gui_<file>_css(void)= and =void ai_gui_<file>_register(AiGuiWindow *)= are found by name; a file that is not in the list there adds =X(name)=.
+- *Actions*: =ai_actions_register()= in a =_register()=, which runs after the window's own and wins. Ask =ai_gui_window_get_chat()= and =_get_composer()= when it runs: with a split they are the pane with the keyboard.
+- *Buttons*: =ai_gui_keys_icon_button()= or =ai_gui_keys_bind_button()=. In a menu: =win.run= with the action's line as its target.
+- *A session that cannot be sent to*: =AiGuiSession:read-only= is the sentence, or NULL; =ai_gui_session_can_take_over()= and the action =take-over=. The pane shows it in place of the message box, with the cards of that session above it, so the composer needs no state for it.
+- *Text from outside*: =AiGuiSession:external=; =ai_gui_session_supports_access_mode()= has the bound and its reason. Use it, not the conversation's.
+- *The mode in words*: =ai_gui_session_dup_access()=, also where no mode was chosen: "Provider's own", "Asks first", "No tools".
+- *A widget that takes letters in its own way* (a terminal) sets the object data =ai-gui-typing=.
+- *Unsaved files*: =ai_gui_files_dup_unsaved(widget)=; the window and the panel tabs ask.
+- *A draft from somewhere*: =ai_gui_window_start_draft()= with a note that stays until it is dismissed. It never sends and never changes a mode.
+- *Settings of the window*: a member of =AiGuiSettings= and a row in its table. =AiGuiHub::settings-changed= after a change.
+
+* Edits outside my files
+| File | What |
+|------+------|
+| =src/harness/ai-work-session.[ch]= | =ai_work_session_set_id()=, a UUID only, so that a program's record has its conversation's id. =/work-session/set-id= |
+| =gui/ai-gui-controls.c= | the mode is always in words and never shortened, full access has a border, bold letters and an open lock; the meter has a number, and shows tokens when the window is unknown |
+| =gui/ai-gui-composer.c= | the CSS of that |
+| =gui/ai-gui-chat.c= | the time of a turn in the locale's form |
+| =gui/ai-gui-chat-actions.c=, =gui/ai-gui-preview.c= | an empty file is not written with GIO's asynchronous write, which never answers for one |
+| =gui/ai-gui-panel-files.c= | =ai_gui_files_dup_unsaved()= |
+| =gui/ai-gui-agents.[ch]=, =gui/ai-gui-loops.[ch]= | removed; =/running=, =/loop= and =/goal= open the panels |
+| =docs/configuration.org= | the two variables of the tests |
+| =Makefile=, =rules.mk= | =gui-smoke=, =gui-shots=, =pot=, =translations=, =install-translations=; =AI_GUI_LOCALEDIR= |
+
+* Changelog
+- ai-gui: a new window. A rail of projects, a list of sessions that says what each one needs, panes side by side, windows of their own, panels as tabs, and one thing at a time on a narrow screen.
+- ai-gui: the minibuffer, which-key and the four key profiles of ai-tui. Every button and menu item is an action, and =M-x= or Ctrl+Shift+P runs each by name.
+- ai-gui: conversations are in the store ai-tui uses, with drafts, queue and stashes. Old sessions are taken over.
+- ai-gui: one program at a time runs a conversation. One that runs in ai-tui or headless can be read along, answered, and taken over.
+- ai-gui: pin, snooze, settle, archive with undo, delete to the trash with undo, fork, new in a worktree, search in everything that was said.
+- ai-gui: first steps, with what is installed and the command that fixes it.
+- ai-gui: preferences in nine pages with a search, among them every key, rebound by pressing it.
+- ai-gui: theme import, one theme for light and one for dark, fonts, zoom, compact rows, reduced motion. Every hue of a theme is moved until it can be read.
+- ai-gui: =ai-glib://new?prompt=...= opens a draft, =ai-gui DIRECTORY= a project in the window that is open.
+- ai-gui: desktop notifications when you are not looking, and the way to the session that needs you.
+- ai-gui: names for screen readers, and strings through gettext.
+- Changed: ai-gui has one process. A second start hands its argument to the first and ends.
+- Changed: closing the window waits for turns, MCP servers and agents to end, for a bounded time.
+- Changed: =ai-gui.desktop= registers the scheme =ai-glib=.
+
+* AGENTS.md
+Replace "GUI binary", "Projects and the grouped sidebar", "The dashboard and the pickers" and "Themes" as far as they name =ai-gui-sidebar.c=, per-question menus, the JSON session files, =Ctrl+backslash= in the composer or the approval dialog: none of those is there any more.
+
+- *A session in the list is a record.* =ai_gui_session_get_conversation()= is NULL until it was opened; ask =ai_gui_session_get_open()=.
+- *The claim comes before the record is read and before a new conversation's first turn*, and goes last. Everything that runs by itself (loops, servers, agents, limits, the dashboard's record) is left out while =read_only= is set. =/ai-gui/session/two-holders=, =claimed-before-the-first-turn=, =headless-asks=, =take-over=.
+- *What another program writes is shown, never written back*: =ai_gui_session_sync_thread()= returns at once for such a session.
+- *A view lets go at* =notify::open=, which is emitted while the conversation is still there.
+- *A link, a panel or a file makes a draft.* Nothing that arrives from outside sends, chooses a mode or hides a character: =gui/ai-gui-uri.c=.
+- *Full access is chosen, never reached by pressing a key again*: =cycle-permission-mode= leaves it out.
+- *A hue is used through* =ai_gui_palette_readable()=. =/ai-gui/theme/contrast= checks every built-in theme.
+- *ai-gui is only started for a test by* =tools/ai-gui-headless.sh=: a display, a home and a bus of its own, no key, no =$EDITOR=.
+- *An empty* =GBytes= *is not given to* =g_file_replace_contents_bytes_async()=: it never answers.
+- *A file of the GTK-free list stays so*; the list is =GUI_MODEL_SOURCES=.
+
+* Limits
+- Going through =switch-session= shows a session while it is chosen only if it is open already. Opening one for a look would start its servers.
+- A turn that is not streamed (=--no-stream=, claude-tmux) is in the usage ledger but not in the numbers on a session's card: no event says what it used. A getter for the turn's usage on =AiConversation= would do.
+- A conversation that ai-tui has cannot be taken over from here, only read. There is no way to ask another window for it.
+- Words that come from the library (actions, modes, health, setup) and most of the conversation and the panels are not translated. =po/= has a template and no translation.
+- Voice devices are typed by name in the preferences; there is no list to choose from.
+- A signal that ends ai-gui does not ask about files that were typed in and not saved.
+- =--permission-mode= and a link's directory were tried with stand-ins only, and so was everything else here: no real provider, no real notification server, no screen reader, no input method engine beside the one GTK has built in. By hand: Orca on the list and the minibuffer, ibus in a prompt, a notification's "open" on GNOME and on gowl, and a link from a browser after =make install=.

@@ -1589,6 +1589,30 @@ ai_keymap_dup_keys(
 }
 
 /**
+ * ai_keymap_dup_shown:
+ * @self: an #AiKeymap
+ * @sequence: a key sequence, "C-x C-f"
+ *
+ * How a sequence is written for the person who has this profile: as a
+ * desktop writes it ("Ctrl+Shift+P") in %AI_KEYMAP_PROFILE_NONE, and as
+ * Emacs does in the others.
+ *
+ * Returns: (transfer full): the text
+ *
+ * Since: 0.32.0
+ */
+gchar *
+ai_keymap_dup_shown(
+	AiKeymap    *self,
+	const gchar *sequence
+){
+	g_return_val_if_fail(AI_IS_KEYMAP(self), NULL);
+	g_return_val_if_fail(sequence != NULL, NULL);
+	return ai_keymap_get_profile(self) == AI_KEYMAP_PROFILE_NONE
+	       ? ai_key_sequence_describe(sequence) : g_strdup(sequence);
+}
+
+/**
  * ai_keymap_where_is:
  * @self: an #AiKeymap
  * @action: (nullable): an action's name

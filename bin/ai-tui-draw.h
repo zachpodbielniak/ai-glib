@@ -126,6 +126,69 @@ app_message(App *app, const gchar *format, ...)
 		ai_minibuffer_message(app->minibuffer, text);
 }
 
+/*
+ * Names of keys in a line of hints, for the person who has this profile:
+ * "Enter", "Ctrl+X" for somebody with the usual shortcuts, as they are
+ * (RET, C-x) for the others.
+ */
+static gchar *
+key_words(App *app, const gchar *text)
+{
+	static const gchar * const NAMES[][2] = {
+		{ "RET", "Enter" }, { "TAB", "Tab" }, { "S-TAB", "Shift+Tab" }, { "ESC", "Esc" }, { "SPC", "Space" }
+	};
+	GString *out;
+	const gchar *p = text;
+
+	if (ai_keymap_get_profile(app->keymap) != AI_KEYMAP_PROFILE_NONE)
+		return g_strdup(text);
+	out = g_string_new(NULL);
+	while (*p != '\0')
+	{
+		gsize n = strcspn(p, " /"), before = out->len;
+		g_autofree gchar *word = g_strndup(p, n);
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(NAMES); i++)
+			if (g_str_equal(word, NAMES[i][0]))
+				g_string_append(out, NAMES[i][1]);
+		if (out->len == before && n >= 3 && word[1] == '-' && strchr("CMS", word[0]) != NULL)
+		{
+			g_autofree gchar *shown = ai_keymap_dup_shown(app->keymap, word);
+
+			g_string_append(out, shown);
+		}
+		if (out->len == before)
+			g_string_append(out, word);
+		p += n;
+		if (*p != '\0')
+			g_string_append_c(out, *p++);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* The key of @action as this person writes it, NULL when it has none. */
+static gchar *
+key_of(App *app, const gchar *action)
+{
+	g_autofree gchar *where = ai_keymap_where_is(app->keymap, action);
+
+	return where != NULL ? ai_keymap_dup_shown(app->keymap, where) : NULL;
+}
+
+/* How to run @action: its key, or by name: "M-x undo-session". */
+static gchar *
+how_to(App *app, const gchar *action)
+{
+	gchar *key = key_of(app, action);
+	g_autofree gchar *by_name = NULL;
+
+	if (key != NULL)
+		return key;
+	by_name = key_of(app, "execute-command");
+	return g_strdup_printf("%s %s", by_name != NULL ? by_name : "M-x", action);
+}
+
 /* How the card in front is answered, from where the keyboard is. */
 static gchar *
 ask_dup_hints(App *app, Ask *ask)
@@ -135,12 +198,14 @@ ask_dup_hints(App *app, Ask *ask)
 	g_autofree gchar *to = NULL;
 
 	if (app->ask_focus)
-		return ai_tui_ask_dup_hints(ask->ask);
-	yes = ai_keymap_where_is(app->keymap, "approve");
-	no = ai_keymap_where_is(app->keymap, "deny");
-	to = ai_keymap_where_is(app->keymap, "other-pane");
-	return yes != NULL && no != NULL ? g_strdup_printf("%s allow  %s deny  %s or a click answers here", yes, no,
-		to != NULL ? to : "M-x other-pane") : g_strdup("a click or M-x answer-question answers here");
+	{
+		yes = ai_tui_ask_dup_hints(ask->ask);
+		return key_words(app, yes);
+	}
+	yes = how_to(app, "approve");
+	no = how_to(app, "deny");
+	to = how_to(app, "other-pane");
+	return g_strdup_printf("%s allow  %s deny  %s or a click answers here", yes, no, to);
 }
 
 /* The same over several lines when the border is too short for it: what an
@@ -414,9 +479,9 @@ draw_status(App *app)
 		g_string_append(left, "  [scrolled]");
 	if (elsewhere > 0)
 	{
-		g_autofree gchar *key = ai_keymap_where_is(app->keymap, "next-waiting");
+		g_autofree gchar *key = how_to(app, "next-waiting");
 
-		g_string_append_printf(left, "  %u waiting elsewhere (%s)", elsewhere, key != NULL ? key : "M-x next-waiting");
+		g_string_append_printf(left, "  %u waiting elsewhere (%s)", elsewhere, key);
 		tone = AI_STYLE_TODO_ACTIVE;
 	}
 	if (badge != NULL)
@@ -454,7 +519,7 @@ draw_status(App *app)
 static void
 add_key(App *app, GString *out, const gchar *action, const gchar *what, gint room)
 {
-	g_autofree gchar *where = ai_keymap_where_is(app->keymap, action);
+	g_autofree gchar *where = key_of(app, action);
 	g_autofree gchar *text = where != NULL ? g_strdup_printf("%s%s %s", out->len > 0 ? "  " : "", where, what) : NULL;
 
 	if (text != NULL && (gint)(out->len + strlen(text)) <= room)
@@ -467,27 +532,36 @@ draw_keys(App *app)
 {
 	Session *s = app->s;
 	g_autoptr(GString) out = g_string_new(NULL);
+	g_autofree gchar *words = NULL;
 	gint room = COLS - 3;
 
 	if (app->page_focus && page_top(app) != NULL)
-		g_string_append(out, page_top(app)->klass->hints != NULL ? page_top(app)->klass->hints : "q close");
+		words = key_words(app, page_top(app)->klass->hints != NULL ? page_top(app)->klass->hints : "q close");
 	else if (app->ask_focus)
-		g_string_append(out, "Page Up/Down read all of it  ESC back to the draft");
+		words = key_words(app, "Page Up/Down read all of it  ESC back to the draft");
 	else if (s->candidates != NULL)
-		g_string_append(out, "TAB / arrows choose  RET accept  ESC dismiss");
+		words = key_words(app, "TAB / arrows choose  RET accept  ESC dismiss");
 	else if (s->selected >= 0 && !app->normal)
-		g_string_append(out, "Up/Down block  RET actions  TAB expand  ESC done");
+		words = key_words(app, "Up/Down block  RET actions  TAB expand  ESC done");
 	else if (app->normal)
 	{
-		g_string_append(out, "j/k block  RET actions  y copy  > quote  e edit  i write");
+		words = key_words(app, "j/k block  RET actions  y copy  > quote  e edit  i write");
+		g_string_append(out, words);
 		add_key(app, out, "help", "help", room);
+		g_clear_pointer(&words, g_free);
 	}
 	else
 	{
 		if (app_is_busy(s))
-			g_string_append_printf(out, "RET %s  TAB %s", busy_action(s, FALSE), busy_action(s, TRUE));
+		{
+			g_autofree gchar *both = g_strdup_printf("RET %s  TAB %s", busy_action(s, FALSE), busy_action(s, TRUE));
+
+			words = key_words(app, both);
+		}
 		else
-			g_string_append(out, "RET send");
+			words = key_words(app, "RET send");
+		g_string_append(out, words);
+		g_clear_pointer(&words, g_free);
 		add_key(app, out, "execute-command", "commands", room);
 		add_key(app, out, "switch-session", "sessions", room);
 		add_key(app, out, "switch-model", "model", room);
@@ -497,7 +571,7 @@ draw_keys(App *app)
 		add_key(app, out, "dashboard", "dashboard", room);
 		add_key(app, out, "help", "help", room);
 	}
-	chrome_text(LINES - 1, 1, COLS - 2, out->str, attr_for_tag(AI_STYLE_DIM));
+	chrome_text(LINES - 1, 1, COLS - 2, words != NULL ? words : out->str, attr_for_tag(AI_STYLE_DIM));
 }
 
 /* ================================================================
@@ -589,7 +663,7 @@ draw_welcome(App *app)
 	chrome_text(y++, x, r->w - 4, "Ask a question or give a task. @path brings a file, / a command.", attr_for_tag(AI_STYLE_DEFAULT));
 	for (i = 0; i < G_N_ELEMENTS(TIPS) && y < r->y + r->h; i++)
 	{
-		g_autofree gchar *key = ai_keymap_where_is(app->keymap, TIPS[i].action);
+		g_autofree gchar *key = key_of(app, TIPS[i].action);
 		g_auto(GStrv) slash = ai_action_dup_slash_names(TIPS[i].action);
 		g_autofree gchar *name = key != NULL ? g_strdup(key) : slash[0] != NULL ? g_strconcat("/", slash[0], NULL) : NULL;
 
@@ -929,7 +1003,7 @@ draw_composer(App *app, gint *cursor_y, gint *cursor_x)
 	/* What runs without asking is always in view. */
 	{
 		AiPermissionMode mode = ai_conversation_get_access_mode(s->conversation);
-		g_autofree gchar *key = ai_keymap_where_is(app->keymap, "cycle-permission-mode");
+		g_autofree gchar *key = key_of(app, "cycle-permission-mode");
 		g_autofree gchar *access = g_strdup_printf(" %s%s%s ", mode_text(s), r->w >= 54 && key != NULL ? "  " : "",
 			r->w >= 54 && key != NULL ? key : "");
 
@@ -1054,7 +1128,8 @@ draw_page(App *app)
 	}
 	if (app->page_focus && view->klass->hints != NULL)
 	{
-		g_autofree gchar *hints = g_strdup_printf(" %s ", view->klass->hints);
+		g_autofree gchar *words = key_words(app, view->klass->hints);
+		g_autofree gchar *hints = g_strdup_printf(" %s ", words);
 
 		chrome_text(r->y + r->h - 1, r->x + 2, r->w - 10, hints, attr_for_tag(AI_STYLE_DIM));
 	}

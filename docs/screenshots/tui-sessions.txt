@@ -1,9 +1,9 @@
   ai  alpha question                                                                               Grok Build / grok-4.7 / medium
   project on main  ~/source/project
- project                 2 │ │  YOU  20:50
+ project                 2 │ │  YOU  21:22
    beta question        0s │ │ > alpha question                                                     SESSION
    draft, main             │                                                                        Grok Build
-▌  alpha question       0s │    ASSISTANT  20:50                                                    grok-4.7
+▌  alpha question       0s │    ASSISTANT  21:22                                                    grok-4.7
 ▌  main                    │   first answer                                                         Project: project
                            │                                                                        Branch: main
                            │   10 in / 5 out                                                        15 tokens, window unknown
@@ -32,5 +32,5 @@
                            │ Turn complete                                                     15
                            │ ╭─ YOUR TURN ──────────────────────────────────────────────────────╮
                            │ │ Your turn: type a reply, or / commands  @ files                  │
-                           │ ╰─ provider's default  S-TAB ──────────────────────────────────────╯
- RET send  C-p commands  C-x b sessions  M-m model  C-g editor  C-f search  C-\ dashboard  C-o help
+                           │ ╰─ provider's default  Shift+Tab ──────────────────────────────────╯
+ Enter send  Ctrl+P commands  Ctrl+X b sessions  Alt+M model  Ctrl+G editor  Ctrl+F search  Ctrl+\ dashboard  Ctrl+O help

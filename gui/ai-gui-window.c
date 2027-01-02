@@ -24,6 +24,7 @@
 #include "ai-gui-smoke.h"
 #include "ai-gui-style.h"
 #include "ai-gui-uri.h"
+#include "ai-gui-voice.h"
 #include "ai-gui-window-private.h"
 #include "ai-gui-work.h"
 #include "../bin/ai-decide-options.h"
@@ -1978,6 +1979,34 @@ remember_shape(AiGuiWindow *self)
 		g_hash_table_replace(settings->histories, g_strdup(names[i]), ai_minibuffer_dup_history(minibuffer, names[i]));
 }
 
+static void
+on_discard_answer(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiWindow) self = user_data;
+
+	self->asking_to_leave = FALSE;
+	if (g_strcmp0(adw_alert_dialog_choose_finish(ADW_ALERT_DIALOG(source), result), "close") != 0)
+		return;
+	self->no_questions = TRUE;
+	gtk_window_close(GTK_WINDOW(self));
+}
+
+gboolean
+ai_gui_window_get_is_main(AiGuiWindow *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_WINDOW(self), FALSE);
+	return !self->secondary;
+}
+
+/* Ended by a signal: nobody may be there to answer. */
+void
+ai_gui_window_leave(AiGuiWindow *self)
+{
+	g_return_if_fail(AI_GUI_IS_WINDOW(self));
+	self->no_questions = TRUE;
+	gtk_window_close(GTK_WINDOW(self));
+}
+
 static gboolean
 on_close_request(GtkWindow *window, gpointer user_data)
 {
@@ -1986,8 +2015,23 @@ on_close_request(GtkWindow *window, gpointer user_data)
 
 	if (self->left)
 		return GDK_EVENT_PROPAGATE;
-	if (self->leaving)
+	if (self->leaving || self->asking_to_leave)
 		return GDK_EVENT_STOP;
+	if (!self->no_questions && ai_gui_files_dup_unsaved != NULL)
+	{
+		g_auto(GStrv) unsaved = ai_gui_files_dup_unsaved(GTK_WIDGET(self));
+
+		if (unsaved[0] != NULL)
+		{
+			AdwDialog *dialog = ai_gui_unsaved_dialog_new(unsaved, _("Closing the window loses what was typed in them."),
+				_("Close and lose it"));
+
+			self->asking_to_leave = TRUE;
+			adw_alert_dialog_choose(ADW_ALERT_DIALOG(dialog), GTK_WIDGET(self), NULL, on_discard_answer,
+				g_object_ref(self));
+			return GDK_EVENT_STOP;
+		}
+	}
 	for (i = 0; i < self->panes->len; i++)
 		ai_gui_pane_keep_draft(g_ptr_array_index(self->panes, i));
 	if (self->secondary)
@@ -2066,6 +2110,15 @@ ai_gui_window_describe(AiGuiWindow *self, JsonBuilder *builder)
 	ADD_TEXT("provider", session != NULL ? ai_gui_session_get_provider_id(session) : "");
 	ADD_TEXT("model", session != NULL && ai_gui_session_get_model(session) != NULL ? ai_gui_session_get_model(session) : "");
 	ADD_TEXT("mode", session != NULL ? ai_permission_mode_to_string(ai_gui_session_get_access_mode(session)) : "");
+	{
+		g_autofree gchar *access = session != NULL ? ai_gui_session_dup_access(session, NULL, NULL) : NULL;
+		AiContextMeter *meter = session != NULL && ai_gui_session_get_open(session)
+			? ai_conversation_get_context_meter(ai_gui_session_get_conversation(session)) : NULL;
+		g_autofree gchar *full = meter != NULL ? ai_context_meter_dup_short_text(meter) : NULL;
+
+		ADD_TEXT("access", access != NULL ? access : "");
+		ADD_TEXT("meter", full != NULL ? full : "");
+	}
 	ADD_TEXT("read-only", session != NULL && ai_gui_session_get_read_only(session) != NULL
 		? ai_gui_session_get_read_only(session) : "");
 	ADD_TEXT("directory", session != NULL ? ai_gui_session_get_working_directory(session) : "");
@@ -2289,6 +2342,25 @@ to_normal_state(gpointer keys, gpointer user_data)
 		gtk_root_set_focus(GTK_ROOT(self), NULL);
 }
 
+/* What the message box and the microphone take from the settings. */
+static void
+apply_talking(AiGuiHub *hub, gpointer user_data)
+{
+	const AiGuiSettings *settings = ai_gui_hub_get_settings(hub);
+	AiGuiSessionStore *store = ai_gui_hub_get_store(hub);
+	guint i;
+
+	ai_gui_composer_set_prefer_steer(settings->prefer_steer);
+	ai_gui_voice_set_devices(settings->voice_input, settings->voice_output);
+	for (i = 0; i < ai_gui_session_store_get_n_sessions(store); i++)
+	{
+		AiGuiSession *session = ai_gui_session_store_get(store, i);
+
+		if (ai_gui_session_get_open(session))
+			g_object_set(ai_gui_session_get_conversation(session), "suggest-prompts", settings->suggest_prompts, NULL);
+	}
+}
+
 static void
 build_window(AiGuiWindow *self)
 {
@@ -2346,6 +2418,8 @@ build_window(AiGuiWindow *self)
 	g_signal_connect_object(store, "items-changed", G_CALLBACK(on_store_changed), self, 0);
 	g_signal_connect_object(self->hub, "config-changed", G_CALLBACK(on_config_changed), self, 0);
 	g_signal_connect_object(self->hub, "attention", G_CALLBACK(on_attention), self, 0);
+	g_signal_connect_object(self->hub, "settings-changed", G_CALLBACK(apply_talking), self, 0);
+	apply_talking(self->hub, self);
 	g_signal_connect_object(self->hub, "open-session", G_CALLBACK(on_open_session), self, 0);
 	ai_gui_style_add_changed(on_appearance_changed, self);
 	ai_gui_dashboard_set_store(AI_GUI_DASHBOARD(self->dashboard), store);

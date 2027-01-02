@@ -1,9 +1,9 @@
   ai  a question                                                                                                                 Grok Build / grok-4.7 / medium
   project on main  ~/source/project
- │  YOU  20:50                                                                          ╭─ Usage ──────────────────────────────────────────────────────────────╮
+ │  YOU  21:22                                                                          ╭─ Usage ──────────────────────────────────────────────────────────────╮
  │ > a question                                                                         │   ▾ Limits                                                           │
                                                                                         │     Native reporting process closed before replying                  │
-    ASSISTANT  20:50                                                                    │   ▾ Used                                                             │
+    ASSISTANT  21:22                                                                    │   ▾ Used                                                             │
    an answer                                                                            │▌▌   today    $0.0001  1 turns  10 in  5 out                          │
                                                                                         │     7 days   $0.0001  1 turns  10 in  5 out                          │
    10 in / 5 out                                                                        │     30 days  $0.0001  1 turns  10 in  5 out                          │
@@ -36,5 +36,5 @@
  ready                                                                               15 │                                                                      │
  ╭─ COMPOSE ──────────────────────────────────────────────────────────────────────────╮ │                                                                      │
  │ half a thought                                                                     │ │                                                                      │
- ╰─ provider's default  S-TAB ────────────────────────────────────────────────────────╯ ╰─ 1 today  7 3 9 days  c cost or tokens  i import  e export  ?…───────╯
+ ╰─ provider's default  Shift+Tab ────────────────────────────────────────────────────╯ ╰─ 1 today  7 3 9 days  c cost or tokens  i import  e export  ?…───────╯
  1 today  7 3 9 days  c cost or tokens  i import  e export  ? keys

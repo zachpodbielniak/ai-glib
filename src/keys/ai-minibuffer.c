@@ -152,6 +152,7 @@ struct _AiMinibuffer
 	GList      *echo_hints;      /* AiKeyHint* */
 	gboolean    hints_shown;
 	guint       which_key_delay;
+	gboolean    plain_keys;      /* "Enter", not "RET" */
 	GSource    *echo_source;
 
 	/* a message */
@@ -2290,6 +2291,26 @@ ai_minibuffer_set_which_key_delay(
 	g_object_set(self, "which-key-delay", MIN(delay_ms, 60000u), NULL);
 }
 
+/**
+ * ai_minibuffer_set_plain_keys:
+ * @self: an #AiMinibuffer
+ * @plain: whether ai_minibuffer_dup_hints() names keys as a desktop does
+ *
+ * "Enter", "Esc" and the arrows for somebody who has not chosen an editor's
+ * keys; "RET", "C-g" and "C-j" for the others. Every key works either way.
+ * #AiActions sets it from the profile of its keymap.
+ *
+ * Since: 0.32.0
+ */
+void
+ai_minibuffer_set_plain_keys(
+	AiMinibuffer *self,
+	gboolean      plain
+){
+	g_return_if_fail(AI_IS_MINIBUFFER(self));
+	self->plain_keys = plain != FALSE;
+}
+
 static gboolean
 on_message_timeout(gpointer user_data)
 {
@@ -2604,29 +2625,31 @@ ai_minibuffer_dup_hints(AiMinibuffer *self)
 {
 	GList *out = NULL;
 	GList *l;
+	gboolean plain;
 
 	g_return_val_if_fail(AI_IS_MINIBUFFER(self), NULL);
+	plain = self->plain_keys;
 	if (self->searching)
 	{
-		out = add_hint(out, "C-s/C-r", "next/previous");
-		out = add_hint(out, "RET", "stay here");
-		return add_hint(out, "C-g", "go back");
+		out = add_hint(out, plain ? "Ctrl+S/Ctrl+R" : "C-s/C-r", "next/previous");
+		out = add_hint(out, plain ? "Enter" : "RET", "stay here");
+		return add_hint(out, plain ? "Esc" : "C-g", "go back");
 	}
 	if (self->open)
 	{
-		out = add_hint(out, "RET", "accept");
+		out = add_hint(out, plain ? "Enter" : "RET", "accept");
 		if (self->multiple)
-			out = add_hint(out, "C-SPC", "mark");
+			out = add_hint(out, plain ? "Ctrl+Space" : "C-SPC", "mark");
 		if (self->candidates->len > 0 || self->completer != NULL)
 		{
-			out = add_hint(out, "TAB", "complete");
-			out = add_hint(out, "C-j/C-k", "move");
+			out = add_hint(out, plain ? "Tab" : "TAB", "complete");
+			out = add_hint(out, plain ? "Up/Down" : "C-j/C-k", "move");
 		}
 		if (!self->require_match && !self->prefer_input && self->matches->len > 0)
-			out = add_hint(out, "M-RET", "as typed");
+			out = add_hint(out, plain ? "Alt+Enter" : "M-RET", "as typed");
 		if (history_of(self, self->name, FALSE) != NULL)
-			out = add_hint(out, "M-p/M-n", "history");
-		return add_hint(out, "C-g", "cancel");
+			out = add_hint(out, plain ? "Alt+P/Alt+N" : "M-p/M-n", "history");
+		return add_hint(out, plain ? "Esc" : "C-g", "cancel");
 	}
 	for (l = self->hints_shown ? self->echo_hints : NULL; l != NULL; l = l->next)
 		out = g_list_prepend(out, ai_key_hint_copy(l->data));

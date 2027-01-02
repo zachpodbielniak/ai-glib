@@ -952,7 +952,7 @@ session_attach(Session *s, AiAttachment *attachment)
 	g_autofree gchar *what = ai_attachment_dup_description(attachment);
 
 	s->attachments = g_list_append(s->attachments, attachment);
-	app_message(s->app, "Attached %s; Enter sends it, C-x C-k or clear-draft drops it", what);
+	app_message(s->app, "Attached %s; Enter sends it, clear-draft drops it", what);
 	app_schedule_redraw(s->app);
 }
 

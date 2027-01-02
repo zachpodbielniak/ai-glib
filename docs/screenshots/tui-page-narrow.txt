@@ -32,9 +32,9 @@
 │                                                          │
 │                                                          │
 │                                                          │
-╰─ TAB diff  s stage  u unstage  c commit  P push  …───────╯
+╰─ Tab diff  s stage  u unstage  c commit  P push  …───────╯
  Turn complete                                           15
  ╭─ COMPOSE ──────────────────────────────────────────────╮
  │ half a thought                                         │
- ╰─ provider's default  S-TAB ────────────────────────────╯
- TAB diff  s stage  u unstage  c commit  P push  r pull re…
+ ╰─ provider's default  Shift+Tab ────────────────────────╯
+ Tab diff  s stage  u unstage  c commit  P push  r pull re…

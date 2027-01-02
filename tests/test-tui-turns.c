@@ -139,7 +139,7 @@ test_interrupt_first(void)
 	drive_send("a", "the slow one");
 	drive_see("a", "waiting for turn");
 	drive_type("a", "this instead");
-	drive_see("a", "RET interrupt");
+	drive_see("a", "Enter interrupt");
 	drive_keys("a", "Enter");
 	drive_see("a", "> this instead");
 	drive_hold(FALSE);
@@ -175,7 +175,7 @@ test_steer(void)
 	drive_see("a", "waiting for turn");
 	drive_file_has("heard.log", "start with this");
 	drive_type("a", "and mind that");
-	drive_see("a", "TAB steer");
+	drive_see("a", "Tab steer");
 	drive_keys("a", "Tab");
 	drive_see("a", "heard both");
 	drive_see("a", "and mind that");
@@ -249,7 +249,7 @@ test_attach(void)
 	drive_write("notes.txt", "remember the milk\n", 0600);
 	drive_start("a", NULL);
 	drive_run("a", "find-file");
-	drive_see("a", "RET accept");
+	drive_see("a", "notes.txt");
 	drive_type("a", "notes");
 	drive_see("a", "notes.txt");
 	g_usleep(100000);

@@ -418,6 +418,12 @@ guint
 ai_minibuffer_get_which_key_delay(AiMinibuffer *self);
 
 void
+ai_minibuffer_set_plain_keys(
+	AiMinibuffer *self,
+	gboolean      plain
+);
+
+void
 ai_minibuffer_set_which_key_delay(
 	AiMinibuffer *self,
 	guint         delay_ms

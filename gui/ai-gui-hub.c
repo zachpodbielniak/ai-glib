@@ -61,6 +61,10 @@ void ai_gui_waiting_watch(gpointer waiting, AiInteractive *source, GObject *owne
 static void
 on_open_changed(AiGuiSession *session, GParamSpec *pspec, gpointer user_data)
 {
+	AiGuiHub *self = user_data;
+
+	if (ai_gui_session_get_open(session))
+		g_object_set(ai_gui_session_get_conversation(session), "suggest-prompts", self->settings->suggest_prompts, NULL);
 	if (!ai_gui_session_get_open(session) || ai_gui_waiting_get_default == NULL || ai_gui_waiting_watch == NULL)
 		return;
 	/* before the first turn: that is when an agent is told it may ask */

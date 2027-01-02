@@ -1,6 +1,6 @@
   ai  write it                                                        Claude Code / sonnet / medium
   project  ~/source/project
- │  YOU  20:50
+ │  YOU  21:22
  │ > write it
 
    ○ claude: init
@@ -26,9 +26,9 @@
  │   1 [x] Intro                                                                                  │
  │ > 2 [x] Index                                                                                  │
  │   3 [ ] Something else                                                                         │
- ╰─ 1-9/SPC mark  RET next  b back  n decline  d stop  ESC later ─────────────────────────────────╯
+ ╰─ 1-9/Space mark  Enter next  b back  n decline  d stop  Esc later ─────────────────────────────╯
  * Waiting for your answer... (1s, ^C to stop)
  ╭─ DRAFT / waiting for turn ─────────────────────────────────────────────────────────────────────╮
  │ Ask, build, investigate...  / commands  @ files                                                │
- ╰─ Supervised  S-TAB ────────────────────────────────────────────────────────────────────────────╯
- Page Up/Down read all of it  ESC back to the draft
+ ╰─ Supervised  Shift+Tab ────────────────────────────────────────────────────────────────────────╯
+ Page Up/Down read all of it  Esc back to the draft

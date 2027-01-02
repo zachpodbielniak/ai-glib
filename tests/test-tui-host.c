@@ -34,15 +34,15 @@ test_every_page(gconstpointer data)
 	{
 		g_auto(GStrv) actions = g_strsplit((*page)->action, "|", -1);
 		g_autofree gchar *shot = g_strdup_printf("page-%s-%u", (*page)->id, columns);
-		/* A page may put its own words after this. */
-		g_autofree gchar *hint = g_strndup((*page)->hints, strcspn((*page)->hints, " "));
+		/* Its first hint: the word, as the key is written for the profile. */
+		g_auto(GStrv) hints = g_strsplit((*page)->hints, " ", 3);
 
 		g_test_message("%s by %s", (*page)->id, actions[0]);
 		drive_run("a", actions[0]);
 		if (g_str_equal((*page)->id, "rewind"))
 			continue;
-		drive_see("a", hint);
-		drive_gone("a", "M-x");
+		drive_see("a", hints[1]);
+		drive_gone("a", "Run:");
 		g_usleep(150000);
 		drive_shot("a", shot);
 		/* Beside it when there is room. */
@@ -70,7 +70,7 @@ test_stack(void)
 	drive_run("a", "help");
 	drive_see("a", "Keys and actions");
 	drive_keys("a", "C-p");
-	drive_see("a", "M-x");
+	drive_see("a", "Run:");
 	drive_type("a", "usage");
 	g_usleep(100000);
 	drive_keys("a", "Enter");

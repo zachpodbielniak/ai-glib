@@ -1,0 +1,198 @@
+# conversation.py - a conversation with real keys and a real pointer
+#
+# Copyright (C) 2027 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: tools/ai-gui-headless.sh python3 -I tests/gui/conversation.py <build dir>
+#
+# ai-gui with the scripted ACP agent of tests/fixtures: no model, no
+# network.  Keys and clicks go through the compositor.  What the agent was
+# told is in its requests.log, and that is what is checked: a yes that
+# reached it was given, a word that did not was not.
+#
+# Exit status: 0, or 1 when a check failed.
+
+import json
+import os
+import shutil
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import drive  # noqa: E402
+from gi.repository import GLib  # noqa: E402
+
+BTN_LEFT: int = 0x110
+TEXT: str = ('send {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":'
+             '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}')
+HELLO: list[str] = [
+    'read', 'send {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}',
+    'read', 'send {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}', 'read']
+DONE: str = 'send {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+ASK: str = ('send {"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s1",'
+            '"toolCall":{"toolCallId":"c1","title":"Run rm -rf build","kind":"execute",'
+            '"rawInput":{"command":"rm -rf build"}},"options":['
+            '{"optionId":"yes","name":"Allow","kind":"allow_once"},'
+            '{"optionId":"no","name":"Refuse","kind":"reject_once"}]}}')
+
+
+class Agent(object):
+    """The scripted agent: one directory, one script for the next turn."""
+
+    def __init__(self, scratch: str, root: str) -> None:
+        self.directory: str = os.path.join(scratch, 'agent')
+        os.makedirs(self.directory, exist_ok=True)
+        self.command: str = os.path.join(self.directory, 'agent.bash')
+        shutil.copy(os.path.join(root, 'tests', 'fixtures', 'fake-acp-agent.bash'), self.command)
+        os.chmod(self.command, 0o755)
+
+    def script(self, lines: list[str]) -> None:
+        log: str = os.path.join(self.directory, 'requests.log')
+        if os.path.exists(log):
+            os.unlink(log)
+        with open(os.path.join(self.directory, 'script'), 'w', encoding='utf-8') as stream:
+            stream.write('\n'.join(lines) + '\n')
+
+    def requests(self) -> list[dict]:
+        try:
+            with open(os.path.join(self.directory, 'requests.log'), encoding='utf-8') as stream:
+                return [json.loads(line) for line in stream if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    def prompt(self) -> str:
+        for request in self.requests():
+            if request.get('method') == 'session/prompt':
+                return ''.join(part.get('text', '') for part in request['params']['prompt'])
+        return ''
+
+    def outcome(self) -> dict | None:
+        for request in self.requests():
+            if request.get('id') == 'p1':
+                return request['result']['outcome']
+        return None
+
+
+class Hand(object):
+    """A pointer, moved as a mouse moves it."""
+
+    def __init__(self, gui: drive.Gui) -> None:
+        self.gui: drive.Gui = gui
+        self.x: float = 0.0
+        self.y: float = 0.0
+        gui._remote('NotifyPointerMotionRelative', GLib.Variant('(dd)', (-10000.0, -10000.0)))
+        time.sleep(0.2)
+
+    def to(self, x: float, y: float) -> None:
+        self.gui._remote('NotifyPointerMotionRelative', GLib.Variant('(dd)', (x - self.x, y - self.y)))
+        self.x, self.y = x, y
+        time.sleep(0.15)
+
+    def press(self) -> None:
+        for down in (True, False):
+            self.gui._remote('NotifyPointerButton', GLib.Variant('(ib)', (BTN_LEFT, down)))
+            time.sleep(0.03)
+        time.sleep(0.15)
+
+
+def check(gui: drive.Gui, what: str, test: bool) -> None:
+    if test:
+        print(f'ok: {what}', flush=True)
+    else:
+        gui.fail(what)
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        sys.exit('usage: conversation.py <build dir>')
+    build: str = os.path.abspath(sys.argv[1])
+    root: str = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    scratch: str = os.environ['AI_GUI_SCRATCH']
+    shots: str = os.environ.get('AI_GUI_DEMONSTRATE', scratch)
+    agent: Agent = Agent(scratch, root)
+    gui: drive.Gui = drive.Gui([os.path.join(build, 'bin', 'ai-gui'), '-p', 'acp'],
+                               {'AI_ACP_COMMAND': agent.command, 'FAKE_ACP_DIR': agent.directory})
+
+    # typed, sent with Enter, answered
+    agent.script(HELLO + [TEXT % '"Hello **there**."', DONE])
+    gui.type('Hi')
+    gui.keys('S-RET')
+    gui.type('- one')
+    gui.keys('S-RET')
+    gui.type('two')
+    gui.keys('RET')
+    gui.wait(lambda: agent.prompt() != '', 8.0, 'the prompt')
+    check(gui, 'Shift+Enter goes on with the list', 'Hi\n- one\n- two' in agent.prompt())
+    time.sleep(0.6)
+    check(gui, 'the answer can be quoted', gui.run('quote-block'))
+    gui.keys('C-a')
+    gui.keys('DEL')
+
+    # asked: a click within the first moment is not an answer, one after is
+    agent.script(HELLO + [ASK, 'read', TEXT % '"Done."', DONE])
+    gui.type('clean up')
+    gui.keys('RET')
+    gui.wait(lambda: gui.click('Allow once') or gui.click('Allow'), 8.0, 'the question')
+    check(gui, 'a press at once is no answer', agent.outcome() is None)
+    gui.keys('RET')
+    gui.keys('SPC')
+    check(gui, 'nor is a key meant for the message', agent.outcome() is None)
+    gui.screenshot(os.path.join(shots, 'asked.png'))
+    time.sleep(0.5)
+    gui.keys('M-y')
+    gui.wait(lambda: agent.outcome() is not None, 4.0, 'the answer')
+    check(gui, 'Alt+y allows it once', (agent.outcome() or {}).get('optionId') == 'yes')
+    time.sleep(0.5)
+    gui.keys('C-a')
+    gui.keys('DEL')
+
+    # refused, with the key
+    agent.script(HELLO + [ASK, 'read', TEXT % '"As you like."', DONE])
+    gui.type('again')
+    gui.keys('RET')
+    gui.wait(lambda: len(agent.requests()) >= 3, 8.0, 'the turn')
+    time.sleep(1.0)
+    gui.keys('M-n')
+    gui.wait(lambda: agent.outcome() is not None, 4.0, 'the refusal')
+    check(gui, 'Alt+n refuses it', (agent.outcome() or {}).get('optionId') == 'no')
+    time.sleep(0.5)
+
+    # during a turn: the queue, and the newest of it back with Up
+    agent.script(HELLO + ['sleep 4', TEXT % '"Slow."', DONE])
+    gui.type('slow')
+    gui.keys('RET')
+    gui.wait(lambda: agent.prompt() != '', 8.0, 'the slow turn')
+    gui.type('next thing')
+    gui.keys('RET')
+    time.sleep(0.3)
+    check(gui, 'it is queued', gui.click('Hold these back'))
+    gui.screenshot(os.path.join(shots, 'queued.png'))
+    gui.keys('Up')
+    time.sleep(0.2)
+    check(gui, 'Up in an empty box takes it back', not gui.click('Do not send it'))
+    gui.run('clear-draft')
+    gui.run('stop')
+    time.sleep(0.6)
+
+    # the pointer: a block's toolbar, and the message box again
+    hand: Hand = Hand(gui)
+    state: dict = gui.state() or {}
+    hand.to(state['width'] * 0.6, state['height'] * 0.3)
+    gui.screenshot(os.path.join(shots, 'hover.png'))
+    check(gui, 'the toolbar is under the pointer', gui.click('More'))
+    time.sleep(0.3)
+    gui.screenshot(os.path.join(shots, 'menu.png'))
+    gui.keys('ESC')
+    gui.keys('M-Up')
+    time.sleep(0.2)
+    gui.screenshot(os.path.join(shots, 'cursor.png'))
+
+    # everything that can be pressed says what it does
+    for line in gui.audit():
+        if 'outside' not in line and 'GtkWindowControls' not in line:
+            gui.fail(line)
+    return 1 if gui.close() > 0 else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
