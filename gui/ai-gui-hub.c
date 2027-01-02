@@ -50,6 +50,26 @@ enum
 static guint signals[N_SIGNALS];
 
 /* ================================================================
+ * Questions
+ * ================================================================ */
+
+/* gui/ai-gui-waiting.h, when it was linked in: the one queue of
+ * everything that waits for an answer. */
+gpointer ai_gui_waiting_get_default(void) __attribute__((weak));
+void ai_gui_waiting_watch(gpointer waiting, AiInteractive *source, GObject *owner) __attribute__((weak));
+
+static void
+on_open_changed(AiGuiSession *session, GParamSpec *pspec, gpointer user_data)
+{
+	if (!ai_gui_session_get_open(session) || ai_gui_waiting_get_default == NULL || ai_gui_waiting_watch == NULL)
+		return;
+	/* before the first turn: that is when an agent is told it may ask */
+	ai_gui_session_note_interactions(session);
+	ai_gui_waiting_watch(ai_gui_waiting_get_default(),
+		AI_INTERACTIVE(ai_gui_session_get_conversation(session)), G_OBJECT(session));
+}
+
+/* ================================================================
  * Notifications
  * ================================================================ */
 
@@ -134,6 +154,9 @@ on_sessions_changed(GListModel *store, guint position, guint removed, guint adde
 
 		g_signal_handlers_disconnect_by_func(session, G_CALLBACK(on_state_changed), self);
 		g_signal_connect_object(session, "notify::state", G_CALLBACK(on_state_changed), self, 0);
+		g_signal_handlers_disconnect_by_func(session, G_CALLBACK(on_open_changed), self);
+		g_signal_connect_object(session, "notify::open", G_CALLBACK(on_open_changed), self, 0);
+		on_open_changed(session, NULL, self);
 	}
 	if (removed > 0)
 	{
