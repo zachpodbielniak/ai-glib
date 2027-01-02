@@ -24,6 +24,7 @@
 #include "ai-gui-panel.h"
 #include "ai-gui-preview.h"
 #include "ai-gui-style.h"
+#include "ai-gui-voice.h"
 
 #define BOTTOM_SLACK    (40.0)
 #define SEARCH_SLICE_US (4000)
@@ -346,7 +347,8 @@ chat_sync_row(
 		if (ai_turn_get_position(at) + ai_turn_get_n_blocks(at) == position + 1 && !ai_turn_get_running(at))
 		{
 			footer = ai_turn_dup_summary(at);
-			if (*footer == '\0')
+			/* "0.0s" is what a turn without a clock took. */
+			if (*footer == '\0' || g_str_equal(footer, "0.0s"))
 				g_clear_pointer(&footer, g_free);
 		}
 	}
@@ -944,7 +946,7 @@ chat_show_toolbar(
 	}
 	gtk_widget_set_visible(self->toolbar_edit, AI_IS_VIEW_TURN_BLOCK(block) && chat_has_action(self, "edit-from-here"));
 	gtk_widget_set_visible(self->toolbar_quote, AI_IS_VIEW_TEXT_BLOCK(block));
-	gtk_widget_set_visible(self->toolbar_read, AI_IS_VIEW_TEXT_BLOCK(block) && chat_has_action(self, "read-aloud"));
+	gtk_widget_set_visible(self->toolbar_read, AI_IS_VIEW_TEXT_BLOCK(block) && ai_gui_voice_can_speak());
 	gtk_widget_set_visible(self->toolbar, TRUE);
 	gtk_widget_queue_allocate(self->overlay);
 }
@@ -1090,7 +1092,8 @@ chat_popup_menu(
 			menu_add(self, copy, "Copy the code", "copy-code");
 		menu_add(self, use, "Quote", "quote-block");
 		menu_add(self, use, "Ask aside", "side-question");
-		menu_add(self, use, "Read aloud", "read-aloud");
+		if (ai_gui_voice_can_speak())
+			menu_add(self, use, "Read aloud", "read-aloud");
 	}
 	if (AI_IS_VIEW_TURN_BLOCK(block))
 	{
@@ -1559,7 +1562,7 @@ ai_gui_chat_css(void)
 	".ai-activity { color: alpha(@window_fg_color, 0.65); font-size: 0.88em; font-feature-settings: \"tnum\"; padding: 2px 22px 6px 22px; }\n"
 	".ai-empty-title { font-size: 1.5em; font-weight: 800; }\n"
 	".ai-tip-facts { font-size: 0.85em; opacity: 0.75; }\n"
-	"aiminimap { color: @window_fg_color; }\n";
+	"aiminimap { color: @accent_color; }\n";
 }
 
 static void
@@ -1765,6 +1768,7 @@ ai_gui_chat_view_init(AiGuiChatView *self)
 	gtk_widget_set_visible(self->status, FALSE);
 	clamp = adw_clamp_new();
 	adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 860);
+	adw_clamp_set_tightening_threshold(ADW_CLAMP(clamp), 760);
 	adw_clamp_set_child(ADW_CLAMP(clamp), self->status);
 	gtk_box_append(GTK_BOX(self->box), clamp);
 

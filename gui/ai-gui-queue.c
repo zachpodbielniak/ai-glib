@@ -7,6 +7,7 @@
  * This file is part of ai-glib.
  */
 
+#include "ai-gui-markdown.h"
 #include "ai-gui-queue.h"
 
 typedef struct {
@@ -507,7 +508,6 @@ static void
 ai_gui_queue_strip_init(AiGuiQueueStrip *self)
 {
 	GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	GtkWidget *scroller = gtk_scrolled_window_new();
 
 	self->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_add_css_class(self->box, "ai-queue");
@@ -525,11 +525,7 @@ ai_gui_queue_strip_init(AiGuiQueueStrip *self)
 	gtk_box_append(GTK_BOX(line), self->pause);
 	gtk_box_append(GTK_BOX(self->box), line);
 	self->rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
-	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 150);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), self->rows);
-	gtk_box_append(GTK_BOX(self->box), scroller);
+	gtk_box_append(GTK_BOX(self->box), ai_gui_bounded_scroller_new(self->rows, 150));
 	gtk_widget_set_visible(GTK_WIDGET(self), FALSE);
 }
 

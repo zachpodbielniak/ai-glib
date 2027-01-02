@@ -78,12 +78,13 @@ minimap_snapshot(
 	gdouble step;
 	gdouble last = -10.0;
 	GdkRGBA ink;
-	AdwStyleManager *manager = adw_style_manager_get_default();
-	g_autoptr(GdkRGBA) accent = adw_style_manager_get_accent_color_rgba(manager);
+	GdkRGBA accent;
 	guint i;
 
 	minimap_layout(self, &top, &step);
-	gtk_widget_get_color(widget, &ink);
+	/* Its own colour is the accent (ai_gui_chat_css()), the theme's. */
+	gtk_widget_get_color(widget, &accent);
+	gtk_widget_get_color(gtk_widget_get_parent(widget), &ink);
 	for (i = 0; i < n; i++)
 	{
 		AiTurn *turn = ai_turn_index_get_turn(self->turns, i);
@@ -99,7 +100,7 @@ minimap_snapshot(
 		colour.alpha = (gint)i == self->hover ? 0.9f : failed ? 0.55f : 0.28f;
 		if (here)
 		{
-			colour = *accent;
+			colour = accent;
 			length = MARK_MAX;
 		}
 		if ((gint)i == self->hover)

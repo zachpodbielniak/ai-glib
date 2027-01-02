@@ -30,7 +30,7 @@ static gchar *voice_input;        /* the microphone that was chosen */
  * is one or not.  Somebody who set one up said so: in the environment, or
  * with an address of their own.  Without that there is no microphone. */
 static gchar *
-voice_url(const gchar *property)
+voice_url_read(const gchar *property)
 {
 	g_autoptr(AiConfig) config = ai_config_new();
 	GParamSpec *pspec = g_object_class_find_property(G_OBJECT_GET_CLASS(config), property);
@@ -43,6 +43,23 @@ voice_url(const gchar *property)
 	    (g_param_value_defaults(pspec, &value) && g_getenv(variable) == NULL))
 		return NULL;
 	return g_value_dup_string(&value);
+}
+
+/* Read once: it is asked for under every movement of the pointer. */
+static gchar *
+voice_url(const gchar *property)
+{
+	static GHashTable *known;
+	gpointer url = NULL;
+
+	if (known == NULL)
+		known = g_hash_table_new(g_str_hash, g_str_equal);
+	if (!g_hash_table_lookup_extended(known, property, NULL, &url))
+	{
+		url = voice_url_read(property);
+		g_hash_table_insert(known, (gpointer)g_intern_string(property), url);
+	}
+	return g_strdup(url);
 }
 
 gboolean

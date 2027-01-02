@@ -446,7 +446,7 @@ build_options(
 			gtk_widget_add_css_class(button, "ai-answer-no");
 		if (choice_key(choice) != NULL)
 		{
-			tip = g_strdup_printf("%s, when this has the keyboard", choice_key(choice));
+			tip = g_strdup_printf("%s (%s, with the keyboard in here)", label, choice_key(choice));
 			gtk_widget_set_tooltip_text(button, tip);
 		}
 	}

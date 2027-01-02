@@ -1923,17 +1923,13 @@ on_key_pressed(
 		case GDK_KEY_Down:
 			gtk_text_buffer_get_iter_at_mark(composer_buffer(self), &cursor,
 				gtk_text_buffer_get_insert(composer_buffer(self)));
-			if (alt && keyval == GDK_KEY_Up && gtk_text_iter_is_start(&cursor) && self->session != NULL)
+			/* The newest in the queue first: it was the last thing said. */
+			if (keyval == GDK_KEY_Up && empty && !control && !shift && !alt && self->session != NULL &&
+			    ai_prompt_queue_get_length(ai_gui_session_get_queue(self->session)) > 0)
 			{
-				guint n = ai_prompt_queue_get_length(ai_gui_session_get_queue(self->session));
-
-				/* The newest in the queue, back into the box. */
-				if (n > 0)
-				{
-					g_signal_emit_by_name(self->strip, "edit", n - 1);
-					return GDK_EVENT_STOP;
-				}
-				return GDK_EVENT_PROPAGATE;
+				g_signal_emit_by_name(self->strip, "edit",
+					ai_prompt_queue_get_length(ai_gui_session_get_queue(self->session)) - 1);
+				return GDK_EVENT_STOP;
 			}
 			if (control || (!shift && !alt && ((keyval == GDK_KEY_Up && empty) ||
 				(ai_gui_history_step(self->history, 0, NULL) != NULL &&
