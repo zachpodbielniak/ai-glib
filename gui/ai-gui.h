@@ -206,4 +206,26 @@ ai_gui_window_run_decision(
 void
 ai_gui_window_cancel_decision(AiGuiWindow *self);
 
+/**
+ * ai_gui_window_get_chat:
+ * @self: a window
+ *
+ * With several conversations side by side, the one that has the keyboard
+ * or had it last. Ask when it is needed: it changes.
+ *
+ * Returns: (transfer none): the #AiGuiChatView
+ */
+GtkWidget *
+ai_gui_window_get_chat(AiGuiWindow *self);
+
+/* The #AiGuiComposer below that transcript. */
+GtkWidget *
+ai_gui_window_get_composer(AiGuiWindow *self);
+
+/* The keys of the window: gui/ai-gui-keys.h. */
+struct _AiGuiKeys;
+
+struct _AiGuiKeys *
+ai_gui_window_get_keys(AiGuiWindow *self);
+
 G_END_DECLS
