@@ -65,7 +65,7 @@ Nothing else a turn does changes until you ask for it.
 - ai-gui: pages of agents and MCP Apps in a frame without network, and side questions in a panel.
 
 *** ai-tui and ai-gui: changes and forges
-- Diffs of a turn, the uncommitted changes, a branch, a commit or a pull request, with comments that go to the agent or to the forge.  Stage, commit, push, open, review and merge; issues, checkpoints and worktrees.  Every act names what it will do and asks.
+- Diffs of a turn, the uncommitted changes, a branch, a commit or a pull request, with comments that go to the agent or to the forge.  Stage, commit, push, open, review and merge; issues, checkpoints and worktrees.  What writes history, tells a forge or overwrites a file says what it will do and asks first.
 - Project scripts and dev servers.  ai-gui also has an editor for files and a terminal.
 
 *** ai-tui and ai-gui: agents and automation
