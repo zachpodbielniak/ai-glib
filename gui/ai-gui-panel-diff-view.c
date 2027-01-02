@@ -366,7 +366,8 @@ draw_row(AiGuiDiffView *self, GtkSnapshot *snapshot, gint index, gdouble y, gint
 
 			if (size == 4 && strncmp(text + a, "\xe2\x94\x82 ", 4) == 0)
 				middle = a;
-			if (tag != AI_STYLE_ADDED && tag != AI_STYLE_REMOVED && ai_gui_style_tag_colour(tag, &colour))
+			/* what was added and removed is a tint here, and no ink */
+			if (tag != AI_STYLE_ADDED && tag != AI_STYLE_REMOVED && tag != AI_STYLE_ADDED_WORD && tag != AI_STYLE_REMOVED_WORD && ai_gui_style_tag_colour(tag, &colour))
 				add_colour(attributes, &colour, a, b);
 		}
 		pango_layout_set_attributes(layout, attributes);

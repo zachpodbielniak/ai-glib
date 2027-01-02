@@ -23,6 +23,7 @@
 #include "ai-gui-panel-kit.h"
 #include "ai-gui-panel-model.h"
 #include "ai-gui-panels.h"
+#include "ai-gui-project.h"
 #include "ai-gui-style.h"
 
 #include "core/ai-interaction-private.h"
@@ -1009,6 +1010,63 @@ native_session(const gchar *directory, const gchar *id, const gchar *question, c
 	put(folder, file, text);
 }
 
+static AdwDialog *
+wait_dialog(const gchar *text)
+{
+	guint i;
+
+	for (i = 0; i < 400; i++)
+	{
+		AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
+		g_autofree gchar *shown = dialog != NULL ? words(GTK_WIDGET(dialog)) : NULL;
+
+		if (shown != NULL && strstr(shown, text) != NULL)
+			return dialog;
+		turn(25);
+	}
+	g_error("no question with \"%s\"", text);
+	return NULL;
+}
+
+/* A conversation in a worktree of its own: what the project wants to run in
+ * it is asked about with its command, and runs on a yes only. */
+static void
+test_worktree_session(void)
+{
+	guint i;
+
+	for (i = 0; i < 2; i++)
+	{
+		AiGuiStart *start = g_new0(AiGuiStart, 1);
+		AdwDialog *dialog;
+		AiGuiSession *made;
+		const gchar *url = NULL;
+		g_autofree gchar *ran = NULL;
+
+		start->branch = g_strdup_printf("work/ready-%u", i);
+		start->url = g_strdup("https://github.com/ada/ferry/issues/17");
+		start->title = g_strdup("Clients retry in step");
+		start->draft = g_strdup("Work on it");
+		ai_gui_project_start(window, project, start);
+		dialog = wait_dialog("make deps");
+		if (i == 0)
+			picture(GTK_WIDGET(window), "worktree-script.png");
+		made = ai_gui_window_get_session(window);
+		g_assert_cmpstr(ai_gui_session_get_working_directory(made), !=, project);
+		g_assert_true(ai_thread_get_link(ai_gui_session_get_thread(made), 0, &url, NULL, NULL, NULL));
+		g_assert_cmpstr(url, ==, "https://github.com/ada/ferry/issues/17");
+		ran = g_build_filename(ai_gui_session_get_working_directory(made), "deps-are-here", NULL);
+		g_assert_false(g_file_test(ran, G_FILE_TEST_EXISTS));
+		g_signal_emit_by_name(dialog, i == 0 ? "response::no" : "response::allow", i == 0 ? "no" : "allow");
+		adw_dialog_force_close(dialog);
+		if (i == 1)
+			until(ai_gui_session_get_working_directory(made), "deps-are-here", "");
+		turn(200);
+		g_assert_true(g_file_test(ran, G_FILE_TEST_EXISTS) == (i == 1));
+	}
+	turn(300);
+}
+
 /* Another program's conversation: seen before it is taken, taken once, and
  * left as it is over there. */
 static void
@@ -1503,6 +1561,7 @@ main(int argc, char **argv)
 	g_test_add_func("/gui/panels/agent-message", test_agent_message);
 	g_test_add_func("/gui/panels/trackers", test_trackers);
 	g_test_add_func("/gui/panels/import", test_import);
+	g_test_add_func("/gui/panels/worktree-session", test_worktree_session);
 	if (listing)
 		return g_test_run();
 	g_assert_true(gtk_init_check());

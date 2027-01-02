@@ -59,7 +59,7 @@
 |-----+-------+-------+-----------|
 | 25 commit, push, pull requests | done | =src/vcs/ai-forge.c= | =test-vcs-forge=, =/gui/panels/commit=; stand-ins for =gh=, =glab=, =tea= |
 | 26 review comments on diffs | done; on GitLab they are one note, not threads on lines | =src/vcs/ai-review.c= | =test-vcs-review=, =test-tui-page-diff= |
-| 27 shared project file | done: marked scripts run by themselves, each once its exact command was allowed | =src/vcs/ai-project-file.c=, =ai-project-run.c=, =ai-project-worktree.c= | =test-vcs-project-file=, =test-vcs-project-run=, =/tui/sessions/project-scripts=, =/gui/panels/script= |
+| 27 shared project file | done: marked scripts run by themselves, each once its exact command was allowed | =src/vcs/ai-project-file.c=, =ai-project-run.c=, =ai-project-worktree.c= | =test-vcs-project-file=, =test-vcs-project-run=, =/tui/sessions/project-scripts=, =/gui/panels/script=, =worktree-session= |
 | 28 worktree cleanup | done, when asked: nothing is removed by itself | =ai_worktrees_cleanup()=, =ai worktree clean= | =test-vcs-worktrees=, =/tui-page/worktrees/life= |
 | 29 generated text | done | =src/store/ai-text-generator.c= | =test-store-text=; mock provider |
 | 30 several repositories | done: changes of all in one list, and a worktree of each in one step | =src/vcs/ai-repository-set.c= | =test-vcs-repositories=, =/vcs/project-run/several= |

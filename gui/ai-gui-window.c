@@ -22,6 +22,7 @@
 #include "ai-gui-rail.h"
 #include "ai-gui-setup.h"
 #include "ai-gui-smoke.h"
+#include "ai-gui-project.h"
 #include "ai-gui-style.h"
 #include "ai-gui-uri.h"
 #include "ai-gui-voice.h"
@@ -1579,7 +1580,11 @@ move_session(AiGuiWindow *self, const gchar *id, const gchar *key)
 	}
 	if (g_str_equal(key, "settled") || g_str_equal(key, "archived"))
 	{
+	{
 		ai_gui_session_set_lifecycle(session, g_str_equal(key, "settled") ? AI_THREAD_SETTLED : AI_THREAD_ARCHIVED, 0);
+		if (g_str_equal(key, "settled"))
+			ai_gui_project_settled(self, session);
+	}
 		return;
 	}
 	if (!g_path_is_absolute(key))

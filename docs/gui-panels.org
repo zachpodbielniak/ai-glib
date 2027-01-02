@@ -66,7 +66,7 @@ Agents lists those of this conversation. One agent shows its transcript as it gr
 A shell in the project's folder with the colours of the theme, as many as you want. =Ctrl+Shift+C= and =Ctrl+Shift+V= copy and paste, =Ctrl+Shift+E= puts the selection in the message. It needs VTE at build time; without it the panel says so.
 
 ** Project scripts and dev servers (=project-scripts=, =dev-servers=)
-Scripts come from the repository's =.ai-glib.yaml=. One runs after you have seen and allowed exactly what it says now; when it changes you are asked again. A server that the agent, a script or a terminal starts appears under dev servers, with its address and a way to stop it.
+Scripts come from the repository's =.ai-glib.yaml=. One runs after you have seen and allowed exactly what it says now; when it changes you are asked again. Those the file marks run by themselves in a new worktree or when a conversation is settled, and one that waits for your yes is asked about then, with its whole command; one marked =stop-on-settle= ends with it. A server that the agent, a script or a terminal starts appears under dev servers, with its address and a way to stop it.
 
 [[file:screenshots/gui-panel-script-sheet-light-narrow.png]]
 

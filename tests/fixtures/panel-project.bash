@@ -98,6 +98,7 @@ scripts:
   test: { run: [bash, -c, "for i in 1 2 3; do echo \"test $i ok\"; sleep 0.1; done"] }
   serve: { run: [python3, -m, http.server, "8080"], directory: web, stop-on-settle: true }
 EOF
+printf 'deps:\n\t: > deps-are-here\n' > Makefile
 git add -A
 git commit -q -m 'Carry messages with a fixed number of attempts'
 git init -q --bare "${bin}/origin.git"

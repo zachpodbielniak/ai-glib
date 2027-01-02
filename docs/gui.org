@@ -72,7 +72,7 @@ Whoever runs a conversation's turns holds its claim (=ai_thread_claim()=): this 
 A conversation that text from outside started, such as a pull request or a webhook, is marked, and has no mode in which commands or the network are not asked about; see [[file:threads.org][threads]].
 
 *** Turns
-Before and after every turn in a git worktree the files are kept as a checkpoint, so that a turn can be looked at and undone; see [[file:vcs.org][checkpoints]]. They are hidden refs of the repository. The preferences say how many a conversation keeps and for how long, 200 and 30 days at first ([[file:configuration.org][=checkpoints:=]]), and a deleted conversation takes its own along. =fork-session= goes on from here in a second session, =new-session-worktree= makes a branch and a worktree for a new one, and =steer= puts words into a turn that runs, or behind it when the provider cannot.
+Before and after every turn in a git worktree the files are kept as a checkpoint, so that a turn can be looked at and undone; see [[file:vcs.org][checkpoints]]. They are hidden refs of the repository. The preferences say how many a conversation keeps and for how long, 200 and 30 days at first ([[file:configuration.org][=checkpoints:=]]), and a deleted conversation takes its own along. =fork-session= goes on from here in a second session, =new-session-worktree= makes a branch and a worktree for a new one, of every repository of the project if you say so, and runs what the project prepares a new one with ([[file:vcs-project-file.org][project file]]), and =steer= puts words into a turn that runs, or behind it when the provider cannot.
 
 What runs without asking is one of five modes, next to the model: plan, supervised, accept edits, auto, full access. =S-TAB= goes through the first four; full access is only chosen from the list. A looser mode says what it means.
 
@@ -192,6 +192,7 @@ Fedora packages: =gtk4-devel=, =libadwaita-devel=; for more, =vte291-gtk4-devel=
 | =main.c= | options, one process, links, signals |
 | =ai-gui-hub.c= | what every window shares: configuration, settings, sessions, approvals, models, ledger, notifications, health |
 | =ai-gui-window.c= | the window: columns, splits, panels, header, leaving |
+| =ai-gui-project.c= | worktrees for conversations, and the project's scripts that run by themselves |
 | =ai-gui-actions.c= | one handler for each action, and the menus |
 | =ai-gui-keys.c= | keys to actions, and the minibuffer's drawing |
 | =ai-gui-pane.c= | one conversation: opening, draft, sending, reading along |

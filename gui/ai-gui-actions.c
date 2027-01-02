@@ -21,6 +21,7 @@
 #include "ai-gui-hooks.h"
 #include "ai-gui-i18n.h"
 #include "ai-gui-prefs.h"
+#include "ai-gui-project.h"
 #include "ai-gui-style.h"
 #include "ai-gui-uri.h"
 #include "ai-gui-window-private.h"
@@ -389,88 +390,53 @@ do_new_session(AiActions *actions, const gchar *argument, gpointer user_data)
 	ai_gui_window_new_session(self, path, NULL, NULL);
 }
 
-static void
-on_worktree_made(GObject *source, GAsyncResult *result, gpointer user_data)
+/* Where it is made from: what was clicked on, else the conversation. */
+static gchar *
+worktree_from(AiGuiWindow *self)
 {
-	g_autoptr(AiGuiWindow) self = user_data;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(AiWorktree) worktree = ai_worktrees_create_finish(AI_WORKTREES(source), result, &error);
-	AiGuiSession *session;
-
-	if (worktree == NULL)
-	{
-		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			ai_gui_window_toast(self, _("No worktree was made: %s"), error->message);
-		return;
-	}
-	session = ai_gui_window_new_session(self, ai_worktree_get_path(worktree), NULL, NULL);
-	if (session == NULL)
-		return;
-	{
-		const gchar *url = g_object_get_data(G_OBJECT(source), "ai-link");
-
-		if (url != NULL)
-		{
-			ai_thread_add_link(ai_gui_session_get_thread(session), url, "assigned",
-				g_object_get_data(G_OBJECT(source), "ai-link-title"), NULL);
-			ai_gui_session_set_draft(session, g_object_get_data(G_OBJECT(source), "ai-draft"), -1, NULL);
-		}
-	}
-	/* whose it is, so that it is cleaned up with it and not before */
-	ai_worktrees_mark_async(AI_WORKTREES(source), ai_worktree_get_path(worktree), ai_gui_session_get_id(session),
-		FALSE, NULL, NULL, NULL);
-	if (ai_worktree_get_warning(worktree) != NULL)
-		ai_gui_window_toast(self, "%s", ai_worktree_get_warning(worktree));
-	else
-		say(self, _("On branch %s in %s"), ai_worktree_get_branch(worktree), ai_worktree_get_path(worktree));
-}
-
-static AiWorktrees *
-make_worktree(AiGuiWindow *self, const gchar *branch)
-{
-	AiConfig *config = ai_gui_hub_get_config(self->hub);
 	AiGuiSession *session = ai_gui_window_get_session(self);
-	g_autofree gchar *from = g_strdup(g_object_get_data(G_OBJECT(self), "ai-worktree-from"));
-	g_autofree gchar *location = ai_config_dup_worktree_location(config);
-	g_autoptr(AiWorktrees) worktrees = NULL;
-	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
+	gchar *from = g_strdup(g_object_get_data(G_OBJECT(self), "ai-worktree-from"));
 
 	g_object_set_data(G_OBJECT(self), "ai-worktree-from", NULL);
 	if (from == NULL && session != NULL)
 		from = g_strdup(ai_gui_session_get_working_directory(session));
 	if (from == NULL)
-	{
 		say(self, "%s", _("Open a project first."));
-		return NULL;
-	}
-	worktrees = ai_worktrees_new(from);
-	if (location != NULL)
-		g_object_set(worktrees, "root", location, NULL);
-	g_object_set(worktrees, "branch-prefix", ai_config_get_worktree_branch_prefix(config), NULL);
-	if (branch != NULL && *branch != '\0')
-		g_object_set(options, "branch", branch, NULL);
-	say(self, "%s", _("Making a worktree…"));
-	ai_worktrees_create_async(worktrees, options, self->cancellable, on_worktree_made, g_object_ref(self));
-	return worktrees;    /* kept by what was asked of it */
+	return from;
+}
+
+static void
+make_worktree(AiGuiWindow *self, const gchar *branch)
+{
+	g_autofree gchar *from = worktree_from(self);
+	AiGuiStart *start;
+
+	if (from == NULL)
+		return;
+	start = g_new0(AiGuiStart, 1);
+	start->branch = g_strdup(branch);
+	ai_gui_project_start(self, from, start);
 }
 
 void
 ai_gui_window_work_in_worktree(AiGuiWindow *self, const gchar *title, const gchar *url, const gchar *draft)
 {
 	g_autofree gchar *words = NULL;
-	g_autofree gchar *branch = NULL;
-	AiWorktrees *worktrees;
+	g_autofree gchar *from = NULL;
+	AiGuiStart *start;
 
 	g_return_if_fail(AI_GUI_IS_WINDOW(self));
-	words = ai_text_generator_local(AI_TEXT_BRANCH, title);
-	if (words != NULL)
-		branch = g_strconcat(ai_config_get_worktree_branch_prefix(ai_gui_hub_get_config(self->hub)), words, NULL);
-	worktrees = make_worktree(self, branch);
-	if (worktrees == NULL)
+	from = worktree_from(self);
+	if (from == NULL)
 		return;
-	g_object_set_data_full(G_OBJECT(worktrees), "ai-link", g_strdup(url), g_free);
-	g_object_set_data_full(G_OBJECT(worktrees), "ai-link-title", g_strdup(title), g_free);
-	g_object_set_data_full(G_OBJECT(worktrees), "ai-draft", g_strdup(draft), g_free);
+	words = ai_text_generator_local(AI_TEXT_BRANCH, title);
+	start = g_new0(AiGuiStart, 1);
+	if (words != NULL)
+		start->branch = g_strconcat(ai_config_get_worktree_branch_prefix(ai_gui_hub_get_config(self->hub)), words, NULL);
+	start->url = g_strdup(url);
+	start->title = g_strdup(title);
+	start->draft = g_strdup(draft);
+	ai_gui_project_start(self, from, start);
 }
 
 static void
@@ -633,7 +599,11 @@ put_away(AiGuiWindow *self, AiThreadLifecycle lifecycle, gint64 until_us)
 	if (ai_gui_session_get_lifecycle(targets->data) == lifecycle && lifecycle != AI_THREAD_SNOOZED)
 		lifecycle = AI_THREAD_ACTIVE;
 	for (iter = targets; iter != NULL; iter = iter->next)
+	{
 		ai_gui_session_set_lifecycle(iter->data, lifecycle, until_us);
+		if (lifecycle == AI_THREAD_SETTLED)
+			ai_gui_project_settled(self, iter->data);
+	}
 	if (lifecycle == AI_THREAD_ACTIVE)
 	{
 		say(self, "%s", _("Back in the list."));
