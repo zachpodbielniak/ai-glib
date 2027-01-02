@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: ai-gui\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2027-01-01 22:44-0500\n"
+"POT-Creation-Date: 2027-01-01 23:02-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -744,7 +744,7 @@ msgid "To do"
 msgstr ""
 
 #: gui/ai-gui-block-row.c:729 gui/ai-gui-commands.c:430
-#: gui/ai-gui-composer.c:1950 gui/ai-gui-panel-agents.c:684
+#: gui/ai-gui-composer.c:1963 gui/ai-gui-panel-agents.c:684
 msgid "Agents"
 msgstr ""
 
@@ -1238,150 +1238,150 @@ msgstr ""
 msgid "It is in a file only you can read, and the message names the file."
 msgstr ""
 
-#: gui/ai-gui-composer.c:1139
+#: gui/ai-gui-composer.c:1152
 msgid "Steer"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1141
+#: gui/ai-gui-composer.c:1154
 msgid "Queue"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1143
+#: gui/ai-gui-composer.c:1156
 msgid "Interrupt"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1145 gui/ai-gui-panel-loops.c:361
+#: gui/ai-gui-composer.c:1158 gui/ai-gui-panel-loops.c:361
 #: gui/ai-gui-panel-schedules.c:530
 msgid "Resume"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1153
+#: gui/ai-gui-composer.c:1166
 #, c-format
 msgid "%s (Enter). Alt+Enter: %s"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1154
+#: gui/ai-gui-composer.c:1167
 #, c-format
 msgid "%s (Enter)"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1241
+#: gui/ai-gui-composer.c:1254
 msgid "It could not be queued."
 msgstr ""
 
-#: gui/ai-gui-composer.c:1253
+#: gui/ai-gui-composer.c:1266
 msgid "A file is still being read."
 msgstr ""
 
-#: gui/ai-gui-composer.c:1846 gui/ai-gui-composer.c:3049
+#: gui/ai-gui-composer.c:1859 gui/ai-gui-composer.c:3062
 #: gui/ai-gui-panel-files.c:1859
 msgid "Files"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1886 gui/ai-gui-panel-pr.c:754
+#: gui/ai-gui-composer.c:1899 gui/ai-gui-panel-pr.c:754
 msgid "Pull requests"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1897 gui/ai-gui-panel-issues.c:651
+#: gui/ai-gui-composer.c:1910 gui/ai-gui-panel-issues.c:651
 msgid "Issues"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1929
+#: gui/ai-gui-composer.c:1942
 msgid "Commands"
 msgstr ""
 
-#: gui/ai-gui-composer.c:1969
+#: gui/ai-gui-composer.c:1982
 msgid "Conversations"
 msgstr ""
 
-#: gui/ai-gui-composer.c:2017
+#: gui/ai-gui-composer.c:2030
 #, c-format
 msgid "%s   (Tab)"
 msgstr ""
 
-#: gui/ai-gui-composer.c:2024
+#: gui/ai-gui-composer.c:2037
 msgid "Add to this turn, or queue what comes next"
 msgstr ""
 
-#: gui/ai-gui-composer.c:2025
+#: gui/ai-gui-composer.c:2038
 msgid "Message, @ for context, / for commands"
 msgstr ""
 
-#: gui/ai-gui-composer.c:2239
+#: gui/ai-gui-composer.c:2252
 msgid "The long text was not attached."
 msgstr ""
 
-#: gui/ai-gui-composer.c:2299
+#: gui/ai-gui-composer.c:2312
 msgid "Attach files"
 msgstr ""
 
-#: gui/ai-gui-composer.c:2626 gui/ai-gui-composer.c:3093
-#: gui/ai-gui-composer.c:3128 gui/ai-gui-panel-schedules.c:382
+#: gui/ai-gui-composer.c:2639 gui/ai-gui-composer.c:3106
+#: gui/ai-gui-composer.c:3141 gui/ai-gui-panel-schedules.c:382
 #: gui/ai-gui-panel-threads.c:243
 msgid "Model"
 msgstr ""
 
-#: gui/ai-gui-composer.c:2655
+#: gui/ai-gui-composer.c:2668
 msgid "This provider does not take that effort."
 msgstr ""
 
-#: gui/ai-gui-composer.c:2694
+#: gui/ai-gui-composer.c:2707
 msgid "Your draft is put aside: it comes back with the stash."
 msgstr ""
 
-#: gui/ai-gui-composer.c:2724
+#: gui/ai-gui-composer.c:2737
 msgid "It is next: this turn cannot take it."
 msgstr ""
 
-#: gui/ai-gui-composer.c:3050
+#: gui/ai-gui-composer.c:3063
 msgid "The picture on the clipboard"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3051
+#: gui/ai-gui-composer.c:3064
 msgid "A picture of a window"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3079
+#: gui/ai-gui-composer.c:3092
 msgid "Attach something"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3116
+#: gui/ai-gui-composer.c:3129
 msgid "Provider of the next message"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3140
+#: gui/ai-gui-composer.c:3153
 msgid "Effort"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3164
+#: gui/ai-gui-composer.c:3177
 msgid "Put it in a file only you can read, and name the file instead"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3164
+#: gui/ai-gui-composer.c:3177
 msgid "Secure"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3165
+#: gui/ai-gui-composer.c:3178
 msgid "Redact"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3165
+#: gui/ai-gui-composer.c:3178
 msgid "Take it out of the message"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3166
+#: gui/ai-gui-composer.c:3179
 msgid "Keep as it is"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3166
+#: gui/ai-gui-composer.c:3179
 msgid "Send it with the message"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3174
+#: gui/ai-gui-composer.c:3187
 msgid "A secret in the message"
 msgstr ""
 
-#: gui/ai-gui-composer.c:3253
+#: gui/ai-gui-composer.c:3266
 msgid "Message"
 msgstr ""
 
@@ -4457,7 +4457,7 @@ msgstr ""
 msgid "Put the cursor on a line of the file first"
 msgstr ""
 
-#: gui/ai-gui-panel-model.c:1218 gui/ai-gui-prefs.c:549 gui/main.c:69
+#: gui/ai-gui-panel-model.c:1218 gui/ai-gui-prefs.c:549 gui/main.c:70
 msgid "System prompt"
 msgstr ""
 
@@ -5439,6 +5439,11 @@ msgstr ""
 
 #: gui/ai-gui-panel-usage.c:223
 msgid "All accounts on this machine"
+msgstr ""
+
+#: gui/ai-gui-panel-usage.c:235
+#, c-format
+msgid "%s · %s · %u accounts"
 msgstr ""
 
 #: gui/ai-gui-panel-usage.c:296
@@ -7466,139 +7471,139 @@ msgstr ""
 msgid "Another ai-glib front-end already owns that session."
 msgstr ""
 
-#: gui/main.c:62
+#: gui/main.c:63
 msgid ""
 "Provider: claude, openai, gemini, grok, ollama, claude-code, claude-tmux, "
 "opencode, grok-build, antigravity, cursor, codex-cli (omitted: saved ai-gui "
 "defaults)"
 msgstr ""
 
-#: gui/main.c:64 gui/main.c:103 gui/main.c:107
+#: gui/main.c:65 gui/main.c:104 gui/main.c:108
 msgid "NAME"
 msgstr ""
 
-#: gui/main.c:66
+#: gui/main.c:67
 msgid "Model id (omitted: the saved ai-gui model, else the native default)"
 msgstr ""
 
-#: gui/main.c:67
+#: gui/main.c:68
 msgid "MODEL"
 msgstr ""
 
-#: gui/main.c:69
+#: gui/main.c:70
 msgid "TEXT"
 msgstr ""
 
-#: gui/main.c:71
+#: gui/main.c:72
 msgid "LEVEL"
 msgstr ""
 
-#: gui/main.c:71
+#: gui/main.c:72
 msgid "Reasoning effort: low, medium, high, xhigh, max"
 msgstr ""
 
-#: gui/main.c:73
+#: gui/main.c:74
 msgid "DIR"
 msgstr ""
 
-#: gui/main.c:73
+#: gui/main.c:74
 msgid "Working directory for mentions and tools (default: this one)"
 msgstr ""
 
-#: gui/main.c:75
+#: gui/main.c:76
 msgid "Maximum tokens per response (default 4096)"
 msgstr ""
 
-#: gui/main.c:75
+#: gui/main.c:76
 msgid "N"
 msgstr ""
 
-#: gui/main.c:77
+#: gui/main.c:78
 msgid "Wait for each whole turn instead of streaming it"
 msgstr ""
 
-#: gui/main.c:79
+#: gui/main.c:80
 msgid "Continue the provider's most recent session"
 msgstr ""
 
-#: gui/main.c:81
+#: gui/main.c:82
 msgid "Let a wrapped CLI run its tools without asking"
 msgstr ""
 
-#: gui/main.c:83
+#: gui/main.c:84
 msgid "Run tools in this process (HTTP providers only)"
 msgstr ""
 
-#: gui/main.c:85
+#: gui/main.c:86
 msgid "Approve every local tool call without asking"
 msgstr ""
 
-#: gui/main.c:87
+#: gui/main.c:88
 msgid "PROP=VALUE"
 msgstr ""
 
-#: gui/main.c:87
+#: gui/main.c:88
 msgid "Set a provider property (repeatable)"
 msgstr ""
 
-#: gui/main.c:89
+#: gui/main.c:90
 msgid "Send input verbatim: no @ mentions, no / commands"
 msgstr ""
 
-#: gui/main.c:91
+#: gui/main.c:92
 msgid "Do not let the model start background agents"
 msgstr ""
 
-#: gui/main.c:93
+#: gui/main.c:94
 msgid "Open the project dashboard instead of a conversation"
 msgstr ""
 
-#: gui/main.c:95
+#: gui/main.c:96
 msgid "Open a conversation even when the saved preference says otherwise"
 msgstr ""
 
-#: gui/main.c:98
+#: gui/main.c:99
 msgid ""
 "What new conversations may do without asking: plan, supervised, accept-"
 "edits, auto, full-access"
 msgstr ""
 
-#: gui/main.c:99
+#: gui/main.c:100
 msgid "MODE"
 msgstr ""
 
-#: gui/main.c:101
+#: gui/main.c:102
 msgid "Attach a file to the first message (repeatable)"
 msgstr ""
 
-#: gui/main.c:101
+#: gui/main.c:102
 msgid "FILE"
 msgstr ""
 
-#: gui/main.c:103
+#: gui/main.c:104
 msgid "Colour theme (overrides AI_GUI_THEME and NO_COLOR)"
 msgstr ""
 
-#: gui/main.c:105
+#: gui/main.c:106
 msgid "List colour themes and exit"
 msgstr ""
 
-#: gui/main.c:107
+#: gui/main.c:108
 msgid "Light or dark: system, light, dark"
 msgstr ""
 
-#: gui/main.c:109
+#: gui/main.c:110
 msgid "Print the version and exit"
 msgstr ""
 
-#: gui/main.c:111
+#: gui/main.c:112
 msgid "Print licensing information and exit"
 msgstr ""
 
-#: gui/main.c:113
+#: gui/main.c:114
 msgid "[ai-glib://new?prompt=... | DIRECTORY]"
 msgstr ""
 
-#: gui/main.c:398
+#: gui/main.c:399
 msgid "- a desktop front-end for ai-glib"
 msgstr ""
