@@ -38,6 +38,20 @@ typedef gboolean (*AiToolExecutorTurnFunc)(AiToolExecutor *self,
                                            AiResponse     *response,
                                            gpointer        user_data);
 
+/*
+ * What answers `history_search` and `history_read`: the conversation the
+ * executor belongs to.  Offered while this is set and
+ * %AI_TOOL_FEATURE_HISTORY is on.  @tool_use is either of them; an error
+ * goes back to the model.
+ */
+typedef gchar *(*AiToolExecutorHistoryFunc)(AiToolUse  *tool_use,
+                                            gpointer    user_data,
+                                            GError    **error);
+
+void ai_tool_executor_set_history_func(AiToolExecutor            *self,
+                                       AiToolExecutorHistoryFunc  func,
+                                       gpointer                   user_data);
+
 void ai_tool_executor_set_turn_func(AiToolExecutor         *self,
                                     AiToolExecutorTurnFunc  func,
                                     gpointer                user_data);

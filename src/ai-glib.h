@@ -79,6 +79,7 @@
 #include "view/ai-transcript.h"
 #include "view/ai-turn-index.h"
 #include "view/ai-quote.h"
+#include "view/ai-context-meter.h"
 #include "view/ai-conversation.h"
 #include "view/ai-prompt-queue.h"
 
@@ -170,6 +171,7 @@
 #include "harness/ai-mention.h"
 #include "harness/ai-command.h"
 #include "harness/ai-completion.h"
+#include "harness/ai-limit-recovery.h"
 #include "harness/ai-loop.h"
 #include "harness/ai-loop-runner.h"
 #include "keys/ai-action-table.h"

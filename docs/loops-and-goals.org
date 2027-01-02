@@ -181,6 +181,17 @@ Stopping a scheduled turn (Ctrl+C, the stop button) is an instruction,
 not a failure: a goal is paused, its turn uncounted, until it is resumed;
 a self-paced loop waits as if it had not named a delay.
 
+* When the account's usage limit is reached
+
+A turn that fails with =AI_ERROR_SESSION_LIMIT= did no work. It is not one of a goal's turns and not one of its failures, and every loop and goal of the session waits until the limit resets, plus a minute for a clock that is ahead. Then the one it stopped runs first. The status says =usage limit, goes on in 2h 5m=.
+
+- What a goal waited is added to its time bound.
+- When the message does not say when it resets, they are paused with that reason, a goal's time bound still counts, and =/loop resume all= or =/goal resume all= goes on.
+- "Run now" waits as well: it would meet the same limit.
+- It is in the schedule's file, so a restart or another program keeps it.
+
+An embedder passes the turn's error to =ai_loop_runner_turn_failed()=. =ai_loop_runner_turn_finished()= with the error's message does the same for a provider's usage limit, whose message carries a notice for it. =ai_loop_schedule_get_hold()= says whether and until when. A rate limit is a failure like any other. See [[file:context.org][The context window]] for the conversation's own turn.
+
 * Where they live
 
 One file per session, under

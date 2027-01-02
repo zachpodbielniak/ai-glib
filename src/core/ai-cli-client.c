@@ -1501,6 +1501,14 @@ ai_cli_response_add_usage(
                        ai_usage_get_cache_read_tokens(usage)),
         cli_add_tokens(ai_usage_get_cache_write_tokens(before),
                        ai_usage_get_cache_write_tokens(usage)));
+    /* What the context holds is the later one's to say, not a sum. */
+    ai_usage_set_context(total,
+        ai_usage_get_context_tokens(usage) >= 0
+            ? ai_usage_get_context_tokens(usage)
+            : ai_usage_get_context_tokens(before),
+        ai_usage_get_context_window(usage) > 0
+            ? ai_usage_get_context_window(usage)
+            : ai_usage_get_context_window(before));
     ai_response_set_usage(response, total);
 }
 
@@ -7155,6 +7163,31 @@ ai_cli_stream_release_process(void)
         stream_run_release_process(run);
 }
 
+/*
+ * cli_line_show_nuls:
+ *
+ * JSON can say NUL ("\\u0000") in the middle of a string, and every string
+ * here ends at the first one: a person would be asked about the part in
+ * front of it and the CLI would run all of it.  So the escape becomes the
+ * one of U+2400, the picture of a NUL, which is as long.
+ */
+static void
+cli_line_show_nuls(gchar *line)
+{
+    gchar *p = line;
+
+    while ((p = strchr(p, '\\')) != NULL)
+    {
+        if (strncmp(p, "\\u0000", 6) == 0)
+        {
+            p[2] = '2';
+            p[3] = '4';
+        }
+        /* The escaped character is passed over, a backslash included. */
+        p += p[1] != '\0' ? 2 : 1;
+    }
+}
+
 static void
 on_stream_line_read(
     GObject      *source,
@@ -7217,6 +7250,8 @@ on_stream_line_read(
     parse = klass->parse_stream_events != NULL
         ? klass->parse_stream_events
         : ai_cli_client_real_parse_stream_events;
+
+    cli_line_show_nuls(line);
 
     /* A steerable parser finds its run's channel through this. */
     ai_cli_steer_set_current(run->steer);

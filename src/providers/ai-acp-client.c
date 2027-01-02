@@ -239,6 +239,8 @@ typedef struct
 	guint              unkeyed;     /* counter for tool calls without an id */
 	gint64             input_tokens;
 	gint64             output_tokens;
+	gint64             context_used;     /* -1: not said */
+	gint64             context_size;     /* -1: not said */
 	gboolean           have_usage;
 	gint64             session_cost_micros; /* the session's running total; -1 while unknown */
 
@@ -313,6 +315,8 @@ acp_run_new(void)
 	run->text = g_string_new(NULL);
 	run->tools = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_tool_free);
 	run->session_cost_micros = -1;
+	run->context_used = -1;
+	run->context_size = -1;
 	run->version = AI_ACP_PROTOCOL_VERSION;
 	run->setting_id = ACP_RPC_SETTING - 1;
 	run->messages = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, acp_string_free);
@@ -2211,6 +2215,11 @@ acp_session_update(AiAcpClient *self, AcpRun *run, JsonObject *params, AiRespons
 		 */
 		JsonObject *cost = ai_json_get_object(update, "cost");
 
+		/* "Tokens currently in context" and the window's size:
+		 * https://agentclientprotocol.com/protocol/v1/schema (UsageUpdate) */
+		run->context_used = ai_json_get_int(update, "used", -1);
+		run->context_size = ai_json_get_int(update, "size", -1);
+
 		if (cost != NULL && g_strcmp0(ai_json_get_string(cost, "currency", NULL), "USD") == 0)
 		{
 			gdouble amount = ai_json_get_double(cost, "amount", 0.0);
@@ -2288,11 +2297,12 @@ acp_turn_over(AcpRun *run, JsonObject *failure, const gchar *reason,
 	run->prompt_done = TRUE;
 	acp_flush_text(run, response);
 
-	if (run->have_usage)
+	if (run->have_usage || run->context_used >= 0)
 	{
 		g_autoptr(AiUsage) counted = ai_usage_new((gint)CLAMP(run->input_tokens, 0, G_MAXINT),
 		                                          (gint)CLAMP(run->output_tokens, 0, G_MAXINT));
 
+		ai_usage_set_context(counted, run->context_used, run->context_size);
 		ai_response_set_usage(response, counted);
 		/* -1: the agent states the session's total, never the turn's. */
 		g_ptr_array_add(events, ai_event_new_usage(counted, -1));
@@ -3125,24 +3135,62 @@ acp_call_command(JsonObject *state)
 	return g_string_free(out, FALSE);
 }
 
+/*
+ * acp_call_hidden_input:
+ *
+ * What a call is given, when that is more than its command says: a
+ * program's "args", another directory, an environment; or all of it, for a
+ * call that is no command.  The command alone would be read, allowed and
+ * remembered as the whole of it.
+ *
+ * Returns: (transfer full) (nullable): the input as JSON
+ */
+static gchar *
+acp_call_hidden_input(JsonObject *state)
+{
+	/* Words about the command, and how long it may take. */
+	static const gchar * const known[] = {
+		"command", "cmd", "description", "timeout", "timeout_ms", "timeoutMs", NULL
+	};
+	JsonNode *input = ai_json_get_node(state, "rawInput");
+	JsonObject *raw = ai_json_get_object(state, "rawInput");
+	g_autoptr(GList) names = raw != NULL ? json_object_get_members(raw) : NULL;
+	GList *l;
+
+	if (input == NULL)
+		return NULL;
+	for (l = names; l != NULL; l = l->next)
+		if (!g_strv_contains(known, l->data) && ai_json_get_node(raw, l->data) != NULL)
+			return json_to_string(input, TRUE);
+	/* Both spellings: only one of them is shown as the command. */
+	if (raw == NULL || (ai_json_get_node(raw, "command") != NULL) ==
+	                   (ai_json_get_node(raw, "cmd") != NULL))
+		return json_to_string(input, TRUE);
+	return NULL;
+}
+
+/* Adds @path to the list unless it is there. */
+static void
+acp_add_path(GString *paths, GHashTable *seen, const gchar *path)
+{
+	if (path != NULL && g_hash_table_add(seen, g_strdup(path)))
+		g_string_append_printf(paths, "%s%s", paths->len > 0 ? "\n" : "", path);
+}
+
 /* The files a call names, one a line, and what it would change in them. */
 static void
 acp_call_files(AiInteraction *interaction, JsonObject *state)
 {
 	JsonArray *locations = ai_json_get_array(state, "locations");
 	JsonArray *content = ai_json_get_array(state, "content");
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_autoptr(GString) paths = g_string_new(NULL);
 	g_autoptr(GString) diff = g_string_new(NULL);
 	guint i;
 
 	for (i = 0; locations != NULL && i < json_array_get_length(locations); i++)
-	{
-		const gchar *path = ai_json_get_string(ai_json_array_get_object(locations, i),
-		                                       "path", NULL);
-
-		if (path != NULL)
-			g_string_append_printf(paths, "%s%s", paths->len > 0 ? "\n" : "", path);
-	}
+		acp_add_path(paths, seen, ai_json_get_string(
+			ai_json_array_get_object(locations, i), "path", NULL));
 	for (i = 0; content != NULL && i < json_array_get_length(content); i++)
 	{
 		JsonObject *item = ai_json_array_get_object(content, i);
@@ -3153,6 +3201,8 @@ acp_call_files(AiInteraction *interaction, JsonObject *state)
 
 		if (g_strcmp0(ai_json_get_string(item, "type", NULL), "diff") != 0)
 			continue;
+		/* Where it writes is a place it names, whatever it listed. */
+		acp_add_path(paths, seen, path);
 		g_string_append_printf(diff, "--- %s\n", path);
 		if (patch != NULL)
 		{
@@ -3230,9 +3280,11 @@ acp_ask_permission(AcpRun *run, JsonObject *params)
 	g_autoptr(JsonNode) state = NULL;
 	g_autofree gchar *name = NULL;
 	g_autofree gchar *command = NULL;
+	g_autofree gchar *hidden = NULL;
 	AiInteraction *interaction;
 	const gchar *kind;
 	const gchar *title;
+	gboolean bare_command = FALSE;
 	gboolean plan;
 	gboolean file;
 
@@ -3272,6 +3324,7 @@ acp_ask_permission(AcpRun *run, JsonObject *params)
 	{
 		command = g_strdup(ai_json_get_string(subject, "command", NULL));
 		name = g_strdup("acp_execute");
+		bare_command = TRUE;
 	}
 	else
 	{
@@ -3286,6 +3339,9 @@ acp_ask_permission(AcpRun *run, JsonObject *params)
 		g_autoptr(AiPlan) made = ai_plan_new(call_id, text, TRUE);
 
 		ai_interaction_set_plan_internal(interaction, made);
+		/* A yes leaves it in another mode than it was started in: the
+		 * next turn starts a process, and sets the mode it was told. */
+		ai_cli_stream_release_process();
 		return interaction;
 	}
 	acp_call_files(interaction, merged.state);
@@ -3297,6 +3353,18 @@ acp_ask_permission(AcpRun *run, JsonObject *params)
 	file = g_str_equal(kind, "read") || g_str_equal(kind, "edit") || g_str_equal(kind, "delete");
 	if (command == NULL && !file)
 		ai_interaction_set_unrepeatable_internal(interaction);
+	hidden = bare_command ? NULL : acp_call_hidden_input(merged.state);
+	/* A change that is shown as a diff has been shown. */
+	if (hidden != NULL && (command != NULL || ai_interaction_get_diff(interaction) == NULL))
+	{
+		const gchar *about = ai_json_get_string(params, "description", NULL);
+		g_autofree gchar *whole = g_strconcat(about != NULL ? about : "",
+			about != NULL ? "\n\n" : "", "What it is given:\n", hidden, NULL);
+
+		ai_interaction_set_text_internal(interaction, AI_INTERACTION_TEXT_DETAIL, whole);
+		if (!file || command != NULL)
+			ai_interaction_set_unrepeatable_internal(interaction);
+	}
 	return interaction;
 }
 

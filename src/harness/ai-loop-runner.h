@@ -74,6 +74,13 @@ ai_loop_runner_turn_finished(
 );
 
 void
+ai_loop_runner_turn_failed(
+	AiLoopRunner *self,
+	const GError *turn_error,
+	gint64        now_us
+);
+
+void
 ai_loop_runner_turn_cancelled(AiLoopRunner *self, gint64 now_us);
 
 gchar *

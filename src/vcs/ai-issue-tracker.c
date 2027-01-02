@@ -411,6 +411,11 @@ check_status(const gchar *service, guint status, GError **error)
 		code = G_IO_ERROR_NOT_FOUND;
 		reason = "not found, or not visible to this account";
 	}
+	else if (status == 410)
+	{
+		code = G_IO_ERROR_NOT_SUPPORTED;
+		reason = "the service has withdrawn this";
+	}
 	else if (status == 429)
 	{
 		code = G_IO_ERROR_BUSY;

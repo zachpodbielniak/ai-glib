@@ -48,6 +48,7 @@ struct _AiWorktree
 	gchar    *git_dir;
 	gchar    *base;          /* commit it was made at */
 	gchar    *base_name;     /* what that was called */
+	gchar    *own_branch;    /* the one that was made with it */
 	gchar    *session;
 	gchar    *taken;         /* "<state> <head>" when its work is out */
 	gint64    created;
@@ -73,6 +74,7 @@ ai_worktree_finalize(GObject *object)
 	g_free(self->git_dir);
 	g_free(self->base);
 	g_free(self->base_name);
+	g_free(self->own_branch);
 	g_free(self->session);
 	g_free(self->taken);
 	g_free(self->warning);
@@ -274,6 +276,7 @@ struct _AiWorktreeCheck
 	GObject      parent_instance;
 	AiWorktree  *worktree;
 	gchar       *reason;
+	gchar       *unsaved;      /* what not even force may remove */
 	gboolean     can_remove;
 	gboolean     has_changes;
 	gboolean     taken;
@@ -292,6 +295,7 @@ ai_worktree_check_finalize(GObject *object)
 	AiWorktreeCheck *self = AI_WORKTREE_CHECK(object);
 
 	g_clear_object(&self->worktree);
+	g_free(self->unsaved);
 	g_free(self->reason);
 	G_OBJECT_CLASS(ai_worktree_check_parent_class)->finalize(object);
 }
@@ -771,6 +775,7 @@ record_read(AiWorktree *worktree)
 	if (!ai_vcs_oid_is_valid(worktree->base))
 		g_clear_pointer(&worktree->base, g_free);
 	worktree->base_name = ai_vcs_unescape_path(ai_json_get_string(object, "base-name", NULL));
+	worktree->own_branch = ai_vcs_unescape_path(ai_json_get_string(object, "branch", NULL));
 	worktree->taken = g_strdup(ai_json_get_string(object, "taken", NULL));
 	worktree->created = ai_json_get_int(object, "created", 0);
 	worktree->last_used = MAX(worktree->last_used, ai_json_get_int(object, "used", 0));
@@ -807,6 +812,13 @@ record_write(AiWorktree *worktree, GError **error)
 		g_autofree gchar *name = ai_vcs_escape_path(worktree->base_name);
 
 		json_builder_set_member_name(builder, "base-name");
+		json_builder_add_string_value(builder, name);
+	}
+	if (worktree->own_branch != NULL)
+	{
+		g_autofree gchar *name = ai_vcs_escape_path(worktree->own_branch);
+
+		json_builder_set_member_name(builder, "branch");
 		json_builder_add_string_value(builder, name);
 	}
 	if (worktree->taken != NULL)
@@ -1039,13 +1051,16 @@ set_sparse(const gchar *path, gchar **patterns, GCancellable *cancellable, GErro
 	return ai_vcs_git(&run, checkout, cancellable, &out, error);
 }
 
-/* Undoes a creation that failed half way: only what it had made itself. */
+/* Undoes a creation that failed half way. The directory and the branch must
+ * be ones that create() made itself, and not found. */
 static void
 abandon(const gchar *directory, const gchar *path, const gchar *branch, const gchar *commit)
 {
 	g_autofree gchar *ref = g_strconcat("refs/heads/", branch, NULL);
 
 	ai_vcs_git_ok(directory, NULL, "worktree", "remove", "--force", "--force", path, NULL);
+	/* Git never got as far as calling it a worktree. */
+	g_rmdir(path);
 	ai_vcs_git_ok(directory, NULL, "update-ref", "-d", ref, commit, NULL);
 }
 
@@ -1109,29 +1124,37 @@ create(AiWorktrees *self, AiWorktreeOptions *options, GCancellable *cancellable,
 
 		path = g_build_filename(root, leaf, NULL);
 	}
-	/* git would fill an empty directory that is already there; one that is
-	 * not ours is not touched at all. */
-	if (g_file_test(path, G_FILE_TEST_EXISTS) || g_file_test(path, G_FILE_TEST_IS_SYMLINK))
-	{
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS, "%s already exists", path);
-		return NULL;
-	}
 	parent = g_path_get_dirname(path);
 	if (g_mkdir_with_parents(parent, 0700) != 0)
 	{
 		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno), "Cannot create %s: %s", parent, g_strerror(errno));
 		return NULL;
 	}
+	/* The directory and the branch are made here, each in a step that fails
+	 * when it is there already. Then both are known to be ours, and undoing
+	 * a failure cannot take away what another process made meanwhile. */
+	if (g_mkdir(path, 0777) != 0)
+	{
+		gint saved = errno;
+
+		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved), saved == EEXIST ? "%s already exists" :
+		            "Cannot create %s", path);
+		return NULL;
+	}
+	if (!ai_vcs_git_ok(self->directory, cancellable, "update-ref", ref, commit, "", NULL))
+	{
+		g_rmdir(path);
+		if (!g_cancellable_set_error_if_cancelled(cancellable, error))
+			g_set_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS, "The branch %s cannot be made; it may exist by now", branch);
+		return NULL;
+	}
 
 	g_ptr_array_add(argv, (gpointer)"worktree");
 	g_ptr_array_add(argv, (gpointer)"add");
-	g_ptr_array_add(argv, (gpointer)"--no-track");
 	if (sparse)
 		g_ptr_array_add(argv, (gpointer)"--no-checkout");
-	g_ptr_array_add(argv, (gpointer)"-b");
-	g_ptr_array_add(argv, branch);
 	g_ptr_array_add(argv, path);
-	g_ptr_array_add(argv, commit);
+	g_ptr_array_add(argv, branch);
 	g_ptr_array_add(argv, NULL);
 	run.cwd = self->directory;
 	run.timeout_ms = AI_VCS_NETWORK_TIMEOUT_MS; /* a large checkout */
@@ -1145,6 +1168,7 @@ create(AiWorktrees *self, AiWorktreeOptions *options, GCancellable *cancellable,
 	made = g_object_new(AI_TYPE_WORKTREE, NULL);
 	made->path = g_strdup(path);
 	made->branch = g_strdup(branch);
+	made->own_branch = g_strdup(branch);
 	made->head = g_strdup(commit);
 	made->base = g_strdup(commit);
 	made->base_name = options->base != NULL ? g_strdup(options->base) :
@@ -1215,13 +1239,22 @@ add_reason(AiWorktreeCheck *check, const gchar *format, ...)
 	check->can_remove = FALSE;
 }
 
+/* Why not even force removes it: this cannot be saved first. */
+static void
+add_unsaved(AiWorktreeCheck *check, const gchar *text)
+{
+	add_reason(check, "%s", text);
+	if (check->unsaved == NULL)
+		check->unsaved = g_strdup(text);
+}
+
 /*
- * Commits of @path's HEAD that nothing else would keep: on no remote, no
+ * Commits of @tip that nothing else would keep: on no remote, no tag, no
  * other local branch, and not there before the worktree was. -1 when that
  * could not be found out.
  */
 static gint
-count_unpushed(const gchar *path, const gchar *branch, const gchar *base, GCancellable *cancellable)
+count_unpushed(const gchar *path, const gchar *tip, const gchar *branch, const gchar *base, GCancellable *cancellable)
 {
 	g_autofree gchar *exclude = g_strdup_printf("--exclude=%s", branch != NULL ? branch : "");
 	g_autoptr(GPtrArray) argv = g_ptr_array_new();
@@ -1231,9 +1264,10 @@ count_unpushed(const gchar *path, const gchar *branch, const gchar *base, GCance
 
 	g_ptr_array_add(argv, (gpointer)"rev-list");
 	g_ptr_array_add(argv, (gpointer)"--count");
-	g_ptr_array_add(argv, (gpointer)"HEAD");
+	g_ptr_array_add(argv, (gpointer)tip);
 	g_ptr_array_add(argv, (gpointer)"--not");
 	g_ptr_array_add(argv, (gpointer)"--remotes");
+	g_ptr_array_add(argv, (gpointer)"--tags");
 	if (branch != NULL)
 		g_ptr_array_add(argv, exclude);
 	g_ptr_array_add(argv, (gpointer)"--branches");
@@ -1286,7 +1320,7 @@ is_merged_into(const gchar *path, const gchar *base, GCancellable *cancellable)
  * deleted with it: its commits need a remote of their own.
  */
 static void
-check_submodules(AiWorktreeCheck *check, const gchar *path, GCancellable *cancellable)
+check_submodules(AiWorktreeCheck *check, const gchar *path, gboolean top, GCancellable *cancellable)
 {
 	const gchar *args[] = { "ls-files", "-s", "-v", "-z", NULL };
 	g_autoptr(GPtrArray) lines = NULL;
@@ -1306,6 +1340,7 @@ check_submodules(AiWorktreeCheck *check, const gchar *path, GCancellable *cancel
 	{
 		const gchar *line = g_ptr_array_index(lines, i);
 		const gchar *tab = strchr(line, '\t');
+		g_autofree gchar *text = NULL;
 		g_autofree gchar *module = NULL;
 		g_autofree gchar *dot = NULL;
 		g_autofree gchar *count = NULL;
@@ -1314,16 +1349,24 @@ check_submodules(AiWorktreeCheck *check, const gchar *path, GCancellable *cancel
 
 		if (tab == NULL || tab - line < 10)
 			continue;
+		module = g_build_filename(path, tab + 1, NULL);
 		/* Somebody told git not to look at this file, so git said nothing
-		 * about it. Whether it changed is not known. */
-		if (!hidden && g_ascii_islower(line[0]))
+		 * about it. Whether it changed is not known. A sparse checkout
+		 * marks the files that are not there, and those are no question. */
+		if (!hidden && (g_ascii_islower(line[0]) || line[0] == 'S') &&
+		    (g_file_test(module, G_FILE_TEST_EXISTS) || g_file_test(module, G_FILE_TEST_IS_SYMLINK)))
 		{
 			hidden = TRUE;
-			add_reason(check, "it has files marked assume-unchanged, whose changes git does not report");
+			if (top)
+			{
+				check->has_changes = TRUE;
+				add_reason(check, "it has files marked assume-unchanged or skip-worktree, whose changes git does not report");
+			}
+			else
+				add_unsaved(check, "a submodule has files marked assume-unchanged or skip-worktree");
 		}
 		if (!g_str_has_prefix(line + 2, "160000 "))
 			continue;
-		module = g_build_filename(path, tab + 1, NULL);
 		dot = g_build_filename(module, ".git", NULL);
 		if (!g_file_test(dot, G_FILE_TEST_EXISTS))
 			continue;
@@ -1335,16 +1378,57 @@ check_submodules(AiWorktreeCheck *check, const gchar *path, GCancellable *cancel
 		if (status == NULL || *status != '\0')
 		{
 			check->has_changes = TRUE;
-			add_reason(check, "the submodule %s has uncommitted changes", shown);
+			text = g_strdup_printf("the submodule %s has uncommitted changes", shown);
+			add_unsaved(check, text);
 		}
 		if (count == NULL || !g_str_equal(count, "0"))
-			add_reason(check, "the submodule %s has commits that were not pushed", shown);
-		check_submodules(check, module, cancellable);
+		{
+			g_free(text);
+			text = g_strdup_printf("the submodule %s has commits that were not pushed", shown);
+			add_unsaved(check, text);
+		}
+		check_submodules(check, module, FALSE, cancellable);
 	}
 }
 
+/*
+ * Ignored files are mostly made by programs and can be made again. These
+ * names are of files that people write: settings of this machine and keys.
+ */
+static gboolean
+is_written_by_hand(const gchar *name)
+{
+	static const gchar *const patterns[] = {
+		".env", ".env.*", "*.env", ".envrc", "*.local", "*.local.*", "*.pem", "*.key", "*.p12", "*.pfx",
+	};
+	gsize i;
+
+	for (i = 0; i < G_N_ELEMENTS(patterns); i++)
+		if (g_pattern_match_simple(patterns[i], name))
+			return TRUE;
+	return FALSE;
+}
+
+/* Whether the main worktree has the same file at the same place. */
+static gboolean
+is_copy_of_main(const gchar *main_path, const gchar *path, const gchar *name)
+{
+	g_autofree gchar *own = g_build_filename(path, name, NULL);
+	g_autofree gchar *other = main_path != NULL ? g_build_filename(main_path, name, NULL) : NULL;
+	g_autofree gchar *own_hash = NULL;
+	g_autofree gchar *other_hash = NULL;
+	struct stat st;
+
+	/* A link holds nothing itself. */
+	if (g_file_test(own, G_FILE_TEST_IS_SYMLINK))
+		return TRUE;
+	own_hash = ai_vcs_hash_at(AT_FDCWD, own, TRUE, &st);
+	other_hash = other != NULL ? ai_vcs_hash_at(AT_FDCWD, other, TRUE, &st) : NULL;
+	return own_hash != NULL && g_strcmp0(own_hash, other_hash) == 0;
+}
+
 static void
-check_ignored(AiWorktreeCheck *check, const gchar *path, GCancellable *cancellable)
+check_ignored(AiWorktreeCheck *check, const gchar *main_path, const gchar *path, GCancellable *cancellable)
 {
 	const gchar *args[] = { "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory", NULL };
 	g_autoptr(GPtrArray) items = NULL;
@@ -1368,7 +1452,19 @@ check_ignored(AiWorktreeCheck *check, const gchar *path, GCancellable *cancellab
 		{
 			g_autofree gchar *shown = ai_vcs_display_path(g_ptr_array_index(items, i));
 
-			add_reason(check, "%s is a repository of its own", shown);
+			g_autofree gchar *text = g_strdup_printf("%s is a repository of its own", shown);
+
+			add_unsaved(check, text);
+		}
+		else if (!g_str_has_suffix(g_ptr_array_index(items, i), "/"))
+		{
+			g_autofree gchar *leaf = g_path_get_basename(g_ptr_array_index(items, i));
+			g_autofree gchar *shown = NULL;
+
+			if (!is_written_by_hand(leaf) || is_copy_of_main(main_path, path, g_ptr_array_index(items, i)))
+				continue;
+			shown = ai_vcs_display_path(g_ptr_array_index(items, i));
+			add_reason(check, "%s is ignored and is nowhere else", shown);
 		}
 	}
 }
@@ -1425,7 +1521,8 @@ is_taken(AiWorktree *worktree, GCancellable *cancellable)
 }
 
 static AiWorktreeCheck *
-check_worktree(AiWorktrees *self, AiWorktree *worktree, GCancellable *cancellable, GError **error)
+check_worktree(AiWorktrees *self, AiWorktree *worktree, const gchar *main_path, GCancellable *cancellable,
+               GError **error)
 {
 	g_autoptr(AiWorktreeCheck) check = g_object_new(AI_TYPE_WORKTREE_CHECK, NULL);
 	g_autoptr(GPtrArray) sessions = NULL;
@@ -1451,9 +1548,13 @@ check_worktree(AiWorktrees *self, AiWorktree *worktree, GCancellable *cancellabl
 	}
 	if (worktree->locked)
 		add_reason(check, "it is locked");
-	if (contains_path(worktree->path, here))
+	/* Git would empty what the link points to and then fail. */
+	if (g_file_test(worktree->path, G_FILE_TEST_IS_SYMLINK))
+		add_unsaved(check, "its path is a symlink by now");
+	repo = ai_vcs_repo_open(worktree->path, cancellable, NULL);
+	if (contains_path(repo != NULL ? repo->root : worktree->path, here))
 		add_reason(check, "this program runs in it");
-	sessions = ai_vcs_live_sessions(self->registry, worktree->path, NULL);
+	sessions = ai_vcs_live_sessions(self->registry, repo != NULL ? repo->root : worktree->path, NULL);
 	if (sessions->len > 0)
 		add_reason(check, "a session is working in it");
 
@@ -1467,11 +1568,12 @@ check_worktree(AiWorktrees *self, AiWorktree *worktree, GCancellable *cancellabl
 			add_reason(check, status != NULL ? "it has uncommitted changes" : "its changes could not be listed");
 	}
 	check_operations(check, worktree->git_dir);
-	check_ignored(check, worktree->path, cancellable);
-	check_submodules(check, worktree->path, cancellable);
+	check_ignored(check, main_path, worktree->path, cancellable);
+	check_submodules(check, worktree->path, TRUE, cancellable);
 
-	unpushed = worktree->head != NULL ? count_unpushed(worktree->path, worktree->branch, worktree->base, cancellable) : 0;
-	repo = ai_vcs_repo_open(worktree->path, cancellable, NULL);
+	/* Without a branch nothing is left that holds even what it started from. */
+	unpushed = worktree->head != NULL ? count_unpushed(worktree->path, "HEAD", worktree->branch,
+	                                                   worktree->branch != NULL ? worktree->base : NULL, cancellable) : 0;
 	base = repo != NULL ? ai_vcs_default_base(repo, cancellable, NULL) : NULL;
 	if (worktree->head != NULL && g_strcmp0(worktree->head, worktree->base) != 0)
 	{
@@ -1501,6 +1603,15 @@ check_worktree(AiWorktrees *self, AiWorktree *worktree, GCancellable *cancellabl
 	return g_steal_pointer(&check);
 }
 
+/* The repository's own worktree, or NULL when it has none. */
+static const gchar *
+main_path_of(GPtrArray *items)
+{
+	AiWorktree *first = g_ptr_array_index(items, 0);
+
+	return first->bare ? NULL : first->path;
+}
+
 /**
  * ai_worktrees_check:
  * @self: the worktrees
@@ -1523,13 +1634,14 @@ ai_worktrees_check(AiWorktrees *self, const gchar *path, GCancellable *cancellab
 	g_return_val_if_fail(path != NULL, NULL);
 	items = list_worktrees(self, cancellable, error);
 	worktree = items != NULL ? find_worktree(items, path, error) : NULL;
-	return worktree != NULL ? check_worktree(self, worktree, cancellable, error) : NULL;
+	return worktree != NULL ? check_worktree(self, worktree, main_path_of(items), cancellable, error) : NULL;
 }
 
 /* ---- removing -------------------------------------------------------------------- */
 
-/* The branch goes too when it is ours and nothing on it would be lost. The
- * ref is deleted only while it still is at the commit that was checked. */
+/* The branch goes too when it is the one that was made with the worktree and
+ * nothing on it would be lost, nor the commit it started from. The ref is
+ * deleted only while it still is at the commit that was checked. */
 static void
 delete_branch(const gchar *directory, AiWorktreeCheck *check)
 {
@@ -1537,7 +1649,10 @@ delete_branch(const gchar *directory, AiWorktreeCheck *check)
 	g_autofree gchar *ref = NULL;
 	g_autofree gchar *section = NULL;
 
-	if (!worktree->managed || worktree->branch == NULL || worktree->head == NULL || check->unpushed > 0)
+	if (!worktree->managed || worktree->branch == NULL || worktree->head == NULL || check->unpushed > 0 ||
+	    g_strcmp0(worktree->branch, worktree->own_branch) != 0)
+		return;
+	if (worktree->base != NULL && count_unpushed(directory, worktree->base, worktree->branch, NULL, NULL) != 0)
 		return;
 	ref = g_strconcat("refs/heads/", worktree->branch, NULL);
 	section = g_strconcat("branch.", worktree->branch, NULL);
@@ -1554,6 +1669,23 @@ remove_checked(AiWorktreeCheck *check, const gchar *main_path, gboolean force, G
 	g_auto(AiVcsOutput) out = { 0 };
 	AiVcsRun run = { 0 };
 
+	/* What was taken out must still be all there is: git is not asked to
+	 * look again itself below. */
+	if (!force && check->taken && !is_taken(worktree, cancellable))
+	{
+		add_reason(check, "it changed a moment ago");
+		return TRUE;
+	}
+	/* Commits that no branch has, and that nothing would name afterwards. */
+	if (worktree->branch == NULL && check->unpushed > 0)
+	{
+		g_autofree gchar *ref = g_strconcat("refs/ai-glib/kept/", worktree->head, NULL);
+		g_autofree gchar *done = ai_vcs_git_line(main_path, cancellable, error, "update-ref", ref, worktree->head, NULL);
+
+		if (done == NULL)
+			return FALSE;
+		add_reason(check, "its commits are kept as %s", ref);
+	}
 	/* Forced means "I do not need it", which people say too early. What
 	 * was not committed is kept as a checkpoint; no branch with commits of
 	 * its own is deleted either. */
@@ -1562,14 +1694,30 @@ remove_checked(AiWorktreeCheck *check, const gchar *main_path, gboolean force, G
 		g_autofree gchar *leaf = g_path_get_basename(worktree->path);
 		g_autoptr(AiCheckpointStore) store =
 			ai_checkpoint_store_new(worktree->path, worktree->session != NULL ? worktree->session : leaf);
-		g_autoptr(AiCheckpoint) saved = ai_checkpoint_store_capture(store, AI_CHECKPOINT_SAFETY, -1,
-		                                                            "before the worktree was removed",
-		                                                            cancellable, error);
+		g_autoptr(AiCheckpoint) saved = NULL;
+		const gchar *skipped = NULL, *why = NULL;
+		guint i;
 
+		/* The limits are for a copy before every turn. This is the last one. */
+		g_object_set(store, "max-file-size", (gint64)0, "max-untracked-size", (gint64)0, "max-untracked-files", 0, NULL);
+		saved = ai_checkpoint_store_capture(store, AI_CHECKPOINT_SAFETY, -1, "before the worktree was removed",
+		                                    cancellable, error);
 		if (saved == NULL)
 			return FALSE;
-		g_free(check->reason);
-		check->reason = g_strdup_printf("its changes were saved in commit %s", ai_checkpoint_get_commit(saved));
+		for (i = 0; ai_checkpoint_get_skipped(saved, i, &skipped, &why, NULL); i++)
+		{
+			g_autofree gchar *shown = NULL;
+			g_autofree gchar *text = NULL;
+
+			/* A socket or a device has nothing in it to save. */
+			if (g_strcmp0(why, "not a regular file") == 0)
+				continue;
+			shown = ai_vcs_display_path(skipped);
+			text = g_strdup_printf("%s cannot be saved first (%s)", shown, why);
+			add_unsaved(check, text);
+			return TRUE;
+		}
+		add_reason(check, "its changes were saved in commit %s", ai_checkpoint_get_commit(saved));
 	}
 	g_ptr_array_add(argv, (gpointer)"worktree");
 	g_ptr_array_add(argv, (gpointer)"remove");
@@ -1604,8 +1752,10 @@ remove_checked(AiWorktreeCheck *check, const gchar *main_path, gboolean force, G
  * only when ai-glib made it and its commits are elsewhere too.
  *
  * With @force uncommitted files are first saved as a checkpoint, a branch
- * with commits of its own stays, and ignored files are gone. The
- * repository's own worktree is never removed.
+ * with commits of its own stays, and ignored files are gone. Work that
+ * cannot be saved like that keeps it all the same: a repository inside it,
+ * a submodule with changes or commits of its own, a file that cannot be
+ * read. The repository's own worktree is never removed.
  *
  * Blocks.
  *
@@ -1622,10 +1772,10 @@ ai_worktrees_remove(AiWorktrees *self, const gchar *path, gboolean force, GCance
 	g_return_val_if_fail(path != NULL, NULL);
 	items = list_worktrees(self, cancellable, error);
 	worktree = items != NULL ? find_worktree(items, path, error) : NULL;
-	check = worktree != NULL ? check_worktree(self, worktree, cancellable, error) : NULL;
+	check = worktree != NULL ? check_worktree(self, worktree, main_path_of(items), cancellable, error) : NULL;
 	if (check == NULL)
 		return NULL;
-	if ((check->can_remove || (force && !worktree->main && !worktree->missing)) &&
+	if ((check->can_remove || (force && !worktree->main && !worktree->missing && check->unsaved == NULL)) &&
 	    !remove_checked(check, ((AiWorktree *)g_ptr_array_index(items, 0))->path, force, cancellable, error))
 		return NULL;
 	return g_steal_pointer(&check);
@@ -1669,7 +1819,7 @@ ai_worktrees_cleanup(AiWorktrees *self, AiWorktreePolicy policy, gboolean dry_ru
 
 		if (!worktree->managed)
 			continue;
-		check = check_worktree(self, worktree, cancellable, error);
+		check = check_worktree(self, worktree, main_path_of(items), cancellable, error);
 		if (check == NULL)
 			return NULL;
 		checks = g_list_prepend(checks, check);

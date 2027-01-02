@@ -44,6 +44,7 @@
 #include <json-glib/json-glib.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <yaml-glib.h>
 
@@ -571,6 +572,32 @@ hash_text(GChecksum *sum, const gchar *text)
 	g_checksum_update(sum, (const guchar *)text, (gssize)strlen(text) + 1);
 }
 
+/* A file's contents, of any size and through a symlink: what runs is what
+ * is at the end of it. NULL when there is no such file. */
+static gchar *
+hash_file(const gchar *path)
+{
+	g_autoptr(GChecksum) sum = NULL;
+	guchar buffer[65536];
+	struct stat st;
+	gssize n;
+	gint fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0)
+		return NULL;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+	{
+		close(fd);
+		return NULL;
+	}
+	sum = g_checksum_new(G_CHECKSUM_SHA256);
+	while ((n = read(fd, buffer, sizeof buffer)) > 0 || (n < 0 && errno == EINTR))
+		if (n > 0)
+			g_checksum_update(sum, buffer, n);
+	close(fd);
+	return n == 0 ? g_strdup(g_checksum_get_string(sum)) : NULL;
+}
+
 /*
  * What an approval is of. An argument that is a file of the repository,
  * from where the script runs or from the top, counts with its contents:
@@ -601,18 +628,15 @@ script_hash(AiProjectFile *self, AiProjectScript *script)
 		for (k = 0; k < 2; k++)
 		{
 			g_autofree gchar *path = NULL;
-			g_autoptr(GBytes) bytes = NULL;
 			g_autofree gchar *contents = NULL;
 
 			if (bases[k] == NULL || *arg == '\0')
 				continue;
 			path = g_path_is_absolute(arg) ? g_strdup(arg) : g_build_filename(self->root, bases[k], arg, NULL);
 			if (!g_path_is_absolute(arg) || g_str_has_prefix(arg, self->root))
-				bytes = ai_vcs_read_regular(AT_FDCWD, path, 16 * 1024 * 1024, NULL);
-			if (bytes == NULL)
-				continue;
-			contents = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, bytes);
-			hash_text(sum, contents);
+				contents = hash_file(path);
+			if (contents != NULL)
+				hash_text(sum, contents);
 		}
 	}
 	return g_strdup(g_checksum_get_string(sum));

@@ -75,6 +75,12 @@ ai_transcript_find_block(
 void
 ai_transcript_clear(AiTranscript *self);
 
+void
+ai_transcript_truncate(
+    AiTranscript *self,
+    guint         n_blocks
+);
+
 gchar *
 ai_transcript_to_text(
     AiTranscript *self,
