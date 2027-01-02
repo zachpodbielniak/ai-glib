@@ -331,6 +331,18 @@ test_command(Fixture *f, gconstpointer data)
 
 	g_assert_true(g_file_get_contents(out, &text, NULL, NULL));
 	g_assert_cmpstr(text, ==, "[two words][failed][Failed: $(touch evil); x]k \n");
+
+	/* What a model wrote is never an option of the program. */
+	g_assert_cmpint(g_unlink(out), ==, 0);
+	g_clear_pointer(&text, g_free);
+	g_object_set(f->notifier, "include-content", TRUE, NULL);
+	ai_notifier_notify(f->notifier, AI_NOTIFY_KIND_FAILED, "k", "x", "--output=/etc/x", 2000 * SEC);
+
+	while (!g_file_test(out, G_FILE_TEST_EXISTS))
+		turn(10);
+
+	g_assert_true(g_file_get_contents(out, &text, NULL, NULL));
+	g_assert_true(g_str_has_prefix(text, "[two words][failed][Failed: x][ --output=/etc/x]"));
 	g_assert_false(ai_notifier_set_command(f->notifier, "unclosed 'quote", &error));
 	g_assert_nonnull(error);
 }

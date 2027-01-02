@@ -154,6 +154,45 @@ test_carries_on_switch(Fixture *fixture, gconstpointer data)
 	g_assert_nonnull(g_strstr_len(carried, -1, "claude-code"));
 }
 
+/* A small model gets the end of it, and a large one after it the whole. */
+static void
+test_fits_the_window(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiClaudeCodeClient) cli = sandboxed_client(fixture);
+	g_autoptr(AiMockProvider) target = ai_mock_provider_new();
+	g_autoptr(AiConversation) conversation = ai_conversation_new(G_OBJECT(cli));
+	g_autoptr(GString) lines = g_string_new(NULL);
+	AiContextMeter *meter = ai_conversation_get_context_meter(conversation);
+	const gchar *sent;
+	guint i;
+
+	for (i = 0; i < 300; i++)
+		g_string_append_printf(lines, CLAUDE_USER("%u blåbær and a good many words to fill a window"), i);
+	write_transcript(fixture, "s.jsonl", lines->str);
+	g_assert_true(ai_conversation_set_provider(conversation, G_OBJECT(target), NULL));
+
+	for (i = 0; i < 2; i++)
+	{
+		ai_context_meter_set_window(meter, i == 0 ? 4096 : 200000, AI_CONTEXT_SOURCE_HOST);
+		ai_mock_provider_push_text(target, "ok");
+		ai_conversation_send_async(conversation, "go on", NULL, NULL, NULL);
+		while (ai_conversation_get_busy(conversation))
+			g_main_context_iteration(NULL, TRUE);
+		sent = ai_mock_provider_get_last_system_prompt(target);
+		g_assert_true(g_utf8_validate(sent, -1, NULL));
+		g_assert_nonnull(strstr(sent, "299 blåbær"));
+		if (i == 0)
+		{
+			g_assert_cmpuint(strlen(sent), <, 3200);
+			g_assert_nonnull(strstr(sent, "was left out"));
+			/* Cut for that model only. */
+			g_assert_cmpuint(strlen(ai_conversation_get_carried_context(conversation)), >, 10000);
+		}
+		else
+			g_assert_cmpuint(strlen(sent), >, 10000);
+	}
+}
+
 /*
  * The digest reaches the model.  Asserting only on the getter would pass
  * against an implementation that harvested perfectly and then never sent
@@ -600,6 +639,7 @@ main(int argc, char *argv[])
 	g_test_add(path, Fixture, NULL, fixture_set_up, func, fixture_tear_down)
 
 	CASE("/ai-glib/native-context/carries-on-switch", test_carries_on_switch);
+	CASE("/ai-glib/native-context/fits-the-window", test_fits_the_window);
 	CASE("/ai-glib/native-context/reaches-provider",
 	     test_digest_reaches_the_provider);
 	CASE("/ai-glib/native-context/excludes-portable",

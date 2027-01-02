@@ -207,6 +207,8 @@ on_chat_complete(GObject *source, GAsyncResult *result, gpointer user_data)
 
 Until 0.23.1 it was inferred from =input_tokens= dropping between two results (VENTURE #827). That count is a turn's uncached input summed over every model call it made, so it drops whenever a turn makes fewer calls or reads more from the cache than the one before -- most turns -- and libreclaw ran its compaction hook on ordinary ones. Tests =/ai-glib/cli-events/cc/compaction-needs-boundary/{stream,sync}=.
 
+=ai_conversation_compact_async()= sends =/compact= and waits for that signal; see [[file:../context.org][The context window]]. =resume-session-at= makes the next fork end with a given message, and =last-message-id= is the id to keep for it. Both are 0.32.0, and neither has run against a real claude here.
+
 *** Streaming
 Claude Code supports streaming responses:
 

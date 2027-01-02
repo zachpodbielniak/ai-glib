@@ -258,6 +258,47 @@ test_async(VcsFixture *f, gconstpointer data)
 	g_assert_true(g_subprocess_wait_check(child, NULL, NULL));
 }
 
+/* The file that runs is at the end of a link, or larger than any limit. */
+static void
+test_approval_contents(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiProjectFile) file = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *link = g_build_filename(f->repo, "setup.sh", NULL);
+	g_autofree gchar *large = g_build_filename(f->repo, "large.sh", NULL);
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *shown = NULL;
+	gint fd;
+
+	(void)data;
+	vcs_seed(f->repo);
+	vcs_write(f->repo, "scripts/real.sh", "echo approved\n");
+	g_assert_cmpint(symlink("scripts/real.sh", link), ==, 0);
+	vcs_write(f->repo, "large.sh", "echo approved; exit\n");
+	g_assert_cmpint(truncate(large, 17 * 1024 * 1024), ==, 0);
+	vcs_write(f->repo, ".ai-glib.yaml", "version: 1\nscripts:\n  linked: { run: [sh, ./setup.sh] }\n"
+	          "  large: { run: [sh, large.sh] }\n  odd: { run: [\"echo\", \"a\\u2028b\"] }\n");
+	file = load(f->repo);
+	g_assert_true(ai_project_file_approve(file, ai_project_file_find_script(file, "linked"), NULL, NULL));
+	g_assert_true(ai_project_file_approve(file, ai_project_file_find_script(file, "large"), NULL, NULL));
+	first = run_script(file, "linked", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(first, ==, "approved\n");
+
+	vcs_write(f->repo, "scripts/real.sh", "echo something else\n");
+	g_assert_null(run_script(file, "linked", &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+	g_clear_error(&error);
+	fd = open(large, O_WRONLY);
+	g_assert_cmpint(pwrite(fd, "echo different", 14, 0), ==, 14);
+	close(fd);
+	g_assert_null(run_script(file, "large", &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+
+	shown = ai_project_script_dup_command_line(ai_project_file_find_script(file, "odd"));
+	g_assert_null(strstr(shown, "\xe2\x80\xa8"));
+}
+
 #define ADD(path, func) g_test_add("/vcs/project-file/" path, VcsFixture, NULL, vcs_set_up, func, vcs_tear_down)
 
 int
@@ -269,5 +310,6 @@ main(int argc, char **argv)
 	ADD("approval", test_approval);
 	ADD("escape", test_escape);
 	ADD("async", test_async);
+	ADD("approval-contents", test_approval_contents);
 	return g_test_run();
 }

@@ -125,6 +125,14 @@ test_status_and_commit(VcsFixture *f, gconstpointer data)
 	g_assert_cmpuint(g_strv_length((gchar **)ai_forge_status_get_commit_hooks(status)), ==, 1);
 	g_assert_cmpstr(ai_forge_status_get_commit_hooks(status)[0], ==, "pre-commit");
 	g_assert_null(ai_forge_status_get_push_target(status));
+	/* Hooks that the configuration names run as well. */
+	vcs_git(f->repo, "config", "hook.mine.command", "true");
+	vcs_git(f->repo, "config", "hook.mine.event", "commit-msg");
+	vcs_git(f->repo, "config", "--add", "hook.mine.event", "reference-transaction");
+	g_clear_object(&status);
+	status = ai_forge_get_status(forge, NULL, &error);
+	g_assert_cmpuint(g_strv_length((gchar **)ai_forge_status_get_commit_hooks(status)), ==, 3);
+	g_assert_cmpstr(ai_forge_status_get_push_hooks(status)[0], ==, "reference-transaction");
 
 	g_assert_null(ai_forge_commit(forge, " \n", NULL, FALSE, NULL, &error));
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
@@ -406,6 +414,11 @@ test_gitea(VcsFixture *f, gconstpointer data)
 	g_assert_false(ai_forge_comment(forge, 7, "x", NULL, &error));
 	g_assert_nonnull(error);
 	g_assert_null(strstr(error->message, "abc"));
+	g_clear_error(&error);
+	/* Nor is that an empty diff, which would read as "nothing changed". */
+	answer(f, "repos_o_r_pulls_7.diff", "{\"message\":\"not found\"}");
+	g_assert_null(ai_forge_get_request_diff(forge, 7, NULL, &error));
+	g_assert_nonnull(error);
 }
 
 /* What a connector prints may hold a token, so only its kind is told. */
@@ -496,6 +509,166 @@ test_async(VcsFixture *f, gconstpointer data)
 	g_assert_cmpuint(strlen(oid), ==, 40);
 }
 
+static gchar *
+bare_remote(VcsFixture *f, const gchar *name)
+{
+	gchar *path = g_build_filename(f->root, name, NULL);
+
+	vcs_git(f->root, "init", "-q", "--bare", path);
+	vcs_git(f->repo, "remote", "add", name, path);
+	return path;
+}
+
+/* A fork is where git itself would push, and the request says whose it is. */
+static void
+test_fork(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiForge) forge = ai_forge_new(f->repo);
+	g_autoptr(AiForgeStatus) status = NULL;
+	g_autoptr(AiForgeRequest) made = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *origin = bare_remote(f, "origin");
+	g_autofree gchar *mine = bare_remote(f, "mine");
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *refs = NULL;
+	g_autofree gchar *sent = NULL;
+
+	(void)data;
+	vcs_git(f->repo, "config", "remote.pushDefault", "mine");
+	vcs_git(f->repo, "push", "-q", "-u", "origin", "main");
+	vcs_git(f->repo, "switch", "-qc", "topic", "--track", "origin/main");
+	status = ai_forge_get_status(forge, NULL, NULL);
+	g_assert_cmpstr(ai_forge_status_get_push_target(status), ==, "mine topic");
+	first = ai_forge_push(forge, NULL, AI_FORGE_PUSH_NONE, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(first, ==, "mine refs/heads/topic");
+	/* A branch that is named has its own remote, not the current one's. */
+	vcs_git(f->repo, "branch", "other");
+	vcs_git(f->repo, "config", "branch.topic.pushRemote", "origin");
+	second = ai_forge_push(forge, "other", AI_FORGE_PUSH_NONE, NULL, &error);
+	g_assert_cmpstr(second, ==, "mine refs/heads/other");
+	refs = vcs_git_out(origin, "for-each-ref", "--format=%(refname)");
+	g_assert_cmpstr(refs, ==, "refs/heads/main");
+
+	vcs_git(f->repo, "config", "--unset", "branch.topic.pushRemote");
+	vcs_git(f->repo, "remote", "set-url", "origin", "https://github.com/o/r.git");
+	vcs_git(f->repo, "remote", "set-url", "mine", "https://github.com/me/r.git");
+	answer(f, "repos_o_r_pulls", GITHUB_PR);
+	made = ai_forge_create_request(forge, "T", NULL, NULL, "main", FALSE, NULL, &error);
+	g_assert_no_error(error);
+	sent = call(f, 0);
+	g_assert_nonnull(strstr(sent, " repos/o/r/pulls\n"));
+	g_assert_nonnull(strstr(sent, "\"head\":\"me:topic\""));
+}
+
+/* One branch means one branch, also of one repository. */
+static void
+test_push_submodule(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiForge) forge = ai_forge_new(f->repo);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *origin = bare_remote(f, "origin");
+	g_autofree gchar *library = g_build_filename(f->root, "library.git", NULL);
+	g_autofree gchar *sub = g_build_filename(f->repo, "sub", NULL);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	(void)data;
+	vcs_git(f->root, "clone", "-q", "--bare", f->repo, library);
+	vcs_git(f->repo, "submodule", "-q", "add", library, "sub");
+	vcs_git(f->repo, "commit", "-qm", "sub");
+	vcs_git(f->repo, "push", "-q", "origin", "main");
+	vcs_git(f->repo, "config", "push.recurseSubmodules", "on-demand");
+	vcs_git(sub, "commit", "-q", "--allow-empty", "-m", "not for anybody yet");
+	vcs_git(f->repo, "commit", "-qam", "newer sub");
+	before = vcs_git_out(library, "rev-parse", "main");
+	g_assert_null(ai_forge_push(forge, NULL, AI_FORGE_PUSH_NONE, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+	after = vcs_git_out(library, "rev-parse", "main");
+	g_assert_cmpstr(before, ==, after);
+}
+
+/* A lease is no protection once something has fetched in the background. */
+static void
+test_force_unseen(VcsFixture *f, gconstpointer data)
+{
+	g_autoptr(AiForge) forge = ai_forge_new(f->repo);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *origin = bare_remote(f, "origin");
+	g_autofree gchar *other = g_build_filename(f->root, "other", NULL);
+	g_autofree gchar *theirs = NULL;
+	g_autofree gchar *now = NULL;
+
+	(void)data;
+	vcs_git(f->repo, "switch", "-qc", "topic");
+	vcs_git(f->repo, "push", "-q", "origin", "topic");
+	vcs_git(f->root, "clone", "-q", "-b", "topic", origin, other);
+	vcs_git(other, "commit", "-q", "--allow-empty", "-m", "theirs");
+	vcs_git(other, "push", "-q");
+	theirs = vcs_git_out(other, "rev-parse", "HEAD");
+	vcs_git(f->repo, "fetch", "-q");
+	vcs_git(f->repo, "commit", "-q", "--amend", "-m", "mine");
+	g_assert_null(ai_forge_push(forge, NULL, AI_FORGE_PUSH_FORCE_WITH_LEASE, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+	g_clear_error(&error);
+	now = vcs_git_out(origin, "rev-parse", "topic");
+	g_assert_cmpstr(now, ==, theirs);
+
+	/* Nobody here knows what the remote's main branch is called. */
+	vcs_git(f->repo, "switch", "-qc", "develop");
+	vcs_git(f->repo, "push", "-q", "origin", "develop");
+	vcs_git(origin, "symbolic-ref", "HEAD", "refs/heads/develop");
+	g_free(vcs_run(f->repo, NULL, (const gchar *const[]){ "rm", "-f", ".git/refs/remotes/origin/HEAD", NULL }));
+	vcs_git(f->repo, "commit", "-q", "--amend", "-m", "rewritten");
+	g_assert_null(ai_forge_push(forge, NULL, AI_FORGE_PUSH_FORCE_WITH_LEASE, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+}
+
+/* What was staged is somebody's choice, and a conflict somebody's to end. */
+static void
+test_commit_refused(VcsFixture *f, gconstpointer data)
+{
+	static const gchar *const paths[] = { "one.txt", "new.txt", NULL };
+	g_autoptr(AiForge) forge = ai_forge_new(f->repo);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *hook = g_build_filename(f->repo, ".git", "hooks", "pre-commit", NULL);
+	g_autofree gchar *staged = NULL;
+	g_autofree gchar *status = NULL;
+	g_autofree gchar *head = NULL;
+	g_autofree gchar *after = NULL;
+	gint code;
+
+	(void)data;
+	vcs_write(f->repo, "one.txt", "chosen\n");
+	vcs_git(f->repo, "add", "one.txt");
+	vcs_write(f->repo, "one.txt", "chosen\nnot chosen\n");
+	vcs_write(f->repo, "new.txt", "n\n");
+	vcs_write_script(f->repo, ".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n");
+	g_assert_null(ai_forge_commit(forge, "m", paths, FALSE, NULL, &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	staged = vcs_git_out(f->repo, "show", ":one.txt");
+	g_assert_cmpstr(staged, ==, "chosen");
+	status = vcs_git_out(f->repo, "status", "--porcelain");
+	g_assert_cmpstr(status, ==, "MM one.txt\n?? new.txt");
+
+	g_remove(hook);
+	vcs_git(f->repo, "reset", "-q", "--hard");
+	vcs_git(f->repo, "switch", "-qc", "topic");
+	vcs_write(f->repo, "one.txt", "theirs\n");
+	vcs_git(f->repo, "commit", "-qam", "theirs");
+	vcs_git(f->repo, "switch", "-q", "main");
+	vcs_write(f->repo, "one.txt", "ours\n");
+	vcs_git(f->repo, "commit", "-qam", "ours");
+	g_free(vcs_run(f->repo, &code, (const gchar *const[]){ "git", "merge", "-q", "topic", NULL }));
+	head = vcs_git_out(f->repo, "rev-parse", "HEAD");
+	g_assert_null(ai_forge_commit(forge, "m", NULL, TRUE, NULL, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_BUSY);
+	after = vcs_git_out(f->repo, "rev-parse", "HEAD");
+	g_assert_cmpstr(head, ==, after);
+}
+
 #define ADD(path, func) g_test_add("/vcs/forge/" path, VcsFixture, NULL, set_up, func, vcs_tear_down)
 
 int
@@ -509,5 +682,9 @@ main(int argc, char **argv)
 	ADD("gitea", test_gitea);
 	ADD("failures", test_failures);
 	ADD("async", test_async);
+	ADD("fork", test_fork);
+	ADD("push-submodule", test_push_submodule);
+	ADD("force-unseen", test_force_unseen);
+	ADD("commit-refused", test_commit_refused);
 	return g_test_run();
 }

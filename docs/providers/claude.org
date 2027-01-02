@@ -205,4 +205,6 @@ On [[file:../events.org][the event stream]] this provider reports text, thinking
 
 * Reasoning effort (0.19.0)
 
+=cache-lifetime= marks the start of every request for the service to keep, for 300 seconds (the default), 3600, or not at all (0). See [[file:../context.org][The context window]].
+
 =ai_client_set_effort_level()= sets how hard the model thinks. Opus 4.7, 4.8 and every Claude 5 model get =output_config.effort= with adaptive thinking; =claude-3-7= to 4.6 get a =budget_tokens= of 1024 (low) to 64000 (max). Either way =max_tokens= grows to leave room for it. The newer models refuse a temperature, so none is sent to them. A reply the API refused has the stop reason =AI_STOP_REASON_CONTENT_FILTER=. See [[file:../effort-tools-local.org][effort-tools-local.org]].

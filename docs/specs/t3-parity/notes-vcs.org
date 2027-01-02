@@ -66,7 +66,9 @@ have a test in `tests/test-vcs-*.c`:
 
 - **Git is run by `ai_vcs_git()` only.** It sets the environment, turns
   hooks off (`AI_VCS_RUN_HOOKS` where they are the point), bounds output and
-  time, and redacts URLs. Names go NUL-separated or as object ids.
+  time, and redacts URLs. Hooks named in the configuration ignore
+  `core.hooksPath`: a command that sets off another event adds it to
+  `no_hooks`. Names go NUL-separated or as object ids.
 - **The user's index is read and never written.** Work is done in a copy
   through `GIT_INDEX_FILE`. The copy keeps the original's modification time:
   git uses it to tell a file written in the same instant as the index from
@@ -81,7 +83,13 @@ have a test in `tests/test-vcs-*.c`:
 - **Files are reached one directory at a time with O_NOFOLLOW**
   (`ai_vcs_open_parent()`). Never by joined path.
 - **A worktree is removed after `check_worktree()` only.** A new place work
-  can hide is a new check there.
+  can hide is a new check there, and `add_unsaved()` when force cannot save
+  it either.
+- **Undo only what was made in a step that fails when it exists**
+  (`g_mkdir()`, `update-ref` with an empty old value). Git saying "failed" is
+  no proof that a directory or a branch is ours.
+- **A push goes to `choose_push_remote()`**, and its options switch off what
+  the configuration would publish besides the branch.
 - **Keeping an agent's work is a merge of three trees, then
   `ai_checkpoint_store_apply_edits()`**: conflicts are found before a file
   is touched, and the record says what was taken (`ai_worktree_set_taken()`),
@@ -111,7 +119,12 @@ have a test in `tests/test-vcs-*.c`:
 
 * Not done, and why
 - An agent's commits are not merged as commits when its work is kept: their contents are, and the branch stays.
-- No request was made to GitHub, GitLab, Gitea, Jira, Linear or Bitbucket. The endpoints are from their documentation as I know it; =gh=, =glab= and =tea= are stand-ins in the tests, and only their flags were compared with the installed programs' =--help=.
+- No request was made to GitHub, GitLab, Gitea, Jira, Linear or Bitbucket. Which of them were compared with the published documentation is in =docs/vcs-forge.org=; =gh=, =glab= and =tea= are stand-ins in the tests, and only their flags were compared with the installed programs' =--help=.
+- Bitbucket Cloud's issues and their API ended in August 2026; =AiBitbucketTracker= cannot work against it.
+- A review or an approval does not say which commit was looked at, so it applies to the newest one. =ai_forge_merge()= does.
+- A git that has hooks in the configuration but not =hook.<event>.enabled= would still run them; the one here (2.98) has both.
+- A file that a sparse checkout had left out counts as not there: after the sparse checkout is turned off, going back deletes it. The plan shows it.
+- Directories' permissions and hard links are not recorded.
 - =fj= is not supported: it cannot pass an API request through.
 - GitLab review comments are one note and not threads on lines: a thread on an unchanged line needs both line numbers, and half a review posted is worse than one note.
 - Lists from a forge are one page of a hundred.

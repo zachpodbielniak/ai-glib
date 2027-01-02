@@ -23,7 +23,7 @@
 
 * Common rules
 - *Blocking and async.* Every function that does I/O comes twice: =ai_x_do()= blocks and is for a worker, =ai_x_do_async()= runs it on one. A frontend uses the second. The objects that are passed around are set up once, so several may run at a time.
-- *Git.* Every git is run as an argument vector, with =GIT_OPTIONAL_LOCKS=0=, no prompt, no pager, no =fsmonitor= program, no hooks (commit, push and =worktree add= excepted, where the hooks are the point), and without the =GIT_DIR= family a surrounding hook may have set. File names travel NUL-separated or as object ids, so a newline or a byte that is not UTF-8 in one is fine.
+- *Git.* Every git is run as an argument vector, with =GIT_OPTIONAL_LOCKS=0=, no prompt, no pager, no =fsmonitor= program, no hooks, neither those of the hooks directory nor those the configuration names (commit, push and =worktree add= excepted, where the hooks are the point), and without the =GIT_DIR= family a surrounding hook may have set. File names travel NUL-separated or as object ids, so a newline or a byte that is not UTF-8 in one is fine.
 - *Paths* in the API are bytes, as GLib's =filename= type. =ai_diff_file_dup_display_path()= makes one fit to show.
 - *Errors* are =G_IO_ERROR=. =NOT_FOUND= is the answer to "is there one", =BUSY= and =WRONG_ETAG= mean "ask the person", =PERMISSION_DENIED= means a login or an approval is missing. URLs in git's messages have their user and password removed.
 
@@ -46,7 +46,10 @@ Each checkpoint has two trees. =files= holds the exact bytes, with no end-of-lin
 It is named, by =ai_checkpoint_get_skipped()=, with a reason:
 - an untracked file larger than =max-file-size= (32 MiB), or past =max-untracked-size= (512 MiB) or =max-untracked-files= (20000) together,
 - a repository inside the worktree,
-- a file that cannot be read, a socket, a device.
+- a file or a directory that cannot be read, a socket, a device,
+- files in the place of a submodule that is not checked out.
+
+When there is more of this than can be listed, the first thousand are named and the checkpoint counts as proof of nothing: a restore of it deletes no file.
 
 Submodules are noted with their commit and whether they had changes, and not stored: give each a store of its own, which =AiRepositorySet= does. Empty directories are not noted.
 
@@ -67,7 +70,7 @@ ai_checkpoint_store_restore_async(store, plan, AI_CHECKPOINT_RESTORE_NONE, NULL,
 
 The result is a plan again, with what was done and =ai_checkpoint_plan_get_safety()=: restoring that one is the undo.
 
-A file is *deleted* only when the target checkpoint proves that it did not exist: it is in neither the tree, nor the list of what was skipped, nor the list of what was ignored then. So loosening =.gitignore= does not turn a year of logs into "created since". Ignored files are never touched in either direction, and nothing behind a symlink is read, written or removed.
+A file is *deleted* only when the target checkpoint proves that it did not exist: it is in neither the tree, nor the list of what was skipped, nor the list of what was ignored then, nor in a directory that could not be looked into. So loosening =.gitignore= does not turn a year of logs into "created since". Ignored files are never touched in either direction, and nothing behind a symlink is read, written or removed.
 
 ** When it is interrupted
 A note is kept in the git directory from the first change to the last. If the process dies between them, =ai_checkpoint_store_get_interrupted()= gives the safety checkpoint; offer to restore it, and call =ai_checkpoint_store_clear_interrupted()= if the person declines. Ask once when a session is opened. Pruning never removes that checkpoint.
@@ -85,7 +88,7 @@ ai_diff_file_load_async(file, NULL, on_lines, app);
 
 | Kind | Argument | Compares |
 |------+----------+----------|
-| =UNCOMMITTED= | none | HEAD and the files on disk, untracked ones too |
+| =UNCOMMITTED= | none | HEAD and the files on disk, untracked ones too, and those marked =assume-unchanged= or =skip-worktree= |
 | =LATEST_TURN=, =TURN= | none, a number | before and after that turn; while it runs, before and now |
 | =BRANCH= | a base, or =NULL= for =origin='s default, =main= or =master= | the merge base and the files on disk |
 | =COMMIT= | a commit | its first parent and it |
@@ -133,16 +136,18 @@ Who a worktree belongs to is written in its own git directory, so it goes away w
 
 ** Removing
 =ai_worktrees_check_async()= looks for everything a removal would lose:
-- uncommitted changes and untracked files, and files marked assume-unchanged, whose changes git hides,
-- commits that are on no remote and no other branch, unless the main branch has them, also squashed into one,
+- uncommitted changes and untracked files, and files marked assume-unchanged or skip-worktree, whose changes git hides,
+- ignored files people write, such as =.env=, =*.local=, =*.key= and =*.pem=, unless the main worktree has the same one,
+- commits that are on no remote, no tag and no other branch, unless the main branch has them, also squashed into one,
 - a submodule's own changes and unpushed commits, since its repository is deleted too,
 - a repository inside an ignored directory,
 - a merge, rebase, cherry-pick, revert or bisect half way,
-- a live session in it, a lock, or this program's own working directory.
+- a live session in it, a lock, or this program's own working directory,
+- a path that became a symlink.
 
-=ai_worktrees_remove_async()= keeps a worktree with any of these and says why. Ignored files do go; =ai_worktree_check_get_n_ignored()= is there to tell the person. The branch is deleted only if ai-glib made it and nothing on it would be lost.
+=ai_worktrees_remove_async()= keeps a worktree with any of these and says why. Other ignored files do go; =ai_worktree_check_get_n_ignored()= is there to tell the person. The branch is deleted only if it is the one that was made with the worktree and nothing on it would be lost, the commit it started from included.
 
-With =force= uncommitted files are saved as a checkpoint first, whose commit is in the reason, and a branch with commits of its own stays.
+With =force= uncommitted files are saved as a checkpoint first, of any size, whose commit is in the reason, a branch with commits of its own stays, and commits without a branch are kept as =refs/ai-glib/kept/<commit>=. What cannot be saved like that keeps the worktree even then: a repository inside it, a submodule with changes or commits of its own, a file that cannot be read.
 
 =ai_worktrees_cleanup_async()= does this for every worktree ai-glib made that the policy covers: =MERGED=, =IDLE= for =idle-days= (14), =SETTLED=. With =dry_run= it only says what would happen. =ai_worktrees_prune_async()= forgets worktrees whose directory is gone.
 

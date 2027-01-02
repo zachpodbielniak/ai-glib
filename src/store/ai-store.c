@@ -21,6 +21,8 @@
 #include "store/ai-store-private.h"
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
+#include "model/ai-document-content.h"
+#include "model/ai-text-content.h"
 #include "model/ai-tool-result.h"
 #include "model/ai-tool-use.h"
 
@@ -711,6 +713,56 @@ image_from_json(JsonObject *object, GHashTable *files)
 	return g_steal_pointer(&content);
 }
 
+/* A document, in the same way: its bytes beside the record. */
+static JsonObject *
+document_to_json(AiDocumentContent *content, GHashTable *files)
+{
+	GBytes *bytes = ai_document_content_get_bytes(content);
+	JsonObject *object = json_object_new();
+
+	json_object_set_string_member(object, "type", "document");
+	ai_store_json_set_string(object, "mime", ai_document_content_get_media_type(content));
+	ai_store_json_set_string(object, "name", ai_document_content_get_name(content));
+
+	if (bytes != NULL && g_bytes_get_size(bytes) > AI_STORE_MAX_IMAGE)
+		json_object_set_boolean_member(object, "omitted", TRUE);
+	else if (bytes != NULL && g_bytes_get_size(bytes) > 0)
+	{
+		const gchar *name = g_object_get_data(G_OBJECT(content), IMAGE_NAME_KEY);
+
+		if (name == NULL)
+		{
+			g_autofree gchar *uuid = g_uuid_string_random();
+
+			g_object_set_data_full(G_OBJECT(content), IMAGE_NAME_KEY,
+			                       g_strconcat(uuid, ".bin", NULL), g_free);
+			name = g_object_get_data(G_OBJECT(content), IMAGE_NAME_KEY);
+		}
+		json_object_set_string_member(object, "file", name);
+		if (files != NULL)
+			g_hash_table_insert(files, g_strdup(name), g_bytes_ref(bytes));
+	}
+	return object;
+}
+
+static AiDocumentContent *
+document_from_json(JsonObject *object, GHashTable *files)
+{
+	const gchar *name = ai_json_get_string(object, "file", NULL);
+	GBytes *bytes = name != NULL && files != NULL
+		? g_hash_table_lookup(files, name) : NULL;
+	AiDocumentContent *content;
+
+	if (bytes == NULL)
+		return NULL;
+	content = ai_document_content_new(bytes,
+		ai_json_get_string(object, "mime", "text/plain"),
+		ai_json_get_string(object, "name", NULL));
+	g_object_set_data_full(G_OBJECT(content), IMAGE_NAME_KEY, g_strdup(name), g_free);
+	return content;
+}
+
+/* Everything that can go with a prompt: images, documents and text. */
 JsonArray *
 ai_store_images_to_json(GList *images, GHashTable *files)
 {
@@ -718,9 +770,23 @@ ai_store_images_to_json(GList *images, GHashTable *files)
 	GList *iter;
 
 	for (iter = images; iter != NULL; iter = iter->next)
+	{
 		if (AI_IS_IMAGE_CONTENT(iter->data))
 			json_array_add_object_element(array,
 				image_to_json(iter->data, files));
+		else if (AI_IS_DOCUMENT_CONTENT(iter->data))
+			json_array_add_object_element(array,
+				document_to_json(iter->data, files));
+		else if (AI_IS_TEXT_CONTENT(iter->data))
+		{
+			JsonObject *text = json_object_new();
+
+			json_object_set_string_member(text, "type", "text");
+			ai_store_json_set_string(text, "text",
+				ai_text_content_get_text(iter->data));
+			json_array_add_object_element(array, text);
+		}
+	}
 
 	return array;
 }
@@ -733,8 +799,13 @@ ai_store_images_from_json(JsonArray *images, GHashTable *files)
 
 	for (i = 0; images != NULL && i < json_array_get_length(images); i++)
 	{
-		AiImageContent *content =
-			image_from_json(ai_json_array_get_object(images, i), files);
+		JsonObject *object = ai_json_array_get_object(images, i);
+		const gchar *type = ai_json_get_string(object, "type", "image");
+		gpointer content = g_str_equal(type, "document")
+			? (gpointer)document_from_json(object, files)
+			: g_str_equal(type, "text")
+				? (gpointer)ai_text_content_new(ai_json_get_string(object, "text", ""))
+				: (gpointer)image_from_json(object, files);
 
 		if (content != NULL)
 			list = g_list_prepend(list, content);
@@ -743,7 +814,7 @@ ai_store_images_from_json(JsonArray *images, GHashTable *files)
 	return g_list_reverse(list);
 }
 
-/* Every image file @node names, however deep, as owned keys of @names. */
+/* Every image or document file @node names, however deep, as owned keys of @names. */
 void
 ai_store_collect_image_names(JsonNode *node, GHashTable *names)
 {
@@ -765,7 +836,8 @@ ai_store_collect_image_names(JsonNode *node, GHashTable *names)
 		g_autoptr(GList) members = NULL;
 		GList *iter;
 
-		if (g_strcmp0(ai_json_get_string(object, "type", NULL), "image") == 0)
+		if (g_strcmp0(ai_json_get_string(object, "type", NULL), "image") == 0 ||
+		    g_strcmp0(ai_json_get_string(object, "type", NULL), "document") == 0)
 		{
 			const gchar *name = ai_json_get_string(object, "file", NULL);
 
@@ -811,6 +883,12 @@ ai_store_message_to_json(AiMessage *message, GHashTable *files)
 		{
 			json_array_add_object_element(content,
 				image_to_json(iter->data, files));
+			continue;
+		}
+		if (AI_IS_DOCUMENT_CONTENT(iter->data))
+		{
+			json_array_add_object_element(content,
+				document_to_json(iter->data, files));
 			continue;
 		}
 
@@ -870,6 +948,15 @@ ai_store_message_from_json(JsonNode *node, GHashTable *files)
 				ai_message_add_content_block(message, AI_CONTENT_BLOCK(image));
 			else
 				ai_message_add_text(message, "[image no longer available]");
+		}
+		else if (g_str_equal(type, "document"))
+		{
+			AiDocumentContent *document = document_from_json(fields, files);
+
+			if (document != NULL)
+				ai_message_add_content_block(message, AI_CONTENT_BLOCK(document));
+			else
+				ai_message_add_text(message, "[document no longer available]");
 		}
 		else if (g_str_equal(type, "text"))
 		{

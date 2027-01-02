@@ -1731,7 +1731,8 @@ each_resume(AiLoopSchedule *self, const gchar *id, gint64 now_us, GError **error
 {
 	Task *task = task_by_id(self, id);
 
-	if (task != NULL && task->state != AI_LOOP_STATE_PAUSED)
+	/* Held by a usage limit, an entry is active and waits all the same. */
+	if (task != NULL && task->state != AI_LOOP_STATE_PAUSED && !self->held)
 	{
 		return TRUE;
 	}
@@ -3726,8 +3727,8 @@ ai_loop_schedule_hold(
 
 	return reset_us > 0
 		? g_strdup_printf("%s Loops and goals go on then.", limit)
-		: g_strdup_printf("%s Loops and goals are paused; /loop resume or "
-		                  "/goal resume goes on.", limit);
+		: g_strdup_printf("%s Loops and goals are paused; /loop resume all or "
+		                  "/goal resume all goes on.", limit);
 }
 
 /**

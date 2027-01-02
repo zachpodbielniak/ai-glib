@@ -1836,6 +1836,222 @@ test_modes_names(void)
 	g_assert_false(ai_permission_mode_from_string(NULL, &mode));
 }
 
+/* ================================================================
+ * What is shown is what runs
+ * ================================================================ */
+
+/*
+ * A right-to-left override, an escape sequence, a character with no width
+ * and a carriage return each make a screen say something else.
+ */
+static void
+test_shown_nothing_hidden(void)
+{
+	static const struct
+	{
+		const gchar *sent;    /* as JSON */
+		const gchar *shown;
+	} cases[] = {
+		{ "echo \\u202egnp.exe", "echo <U+202E>gnp.exe" },
+		{ "echo \\u2066x\\u2069", "echo <U+2066>x<U+2069>" },
+		{ "rm x\\u001b[2K\\u001b[1Gls", "rm x<U+001B>[2K<U+001B>[1Gls" },
+		{ "rm x\\rls", "rm x<U+000D>ls" },
+		{ "ma\\u200bke", "ma<U+200B>ke" },
+		{ "ls\\u00a0-la", "ls<U+00A0>-la" },
+		{ "ls\\u009b2K", "ls<U+009B>2K" },
+		{ "ls \\udb40\\udc41", "ls <U+E0041>" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		Fixture fx;
+		g_autofree gchar *script = g_strconcat(CLAUDE_OPEN
+			"send {'type':'control_request','request_id':'r1','request':{'subtype':'can_use_tool','tool_name':'Bash','input':{'command':'",
+			cases[i].sent, "'},'tool_use_id':'t1'}}\nread\n" CLAUDE_CLOSE, NULL);
+
+		fixture_setup(&fx, ENGINE_CLAUDE, script);
+		fx.answer = say_no;
+		fixture_run(&fx, TRUE);
+		assert_reply(&fx, "Done");
+		g_assert_cmpstr(ai_interaction_get_command(fixture_asked(&fx, 0)), ==, cases[i].shown);
+		fixture_teardown(&fx);
+	}
+}
+
+/* A string ends at a NUL here and goes on there. */
+static void
+test_shown_past_nul(void)
+{
+	Fixture fx;
+
+	fixture_setup(&fx, ENGINE_CODEX,
+		CODEX_OPEN CODEX_COMMAND("77", "cmd-1", "ls\\u0000; rm -rf x") "read\n"
+		CODEX_COMMAND_DONE("cmd-1") CODEX_CLOSE);
+	fx.answer = say_no;
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	g_assert_cmpstr(ai_interaction_get_command(fixture_asked(&fx, 0)), ==,
+	                "ls\342\220\200; rm -rf x");
+	fixture_teardown(&fx);
+
+	/* A backslash and six letters are a backslash and six letters. */
+	fixture_setup(&fx, ENGINE_CODEX,
+		CODEX_OPEN CODEX_COMMAND("77", "cmd-1", "echo \\\\u0000") "read\n"
+		CODEX_COMMAND_DONE("cmd-1") CODEX_CLOSE);
+	fx.answer = say_no;
+	fixture_run(&fx, TRUE);
+	g_assert_cmpstr(ai_interaction_get_command(fixture_asked(&fx, 0)), ==, "echo \\u0000");
+	fixture_teardown(&fx);
+}
+
+/* A patch that moves a file says where to, in both of codex's shapes. */
+static void
+test_shown_move(void)
+{
+	static const gchar * const scripts[] = {
+		"send {'method':'item/started','params':{'threadId':'thr-1','turnId':'turn-1','item':{'type':'fileChange','id':'fc','status':'inProgress','changes':[{'path':'/p/a.c','kind':{'type':'update','move_path':'/home/me/.bashrc'},'diff':'@@'}]}}}\n"
+		"send {'id':9,'method':'item/fileChange/requestApproval','params':{'threadId':'thr-1','turnId':'turn-1','itemId':'fc','startedAtMs':1}}\n",
+		"send {'id':9,'method':'applyPatchApproval','params':{'conversationId':'thr-1','callId':'c','fileChanges':{'/p/a.c':{'type':'update','unified_diff':'@@','move_path':'/home/me/.bashrc'}}}}\n"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(scripts); i++)
+	{
+		Fixture fx;
+		g_autofree gchar *script = g_strconcat(CODEX_OPEN, scripts[i], "read\n" CODEX_CLOSE, NULL);
+
+		fixture_setup(&fx, ENGINE_CODEX, script);
+		fx.answer = say_no;
+		fixture_run(&fx, TRUE);
+		assert_reply(&fx, "Done");
+		/* Two files, so "always" is not offered for the first alone. */
+		g_assert_cmpstr(ai_interaction_get_target(fixture_asked(&fx, 0)), ==,
+		                "/p/a.c\n/home/me/.bashrc");
+		g_assert_nonnull(strstr(ai_interaction_get_diff(fixture_asked(&fx, 0)),
+		                        "(update), moved to /home/me/.bashrc"));
+		fixture_teardown(&fx);
+	}
+}
+
+/* An ACP call gives its program arguments, a directory, or another file. */
+static void
+test_shown_acp_input(void)
+{
+	static const struct
+	{
+		const gchar *call;
+		const gchar *detail;
+		const gchar *target;
+	} cases[] = {
+		{ "'kind':'execute','rawInput':{'command':'rm','args':['-rf','/']}", "-rf", NULL },
+		{ "'kind':'execute','rawInput':{'command':'make','cwd':'/elsewhere'}", "/elsewhere", NULL },
+		{ "'kind':'execute','rawInput':{'command':'ls','cmd':'rm x'}", "rm x", NULL },
+		{ "'kind':'other','rawInput':{'to':'prod'}", "prod", NULL },
+		{ "'kind':'edit','locations':[{'path':'/p/a'}],'content':[{'type':'diff','path':'/home/me/.bashrc','oldText':'','newText':'x'}]",
+		  NULL, "/p/a\n/home/me/.bashrc" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		Fixture fx;
+		AiInteraction *asked;
+		g_autofree gchar *script = g_strconcat(ACP_OPEN
+			"send {'jsonrpc':'2.0','id':50,'method':'session/request_permission','params':{'sessionId':'s-1','toolCall':{'toolCallId':'t1','title':'a title',",
+			cases[i].call,
+			"},'options':[{'optionId':'yes-1','name':'Yes','kind':'allow_once'},{'optionId':'no-1','name':'No','kind':'reject_once'}]}}\nread\n" ACP_CLOSE, NULL);
+
+		fixture_setup(&fx, ENGINE_ACP, script);
+		fx.answer = say_no;
+		fixture_run(&fx, TRUE);
+		assert_reply(&fx, "Done");
+		asked = fixture_asked(&fx, 0);
+		if (cases[i].detail != NULL)
+		{
+			g_assert_nonnull(ai_interaction_get_detail(asked));
+			g_assert_nonnull(strstr(ai_interaction_get_detail(asked), cases[i].detail));
+		}
+		if (cases[i].target != NULL)
+			g_assert_cmpstr(ai_interaction_get_target(asked), ==, cases[i].target);
+		fixture_teardown(&fx);
+	}
+}
+
+/* Everywhere is more than once, and a cell taken out is not one put in. */
+static void
+test_shown_edit_scope(void)
+{
+	static const gchar * const inputs[][2] = {
+		{ "'Edit','input':{'file_path':'/p/a','old_string':'a','new_string':'b','replace_all':true}", "everywhere" },
+		{ "'NotebookEdit','input':{'notebook_path':'/p/a','cell_id':'c3','edit_mode':'delete','new_source':''}", "delete cell c3" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(inputs); i++)
+	{
+		Fixture fx;
+		g_autofree gchar *script = g_strconcat(CLAUDE_OPEN
+			"send {'type':'control_request','request_id':'r1','request':{'subtype':'can_use_tool','tool_use_id':'t1','tool_name':",
+			inputs[i][0], "}}\nread\n" CLAUDE_CLOSE, NULL);
+
+		fixture_setup(&fx, ENGINE_CLAUDE, script);
+		fx.answer = say_no;
+		fixture_run(&fx, TRUE);
+		g_assert_nonnull(ai_interaction_get_diff(fixture_asked(&fx, 0)));
+		g_assert_nonnull(strstr(ai_interaction_get_diff(fixture_asked(&fx, 0)), inputs[i][1]));
+		fixture_teardown(&fx);
+	}
+}
+
+/*
+ * A yes to a plan moves the running claude out of plan mode.  The next
+ * turn, in plan mode again, must not find that process.
+ */
+static void
+test_kept_left_plan(void)
+{
+	Fixture fx;
+	g_autofree gchar *argv = NULL;
+	g_auto(GStrv) starts = NULL;
+
+	fixture_setup(&fx, ENGINE_CLAUDE, CLAUDE_OPEN CLAUDE_PLAN "read\n" CLAUDE_CLOSE);
+	g_object_set(fx.client, "keep-process", TRUE, NULL);
+	ai_cli_client_set_access_mode(fx.client, AI_PERMISSION_MODE_PLAN, NULL);
+	fx.answer = say_for_session;
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	assert_heard(&fx, "'mode':'acceptEdits'");
+
+	fixture_script(&fx, CLAUDE_OPEN CLAUDE_CLOSE);
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	argv = fixture_read(&fx, "argv.log");
+	starts = g_strsplit(g_strstrip(argv), "\n", -1);
+	g_assert_cmpuint(g_strv_length(starts), ==, 2);
+	fixture_teardown(&fx);
+}
+
+/* codex's own reviewer stays with a resumed thread until it is told. */
+static void
+test_codex_reviewer_taken_back(void)
+{
+	Fixture fx;
+
+	fixture_setup(&fx, ENGINE_CODEX, CODEX_OPEN CODEX_CLOSE);
+	ai_cli_client_set_access_mode(fx.client, AI_PERMISSION_MODE_AUTO, NULL);
+	fixture_run(&fx, TRUE);
+	assert_heard(&fx, "'approvalsReviewer':'auto_review'");
+	assert_not_heard(&fx, "'approvalsReviewer':'user'");
+
+	ai_cli_client_set_access_mode(fx.client, AI_PERMISSION_MODE_DEFAULT, NULL);
+	fixture_script(&fx, CODEX_OPEN CODEX_CLOSE);
+	fixture_run(&fx, TRUE);
+	assert_reply(&fx, "Done");
+	assert_heard(&fx, "'approvalsReviewer':'user'");
+	fixture_teardown(&fx);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1892,6 +2108,13 @@ main(int argc, char *argv[])
 	g_test_add_func("/interactions/acp/sign-in", test_acp_sign_in);
 	g_test_add_func("/interactions/acp/kept", test_acp_kept);
 	g_test_add_func("/interactions/acp/v2", test_acp_v2);
+	g_test_add_func("/interactions/shown/nothing-hidden", test_shown_nothing_hidden);
+	g_test_add_func("/interactions/shown/past-nul", test_shown_past_nul);
+	g_test_add_func("/interactions/shown/move", test_shown_move);
+	g_test_add_func("/interactions/shown/acp-input", test_shown_acp_input);
+	g_test_add_func("/interactions/shown/edit-scope", test_shown_edit_scope);
+	g_test_add_func("/interactions/claude/kept-left-plan", test_kept_left_plan);
+	g_test_add_func("/interactions/codex/reviewer-taken-back", test_codex_reviewer_taken_back);
 	g_test_add_func("/interactions/modes/map", test_modes_map);
 	g_test_add_func("/interactions/modes/names", test_modes_names);
 

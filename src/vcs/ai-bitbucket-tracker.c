@@ -251,9 +251,13 @@ ai_bitbucket_tracker_init(AiBitbucketTracker *self)
 /**
  * ai_bitbucket_tracker_new:
  * @repository: (nullable): workspace and repository, such as `team/app`; %NULL for `BITBUCKET_REPOSITORY`
- * @user: (nullable): the account; without one the token is sent as a bearer token; %NULL for `BITBUCKET_USERNAME`
- * @token: (nullable): an app password or an access token; %NULL for `BITBUCKET_TOKEN`
+ * @user: (nullable): the e-mail address of the Atlassian account an API token belongs to; without one the token is sent as a bearer token; %NULL for `BITBUCKET_USERNAME`
+ * @token: (nullable): an API token with @user, or an access token; %NULL for `BITBUCKET_TOKEN`
  * @endpoint: (nullable): the API's address; %NULL for `BITBUCKET_API_URL`, or else https://api.bitbucket.org/2.0
+ *
+ * Atlassian announced the end of Bitbucket Cloud's issue tracker, and of
+ * this API with it, for 20 August 2026. Against api.bitbucket.org expect
+ * every request to fail.
  *
  * There is no way to read a credential back: it is sent with each request,
  * to the address given here and nowhere else, and is in no error.

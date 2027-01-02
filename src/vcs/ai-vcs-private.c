@@ -348,6 +348,14 @@ ai_vcs_git(
 	AiVcsOutput          *out,
 	GError              **error
 ){
+	/* Hooks that are programs named in the configuration are not in the
+	 * hooks directory, so each event is switched off by name: all that the
+	 * commands here can set off. A git without such hooks ignores this. */
+	static const gchar *const no_hooks[] = {
+		"hook.reference-transaction.enabled=false", "hook.post-index-change.enabled=false",
+		"hook.post-checkout.enabled=false", "hook.post-merge.enabled=false", "hook.post-rewrite.enabled=false",
+		"hook.pre-rebase.enabled=false", "hook.pre-auto-gc.enabled=false",
+	};
 	g_autoptr(GPtrArray) argv = g_ptr_array_new();
 	gsize i;
 
@@ -359,6 +367,11 @@ ai_vcs_git(
 	{
 		g_ptr_array_add(argv, (gpointer)"-c");
 		g_ptr_array_add(argv, (gpointer)"core.hooksPath=/dev/null");
+		for (i = 0; i < G_N_ELEMENTS(no_hooks); i++)
+		{
+			g_ptr_array_add(argv, (gpointer)"-c");
+			g_ptr_array_add(argv, (gpointer)no_hooks[i]);
+		}
 		/* A file name is a name here, never a pattern. */
 		g_ptr_array_add(argv, (gpointer)"--literal-pathspecs");
 	}
@@ -477,6 +490,7 @@ ai_vcs_repo_open(const gchar *directory, GCancellable *cancellable, GError **err
 	g_autoptr(AiVcsRepo) self = g_new0(AiVcsRepo, 1);
 	g_autofree gchar *common = NULL;
 	g_autofree gchar *format = NULL;
+	g_autofree gchar *own_git_dir = NULL;
 	g_autoptr(GError) local = NULL;
 
 	if (directory == NULL || !g_file_test(directory, G_FILE_TEST_IS_DIR))
@@ -499,6 +513,16 @@ ai_vcs_repo_open(const gchar *directory, GCancellable *cancellable, GError **err
 	self->git_dir = ai_vcs_git_line(self->root, cancellable, error, "rev-parse", "--absolute-git-dir", NULL);
 	if (self->git_dir == NULL)
 		return NULL;
+	/* core.worktree can name any directory, another repository among them. */
+	own_git_dir = ai_vcs_git_line(directory, cancellable, error, "rev-parse", "--absolute-git-dir", NULL);
+	if (own_git_dir == NULL)
+		return NULL;
+	if (!g_str_equal(own_git_dir, self->git_dir))
+	{
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "The worktree of %s is set to %s, which is another repository",
+		            directory, self->root);
+		return NULL;
+	}
 	common = ai_vcs_git_line(self->root, cancellable, error, "rev-parse", "--git-common-dir", NULL);
 	if (common == NULL)
 		return NULL;
@@ -544,6 +568,11 @@ join_lines(GPtrArray *lines)
 	return g_string_free_to_bytes(text);
 }
 
+/* `git replace` shows one object in place of another. What was stored under
+ * an id is what is wanted here. */
+static const gchar *const no_replace[] = { "GIT_NO_REPLACE_OBJECTS=1", NULL };
+
+/* An object that is missing, or larger than @max_each, is NULL. */
 GPtrArray *
 ai_vcs_repo_read_objects(
 	AiVcsRepo     *self,
@@ -555,6 +584,7 @@ ai_vcs_repo_read_objects(
 	const gchar *args[] = { "cat-file", "--batch", NULL };
 	g_autoptr(GPtrArray) result = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
 	g_autoptr(GArray) sizes = NULL;
+	g_autoptr(GPtrArray) wanted = g_ptr_array_new();
 	g_autoptr(GBytes) input = NULL;
 	g_auto(AiVcsOutput) out = { 0 };
 	AiVcsRun run = { 0 };
@@ -573,15 +603,15 @@ ai_vcs_repo_read_objects(
 		gint64 size = g_array_index(sizes, gint64, i);
 
 		if (size > (gint64)max_each)
-		{
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "Object %s is larger than %" G_GSIZE_FORMAT " bytes",
-			            (const gchar *)g_ptr_array_index(oids, i), max_each);
-			return NULL;
-		}
-		total += (gsize)MAX(size, 0) + 128;
+			size = -1;
+		else
+			total += (gsize)MAX(size, 0);
+		total += 128;
+		g_ptr_array_add(wanted, size < 0 ? (gpointer)ai_vcs_repo_zero_oid(self) : g_ptr_array_index(oids, i));
 	}
-	input = join_lines(oids);
+	input = join_lines(wanted);
 	run.cwd = self->root;
+	run.env = no_replace;
 	run.input = input;
 	run.max_output = total;
 	if (!ai_vcs_git(&run, args, cancellable, &out, error))
@@ -639,6 +669,7 @@ ai_vcs_repo_object_sizes(
 	if (oids->len == 0)
 		return g_steal_pointer(&sizes);
 	run.cwd = self->root;
+	run.env = no_replace;
 	run.input = input;
 	if (!ai_vcs_git(&run, args, cancellable, &out, error))
 		return NULL;
@@ -979,7 +1010,8 @@ ai_vcs_display_path(const gchar *path)
 			g_string_append(shown, "\\n");
 		else if (c == '\t')
 			g_string_append(shown, "\\t");
-		else if (c < 32 || (c >= 127 && c < 160) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+		else if (c < 32 || (c >= 127 && c < 160) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) ||
+		         c == 0x061c || c == 0x200e || c == 0x200f || c == 0x2028 || c == 0x2029)
 			g_string_append_printf(shown, "\\x{%x}", c);
 		else
 			g_string_append_unichar(shown, c);
