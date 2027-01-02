@@ -170,43 +170,68 @@ test_goal_runs_in_session(Fixture *fixture, gconstpointer data)
 	g_assert_false(ai_loop_runner_tick(runner, g_get_real_time()));
 }
 
-/* Closing the application and opening it again brings a session's
- * loops back, because the schedule is keyed by the session's own id. */
+static void
+flag_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	*(gboolean *)user_data = TRUE;
+}
+
+static void
+until(gboolean *done)
+{
+	gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+	while (!*done && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(*done);
+}
+
+static void
+on_loaded(AiGuiSessionStore *store, guint n, gpointer user_data)
+{
+	*(gboolean *)user_data = TRUE;
+}
+
+/* Closing the application and opening it again brings a session's loops
+ * back, and opens the session for it: it has to run although nobody looks
+ * at it. */
 static void
 test_loops_survive_restart(Fixture *fixture, gconstpointer data)
 {
 	g_autoptr(AiGuiOptions) options = options_for(fixture);
-	g_autoptr(GError)       error = NULL;
-	g_autoptr(JsonNode)     json = NULL;
-	g_autoptr(AiGuiSession) restored = NULL;
-	g_autofree gchar       *loop_id = NULL;
+	g_autoptr(AiGuiSessionStore) again = ai_gui_session_store_new(NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *loop_id = NULL;
+	AiGuiSession *restored;
+	gboolean done = FALSE;
+	gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
 
 	{
-		AiGuiSession *session = ai_gui_session_new(options, "ollama", NULL, NULL);
+		g_autoptr(AiGuiSessionStore) store = ai_gui_session_store_new(NULL);
+		g_autoptr(AiGuiSession) session = ai_gui_session_new(options, "ollama", NULL, NULL);
 		AiLoopRunner *runner = ai_gui_session_get_loops(session);
-		gpointer      alive = session;
-		gint64        deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
 
+		ai_gui_session_store_add(store, session);
 		g_free(ai_loop_runner_command(runner, "loop", "15m check the deploy", g_get_real_time(), &error));
 		g_assert_no_error(error);
 		loop_id = first_id(ai_loop_runner_get_schedule(runner), AI_LOOP_KIND_LOOP);
-		json = ai_gui_session_to_json(session);
-
-		/* The window closing: the project lookup still holds a reference
-		 * until it lands, and the claim goes with the last one. */
-		g_object_add_weak_pointer(G_OBJECT(session), &alive);
-		g_object_unref(session);
-
-		while (alive != NULL && g_get_monotonic_time() < deadline)
-			g_main_context_iteration(NULL, FALSE);
-
-		g_assert_null(alive);
+		ai_gui_session_store_close_async(store, 2000, flag_done, &done);
+		until(&done);
 	}
 
-	restored = ai_gui_session_new_from_json(json_node_get_object(json), options, &error);
-	g_assert_no_error(error);
-	g_assert_cmpint(ai_loop_schedule_find(ai_loop_runner_get_schedule(ai_gui_session_get_loops(restored)),
-	                                      loop_id), ==, 0);
+	done = FALSE;
+	g_signal_connect(again, "loaded", G_CALLBACK(on_loaded), &done);
+	ai_gui_session_store_load(again, options);
+	until(&done);
+	g_assert_cmpuint(ai_gui_session_store_get_n_sessions(again), ==, 1);
+	restored = ai_gui_session_store_get(again, 0);
+	while (!ai_gui_session_get_open(restored) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(ai_gui_session_get_open(restored));
+	g_assert_cmpint(ai_loop_schedule_find(ai_loop_runner_get_schedule(ai_gui_session_get_loops(restored)), loop_id), ==, 0);
+	done = FALSE;
+	ai_gui_session_store_close_async(again, 2000, flag_done, &done);
+	until(&done);
 }
 
 /* A second window on a session whose schedule is already claimed starts
@@ -217,11 +242,11 @@ test_second_window_says_so(Fixture *fixture, gconstpointer data)
 {
 	g_autoptr(AiGuiOptions) options = options_for(fixture);
 	g_autoptr(GError)       error = NULL;
-	g_autoptr(JsonNode)     json = NULL;
+	g_autoptr(AiGuiSession) first = NULL;
 	g_autoptr(AiGuiSession) second = NULL;
 	g_autofree gchar       *text = NULL;
-	AiGuiSession           *first;
 	AiLoopRunner           *runner;
+	gboolean                done = FALSE;
 
 	first = ai_gui_session_new(options, "ollama", NULL, &error);
 	g_assert_no_error(error);
@@ -232,9 +257,12 @@ test_second_window_says_so(Fixture *fixture, gconstpointer data)
 	g_assert_cmpuint(ai_loop_schedule_get_n_tasks(
 		ai_loop_runner_get_schedule(runner)), ==, 1);
 
-	json = ai_gui_session_to_json(first);
-	second = ai_gui_session_new_from_json(json_node_get_object(json), options, &error);
-	g_assert_no_error(error);
+	/* without a store nobody claims the conversation: the schedule's own
+	 * lock is what is looked at here */
+	second = ai_gui_session_new_for_thread(ai_gui_session_get_thread(first), options);
+	ai_gui_session_open_async(second, NULL, NULL, flag_done, &done);
+	until(&done);
+	g_assert_true(ai_gui_session_get_open(second));
 	text = ai_transcript_to_text(
 		ai_conversation_get_transcript(ai_gui_session_get_conversation(second)), 80);
 	g_assert_nonnull(strstr(text, "running in another window"));
@@ -242,7 +270,6 @@ test_second_window_says_so(Fixture *fixture, gconstpointer data)
 		ai_loop_runner_get_schedule(ai_gui_session_get_loops(second))), ==, 0);
 	g_assert_cmpuint(ai_loop_schedule_get_n_tasks(
 		ai_loop_runner_get_schedule(runner)), ==, 1);
-	g_object_unref(first);
 }
 
 /* Deleting a session deletes its schedule: nothing it set up fires
@@ -257,6 +284,7 @@ test_delete_forgets_loops(Fixture *fixture, gconstpointer data)
 	g_autoptr(GError)            error = NULL;
 	g_autofree gchar            *path = NULL;
 	AiLoopRunner                *runner = ai_gui_session_get_loops(session);
+	gint64                       deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
 
 	ai_gui_session_store_add(store, session);
 	g_free(ai_loop_runner_command(runner, "goal", "anything at all", g_get_real_time(), &error));
@@ -265,9 +293,11 @@ test_delete_forgets_loops(Fixture *fixture, gconstpointer data)
 	g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
 
 	g_assert_true(ai_gui_session_store_remove(store, session));
+	/* it is closed first, without waiting here */
+	while (g_file_test(path, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
 	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
-	g_assert_false(ai_loop_runner_tick(runner, g_get_real_time()));
-	g_assert_cmpuint(ai_loop_schedule_get_n_tasks(ai_loop_runner_get_schedule(runner)), ==, 0);
+	g_assert_false(ai_gui_session_get_open(session));
 }
 
 int

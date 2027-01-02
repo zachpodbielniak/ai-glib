@@ -483,6 +483,9 @@ GUI_MODEL_SOURCES = \
 	$(GUIDIR)/ai-gui-session.c \
 	$(GUIDIR)/ai-gui-session-store.c \
 	$(GUIDIR)/ai-gui-work.c \
+	$(GUIDIR)/ai-gui-hub.c \
+	$(GUIDIR)/ai-gui-sidebar-model.c \
+	$(GUIDIR)/ai-gui-uri.c \
 	$(GUIDIR)/ai-gui-util.c
 
 ifneq ($(HAVE_GTK),1)
@@ -697,6 +700,11 @@ $(OUTDIR)/tests/test-ai-gui-session: $(TESTDIR)/test-ai-gui-session.c $(GUI_MODE
 		$(TESTDIR)/test-ai-gui-session.c $(GUI_MODEL_SOURCES) -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
+$(OUTDIR)/tests/test-ai-gui-shell: $(TESTDIR)/test-ai-gui-shell.c $(GUI_MODEL_SOURCES) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-shell.c $(GUI_MODEL_SOURCES) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 $(OUTDIR)/tests/test-ai-gui-loops: $(TESTDIR)/test-ai-gui-loops.c $(GUI_MODEL_SOURCES) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-loops.c $(GUI_MODEL_SOURCES) -o $@ \
@@ -707,9 +715,9 @@ $(OUTDIR)/tests/test-ai-gui-content: $(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/
 		$(TESTDIR)/test-ai-gui-content.c $(GUIDIR)/ai-gui-content.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
-$(OUTDIR)/tests/test-ai-gui-theme: $(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUI_HEADERS) $(SRCDIR)/core/ai-theme.h $(LIB_SHARED) | $(OUTDIR)/tests
+$(OUTDIR)/tests/test-ai-gui-theme: $(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUIDIR)/ai-gui-palette.c $(GUI_HEADERS) $(SRCDIR)/core/ai-theme.h $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
-		$(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c -o $@ \
+		$(TESTDIR)/test-ai-gui-theme.c $(GUIDIR)/ai-gui-settings.c $(GUIDIR)/ai-gui-palette.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
 $(OUTDIR)/tests/test-ai-gui-work: $(TESTDIR)/test-ai-gui-work.c $(GUIDIR)/ai-gui-work.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
@@ -954,7 +962,7 @@ $(GUI_SEED): $(TESTDIR)/gui/seed.c $(LIB_SHARED)
 .PHONY: gui-smoke
 gui-smoke: $(GUI_BINARY) $(GUI_SEED)
 	@status=0; \
-	tools/ai-gui-headless.sh python3 -I $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
+	tools/ai-gui-headless.sh --size 1600x1000 python3 -I -B $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
 	if [ $$status -eq 77 ]; then echo "gui-smoke: skipped"; else exit $$status; fi
 
 # The conversation with real keys and a real pointer, against the scripted
@@ -968,7 +976,7 @@ gui-conversation: $(GUI_BINARY)
 .PHONY: gui-shots
 gui-shots: $(GUI_BINARY) $(GUI_SEED)
 	@AI_GUI_TIMEOUT=900 tools/ai-gui-headless.sh --size 2560x1440 \
-		python3 -I $(TESTDIR)/gui/shots.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) $(abspath $(OUTDIR)/shots)
+		python3 -I -B $(TESTDIR)/gui/shots.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) $(abspath $(OUTDIR)/shots)
 
 # The strings of ai-gui: po/ai-gui.pot, and a catalogue for each po/*.po.
 # Nothing else needs them; without gettext's tools ai-gui is in English.

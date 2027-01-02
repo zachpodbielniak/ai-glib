@@ -2073,6 +2073,9 @@ session_drop_live(AiGuiSession *self)
 	ai_gui_session_sync_thread(self);
 	self->open = FALSE;
 	self->sending = FALSE;
+	/* Before anything goes: what shows it lets go of the conversation
+	 * while there still is one. */
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_OPEN]);
 
 	if (self->open_cancellable != NULL)
 		g_cancellable_cancel(self->open_cancellable);
@@ -2130,7 +2133,6 @@ session_drop_live(AiGuiSession *self)
 	self->blocks_done = 0;
 	self->messages_done = 0;
 
-	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_OPEN]);
 	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_BUSY]);
 	session_check_state(self);
 }
@@ -3729,7 +3731,7 @@ AiTranscript *
 ai_gui_session_get_transcript(AiGuiSession *self)
 {
 	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
-	return self->open ? ai_conversation_get_transcript(self->conversation) : NULL;
+	return self->conversation != NULL ? ai_conversation_get_transcript(self->conversation) : NULL;
 }
 
 AiCompletionContext *

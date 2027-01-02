@@ -1100,6 +1100,54 @@ on_keymap_changed(AiKeymap *keymap, gpointer user_data)
 	sync_keys_below(prefs, prefs->stack);
 }
 
+static gint
+group_rank(const gchar *group)
+{
+	static const gchar *order[] = {
+		"Keys and help", "Sessions", "Projects", "Window", "Transcript", "Composer"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(order); i++)
+		if (g_str_equal(order[i], group))
+			return (gint)i;
+	return (gint)i;
+}
+
+static gint
+compare_groups(const gchar *a, const gchar *b)
+{
+	gint rank = group_rank(a) - group_rank(b);
+
+	return rank != 0 ? rank : g_strcmp0(a, b);
+}
+
+static void
+binding_row(Prefs *prefs, AdwPreferencesGroup *group, const gchar *name)
+{
+	AiActions *actions = ai_gui_window_get_actions(prefs->window);
+	GtkWidget *row = adw_action_row_new();
+	GtkWidget *key = gtk_label_new(NULL);
+	GtkWidget *reset = gtk_button_new_from_icon_name("edit-undo-symbolic");
+
+	row_text(row, ai_actions_get_description(actions, name), name);
+	gtk_widget_add_css_class(key, "ai-key");
+	gtk_widget_set_valign(key, GTK_ALIGN_CENTER);
+	gtk_widget_add_css_class(reset, "flat");
+	gtk_widget_set_valign(reset, GTK_ALIGN_CENTER);
+	gtk_widget_set_tooltip_text(reset, _("Back to the profile's key"));
+	g_object_set_data_full(G_OBJECT(reset), "ai-action-name", g_strdup(name), g_free);
+	g_signal_connect(reset, "clicked", G_CALLBACK(on_reset_binding), prefs);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), key);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), reset);
+	g_object_set_data(G_OBJECT(row), "ai-key-label", key);
+	g_object_set_data_full(G_OBJECT(row), "ai-action-name", g_strdup(name), g_free);
+	sync_key(prefs, key, name);
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+	g_signal_connect(row, "activated", G_CALLBACK(on_rebind), prefs);
+	adw_preferences_group_add(group, row);
+}
+
 static GtkWidget *
 build_keys(Prefs *prefs)
 {
@@ -1117,8 +1165,8 @@ build_keys(Prefs *prefs)
 	GList *conflicts;
 	GList *all;
 	GList *iter;
+	g_autoptr(GPtrArray) groups = g_ptr_array_new();
 	GtkWidget *row;
-	const gchar *heading = NULL;
 	guint i;
 
 	for (i = 0; labels[i] != NULL; i++)
@@ -1147,36 +1195,21 @@ build_keys(Prefs *prefs)
 	all = ai_actions_list(actions);
 	for (iter = all; iter != NULL; iter = iter->next)
 	{
-		const gchar *name = ai_candidate_get_value(iter->data);
-		const gchar *in = ai_actions_get_group(actions, name);
-		GtkWidget *key;
-		GtkWidget *reset;
+		const gchar *in = ai_actions_get_group(actions, ai_candidate_get_value(iter->data));
 
-		if (g_strcmp0(in, heading) != 0)
-		{
-			heading = in;
-			group = add_group(page, in, heading == NULL || iter == all
-				? _("Choose a row and press the keys. A pause ends them.") : NULL);
-		}
-		row = adw_action_row_new();
-		row_text(row, ai_actions_get_description(actions, name), name);
-		key = gtk_label_new(NULL);
-		gtk_widget_add_css_class(key, "ai-key");
-		gtk_widget_set_valign(key, GTK_ALIGN_CENTER);
-		reset = gtk_button_new_from_icon_name("edit-undo-symbolic");
-		gtk_widget_add_css_class(reset, "flat");
-		gtk_widget_set_valign(reset, GTK_ALIGN_CENTER);
-		gtk_widget_set_tooltip_text(reset, _("Back to the profile's key"));
-		g_object_set_data_full(G_OBJECT(reset), "ai-action-name", g_strdup(name), g_free);
-		g_signal_connect(reset, "clicked", G_CALLBACK(on_reset_binding), prefs);
-		adw_action_row_add_suffix(ADW_ACTION_ROW(row), key);
-		adw_action_row_add_suffix(ADW_ACTION_ROW(row), reset);
-		g_object_set_data(G_OBJECT(row), "ai-key-label", key);
-		g_object_set_data_full(G_OBJECT(row), "ai-action-name", g_strdup(name), g_free);
-		sync_key(prefs, key, name);
-		gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
-		g_signal_connect(row, "activated", G_CALLBACK(on_rebind), prefs);
-		adw_preferences_group_add(group, row);
+		/* in the order of the keys' own documentation */
+		if (in != NULL && !g_ptr_array_find_with_equal_func(groups, in, g_str_equal, NULL))
+			g_ptr_array_add(groups, (gpointer)in);
+	}
+	g_ptr_array_sort_values(groups, (GCompareFunc)compare_groups);
+	for (i = 0; i < groups->len; i++)
+	{
+		const gchar *heading = g_ptr_array_index(groups, i);
+
+		group = add_group(page, heading, i == 0 ? _("Choose a row and press the keys. A pause ends them.") : NULL);
+		for (iter = all; iter != NULL; iter = iter->next)
+			if (g_strcmp0(ai_actions_get_group(actions, ai_candidate_get_value(iter->data)), heading) == 0)
+				binding_row(prefs, group, ai_candidate_get_value(iter->data));
 	}
 	g_list_free_full(all, (GDestroyNotify)ai_candidate_free);
 	g_signal_connect(keymap, "changed", G_CALLBACK(on_keymap_changed), prefs);
@@ -1753,6 +1786,18 @@ on_page_activated(GtkListBox *list, GtkListBoxRow *row, gpointer user_data)
 	adw_navigation_split_view_set_show_content(ADW_NAVIGATION_SPLIT_VIEW(prefs->split), TRUE);
 }
 
+/* Escape in the search field is Escape in the dialog. */
+static void
+on_search_stopped(GtkSearchEntry *entry, gpointer user_data)
+{
+	Prefs *prefs = user_data;
+
+	if (*gtk_editable_get_text(GTK_EDITABLE(entry)) != '\0')
+		gtk_editable_set_text(GTK_EDITABLE(entry), "");
+	else
+		adw_dialog_close(prefs->dialog);
+}
+
 static void
 on_closed(AdwDialog *dialog, gpointer user_data)
 {
@@ -1787,6 +1832,7 @@ ai_gui_prefs_present(AiGuiWindow *window, const gchar *page)
 	adw_dialog_set_title(prefs->dialog, _("Preferences"));
 	adw_dialog_set_content_width(prefs->dialog, 860);
 	adw_dialog_set_content_height(prefs->dialog, 640);
+	gtk_widget_set_size_request(GTK_WIDGET(prefs->dialog), 340, 300);
 	/* The dialog owns the state for exactly as long as it exists: the
 	 * closure's destroy notify is the point of this handler. */
 	g_signal_connect_data(prefs->dialog, "closed", G_CALLBACK(on_closed), prefs, prefs_free, 0);
@@ -1814,6 +1860,7 @@ ai_gui_prefs_present(AiGuiWindow *window, const gchar *page)
 
 	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), _("Search the settings"));
 	g_signal_connect(search, "search-changed", G_CALLBACK(on_search), prefs);
+	g_signal_connect(search, "stop-search", G_CALLBACK(on_search_stopped), prefs);
 	gtk_widget_set_margin_start(search, 10);
 	gtk_widget_set_margin_end(search, 10);
 	gtk_box_append(GTK_BOX(left), search);
@@ -1850,5 +1897,6 @@ ai_gui_prefs_present(AiGuiWindow *window, const gchar *page)
 	show_page(prefs, at);
 	if (page != NULL)
 		adw_navigation_split_view_set_show_content(ADW_NAVIGATION_SPLIT_VIEW(prefs->split), TRUE);
+	adw_dialog_set_focus(prefs->dialog, search);
 	adw_dialog_present(prefs->dialog, GTK_WIDGET(window));
 }

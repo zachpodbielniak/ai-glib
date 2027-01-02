@@ -13,9 +13,12 @@
 
 #include <errno.h>
 #include <libintl.h>
+#include <signal.h>
 #include <locale.h>
 #include <stdlib.h>
 #include <unistd.h>
+
+#include <glib-unix.h>
 
 #include "ai-gui.h"
 #include "ai-gui-hub.h"
@@ -261,6 +264,25 @@ main_window(GApplication *app)
 	return window;
 }
 
+/* The session ends, or somebody ran kill: what is half done is ended and
+ * written down like when the window is closed. A second signal does not
+ * wait. */
+static gboolean
+on_signal(gpointer user_data)
+{
+	GApplication *app = user_data;
+	GList *iter;
+
+	for (iter = gtk_application_get_windows(GTK_APPLICATION(app)); iter != NULL; iter = iter->next)
+		if (AI_GUI_IS_WINDOW(iter->data) && gtk_widget_get_visible(iter->data))
+		{
+			ai_actions_run(ai_gui_window_get_actions(iter->data), "quit");
+			return G_SOURCE_REMOVE;
+		}
+	g_application_quit(app);
+	return G_SOURCE_REMOVE;
+}
+
 /* A file or a link goes into a conversation, so it waits for the list. */
 typedef struct
 {
@@ -474,6 +496,9 @@ main(
 	app = adw_application_new(AI_GUI_APP_ID, G_APPLICATION_HANDLES_OPEN);
 	g_signal_connect(app, "activate", G_CALLBACK(on_activate), NULL);
 	g_signal_connect(app, "open", G_CALLBACK(on_open), NULL);
+	g_unix_signal_add(SIGTERM, on_signal, app);
+	g_unix_signal_add(SIGHUP, on_signal, app);
+	g_unix_signal_add(SIGINT, on_signal, app);
 
 	/*
 	 * Options are parsed here rather than handed to GApplication, so the

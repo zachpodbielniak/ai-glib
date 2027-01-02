@@ -136,7 +136,10 @@ audit(GtkWidget *root, GtkWidget *widget, GPtrArray *found)
 {
 	GtkWidget *child;
 
-	if (!gtk_widget_get_mapped(widget))
+	/* the toolkit's own parts have the toolkit's own names */
+	if (!gtk_widget_get_mapped(widget) || GTK_IS_WINDOW_CONTROLS(widget) || GTK_IS_SPIN_BUTTON(widget) ||
+		g_str_equal(G_OBJECT_TYPE_NAME(widget), "AdwSheetControls") ||
+		g_str_equal(G_OBJECT_TYPE_NAME(widget), "AdwBackButton"))
 		return;
 	if ((GTK_IS_BUTTON(widget) || GTK_IS_MENU_BUTTON(widget)) &&
 		gtk_widget_get_parent(widget) != NULL && !GTK_IS_MENU_BUTTON(gtk_widget_get_parent(widget)) &&
@@ -223,6 +226,7 @@ on_call(GDBusConnection *bus, const gchar *sender, const gchar *path, const gcha
 		gint height = 0;
 
 		g_variant_get(parameters, "(ii)", &width, &height);
+		gtk_window_unmaximize(GTK_WINDOW(window));
 		gtk_window_set_default_size(GTK_WINDOW(window), width, height);
 		g_dbus_method_invocation_return_value(invocation, NULL);
 	}

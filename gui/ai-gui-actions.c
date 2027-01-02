@@ -2418,6 +2418,7 @@ ai_gui_window_build_menu(void)
 	menu_add(section, _("Open in its own window"), "pop-out");
 	menu_add(section, _("Only the conversation"), "zen");
 	section = menu_next(menu, section);
+	menu_add(section, _("Find…"), "search-transcript");
 	menu_add(section, _("Expand everything"), "expand-all");
 	menu_add(section, _("Collapse everything"), "collapse-all");
 	menu_add(section, _("Copy the transcript"), "copy-transcript");
