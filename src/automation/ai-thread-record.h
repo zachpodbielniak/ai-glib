@@ -1,5 +1,5 @@
 /*
- * ai-thread-record.h - What is known about one headless thread
+ * ai-thread-record.h - An AiThread as `ai thread` and the scheduler see it
  *
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -14,6 +14,9 @@
 #endif
 
 #include <gio/gio.h>
+
+#include "core/ai-interaction.h"
+#include "store/ai-thread-store.h"
 
 G_BEGIN_DECLS
 
@@ -56,7 +59,10 @@ ai_thread_record_new(
 );
 
 AiThreadRecord *
-ai_thread_record_copy(AiThreadRecord *self);
+ai_thread_record_new_for_thread(AiThread *thread);
+
+AiThread *
+ai_thread_record_get_thread(AiThreadRecord *self);
 
 gchar *
 ai_thread_record_default_store(void);
@@ -120,6 +126,16 @@ ai_thread_record_set_waiting(
 );
 
 void
+ai_thread_record_set_request(
+	AiThreadRecord *self,
+	AiInteraction  *interaction,
+	gint64          now_us
+);
+
+AiInteraction *
+ai_thread_record_dup_interaction(AiThreadRecord *self);
+
+void
 ai_thread_record_add_message(
 	AiThreadRecord *self,
 	const gchar    *role,
@@ -145,11 +161,8 @@ ai_thread_record_get_reply(AiThreadRecord *self);
 void
 ai_thread_record_start_fresh(AiThreadRecord *self);
 
-gchar *
-ai_thread_record_dup_history(
-	AiThreadRecord *self,
-	gsize           max_bytes
-);
+GList *
+ai_thread_record_list_history(AiThreadRecord *self);
 
 gboolean
 ai_thread_record_configure(

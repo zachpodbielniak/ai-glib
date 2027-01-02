@@ -39,6 +39,9 @@
 #include "ai-project-cli.h"
 #include "ai-thread-cli.h"
 #include "ai-schedule-cli.h"
+#include "ai-checkpoint-cli.h"
+#include "ai-worktree-cli.h"
+#include "ai-usage-cli.h"
 #include "ai-benchmark-cli.h"
 #include "ai-trace-cli.h"
 
@@ -1415,6 +1418,15 @@ main(int argc, char *argv[])
 	if (argc > 1 && g_str_equal(argv[1], "schedule"))
 		return schedule_cli_main(argc - 1, argv + 1);
 
+	if (argc > 1 && g_str_equal(argv[1], "checkpoint"))
+		return checkpoint_cli_main(argc - 1, argv + 1);
+
+	if (argc > 1 && g_str_equal(argv[1], "worktree"))
+		return worktree_cli_main(argc - 1, argv + 1);
+
+	if (argc > 1 && g_str_equal(argv[1], "usage"))
+		return usage_cli_main(argc - 1, argv + 1);
+
 	if (argc > 1 && g_str_equal(argv[1], "benchmark"))
 		return benchmark_cli_main(argc - 1, argv + 1);
 
@@ -1430,6 +1442,9 @@ main(int argc, char *argv[])
 		"Use ai project --help to list and inspect projects.\n"
 		"Use ai thread --help to run conversations without a window.\n"
 		"Use ai schedule --help to run prompts at a time or on an event.\n"
+		"Use ai checkpoint --help to see and restore the snapshots around a turn.\n"
+		"Use ai worktree --help to list and clean up agents' git worktrees.\n"
+		"Use ai usage --help for what was used, its cost, and what is left.\n"
 		"Use ai benchmark --help to compare providers, models and decision models.\n"
 		"Use ai trace --help to record, replay and time what a provider does.\n"
 		"Send PROMPT (from the argument or stdin) to an AI provider and "
