@@ -256,6 +256,11 @@ worktrees_build(gpointer page)
 static gpointer
 create_tree(AiTuiJob *job, GCancellable *cancellable, GError **error)
 {
+	/* Where and under which name, as everywhere a worktree is made. */
+	g_autoptr(AiConfig) config = ai_config_new();
+	g_autofree gchar *location = ai_config_dup_worktree_location(config);
+	g_autoptr(AiWorktrees) worktrees = g_object_new(AI_TYPE_WORKTREES, "directory", job->directory, "root", location,
+		"branch-prefix", ai_config_get_worktree_branch_prefix(config), NULL);
 	g_autoptr(AiWorktreeOptions) options = ai_worktree_options_new();
 	g_autoptr(AiProjectFile) file = ai_project_file_load(job->directory, cancellable, NULL);
 
@@ -266,7 +271,7 @@ create_tree(AiTuiJob *job, GCancellable *cancellable, GError **error)
 		g_object_set(options, "base", job->text2, NULL);
 	if (file != NULL)
 		ai_project_file_apply_worktree_defaults(file, options);
-	return ai_worktrees_create(job->object, options, cancellable, error);
+	return ai_worktrees_create(worktrees, options, cancellable, error);
 }
 
 static void

@@ -160,6 +160,36 @@ test_worktrees(PageFixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(f->message, "repository itself"));
 }
 
+/* `worktrees:` is about the ones made here too. */
+static void
+test_worktree_settings(PageFixture *f, gconstpointer data)
+{
+	g_autofree gchar *config = g_build_filename(g_get_user_config_dir(), "ai-glib", NULL);
+	g_autofree gchar *trees = g_strconcat(f->directory, "-trees", NULL);
+	g_autofree gchar *text = g_strdup_printf("worktrees:\n  location: %s\n  branch-prefix: mine/\n", trees);
+	g_autoptr(AiWorktrees) worktrees = NULL;
+	g_autolist(AiWorktree) list = NULL;
+	AiWorktree *made;
+
+	(void)data;
+	vcs_seed(f->directory);
+	g_assert_cmpint(g_mkdir_with_parents(config, 0700), ==, 0);
+	vcs_write(config, "config.yaml", text);
+	page_open(f, "worktrees", NULL);
+	page_wait(f, "Only the repository itself");
+	page_press(f, "n");
+	page_answer(f, "");
+	page_expect_prompt(f, "Start from");
+	page_answer(f, "");
+	page_wait(f, "Worktrees (2)");
+	vcs_remove(config, "config.yaml");
+	worktrees = ai_worktrees_new(f->directory);
+	list = ai_worktrees_list(worktrees, NULL, NULL);
+	made = g_list_last(list)->data;
+	g_assert_true(g_str_has_prefix(ai_worktree_get_path(made), trees));
+	g_assert_true(g_str_has_prefix(ai_worktree_get_branch(made), "mine/"));
+}
+
 /* One worktree's changes on the diff page, by "in=". */
 static void
 test_diff_elsewhere(PageFixture *f, gconstpointer data)
@@ -196,6 +226,7 @@ main(int argc, char *argv[])
 	PAGE_TEST("/tui-page/checkpoints/restore", test_restore);
 	PAGE_TEST("/tui-page/checkpoints/changed-meanwhile", test_changed_meanwhile);
 	PAGE_TEST("/tui-page/worktrees/life", test_worktrees);
+	PAGE_TEST("/tui-page/worktrees/settings", test_worktree_settings);
 	PAGE_TEST("/tui-page/worktrees/diff", test_diff_elsewhere);
 	PAGE_TEST("/tui-page/closed-early", test_closed_early);
 	return g_test_run();

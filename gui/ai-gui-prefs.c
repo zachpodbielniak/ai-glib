@@ -1600,8 +1600,8 @@ build_worktrees(Prefs *prefs)
 	config_entry(prefs, group, _("Where they go (empty for beside the repository)"), "worktrees.location", TRUE, location);
 	config_entry(prefs, group, _("Branch names begin with"), "worktrees.branch-prefix", TRUE,
 		ai_config_get_worktree_branch_prefix(config));
-	group = add_group(page, _("Removed by itself when"),
-		_("And there is nothing in it that is not somewhere else: changes, commits, ignored files. Off removes none."));
+	group = add_group(page, _("What \"ai worktree clean\" removes"),
+		_("Nothing goes by itself, and never one with something in it that is nowhere else: changes, commits, ignored files. With all of these off it takes merged and settled ones."));
 	g_object_set_data_full(G_OBJECT(prefs->dialog), "ai-cleanup", rows, (GDestroyNotify)g_ptr_array_unref);
 	for (i = 0; i < G_N_ELEMENTS(policies); i++)
 	{
