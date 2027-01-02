@@ -102,6 +102,8 @@ $ 1
 ## transcript
 #+end_example
 
+=ai trace replay FILE --golden GOLDEN= also compares the output with a file.
+
 A line that was sent and is not the line recorded appears under =## differs from the recording= and makes the exit status 1. When two lines are compared, a recorded string ="*"= stands for anything, one UUID is as good as another, and =version= and =cwd= are not looked at. A recording without a =turn= record is played with the prompt "hello" and its requests are not compared.
 
 ** The fixtures
