@@ -70,6 +70,7 @@ typedef struct
 	GtkWidget *detail;
 	GtkWidget *pin;
 	GtkWidget *loops;
+	GtkWidget *outside;
 	GtkWidget *branch;
 	GtkWidget *queued;
 } SidebarRow;
@@ -183,7 +184,13 @@ row_sync(SidebarRow *row)
 	switch (state)
 	{
 		case AI_GUI_SESSION_WAITING:
-			detail = g_strdup(_("Needs you"));
+			detail = ai_gui_session_dup_waiting_text(session);
+			if (detail == NULL || *detail == '\0')
+			{
+				g_free(detail);
+				detail = g_strdup(_("Needs you"));
+			}
+			g_strdelimit(detail, "\n\r\t", ' ');
 			break;
 		case AI_GUI_SESSION_WORKING:
 		{
@@ -219,6 +226,7 @@ row_sync(SidebarRow *row)
 	loops = ai_gui_session_dup_loop_summary(session);
 	gtk_widget_set_visible(row->loops, loops != NULL);
 	gtk_widget_set_tooltip_text(row->loops, loops);
+	gtk_widget_set_visible(row->outside, ai_gui_session_get_external(session));
 	queued = ai_gui_session_get_queued(session);
 	gtk_widget_set_visible(row->queued, queued > 0);
 	if (queued > 0)
@@ -389,6 +397,9 @@ on_query_card(GtkWidget *widget, gint x, gint y, gboolean keyboard, GtkTooltip *
 	gtk_widget_add_css_class(card, "ai-card-tip");
 	card_line(card, ai_gui_session_get_title(session), "title");
 	card_line(card, label != NULL ? _(label) : NULL, "line");
+	card_line(card, ai_gui_session_get_read_only(session), "line");
+	if (ai_gui_session_get_external(session))
+		card_line(card, _("Started by text from outside: commands and the network are asked about"), "line");
 	card_line(card, ai_gui_session_get_field(session, "preview"), "line");
 	card_line(card, what, "line");
 	card_line(card, where, "line");
@@ -546,6 +557,10 @@ on_setup(GtkSignalListItemFactory *factory, GObject *object, gpointer user_data)
 	gtk_box_append(GTK_BOX(second), row->detail);
 	gtk_box_append(GTK_BOX(second), row->branch);
 	gtk_box_append(GTK_BOX(second), row->queued);
+	row->outside = gtk_image_new_from_icon_name("network-receive-symbolic");
+	gtk_widget_set_tooltip_text(row->outside,
+		_("Started by text from outside: commands and the network are asked about"));
+	gtk_box_append(GTK_BOX(second), row->outside);
 	gtk_box_append(GTK_BOX(second), row->loops);
 
 	gtk_widget_set_hexpand(lines, TRUE);

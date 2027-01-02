@@ -91,6 +91,10 @@ ai_gui_keys_css(void)
 	"  padding: 6px 10px 7px 10px;\n"
 	"  outline: none;\n"
 	"}\n"
+	".ai-minibuffer.message {\n"
+	"  border: 1px solid alpha(currentColor, 0.12); border-radius: 10px; margin: 8px; padding: 4px 6px;\n"
+	"  box-shadow: 0 3px 12px alpha(black, 0.25);\n"
+	"}\n"
 	".ai-minibuffer-list { margin-bottom: 5px; }\n"
 	".ai-minibuffer-row { padding: 3px 8px; border-radius: 7px; min-height: 22px; }\n"
 	".ai-minibuffer-row.selected { background: alpha(@accent_color, 0.20); }\n"
@@ -501,6 +505,17 @@ keys_draw(AiGuiKeys *self)
 	draw_matches(self, state == AI_MINIBUFFER_PROMPT);
 	draw_status(self);
 	draw_hints(self);
+	/* A word about what was done is a small thing in the corner: the whole
+	 * edge would cover the composer somebody goes on typing in. */
+	{
+		gboolean small = state == AI_MINIBUFFER_MESSAGE && !gtk_widget_get_visible(self->hints);
+
+		if (small)
+			gtk_widget_add_css_class(self->root, "message");
+		else
+			gtk_widget_remove_css_class(self->root, "message");
+		gtk_widget_set_halign(self->root, small ? GTK_ALIGN_START : GTK_ALIGN_FILL);
+	}
 	announce(self);
 }
 

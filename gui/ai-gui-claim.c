@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "ai-gui-claim.h"
+#include "ai-gui-i18n.h"
 
 typedef struct
 {
@@ -60,11 +61,11 @@ ai_gui_claim_dup_reason(const AiGuiClaim *claim)
 	if (claim->error != NULL)
 		return g_strdup(claim->error);
 	if (claim->asks)
-		return g_strdup("Running headless: it stopped to ask you something, and goes on from your answer.");
+		return g_strdup(_("Running headless: it stopped to ask you something, and goes on from your answer."));
 	if (claim->holder != NULL)
-		return g_strdup_printf("Running in %s. You can read along; it can be used here once it is closed there.",
+		return g_strdup_printf(_("Running in %s. You can read along; it can be used here once it is closed there."),
 			claim->holder);
-	return g_strdup("Running headless. You can read along, or stop it and take over.");
+	return g_strdup(_("Running headless. You can read along, or stop it and take over."));
 }
 
 /* What a thread without a window stopped for, dropped: whoever takes it
