@@ -369,6 +369,41 @@ test_codex_form(void)
 	drive_end();
 }
 
+/* A sign-in that is a program: named whole, run only after a yes, in this
+ * terminal, with the agent's own program and what the method adds. */
+static void
+test_acp_sign_in(void)
+{
+	g_autofree gchar *ran = NULL;
+
+	drive_begin();
+	script("read\nsend {'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'authMethods':["
+		"{'id':'tty','name':'In a terminal','type':'terminal','args':['--login','two words'],'env':{'LOGIN_KIND':'person'}}]}}\n"
+		"read\nsend {'jsonrpc':'2.0','id':2,'error':{'code':-32000,'message':'Authentication required'}}\neof\n");
+	start_fake("acp", "fake-acp-agent.bash", "FAKE_ACP_DIR", NULL);
+	/* The same program: asked to sign in, it does that and nothing else. */
+	g_free(drive_sh("{ echo '#!/bin/bash'; echo '[[ $1 == --login ]] && { echo \"$1 $2 $LOGIN_KIND\" > \"$FAKE_ACP_DIR/signed-in\"; exit 0; }'; "
+		"tail -n +2 ../bin/agent; } > ../bin/new && chmod 700 ../bin/new && mv ../bin/new ../bin/agent"));
+	drive_send("a", "hello");
+	drive_see("a", "Sign in, in this terminal?");
+	drive_see("a", "--login 'two words'");
+	heard("'auth':{'terminal':true}");
+	g_usleep(200000);
+	drive_keys("a", "Enter");
+	drive_gone("a", "Sign in, in this terminal?");
+	g_assert_null(drive_read("signed-in"));
+	drive_send("a", "hello again");
+	drive_see("a", "Sign in, in this terminal?");
+	g_usleep(200000);
+	drive_keys("a", "Down Enter");
+	drive_see("a", "Signed in. /retry");
+	ran = drive_read("signed-in");
+	g_assert_cmpstr(ran, ==, "--login two words person\n");
+	not_heard("'authenticate'");
+	drive_quit("a");
+	drive_end();
+}
+
 static void
 test_acp(void)
 {
@@ -447,6 +482,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/tui/asks/codex-secret", test_codex_secret);
 	g_test_add_func("/tui/asks/codex-form", test_codex_form);
 	g_test_add_func("/tui/asks/acp", test_acp);
+	g_test_add_func("/tui/asks/acp-sign-in", test_acp_sign_in);
 	g_test_add_func("/tui/asks/headless", test_headless);
 	return drive_finish();
 }

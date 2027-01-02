@@ -352,6 +352,8 @@ ai_ssh_worker_set_directory (worker, "/srv/work");
 ai_brigade_add_machine (brigade, "buildbox", AI_AGENT_WORKER (worker), &error);
 #+end_src
 
+=ai_tool_executor_create_agent()= and =ai_tool_executor_fan_out()= take =buildbox:PROVIDER/MODEL= for a target on one, and =buildbox:= for what that machine uses by default. In a comparison with sandboxes it has none: it works in that machine's files.
+
 An agent with that machine runs as =ssh HOST ai --provider=... --model=...=, with the prompt on stdin and the answer on stdout. The machine needs =ai= and its own login with the provider.
 
 - *The host is the person's.* It is given when the worker is made and cannot be changed. A model chooses among the names that were added and cannot give an address, because a host it could name is one it could send the prompt to.

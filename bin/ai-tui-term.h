@@ -160,15 +160,21 @@ term_return(App *app)
  * say waits in their pipes until the main loop turns again.
  */
 static gboolean
-term_suspend(App *app, const gchar * const *argv, gint *status, GError **error)
+term_suspend_with(App *app, const gchar * const *argv, const gchar * const *environ_, gint *status, GError **error)
 {
 	gboolean ok;
 
 	term_leave(app);
-	ok = g_spawn_sync(ai_conversation_get_working_directory(app->s->conversation), (gchar **)argv, NULL,
+	ok = g_spawn_sync(ai_conversation_get_working_directory(app->s->conversation), (gchar **)argv, (gchar **)environ_,
 		G_SPAWN_SEARCH_PATH | G_SPAWN_CHILD_INHERITS_STDIN, NULL, NULL, NULL, NULL, status, error);
 	term_return(app);
 	return ok;
+}
+
+static gboolean
+term_suspend(App *app, const gchar * const *argv, gint *status, GError **error)
+{
+	return term_suspend_with(app, argv, NULL, status, error);
 }
 
 /* Ctrl+Z: to the shell, with the terminal as it was found. */

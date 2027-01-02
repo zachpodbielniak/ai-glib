@@ -154,9 +154,8 @@ start(Terminal *self)
 	const gchar *session = ai_gui_kit_session_id(self->kit);
 	g_autofree gchar *shell = vte_get_user_shell();
 	gchar *argv[2] = { NULL, NULL };
-	g_auto(GStrv) environ_ = g_get_environ();
+	g_auto(GStrv) environ_ = self->variables != NULL ? g_strdupv(self->variables) : g_get_environ();
 	GWeakRef *ref;
-	guint i;
 
 	if (self->started || directory == NULL)
 		return;
@@ -168,13 +167,6 @@ start(Terminal *self)
 	environ_ = g_environ_setenv(environ_, "COLORTERM", "truecolor", TRUE);
 	ref = g_new0(GWeakRef, 1);
 	g_weak_ref_init(ref, self->kit);
-	for (i = 0; self->variables != NULL && self->variables[i] != NULL; i++)
-	{
-		g_auto(GStrv) parts = g_strsplit(self->variables[i], "=", 2);
-
-		if (parts[1] != NULL)
-			environ_ = g_environ_setenv(environ_, parts[0], parts[1], TRUE);
-	}
 	self->worked = FALSE;
 	vte_terminal_spawn_async(VTE_TERMINAL(self->terminal), VTE_PTY_DEFAULT, directory, self->program != NULL ? self->program : argv,
 	                         environ_, self->program != NULL ? G_SPAWN_SEARCH_PATH : G_SPAWN_DEFAULT,

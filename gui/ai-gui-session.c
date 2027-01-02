@@ -516,7 +516,7 @@ session_build_provider(
 		provider_set(provider, "steerable", TRUE);
 		provider_set(provider, "keep-process", keep_processes);
 		/* an agent's own sign-in is run in the terminal panel, after a yes */
-		provider_set(provider, "terminal-sign-in", TRUE);
+		provider_set(provider, "terminal-auth", TRUE);
 		if (AI_IS_CODEX_CLI_CLIENT(provider) && transport != NULL && G_IS_PARAM_SPEC_STRING(transport))
 			g_object_set(provider, "transport", "app-server", NULL);
 	}

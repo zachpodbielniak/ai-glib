@@ -88,7 +88,7 @@ Nothing else a turn does changes until you ask for it.
 - "For this session" and "always" approvals, exact, listed and revocable, in =$XDG_STATE_HOME/ai-glib/approvals.json= (=AiApprovalStore=).
 - Live command output from Codex, ACP agents and local =bash=, and plans as data and as a block of the transcript.
 - =keep-process= for Codex's app-server and for ACP agents.
-- ACP: sign-in, also in a terminal (=terminal-sign-in=), session modes, options and models, forms, and protocol version 2 as an opt-in preview.
+- ACP: sign-in, also in a terminal (=terminal-auth=), session modes, options and models, forms, and protocol version 2 as an opt-in preview.
 
 *** The conversation
 - =AiContextMeter=: how full the context is, in one line every client shows, and "unknown" where nobody knows.

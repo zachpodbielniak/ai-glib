@@ -233,6 +233,8 @@ build_provider_named(const gchar *name, const gchar *model, gboolean initial, GE
 		set_if_any(provider, "keep-process", GINT_TO_POINTER(TRUE));
 		if (AI_IS_CODEX_CLI_CLIENT(provider))
 			set_if_any(provider, "transport", "app-server");
+		/* This terminal can be lent to an agent's own sign-in. */
+		set_if_any(provider, "terminal-auth", GINT_TO_POINTER(TRUE));
 	}
 
 	/*

@@ -834,7 +834,8 @@ typedef struct
 {
 	AiGuiWindow *window;
 	gchar      **argv;
-	gchar      **env;
+	gchar      **env;        /* all of it: it can hold keys, and is not shown */
+	gchar      **added;      /* what the agent asks for, which is */
 } SignIn;
 
 static void
@@ -845,6 +846,7 @@ sign_in_free(gpointer data, GClosure *closure)
 	g_object_unref(job->window);
 	g_strfreev(job->argv);
 	g_strfreev(job->env);
+	g_strfreev(job->added);
 	g_free(job);
 }
 
@@ -857,11 +859,34 @@ on_sign_in_answer(AdwAlertDialog *dialog, const gchar *response, gpointer user_d
 		ai_gui_terminal_run(job->window, (const gchar * const *)job->argv, (const gchar * const *)job->env);
 	else if (g_str_equal(response, "copy"))
 	{
-		g_autofree gchar *line = ai_gui_command_line((const gchar * const *)job->argv, (const gchar * const *)job->env);
+		g_autofree gchar *line = ai_gui_command_line((const gchar * const *)job->argv, (const gchar * const *)job->added);
 
 		gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(job->window)), line);
 		ai_gui_window_toast(job->window, "%s", _("Copied. Run it in a terminal, then send the message again."));
 	}
+}
+
+/* Of @env, what neither this process nor the person's settings have. */
+static gchar **
+sign_in_added(AiAcpClient *client, const gchar * const *env)
+{
+	const gchar * const *given = ai_cli_client_get_base_environ(AI_CLI_CLIENT(client));
+	g_auto(GStrv) base = given != NULL ? g_strdupv((gchar **)given) : g_get_environ();
+	GHashTable *set = ai_cli_client_get_environment(AI_CLI_CLIENT(client));
+	GPtrArray *added = g_ptr_array_new();
+	guint i;
+
+	for (i = 0; env[i] != NULL; i++)
+	{
+		const gchar *value = strchr(env[i], '=');
+		g_autofree gchar *name = value != NULL ? g_strndup(env[i], (gsize)(value - env[i])) : NULL;
+
+		if (name != NULL && g_strcmp0(value + 1, g_environ_getenv(base, name)) != 0 &&
+		    (set == NULL || g_strcmp0(value + 1, g_hash_table_lookup(set, name)) != 0))
+			g_ptr_array_add(added, g_strdup(env[i]));
+	}
+	g_ptr_array_add(added, NULL);
+	return (gchar **)g_ptr_array_free(added, FALSE);
 }
 
 /* The command is named first, whole.  The agent chose its words, and it is
@@ -873,40 +898,24 @@ sign_in_ask(AiGuiWindow *window, AiAcpClient *client, guint which)
 	AdwDialog *dialog;
 	GtkWidget *label;
 	g_autofree gchar *name = NULL;
-	g_autofree gchar *about = NULL;
 	g_autofree gchar *title = NULL;
-	g_autofree gchar *body = NULL;
 	g_autofree gchar *line = NULL;
 	g_autofree gchar *shown = NULL;
 	g_auto(GStrv) argv = NULL;
 	g_auto(GStrv) env = NULL;
 
-	if (!ai_acp_client_get_terminal_sign_in(client, which, &name, &about, &argv, &env))
+	if (!ai_acp_client_get_terminal_login(client, which, &name, &argv, &env))
 		return;
 	job = g_new0(SignIn, 1);
 	job->window = g_object_ref(window);
 	job->argv = g_steal_pointer(&argv);
 	job->env = g_steal_pointer(&env);
-	{
-		guint from;
-		guint to = 0;
-
-		/* ours, for finding what an agent started: no part of a sign-in */
-		for (from = 0; job->env[from] != NULL; from++)
-		{
-			if (g_str_has_prefix(job->env[from], "AI_GLIB_SESSION="))
-				g_free(job->env[from]);
-			else
-				job->env[to++] = job->env[from];
-		}
-		job->env[to] = NULL;
-	}
-	line = ai_gui_command_line((const gchar * const *)job->argv, (const gchar * const *)job->env);
+	job->added = sign_in_added(client, (const gchar * const *)job->env);
+	line = ai_gui_command_line((const gchar * const *)job->argv, (const gchar * const *)job->added);
 	shown = ai_gui_plain_text(line);
 	title = ai_gui_plain_line(name);
-	body = g_strdup_printf("%s%s%s", about != NULL ? about : "", about != NULL ? "\n\n" : "", ai_gui_terminal_is_built()
+	dialog = adw_alert_dialog_new(title, ai_gui_terminal_is_built()
 		? _("This is run in a terminal here, where you answer what it asks:") : _("Run this in a terminal, then send the message again:"));
-	dialog = adw_alert_dialog_new(title, body);
 	label = gtk_label_new(shown);
 	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
@@ -943,19 +952,16 @@ sign_in_terminal(gpointer window, GObject *provider)
 	GList *ways = NULL;
 	guint n = 0;
 	gchar *name = NULL;
-	gchar *about = NULL;
 
 	if (provider == NULL || !AI_IS_ACP_CLIENT(provider))
 		return FALSE;
-	while (n < 32 && ai_acp_client_get_terminal_sign_in(AI_ACP_CLIENT(provider), n, &name, &about, NULL, NULL))
+	while (n < 32 && ai_acp_client_get_terminal_login(AI_ACP_CLIENT(provider), n, &name, NULL, NULL))
 	{
 		g_autofree gchar *value = g_strdup_printf("%u", n);
 		g_autofree gchar *title = ai_gui_plain_line(name);
-		g_autofree gchar *detail = about != NULL ? ai_gui_plain_line(about) : NULL;
 
-		ways = g_list_append(ways, ai_candidate_new(AI_CANDIDATE_PLAIN, title, detail, value));
+		ways = g_list_append(ways, ai_candidate_new(AI_CANDIDATE_PLAIN, title, NULL, value));
 		g_clear_pointer(&name, g_free);
-		g_clear_pointer(&about, g_free);
 		n++;
 	}
 	if (n == 1)

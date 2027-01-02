@@ -4836,12 +4836,30 @@ executor_revive_agent (
     return TRUE;
 }
 
-/* "provider/model"; the model may have slashes of its own. */
+/*
+ * "provider", "provider/model", and either behind "machine:".  A model can
+ * have a colon ("ollama/qwen3:8b") and a provider cannot, so one before the
+ * first slash ends a machine's name.
+ */
 static void
-split_target (const gchar *target, gchar **provider, gchar **model)
-{
-    const gchar *slash = target != NULL ? strchr (target, '/') : NULL;
+split_target (
+    const gchar  *target,
+    gchar       **machine,
+    gchar       **provider,
+    gchar       **model
+){
+    const gchar *slash;
+    gsize        before = target != NULL ? strcspn (target, ":/") : 0;
 
+    *machine = NULL;
+    if (target != NULL && before > 0 && target[before] == ':')
+    {
+        *machine = g_strndup (target, before);
+        target += before + 1;
+        if (target[0] == '\0') target = NULL;
+    }
+
+    slash = target != NULL ? strchr (target, '/') : NULL;
     *provider = slash != NULL ? g_strndup (target, (gsize)(slash - target))
                               : g_strdup (target);
     *model = slash != NULL && slash[1] != '\0' ? g_strdup (slash + 1) : NULL;
@@ -4851,7 +4869,9 @@ split_target (const gchar *target, gchar **provider, gchar **model)
  * ai_tool_executor_create_agent:
  * @self: an #AiToolExecutor with a brigade
  * @target: (nullable): what it runs on, as `provider` or `provider/model`,
- *   or %NULL for what the run in progress uses
+ *   or %NULL for what the run in progress uses. `machine:` before it, or
+ *   alone for that machine's own default, runs it on one of
+ *   ai_brigade_list_machines()
  * @definition: (nullable): an agent file's name, or %NULL for a general one
  * @project: (nullable): another project for it to work in: a directory, or
  *   the name of one ai_project_list() knows
@@ -4874,6 +4894,7 @@ ai_tool_executor_create_agent (
     const gchar     *project,
     GError         **error
 ){
+    g_autofree gchar *machine = NULL;
     g_autofree gchar *provider = NULL;
     g_autofree gchar *model = NULL;
     AgentRequest      request = { 0 };
@@ -4887,7 +4908,8 @@ ai_tool_executor_create_agent (
         return NULL;
     }
 
-    split_target (target, &provider, &model);
+    split_target (target, &machine, &provider, &model);
+    request.machine = machine;
     request.definition = definition;
     request.provider = provider;
     request.model = model;
@@ -4901,8 +4923,9 @@ ai_tool_executor_create_agent (
  * @self: an #AiToolExecutor with a brigade
  * @prompt: what to ask
  * @targets: (array zero-terminated=1): what to ask it of, each as
- *   `provider` or `provider/model`
- * @isolate: whether each gets a sandbox of its own
+ *   ai_tool_executor_create_agent() takes it
+ * @isolate: whether each gets a sandbox of its own. One on another machine
+ *   has none: it works in that machine's files
  * @error: (out) (optional): return location for a #GError
  *
  * Asks several models the same thing at once; see ai_brigade_fan_out().

@@ -122,7 +122,7 @@ struct _AiAcpClient
 	gchar       *session_mode;       /* the agent's own mode to run in */
 	gchar       *config_options;     /* "id=value,..." for the session */
 	gchar       *auth_method;        /* how to sign in when told to */
-	gboolean     terminal_sign_in;   /* the host has a terminal for it */
+	gboolean     terminal_auth;      /* a person can be given a terminal for it */
 	gboolean     keep_process;
 	guint        keep_process_idle_ms;
 
@@ -154,7 +154,7 @@ enum
 	PROP_SESSION_MODE,
 	PROP_CONFIG_OPTIONS,
 	PROP_AUTH_METHOD,
-	PROP_TERMINAL_SIGN_IN,
+	PROP_TERMINAL_AUTH,
 	PROP_KEEP_PROCESS,
 	PROP_KEEP_PROCESS_IDLE_MS,
 	N_PROPS
@@ -248,12 +248,12 @@ typedef struct
 
 	guint              version;     /* asked for, then the one agreed */
 	gboolean           asks;        /* put requests to a person */
+	gboolean           terminal_auth;
 	gchar             *session_mode;
 	gchar            **config_options;
 	guint              next_option; /* the next of them to send */
 	gint64             setting_id;  /* the setting being waited for */
 	gchar             *auth_method;
-	gboolean           terminal_sign_in;
 	gchar            **config_auth_ids;  /* of the choices put to somebody */
 	gboolean           model_done;
 	gboolean           auth_tried;
@@ -805,29 +805,6 @@ acp_add_elicitation(JsonBuilder *builder)
 }
 
 /*
- * Whether the host runs a sign-in of type "terminal" for a person.  An
- * agent that is told so lists such methods; the host runs them, outside
- * this connection (agentclientprotocol.com/rfds/auth-methods).
- */
-static void
-acp_add_terminal_sign_in(AcpRun *run, JsonBuilder *builder)
-{
-	if (!run->terminal_sign_in)
-		return;
-	json_builder_set_member_name(builder, "auth");
-	json_builder_begin_object(builder);
-	json_builder_set_member_name(builder, "terminal");
-	if (run->version == 2)
-	{
-		json_builder_begin_object(builder);
-		json_builder_end_object(builder);
-	}
-	else
-		json_builder_add_boolean_value(builder, TRUE);
-	json_builder_end_object(builder);
-}
-
-/*
  * initialize as v2 spells it: one `capabilities` and a required `info` on
  * both sides.  fs/ and terminal/ are gone from v2, so nothing is offered
  * but elicitation, and that only when somebody is there.
@@ -854,7 +831,15 @@ acp_initialize_line_v2(AcpRun *run, const gchar *version)
 	json_builder_begin_object(builder);
 	if (run->asks)
 		acp_add_elicitation(builder);
-	acp_add_terminal_sign_in(run, builder);
+	if (run->terminal_auth)
+	{
+		json_builder_set_member_name(builder, "auth");
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "terminal");
+		json_builder_begin_object(builder);
+		json_builder_end_object(builder);
+		json_builder_end_object(builder);
+	}
 	json_builder_end_object(builder);
 	json_builder_end_object(builder);
 	params = json_builder_get_root(builder);
@@ -899,6 +884,14 @@ acp_initialize_line(AcpRun *run)
 		json_builder_begin_object(builder);
 		json_builder_end_object(builder);
 	}
+	if (run->terminal_auth)
+	{
+		json_builder_set_member_name(builder, "auth");
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "terminal");
+		json_builder_add_boolean_value(builder, TRUE);
+		json_builder_end_object(builder);
+	}
 	if (run->asks || run->config_options != NULL)
 	{
 		json_builder_set_member_name(builder, "session");
@@ -911,7 +904,6 @@ acp_initialize_line(AcpRun *run)
 		json_builder_end_object(builder);
 		json_builder_end_object(builder);
 	}
-	acp_add_terminal_sign_in(run, builder);
 	json_builder_set_member_name(builder, "fs");
 	json_builder_begin_object(builder);
 	json_builder_set_member_name(builder, "readTextFile");
@@ -983,7 +975,7 @@ acp_plan_keep(AiAcpClient *self, AcpRun *run)
 	}
 	if (run->mcp_servers != NULL)
 		servers = json_to_string(run->mcp_servers, FALSE);
-	detail = g_strdup_printf("%u|%d|%d|%d|%s|%s|%s|%s|%s", run->version, run->asks,
+	detail = g_strdup_printf("%u|%d|%d|%d|%d|%s|%s|%s|%s|%s", run->version, run->asks, run->terminal_auth,
 		run->client_fs, run->fs_write,
 		self->session_mode != NULL ? self->session_mode : "",
 		self->config_options != NULL ? self->config_options : "",
@@ -1038,13 +1030,13 @@ build_stdin(AiCliClient *client, GList *messages)
 	run->shutdown_timeout_ms = self->shutdown_timeout_ms;
 	run->version = self->protocol_version;
 	run->asks = ai_cli_client_asks_internal(client, self->skip_permissions);
+	run->terminal_auth = self->terminal_auth;
 	if (self->session_mode != NULL && *self->session_mode != '\0')
 		run->session_mode = g_strdup(self->session_mode);
 	if (self->config_options != NULL && *self->config_options != '\0')
 		run->config_options = g_strsplit(self->config_options, ",", -1);
 	if (self->auth_method != NULL && *self->auth_method != '\0')
 		run->auth_method = g_strdup(self->auth_method);
-	run->terminal_sign_in = self->terminal_sign_in;
 	run->prompt_full = acp_prompt_text(self, messages, FALSE);
 	run->prompt_last = acp_prompt_text(self, messages, TRUE);
 	acp_collect_images(run, messages);
@@ -4344,8 +4336,8 @@ get_property(GObject *object, guint id, GValue *value, GParamSpec *pspec)
 		case PROP_AUTH_METHOD:
 			g_value_set_string(value, self->auth_method);
 			break;
-		case PROP_TERMINAL_SIGN_IN:
-			g_value_set_boolean(value, self->terminal_sign_in);
+		case PROP_TERMINAL_AUTH:
+			g_value_set_boolean(value, self->terminal_auth);
 			break;
 		case PROP_KEEP_PROCESS:
 			g_value_set_boolean(value, self->keep_process);
@@ -4393,8 +4385,8 @@ set_property(GObject *object, guint id, const GValue *value, GParamSpec *pspec)
 			g_free(self->auth_method);
 			self->auth_method = g_value_dup_string(value);
 			break;
-		case PROP_TERMINAL_SIGN_IN:
-			self->terminal_sign_in = g_value_get_boolean(value);
+		case PROP_TERMINAL_AUTH:
+			self->terminal_auth = g_value_get_boolean(value);
 			break;
 		case PROP_KEEP_PROCESS:
 			self->keep_process = g_value_get_boolean(value);
@@ -4593,17 +4585,19 @@ ai_acp_client_class_init(AiAcpClientClass *klass)
 		NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
 	/**
-	 * AiAcpClient:terminal-sign-in:
+	 * AiAcpClient:terminal-auth:
 	 *
-	 * Whether the host can run the agent's own program in a terminal for a
-	 * person to sign in with.  The agent is told, and lists its methods of
-	 * type `terminal`; ai_acp_client_get_terminal_sign_in() gives their
-	 * commands.  This client never runs one.
+	 * Whether the agent is told that a person can be given a terminal to
+	 * sign in with.  Only then may it name a way that is a program to run
+	 * (ACP's `terminal` sign-in methods).  Nothing here runs one: a host
+	 * that sets this shows what ai_acp_client_get_terminal_login() gives
+	 * when a turn ends as %AI_ERROR_INVALID_API_KEY, and runs it after a
+	 * yes.  Leave it off for an agent on another machine.
 	 *
 	 * Since: 0.32.0
 	 */
-	properties[PROP_TERMINAL_SIGN_IN] = g_param_spec_boolean("terminal-sign-in",
-		"Terminal Sign-in", "Whether the host has a terminal for the agent's sign-in",
+	properties[PROP_TERMINAL_AUTH] = g_param_spec_boolean("terminal-auth",
+		"Terminal Auth", "Whether the host can run a sign-in in a terminal",
 		FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
 	/**
@@ -4969,158 +4963,115 @@ ai_acp_client_dup_session_settings(AiAcpClient *self)
 	return self->offered != NULL ? json_to_string(self->offered, FALSE) : NULL;
 }
 
-/* ── Signing in, in a terminal ───────────────────────────────────── */
-
-#define ACP_SIGN_IN_WORDS (64)
-#define ACP_SIGN_IN_TEXT (4096)
-
-/* "NAME=value" into @env, over one of that name.  FALSE when it is none. */
-static gboolean
-acp_sign_in_variable(GPtrArray *env, const gchar *name, const gchar *value)
-{
-	gsize length = name != NULL ? strlen(name) : 0;
-	gsize i;
-
-	if (length == 0 || g_ascii_isdigit(name[0]) || value == NULL || strlen(value) > ACP_SIGN_IN_TEXT)
-		return FALSE;
-	for (i = 0; i < length; i++)
-		if (!g_ascii_isalnum(name[i]) && name[i] != '_')
-			return FALSE;
-	for (i = 0; i < env->len; i++)
-	{
-		const gchar *there = g_ptr_array_index(env, i);
-
-		if (strncmp(there, name, length) == 0 && there[length] == '=')
-		{
-			g_ptr_array_remove_index(env, i);
-			break;
-		}
-	}
-	if (env->len >= ACP_SIGN_IN_WORDS)
-		return FALSE;
-	g_ptr_array_add(env, g_strdup_printf("%s=%s", name, value));
-	return TRUE;
-}
-
-/* The method's "args" and "env" after ours.  v1 has an object of variables,
- * v2 a list of them.  A method with a word that is none is not offered. */
-static gboolean
-acp_sign_in_read(JsonObject *method, GPtrArray *argv, GPtrArray *env)
-{
-	JsonArray *args = ai_json_get_array(method, "args");
-	JsonObject *names = ai_json_get_object(method, "env");
-	JsonArray *pairs = ai_json_get_array(method, "env");
-	guint n = args != NULL ? json_array_get_length(args) : 0;
-	guint i;
-
-	if (n > ACP_SIGN_IN_WORDS)
-		return FALSE;
-	for (i = 0; i < n; i++)
-	{
-		const gchar *word = ai_json_array_get_string(args, i, NULL);
-
-		if (word == NULL || strlen(word) > ACP_SIGN_IN_TEXT)
-			return FALSE;
-		g_ptr_array_add(argv, g_strdup(word));
-	}
-	if (names != NULL)
-	{
-		JsonObjectIter iter;
-		const gchar *name;
-		JsonNode *value;
-
-		json_object_iter_init_ordered(&iter, names);
-		while (json_object_iter_next_ordered(&iter, &name, &value))
-			if (!acp_sign_in_variable(env, name, ai_json_get_string(names, name, NULL)))
-				return FALSE;
-	}
-	for (i = 0; pairs != NULL && i < json_array_get_length(pairs); i++)
-	{
-		JsonObject *pair = ai_json_array_get_object(pairs, i);
-
-		if (!acp_sign_in_variable(env, ai_json_get_string(pair, "name", NULL), ai_json_get_string(pair, "value", NULL)))
-			return FALSE;
-	}
-	return TRUE;
-}
-
 /**
- * ai_acp_client_get_terminal_sign_in:
+ * ai_acp_client_get_terminal_login:
  * @self: an #AiAcpClient
- * @index_: which one, from 0
+ * @index_: which one
  * @out_name: (out) (optional) (transfer full): what the agent calls it
- * @out_description: (out) (optional) (nullable) (transfer full): what it says
  * @out_argv: (out) (optional) (transfer full) (array zero-terminated=1): the
- *   program, which is the one a turn starts, with the method's own words
- *   after it
- * @out_env: (out) (optional) (transfer full) (array zero-terminated=1): the
- *   variables it needs, as `NAME=value`: this client's and the method's
+ *   program and its arguments
+ * @out_environ: (out) (optional) (transfer full) (array zero-terminated=1):
+ *   the whole environment to run it in, as `NAME=VALUE`
  *
- * A way to sign in that is a program for a person to run in a terminal.
- * The agent lists them the first time a turn asks it something, and only
- * when #AiAcpClient:terminal-sign-in is set.
+ * A way to sign in that is a program for a person to run, as the agent
+ * named it in the last turn: the agent's own program, started as it always
+ * is, with the arguments and variables the method adds.  An agent cannot
+ * name another program.  Show the command, and run it in a terminal after a
+ * yes.  It ending with status 0 is a success, and the next turn finds the
+ * login.  The environment can hold keys: never show it, and never put it in
+ * a command line.
  *
- * Nothing here runs it: show the command, run it where the person can type,
- * and when it ends with status 0 send the turn again. An agent cannot name
- * a program of its own, only words for the one that is configured.
+ * Needs #AiAcpClient:terminal-auth, and a turn that got as far as asking.
  *
- * Returns: %FALSE when there is none of that index
+ * Returns: %FALSE when there is no such method
  *
  * Since: 0.32.0
  */
 gboolean
-ai_acp_client_get_terminal_sign_in(
-	AiAcpClient  *self,
-	guint         index_,
-	gchar       **out_name,
-	gchar       **out_description,
-	gchar      ***out_argv,
-	gchar      ***out_env
-){
+ai_acp_client_get_terminal_login(AiAcpClient *self, guint index_, gchar **out_name,
+                                 gchar ***out_argv, gchar ***out_environ)
+{
+	AiCliClient *cli;
 	JsonArray *methods;
-	guint at = 0;
+	JsonObject *method = NULL;
+	JsonArray *args;
+	g_auto(GStrv) base = NULL;
 	guint i;
 
 	g_return_val_if_fail(AI_IS_ACP_CLIENT(self), FALSE);
 
-	methods = acp_offered_array(self, "authMethods");
+	cli = AI_CLI_CLIENT(self);
+	methods = self->terminal_auth ? acp_offered_array(self, "authMethods") : NULL;
 	for (i = 0; methods != NULL && i < json_array_get_length(methods); i++)
 	{
-		JsonObject *method = ai_json_array_get_object(methods, i);
-		g_auto(GStrv) program = NULL;
-		g_autoptr(GPtrArray) argv = NULL;
-		g_autoptr(GPtrArray) env = NULL;
-		GHashTableIter iter;
-		gpointer name;
-		gpointer value;
-		guint k;
+		JsonObject *each = ai_json_array_get_object(methods, i);
 
-		if (g_strcmp0(ai_json_get_string(method, "type", NULL), "terminal") != 0 || acp_auth_id(method) == NULL)
+		if (acp_auth_id(each) == NULL || !g_str_equal(ai_json_get_string(each, "type", "agent"), "terminal"))
 			continue;
-		program = acp_parse_command(self, NULL);
-		if (program == NULL)
-			return FALSE;
-		argv = g_ptr_array_new_with_free_func(g_free);
-		env = g_ptr_array_new_with_free_func(g_free);
-		for (k = 0; program[k] != NULL; k++)
-			g_ptr_array_add(argv, g_strdup(program[k]));
-		g_hash_table_iter_init(&iter, ai_cli_client_get_environment(AI_CLI_CLIENT(self)));
-		while (g_hash_table_iter_next(&iter, &name, &value))
-			if (value != NULL)
-				acp_sign_in_variable(env, name, value);
-		if (!acp_sign_in_read(method, argv, env) || at++ < index_)
-			continue;
-		if (out_name != NULL)
-			*out_name = g_strdup(ai_json_get_string(method, "name", acp_auth_id(method)));
-		if (out_description != NULL)
-			*out_description = g_strdup(ai_json_get_string(method, "description", NULL));
-		g_ptr_array_add(argv, NULL);
-		g_ptr_array_add(env, NULL);
-		if (out_argv != NULL)
-			*out_argv = g_strdupv((gchar **)argv->pdata);
-		if (out_env != NULL)
-			*out_env = g_strdupv((gchar **)env->pdata);
-		return TRUE;
+		if (index_-- == 0)
+		{
+			method = each;
+			break;
+		}
 	}
-	return FALSE;
+	if (method == NULL || (base = acp_parse_command(self, NULL)) == NULL)
+		return FALSE;
+
+	if (out_name != NULL)
+		*out_name = g_strdup(ai_json_get_string(method, "name", acp_auth_id(method)));
+	if (out_argv != NULL)
+	{
+		GPtrArray *argv = g_ptr_array_new();
+
+		for (i = 0; base[i] != NULL; i++)
+			g_ptr_array_add(argv, g_strdup(base[i]));
+		args = ai_json_get_array(method, "args");
+		for (i = 0; args != NULL && i < json_array_get_length(args); i++)
+		{
+			const gchar *word = ai_json_array_get_string(args, i, NULL);
+
+			if (word != NULL)
+				g_ptr_array_add(argv, g_strdup(word));
+		}
+		g_ptr_array_add(argv, NULL);
+		*out_argv = (gchar **)g_ptr_array_free(argv, FALSE);
+	}
+	if (out_environ != NULL)
+	{
+		const gchar * const *given = ai_cli_client_get_base_environ(cli);
+		gchar **environ_ = given != NULL ? g_strdupv((gchar **)given) : g_get_environ();
+		JsonObject *extra = ai_json_get_object(method, "env");
+		JsonArray *list = ai_json_get_array(method, "env");
+		GHashTableIter iter;
+		gpointer name, value;
+
+		g_hash_table_iter_init(&iter, ai_cli_client_get_environment(cli));
+		while (g_hash_table_iter_next(&iter, &name, &value))
+			environ_ = g_environ_setenv(environ_, name, value, TRUE);
+		/* An object in v1, name and value pairs in v2. */
+		if (extra != NULL)
+		{
+			g_autoptr(GList) names = json_object_get_members(extra);
+			GList *l;
+
+			for (l = names; l != NULL; l = l->next)
+			{
+				const gchar *text = ai_json_get_string(extra, l->data, NULL);
+
+				if (text != NULL && *(const gchar *)l->data != '\0' && strchr(l->data, '=') == NULL)
+					environ_ = g_environ_setenv(environ_, l->data, text, TRUE);
+			}
+		}
+		for (i = 0; list != NULL && i < json_array_get_length(list); i++)
+		{
+			JsonObject *pair = ai_json_array_get_object(list, i);
+			const gchar *key = ai_json_get_string(pair, "name", NULL);
+			const gchar *text = ai_json_get_string(pair, "value", NULL);
+
+			if (key != NULL && text != NULL && *key != '\0' && strchr(key, '=') == NULL)
+				environ_ = g_environ_setenv(environ_, key, text, TRUE);
+		}
+		*out_environ = environ_;
+	}
+	return TRUE;
 }

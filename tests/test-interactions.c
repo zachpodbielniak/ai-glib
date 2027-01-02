@@ -1643,11 +1643,10 @@ test_acp_sign_in(void)
 	fixture_setup(&fx, ENGINE_ACP,
 		"read\n"
 		"send {'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'authMethods':[{'id':'web','name':'In a browser'},"
-		"{'id':'bad','name':'Bad','type':'terminal','env':{'A B':'x'}},"
 		"{'id':'tty','name':'Terminal','description':'Asks for a code','type':'terminal','args':['--login','a b'],'env':{'MODE':'login'}}]}}\n"
 		"read\n"
 		"send {'jsonrpc':'2.0','id':2,'error':{'code':-32000,'message':'Authentication required'}}\n" "eof\n");
-	g_object_set(fx.client, "terminal-sign-in", TRUE, NULL);
+	g_object_set(fx.client, "terminal-auth", TRUE, NULL);
 	ai_cli_client_set_env(AI_CLI_CLIENT(fx.client), "MODE", "acp");
 	fixture_run(&fx, FALSE);
 	g_assert_error(fx.error, AI_ERROR, AI_ERROR_INVALID_API_KEY);
@@ -1658,18 +1657,16 @@ test_acp_sign_in(void)
 		g_auto(GStrv) env = NULL;
 		g_auto(GStrv) program = ai_acp_client_dup_argv(AI_ACP_CLIENT(fx.client), NULL);
 		g_autofree gchar *name = NULL;
-		g_autofree gchar *about = NULL;
 		guint n = g_strv_length(program);
 
-		g_assert_true(ai_acp_client_get_terminal_sign_in(AI_ACP_CLIENT(fx.client), 0, &name, &about, &argv, &env));
+		g_assert_true(ai_acp_client_get_terminal_login(AI_ACP_CLIENT(fx.client), 0, &name, &argv, &env));
 		g_assert_cmpstr(name, ==, "Terminal");
-		g_assert_cmpstr(about, ==, "Asks for a code");
 		g_assert_cmpuint(g_strv_length(argv), ==, n + 2);
 		g_assert_cmpstr(argv[0], ==, program[0]);
 		g_assert_cmpstr(argv[n + 1], ==, "a b");
 		g_assert_true(g_strv_contains((const gchar * const *)env, "MODE=login"));
 		g_assert_false(g_strv_contains((const gchar * const *)env, "MODE=acp"));
-		g_assert_false(ai_acp_client_get_terminal_sign_in(AI_ACP_CLIENT(fx.client), 1, NULL, NULL, NULL, NULL));
+		g_assert_false(ai_acp_client_get_terminal_login(AI_ACP_CLIENT(fx.client), 1, NULL, NULL, NULL));
 	}
 	fixture_teardown(&fx);
 

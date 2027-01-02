@@ -110,7 +110,7 @@ ai_gui_window_work_in_worktree(
 gboolean
 ai_gui_terminal_is_built(void);
 
-/* Runs @argv with @env (NAME=value) over the environment, in a terminal
+/* Runs @argv with @env, the whole environment, in a terminal
  * panel where the person can type, and says what came of it.  Only a
  * command the person has seen and agreed to. */
 void
