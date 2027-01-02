@@ -17,6 +17,9 @@ static const AiTuiPageClass * const PAGES[] = {
 	&ai_tui_page_issues,
 	&ai_tui_page_checkpoints,
 	&ai_tui_page_worktrees,
+	&ai_tui_page_agents,
+	&ai_tui_page_agent,
+	&ai_tui_page_fanout,
 	NULL
 };
 

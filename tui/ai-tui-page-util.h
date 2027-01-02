@@ -88,6 +88,7 @@ struct _AiTuiBase
 	gchar            *filter;
 	gpointer          prompt;        /* the question of this page that is open */
 	gboolean          quiet;
+	gboolean          follow;
 	guint             texts;
 	gboolean          help;
 	gboolean          built;
@@ -238,6 +239,11 @@ ai_tui_select(gpointer page, const gchar *key);
 gboolean
 ai_tui_step_kind(gpointer page, gint kind, gint direction);
 
+/* From now on the cursor stays on the last line when it is there and more
+ * is added, as a transcript is read. */
+void
+ai_tui_follow(gpointer page);
+
 void
 ai_tui_set_open(gpointer page, const gchar *key, gboolean open);
 
@@ -347,6 +353,28 @@ ai_tui_ask(
 /* @candidates is taken. */
 void
 ai_tui_choose(
+	gpointer          page,
+	const gchar      *name,
+	const gchar      *prompt,
+	GList            *candidates,
+	const AiTuiJob   *job,
+	AiTuiAnswer       answer
+);
+
+/* The same, but something that is not in the list may be typed too. */
+void
+ai_tui_choose_or_type(
+	gpointer          page,
+	const gchar      *name,
+	const gchar      *prompt,
+	GList            *candidates,
+	const AiTuiJob   *job,
+	AiTuiAnswer       answer
+);
+
+/* Several of them, marked; @value has one on each line. */
+void
+ai_tui_choose_many(
 	gpointer          page,
 	const gchar      *name,
 	const gchar      *prompt,

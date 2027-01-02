@@ -810,11 +810,31 @@ settle_cursor(AiTuiBase *b)
 	put_cursor(b, index);
 }
 
+void
+ai_tui_follow(gpointer page)
+{
+	((AiTuiBase *)page)->follow = TRUE;
+}
+
+static void build_lines(AiTuiBase *b);
+
 static void
 build(AiTuiBase *b)
 {
+	gboolean at_end;
+
 	if (b->built)
 		return;
+	at_end = b->follow && !b->help && b->wanted == NULL
+		&& next_selectable(b, (gint)b->cursor_index + 1, 1) < 0;
+	build_lines(b);
+	if (at_end && !b->help)
+		put_cursor(b, next_selectable(b, (gint)b->lines->len - 1, -1));
+}
+
+static void
+build_lines(AiTuiBase *b)
+{
 	/* set first: what a build starts may ask for another one */
 	b->built = TRUE;
 	g_ptr_array_set_size(b->lines, 0);
@@ -1803,6 +1823,7 @@ typedef struct
 	AiTuiJob      job;
 	AiTuiAnswer   answer;
 	gboolean      confirm;
+	gboolean      many;
 } Prompt;
 
 static void
@@ -1831,7 +1852,21 @@ on_answer(const gchar *value, const AiCandidate *candidate, gpointer data)
 		value = ai_candidate_get_value(candidate);
 	if (prompt->confirm && strcmp(value, "yes") != 0)
 		return;
-	answer = g_strdup(value);
+	if (prompt->many)
+	{
+		GList *answers = ai_minibuffer_dup_answers(prompt->page->minibuffer);
+		GString *all = g_string_new(NULL);
+		GList *l;
+
+		for (l = answers; l != NULL; l = l->next)
+			g_string_append_printf(all, "%s%s", all->len > 0 ? "\n" : "", ai_candidate_get_value(l->data));
+		if (answers == NULL)
+			g_string_append(all, value);
+		g_list_free_full(answers, (GDestroyNotify)ai_candidate_free);
+		answer = g_string_free(all, FALSE);
+	}
+	else
+		answer = g_strdup(value);
 	prompt->answer(prompt->page, answer, &prompt->job);
 	ai_tui_changed(prompt->page);
 }
@@ -1876,6 +1911,24 @@ void
 ai_tui_choose(gpointer page, const gchar *name, const gchar *prompt, GList *candidates, const AiTuiJob *job, AiTuiAnswer answer)
 {
 	open_prompt(page, name, prompt, NULL, candidates, TRUE, FALSE, job, answer);
+	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
+}
+
+void
+ai_tui_choose_or_type(gpointer page, const gchar *name, const gchar *prompt, GList *candidates, const AiTuiJob *job, AiTuiAnswer answer)
+{
+	open_prompt(page, name, prompt, NULL, candidates, FALSE, FALSE, job, answer);
+	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
+}
+
+void
+ai_tui_choose_many(gpointer page, const gchar *name, const gchar *prompt, GList *candidates, const AiTuiJob *job, AiTuiAnswer answer)
+{
+	AiTuiBase *b = page;
+
+	open_prompt(b, name, prompt, NULL, candidates, FALSE, FALSE, job, answer);
+	((Prompt *)b->prompt)->many = TRUE;
+	ai_minibuffer_set_multiple(b->minibuffer, TRUE);
 	g_list_free_full(candidates, (GDestroyNotify)ai_candidate_free);
 }
 
