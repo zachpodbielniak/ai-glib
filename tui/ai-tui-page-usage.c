@@ -287,7 +287,8 @@ sum_cells(UsagePage *self, AiUsageSummary *s)
 	guint64 unpriced = s != NULL ? ai_usage_summary_get_unpriced(s) : 0;
 
 	ai_tui_cellf(self, AI_TUI_CELL_RIGHT, cost < 0 ? AI_STYLE_DIM : AI_STYLE_STRONG, "%s%s", money, cost >= 0 && unpriced > 0 ? "+" : "");
-	ai_tui_cellf(self, AI_TUI_CELL_RIGHT | AI_TUI_CELL_DROP_1, AI_STYLE_DIM, "%" G_GUINT64_FORMAT " turns", s != NULL ? ai_usage_summary_get_turns(s) : 0);
+	ai_tui_cellf(self, AI_TUI_CELL_RIGHT | AI_TUI_CELL_DROP_1, AI_STYLE_DIM, "%" G_GUINT64_FORMAT " %s", s != NULL ? ai_usage_summary_get_turns(s) : 0,
+	             s != NULL && ai_usage_summary_get_turns(s) == 1 ? "turn " : "turns");
 	ai_tui_cellf(self, AI_TUI_CELL_RIGHT | AI_TUI_CELL_DROP_3, AI_STYLE_DEFAULT, "%s in", input);
 	ai_tui_cellf(self, AI_TUI_CELL_RIGHT | AI_TUI_CELL_DROP_3, AI_STYLE_DEFAULT, "%s out", output);
 }
@@ -508,7 +509,7 @@ on_imported(GObject *source, GAsyncResult *result, gpointer data)
 		if (error != NULL)
 			ai_tui_set_error(self, error->message);
 		else
-			ai_tui_say(self, "%d turns added", n);
+			ai_tui_say(self, "%d %s added", n, n == 1 ? "turn" : "turns");
 		usage_load(self);
 	}
 	ai_tui_unref(self);

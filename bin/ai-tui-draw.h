@@ -1115,9 +1115,8 @@ draw_page(App *app)
 	{
 		Look look = PLAIN;
 
+		/* A page marks its own line; the frame says who has the keys. */
 		look.selected = FALSE;
-		if (view->cursor != G_MAXUINT && view->scroll + (guint)i == view->cursor && app->page_focus)
-			chrome_text(r->y + 1 + i, r->x + 1, 1, g_get_charset(NULL) ? "▌" : ">", theme_attr(PAIR_ACCENT));
 		draw_text_line(r->y + 1 + i, r->x + 2, r->w - 4, view->rendered, view->scroll + (guint)i, &look);
 	}
 	if (n > (guint)rows)

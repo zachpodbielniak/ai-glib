@@ -3,7 +3,7 @@
 ╭─ Repository ─────────────────────────────────────────────╮
 │   On main, not pushed yet                                │
 │   ▾ Not staged (1)                                       │
-│▌▌   ▸ modified  a.txt                                    │
+│ ▌   ▸ modified  a.txt                                    │
 │                                                          │
 │                                                          │
 │                                                          │

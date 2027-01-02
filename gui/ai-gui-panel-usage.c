@@ -401,8 +401,9 @@ table_card(GtkWidget *page, const gchar *title, GList *sums, AiUsageGroup group)
 		const gchar *label = ai_usage_summary_get_label(l->data, group);
 		g_autofree gchar *cost = ai_gui_format_cost(ai_usage_summary_get_cost_micros(l->data));
 		g_autofree gchar *tokens = ai_gui_format_count(all_tokens(l->data));
-		g_autofree gchar *value = g_strdup_printf(_("%s \xc2\xb7 %s tokens \xc2\xb7 %" G_GUINT64_FORMAT " turns"), cost, tokens,
-		                                          ai_usage_summary_get_turns(l->data));
+		guint64 turns = ai_usage_summary_get_turns(l->data);
+		g_autofree gchar *value = turns == 1 ? g_strdup_printf(_("%s \xc2\xb7 %s tokens \xc2\xb7 1 turn"), cost, tokens)
+			: g_strdup_printf(_("%s \xc2\xb7 %s tokens \xc2\xb7 %" G_GUINT64_FORMAT " turns"), cost, tokens, turns);
 
 		{
 			g_autofree gchar *name = label != NULL && g_path_is_absolute(label) ? ai_project_label_for_path(label) : g_strdup(label);
