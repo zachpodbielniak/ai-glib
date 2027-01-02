@@ -1572,6 +1572,13 @@ main(int argc, char *argv[])
 		return 2;
 	}
 
+	/* Agents a person chose in ai-gui are providers by name here as well. */
+	{
+		g_autoptr(GError) unread = NULL;
+
+		if (!ai_acp_presets_load_kept(&unread))
+			g_printerr("ai: %s\n", unread->message);
+	}
 	config = ai_config_new();
 	/* Reject conflicting modes before anything can start a paid request. */
 	if ((opt_video_gen && (opt_image_gen || opt_image_list_models ||

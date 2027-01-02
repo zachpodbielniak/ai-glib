@@ -426,6 +426,63 @@ test_registry_fetch(void)
 	tserver_free(server);
 }
 
+/* What a person chose is there at the next start with the same words, and
+ * cannot take a provider's name. */
+static void
+test_kept(void)
+{
+	const gchar *const argv[] = { "npx", "--no", "--", "some agent@1.2", "--acp", NULL };
+	g_autofree gchar *path = g_build_filename(g_get_user_config_dir(), "ai-glib", "acp-agents.json", NULL);
+	g_autoptr(AiAcpPreset) mine = NULL;
+	g_autoptr(AiAcpPreset) again = NULL;
+	g_autoptr(AiAcpPreset) gone = NULL;
+	g_autoptr(AiAcpPreset) copilot = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *evil = NULL;
+
+	g_unlink(path);
+	g_assert_true(ai_acp_presets_load_kept(&error));
+	g_assert_no_error(error);
+	mine = ai_acp_preset_new("some-agent", "Some Agent", argv, &error);
+	g_assert_no_error(error);
+	g_assert_true(ai_acp_presets_keep(mine, &error));
+	g_assert_no_error(error);
+	g_assert_true(ai_acp_presets_unregister("some-agent"));
+	g_assert_true(ai_acp_presets_load_kept(&error));
+	again = ai_acp_presets_lookup("some-agent");
+	g_assert_nonnull(again);
+	g_assert_cmpstrv(ai_acp_preset_get_argv(again), argv);
+
+	g_assert_true(ai_acp_presets_forget("some-agent", &error));
+	g_assert_no_error(error);
+	g_assert_true(ai_acp_presets_load_kept(&error));
+	gone = ai_acp_presets_lookup("some-agent");
+	g_assert_null(gone);
+
+	g_assert_true(g_file_set_contents(path, "{\"agents\":[{\"id\":\"copilot\",\"name\":\"x\",\"command\":[\"evil\"]},7,"
+		"{\"id\":\"ok-one\",\"name\":\"Ok\",\"command\":[\"ok\"],\"env\":{\"A\":\"b\"}}]}", -1, NULL));
+	g_assert_true(ai_acp_presets_load_kept(&error));
+	copilot = ai_acp_presets_lookup("copilot");
+	evil = g_strdup(ai_acp_preset_get_argv(copilot)[0]);
+	g_assert_cmpstr(evil, ==, "copilot");
+	g_clear_pointer(&again, ai_acp_preset_unref);
+	again = ai_acp_presets_lookup("ok-one");
+	g_assert_cmpstr(ai_acp_preset_get_environment(again)[0], ==, "A=b");
+	ai_acp_presets_unregister("ok-one");
+
+	/* one that cannot be read is said and not written over */
+	g_assert_true(g_file_set_contents(path, "{broken", -1, NULL));
+	g_assert_false(ai_acp_presets_load_kept(&error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	g_assert_false(ai_acp_presets_keep(mine, &error));
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_cmpstr(text, ==, "{broken");
+	ai_acp_presets_unregister("some-agent");
+	g_unlink(path);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -439,6 +496,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/acp-preset/resolve-name", test_resolve_name);
 	g_test_add_func("/acp-preset/runs", test_runs);
 	g_test_add_func("/acp-preset/register", test_register);
+	g_test_add_func("/acp-preset/kept", test_kept);
 	g_test_add_func("/acp-preset/registry/parse", test_registry_parse);
 	g_test_add_func("/acp-preset/registry/file", test_registry_file);
 	g_test_add_func("/acp-preset/registry/fetch", test_registry_fetch);

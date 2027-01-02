@@ -428,6 +428,14 @@ main(
 	/* Before anything asks for a theme by name. */
 	ai_theme_registry_load(ai_theme_registry_get_default());
 
+	/* Agents that were chosen from the ACP registry are providers by name. */
+	{
+		g_autoptr(GError) unread = NULL;
+
+		if (!ai_acp_presets_load_kept(&unread))
+			g_printerr("ai-gui: %s\n", unread->message);
+	}
+
 	if (opt_list_themes)
 	{
 		guint i;

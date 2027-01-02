@@ -23,6 +23,7 @@
 #include "ai-gui-keys.h"
 #include "ai-gui-panel.h"
 #include "ai-gui-prefs.h"
+#include "ai-gui-registry.h"
 #include "ai-gui-style.h"
 #include "ai-gui-voice.h"
 
@@ -499,7 +500,7 @@ build_general(Prefs *prefs)
 
 	{
 		AiGuiSettings *settings = ai_gui_hub_get_settings(prefs->hub);
-		const gchar *busy_labels[] = { _("Waits for the end of it"), _("Goes into it"), _("Stops it"), NULL };
+		const gchar *busy_labels[] = { _("Waits"), _("Goes into it"), _("Stops it"), NULL };
 		static const gchar *busy_values[] = { "queue", "steer", "interrupt", NULL };
 
 		group = add_group(page, _("The message box"), NULL);
@@ -832,6 +833,7 @@ build_providers(Prefs *prefs)
 		_("Claude Code, Codex and ACP agents answer sooner when they need not start again. One that had nothing to do for five minutes is ended."),
 		settings->keep_process);
 	own_row(prefs, keep, "notify::active", G_CALLBACK(on_own_switch), &settings->keep_process);
+	ai_gui_registry_add_group(ADW_PREFERENCES_PAGE(page), prefs->window);
 	if (provider == NULL)
 		return page;
 
@@ -1846,6 +1848,7 @@ ai_gui_prefs_css(void)
 	return
 	".ai-prefs-list { background: transparent; }\n"
 	".ai-prefs-list row { border-radius: 9px; padding: 7px 10px; }\n"
+	".ai-registry-command { padding: 12px; }\n"
 	".ai-capturing { color: @accent_color; opacity: 1; }\n";
 }
 

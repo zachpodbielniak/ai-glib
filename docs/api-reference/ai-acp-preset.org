@@ -29,6 +29,9 @@ client = ai_provider_factory_new_with_model("copilot", NULL, "medium", NULL, &er
 |---+---+---|
 | =ai_acp_preset_new()= | =id=, =name=, =argv= | Makes a preset for an agent of the caller's own |
 | =ai_acp_presets_register()= |  | Makes =preset= a provider name in this process, for =ai_provider_factory_new_from_string()= and everything built on it |
+| =ai_acp_presets_keep()= | =preset= | The same, and for the next start too: written to =acp-agents.json= |
+| =ai_acp_presets_load_kept()= |  | Registers what was kept; once, at a program's start |
+| =ai_acp_presets_forget()= | =id= | Takes one off again |
 | =ai_acp_preset_create_client()= | =config=, =model=, =effort= | Builds an =AiAcpClient= that runs the agent |
 | =ai_acp_preset_dup_argv()= | =model=, =effort= | The command line with the model and effort on it, where the agent takes them; one it does not take is left out |
 | =ai_acp_preset_get_install_hint()= |  | How a person installs the program |

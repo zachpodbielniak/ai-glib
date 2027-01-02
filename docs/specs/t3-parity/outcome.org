@@ -43,7 +43,7 @@
 | 16 model catalog | done | =src/core/ai-model-catalog.c=, =data/models.yaml= | =test-model-catalog= |
 | 17 one permission setting | done | =src/core/ai-permission-mode.c=, =ui.permission-mode= | =test-interactions= |
 | 18 lasting approvals | done | =src/core/ai-approval-store.c= | =test-interactions=, =/ai-gui/conversation/lasting= |
-| 19 more agents by name | partly: the registry can be read by the library, no client offers it | =ai-acp-preset.c=, =ai-pi-client.c= | =test-acp-preset=, =test-pi-client=; only pi has run, against a stand-in model |
+| 19 more agents by name | done; ai-gui offers the registry, ai-tui and =ai= know what was chosen there | =ai-acp-preset.c=, =ai-pi-client.c=, =gui/ai-gui-registry.c= | =test-acp-preset=, =test-pi-client=, =/ai-gui/conversation/registry=; only pi has run, against a stand-in model |
 
 ** Sessions
 | Gap | State | Where | Tested by |

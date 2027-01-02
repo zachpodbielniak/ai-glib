@@ -14,6 +14,7 @@
 
 #include "config.h"
 
+#include <errno.h>
 #include <string.h>
 #include <sys/utsname.h>
 #include <json-glib/json-glib.h>
@@ -1281,7 +1282,7 @@ fetch_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancella
 /**
  * ai_acp_registry_fetch_async:
  * @url: (nullable): where the registry is, or %NULL for
- *   %AI_ACP_REGISTRY_URL
+ *   `$AI_ACP_REGISTRY`, else %AI_ACP_REGISTRY_URL
  * @cancellable: (nullable): a #GCancellable
  * @callback: (scope async): called when it has been read
  * @user_data: data for @callback
@@ -1301,6 +1302,8 @@ ai_acp_registry_fetch_async(
 ){
 	g_autoptr(GTask) task = g_task_new(NULL, cancellable, callback, user_data);
 
+	if (url == NULL)
+		url = g_getenv("AI_ACP_REGISTRY");
 	g_task_set_source_tag(task, ai_acp_registry_fetch_async);
 	g_task_set_task_data(task,
 		g_strdup(url != NULL ? url : AI_ACP_REGISTRY_URL), g_free);
@@ -1323,4 +1326,296 @@ ai_acp_registry_fetch_finish(GAsyncResult *result, GError **error)
 	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
 
 	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── The ones a person chose ─────────────────────────────────────── */
+
+/* One writer at a time in this process; between processes the last wins. */
+static GMutex kept_lock;
+
+static gchar *
+kept_path(void)
+{
+	return g_build_filename(g_get_user_config_dir(), "ai-glib", "acp-agents.json", NULL);
+}
+
+static gchar **
+read_words(JsonObject *from, const gchar *member)
+{
+	JsonArray *array = ai_json_get_array(from, member);
+	guint n = array != NULL ? json_array_get_length(array) : 0;
+	GPtrArray *words;
+	guint i;
+
+	if (n == 0 || n > REGISTRY_MAX_WORDS)
+		return NULL;
+	words = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; i < n; i++)
+	{
+		const gchar *word = ai_json_array_get_string(array, i, NULL);
+
+		if (word == NULL || strlen(word) > REGISTRY_MAX_TEXT)
+		{
+			g_ptr_array_unref(words);
+			return NULL;
+		}
+		g_ptr_array_add(words, g_strdup(word));
+	}
+	g_ptr_array_add(words, NULL);
+
+	return (gchar **)g_ptr_array_free(words, FALSE);
+}
+
+/* The commands as they were shown and agreed to, word by word. */
+static AiAcpPreset *
+kept_agent(JsonObject *agent)
+{
+	g_auto(GStrv) argv = read_words(agent, "command");
+	const gchar *source = ai_json_get_string(agent, "source", "");
+	AiAcpPreset *preset;
+	gboolean ok;
+
+	preset = ai_acp_preset_new(ai_json_get_string(agent, "id", NULL),
+	                           ai_json_get_string(agent, "name", NULL),
+	                           (const gchar * const *)argv, NULL);
+	if (preset == NULL)
+		return NULL;
+	preset->environment = read_environment(agent, &ok);
+	if (!ok)
+	{
+		ai_acp_preset_unref(preset);
+		return NULL;
+	}
+	preset->source = g_str_equal(source, "npx") ? AI_ACP_PRESET_SOURCE_NPX
+		: g_str_equal(source, "uvx") ? AI_ACP_PRESET_SOURCE_UVX
+		: g_str_equal(source, "binary") ? AI_ACP_PRESET_SOURCE_BINARY : AI_ACP_PRESET_SOURCE_PROGRAM;
+	preset->description = plain_text(agent, "description");
+	preset->version = plain_text(agent, "version");
+	preset->license = plain_text(agent, "license");
+	preset->docs_url = plain_text(agent, "website");
+	preset->install_hint = plain_text(agent, "install");
+
+	return preset;
+}
+
+/* What the file has; an empty list for none.  A file that cannot be read is
+ * an error, so that it is not written over. */
+static gboolean
+kept_read(GList **out_presets, GError **error)
+{
+	g_autofree gchar *path = kept_path();
+	g_autoptr(GFile) file = g_file_new_for_path(path);
+	g_autoptr(GFileInfo) info = NULL;
+	g_autoptr(GFileInputStream) stream = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *text = NULL;
+	JsonArray *agents;
+	gsize length = 0;
+	guint i;
+
+	*out_presets = NULL;
+	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NONE, NULL, &local);
+	if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+		return TRUE;
+	if (info != NULL && g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
+		g_set_error(&local, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE, "%s is not a regular file", path);
+	stream = local == NULL ? g_file_read(file, NULL, &local) : NULL;
+	text = stream != NULL ? read_registry(G_INPUT_STREAM(stream), &length, NULL, &local) : NULL;
+	if (text != NULL && json_parser_load_from_data(parser, text, (gssize)length, &local) &&
+	    ai_json_get_array(ai_json_root_object(parser), "agents") == NULL)
+		g_set_error(&local, AI_ERROR, AI_ERROR_INVALID_RESPONSE, "there is no list of agents in it");
+	if (local != NULL)
+	{
+		g_set_error(error, AI_ERROR, AI_ERROR_INVALID_RESPONSE, "%s: %s", path, local->message);
+		return FALSE;
+	}
+	agents = ai_json_get_array(ai_json_root_object(parser), "agents");
+	for (i = 0; i < MIN(json_array_get_length(agents), REGISTRY_MAX_AGENTS); i++)
+	{
+		AiAcpPreset *preset = kept_agent(ai_json_array_get_object(agents, i));
+
+		if (preset != NULL)
+			*out_presets = g_list_append(*out_presets, preset);
+		else
+			g_debug("%s: entry %u is not usable", path, i);
+	}
+
+	return TRUE;
+}
+
+static void
+add_text(JsonBuilder *builder, const gchar *member, const gchar *text)
+{
+	if (text == NULL)
+		return;
+	json_builder_set_member_name(builder, member);
+	json_builder_add_string_value(builder, text);
+}
+
+static gboolean
+kept_write(GList *presets, GError **error)
+{
+	static const gchar *const sources[] = { "builtin", "program", "binary", "npx", "uvx" };
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	g_autoptr(JsonGenerator) generator = json_generator_new();
+	g_autoptr(JsonNode) root = NULL;
+	g_autofree gchar *path = kept_path();
+	g_autofree gchar *parent = g_path_get_dirname(path);
+	g_autofree gchar *text = NULL;
+	GList *item;
+	guint i;
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "agents");
+	json_builder_begin_array(builder);
+	for (item = presets; item != NULL; item = item->next)
+	{
+		const AiAcpPreset *preset = item->data;
+
+		json_builder_begin_object(builder);
+		add_text(builder, "id", preset->id);
+		add_text(builder, "name", preset->name);
+		json_builder_set_member_name(builder, "command");
+		json_builder_begin_array(builder);
+		for (i = 0; preset->argv[i] != NULL; i++)
+			json_builder_add_string_value(builder, preset->argv[i]);
+		json_builder_end_array(builder);
+		if (preset->environment != NULL)
+		{
+			json_builder_set_member_name(builder, "env");
+			json_builder_begin_object(builder);
+			for (i = 0; preset->environment[i] != NULL; i++)
+			{
+				const gchar *value = strchr(preset->environment[i], '=');
+				g_autofree gchar *name = g_strndup(preset->environment[i], (gsize)(value - preset->environment[i]));
+
+				add_text(builder, name, value + 1);
+			}
+			json_builder_end_object(builder);
+		}
+		add_text(builder, "source", sources[MIN((guint)preset->source, G_N_ELEMENTS(sources) - 1)]);
+		add_text(builder, "description", preset->description);
+		add_text(builder, "version", preset->version);
+		add_text(builder, "license", preset->license);
+		add_text(builder, "website", preset->docs_url);
+		add_text(builder, "install", preset->install_hint);
+		json_builder_end_object(builder);
+	}
+	json_builder_end_array(builder);
+	json_builder_end_object(builder);
+	root = json_builder_get_root(builder);
+	json_generator_set_pretty(generator, TRUE);
+	json_generator_set_root(generator, root);
+	text = json_generator_to_data(generator, NULL);
+	if (g_mkdir_with_parents(parent, 0700) != 0)
+	{
+		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno), "Cannot create %s", parent);
+		return FALSE;
+	}
+
+	return g_file_set_contents_full(path, text, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, error);
+}
+
+/**
+ * ai_acp_presets_load_kept:
+ * @error: return location for a #GError
+ *
+ * Registers the agents a person chose with ai_acp_presets_keep(), from
+ * `acp-agents.json` beside `config.yaml`. A program that lets people choose
+ * agents calls it once at its start, so that a saved conversation of one
+ * finds it again. An entry that makes no sense, or has the name of a
+ * provider, costs only itself. Blocks.
+ *
+ * Returns: %FALSE when there is a file and it cannot be read
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_acp_presets_load_kept(GError **error)
+{
+	GList *presets = NULL;
+	GList *item;
+	gboolean ok;
+
+	g_mutex_lock(&kept_lock);
+	ok = kept_read(&presets, error);
+	g_mutex_unlock(&kept_lock);
+	for (item = presets; item != NULL; item = item->next)
+	{
+		g_autoptr(GError) refused = NULL;
+
+		if (!ai_acp_presets_register(item->data, &refused))
+			g_debug("acp-agents.json: %s", refused->message);
+	}
+	free_presets(presets);
+
+	return ok;
+}
+
+/* The file without @id, and with @preset when that is not NULL. */
+static gboolean
+kept_change(const gchar *id, AiAcpPreset *preset, GError **error)
+{
+	GList *presets = NULL;
+	GList *item;
+	gboolean ok;
+
+	g_mutex_lock(&kept_lock);
+	ok = kept_read(&presets, error);
+	item = ok ? find_preset(presets, id) : NULL;
+	if (item != NULL)
+	{
+		ai_acp_preset_unref(item->data);
+		presets = g_list_delete_link(presets, item);
+	}
+	if (ok && preset != NULL)
+		presets = g_list_append(presets, ai_acp_preset_ref(preset));
+	ok = ok && kept_write(presets, error);
+	g_mutex_unlock(&kept_lock);
+	free_presets(presets);
+
+	return ok;
+}
+
+/**
+ * ai_acp_presets_keep:
+ * @preset: an agent a person chose, after seeing its command
+ * @error: return location for a #GError
+ *
+ * ai_acp_presets_register(), and for the next start as well: the command is
+ * written down word by word as it is, so a registry that says something else
+ * later changes nothing. Nothing is installed or started. Blocks.
+ *
+ * Returns: whether it is registered and written
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_acp_presets_keep(AiAcpPreset *preset, GError **error)
+{
+	g_return_val_if_fail(preset != NULL, FALSE);
+
+	return ai_acp_presets_register(preset, error) && kept_change(preset->id, preset, error);
+}
+
+/**
+ * ai_acp_presets_forget:
+ * @id: the id of an agent that was kept
+ * @error: return location for a #GError
+ *
+ * Takes back ai_acp_presets_keep(). What was installed stays. Blocks.
+ *
+ * Returns: whether it is not in the file any more
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_acp_presets_forget(const gchar *id, GError **error)
+{
+	g_return_val_if_fail(id != NULL, FALSE);
+
+	ai_acp_presets_unregister(id);
+
+	return kept_change(id, NULL, error);
 }

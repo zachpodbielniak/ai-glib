@@ -36,7 +36,10 @@ None of these programs was on the machine this was written on. The rows are from
 A preset has no =AiProviderType=: it is =AI_PROVIDER_ACP= with a command. So =ai_provider_factory_resolve_defaults()=, which answers with a type, does not know presets; =ai_provider_factory_resolve_name()= answers with a name and does. A preset cannot be the configured default provider yet, because =config.yaml='s =default_provider= is a type.
 
 * The public registry
-=ai_acp_registry_parse()=, =ai_acp_registry_load_async()= (a file) and =ai_acp_registry_fetch_async()= (a URL, =AI_ACP_REGISTRY_URL= by default) read the [[https://github.com/agentclientprotocol/registry][ACP registry]] format into presets. Nothing in ai-glib fetches it by itself, and reading it registers nothing: a host shows the list and calls =ai_acp_presets_register()= with the one a person picked.
+=ai_acp_registry_parse()=, =ai_acp_registry_load_async()= (a file) and =ai_acp_registry_fetch_async()= (a URL, =AI_ACP_REGISTRY_URL= by default) read the [[https://github.com/agentclientprotocol/registry][ACP registry]] format into presets. Nothing in ai-glib fetches it by itself, and reading it registers nothing: a host shows the list and calls =ai_acp_presets_register()= with the one a person picked, or =ai_acp_presets_keep()= to have it at the next start as well.
+
+Kept agents are in =acp-agents.json= beside =config.yaml=: id, name, command as a list of words, =env=. =ai=, ai-tui and ai-gui read it at their start with =ai_acp_presets_load_kept()=; ai-gui writes it, in the preferences under /Providers/. What the registry says later changes nothing in it, and an entry with the name of a provider is left out. =ai_acp_presets_forget()= takes one off; what was installed stays. =AI_ACP_REGISTRY= names another list.
+
 
 | Distribution | Command | Installing it |
 |--------------+---------+---------------|

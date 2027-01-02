@@ -48,6 +48,7 @@ Nothing else a turn does changes until you ask for it.
 - A conversation started in one program goes on in the other, or headless.  While somebody else runs it you can read along and answer what it asks; a headless one can be taken over.
 - ai-gui takes over sessions of Claude Code, Codex, Grok Build, OpenCode, Cursor and Antigravity (=import-sessions=), after showing what was said.
 - ai-gui: a rail of projects, up to six conversations side by side, windows of their own, and one thing at a time on a narrow screen.  =ai-glib://new?prompt=...= opens a draft and never sends it.
+- ai-gui: more agents from the ACP registry, after seeing the command that would run.  Nothing is fetched before you ask and nothing is installed.
 - A first start that says what is installed and signed in, and shows the command that fixes the rest.
 
 *** ai-tui and ai-gui: keys and the minibuffer
