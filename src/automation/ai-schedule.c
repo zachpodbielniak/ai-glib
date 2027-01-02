@@ -30,6 +30,7 @@
 #include "automation/ai-automation-private.h"
 #include "automation/ai-schedule-private.h"
 #include "core/ai-error.h"
+#include "core/ai-permission-mode.h"
 #include "core/ai-json-util.h"
 #include "harness/ai-loop.h"
 
@@ -1297,11 +1298,9 @@ ai_schedule_get_next_us(AiSchedule *self)
 static gboolean
 permission_is_known(const gchar *mode)
 {
-	static const gchar *const MODES[] = {
-		"supervised", "accept-edits", "auto", "full-access", "plan", NULL
-	};
+	AiPermissionMode known;
 
-	return mode != NULL && g_strv_contains(MODES, mode);
+	return ai_permission_mode_from_string(mode, &known) && known != AI_PERMISSION_MODE_DEFAULT;
 }
 
 /**

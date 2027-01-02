@@ -125,6 +125,24 @@ thread_exists(const gchar *store, const gchar *id, GError **error)
 	return record != NULL;
 }
 
+static gint
+take_claim(const gchar *store, const gchar *id, guint wait_ms, const gchar *who, GError **error)
+{
+	g_autofree gchar *path = NULL;
+	gint              fd;
+
+	if (!check_id(id, error))
+		return -1;
+
+	path = place(store, id, "claim.lock");
+	fd = ai_automation_lock(path, wait_ms, error);
+
+	if (fd >= 0 && who != NULL && (ftruncate(fd, 0) != 0 || write(fd, who, strlen(who)) < 0))
+		g_debug("thread %s: cannot write who has it: %s", id, g_strerror(errno));
+
+	return fd;
+}
+
 /* Who has the claim, when it is somebody other than a runner: a name to
  * show. Meaningful only while the claim is held. */
 static gchar *
@@ -526,24 +544,6 @@ inbox_is_empty(const gchar *store, const gchar *id)
 	}
 
 	return TRUE;
-}
-
-static gint
-take_claim(const gchar *store, const gchar *id, guint wait_ms, const gchar *who, GError **error)
-{
-	g_autofree gchar *path = NULL;
-	gint              fd;
-
-	if (!check_id(id, error))
-		return -1;
-
-	path = place(store, id, "claim.lock");
-	fd = ai_automation_lock(path, wait_ms, error);
-
-	if (fd >= 0 && who != NULL && (ftruncate(fd, 0) != 0 || write(fd, who, strlen(who)) < 0))
-		g_debug("thread %s: cannot write who has it: %s", id, g_strerror(errno));
-
-	return fd;
 }
 
 /**
@@ -1003,10 +1003,9 @@ open_worktrees(const gchar *directory)
 {
 	g_autoptr(AiConfig) config = ai_config_new();
 	g_autofree gchar   *location = ai_config_dup_worktree_location(config);
-	AiWorktrees        *trees = ai_worktrees_new(directory);
 
-	g_object_set(trees, "root", location, "branch-prefix", ai_config_get_worktree_branch_prefix(config), NULL);
-	return trees;
+	return g_object_new(AI_TYPE_WORKTREES, "directory", directory, "root", location,
+	                    "branch-prefix", ai_config_get_worktree_branch_prefix(config), NULL);
 }
 
 /**

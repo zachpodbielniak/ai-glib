@@ -96,7 +96,7 @@ static GOptionEntry schedule_cli_entries[] = {
 	  "run: take webhooks on this port, on loopback unless an address is given", "[ADDRESS:]PORT" },
 	{ "notify", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_notify, "run: desktop notifications", NULL },
 	{ "notify-command", 0, 0, G_OPTION_ARG_STRING, &schedule_opt_notify_command,
-	  "run: start this with a kind and a title as arguments", "CMD" },
+	  "run: start this with a kind and a title as arguments (default: notifications.command)", "CMD" },
 	{ "notify-content", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_notify_content,
 	  "run: notifications say what was said too", NULL },
 	{ "once", 0, 0, G_OPTION_ARG_NONE, &schedule_opt_once, "run: start what is due, wait for it, and end", NULL },
@@ -756,6 +756,8 @@ schedule_cli_run(AiScheduler *scheduler, const gchar *id)
 {
 	g_autoptr(GMainLoop)  loop = NULL;
 	g_autoptr(AiNotifier) notifier = NULL;
+	g_autoptr(AiConfig)   config = NULL;
+	g_auto(GStrv)         command = NULL;
 	g_autoptr(AiWebhooks) server = NULL;
 	g_autoptr(GError)     error = NULL;
 	ScheduleRun           run = { NULL, NULL, FALSE, FALSE };
@@ -778,13 +780,20 @@ schedule_cli_run(AiScheduler *scheduler, const gchar *id)
 		return AUTOMATION_EXIT_FAILED;
 	}
 
-	if (schedule_opt_notify || schedule_opt_notify_command != NULL)
+	config = ai_config_new();
+	command = ai_config_dup_notify_command(config);
+
+	if (schedule_opt_notify || schedule_opt_notify_command != NULL || command[0] != NULL)
 	{
 		notifier = ai_notifier_new();
-		g_object_set(notifier, "app-name", "ai", "desktop", schedule_opt_notify,
-		             "include-content", schedule_opt_notify_content, NULL);
+		ai_notifier_configure(notifier, config);
+		g_object_set(notifier, "app-name", "ai", "desktop", schedule_opt_notify, NULL);
 
-		if (!ai_notifier_set_command(notifier, schedule_opt_notify_command, &error))
+		if (schedule_opt_notify_content)
+			g_object_set(notifier, "include-content", TRUE, NULL);
+
+		if (schedule_opt_notify_command != NULL &&
+		    !ai_notifier_set_command(notifier, schedule_opt_notify_command, &error))
 		{
 			close(claim);
 			return automation_cli_usage(error->message);

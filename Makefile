@@ -175,6 +175,7 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/agent/ai-file-agent-store.h \
 	$(SRCDIR)/agent/ai-agent-group.h \
 	$(SRCDIR)/agent/ai-ssh-worker.h \
+	$(SRCDIR)/agent/ai-ssh-machines.h \
 	$(SRCDIR)/agent/ai-mock-provider.h \
 	$(SRCDIR)/harness/ai-resource.h \
 	$(SRCDIR)/harness/ai-resource-registry.h \
@@ -378,6 +379,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/agent/ai-transcript-folder.c \
 	$(SRCDIR)/agent/ai-agent-group.c \
 	$(SRCDIR)/agent/ai-ssh-worker.c \
+	$(SRCDIR)/agent/ai-ssh-machines.c \
 	$(SRCDIR)/agent/ai-mock-provider.c \
 	$(SRCDIR)/harness/ai-resource.c \
 	$(SRCDIR)/harness/ai-resource-registry.c \

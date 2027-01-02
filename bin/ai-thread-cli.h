@@ -39,7 +39,13 @@ static gchar   *thread_opt_title = NULL;
 static gint     thread_opt_max_turns = 0;
 static gchar   *thread_opt_max_time = NULL;
 static gchar   *thread_opt_max_cost = NULL;
+static gchar   *thread_opt_max_wait = NULL;
 static gchar   *thread_opt_timeout = NULL;
+static gchar  **thread_opt_attach = NULL;
+static gchar   *thread_opt_because = NULL;
+static gchar   *thread_opt_format = NULL;
+static gchar   *thread_opt_output = NULL;
+static gint     thread_opt_limit = 20;
 static gboolean thread_opt_worktree = FALSE;
 static gboolean thread_opt_wait = FALSE;
 static gboolean thread_opt_fresh = FALSE;
@@ -60,13 +66,22 @@ static GOptionEntry thread_cli_entries[] = {
 	{ "max-time", 0, 0, G_OPTION_ARG_STRING, &thread_opt_max_time, "Working time per message (default 1h)", "SPAN" },
 	{ "max-cost", 0, 0, G_OPTION_ARG_STRING, &thread_opt_max_cost,
 	  "US dollars per message, where the provider reports its cost (default: no bound)", "USD" },
+	{ "max-wait", 0, 0, G_OPTION_ARG_STRING, &thread_opt_max_wait,
+	  "How long its process stays while it waits for you (default 1h); after that an answer starts a new one", "SPAN" },
+	{ "attach", 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &thread_opt_attach,
+	  "start, send: a file that goes with the message; repeatable", "FILE" },
+	{ "because", 0, 0, G_OPTION_ARG_STRING, &thread_opt_because, "answer deny: what to tell the agent", "TEXT" },
 	{ "wait", 'w', 0, G_OPTION_ARG_NONE, &thread_opt_wait,
 	  "start, send, answer: wait, and print the reply", NULL },
 	{ "timeout", 0, 0, G_OPTION_ARG_STRING, &thread_opt_timeout, "Stop waiting after this long (exit 3)", "SPAN" },
 	{ "fresh", 0, 0, G_OPTION_ARG_NONE, &thread_opt_fresh, "send: begin with no memory of the conversation", NULL },
 	{ "steer", 0, 0, G_OPTION_ARG_NONE, &thread_opt_steer,
 	  "send: into the turn in progress, where the provider can", NULL },
-	{ "all", 'a', 0, G_OPTION_ARG_NONE, &thread_opt_all, "list: settled threads too", NULL },
+	{ "all", 'a', 0, G_OPTION_ARG_NONE, &thread_opt_all, "list: settled, snoozed and archived threads too", NULL },
+	{ "limit", 'n', 0, G_OPTION_ARG_INT, &thread_opt_limit, "search: at most this many (default 20)", "N" },
+	{ "format", 0, 0, G_OPTION_ARG_STRING, &thread_opt_format, "export: org (default), markdown, text or json", "FORMAT" },
+	{ "output", 'o', 0, G_OPTION_ARG_FILENAME, &thread_opt_output, "export: write this new file, not standard output",
+	  "FILE" },
 	{ "json", 0, 0, G_OPTION_ARG_NONE, &thread_opt_json, "Print JSON", NULL },
 	{ "store", 0, 0, G_OPTION_ARG_FILENAME, &thread_opt_store, "Another thread store", "DIR" },
 	{ "license", 0, 0, G_OPTION_ARG_NONE, &thread_opt_license, "Print the licence", NULL },
@@ -74,24 +89,33 @@ static GOptionEntry thread_cli_entries[] = {
 };
 
 static const gchar THREAD_CLI_SUMMARY[] =
-	"Runs a conversation without a window or a terminal.\n"
+	"Runs a conversation without a window or a terminal. The threads are the ones\n"
+	"ai-tui and ai-gui have: what one started, any of them can list and continue.\n"
 	"\n"
 	"  start [DIR] PROMPT    a new thread; prints its id\n"
 	"  send ID TEXT          another message; it waits for the turn in progress\n"
 	"  wait ID               until it is done or needs you; prints the reply\n"
-	"  show ID               everything about it, and the last reply\n"
-	"  list                  every thread that is not settled\n"
+	"  show ID               everything about it, what it asks, and the last reply\n"
+	"  list                  every thread that is not put away\n"
+	"  search QUERY          threads by title, branch, project or what was said\n"
+	"  export ID             the whole conversation as a document\n"
 	"  configure ID          change --provider, --model, --permission, --title, --max-*\n"
-	"  answer ID ANSWER      allow, always, deny, or the answer to its question\n"
+	"  answer ID ANSWER...   answer what it asks; `show` says how\n"
 	"  settle ID             you are finished with it: leave it out of list\n"
 	"  reopen ID             put it back\n"
 	"  stop ID               stop the turn and forget the messages waiting\n"
-	"  rm ID                 delete an idle one; its worktree too, when clean\n"
+	"  rm ID                 move an idle one to the trash; its worktree goes when\n"
+	"                        nothing would be lost with it\n"
+	"  restore ID            bring one back from the trash (the whole id)\n"
 	"\n"
-	"PROMPT, TEXT and ANSWER can be - to read standard input. ID is an id or the\n"
+	"PROMPT, TEXT and an ANSWER can be - to read standard input. ID is an id or the\n"
 	"start of one. A thread is supervised unless you say otherwise: when it needs an\n"
 	"approval or asks something it waits for `ai thread answer`, and nothing answers\n"
-	"for you. Threads are on the ai-tui and ai-gui dashboards while they run.";
+	"for you.\n"
+	"\n"
+	"An approval is answered allow, allow-session, always or deny: only what `show`\n"
+	"offers. A question takes one ANSWER each, with commas where it takes several; a\n"
+	"form takes NAME=VALUE for each field.";
 
 static const gchar THREAD_CLI_EXAMPLES[] =
 	"Exit status: 0 done, 1 failed, 2 waiting for you, 3 --timeout ran out, 64 usage.\n"
@@ -99,10 +123,15 @@ static const gchar THREAD_CLI_EXAMPLES[] =
 	"Examples:\n"
 	"  ai thread start ~/src/app \"why does the login test flake?\"\n"
 	"  ai thread start --worktree --permission accept-edits --wait . \"fix it\"\n"
+	"  ai thread start --attach screenshot.png \"what is wrong here?\"\n"
 	"  git diff | ai thread start -p claude-code --wait -\n"
 	"  ai thread send 3f2a \"and the logout test?\" --wait\n"
 	"  ai thread send 3f2a --steer \"only the unit tests\"\n"
 	"  ai thread answer 3f2a allow\n"
+	"  ai thread answer 3f2a deny --because \"use make test\"\n"
+	"  ai thread answer 3f2a \"PostgreSQL\" \"users, orders\"\n"
+	"  ai thread search '\"login test\" project:app after:7d'\n"
+	"  ai thread export 3f2a -o login.org\n"
 	"  ai thread list --json | yq '.threads[] | select(.state == \"waiting\") | .id'\n";
 
 static void
@@ -197,7 +226,7 @@ automation_cli_fail(const GError *error)
 static gint
 automation_cli_usage(const gchar *text)
 {
-	g_printerr("ai: %s\n", text);
+	g_printerr("ai: %s\nTry `%s --help`.\n", text, g_get_prgname());
 	return AUTOMATION_EXIT_USAGE;
 }
 
@@ -246,6 +275,18 @@ thread_cli_settings(GPtrArray *pairs)
 		}
 
 		g_ptr_array_add(pairs, g_strdup("max-duration-us"));
+		g_ptr_array_add(pairs, g_strdup_printf("%" G_GINT64_FORMAT, value));
+	}
+
+	if (thread_opt_max_wait != NULL)
+	{
+		if ((value = automation_cli_span(thread_opt_max_wait)) == 0 && !g_str_equal(thread_opt_max_wait, "0"))
+		{
+			g_printerr("ai: --max-wait needs a span such as 30m or 8h, or 0, not '%s'\n", thread_opt_max_wait);
+			return FALSE;
+		}
+
+		g_ptr_array_add(pairs, g_strdup("max-wait-us"));
 		g_ptr_array_add(pairs, g_strdup_printf("%" G_GINT64_FORMAT, value));
 	}
 
@@ -329,6 +370,9 @@ thread_cli_wait(const gchar *id)
 		g_autofree gchar *status = ai_thread_record_dup_status(record);
 
 		g_printerr("ai: thread %.8s %s\n", id, status);
+
+		if (ai_thread_record_get_state(record) == AI_THREAD_STATE_WAITING)
+			g_printerr("ai: see `ai thread show %.8s`\n", id);
 	}
 
 	return thread_cli_exit(record);
@@ -375,7 +419,8 @@ thread_cli_start(gint argc, gchar **argv)
 	if (thread_opt_worktree && !ai_thread_create_worktree(record, &error))
 		return automation_cli_fail(error);
 
-	if (!ai_thread_start(record, thread_opt_store, prompt, NULL, now, &error))
+	if (!ai_thread_start_files(record, thread_opt_store, prompt, (const gchar *const *)thread_opt_attach, NULL, now,
+	                           &error))
 		return automation_cli_fail(error);
 
 	if (thread_opt_wait)
@@ -389,14 +434,13 @@ thread_cli_start(gint argc, gchar **argv)
 	return AUTOMATION_EXIT_DONE;
 }
 
-/* Post something and make sure somebody is there to read it. */
+/* Something is in the inbox: make sure somebody is there to read it. */
 static gint
-thread_cli_post(const gchar *id, AiThreadPost kind, const gchar *text)
+thread_cli_launch(const gchar *id)
 {
 	g_autoptr(GError) error = NULL;
 
-	if (!ai_thread_post(thread_opt_store, id, kind, text, g_get_real_time(), &error) ||
-	    !ai_thread_launch(thread_opt_store, id, NULL, &error))
+	if (!ai_thread_launch(thread_opt_store, id, NULL, &error))
 		return automation_cli_fail(error);
 
 	if (thread_opt_wait)
@@ -414,6 +458,180 @@ thread_cli_post(const gchar *id, AiThreadPost kind, const gchar *text)
 }
 
 static gint
+thread_cli_post(const gchar *id, AiThreadPost kind, const gchar *text)
+{
+	g_autoptr(GError) error = NULL;
+
+	if (!ai_thread_post_files(thread_opt_store, id, kind, text, (const gchar *const *)thread_opt_attach,
+	                          g_get_real_time(), &error))
+		return automation_cli_fail(error);
+
+	return thread_cli_launch(id);
+}
+
+/* The answer is checked here, against what is asked, before it is sent. */
+static gint
+thread_cli_answer(AiThreadRecord *record, gint argc, gchar **argv)
+{
+	const gchar              *id = ai_thread_record_get_id(record);
+	g_autoptr(AiInteraction)  asked = ai_thread_record_dup_interaction(record);
+	g_autoptr(GPtrArray)      words = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError)         error = NULL;
+	gint                      i;
+
+	if (asked == NULL)
+	{
+		g_printerr("ai: thread %.8s is not waiting for an answer\n", id);
+		return AUTOMATION_EXIT_FAILED;
+	}
+
+	for (i = 0; i < argc; i++)
+		g_ptr_array_add(words, automation_cli_text(argv[i]));
+
+	g_ptr_array_add(words, NULL);
+
+	if (!ai_thread_answer_words(asked, (const gchar *const *)words->pdata, thread_opt_because, &error))
+	{
+		g_printerr("ai: %s. See `ai thread show %.8s`.\n", error->message, id);
+		return AUTOMATION_EXIT_USAGE;
+	}
+
+	if (!ai_thread_answer(thread_opt_store, id, asked, g_get_real_time(), &error))
+		return automation_cli_fail(error);
+
+	return thread_cli_launch(id);
+}
+
+static gint
+thread_cli_search(const gchar *query)
+{
+	g_autoptr(AiThreadStore) store = ai_thread_store_new(thread_opt_store);
+	g_autoptr(AiThreadIndex) index = ai_thread_index_new(store, NULL);
+	g_autoptr(JsonBuilder)   builder = json_builder_new();
+	g_autoptr(GError)        error = NULL;
+	g_autolist(AiThreadHit)  hits = NULL;
+	gint64                   now = g_get_real_time();
+	GList                   *l;
+
+	if (thread_opt_limit < 1)
+		return automation_cli_usage("--limit needs a number above 0");
+
+	if (ai_thread_index_update(index, NULL, &error) < 0)
+		return automation_cli_fail(error);
+
+	hits = ai_thread_index_search(index, query, (guint)thread_opt_limit, NULL, &error);
+
+	if (error != NULL)
+		return automation_cli_fail(error);
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "schema_version");
+	json_builder_add_int_value(builder, 1);
+	json_builder_set_member_name(builder, "hits");
+	json_builder_begin_array(builder);
+
+	for (l = hits; l != NULL; l = l->next)
+	{
+		AiThreadHit      *hit = l->data;
+		const gchar      *project = ai_thread_hit_get_project(hit);
+		g_autofree gchar *label = project != NULL ? ai_project_label_for_path(project) : g_strdup("-");
+
+		if (!thread_opt_json)
+		{
+			g_autofree gchar *age = ai_loop_format_duration(MAX(now - ai_thread_hit_get_updated(hit), 0));
+
+			g_print("%.8s  %s ago  %s  %s\n", ai_thread_hit_get_id(hit), age, label,
+			        ai_thread_hit_get_title(hit) != NULL ? ai_thread_hit_get_title(hit) : "");
+
+			if (ai_thread_hit_get_snippet(hit) != NULL && ai_thread_hit_get_snippet(hit)[0] != '\0')
+				g_print("          %s\n", ai_thread_hit_get_snippet(hit));
+
+			continue;
+		}
+
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "id");
+		json_builder_add_string_value(builder, ai_thread_hit_get_id(hit));
+		json_builder_set_member_name(builder, "title");
+		json_builder_add_string_value(builder, ai_thread_hit_get_title(hit));
+		json_builder_set_member_name(builder, "project");
+		json_builder_add_string_value(builder, project);
+		json_builder_set_member_name(builder, "branch");
+		json_builder_add_string_value(builder, ai_thread_hit_get_branch(hit));
+		json_builder_set_member_name(builder, "provider");
+		json_builder_add_string_value(builder, ai_thread_hit_get_provider(hit));
+		json_builder_set_member_name(builder, "updated_us");
+		json_builder_add_int_value(builder, ai_thread_hit_get_updated(hit));
+		json_builder_set_member_name(builder, "snippet");
+		json_builder_add_string_value(builder, ai_thread_hit_get_snippet(hit));
+		json_builder_end_object(builder);
+	}
+
+	json_builder_end_array(builder);
+	json_builder_end_object(builder);
+
+	if (thread_opt_json)
+	{
+		g_autoptr(JsonNode) root = json_builder_get_root(builder);
+		g_autofree gchar   *text = json_to_string(root, FALSE);
+
+		automation_cli_print_json(text);
+	}
+	else if (hits == NULL)
+		g_print("No thread has that.\n");
+
+	return hits != NULL ? AUTOMATION_EXIT_DONE : AUTOMATION_EXIT_FAILED;
+}
+
+static gint
+thread_cli_export(AiThreadRecord *record)
+{
+	AiThread               *thread = ai_thread_record_get_thread(record);
+	g_autoptr(AiTranscript) transcript = ai_transcript_new();
+	g_autoptr(GError)       error = NULL;
+	g_autofree gchar       *text = NULL;
+	AiExportFormat          format = AI_EXPORT_FORMAT_ORG;
+	guint                   i;
+
+	if (g_strcmp0(thread_opt_format, "json") == 0 || (thread_opt_json && thread_opt_format == NULL))
+		text = ai_thread_record_dup_json(record, TRUE);
+	else
+	{
+		if (thread_opt_format != NULL && !ai_export_format_from_string(thread_opt_format, &format))
+			return automation_cli_usage("--format is org, markdown, text or json");
+
+		for (i = 0; i < ai_thread_get_n_blocks(thread); i++)
+		{
+			g_autoptr(AiViewBlock) block = ai_thread_dup_view_block(thread, i);
+
+			if (block != NULL)
+				ai_transcript_append(transcript, block);
+		}
+
+		text = ai_transcript_export(transcript, format);
+	}
+
+	if (thread_opt_output == NULL)
+	{
+		g_print("%s%s", text, g_str_has_suffix(text, "\n") ? "" : "\n");
+		return AUTOMATION_EXIT_DONE;
+	}
+
+	/* Not over a file that is there: an export is not worth one. */
+	{
+		g_autoptr(GFile)             file = g_file_new_for_path(thread_opt_output);
+		g_autoptr(GFileOutputStream) stream = g_file_create(file, G_FILE_CREATE_PRIVATE, NULL, &error);
+
+		if (stream == NULL ||
+		    !g_output_stream_write_all(G_OUTPUT_STREAM(stream), text, strlen(text), NULL, NULL, &error) ||
+		    !g_output_stream_close(G_OUTPUT_STREAM(stream), NULL, &error))
+			return automation_cli_fail(error);
+	}
+
+	return AUTOMATION_EXIT_DONE;
+}
+
+static gint
 thread_cli_list(void)
 {
 	GList            *records = ai_thread_record_list(thread_opt_store, NULL);
@@ -425,7 +643,7 @@ thread_cli_list(void)
 	for (l = records; l != NULL; l = l->next)
 	{
 		g_autoptr(AiThreadRecord) record = NULL;
-		gboolean                  settled;
+		gboolean                  away;
 
 		/* The record alone cannot say that its process has died. */
 		record = ai_thread_peek(thread_opt_store, ai_thread_record_get_id(l->data), now, NULL);
@@ -433,9 +651,9 @@ thread_cli_list(void)
 		if (record == NULL)
 			continue;
 
-		g_object_get(record, "settled", &settled, NULL);
+		away = ai_thread_get_lifecycle(ai_thread_record_get_thread(record), now) >= AI_THREAD_SNOOZED;
 
-		if (settled && !thread_opt_all)
+		if (away && !thread_opt_all)
 			continue;
 
 		if (thread_opt_json)
@@ -462,7 +680,7 @@ thread_cli_list(void)
 		automation_cli_print_json(json->str);
 	}
 	else if (shown == 0)
-		g_print("No threads.%s\n", thread_opt_all ? "" : " Settled ones are in `ai thread list --all`.");
+		g_print("No threads.%s\n", thread_opt_all ? "" : " Ones you put away are in `ai thread list --all`.");
 
 	return AUTOMATION_EXIT_DONE;
 }
@@ -479,7 +697,7 @@ thread_cli_configure(const gchar *id)
 
 	if (pairs->len == 0)
 		return automation_cli_usage("configure needs one of --provider, --model, --permission, --title, --max-turns, "
-		                            "--max-time or --max-cost");
+		                            "--max-time, --max-wait or --max-cost");
 
 	for (i = 0; i + 1 < pairs->len; i += 2)
 	{
@@ -601,8 +819,8 @@ thread_cli_dispatch(gint argc, gchar **argv)
 	const gchar              *id;
 	gboolean                  sends;
 	static const gchar *const VERBS[] = {
-		"start", "send", "wait", "show", "list", "configure", "answer", "settle", "reopen", "stop", "rm",
-		"run-detached", NULL
+		"start", "send", "wait", "show", "list", "search", "export", "configure", "answer", "settle", "reopen",
+		"stop", "rm", "restore", "run-detached", NULL
 	};
 
 	/* Before the id is looked up, or a typo blames the id. */
@@ -618,17 +836,36 @@ thread_cli_dispatch(gint argc, gchar **argv)
 	if (g_str_equal(verb, "list"))
 		return argc > 2 ? automation_cli_usage("list takes no argument") : thread_cli_list();
 
-	sends = g_str_equal(verb, "send") || g_str_equal(verb, "answer");
+	if (g_str_equal(verb, "search"))
+		return argc == 3 ? thread_cli_search(argv[2]) : automation_cli_usage("search takes one query (quote it)");
 
-	if (argc != (sends ? 4 : 3))
+	sends = g_str_equal(verb, "send");
+
+	if (thread_opt_attach != NULL && !sends)
+		return automation_cli_usage("--attach goes with start or send");
+
+	if (g_str_equal(verb, "answer") ? argc < 4 : argc != (sends ? 4 : 3))
 	{
 		g_printerr("ai: `ai thread %s` %s. See `ai thread --help`.\n", verb,
-		           sends ? "needs an id and a text (quote it)" : "needs one id");
+		           sends ? "needs an id and a text (quote it)" : g_str_equal(verb, "answer")
+		           ? "needs an id and the answer" : "needs one id");
 		return AUTOMATION_EXIT_USAGE;
 	}
 
 	if (g_str_equal(verb, "run-detached"))
 		return thread_cli_run_detached(argv[2]);
+
+	/* It is not in the list any more, so there is no prefix to look up. */
+	if (g_str_equal(verb, "restore"))
+	{
+		g_autoptr(AiThreadStore) store = ai_thread_store_new(thread_opt_store);
+
+		if (!ai_thread_store_restore(store, argv[2], NULL, &error))
+			return automation_cli_fail(error);
+
+		g_print("Thread %.8s is back.\n", argv[2]);
+		return AUTOMATION_EXIT_DONE;
+	}
 
 	record = ai_thread_record_find(thread_opt_store, argv[2], &error);
 
@@ -649,16 +886,10 @@ thread_cli_dispatch(gint argc, gchar **argv)
 	}
 
 	if (g_str_equal(verb, "answer"))
-	{
-		if (ai_thread_record_get_state(record) != AI_THREAD_STATE_WAITING)
-		{
-			g_printerr("ai: thread %.8s is not waiting for an answer\n", id);
-			return AUTOMATION_EXIT_FAILED;
-		}
+		return thread_cli_answer(record, argc - 3, argv + 3);
 
-		text = automation_cli_text(argv[3]);
-		return thread_cli_post(id, AI_THREAD_POST_ANSWER, text);
-	}
+	if (g_str_equal(verb, "export"))
+		return thread_cli_export(record);
 
 	if (g_str_equal(verb, "wait"))
 		return thread_cli_wait(id);
@@ -675,8 +906,12 @@ thread_cli_dispatch(gint argc, gchar **argv)
 		else
 		{
 			g_autofree gchar *details = ai_thread_record_dup_details(now);
+			g_autofree gchar *holder = ai_thread_dup_holder(thread_opt_store, id);
 
 			g_print("%s", details);
+
+			if (holder != NULL)
+				g_print("  Open in     %s\n", holder);
 
 			if (ai_thread_record_get_reply(now) != NULL)
 				g_print("\n%s\n", ai_thread_record_get_reply(now));
@@ -709,7 +944,8 @@ thread_cli_dispatch(gint argc, gchar **argv)
 		if (!ai_thread_remove(thread_opt_store, id, &notice, &error))
 			return automation_cli_fail(error);
 
-		g_print("Thread %.8s deleted.%s%s\n", id, notice != NULL ? " " : "", notice != NULL ? notice : "");
+		g_print("Thread %.8s is in the trash; `ai thread restore %s` brings it back.%s%s\n", id, id,
+		        notice != NULL ? " " : "", notice != NULL ? notice : "");
 	}
 
 	return AUTOMATION_EXIT_DONE;

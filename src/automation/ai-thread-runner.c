@@ -59,6 +59,7 @@
 #include "core/ai-json-util.h"
 #include "core/ai-permission-mode.h"
 #include "core/ai-steerable.h"
+#include "core/ai-streamable.h"
 #include "harness/ai-work-session.h"
 #include "model/ai-attachment.h"
 #include "model/ai-message.h"
@@ -99,6 +100,7 @@ struct _AiThreadRunner
 	AiThreadRecord *record;
 	AiApprovalStore *approvals;
 	AiAttachmentStore *files;
+	AiUsageLedger  *ledger;
 	GError         *error;
 	GCancellable   *outer;
 	gulong          outer_id;
@@ -181,6 +183,7 @@ ai_thread_runner_finalize(GObject *object)
 	g_clear_object(&self->threads);
 	g_clear_object(&self->approvals);
 	g_clear_object(&self->files);
+	g_clear_object(&self->ledger);
 	g_clear_object(&self->config);
 	g_clear_object(&self->turn);
 	g_clear_error(&self->error);
@@ -1034,6 +1037,7 @@ prepare_conversation(AiThreadRunner *self, GError **error)
 	g_free(self->conversation_key);
 	self->conversation_key = g_steal_pointer(&key);
 	ai_conversation_set_working_directory(self->conversation, directory);
+	ai_conversation_set_stream(self->conversation, AI_IS_STREAMABLE(provider));
 
 	/* Before the first turn: whether anybody can answer is read then. */
 	g_signal_connect_object(self->conversation, "interaction", G_CALLBACK(on_interaction), self, G_CONNECT_DEFAULT);
@@ -1042,6 +1046,11 @@ prepare_conversation(AiThreadRunner *self, GError **error)
 		self->approvals = ai_approval_store_new(NULL);
 
 	ai_conversation_set_approval_store(self->conversation, self->approvals, project);
+
+	if (self->ledger == NULL)
+		self->ledger = ai_usage_ledger_new(NULL);
+
+	ai_conversation_set_usage_ledger(self->conversation, self->ledger, self->id, project);
 
 	if (AI_IS_CLI_CLIENT(provider))
 	{
@@ -1158,6 +1167,19 @@ note_session_cost(AiThreadRunner *self, GObject *provider)
 	g_object_set(self->record, "session-cost-micros", total, NULL);
 }
 
+/* An accepted plan leaves plan mode; the next turn is not to go back. */
+static void
+note_plan_accepted(AiThreadRunner *self)
+{
+	AiPermissionMode  now = ai_conversation_get_access_mode(self->conversation);
+	g_autofree gchar *mode = NULL;
+
+	g_object_get(self->record, "permission", &mode, NULL);
+
+	if (g_str_equal(mode, "plan") && now != AI_PERMISSION_MODE_PLAN && now != AI_PERMISSION_MODE_DEFAULT)
+		g_object_set(self->record, "permission", ai_permission_mode_to_string(now), NULL);
+}
+
 static void
 finish_turn(AiThreadRunner *self, const GError *error)
 {
@@ -1169,6 +1191,7 @@ finish_turn(AiThreadRunner *self, const GError *error)
 
 	g_clear_object(&self->turn);
 	note_session_cost(self, provider);
+	note_plan_accepted(self);
 	keep_messages(self);
 	keep_blocks(self, TRUE);
 	g_object_get(self->record, "steps", &steps, "worked-us", &worked, "cost-micros", &cost, NULL);
@@ -1264,7 +1287,7 @@ on_turn_done(GObject *source, GAsyncResult *result, gpointer user_data)
 	g_autoptr(AiThreadRunner) self = user_data;
 	g_autoptr(GError)         error = NULL;
 
-	ai_conversation_send_blocks_finish(AI_CONVERSATION(source), result, &error);
+	ai_conversation_send_images_finish(AI_CONVERSATION(source), result, &error);
 	finish_turn(self, error);
 }
 
@@ -1297,7 +1320,7 @@ typedef struct
 static void
 send_turn(AiThreadRunner *self, const gchar *text, GList *blocks)
 {
-	ai_conversation_send_blocks_async(self->conversation, text, text, blocks, self->turn, on_turn_done,
+	ai_conversation_send_images_async(self->conversation, text, text, blocks, self->turn, on_turn_done,
 	                                  g_object_ref(self));
 }
 

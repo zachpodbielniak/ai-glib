@@ -155,6 +155,7 @@
 #include "agent/ai-file-agent-store.h"
 #include "agent/ai-agent-group.h"
 #include "agent/ai-ssh-worker.h"
+#include "agent/ai-ssh-machines.h"
 #include "agent/ai-mock-provider.h"
 
 /* MCP servers as tools, their apps, and pages an agent made */
