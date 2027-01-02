@@ -3,6 +3,7 @@
 #include "core/ai-subprocess-util.h"
 #include "core/ai-error.h"
 #include "core/ai-json-util.h"
+#include "vcs/ai-issue-private.h"
 #include <json-glib/json-glib.h>
 #include <glib/gstdio.h>
 #include <sys/stat.h>
@@ -296,6 +297,7 @@ ai_work_session_add_link(AiWorkSession *self, const gchar *url, GError **error)
 	g_hash_table_replace(self->relationships, g_strdup(url), g_strdup("related"));
 	return TRUE;
 invalid:
+	if (ai_issue_link_is_gone(url, error)) return FALSE;
 	g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
 		"Use a full issue or PR URL without credentials, query or fragment (maximum 32 links)");
 	return FALSE;
@@ -607,6 +609,11 @@ link_fetch_thread(GTask *task, gpointer source, gpointer data, GCancellable *can
 	guint i;
 	(void)source;
 	if (g_task_return_error_if_cancelled(task)) return;
+	if (ai_issue_link_is_gone(fetch->url, &error))
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		return;
+	}
 	if (number[1] == '\0') { *number = '\0'; number = strrchr(path, '/'); }
 	*number++ = '\0'; kind = strrchr(path, '/'); *kind++ = '\0';
 	gitlab = g_str_has_suffix(path, "/-") || g_str_equal(kind, "merge_requests");

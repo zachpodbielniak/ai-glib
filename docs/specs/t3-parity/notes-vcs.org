@@ -6,6 +6,15 @@
 #+updated: 2027-01-01T00:00:00-05:00
 #+version: 1
 
+* Changed after the review: calls to move
+- *Reviews.* =ai_forge_review()=, =_async= and =_finish= still exist, *post nothing* and answer =INVALID_ARGUMENT=: a number does not say which commit was looked at. Call =ai_forge_review_request(forge, shown, event, review, ...)= with the =AiForgeRequest= that was on screen. Keep that object from when it was shown; do not fetch it anew in the worker that posts, or the check is worth nothing.
+- *Diffs.* =ai_forge_diff_request(forge, shown, ...)= is new: the diff of the commit =shown= names. Use it for a diff somebody reviews. =ai_forge_get_request_diff()= is unchanged and gives the newest diff.
+- *Merging.* =ai_forge_merge()= is unchanged: pass =ai_forge_request_get_head_commit()= of the request on screen.
+- All three are =G_IO_ERROR_WRONG_ETAG= when the branch has moved. Show the message, load the request and the diff again, and let the person look; do not post again by yourself.
+- *=AiBitbucketTracker= is gone*, and =BITBUCKET_*= with it. Take it out of a list of trackers (=tui/ai-tui-page-issues.c= in =feat/t3-tuipages=). A bitbucket.org issue link given as a key or as linked work is =NOT_SUPPORTED= with the reason.
+- Known callers of the above: =tui/ai-tui-page-pr.c=, =tui/ai-tui-page-diff.c=, =gui/ai-gui-panel-pr.c= and =gui/ai-gui-panel-diff.c=.
+- =src/harness/ai-work-session.c= has two small additions for that link.
+
 * Where to read
 [[file:../../vcs.org][docs/vcs.org]], [[file:../../vcs-project-file.org][docs/vcs-project-file.org]] and [[file:../../vcs-forge.org][docs/vcs-forge.org]] are the reference, with a code example for each part. This is what a frontend needs on top.
 
@@ -38,7 +47,7 @@ All of it is =_async= on a worker; the functions without the suffix block and mu
 
 ** Forge (gaps 25 and 26)
 - Commit dialog: =ai_forge_get_status()= for the counts and =commit_hooks=. Push dialog: =push_target= and =push_hooks=.
-- A pull request review is the same diff view over =ai_forge_get_request_diff_async()= and an =AiReview= whose id is the request's URL.
+- A pull request review is the same diff view over =ai_forge_diff_request_async()= and an =AiReview= whose id is the request's URL, posted with =ai_forge_review_request_async()= and the same request object.
 
 ** Dev servers (gap 51)
 - Set =AI_GLIB_SESSION= to the session's id in the environment of CLI providers and project scripts, and add their pids with =ai_dev_servers_add_process()=. Without either nothing is found.
@@ -98,6 +107,9 @@ have a test in `tests/test-vcs-*.c`:
   compares the hash of what was approved. The file can make permissions
   stricter and never looser.
 - **Connector and server texts are never in an error.**
+- **A review, an approval and a merge carry the commit that was shown**
+  (`check_head()`, and the forge's own parameter). Nothing takes a number
+  alone and applies to whatever is newest.
 - **A process is a pid and a start time**, and is signalled through a pidfd.
 #+end_example
 
@@ -108,20 +120,21 @@ have a test in `tests/test-vcs-*.c`:
 - One implementation of linked worktrees, with base, submodules, sparse checkout, ownership and a cleanup that never removes work (=AiWorktrees=), and agents in worktrees of their own (=AiWorktreeIsolation=)
 - =.ai-glib.yaml=: a repository's scripts, each run only once approved, and its defaults (=AiProjectFile=)
 - Commit, push, and pull or merge requests on GitHub, GitLab, Forgejo and Gitea (=AiForge=)
-- Issues in Jira Cloud, Linear and Bitbucket Cloud (=AiIssueTracker=)
+- Issues in Jira Cloud and Linear (=AiIssueTracker=)
 - Projects of several repositories (=AiRepositorySet=)
 - The dev servers a session started, and stopping one (=AiDevServers=)
 
 * For docs/index.org
 - =[[file:vcs.org][Version control]]= - Checkpoints, diffs, reviews, worktrees, several repositories, dev servers
 - =[[file:vcs-project-file.org][The project file]]= - =.ai-glib.yaml=
-- =[[file:vcs-forge.org][Forges and issue trackers]]= - Commit, push, pull requests; Jira, Linear and Bitbucket
+- =[[file:vcs-forge.org][Forges and issue trackers]]= - Commit, push, pull requests; Jira and Linear
 
 * Not done, and why
 - An agent's commits are not merged as commits when its work is kept: their contents are, and the branch stays.
-- No request was made to GitHub, GitLab, Gitea, Jira, Linear or Bitbucket. Which of them were compared with the published documentation is in =docs/vcs-forge.org=; =gh=, =glab= and =tea= are stand-ins in the tests, and only their flags were compared with the installed programs' =--help=.
-- Bitbucket Cloud's issues and their API ended in August 2026; =AiBitbucketTracker= cannot work against it.
-- A review or an approval does not say which commit was looked at, so it applies to the newest one. =ai_forge_merge()= does.
+- No request was made to GitHub, GitLab, Gitea, Jira or Linear. Which of them were compared with the published documentation is in =docs/vcs-forge.org=; =gh=, =glab= and =tea= are stand-ins in the tests, and only their flags were compared with the installed programs' =--help=.
+- A GitLab note cannot carry a commit, so a push in the moment between the check and the note is not noticed. Approving and merging there are checked by GitLab.
+- GitHub and Gitea record an approval for the commit it names and are not known to refuse one for an older commit.
+- Jira stays on REST version 2: it is published and no call used is deprecated, so there is no document-tree reader or writer.
 - A git that has hooks in the configuration but not =hook.<event>.enabled= would still run them; the one here (2.98) has both.
 - A file that a sparse checkout had left out counts as not there: after the sparse checkout is turned off, going back deletes it. The plan shows it.
 - Directories' permissions and hard links are not recorded.

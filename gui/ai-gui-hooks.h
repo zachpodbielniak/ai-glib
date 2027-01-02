@@ -24,6 +24,8 @@
 
 #pragma once
 
+#include <ai-glib.h>
+
 #include "ai-gui.h"
 
 G_BEGIN_DECLS
@@ -48,5 +50,23 @@ typedef void         (*AiGuiRegisterFunc)(AiGuiWindow *window);
 	X(quota) X(agents) X(loops)
 
 AI_GUI_HOOK_FILES(AI_GUI_HOOK)
+
+/*
+ * The conversation's seam, gui/ai-gui-conversation.h and
+ * gui/ai-gui-waiting.h, for a window built without them. Declared here
+ * with plain pointers, since those headers name types of their own; do not
+ * include both in one file.
+ */
+#ifndef AI_GUI_CONVERSATION_SEAM
+#define AI_GUI_CONVERSATION_SEAM
+typedef gboolean (*AiGuiWhichFunc)(gpointer *chat, gpointer *composer, gpointer user_data);
+
+void ai_gui_conversation_register_actions(AiActions *actions, AiGuiWhichFunc which,
+	gpointer user_data) __attribute__((weak));
+gchar *ai_gui_conversation_dup_refusal(const gchar *name, gpointer chat, gpointer composer) __attribute__((weak));
+void ai_gui_conversation_attach(AiActions *actions, gpointer chat, gpointer composer) __attribute__((weak));
+gboolean ai_gui_conversation_quit(gpointer chat, gpointer composer) __attribute__((weak));
+const gchar *ai_gui_conversation_css(void) __attribute__((weak));
+#endif
 
 G_END_DECLS

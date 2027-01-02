@@ -642,8 +642,8 @@ on_window_pressed(GtkGestureClick *gesture, gint n_press, gdouble x, gdouble y, 
  * Keys
  * ================================================================ */
 
-static gchar *
-key_name(GtkEventController *controller, guint keyval, guint keycode, GdkModifierType state)
+gchar *
+ai_gui_keys_name(GtkWidget *widget, guint keyval, guint keycode, GdkModifierType state)
 {
 	AiKeyModifiers mods = AI_KEY_MODIFIER_NONE;
 	gunichar ch;
@@ -666,7 +666,7 @@ key_name(GtkEventController *controller, guint keyval, guint keycode, GdkModifie
 		{
 			guint other = 0;
 
-			if (gdk_display_translate_key(gtk_widget_get_display(gtk_event_controller_get_widget(controller)),
+			if (gdk_display_translate_key(gtk_widget_get_display(widget),
 				keycode, state & GDK_SHIFT_MASK, group, &other, NULL, NULL, NULL) &&
 				gdk_keyval_to_unicode(other) > 0x20 && gdk_keyval_to_unicode(other) < 0x7f)
 			{
@@ -751,7 +751,7 @@ on_key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode, G
 	/* a dialog has its own keys */
 	if (adw_application_window_get_visible_dialog(self->window) != NULL)
 		return GDK_EVENT_PROPAGATE;
-	key = key_name(GTK_EVENT_CONTROLLER(controller), keyval, keycode, state);
+	key = ai_gui_keys_name(GTK_WIDGET(self->window), keyval, keycode, state);
 	if (key == NULL)
 		return GDK_EVENT_PROPAGATE;
 	/* composing: every key is the input method's, except a chord */

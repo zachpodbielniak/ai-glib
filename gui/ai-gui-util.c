@@ -250,6 +250,7 @@ ai_gui_options_copy(const AiGuiOptions *self)
 	copy->expand = self->expand;
 	copy->agents = self->agents;
 	copy->dashboard = self->dashboard;
+	copy->permission_mode = g_strdup(self->permission_mode);
 
 	return copy;
 }
@@ -286,6 +287,7 @@ ai_gui_options_free(AiGuiOptions *self)
 	g_free(self->effort);
 	g_free(self->working_directory);
 	g_strfreev(self->sets);
+	g_free(self->permission_mode);
 	g_free(self);
 }
 
@@ -383,4 +385,50 @@ ai_gui_loops_interval_text(gint64 interval_us)
 		return g_strdup_printf("%" G_GINT64_FORMAT "h", minutes / 60);
 
 	return g_strdup_printf("%" G_GINT64_FORMAT "m", MAX(minutes, 1));
+}
+
+gint64
+ai_gui_snooze_until(const gchar *word, gint64 now_us)
+{
+	g_autoptr(GDateTime) now = g_date_time_new_from_unix_local(now_us / G_USEC_PER_SEC);
+	g_autoptr(GDateTime) then = NULL;
+	g_autoptr(GDateTime) at = NULL;
+	gchar *end = NULL;
+	gint days = -1;
+	gint hour = 9;
+	gint64 n;
+
+	if (word == NULL || now == NULL)
+		return 0;
+	if (g_str_equal(word, "tonight") || g_str_equal(word, "evening"))
+	{
+		/* this evening when it is still to come */
+		days = g_date_time_get_hour(now) < 18 ? 0 : 1;
+		hour = 18;
+	}
+	else if (g_str_equal(word, "tomorrow"))
+		days = 1;
+	else if (g_str_equal(word, "monday") || g_str_equal(word, "week"))
+		days = 8 - g_date_time_get_day_of_week(now);
+	if (days >= 0)
+	{
+		then = g_date_time_add_days(now, days);
+		at = g_date_time_new_local(g_date_time_get_year(then), g_date_time_get_month(then),
+			g_date_time_get_day_of_month(then), hour, 0, 0);
+		return at != NULL ? g_date_time_to_unix(at) * G_USEC_PER_SEC : 0;
+	}
+	n = g_ascii_strtoll(word, &end, 10);
+	if (n <= 0 || n > 10000 || end == word)
+		return 0;
+	if (g_str_equal(end, "m"))
+		n *= 60;
+	else if (g_str_equal(end, "h") || *end == '\0')
+		n *= 3600;
+	else if (g_str_equal(end, "d"))
+		n *= 86400;
+	else if (g_str_equal(end, "w"))
+		n *= 7 * 86400;
+	else
+		return 0;
+	return now_us + n * G_USEC_PER_SEC;
 }

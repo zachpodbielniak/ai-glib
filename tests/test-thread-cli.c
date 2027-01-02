@@ -119,6 +119,24 @@ ai_in(const gchar *input, gint expect, const gchar *first, ...)
 	return out;
 }
 
+static void
+write_program(const gchar *name, const gchar *body)
+{
+	g_autofree gchar *path = file(name);
+
+	g_assert_true(g_file_set_contents(path, body, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0755), ==, 0);
+}
+
+static void
+set_env(const gchar *name, const gchar *value)
+{
+	environment = g_environ_setenv(environment, name, value, TRUE);
+
+	/* The library is used here too, on the same sandbox. */
+	g_setenv(name, value, TRUE);
+}
+
 static JsonParser *
 parsed(const gchar *text)
 {
@@ -158,7 +176,7 @@ chomped(gchar *text)
 static void
 test_help(void)
 {
-	static const gchar *const NOUNS[] = { "thread", "schedule" };
+	static const gchar *const NOUNS[] = { "thread", "schedule", "checkpoint", "worktree", "usage" };
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(NOUNS); i++)
@@ -238,11 +256,14 @@ test_start_and_send(void)
 	g_free(ai_err(1, "thread", "configure", id, "--permission", "root", NULL));
 	g_free(ai_err(64, "thread", "configure", id, NULL));
 	g_free(ai_err(1, "thread", "answer", id, "yes", NULL));
+	g_free(ai_err(64, "thread", "answer", id, NULL));
 	g_free(ai_err(1, "thread", "show", "zzzz", NULL));
 	g_free(ai_err(64, "thread", "start", NULL));
 	g_free(ai_err(64, "thread", "start", "/nonexistent", "x", NULL));
 	g_free(ai(0, "thread", "rm", id, NULL));
 	g_free(ai_err(1, "thread", "show", id, NULL));
+	g_free(ai(0, "thread", "restore", id, NULL));
+	g_free(ai(0, "thread", "show", id, NULL));
 }
 
 static void
@@ -256,27 +277,316 @@ test_failed(void)
 	g_assert_nonnull(strstr(err, "no such effort"));
 }
 
+#define CLAUDE_SAYS(text) "send {'type':'assistant','message':{'role':'assistant','content':[{'type':'text','text':'" text "'}]}}\n" \
+	"send {'type':'result','subtype':'success','is_error':false,'result':'" text "'," \
+	"'session_id':'11111111-2222-3333-4444-555555555555'}\neof\n"
+#define CLAUDE_OPEN "read\nsend {'type':'system','subtype':'init','session_id':'11111111-2222-3333-4444-555555555555'}\necho\n"
+#define CLAUDE_ASKS(id, tool, input) "send {'type':'control_request','request_id':'" id "','request':{'subtype':'can_use_tool'," \
+	"'tool_name':'" tool "','input':" input ",'tool_use_id':'t1'}}\nread\n"
+
+/* What claude plays at its next start; see tests/fixtures. ' is ". */
+static void
+stage_claude(const gchar *script)
+{
+	g_autofree gchar *text = g_strdelimit(g_strdup(script), "'", '"');
+	g_autofree gchar *heard = file("requests.log");
+
+	g_unlink(heard);
+	stage("script", text);
+}
+
+static gchar *
+claude_heard(void)
+{
+	g_autofree gchar *path = file("requests.log");
+	gchar            *text = NULL;
+
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	return text;
+}
+
 static void
 test_waiting(void)
 {
 	g_autofree gchar *json = NULL;
 	g_autofree gchar *id = NULL;
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *wrong = NULL;
 	g_autofree gchar *answered = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *heard = NULL;
+	g_autofree gchar *more = NULL;
 
-	stage("claude.calls", "0");
-	stage("claude.1", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\","
-	      "\"id\":\"t\",\"name\":\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"Which?\"}]}}]}}\n"
-	      "{\"type\":\"result\",\"is_error\":false,\"result\":\"asked\",\"session_id\":\"c\"}\n");
-	stage("claude.2", "{\"type\":\"result\",\"is_error\":false,\"result\":\"that one\",\"session_id\":\"c\"}\n");
+	stage_claude(CLAUDE_OPEN CLAUDE_ASKS("q", "AskUserQuestion", "{'questions':[{'question':'Which?','header':'W',"
+	             "'multiSelect':false,'options':[{'label':'left','description':'the sunny one'},{'label':'right',"
+	             "'description':''}]},{'question':'What too?','header':'P','multiSelect':true,'options':[{'label':'a',"
+	             "'description':''},{'label':'b','description':''}]}]}") CLAUDE_SAYS("that one"));
 	json = ai(2, "thread", "start", "-p", "claude-code", "pick", "--wait", "--json", NULL);
 	id = field(json, "thread", "id");
 	g_assert_nonnull(strstr(json, "Which?"));
 	g_free(ai_err(2, "thread", "wait", id, NULL));
+	shown = ai(2, "thread", "show", id, NULL);
+	g_assert_nonnull(strstr(shown, "left: the sunny one"));
+	g_assert_nonnull(strstr(shown, "ANSWER-1 ANSWER-2"));
 
 	/* Its process is still there, waiting; deleting is refused. */
 	g_free(ai_err(1, "thread", "rm", id, NULL));
-	answered = ai(0, "thread", "answer", id, "the left", "--wait", NULL);
+	wrong = ai_err(64, "thread", "answer", id, "left", NULL);
+	g_assert_nonnull(strstr(wrong, "2 questions"));
+	answered = ai(0, "thread", "answer", id, "left", "a, b", "--wait", NULL);
 	g_assert_cmpstr(answered, ==, "that one\n");
+	heard = claude_heard();
+	g_assert_nonnull(strstr(heard, "\"Which?\":\"left\""));
+
+	/* A no, and why. What is not on offer is refused here. */
+	stage_claude(CLAUDE_OPEN CLAUDE_ASKS("b", "Bash", "{'command':'make | tee log'}") CLAUDE_SAYS("otherwise then"));
+	g_free(ai_err(2, "thread", "send", id, "build it", "--wait", NULL));
+	g_free(ai_err(64, "thread", "answer", id, "yes", NULL));
+	g_free(ai_err(64, "thread", "answer", id, "always", NULL));
+	g_free(ai_err(64, "thread", "answer", id, "allow", "--because", "x", NULL));
+	again = ai(0, "thread", "answer", id, "deny", "--because", "use make -s", "--wait", NULL);
+	g_assert_cmpstr(again, ==, "otherwise then\n");
+	more = claude_heard();
+	g_assert_nonnull(strstr(more, "\"behavior\":\"deny\",\"message\":\"use make -s\""));
+}
+
+/* Found by what was said, and written out whole. */
+static void
+test_search_and_export(void)
+{
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *hits = NULL;
+	g_autofree gchar *json = NULL;
+	g_autofree gchar *org = NULL;
+	g_autofree gchar *markdown = NULL;
+	g_autofree gchar *document = NULL;
+	g_autofree gchar *path = file("out.org");
+	g_autofree gchar *notes = file("notes.txt");
+	g_autofree gchar *seen_path = file("grok.stdin");
+	g_autofree gchar *seen = NULL;
+
+	set_reply("the zebra is striped");
+	stage("notes.txt", "read me\n");
+	id = chomped(ai(0, "thread", "start", "-p", "grok-build", "--title", "animals", "--attach", notes, "what of zebras?",
+	                NULL));
+	g_free(ai(0, "thread", "wait", id, NULL));
+	g_assert_true(g_file_get_contents(seen_path, &seen, NULL, NULL));
+	g_assert_nonnull(strstr(seen, "notes.txt"));
+	g_free(ai_err(1, "thread", "start", "--attach", "/nonexistent", "x", NULL));
+	g_free(ai_err(64, "thread", "list", "--attach", notes, "x", NULL));
+
+	hits = ai(0, "thread", "search", "striped zebra", NULL);
+	g_assert_nonnull(strstr(hits, "animals"));
+	json = ai(0, "thread", "search", "\"the zebra\"", "--json", NULL);
+	g_assert_nonnull(strstr(json, id));
+	g_free(ai(1, "thread", "search", "giraffe", NULL));
+
+	org = ai(0, "thread", "export", id, NULL);
+	g_assert_nonnull(strstr(org, "what of zebras?"));
+	g_assert_nonnull(strstr(org, "the zebra is striped"));
+	markdown = ai(0, "thread", "export", id, "--format", "markdown", NULL);
+	g_assert_cmpstr(org, !=, markdown);
+	g_free(ai_err(64, "thread", "export", id, "--format", "pdf", NULL));
+	g_free(ai(0, "thread", "export", id, "-o", path, NULL));
+	g_assert_true(g_file_get_contents(path, &document, NULL, NULL));
+	g_assert_cmpstr(document, ==, org);
+
+	/* A file that is there is not written over. */
+	g_free(ai_err(1, "thread", "export", id, "-o", path, NULL));
+}
+
+static void
+git(const gchar *command)
+{
+	g_autofree gchar *line = g_strdup_printf("git -C %s -c user.name=t -c user.email=t@t %s", work, command);
+	gint              status = 1;
+
+	g_assert_true(g_spawn_command_line_sync(line, NULL, NULL, &status, NULL));
+	g_assert_cmpint(status, ==, 0);
+}
+
+static void
+write_work(const gchar *name, const gchar *text)
+{
+	g_autofree gchar *path = g_build_filename(work, name, NULL);
+
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+}
+
+static gchar *
+read_work(const gchar *name)
+{
+	g_autofree gchar *path = g_build_filename(work, name, NULL);
+	gchar            *text = NULL;
+
+	g_file_get_contents(path, &text, NULL, NULL);
+	return text;
+}
+
+static void
+make_repository(void)
+{
+	g_autofree gchar *dot_git = g_build_filename(work, ".git", NULL);
+
+	if (g_file_test(dot_git, G_FILE_TEST_EXISTS))
+		return;
+
+	git("init -q -b main .");
+	write_work("kept", "one\n");
+	git("add kept");
+	git("commit -q -m start");
+}
+
+/* The plan is shown, and nothing happens until --yes. */
+static void
+test_checkpoint(void)
+{
+	g_autoptr(AiCheckpointStore) store = NULL;
+	g_autoptr(AiCheckpoint)      checkpoint = NULL;
+	g_autoptr(GError)            error = NULL;
+	g_autofree gchar            *none = NULL;
+	g_autofree gchar            *list = NULL;
+	g_autofree gchar            *json = NULL;
+	g_autofree gchar            *diff = NULL;
+	g_autofree gchar            *stat = NULL;
+	g_autofree gchar            *plan = NULL;
+	g_autofree gchar            *planned = NULL;
+	g_autofree gchar            *undo = NULL;
+	g_autofree gchar            *number = NULL;
+	g_autofree gchar            *text = NULL;
+
+	make_repository();
+	none = ai(0, "checkpoint", "list", NULL);
+	g_assert_nonnull(strstr(none, "No checkpoints"));
+	g_free(ai_err(1, "checkpoint", "diff", "1", NULL));
+	store = ai_checkpoint_store_new(work, "session-one");
+	checkpoint = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, 1, "first", NULL, &error);
+	g_assert_no_error(error);
+	number = g_strdup_printf("%u", ai_checkpoint_get_number(checkpoint));
+	write_work("kept", "two\n");
+	write_work("added", "new\n");
+
+	list = ai(0, "checkpoint", "list", NULL);
+	g_assert_nonnull(strstr(list, "session-one"));
+	g_assert_nonnull(strstr(list, "turn 1"));
+	json = ai(0, "checkpoint", "list", "--session", "sess", "--json", NULL);
+	g_assert_nonnull(strstr(json, "\"before\""));
+	diff = ai(0, "checkpoint", "diff", number, NULL);
+	g_assert_nonnull(strstr(diff, "two"));
+	stat = ai(0, "checkpoint", "diff", number, "--stat", NULL);
+	g_assert_nonnull(strstr(stat, "+1 -1  kept"));
+	g_assert_null(strstr(stat, "two"));
+
+	plan = ai(2, "checkpoint", "restore", number, NULL);
+	g_assert_nonnull(strstr(plan, "overwrite  kept"));
+	g_assert_nonnull(strstr(plan, "delete     added"));
+	planned = ai(2, "checkpoint", "restore", number, "--json", NULL);
+	g_assert_nonnull(strstr(planned, "\"overwrite\""));
+	text = read_work("kept");
+	g_assert_cmpstr(text, ==, "two\n");
+
+	undo = ai_err(0, "checkpoint", "restore", number, "--yes", NULL);
+	g_assert_nonnull(strstr(undo, "To undo it: ai checkpoint restore "));
+	g_free(text);
+	text = read_work("kept");
+	g_assert_cmpstr(text, ==, "one\n");
+	g_assert_null(read_work("added"));
+	g_free(ai_err(1, "checkpoint", "restore", "999", "--yes", NULL));
+	g_free(ai_err(64, "checkpoint", "restore", NULL));
+	g_free(ai_err(64, "checkpoint", "explode", NULL));
+}
+
+/* A thread's worktree: listed, kept while it has work, gone when settled. */
+static void
+test_worktree(void)
+{
+	g_autofree gchar *json = NULL;
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *tree = NULL;
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *can_go = NULL;
+	g_autofree gchar *removed = NULL;
+	g_autofree gchar *unsaved = NULL;
+
+	make_repository();
+	set_reply("looked");
+	json = ai(0, "thread", "start", "-p", "grok-build", "--worktree", "--wait", "--json", "look", NULL);
+	id = field(json, "thread", "id");
+	tree = field(json, "thread", "worktree");
+	g_assert_true(g_file_test(tree, G_FILE_TEST_IS_DIR));
+	list = ai(0, "worktree", "list", NULL);
+	g_assert_nonnull(strstr(list, tree));
+	g_assert_nonnull(strstr(list, "the repository itself"));
+
+	g_free(ai(0, "thread", "settle", id, NULL));
+	unsaved = g_build_filename(tree, "unsaved", NULL);
+	g_assert_true(g_file_set_contents(unsaved, "x", -1, NULL));
+	kept = ai(0, "worktree", "clean", "--settled", "--yes", NULL);
+	g_assert_nonnull(strstr(kept, "kept"));
+	g_assert_true(g_file_test(unsaved, G_FILE_TEST_EXISTS));
+
+	g_assert_cmpint(g_unlink(unsaved), ==, 0);
+	can_go = ai(2, "worktree", "clean", "--settled", "--json", NULL);
+	g_assert_nonnull(strstr(can_go, "\"can_remove\" : true"));
+	g_assert_true(g_file_test(tree, G_FILE_TEST_IS_DIR));
+	removed = ai(0, "worktree", "clean", "--settled", "--yes", NULL);
+	g_assert_nonnull(strstr(removed, "removed"));
+	g_assert_false(g_file_test(tree, G_FILE_TEST_EXISTS));
+	g_free(ai_err(1, "worktree", "list", "/", NULL));
+}
+
+static void
+test_usage(void)
+{
+	g_autoptr(AiUsageLedger) ledger = ai_usage_ledger_new(NULL);
+	g_autoptr(AiUsageRecord) stated = ai_usage_record_new("claude-code", "some-model", g_get_real_time());
+	g_autoptr(AiUsageRecord) silent = ai_usage_record_new("ollama", "llama", g_get_real_time());
+	g_autoptr(GError)        error = NULL;
+	g_autofree gchar        *cost = NULL;
+	g_autofree gchar        *tokens = NULL;
+	g_autofree gchar        *csv = NULL;
+	g_autofree gchar        *json = NULL;
+	g_autofree gchar        *old = NULL;
+	g_autofree gchar        *limits = NULL;
+	g_autofree gchar        *claude = NULL;
+	g_autofree gchar        *program = NULL;
+
+	g_object_set(stated, "input", (gint64)12, "output", (gint64)34, "cost-micros", (gint64)1250000, NULL);
+	g_assert_true(ai_usage_ledger_add(ledger, stated, NULL, &error));
+	g_assert_true(ai_usage_ledger_add(ledger, silent, NULL, &error));
+	cost = ai(0, "usage", "cost", NULL);
+	g_assert_nonnull(strstr(cost, "$1.25"));
+	g_assert_nonnull(strstr(cost, "no known cost"));
+	g_assert_null(strstr(cost, "$0.00"));
+	tokens = ai(0, "usage", "tokens", "--by", "day,provider", "--since", "1d", NULL);
+	g_assert_nonnull(strstr(tokens, "claude-code"));
+	g_assert_nonnull(strstr(tokens, "34"));
+	csv = ai(0, "usage", "cost", "--csv", NULL);
+	g_assert_nonnull(strstr(csv, "some-model"));
+	json = ai(0, "usage", "cost", "--json", NULL);
+	g_object_unref(parsed(json));
+	old = ai(0, "usage", "cost", "--since", "2020-01-01", "--until", "2020-02-01", NULL);
+	g_assert_nonnull(strstr(old, "Nothing was used"));
+	g_free(ai_err(64, "usage", "cost", "--by", "colour", NULL));
+	g_free(ai_err(64, "usage", "cost", "--since", "yesterday-ish", NULL));
+
+	/* Asked over the control channel, and nothing else. */
+	write_program("claude-usage",
+		"#!/bin/bash\n"
+		"IFS= read -r line; id=\"${line#*\\\"request_id\\\":\\\"}\"; id=\"${id%%\\\"*}\"\n"
+		"printf '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"%s\",\"response\":"
+		"{\"rate_limits_available\":true,\"rate_limits\":{\"five_hour\":{\"utilization\":25,"
+		"\"resets_at\":\"2099-01-01T00:00:00Z\"}}}}}\\n' \"$id\"\n"
+		"cat > /dev/null\n");
+	claude = g_strdup(g_environ_getenv(environment, "CLAUDE_CODE_PATH"));
+	program = file("claude-usage");
+	set_env("CLAUDE_CODE_PATH", program);
+	limits = ai(0, "usage", "limits", "-p", "claude-code", NULL);
+	g_assert_nonnull(strstr(limits, "75%"));
+	set_env("CLAUDE_CODE_PATH", claude);
+	g_free(ai_err(1, "usage", "limits", "-p", "openai", NULL));
+	g_free(ai_err(64, "usage", "explode", NULL));
 }
 
 static void
@@ -433,21 +743,6 @@ test_runner(void)
 	g_assert_no_error(error);
 }
 
-static void
-write_program(const gchar *name, const gchar *body)
-{
-	g_autofree gchar *path = file(name);
-
-	g_assert_true(g_file_set_contents(path, body, -1, NULL));
-	g_assert_cmpint(g_chmod(path, 0755), ==, 0);
-}
-
-static void
-set_env(const gchar *name, const gchar *value)
-{
-	environment = g_environ_setenv(environment, name, value, TRUE);
-}
-
 int
 main(int argc, char **argv)
 {
@@ -457,11 +752,13 @@ main(int argc, char **argv)
 	g_autofree gchar *state = NULL;
 	g_autofree gchar *config = NULL;
 	g_autofree gchar *data = NULL;
+	g_autofree gchar *cache = NULL;
 	g_autofree gchar *grok = NULL;
 	g_autofree gchar *claude = NULL;
 	g_autofree gchar *path = NULL;
 	gint              result;
 
+	/* Before GLib has looked at any of them. */
 	g_test_init(&argc, &argv, NULL);
 	ai_binary = g_build_filename(out, "bin", "ai", NULL);
 	sandbox = g_dir_make_tmp("ai-thread-cli-XXXXXX", NULL);
@@ -470,6 +767,7 @@ main(int argc, char **argv)
 	state = file("state");
 	config = file("config");
 	data = file("data");
+	cache = file("cache");
 	grok = file("grok");
 	claude = file("claude");
 	path = g_strdup_printf("%s:%s", sandbox, g_getenv("PATH"));
@@ -478,6 +776,7 @@ main(int argc, char **argv)
 	set_env("XDG_STATE_HOME", state);
 	set_env("XDG_CONFIG_HOME", config);
 	set_env("XDG_DATA_HOME", data);
+	set_env("XDG_CACHE_HOME", cache);
 	set_env("GROK_PATH", grok);
 	set_env("CLAUDE_CODE_PATH", claude);
 	set_env("PATH", path);
@@ -489,12 +788,12 @@ main(int argc, char **argv)
 		"printf '%s\\n' \"$@\" > grok.argv; cat > grok.stdin\n"
 		"[[ -f grok.sleep ]] && sleep \"$(< grok.sleep)\"\n"
 		"cat grok.out\n");
-	write_program("claude",
-		"#!/bin/bash\n"
-		"cd \"$(dirname \"$0\")\" || exit 1\n"
-		"n=$(( $(< claude.calls) + 1 )); echo \"$n\" > claude.calls\n"
-		"IFS= read -r -t 2 _line\n"
-		"cat \"claude.$n\"\n");
+	{
+		g_autofree gchar *fixture = g_canonicalize_filename("tests/fixtures/fake-claude.bash", NULL);
+		g_autofree gchar *body = g_strdup_printf("#!/bin/bash\nFAKE_CLAUDE_DIR='%s' exec '%s' \"$@\"\n", sandbox, fixture);
+
+		write_program("claude", body);
+	}
 	write_program("systemctl", "#!/bin/bash\ntouch \"$(dirname \"$0\")/systemctl.called\"\n");
 
 	g_test_add_func("/thread-cli/help", test_help);
@@ -502,6 +801,10 @@ main(int argc, char **argv)
 	g_test_add_func("/thread-cli/failed", test_failed);
 	g_test_add_func("/thread-cli/waiting", test_waiting);
 	g_test_add_func("/thread-cli/stop-and-timeout", test_stop_and_timeout);
+	g_test_add_func("/thread-cli/search-and-export", test_search_and_export);
+	g_test_add_func("/checkpoint-cli", test_checkpoint);
+	g_test_add_func("/worktree-cli", test_worktree);
+	g_test_add_func("/usage-cli", test_usage);
 	g_test_add_func("/schedule-cli/commands", test_schedule);
 	g_test_add_func("/schedule-cli/runner", test_runner);
 	result = g_test_run();

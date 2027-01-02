@@ -62,6 +62,7 @@ struct _AiScheduler
 	gboolean    started;
 	gboolean    polling;
 	gboolean    again;
+	gint        woken;        /* atomic: wake_all() ran for this start */
 	GHashTable *watches;      /* schedule id -> AiWatch */
 };
 
@@ -806,6 +807,36 @@ label_of(AiSchedule *schedule)
 	return ai_automation_clean_line(name != NULL ? name : prompt, 60);
 }
 
+/*
+ * A thread that was waiting for a usage limit when its process, or the
+ * machine, went down. Its decision is on disk, and it is carried out once
+ * whoever starts it.
+ */
+static gboolean
+wake_from_limit(AiScheduler *self, const gchar *thread_id)
+{
+	g_autoptr(AiThreadRecord) record = NULL;
+	g_autoptr(GError)         error = NULL;
+	gint64                    resume_us = 0;
+
+	if (ai_thread_is_running(self->thread_store, thread_id) ||
+	    (record = ai_thread_record_load(self->thread_store, thread_id, NULL)) == NULL)
+		return FALSE;
+
+	g_object_get(record, "resume-us", &resume_us, NULL);
+
+	if (resume_us == 0 || ai_thread_record_get_state(record) != AI_THREAD_STATE_QUEUED)
+		return FALSE;
+
+	if (!ai_thread_launch(self->thread_store, thread_id, self->program, &error))
+	{
+		g_message("schedules: cannot start thread %.8s again: %s", thread_id, error->message);
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
 /* How the run in progress stands, from its thread. */
 static gboolean
 reconcile(AiScheduler *self, AiSchedule *schedule, gint64 now_us, Pass *pass)
@@ -818,6 +849,7 @@ reconcile(AiScheduler *self, AiSchedule *schedule, gint64 now_us, Pass *pass)
 	AiScheduleOutcome         before = AI_SCHEDULE_OUTCOME_RUNNING;
 	AiScheduleOutcome         outcome;
 	gint64                    started_us = 0;
+	gint64                    resume_us = 0;
 	guint                     i;
 
 	if (run_id == NULL)
@@ -838,12 +870,17 @@ reconcile(AiScheduler *self, AiSchedule *schedule, gint64 now_us, Pass *pass)
 	}
 	else
 	{
+		wake_from_limit(self, thread_id);
 		record = ai_thread_peek(self->thread_store, thread_id, now_us, NULL);
 
 		switch (record != NULL ? ai_thread_record_get_state(record) : AI_THREAD_STATE_STOPPED)
 		{
 		case AI_THREAD_STATE_QUEUED:
 			outcome = AI_SCHEDULE_OUTCOME_RUNNING;
+			g_object_get(record, "resume-us", &resume_us, NULL);
+
+			if (resume_us > 0)
+				break;
 
 			/* Started, and nobody came. Not launched again: what kept
 			 * the first from starting is still there. */
@@ -916,6 +953,16 @@ configure_thread(AiScheduler *self, AiSchedule *schedule, const gchar *thread_id
 	return TRUE;
 }
 
+/* Whether the run has somebody else's text in it. What is not known to be
+ * the schedule's own or a person's is. */
+static gboolean
+is_external(const AiScheduleTicket *ticket)
+{
+	static const gchar *const OWN[] = { "schedule", "catch-up", "manual", NULL };
+
+	return !g_strv_contains(OWN, ticket->trigger);
+}
+
 /* Start @ticket's run. Returns the thread's id. */
 static gchar *
 launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, gint64 now_us, GError **error)
@@ -929,6 +976,8 @@ launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, 
 	g_autofree gchar         *label = label_of(schedule);
 	AiScheduleTarget          target;
 	gboolean                  worktree;
+	gboolean                  allow_network;
+	gboolean                  resume;
 	guint                     max_turns;
 	gint64                    max_duration_us;
 	gint64                    max_cost_micros;
@@ -936,7 +985,8 @@ launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, 
 	g_object_get(schedule, "directory", &directory, "provider", &provider, "model", &model,
 	             "permission", &permission, "thread-id", &thread_id, "target", &target, "worktree", &worktree,
 	             "max-turns", &max_turns, "max-duration-us", &max_duration_us,
-	             "max-cost-micros", &max_cost_micros, NULL);
+	             "max-cost-micros", &max_cost_micros, "allow-network", &allow_network,
+	             "resume-at-reset", &resume, NULL);
 
 	if (target == AI_SCHEDULE_TARGET_SAME && thread_id != NULL)
 	{
@@ -946,6 +996,12 @@ launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, 
 		if (existing != NULL)
 		{
 			if (!configure_thread(self, schedule, thread_id, now_us, error) ||
+			    !ai_thread_configure(self->thread_store, thread_id, "allow-network", allow_network ? "true" : "false",
+			                         now_us, error) ||
+			    !ai_thread_configure(self->thread_store, thread_id, "resume-at-reset", resume ? "true" : "false", now_us,
+			                         error) ||
+			    (is_external(ticket) &&
+			     !ai_thread_configure(self->thread_store, thread_id, "external-input", "true", now_us, error)) ||
 			    !ai_thread_post(self->thread_store, thread_id, AI_THREAD_POST_SEND, ticket->prompt, now_us, error) ||
 			    !ai_thread_launch(self->thread_store, thread_id, self->program, error))
 				return NULL;
@@ -966,7 +1022,9 @@ launch(AiScheduler *self, AiSchedule *schedule, const AiScheduleTicket *ticket, 
 	record = ai_thread_record_new(directory, now_us);
 	g_object_set(record, "title", label, "provider", provider, "model", model, "permission", permission,
 	             "schedule-id", ai_schedule_get_id(schedule), "max-turns", (gint64)max_turns,
-	             "max-duration-us", max_duration_us, "max-cost-micros", max_cost_micros, NULL);
+	             "max-duration-us", max_duration_us, "max-cost-micros", max_cost_micros,
+	             "external-input", is_external(ticket), "allow-network", allow_network,
+	             "resume-at-reset", resume, NULL);
 
 	if (worktree && !ai_thread_create_worktree(record, error))
 		return NULL;
@@ -1346,11 +1404,34 @@ sync_watches(AiScheduler *self, Pass *pass)
 	}
 }
 
+/* Every thread that was waiting for a usage limit, whoever started it:
+ * after a reboot this is the one program that is there. */
+static void
+wake_all(AiScheduler *self)
+{
+	g_autolist(AiThreadRecord) records = ai_thread_record_list(self->thread_store, NULL);
+	GList                     *l;
+
+	for (l = records; l != NULL; l = l->next)
+	{
+		gint64 resume_us = 0;
+
+		g_object_get(l->data, "resume-us", &resume_us, NULL);
+
+		if (resume_us > 0)
+			wake_from_limit(self, ai_thread_record_get_id(l->data));
+	}
+}
+
 static void
 poll_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
 {
 	(void)data;
 	(void)cancellable;
+
+	if (!ai_loop_schedule_is_disabled() && g_atomic_int_compare_and_exchange(&((AiScheduler *)source)->woken, 0, 1))
+		wake_all(source);
+
 	g_task_return_pointer(task, run_pass(source, NULL, g_get_real_time()), (GDestroyNotify)pass_free);
 }
 
@@ -1438,6 +1519,7 @@ ai_scheduler_start(AiScheduler *self)
 		return;
 
 	self->started = TRUE;
+	g_atomic_int_set(&self->woken, 0);
 	arm(self, 0);
 }
 

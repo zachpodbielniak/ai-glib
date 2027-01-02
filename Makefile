@@ -175,6 +175,7 @@ PUBLIC_HEADERS = \
 	$(SRCDIR)/agent/ai-file-agent-store.h \
 	$(SRCDIR)/agent/ai-agent-group.h \
 	$(SRCDIR)/agent/ai-ssh-worker.h \
+	$(SRCDIR)/agent/ai-ssh-machines.h \
 	$(SRCDIR)/agent/ai-mock-provider.h \
 	$(SRCDIR)/harness/ai-resource.h \
 	$(SRCDIR)/harness/ai-resource-registry.h \
@@ -378,6 +379,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/agent/ai-transcript-folder.c \
 	$(SRCDIR)/agent/ai-agent-group.c \
 	$(SRCDIR)/agent/ai-ssh-worker.c \
+	$(SRCDIR)/agent/ai-ssh-machines.c \
 	$(SRCDIR)/agent/ai-mock-provider.c \
 	$(SRCDIR)/harness/ai-resource.c \
 	$(SRCDIR)/harness/ai-resource-registry.c \
@@ -398,6 +400,7 @@ LIB_SOURCES = \
 	$(SRCDIR)/automation/ai-schedule-units.c \
 	$(SRCDIR)/automation/ai-thread-record.c \
 	$(SRCDIR)/automation/ai-thread.c \
+	$(SRCDIR)/automation/ai-thread-answer.c \
 	$(SRCDIR)/automation/ai-thread-runner.c \
 	$(SRCDIR)/automation/ai-watch.c \
 	$(SRCDIR)/automation/ai-watch-forge.c \
@@ -472,6 +475,7 @@ GUI_BINARY  = $(OUTDIR)/bin/ai-gui
 # the reason none of them does. A test that needed a display would pass
 # or fail by whose machine ran it.
 GUI_MODEL_SOURCES = \
+	$(GUIDIR)/ai-gui-claim.c \
 	$(GUIDIR)/ai-gui-content.c \
 	$(GUIDIR)/ai-gui-draft.c \
 	$(GUIDIR)/ai-gui-waiting.c \

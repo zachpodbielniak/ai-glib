@@ -155,6 +155,7 @@
 #include "agent/ai-file-agent-store.h"
 #include "agent/ai-agent-group.h"
 #include "agent/ai-ssh-worker.h"
+#include "agent/ai-ssh-machines.h"
 #include "agent/ai-mock-provider.h"
 
 /* MCP servers as tools, their apps, and pages an agent made */
@@ -201,7 +202,6 @@
 #include "vcs/ai-issue-tracker.h"
 #include "vcs/ai-jira-tracker.h"
 #include "vcs/ai-linear-tracker.h"
-#include "vcs/ai-bitbucket-tracker.h"
 #include "vcs/ai-repository-set.h"
 #include "vcs/ai-dev-servers.h"
 

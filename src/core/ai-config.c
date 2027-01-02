@@ -9,6 +9,7 @@
 
 #include "config.h"
 
+#include "agent/ai-ssh-worker.h"
 #include "core/ai-config.h"
 #include "core/ai-error.h"
 #include "core/ai-update-status.h"
@@ -248,7 +249,8 @@ typedef enum
 	CONFIG_REF,           /* the start of a branch's name */
 	CONFIG_WORDS,         /* a list of @words, or `off` */
 	CONFIG_ARGV,          /* a list: a program and its arguments */
-	CONFIG_BINDINGS       /* a list of SEQUENCE = ACTION */
+	CONFIG_BINDINGS,      /* a list of SEQUENCE = ACTION */
+	CONFIG_MACHINES       /* a section for each, by name; never saved */
 } ConfigKind;
 
 /* Kinds from here on hold a list. */
@@ -301,6 +303,9 @@ static const ConfigSetting CONFIG_SETTINGS[] = {
 	{ "notifications.pull-request", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "true" },
 	{ "notifications.show-content", CONFIG_BOOLEAN, FALSE, NULL, 0, 0, "false" },
 	{ "notifications.command", CONFIG_ARGV, FALSE, NULL, 0, 0, NULL },
+
+	/* Kept as four items for each: name, host, directory, program. */
+	{ "agents.machines", CONFIG_MACHINES, FALSE, NULL, 0, 0, NULL },
 
 	/* Unset asks nobody: these requests cost money with most providers. */
 	{ "text-generation.provider", CONFIG_PROVIDER, FALSE, NULL, 0, 0, NULL },
@@ -422,6 +427,8 @@ config_check_value(const ConfigSetting *setting, const gchar *value, gchar **why
 			       config_say(why, "%s is a list: the program, then each argument", name);
 		case CONFIG_BINDINGS:
 			return config_say(why, "%s is a list of SEQUENCE = ACTION", name);
+		case CONFIG_MACHINES:
+			return value[0] == '\0' || config_say(why, "%s has a section for each machine", name);
 		case CONFIG_TEXT:
 		default:
 			return TRUE;
@@ -435,6 +442,8 @@ config_check_list(const ConfigSetting *setting, const gchar *const *items, gchar
 
 	if (setting->kind < CONFIG_FIRST_LIST)
 		return config_say(why, "%s is one value, not a list", setting->name);
+	if (setting->kind == CONFIG_MACHINES)
+		return config_say(why, "%s has a section for each machine; write it in the file", setting->name);
 	for (i = 0; items[i] != NULL; i++)
 	{
 		g_autoptr(GError) error = NULL;
@@ -500,6 +509,92 @@ config_yaml_dup_items(yaml_document_t *document, gint id)
 	return (gchar **)g_ptr_array_steal(items, NULL);
 }
 
+/* What ai_brigade_add_machine() takes, as a model is given these names. */
+static gboolean
+config_is_machine_name(const gchar *name)
+{
+	const gchar *p;
+
+	if (!g_ascii_isalnum(name[0]) || strlen(name) > 64)
+		return FALSE;
+	for (p = name; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && strchr("._-", *p) == NULL)
+			return FALSE;
+	return TRUE;
+}
+
+/*
+ * agents.machines: a section for each, with host and perhaps directory and
+ * program.  An address decides where a prompt goes, so a key that is not
+ * known is a mistake here and not something for a later version.
+ */
+static gchar **
+config_yaml_dup_machines(yaml_document_t *document, gint id, gchar **why)
+{
+	static const gchar *const members[] = { "host", "directory", "program" };
+	yaml_node_t *node = yaml_document_get_node(document, id);
+	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_free);
+	yaml_node_pair_t *pair;
+	yaml_node_pair_t *member;
+	guint i;
+
+	if (node->type == YAML_SCALAR_NODE && config_yaml_model(node)[0] == '\0')
+		return g_new0(gchar *, 1);
+	if (node->type != YAML_MAPPING_NODE)
+	{
+		config_say(why, "agents.machines has a section for each machine");
+		return NULL;
+	}
+	for (pair = node->data.mapping.pairs.start; pair < node->data.mapping.pairs.top; pair++)
+	{
+		const gchar *name = (const gchar *)yaml_document_get_node(document, pair->key)->data.scalar.value;
+		yaml_node_t *machine = yaml_document_get_node(document, pair->value);
+		const gchar *values[G_N_ELEMENTS(members)] = { NULL, NULL, NULL };
+		g_autoptr(AiSshWorker) worker = NULL;
+		g_autoptr(GError) error = NULL;
+
+		if (!config_is_machine_name(name))
+			config_say(why, "agents.machines: '%s' is not a name of letters, digits, . _ and -", name);
+		else if (machine->type != YAML_MAPPING_NODE)
+			config_say(why, "agents.machines.%s is a section with a host", name);
+		if (*why != NULL)
+			return NULL;
+		for (member = machine->data.mapping.pairs.start; member < machine->data.mapping.pairs.top; member++)
+		{
+			const gchar *key = (const gchar *)yaml_document_get_node(document, member->key)->data.scalar.value;
+			yaml_node_t *value = yaml_document_get_node(document, member->value);
+
+			for (i = 0; i < G_N_ELEMENTS(members) && !g_str_equal(members[i], key); i++)
+				;
+			if (i == G_N_ELEMENTS(members))
+				config_say(why, "agents.machines.%s takes host, directory and program, not '%s'", name, key);
+			else if (value->type != YAML_SCALAR_NODE)
+				config_say(why, "agents.machines.%s.%s is one value", name, key);
+			else
+				values[i] = config_yaml_model(value);
+			if (*why != NULL)
+				return NULL;
+		}
+		/* The worker knows what ssh could take for an option. */
+		worker = ai_ssh_worker_new(values[0], &error);
+		if (values[0] == NULL || values[0][0] == '\0')
+			config_say(why, "agents.machines.%s has no host", name);
+		else if (worker == NULL)
+			config_say(why, "agents.machines.%s: %s", name, error->message);
+		else if (values[1] != NULL && values[1][0] != '\0' && !g_path_is_absolute(values[1]))
+			config_say(why, "agents.machines.%s.directory starts with /", name);
+		else if (values[2] != NULL && values[2][0] == '-')
+			config_say(why, "agents.machines.%s.program is not a program", name);
+		if (*why != NULL)
+			return NULL;
+		g_ptr_array_add(items, g_strdup(name));
+		for (i = 0; i < G_N_ELEMENTS(members); i++)
+			g_ptr_array_add(items, g_strdup(values[i] != NULL ? values[i] : ""));
+	}
+	g_ptr_array_add(items, NULL);
+	return (gchar **)g_ptr_array_steal(items, NULL);
+}
+
 /*
  * One scope's settings.  Checked here with the rest of the file, so that a
  * typo rejects the whole config on load rather than being read as "no
@@ -510,7 +605,7 @@ static gboolean
 config_yaml_validate_scope(yaml_document_t *document, gint scope, const gchar *where, gchar **why)
 {
 	static const gchar *const sections[] = {
-		"ui", "updates", "notifications", "text-generation", "worktrees"
+		"ui", "updates", "notifications", "text-generation", "worktrees", "agents"
 	};
 	guint i;
 
@@ -537,7 +632,9 @@ config_yaml_validate_scope(yaml_document_t *document, gint scope, const gchar *w
 		if (id == 0)
 			continue;
 		node = yaml_document_get_node(document, id);
-		if (node->type == YAML_SCALAR_NODE)
+		if (setting->kind == CONFIG_MACHINES)
+			good = (items = config_yaml_dup_machines(document, id, &problem)) != NULL;
+		else if (node->type == YAML_SCALAR_NODE)
 			good = config_check_value(setting, config_yaml_model(node), &problem);
 		else if ((items = config_yaml_dup_items(document, id)) != NULL)
 			good = config_check_list(setting, (const gchar *const *)items, &problem);
@@ -874,7 +971,14 @@ config_apply_node(AiConfig *self, guint scope, const ConfigSetting *setting, yam
 {
 	yaml_node_t *node = yaml_document_get_node(document, id);
 	g_auto(GStrv) items = NULL;
+	g_autofree gchar *why = NULL;
 
+	if (setting->kind == CONFIG_MACHINES)
+	{
+		items = config_yaml_dup_machines(document, id, &why);
+		config_put_list(self, scope, setting->name, items);
+		return;
+	}
 	if (node->type == YAML_SCALAR_NODE)
 	{
 		const gchar *value = config_yaml_model(node);
@@ -3147,6 +3251,84 @@ ai_config_dup_notify_command(AiConfig *self)
 {
 	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
 	return config_dup_list(self, "notifications.command");
+}
+
+/**
+ * ai_config_list_machines:
+ * @self: an #AiConfig
+ *
+ * `agents.machines`: the other machines an agent may work on, in the order
+ * of the file. They come from a person's configuration only, never from a
+ * project: an address is where a prompt is sent.
+ * ai_ssh_machines_add() gives them to a brigade.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): their names
+ *
+ * Since: 0.32.0
+ */
+gchar **
+ai_config_list_machines(AiConfig *self)
+{
+	g_auto(GStrv) items = NULL;
+	gchar **names;
+	guint n;
+	guint i;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), NULL);
+	items = config_dup_list(self, "agents.machines");
+	n = g_strv_length(items) / 4;
+	names = g_new0(gchar *, n + 1);
+	for (i = 0; i < n; i++)
+		names[i] = g_strdup(items[4 * i]);
+	return names;
+}
+
+/**
+ * ai_config_get_machine:
+ * @self: an #AiConfig
+ * @name: one of ai_config_list_machines()
+ * @host: (out) (optional) (transfer full): where it is, as ssh takes it
+ * @directory: (out) (optional) (transfer full) (nullable): where an agent
+ *   works there when it is not told
+ * @program: (out) (optional) (transfer full) (nullable): `ai` there, when it
+ *   is not on the path
+ *
+ * Returns: %FALSE when there is no such machine
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_config_get_machine(
+	AiConfig     *self,
+	const gchar  *name,
+	gchar       **host,
+	gchar       **directory,
+	gchar       **program
+){
+	g_auto(GStrv) items = NULL;
+	gchar **outs[3];
+	guint i;
+	guint j;
+
+	g_return_val_if_fail(AI_IS_CONFIG(self), FALSE);
+	g_return_val_if_fail(name != NULL, FALSE);
+	outs[0] = host;
+	outs[1] = directory;
+	outs[2] = program;
+	for (j = 0; j < 3; j++)
+		if (outs[j] != NULL)
+			*outs[j] = NULL;
+	items = config_dup_list(self, "agents.machines");
+	for (i = 0; items[i] != NULL; i += 4)
+	{
+		if (!g_str_equal(items[i], name))
+			continue;
+		for (j = 0; j < 3; j++)
+			if (outs[j] != NULL && items[i + 1 + j][0] != '\0')
+				*outs[j] = g_strdup(items[i + 1 + j]);
+		return TRUE;
+	}
+	return FALSE;
 }
 
 /**

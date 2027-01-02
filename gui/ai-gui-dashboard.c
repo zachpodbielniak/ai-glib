@@ -742,7 +742,7 @@ on_refresh_clicked(
  * ================================================================ */
 
 GtkWidget *
-ai_gui_dashboard_new(void)
+ai_gui_dashboard_new(AiGuiWindow *window)
 {
 	return g_object_new(AI_GUI_TYPE_DASHBOARD, NULL);
 }
