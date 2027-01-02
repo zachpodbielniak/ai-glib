@@ -11,6 +11,7 @@
 
 #include <glib/gstdio.h>
 
+#include "ai-gui-claim.h"
 #include "ai-gui-content.h"
 #include "ai-gui-session.h"
 #include "ai-gui-work.h"
@@ -31,6 +32,15 @@
 
 /* A checkpoint that takes longer than this is given up and the turn runs
  * without one: a person waiting for an answer is worth more. */
+/* Somebody who only asks who has it holds the claim for a moment. */
+#define SESSION_CLAIM_WAIT_MS (250)
+
+/* How often a conversation that is only read is tried again. */
+#define SESSION_CLAIM_RETRY_MS (3000)
+
+/* How long one that was told to stop may take for it. */
+#define SESSION_TAKE_OVER_MS (20000)
+
 #define SESSION_CHECKPOINT_TIMEOUT_MS (10000)
 
 struct _AiGuiSession
@@ -94,6 +104,19 @@ struct _AiGuiSession
 	GSource           *capture_timer;
 
 	AiLimitRecovery   *limits;    /* going on when a usage limit resets */
+
+	/* One program at a time runs the turns: ai_thread_claim(). */
+	AiThreadStore *threads;       /* NULL: nobody else knows of it */
+	gint           claim;         /* ours while it is >= 0 */
+	gchar         *read_only;     /* why it can only be read */
+	gboolean       background;    /* run by a process that can be stopped */
+	gboolean       following;     /* it is being read again */
+	gboolean       follow_again;
+	gboolean       claiming;
+	gboolean       reload;        /* the record on disk is newer */
+	GSource       *claim_timer;
+	AiInteraction *asked;         /* what the other one waits for */
+	gulong         asked_id;
 };
 
 G_DEFINE_FINAL_TYPE(AiGuiSession, ai_gui_session, G_TYPE_OBJECT)
@@ -118,6 +141,8 @@ enum
 	PROP_OPEN,
 	PROP_PREVIEW,
 	PROP_ACCESS_MODE,
+	PROP_READ_ONLY,
+	PROP_EXTERNAL,
 	N_PROPS
 };
 
@@ -149,6 +174,12 @@ static void session_ask_title(AiGuiSession *self, const gchar *text);
 static void session_check_state(AiGuiSession *self);
 static void session_record_links(AiGuiSession *self);
 static void session_connect_context(AiGuiSession *self);
+static void session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GError *error);
+static void session_follow_begin(AiGuiSession *self);
+static void session_follow_end(AiGuiSession *self);
+static void session_release_claim(AiGuiSession *self);
+static void session_offer_asked(AiGuiSession *self);
+static gboolean mode_too_loose(AiPermissionMode mode);
 
 /* ================================================================
  * The record
@@ -254,7 +285,8 @@ ai_gui_session_sync_thread(AiGuiSession *self)
 
 	g_return_if_fail(AI_GUI_IS_SESSION(self));
 
-	if (self->conversation == NULL)
+	/* somebody else's: what is here is a copy of theirs */
+	if (self->conversation == NULL || self->read_only != NULL)
 		return;
 	session_record(self, !ai_gui_session_get_busy(self));
 	ai_thread_set_queue(self->thread, self->queue);
@@ -1350,6 +1382,15 @@ session_start_mode(AiGuiSession *self)
 		if (word != NULL)
 			ai_permission_mode_from_string(word, &mode);
 	}
+	if (mode_too_loose(mode) && ai_gui_session_get_external(self))
+	{
+		ai_gui_session_supports_access_mode(self, mode, &reason);
+		session_note(self, AI_VIEW_STATUS_INFO, reason, FALSE);
+		g_clear_pointer(&reason, g_free);
+		mode = mode == AI_PERMISSION_MODE_DEFAULT ? AI_PERMISSION_MODE_SUPERVISED : AI_PERMISSION_MODE_ACCEPT_EDITS;
+		self->approve_all = FALSE;
+		self->options->skip_permissions = FALSE;
+	}
 	if (mode == AI_PERMISSION_MODE_DEFAULT)
 		return;
 	ai_conversation_set_access_mode(self->conversation, mode, &reason);
@@ -1375,6 +1416,9 @@ session_configure(AiGuiSession *self, AiResourceRegistry *registry)
 
 	session_build_harness(self, registry);
 	session_connect_conversation(self);
+	/* Nothing that runs by itself, and nothing that is written. */
+	if (self->read_only != NULL)
+		return;
 	session_connect_context(self);
 	if (self->approvals != NULL)
 		ai_conversation_set_approval_store(self->conversation, self->approvals,
@@ -1523,6 +1567,8 @@ static void
 session_drop_context(AiGuiSession *self)
 {
 	g_clear_signal_handler(&self->history_id, self->conversation);
+	if (self->limits == NULL)
+		return;
 	g_signal_handlers_disconnect_by_func(self->conversation, G_CALLBACK(on_hold_compaction), self);
 	g_signal_handlers_disconnect_by_data(self->limits, self);
 	ai_limit_recovery_stop(self->limits);
@@ -1621,14 +1667,19 @@ session_go_live(AiGuiSession *self, AiResourceRegistry *registry, GError **error
 
 	session_restore(self);
 	session_configure(self, registry);
-	notice = session_open_loops(self);
-	session_note(self, AI_VIEW_STATUS_INFO, notice, FALSE);
-	on_loops_changed(self->loops, self);
+	if (self->read_only == NULL)
+	{
+		notice = session_open_loops(self);
+		session_note(self, AI_VIEW_STATUS_INFO, notice, FALSE);
+		on_loops_changed(self->loops, self);
+	}
 
 	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_OPEN]);
 	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_BUSY]);
 	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_QUEUED]);
 	session_check_state(self);
+	if (self->read_only != NULL)
+		session_follow_begin(self);
 	return TRUE;
 }
 
@@ -1756,6 +1807,52 @@ on_thread_loaded(GObject *source, GAsyncResult *result, gpointer user_data)
 	session_scan(self);
 }
 
+static void
+session_load(AiGuiSession *self)
+{
+	if (self->threads != NULL && (!ai_thread_get_complete(self->thread) || self->reload))
+	{
+		self->reload = FALSE;
+		ai_thread_store_load_async(self->threads, ai_thread_get_id(self->thread), self->open_cancellable,
+			on_thread_loaded, g_object_ref(self));
+	}
+	else
+		session_scan(self);
+}
+
+static void
+session_take_claim(AiGuiSession *self, AiGuiClaim *claim)
+{
+	g_autofree gchar *reason = ai_gui_claim_dup_reason(claim);
+	gboolean background = claim->fd < 0 && claim->holder == NULL && claim->error == NULL;
+
+	if (claim->fd >= 0)
+		self->claim = ai_gui_claim_steal_fd(claim);
+	if (g_strcmp0(reason, self->read_only) == 0 && background == self->background)
+		return;
+	g_set_str(&self->read_only, reason);
+	self->background = background;
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_READ_ONLY]);
+}
+
+static void
+on_claimed(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiSession) self = user_data;
+	GError *error = NULL;
+	g_autoptr(AiGuiClaim) claim = ai_gui_claim_finish(result, &error);
+
+	if (claim == NULL || g_cancellable_is_cancelled(self->open_cancellable))
+	{
+		if (error == NULL)
+			error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "Closed again");
+		session_opened(self, error);
+		return;
+	}
+	session_take_claim(self, claim);
+	session_load(self);
+}
+
 void
 ai_gui_session_open_async(
 	AiGuiSession        *self,
@@ -1782,11 +1879,15 @@ ai_gui_session_open_async(
 		return;
 	g_clear_object(&self->open_cancellable);
 	self->open_cancellable = g_cancellable_new();
-	if (threads != NULL && !ai_thread_get_complete(self->thread))
-		ai_thread_store_load_async(threads, ai_thread_get_id(self->thread), self->open_cancellable,
-			on_thread_loaded, g_object_ref(self));
+	if (threads != NULL)
+		g_set_object(&self->threads, threads);
+	/* The claim first, then the record: what is read while it is ours is
+	 * what nobody else will change. */
+	if (self->threads != NULL && self->claim < 0)
+		ai_gui_claim_async(ai_thread_store_get_directory(self->threads), ai_thread_get_id(self->thread), FALSE,
+			SESSION_CLAIM_WAIT_MS, self->open_cancellable, on_claimed, g_object_ref(self));
 	else
-		session_scan(self);
+		session_load(self);
 }
 
 gboolean
@@ -1833,6 +1934,9 @@ close_finish(GTask *task)
 		g_clear_pointer(&job->timer, g_source_unref);
 	}
 	session_drop_live(g_task_get_source_object(task));
+	/* Last: the record is written by whoever has it. The store saves ours
+	 * after this, and joins it with what a quick successor wrote. */
+	session_release_claim(g_task_get_source_object(task));
 	g_task_return_boolean(task, TRUE);
 }
 
@@ -1934,9 +2038,12 @@ ai_gui_session_close_async(
 		job->mcp = g_object_ref(self->mcp);
 		ai_mcp_tools_shutdown_async(self->mcp, NULL, on_mcp_closed, g_object_ref(task));
 	}
-	job->waiting++;
-	ai_limit_recovery_stop(self->limits);
-	ai_limit_recovery_flush_async(self->limits, NULL, on_limits_flushed, g_object_ref(task));
+	if (self->limits != NULL)
+	{
+		job->waiting++;
+		ai_limit_recovery_stop(self->limits);
+		ai_limit_recovery_flush_async(self->limits, NULL, on_limits_flushed, g_object_ref(task));
+	}
 	brigade = ai_conversation_get_brigade(self->conversation);
 	if (brigade != NULL && ai_brigade_get_store(brigade) != NULL)
 	{
@@ -1958,6 +2065,7 @@ session_drop_live(AiGuiSession *self)
 {
 	if (!self->open)
 		return;
+	session_follow_end(self);
 	ai_gui_session_sync_thread(self);
 	self->open = FALSE;
 	self->sending = FALSE;
@@ -2061,6 +2169,274 @@ ai_gui_session_get_thread(AiGuiSession *self)
 {
 	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
 	return self->thread;
+}
+
+/* ================================================================
+ * Somebody else's: reading along, answering, taking over
+ * ================================================================ */
+
+static void
+session_release_claim(AiGuiSession *self)
+{
+	if (self->claim >= 0)
+		g_close(self->claim, NULL);
+	self->claim = -1;
+	self->reload = TRUE;
+	self->background = FALSE;
+	if (self->read_only == NULL)
+		return;
+	g_clear_pointer(&self->read_only, g_free);
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_READ_ONLY]);
+}
+
+static void
+session_drop_asked(AiGuiSession *self)
+{
+	if (self->asked == NULL)
+		return;
+	g_clear_signal_handler(&self->asked_id, self->asked);
+	/* a copy: closing it says nothing to the one that asked */
+	ai_interaction_cancel(self->asked, NULL);
+	g_clear_object(&self->asked);
+}
+
+static void
+on_answer_given(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiSession) self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!ai_gui_claim_answer_finish(result, &error))
+		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, error->message);
+	/* the next question, or that it goes on */
+	ai_gui_session_follow(self);
+}
+
+static void
+on_asked_resolved(AiInteraction *interaction, gpointer user_data)
+{
+	AiGuiSession *self = user_data;
+
+	if (ai_interaction_get_state(interaction) == AI_INTERACTION_ANSWERED && self->threads != NULL)
+		ai_gui_claim_answer_async(ai_thread_store_get_directory(self->threads), ai_thread_get_id(self->thread),
+			interaction, NULL, on_answer_given, g_object_ref(self));
+}
+
+/* Shows what it waits for in the card every request has here. */
+static void
+session_offer_asked(AiGuiSession *self)
+{
+	g_autoptr(AiThreadRecord) record = NULL;
+	g_autoptr(AiInteraction) asked = NULL;
+
+	if (!self->open || self->read_only == NULL)
+		return;
+	record = ai_thread_record_new_for_thread(self->thread);
+	asked = ai_thread_record_dup_interaction(record);
+	if (asked == NULL)
+	{
+		session_drop_asked(self);
+		return;
+	}
+	if (self->asked != NULL && g_strcmp0(ai_interaction_get_id(asked), ai_interaction_get_id(self->asked)) == 0)
+		return;
+	session_drop_asked(self);
+	self->asked = g_steal_pointer(&asked);
+	self->asked_id = g_signal_connect(self->asked, "resolved", G_CALLBACK(on_asked_resolved), self);
+	session_connect_interactions(self);
+	ai_interactive_offer(AI_INTERACTIVE(self->conversation), self->asked);
+	session_check_state(self);
+}
+
+/* The record as it is on disk now, over the one that was shown: what is
+ * the same stays, so that a reader's place is kept. */
+static void
+session_show_record(AiGuiSession *self, AiThread *thread)
+{
+	AiTranscript *transcript = ai_conversation_get_transcript(self->conversation);
+	g_autoptr(AiThread) before = g_steal_pointer(&self->thread);
+	const gchar *draft;
+	guint n = ai_thread_get_n_blocks(thread);
+	guint same = 0;
+	guint i;
+
+	self->thread = g_object_ref(thread);
+	self->loading = TRUE;
+	while (same < n && same < ai_thread_get_n_blocks(before) && same < ai_transcript_get_n_blocks(transcript))
+	{
+		AiViewBlockKind kinds[2];
+		const gchar *texts[2] = { NULL, NULL };
+
+		if (!ai_thread_get_block(before, same, &kinds[0], &texts[0], NULL) ||
+			!ai_thread_get_block(thread, same, &kinds[1], &texts[1], NULL) ||
+			kinds[0] != kinds[1] || g_strcmp0(texts[0], texts[1]) != 0)
+			break;
+		same++;
+	}
+	if (same < ai_transcript_get_n_blocks(transcript))
+		ai_transcript_truncate(transcript, same);
+	for (i = same; i < n; i++)
+	{
+		g_autoptr(AiViewBlock) block = ai_thread_dup_view_block(thread, i);
+
+		/* one that cannot be shown keeps its place, so that the two count alike */
+		if (block == NULL)
+			block = ai_view_status_block_new(AI_VIEW_STATUS_INFO, "…");
+		ai_view_block_set_complete(block, TRUE);
+		ai_transcript_append(transcript, block);
+	}
+	self->blocks_done = ai_transcript_get_n_blocks(transcript);
+	self->loading = FALSE;
+	/* the draft is this window's */
+	draft = ai_thread_get_draft(before, NULL, NULL);
+	if (draft != NULL && ai_thread_get_draft(thread, NULL, NULL) == NULL)
+		ai_thread_set_draft(thread, draft, -1, NULL, g_get_real_time());
+	for (i = 0; i < N_PROPS - 1; i++)
+		g_object_notify_by_pspec(G_OBJECT(self), properties[i + 1]);
+}
+
+static void
+on_followed(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiSession) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiThread) thread = ai_thread_store_load_finish(AI_THREAD_STORE(source), result, &error);
+
+	self->following = FALSE;
+	if (thread == NULL)
+		g_debug("ai-gui: a conversation that is read along: %s", error->message);
+	else if (self->open && self->read_only != NULL)
+	{
+		session_show_record(self, thread);
+		session_offer_asked(self);
+		session_check_state(self);
+	}
+	if (self->follow_again)
+	{
+		self->follow_again = FALSE;
+		ai_gui_session_follow(self);
+	}
+}
+
+void
+ai_gui_session_follow(AiGuiSession *self)
+{
+	g_return_if_fail(AI_GUI_IS_SESSION(self));
+
+	if (!self->open || self->read_only == NULL || self->threads == NULL)
+		return;
+	if (self->following)
+	{
+		self->follow_again = TRUE;
+		return;
+	}
+	self->following = TRUE;
+	ai_thread_store_load_async(self->threads, ai_thread_get_id(self->thread), self->open_cancellable, on_followed,
+		g_object_ref(self));
+}
+
+/* It is ours now: everything that was left out is made, over what the
+ * other one wrote last. */
+static void
+session_become_ours(AiGuiSession *self)
+{
+	session_drop_live(self);
+	self->reload = TRUE;
+	ai_gui_session_open_async(self, self->threads, NULL, NULL, NULL);
+}
+
+static void
+on_claim_tried(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiGuiSession) self = user_data;
+	g_autoptr(AiGuiClaim) claim = ai_gui_claim_finish(result, NULL);
+
+	self->claiming = FALSE;
+	if (claim == NULL || !self->open || self->read_only == NULL)
+		return;
+	session_take_claim(self, claim);
+	if (self->read_only == NULL)
+		session_become_ours(self);
+	else
+		ai_gui_session_follow(self);
+}
+
+static void
+session_try_claim(AiGuiSession *self, gboolean stop)
+{
+	if (self->claiming || !self->open || self->read_only == NULL || self->threads == NULL)
+		return;
+	self->claiming = TRUE;
+	ai_gui_claim_async(ai_thread_store_get_directory(self->threads), ai_thread_get_id(self->thread), stop,
+		stop ? SESSION_TAKE_OVER_MS : 0, self->open_cancellable, on_claim_tried, g_object_ref(self));
+}
+
+static gboolean
+on_claim_retry(gpointer user_data)
+{
+	session_try_claim(user_data, FALSE);
+	return G_SOURCE_CONTINUE;
+}
+
+static void
+session_follow_begin(AiGuiSession *self)
+{
+	if (self->claim_timer == NULL)
+	{
+		self->claim_timer = g_timeout_source_new(SESSION_CLAIM_RETRY_MS);
+		g_source_set_callback(self->claim_timer, on_claim_retry, self, NULL);
+		g_source_attach(self->claim_timer, g_main_context_get_thread_default());
+	}
+	session_offer_asked(self);
+}
+
+static void
+session_follow_end(AiGuiSession *self)
+{
+	if (self->claim_timer != NULL)
+	{
+		g_source_destroy(self->claim_timer);
+		g_clear_pointer(&self->claim_timer, g_source_unref);
+	}
+	session_drop_asked(self);
+}
+
+const gchar *
+ai_gui_session_get_read_only(AiGuiSession *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
+	return self->read_only;
+}
+
+gboolean
+ai_gui_session_can_take_over(AiGuiSession *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), FALSE);
+	return self->read_only != NULL && self->background;
+}
+
+void
+ai_gui_session_take_over(AiGuiSession *self)
+{
+	g_return_if_fail(AI_GUI_IS_SESSION(self));
+
+	if (!self->open || self->read_only == NULL)
+		return;
+	if (!self->background)
+	{
+		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, self->read_only);
+		return;
+	}
+	g_signal_emit(self, signals[SIGNAL_NOTICE], 0, "Stopping it…");
+	/* a look that is going on does not stop it: then the next one */
+	session_try_claim(self, TRUE);
+}
+
+void
+ai_gui_session_set_thread_store(AiGuiSession *self, AiThreadStore *threads)
+{
+	g_return_if_fail(AI_GUI_IS_SESSION(self));
+	g_set_object(&self->threads, threads);
 }
 
 /* ================================================================
@@ -2419,6 +2795,32 @@ on_capture_timeout(gpointer user_data)
 	return G_SOURCE_REMOVE;
 }
 
+static void session_capture_before(Dispatch *dispatch);
+
+static void
+on_dispatch_claimed(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	Dispatch *dispatch = user_data;
+	AiGuiSession *self = dispatch->session;
+	g_autoptr(AiGuiClaim) claim = ai_gui_claim_finish(result, NULL);
+
+	if (self->open)
+		session_take_claim(self, claim);
+	if (self->open && self->read_only != NULL)
+	{
+		g_autoptr(GError) error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_BUSY, self->read_only);
+
+		/* what was typed is not lost */
+		if (ai_thread_get_draft(self->thread, NULL, NULL) == NULL)
+			ai_thread_set_draft(self->thread, dispatch->text, -1, dispatch->images, g_get_real_time());
+		dispatch_free(dispatch);
+		session_follow_begin(self);
+		session_turn_done(self, FALSE, NULL, error);
+		return;
+	}
+	session_capture_before(dispatch);
+}
+
 static void
 session_dispatch(
 	AiGuiSession *self,
@@ -2426,7 +2828,6 @@ session_dispatch(
 	GList        *images,
 	gboolean      expand
 ){
-	AiCheckpointStore *store;
 	Dispatch *dispatch;
 
 	g_clear_object(&self->cancellable);
@@ -2467,8 +2868,26 @@ session_dispatch(
 	dispatch->images = g_list_copy_deep(images, (GCopyFunc)(void (*)(void))g_object_ref, NULL);
 	dispatch->expand = expand;
 
+	/* A new conversation: another program can know of it as soon as it
+	 * was written, so it is taken before its first turn. */
+	if (self->threads != NULL && self->claim < 0 && (text == NULL || text[0] != '/'))
+	{
+		ai_gui_claim_async(ai_thread_store_get_directory(self->threads), ai_thread_get_id(self->thread), FALSE,
+			SESSION_CLAIM_WAIT_MS, NULL, on_dispatch_claimed, dispatch);
+		return;
+	}
+	session_capture_before(dispatch);
+}
+
+/* The checkpoint, when there are any, then the turn. */
+static void
+session_capture_before(Dispatch *dispatch)
+{
+	AiGuiSession *self = dispatch->session;
+	AiCheckpointStore *store;
+
 	/* A built-in changes no file worth keeping; a turn may. */
-	store = text != NULL && text[0] == '/' ? NULL : ai_gui_session_get_checkpoints(self);
+	store = dispatch->text != NULL && dispatch->text[0] == '/' ? NULL : ai_gui_session_get_checkpoints(self);
 	if (store == NULL)
 	{
 		session_send_now(dispatch);
@@ -2519,7 +2938,7 @@ session_pump_queue(AiGuiSession *self)
 	g_autofree gchar *text = NULL;
 	GList *images = NULL;
 
-	if (!self->open || self->sending || ai_conversation_get_busy(self->conversation))
+	if (!self->open || self->read_only != NULL || self->sending || ai_conversation_get_busy(self->conversation))
 		return;
 
 	/* Pop returns NULL while paused and leaves the entry in place. Do not
@@ -2552,6 +2971,11 @@ ai_gui_session_send(
 	{
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED,
 			"This conversation is still being opened.");
+		return FALSE;
+	}
+	if (self->read_only != NULL)
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_BUSY, self->read_only);
 		return FALSE;
 	}
 	if (self->sending || ai_conversation_get_busy(self->conversation) ||
@@ -2596,7 +3020,7 @@ ai_gui_session_clear(AiGuiSession *self)
 {
 	g_return_if_fail(AI_GUI_IS_SESSION(self));
 
-	if (!self->open)
+	if (!self->open || self->read_only != NULL)
 		return;
 	ai_gui_session_cancel(self);
 	ai_gui_session_clear_queue(self);
@@ -2615,7 +3039,7 @@ session_steerable(AiGuiSession *self)
 {
 	GObject *provider;
 
-	if (!self->open)
+	if (!self->open || self->read_only != NULL)
 		return NULL;
 	provider = ai_conversation_get_provider(self->conversation);
 	/* our own loop takes them between two rounds */
@@ -2796,11 +3220,69 @@ ai_gui_session_get_access_mode(AiGuiSession *self)
 	return mode;
 }
 
+/* The modes in which a command runs without a question: what somebody else
+ * wrote could ask for one. The same bound a thread without a window has. */
+static gboolean
+mode_too_loose(AiPermissionMode mode)
+{
+	return mode == AI_PERMISSION_MODE_AUTO || mode == AI_PERMISSION_MODE_FULL_ACCESS ||
+		mode == AI_PERMISSION_MODE_DEFAULT;
+}
+
+gboolean
+ai_gui_session_supports_access_mode(AiGuiSession *self, AiPermissionMode mode, gchar **reason)
+{
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), FALSE);
+
+	if (mode_too_loose(mode) && ai_gui_session_get_external(self))
+	{
+		g_autoptr(AiThreadRecord) record = ai_thread_record_new_for_thread(self->thread);
+		g_autofree gchar *note = NULL;
+
+		g_object_get(record, "permission-note", &note, NULL);
+		if (reason != NULL)
+			*reason = note != NULL ? g_steal_pointer(&note)
+				: g_strdup("Text from outside has reached it, so commands and the network are asked about.");
+		return FALSE;
+	}
+	return !self->open || ai_conversation_supports_access_mode(self->conversation, mode, reason);
+}
+
+/* Somebody else's words started it, and its owner did not say that it may
+ * work on its own all the same. */
+gboolean
+ai_gui_session_get_external(AiGuiSession *self)
+{
+	g_autoptr(AiThreadRecord) record = NULL;
+	gboolean external = FALSE;
+	gboolean allowed = FALSE;
+
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), FALSE);
+
+	record = ai_thread_record_new_for_thread(self->thread);
+	g_object_get(record, "external-input", &external, "allow-network", &allowed, NULL);
+	return external && !allowed;
+}
+
 AiPermissionMode
 ai_gui_session_set_access_mode(AiGuiSession *self, AiPermissionMode mode, gchar **reason)
 {
+	g_autofree gchar *cap = NULL;
+
 	g_return_val_if_fail(AI_GUI_IS_SESSION(self), AI_PERMISSION_MODE_DEFAULT);
 
+	if (self->read_only != NULL)
+	{
+		if (reason != NULL)
+			*reason = g_strdup(self->read_only);
+		return ai_gui_session_get_access_mode(self);
+	}
+	if (!ai_gui_session_supports_access_mode(self, mode, &cap) && ai_gui_session_get_external(self))
+	{
+		if (reason != NULL)
+			*reason = g_steal_pointer(&cap);
+		return ai_gui_session_get_access_mode(self);
+	}
 	if (!self->open)
 	{
 		session_set_field(self, "permission-mode", ai_permission_mode_to_string(mode));
@@ -3150,6 +3632,25 @@ ai_gui_session_get_state(AiGuiSession *self)
 		if (ai_gui_session_get_busy(self))
 			return AI_GUI_SESSION_WORKING;
 	}
+	if (!self->open || self->read_only != NULL)
+	{
+		/* what a process without a window does with it */
+		g_autoptr(AiThreadRecord) record = ai_thread_record_new_for_thread(self->thread);
+
+		switch (ai_thread_record_get_state(record))
+		{
+			case AI_THREAD_STATE_QUEUED:
+			case AI_THREAD_STATE_WORKING:
+				return AI_GUI_SESSION_WORKING;
+			case AI_THREAD_STATE_WAITING:
+				return AI_GUI_SESSION_WAITING;
+			case AI_THREAD_STATE_FAILED:
+			case AI_THREAD_STATE_DONE:
+			case AI_THREAD_STATE_STOPPED:
+			default:
+				break;
+		}
+	}
 	return g_strcmp0(ai_thread_get_field(self->thread, "status"), "ERROR") == 0
 		? AI_GUI_SESSION_FAILED : AI_GUI_SESSION_IDLE;
 }
@@ -3239,7 +3740,7 @@ ai_gui_session_set_approve_all(
 	gboolean      approve_all
 ){
 	g_return_if_fail(AI_GUI_IS_SESSION(self));
-	self->approve_all = approve_all;
+	self->approve_all = approve_all && !ai_gui_session_get_external(self);
 }
 
 AiGuiOptions *
@@ -3348,6 +3849,12 @@ ai_gui_session_get_property(
 		case PROP_ACCESS_MODE:
 			g_value_set_int(value, (gint)ai_gui_session_get_access_mode(self));
 			break;
+		case PROP_READ_ONLY:
+			g_value_set_string(value, self->read_only);
+			break;
+		case PROP_EXTERNAL:
+			g_value_set_boolean(value, ai_gui_session_get_external(self));
+			break;
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 			break;
@@ -3383,6 +3890,8 @@ ai_gui_session_dispose(GObject *object)
 	AiGuiSession *self = AI_GUI_SESSION(object);
 
 	session_drop_live(self);
+	session_release_claim(self);
+	g_clear_object(&self->threads);
 	g_clear_object(&self->open_cancellable);
 	g_clear_object(&self->approvals);
 	g_clear_object(&self->catalog);
@@ -3405,6 +3914,7 @@ ai_gui_session_finalize(GObject *object)
 	g_free(self->work_directory);
 	g_free(self->work_outcome);
 	g_free(self->loop_summary);
+	g_free(self->read_only);
 
 	G_OBJECT_CLASS(ai_gui_session_parent_class)->finalize(object);
 }
@@ -3460,6 +3970,18 @@ ai_gui_session_class_init(AiGuiSessionClass *klass)
 	properties[PROP_PREVIEW] = g_param_spec_string("preview", NULL, NULL, NULL,
 		G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 	properties[PROP_ACCESS_MODE] = g_param_spec_int("access-mode", NULL, NULL, 0, G_MAXINT, 0,
+		G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+	/*
+	 * Why this window may only read it, as a sentence; NULL when it may
+	 * send. Another program has the conversation. A composer shows the
+	 * sentence in place of its field, with "take-over" beside it when
+	 * ai_gui_session_can_take_over().
+	 */
+	properties[PROP_READ_ONLY] = g_param_spec_string("read-only", NULL, NULL, NULL,
+		G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/* Text from outside (a webhook, a pull request) started it. */
+	properties[PROP_EXTERNAL] = g_param_spec_boolean("external", NULL, NULL, FALSE,
 		G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
 	g_object_class_install_properties(object_class, N_PROPS, properties);
@@ -3559,6 +4081,7 @@ static void
 ai_gui_session_init(AiGuiSession *self)
 {
 	self->work_lock = -1;
+	self->claim = -1;
 	self->work_directory = ai_work_session_default_directory();
 }
 

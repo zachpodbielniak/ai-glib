@@ -258,6 +258,50 @@ ai_gui_session_get_checkpoints(AiGuiSession *self);
 AiMcpTools *
 ai_gui_session_get_mcp(AiGuiSession *self);
 
+/*
+ * One program at a time runs a conversation's turns (ai_thread_claim()).
+ * It is taken when a session opens, or before a new one's first turn, and
+ * let go when it closes. While somebody else has it the session is open to
+ * read: it follows what they write, shows what they ask, and becomes ours
+ * by itself when they let go.
+ */
+
+/* (nullable): the sentence of :read-only, or NULL when it may send. */
+const gchar *
+ai_gui_session_get_read_only(AiGuiSession *self);
+
+/* Whether the other one is a process without a window, which
+ * ai_gui_session_take_over() stops. */
+gboolean
+ai_gui_session_can_take_over(AiGuiSession *self);
+
+void
+ai_gui_session_take_over(AiGuiSession *self);
+
+/* Reads the record again, for one that is read along. */
+void
+ai_gui_session_follow(AiGuiSession *self);
+
+/* Where others find it. */
+void
+ai_gui_session_set_thread_store(
+	AiGuiSession  *self,
+	AiThreadStore *threads
+);
+
+/* :external: somebody else's words started it, so that commands and the
+ * network are asked about. */
+gboolean
+ai_gui_session_get_external(AiGuiSession *self);
+
+/* Like the conversation's, and with the bound of an external one. */
+gboolean
+ai_gui_session_supports_access_mode(
+	AiGuiSession      *self,
+	AiPermissionMode   mode,
+	gchar            **reason
+);
+
 /* A usage limit that was reached: ai_limit_recovery_dup_text() is the
  * line, and resume-at-reset the action. ::limits-changed. */
 AiLimitRecovery *

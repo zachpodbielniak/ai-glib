@@ -745,6 +745,15 @@ do_delete_session(AiActions *actions, const gchar *argument, gpointer user_data)
 }
 
 static void
+do_take_over(AiActions *actions, const gchar *argument, gpointer user_data)
+{
+	AiGuiSession *session = need_session(user_data);
+
+	if (session != NULL)
+		ai_gui_session_take_over(session);
+}
+
+static void
 do_undo_delete(AiActions *actions, const gchar *argument, gpointer user_data)
 {
 	AiGuiWindow *self = user_data;
@@ -1286,7 +1295,7 @@ do_permission_mode(AiActions *actions, const gchar *argument, gpointer user_data
 		AiCandidate *candidate = ai_candidate_new(AI_CANDIDATE_SETTING, ai_permission_mode_get_label(modes[i]),
 			ai_permission_mode_get_description(modes[i]), ai_permission_mode_to_string(modes[i]));
 
-		if (!ai_conversation_supports_access_mode(ai_gui_session_get_conversation(session), modes[i], &reason))
+		if (!ai_gui_session_supports_access_mode(session, modes[i], &reason))
 			ai_candidate_set_disabled_reason(candidate, reason != NULL ? reason : _("Not with this provider"));
 		list = g_list_append(list, candidate);
 	}
@@ -1322,7 +1331,7 @@ do_cycle_mode(AiActions *actions, const gchar *argument, gpointer user_data)
 	{
 		AiPermissionMode next = cycle[(at + i) % G_N_ELEMENTS(cycle)];
 
-		if (next != now && ai_conversation_supports_access_mode(ai_gui_session_get_conversation(session), next, NULL))
+		if (next != now && ai_gui_session_supports_access_mode(session, next, NULL))
 		{
 			set_mode(self, next);
 			return;
@@ -2234,6 +2243,7 @@ static const struct
 } OWN[] = {
 	{ "delete-session", "Sessions", N_("Delete this session"), NULL, do_delete_session },
 	{ "undo-delete", "Sessions", N_("Bring the last deleted session back"), NULL, do_undo_delete },
+	{ "take-over", "Sessions", N_("Stop the program that runs this session, and go on here"), NULL, do_take_over },
 	{ "mark-unread", "Sessions", N_("Mark this session as not read"), NULL, do_mark_unread },
 	{ "copy-transcript", "Sessions", N_("Copy the whole transcript as Markdown"), NULL, do_copy_transcript },
 	{ "choose-folder", "Projects", N_("Open a project with the desktop's file dialog"), NULL, do_choose_folder },
@@ -2258,6 +2268,12 @@ why_not(AiActions *actions, const gchar *name, gpointer user_data)
 	static const gchar *main_only[] = {
 		"toggle-sidebar", "dashboard", "pop-out", "focus-sidebar", "welcome", NULL
 	};
+	/* what changes a conversation, which one that is only read must not */
+	static const gchar *writes[] = {
+		"send", "steer", "stop", "clear-session", "reset-session", "compact", "switch-model", "switch-provider",
+		"switch-effort", "permission-mode", "cycle-permission-mode", "plan-mode", "change-directory", "loops",
+		"goals", "resume-at-reset", "edit-from-here", "retry", "rewind-files", NULL
+	};
 	AiGuiWindow *self = user_data;
 	AiGuiSession *session = ai_gui_window_get_session(self);
 	GtkWidget *chat = ai_gui_window_get_chat(self);
@@ -2266,6 +2282,11 @@ why_not(AiActions *actions, const gchar *name, gpointer user_data)
 		return g_strdup(_("The window is closing."));
 	if (self->secondary && g_strv_contains(main_only, name))
 		return g_strdup(_("That is in the main window."));
+	if (g_str_equal(name, "take-over") && (session == NULL || !ai_gui_session_can_take_over(session)))
+		return g_strdup(session != NULL && ai_gui_session_get_read_only(session) != NULL
+			? ai_gui_session_get_read_only(session) : _("It is this window's already."));
+	if (session != NULL && ai_gui_session_get_read_only(session) != NULL && g_strv_contains(writes, name))
+		return g_strdup(ai_gui_session_get_read_only(session));
 	if (session != NULL && ai_gui_session_get_open(session))
 	{
 		gchar *reason = NULL;

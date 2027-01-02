@@ -277,6 +277,7 @@ entry_connect(StoreEntry *entry)
 	AiGuiSession *session = entry->session;
 
 	g_object_set_data(G_OBJECT(session), "ai-gui-store", self);
+	ai_gui_session_set_thread_store(session, self->threads);
 	g_signal_connect(session, "save", G_CALLBACK(on_session_save), self);
 	g_signal_connect(session, "notice", G_CALLBACK(on_session_notice), self);
 	g_signal_connect(session, "turn-started", G_CALLBACK(on_session_turn_started), self);
@@ -667,6 +668,7 @@ list_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
 	Listing *listing = g_new0(Listing, 1);
 	g_auto(GStrv) owners = NULL;
 	GError *error = NULL;
+	GList *iter;
 	guint i;
 
 	listing->loops = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -676,6 +678,19 @@ list_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
 		listing_free(listing);
 		g_task_return_error(task, error);
 		return;
+	}
+	/* One that says it works, and whose process is gone. */
+	for (iter = listing->threads; iter != NULL; iter = iter->next)
+	{
+		g_autoptr(AiThreadRecord) record = ai_thread_record_new_for_thread(iter->data);
+		g_autoptr(AiThreadRecord) seen = NULL;
+
+		if (ai_thread_record_get_state(record) != AI_THREAD_STATE_WORKING &&
+			ai_thread_record_get_state(record) != AI_THREAD_STATE_QUEUED)
+			continue;
+		seen = ai_thread_peek(ai_thread_store_get_directory(source), ai_thread_get_id(iter->data), g_get_real_time(), NULL);
+		if (seen != NULL && ai_thread_record_get_state(seen) != ai_thread_record_get_state(record))
+			g_set_object((AiThread **)&iter->data, ai_thread_record_get_thread(seen));
 	}
 	/* What has to run although nobody looks at it. */
 	owners = ai_loop_store_list_owners(NULL);
@@ -814,6 +829,8 @@ on_thread_changed(AiThreadStore *threads, const gchar *id, gpointer user_data)
 	AiGuiSessionStore *self = user_data;
 	AiGuiSession *session = ai_gui_session_store_lookup(self, id);
 
+	if (session != NULL)
+		ai_gui_session_follow(session);
 	/* our own writes, mostly */
 	if (self->relist != NULL || (session != NULL && ai_gui_session_get_open(session)))
 		return;
