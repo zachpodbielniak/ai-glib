@@ -38,6 +38,7 @@
 #include "core/ai-json-util.h"
 #include "harness/ai-command.h"
 #include "harness/ai-cron-private.h"
+#include "harness/ai-limit-recovery.h"
 #include "harness/ai-loop.h"
 
 #define LOOP_MAX_TASKS           50
@@ -60,6 +61,12 @@
 #define GOAL_MAX_ERRORS          3
 #define GOAL_RETRY_US            (60 * G_USEC_PER_SEC)
 #define LOOP_FILE_VERSION        2
+/* A weekly or monthly limit is the longest there is; past that a time in
+ * the file is not one this wrote. */
+#define HOLD_MAX_US              ((gint64)32 * 24 * 60 * 60 * G_USEC_PER_SEC)
+/* After the minute the limit is said to end at: a clock that is ahead
+ * would meet it again, and "resets 6:50pm" then means tomorrow's. */
+#define HOLD_MARGIN_US           (60 * G_USEC_PER_SEC)
 
 static const gint MINUTE_STEPS[] = { 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60 };
 static const gint HOUR_STEPS[] = { 1, 2, 3, 4, 6, 8, 12, 24 };
@@ -116,6 +123,7 @@ typedef struct
 	gint64      max_duration_us;
 	gint64      deadline_us;
 	gint64      ended_us;
+	gint64      held_us;	/* time lost to usage limits, given back */
 	guint       errors;
 } Task;
 
@@ -125,6 +133,10 @@ struct _AiLoopSchedule
 	GPtrArray *tasks;
 	AiCommandSet *commands;
 	guint64    revision;
+	/* The account's usage limit, which stops every entry at once. */
+	gboolean   held;
+	gint64     hold_until_us;	/* 0: nobody said when it is over */
+	gint64     hold_since_us;
 	/* What ai_loop_schedule_sync() last saw on disk, so an unchanged
 	 * file is not parsed once a second. */
 	gint64     seen_mtime;
@@ -544,6 +556,7 @@ ai_loop_schedule_clear(AiLoopSchedule *self)
 {
 	g_return_if_fail(AI_IS_LOOP_SCHEDULE(self));
 	g_ptr_array_set_size(self->tasks, 0);
+	self->held = FALSE;
 }
 
 void
@@ -2082,6 +2095,12 @@ ai_loop_schedule_due(AiLoopSchedule *self, gint64 now_us)
 		return NULL;
 	}
 
+	/* Every turn would meet the same limit; "run now" included. */
+	if (self->held && (self->hold_until_us == 0 || now_us < self->hold_until_us))
+	{
+		return NULL;
+	}
+
 	for (i = 0; i < self->tasks->len; i++)
 	{
 		Task *task = g_ptr_array_index(self->tasks, i);
@@ -2968,7 +2987,8 @@ ai_loop_schedule_pause(AiLoopSchedule *self, const gchar *id, GError **error)
  *
  * A fixed loop resumes at its next slot; the ones it missed while paused
  * are skipped, not replayed. A self-paced loop or a goal runs as soon as
- * the session is idle.
+ * the session is idle. A usage limit that was holding the schedule is taken
+ * to be over.
  *
  * Returns: %TRUE on success
  */
@@ -2984,6 +3004,9 @@ ai_loop_schedule_resume(AiLoopSchedule *self, const gchar *id, gint64 now_us, GE
 	{
 		return FALSE;
 	}
+
+	/* Somebody says it can go on, and knows better than a notice did. */
+	g_free(ai_loop_schedule_release_hold(self, now_us));
 
 	if (task->state != AI_LOOP_STATE_PAUSED)
 	{
@@ -3590,6 +3613,17 @@ ai_loop_schedule_reap(AiLoopSchedule *self, gint64 now_us)
 
 	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), NULL);
 
+	if (self->held && self->hold_until_us > 0)
+	{
+		g_autofree gchar *over = NULL;
+
+		/* Nothing runs out of time while it may not run. */
+		if (now_us < self->hold_until_us)
+			return NULL;
+		over = ai_loop_schedule_release_hold(self, now_us);
+		g_string_append(text, over);
+	}
+
 	while (i < self->tasks->len)
 	{
 		Task *task = g_ptr_array_index(self->tasks, i);
@@ -3622,6 +3656,156 @@ ai_loop_schedule_reap(AiLoopSchedule *self, gint64 now_us)
 
 	prune_finished(self, GOAL_MAX_FINISHED);
 	return text->len > 0 ? g_strdup(text->str) : NULL;
+}
+
+/* ----------------------------------------------------------------
+ * A usage limit
+ * ---------------------------------------------------------------- */
+
+/**
+ * ai_loop_schedule_hold:
+ * @self: a schedule
+ * @id: (nullable): the entry whose turn met the limit
+ * @reset_us: when the limit is over, in real time microseconds, or 0 when
+ *   nobody said
+ * @now_us: real time in microseconds
+ *
+ * Holds every entry until the account's usage limit is over.
+ *
+ * The turn that met it did no work, so it counts neither as one of a
+ * goal's turns nor as a failure, and @id runs again first. What a goal
+ * waits is added to its time bound. Without a reset time the schedule
+ * waits for ai_loop_schedule_resume() or
+ * ai_loop_schedule_release_hold(), and a goal's time bound still ends it.
+ *
+ * Returns: (transfer full): a line to show
+ *
+ * Since: 0.32.0
+ */
+gchar *
+ai_loop_schedule_hold(
+	AiLoopSchedule *self,
+	const gchar    *id,
+	gint64          reset_us,
+	gint64          now_us
+){
+	g_autofree gchar *limit = NULL;
+	gint64            until_us;
+	Task             *task;
+
+	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), NULL);
+
+	if (reset_us <= now_us || reset_us > now_us + HOLD_MAX_US - HOLD_MARGIN_US)
+	{
+		reset_us = 0;
+	}
+
+	until_us = reset_us > 0 ? reset_us + HOLD_MARGIN_US : 0;
+	task = task_by_id(self, id);
+
+	if (task != NULL)
+	{
+		ai_loop_schedule_clear_inflight(self, id);
+
+		/* A fixed loop is at its next slot already. */
+		if ((task->kind == AI_LOOP_KIND_GOAL || task->dynamic) &&
+		    !ai_loop_state_is_final(task->state))
+		{
+			task->fire_us = MAX(until_us, now_us);
+		}
+	}
+
+	if (!self->held)
+	{
+		self->hold_since_us = now_us;
+	}
+
+	self->held = TRUE;
+	self->hold_until_us = until_us;
+	limit = ai_limit_format(reset_us, now_us);
+
+	return reset_us > 0
+		? g_strdup_printf("%s Loops and goals go on then.", limit)
+		: g_strdup_printf("%s Loops and goals are paused; /loop resume or "
+		                  "/goal resume goes on.", limit);
+}
+
+/**
+ * ai_loop_schedule_get_hold:
+ * @self: a schedule
+ * @out_until_us: (out) (optional): when it ends, or 0 when nobody knows
+ *
+ * Returns: %TRUE while a usage limit holds the schedule
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_loop_schedule_get_hold(AiLoopSchedule *self, gint64 *out_until_us)
+{
+	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), FALSE);
+
+	if (out_until_us != NULL)
+	{
+		*out_until_us = self->held ? self->hold_until_us : 0;
+	}
+
+	return self->held;
+}
+
+/**
+ * ai_loop_schedule_release_hold:
+ * @self: a schedule
+ * @now_us: real time in microseconds
+ *
+ * Takes the usage limit to be over, whatever time it gave.
+ *
+ * Returns: (transfer full) (nullable): a line to show, or %NULL when
+ *   nothing held the schedule
+ *
+ * Since: 0.32.0
+ */
+gchar *
+ai_loop_schedule_release_hold(AiLoopSchedule *self, gint64 now_us)
+{
+	gint64 lost;
+	guint  i;
+
+	g_return_val_if_fail(AI_IS_LOOP_SCHEDULE(self), NULL);
+
+	if (!self->held)
+	{
+		return NULL;
+	}
+
+	lost = CLAMP(now_us - self->hold_since_us, 0, HOLD_MAX_US);
+
+	for (i = 0; i < self->tasks->len; i++)
+	{
+		Task *task = g_ptr_array_index(self->tasks, i);
+
+		if (ai_loop_state_is_final(task->state))
+		{
+			continue;
+		}
+
+		/* Unknown is a pause, and a pause costs a goal its time. */
+		if (task->kind == AI_LOOP_KIND_GOAL && self->hold_until_us > 0)
+		{
+			task->held_us = MIN(task->held_us + lost, HOLD_MAX_US);
+			task->deadline_us = task->created_us + task->max_duration_us + task->held_us;
+			task->expires_us = task->deadline_us;
+		}
+
+		if (task->fire_us > now_us && task->fire_us == self->hold_until_us)
+		{
+			task->fire_us = now_us;
+		}
+	}
+
+	self->held = FALSE;
+	self->hold_until_us = 0;
+	self->hold_since_us = 0;
+	return g_strdup("The usage limit is over; loops and goals go on.");
 }
 
 /* ----------------------------------------------------------------
@@ -4085,6 +4269,15 @@ ai_loop_schedule_dup_status(AiLoopSchedule *self, guint index, gint64 now_us)
 		return NULL;
 	}
 
+	if (self->held && task->state == AI_LOOP_STATE_ACTIVE && !task->inflight)
+	{
+		g_autofree gchar *rel = self->hold_until_us > 0
+			? ai_loop_format_relative(self->hold_until_us - now_us) : NULL;
+
+		return rel != NULL ? g_strdup_printf("usage limit, goes on %s", rel)
+		                   : g_strdup("paused: usage limit");
+	}
+
 	if (task->kind == AI_LOOP_KIND_GOAL)
 	{
 		g_autofree gchar *progress = goal_progress(task, now_us);
@@ -4321,6 +4514,14 @@ ai_loop_schedule_dup_summary(AiLoopSchedule *self, gint64 now_us)
 	{
 		g_string_append(text, ", running");
 	}
+	else if (self->held)
+	{
+		g_autofree gchar *rel = self->hold_until_us > 0
+			? ai_loop_format_relative(self->hold_until_us - now_us) : NULL;
+
+		g_string_append_printf(text, ", usage limit%s%s", rel != NULL ? " ends " : "",
+		                       rel != NULL ? rel : "");
+	}
 	else if (next != 0)
 	{
 		g_autofree gchar *rel = ai_loop_format_relative(next - now_us);
@@ -4368,6 +4569,8 @@ ai_loop_schedule_dup_json(AiLoopSchedule *self, gint64 now_us)
 		    (task->state == AI_LOOP_STATE_ACTIVE || task->run_requested))
 		{
 			next = task->run_requested ? now_us : task->fire_us;
+			if (self->held)
+				next = self->hold_until_us > 0 ? MAX(next, self->hold_until_us) : 0;
 		}
 
 		json_builder_begin_object(builder);
@@ -4545,6 +4748,14 @@ ai_loop_schedule_save(AiLoopSchedule *self, const gchar *path, GError **error)
 	json_builder_begin_object(builder);
 	add_int(builder, "version", LOOP_FILE_VERSION);
 	add_string(builder, "revision", revision);
+	if (self->held)
+	{
+		json_builder_set_member_name(builder, "hold");
+		json_builder_begin_object(builder);
+		add_int(builder, "since_us", self->hold_since_us);
+		add_int(builder, "until_us", self->hold_until_us);
+		json_builder_end_object(builder);
+	}
 	json_builder_set_member_name(builder, "tasks");
 	json_builder_begin_array(builder);
 
@@ -4577,6 +4788,7 @@ ai_loop_schedule_save(AiLoopSchedule *self, const gchar *path, GError **error)
 		add_int(builder, "max_duration_us", task->max_duration_us);
 		add_int(builder, "deadline_us", task->deadline_us);
 		add_int(builder, "ended_us", task->ended_us);
+		add_int(builder, "held_us", task->held_us);
 		add_int(builder, "errors", task->errors);
 		json_builder_end_object(builder);
 	}
@@ -4692,7 +4904,8 @@ load_task_v2(JsonObject *object, gint64 now_us, Task **out)
 		task->max_turns = (guint)max_turns;
 		task->max_duration_us = duration;
 		task->created_us = ai_json_get_int(object, "created_us", 0);
-		task->deadline_us = task->created_us + duration;
+		task->held_us = CLAMP(ai_json_get_int(object, "held_us", 0), 0, HOLD_MAX_US);
+		task->deadline_us = task->created_us + duration + task->held_us;
 		task->expires_us = task->deadline_us;
 		task->ended_us = ai_json_get_int(object, "ended_us", 0);
 		task->errors = (guint)CLAMP(ai_json_get_int(object, "errors", 0), 0, GOAL_MAX_ERRORS);
@@ -4765,6 +4978,7 @@ load_into(AiLoopSchedule *self, const gchar *path, gint64 now_us, GError **error
 
 	g_ptr_array_set_size(self->tasks, 0);
 	self->revision = 0;
+	self->held = FALSE;
 
 	if (!g_file_test(path, G_FILE_TEST_EXISTS) && !path_is_link(path))
 	{
@@ -4822,6 +5036,15 @@ load_into(AiLoopSchedule *self, const gchar *path, gint64 now_us, GError **error
 		g_set_error_literal(error, AI_ERROR, AI_ERROR_INVALID_REQUEST,
 		                    "Loop file has no task list.");
 		return -1;
+	}
+
+	{
+		JsonObject *hold = ai_json_get_object(root, "hold");
+		gint64      until = ai_json_get_int(hold, "until_us", 0);
+
+		self->held = hold != NULL;
+		self->hold_since_us = CLAMP(ai_json_get_int(hold, "since_us", now_us), 0, now_us);
+		self->hold_until_us = until > 0 && until < now_us + HOLD_MAX_US ? until : 0;
 	}
 
 	revision = ai_json_get_string(root, "revision", NULL);
@@ -4998,6 +5221,9 @@ ai_loop_schedule_sync(AiLoopSchedule *self, const gchar *path, gint64 now_us, GE
 	self->tasks = g_steal_pointer(&fresh->tasks);
 	fresh->tasks = g_ptr_array_new_with_free_func(task_free);
 	self->revision = fresh->revision;
+	self->held = fresh->held;
+	self->hold_until_us = fresh->hold_until_us;
+	self->hold_since_us = fresh->hold_since_us;
 	self->seen_mtime = fresh->seen_mtime;
 	self->seen_size = fresh->seen_size;
 	self->seen_inode = fresh->seen_inode;
