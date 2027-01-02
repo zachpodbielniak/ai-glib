@@ -544,6 +544,20 @@ gchar *
 ai_loop_schedule_reap(AiLoopSchedule *self, gint64 now_us);
 
 gchar *
+ai_loop_schedule_hold(
+	AiLoopSchedule *self,
+	const gchar    *id,
+	gint64          reset_us,
+	gint64          now_us
+);
+
+gboolean
+ai_loop_schedule_get_hold(AiLoopSchedule *self, gint64 *out_until_us);
+
+gchar *
+ai_loop_schedule_release_hold(AiLoopSchedule *self, gint64 now_us);
+
+gchar *
 ai_loop_schedule_goal_command(
 	AiLoopSchedule *self,
 	const gchar    *arguments,
