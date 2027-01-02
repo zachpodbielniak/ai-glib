@@ -645,6 +645,50 @@ test_launch_fails(Fixture *f, gconstpointer data)
 	g_assert_cmpint(next, ==, now + 2 * HOUR);
 }
 
+/* A run with somebody else's text in it is marked, and only the person
+ * who wrote the schedule can say that it needs no asking. */
+static void
+test_outside_text(Fixture *f, gconstpointer data)
+{
+	static const struct { const gchar *trigger; gboolean allow; gboolean external; } RUNS[] = {
+		{ "manual", FALSE, FALSE }, { "webhook", FALSE, TRUE }, { "pull-request", FALSE, TRUE }, { "webhook", TRUE, TRUE },
+		{ "something-new", FALSE, TRUE }
+	};
+	gint64 now = at("2027-01-01T12:00:00Z");
+	guint  i;
+
+	(void)data;
+
+	for (i = 0; i < G_N_ELEMENTS(RUNS); i++)
+	{
+		g_autoptr(AiSchedule)     schedule = schedule_at("UTC", "daily 09:00", now);
+		g_autoptr(AiSchedule)     after = NULL;
+		g_autoptr(AiThreadRecord) record = NULL;
+		g_autoptr(GError)         error = NULL;
+		g_autofree gchar         *id = NULL;
+		g_autofree gchar         *details = NULL;
+		const gchar              *thread_id = NULL;
+		gboolean                  external = FALSE;
+		gboolean                  allowed = FALSE;
+
+		g_object_set(schedule, "allow-network", RUNS[i].allow, NULL);
+		id = add(f, schedule, "outside");
+		g_assert_true(ai_scheduler_trigger(f->scheduler, id, RUNS[i].trigger, "{\"allow_network\":true,"
+			"\"external_input\":false} --allow-network", now, &error));
+		g_assert_cmpint(ai_scheduler_poll(f->scheduler, id, now, NULL, &error), ==, 1);
+		after = ai_scheduler_find(f->scheduler, id, &error);
+		g_assert_no_error(error);
+		g_assert_true(ai_schedule_get_run(after, 0, NULL, NULL, NULL, NULL, NULL, NULL, &thread_id, NULL));
+		record = ai_thread_record_load(f->threads, thread_id, &error);
+		g_assert_no_error(error);
+		g_object_get(record, "external-input", &external, "allow-network", &allowed, NULL);
+		g_assert_cmpint(external, ==, RUNS[i].external);
+		g_assert_cmpint(allowed, ==, RUNS[i].allow);
+		details = ai_schedule_dup_details(after, now);
+		g_assert_cmpint(strstr(details, "Network     allowed") != NULL, ==, RUNS[i].allow);
+	}
+}
+
 static void
 test_store(Fixture *f, gconstpointer data)
 {
@@ -865,6 +909,7 @@ main(int argc, char **argv)
 	ADD("never-picked-up", test_never_picked_up);
 	ADD("crash-between", test_crash_between);
 	ADD("launch-fails", test_launch_fails);
+	ADD("outside-text", test_outside_text);
 	ADD("store", test_store);
 	ADD("disabled", test_disabled);
 	ADD("loop-keeps-running", test_loop_keeps_running);

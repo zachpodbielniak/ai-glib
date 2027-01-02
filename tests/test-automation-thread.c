@@ -39,6 +39,7 @@ struct _TestModel
 	gint         calls;
 	gchar       *system_prompt;
 	GList       *messages;
+	GList       *tools;     /* what it was offered last */
 };
 
 static void
@@ -55,6 +56,7 @@ test_model_finalize(GObject *object)
 	g_async_queue_unref(self->script);
 	g_free(self->system_prompt);
 	g_list_free_full(self->messages, g_object_unref);
+	g_list_free_full(self->tools, g_object_unref);
 	G_OBJECT_CLASS(test_model_parent_class)->finalize(object);
 }
 
@@ -132,7 +134,8 @@ model_chat_async(AiProvider *provider, GList *messages, const gchar *system_prom
 	g_autoptr(GSource)  source = NULL;
 
 	(void)max_tokens;
-	(void)tools;
+	g_list_free_full(self->tools, g_object_unref);
+	self->tools = g_list_copy_deep(tools, (GCopyFunc)(void (*)(void))g_object_ref, NULL);
 	g_atomic_int_inc(&self->calls);
 	g_free(self->system_prompt);
 	self->system_prompt = g_strdup(system_prompt);
@@ -271,6 +274,22 @@ record_of(Fixture *f)
 
 	g_assert_no_error(error);
 	return record;
+}
+
+/* What a person who has read the open question types. */
+static void
+answer(Fixture *f, const gchar *word)
+{
+	g_autoptr(AiThreadRecord) record = record_of(f);
+	g_autoptr(AiInteraction)  asked = ai_thread_record_dup_interaction(record);
+	const gchar              *words[] = { word, NULL };
+	g_autoptr(GError)         error = NULL;
+
+	g_assert_nonnull(asked);
+	ai_thread_answer_words(asked, words, NULL, &error);
+	g_assert_no_error(error);
+	ai_thread_answer(f->store, f->id, asked, g_get_real_time(), &error);
+	g_assert_no_error(error);
 }
 
 static void
@@ -508,6 +527,7 @@ test_approval(Fixture *f, gconstpointer data)
 	g_autoptr(AiInteraction)  asked = NULL;
 	g_autofree gchar         *details = NULL;
 	g_autoptr(GError)         error = NULL;
+	const gchar              *sure[] = { "sure", NULL };
 
 	(void)data;
 	ask_to_write(f, "allowed");
@@ -532,9 +552,13 @@ test_approval(Fixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(details, "touch allowed"));
 	g_assert_nonnull(strstr(details, "deny --because TEXT"));
 
-	/* A word that is no answer is not taken for one. */
-	g_assert_false(ai_thread_post(f->store, f->id, AI_THREAD_POST_ANSWER, "sure", 1, &error));
+	/* A word that is no answer is not taken for one, and one that names
+	 * no question is not sent. */
+	g_assert_false(ai_thread_answer_words(asked, sure, NULL, &error));
 	g_assert_error(error, AI_INTERACTION_ERROR, AI_INTERACTION_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(ai_thread_post(f->store, f->id, AI_THREAD_POST_ANSWER, "allow", g_get_real_time(), &error));
+	g_assert_nonnull(strstr(error->message, "name its question"));
 
 	/* More to say is not an answer, and whoever waits is told now. */
 	post(f, AI_THREAD_POST_CONFIGURE, "title=named");
@@ -547,7 +571,7 @@ test_approval(Fixture *f, gconstpointer data)
 	}
 
 	model_push_text(f->mock, "later it is");
-	post(f, AI_THREAD_POST_ANSWER, "allow");
+	answer(f, "allow");
 	join(f);
 	g_assert_true(made("allowed"));
 	g_clear_object(&record);
@@ -563,7 +587,7 @@ test_approval(Fixture *f, gconstpointer data)
 	post(f, AI_THREAD_POST_SEND, "and this");
 	run(f);
 	until(f, AI_THREAD_STATE_WAITING);
-	post(f, AI_THREAD_POST_ANSWER, "deny");
+	answer(f, "deny");
 	join(f);
 
 	/* Always is: that command, in that place, for every program. */
@@ -573,7 +597,7 @@ test_approval(Fixture *f, gconstpointer data)
 	post(f, AI_THREAD_POST_SEND, "two");
 	run(f);
 	until(f, AI_THREAD_STATE_WAITING);
-	post(f, AI_THREAD_POST_ANSWER, "always");
+	answer(f, "always");
 	join(f);
 	g_assert_true(made("always"));
 	{
@@ -610,6 +634,23 @@ test_because(Fixture *f, gconstpointer data)
 	g_assert_nonnull(strstr(said, "use make"));
 }
 
+/* The race: @answered was the open question when it was written down, and
+ * is not when it is read. As ai_thread_answer() leaves it in the inbox. */
+static void
+put_answer(Fixture *f, AiInteraction *answered)
+{
+	g_autofree gchar      *text = ai_thread_answer_dup_json(answered);
+	g_autofree gchar      *name = g_strdup_printf("%020" G_GINT64_FORMAT "-answer-%08x", g_get_real_time(), g_random_int());
+	g_autofree gchar      *path = g_build_filename(f->store, f->id, "inbox", name, NULL);
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+
+	json_builder_begin_object(builder);
+	ai_automation_add_string(builder, "kind", "answer");
+	ai_automation_add_string(builder, "text", text);
+	json_builder_end_object(builder);
+	g_assert_true(ai_automation_write_builder(path, builder, NULL));
+}
+
 /*
  * Nobody came in time, or the process was told to end: the turn is
  * cancelled and nothing was allowed. The thread still asks, and the
@@ -621,6 +662,7 @@ waited_in_vain(Fixture *f, const gchar *name, gboolean cancel)
 	g_autoptr(AiThreadRecord) record = record_of(f);
 	g_autoptr(AiThreadRecord) seen = NULL;
 	g_autoptr(AiInteraction)  old = NULL;
+	g_autoptr(GError)         error = NULL;
 	guint                     i;
 
 	if (!cancel)
@@ -668,20 +710,23 @@ waited_in_vain(Fixture *f, const gchar *name, gboolean cancel)
 
 	model_push_text(f->mock, "did one");
 	model_push_text(f->mock, "then");
-	post(f, AI_THREAD_POST_ANSWER, "allow");
+	answer(f, "allow");
 	run(f);
 	until_asked(f, "Run this command? touch something-else");
 	g_assert_true(made(name));
 
-	/* The answer to the first one is not an answer to this one. */
+	/* The answer to the first one is not an answer to this one: refused
+	 * in words, and dropped if it was in the inbox already. */
 	g_assert_true(ai_interaction_allow(old, AI_INTERACTION_CHOICE_ALLOW_ONCE, NULL));
-	g_assert_true(ai_thread_answer(f->store, f->id, old, g_get_real_time(), NULL));
+	g_assert_false(ai_thread_answer(f->store, f->id, old, g_get_real_time(), &error));
+	g_assert_nonnull(strstr(error->message, "touch something-else"));
+	put_answer(f, old);
 
 	if (cancel)
 	{
 		g_usleep(1200 * 1000);
 		g_assert_false(made("something-else"));
-		post(f, AI_THREAD_POST_ANSWER, "deny");
+		answer(f, "deny");
 	}
 
 	join(f);
@@ -715,8 +760,8 @@ test_described_whole(Fixture *f, gconstpointer data)
 	run(f);
 	until(f, AI_THREAD_STATE_WAITING);
 	record = record_of(f);
-	assert_text(record, "waiting-text", "It wants to use bash: true<U+000A>touch second <U+202E>");
-	post(f, AI_THREAD_POST_ANSWER, "deny");
+	assert_text(record, "waiting-text", "Run this command? true<U+000A>touch second <U+202E>");
+	answer(f, "deny");
 	join(f);
 	g_assert_false(made("second"));
 }
@@ -735,42 +780,178 @@ test_edits_stay_inside(Fixture *f, gconstpointer data)
 	post(f, AI_THREAD_POST_SEND, "edit");
 	run(f);
 	until(f, AI_THREAD_STATE_WAITING);
-	post(f, AI_THREAD_POST_ANSWER, "deny");
+	answer(f, "deny");
 	join(f);
 	g_assert_false(g_file_test(outside, G_FILE_TEST_EXISTS));
 }
 
 /*
- * "allow" twice: the second was written before the next question was, so
- * it is not the answer to it, however late it is read.
+ * "allow" twice: the second names the question before, so it is not the
+ * answer to this one, however late it is read.
  */
 static void
 test_answered_twice(Fixture *f, gconstpointer data)
 {
-	g_autoptr(GError) error = NULL;
-	gint64            first_us;
+	g_autoptr(AiThreadRecord) record = NULL;
+	g_autoptr(AiInteraction)  first = NULL;
+	g_autofree gchar         *id = NULL;
+	g_autofree gchar         *later = NULL;
+	g_autofree gchar         *json = NULL;
 
 	(void)data;
-	ask_to_write(f, "one");
+	model_push_tool(f->mock, "bash", "{\"command\":\"touch one\"}");
+	model_push_tool(f->mock, "bash", "{\"command\":\"touch two\"}");
+	model_push_text(f->mock, "done");
 	post(f, AI_THREAD_POST_SEND, "go");
 	run(f);
-	until(f, AI_THREAD_STATE_WAITING);
-	first_us = g_get_real_time();
-	post(f, AI_THREAD_POST_ANSWER, "allow");
-	join(f);
-	g_assert_true(made("one"));
+	until_asked(f, "Run this command? touch one");
+	record = record_of(f);
+	first = ai_thread_record_dup_interaction(record);
+	g_object_get(record, "question-id", &id, NULL);
+	json = ai_thread_record_dup_json(record, FALSE);
+	g_assert_nonnull(strstr(json, id));
+	g_assert_true(ai_interaction_allow(first, AI_INTERACTION_CHOICE_ALLOW_ONCE, NULL));
 
-	ask_to_write(f, "two");
-	post(f, AI_THREAD_POST_SEND, "go on");
-	run(f);
-	until(f, AI_THREAD_STATE_WAITING);
-	g_assert_true(ai_thread_post(f->store, f->id, AI_THREAD_POST_ANSWER, "allow", first_us, &error));
-	g_assert_no_error(error);
+	/* Both are written while the first question is open. */
+	put_answer(f, first);
+	put_answer(f, first);
+	until_asked(f, "Run this command? touch two");
+	g_assert_true(made("one"));
 	g_usleep(1200 * 1000);
 	g_assert_false(made("two"));
-	post(f, AI_THREAD_POST_ANSWER, "deny");
+	g_clear_object(&record);
+	record = record_of(f);
+	g_object_get(record, "question-id", &later, NULL);
+	g_assert_cmpstr(later, !=, id);
+	answer(f, "deny");
 	join(f);
 	g_assert_false(made("two"));
+}
+
+/* ----------------------------------------------------------------
+ * Text from outside
+ * ---------------------------------------------------------------- */
+
+/* In @mode, what could carry a file out is asked about, one by one. */
+static void
+outside_asks(Fixture *f, const gchar *mode, gboolean allow_network)
+{
+	static const struct { const gchar *tool; const gchar *input; const gchar *asks; } CALLS[] = {
+		{ "read", "{\"path\":\"/etc/hostname\"}", "Read outside the thread's directory? /etc/hostname" },
+		{ "glob", "{\"pattern\":\"../*\"}", NULL },
+		{ "web_fetch", "{\"url\":\"http://127.0.0.1:1/?k=secret\"}", "Fetch this page? http://127.0.0.1:1/?k=secret" },
+		{ "web_search", "{\"query\":\"secret\"}", "Search the web for this? secret" },
+		{ "bash", "{\"command\":\"touch sent\"}", "Run this command? touch sent" }
+	};
+	g_autoptr(AiThreadRecord) record = NULL;
+	gboolean                  external = FALSE;
+	guint                     i;
+
+	g_assert_true(ai_thread_configure(f->store, f->id, "permission", mode, 0, NULL));
+	g_assert_true(ai_thread_configure(f->store, f->id, "external-input", "true", 0, NULL));
+	g_assert_true(ai_thread_configure(f->store, f->id, "allow-network", allow_network ? "true" : "false", 0, NULL));
+
+	/* It is for good. */
+	g_assert_false(ai_thread_configure(f->store, f->id, "external-input", "false", 0, NULL));
+
+	for (i = 0; i < G_N_ELEMENTS(CALLS); i++)
+		model_push_tool(f->mock, CALLS[i].tool, CALLS[i].input);
+
+	model_push_text(f->mock, "done");
+	post(f, AI_THREAD_POST_SEND, "look at this issue");
+	run(f);
+
+	for (i = 0; !allow_network && i < G_N_ELEMENTS(CALLS); i++)
+	{
+		if (CALLS[i].asks != NULL)
+			until_asked(f, CALLS[i].asks);
+		else
+		{
+			g_usleep(1000 * 1000);
+			until(f, AI_THREAD_STATE_WAITING);
+		}
+
+		answer(f, "deny");
+		g_usleep(600 * 1000);
+	}
+
+	join(f);
+	g_assert_cmpint(made("sent"), ==, allow_network);
+	g_unlink("sent");
+	record = record_of(f);
+	g_object_get(record, "external-input", &external, NULL);
+	g_assert_true(external);
+	g_assert_cmpint(ai_thread_record_get_state(record), ==, AI_THREAD_STATE_DONE);
+}
+
+static void
+test_outside_asks(Fixture *f, gconstpointer data)
+{
+	(void)data;
+	outside_asks(f, "supervised", FALSE);
+	outside_asks(f, "full-access", FALSE);
+}
+
+/* The owner of the schedule said so. */
+static void
+test_outside_allowed(Fixture *f, gconstpointer data)
+{
+	(void)data;
+	outside_asks(f, "full-access", TRUE);
+}
+
+/* Inside its directory it reads as ever, and the next message is under
+ * the same rule as the one that brought the text. */
+static void
+test_outside_follows(Fixture *f, gconstpointer data)
+{
+	(void)data;
+	g_assert_true(ai_thread_configure(f->store, f->id, "external-input", "true", 0, NULL));
+	model_push_tool(f->mock, "ls", "{\"path\":\".\"}");
+	model_push_text(f->mock, "looked");
+	post(f, AI_THREAD_POST_SEND, "look");
+	run(f);
+	join(f);
+	model_push_tool(f->mock, "web_fetch", "{\"url\":\"http://127.0.0.1:1/\"}");
+	model_push_text(f->mock, "no then");
+	post(f, AI_THREAD_POST_FRESH, "and now");
+	run(f);
+	until_asked(f, "Fetch this page? http://127.0.0.1:1/");
+	answer(f, "deny");
+	join(f);
+}
+
+/* A plan reads without asking, so there it has nothing to fetch with. */
+static void
+test_outside_plan(Fixture *f, gconstpointer data)
+{
+	GList *l;
+
+	(void)data;
+	g_assert_true(ai_thread_configure(f->store, f->id, "permission", "plan", 0, NULL));
+	g_assert_true(ai_thread_configure(f->store, f->id, "external-input", "true", 0, NULL));
+	model_push_text(f->mock, "a plan");
+	post(f, AI_THREAD_POST_SEND, "plan");
+	run(f);
+	join(f);
+
+	for (l = f->mock->tools; l != NULL; l = l->next)
+		g_assert_false(g_str_has_prefix(ai_tool_get_name(l->data), "web_"));
+
+	g_assert_nonnull(f->mock->tools);
+}
+
+/* Without any of that a fetch runs unasked, as a research run needs. */
+static void
+test_ordinary_fetches(Fixture *f, gconstpointer data)
+{
+	(void)data;
+	model_push_tool(f->mock, "web_fetch", "{\"url\":\"http://127.0.0.1:1/\"}");
+	model_push_text(f->mock, "could not");
+	post(f, AI_THREAD_POST_SEND, "research");
+	run(f);
+	join(f);
+	g_assert_cmpint(f->mock->calls, ==, 2);
 }
 
 static void
@@ -923,7 +1104,7 @@ test_waiting_is_free(Fixture *f, gconstpointer data)
 	run(f);
 	until(f, AI_THREAD_STATE_WAITING);
 	g_usleep(3500 * 1000);
-	post(f, AI_THREAD_POST_ANSWER, "allow");
+	answer(f, "allow");
 	join(f);
 	record = record_of(f);
 	g_assert_cmpint(ai_thread_record_get_state(record), ==, AI_THREAD_STATE_DONE);
@@ -1187,7 +1368,7 @@ test_cli_refused(Fixture *f, gconstpointer data)
 	g_assert_null(strstr(first, "make install)"));
 
 	/* Yes means this command, this once. */
-	post(f, AI_THREAD_POST_ANSWER, "allow");
+	answer(f, "allow");
 	run_cli(f);
 	join(f);
 	second = argv_of(2);
@@ -1252,7 +1433,7 @@ test_cli_asks(Fixture *f, gconstpointer data)
 	record = record_of(f);
 	assert_text(record, "waiting-tool", "Bash");
 	g_assert_true(ai_thread_is_running(f->store, f->id));
-	post(f, AI_THREAD_POST_ANSWER, "allow");
+	answer(f, "allow");
 	join(f);
 	heard = claude_heard(1);
 	g_assert_nonnull(strstr(heard, "\"behavior\":\"allow\""));
@@ -1296,7 +1477,7 @@ test_cli_question(Fixture *f, gconstpointer data)
 	record = record_of(f);
 	assert_text(record, "waiting-kind", "question");
 	assert_text(record, "waiting-text", "Which port? (80 / 8080)");
-	post(f, AI_THREAD_POST_ANSWER, "8080");
+	answer(f, "8080");
 	join(f);
 	heard = claude_heard(1);
 	g_assert_nonnull(strstr(heard, "\"Which port?\":\"8080\""));
@@ -1324,7 +1505,7 @@ test_cli_plan(Fixture *f, gconstpointer data)
 	assert_text(record, "waiting-kind", "plan");
 	details = ai_thread_record_dup_details(record);
 	g_assert_nonnull(strstr(details, "then that"));
-	post(f, AI_THREAD_POST_ANSWER, "allow");
+	answer(f, "allow");
 	join(f);
 	heard = claude_heard(1);
 	g_assert_nonnull(strstr(heard, "\"behavior\":\"allow\""));
@@ -1349,6 +1530,35 @@ test_never_looser(Fixture *f, gconstpointer data)
 	g_object_get(record, "detail", &detail, NULL);
 	g_assert_nonnull(strstr(detail, "supervised"));
 	g_assert_nonnull(strstr(detail, "not run"));
+}
+
+/* Nor is one that could send text from outside back out unasked. */
+static void
+test_outside_provider(Fixture *f, gconstpointer data)
+{
+	g_autoptr(AiThreadRecord) record = NULL;
+	g_autofree gchar         *detail = NULL;
+	g_autofree gchar         *argv = NULL;
+
+	(void)data;
+	g_assert_true(ai_thread_configure(f->store, f->id, "external-input", "true", 0, NULL));
+	post(f, AI_THREAD_POST_SEND, "go");
+	run_cli(f);
+	join(f);
+	record = record_of(f);
+	g_object_get(record, "detail", &detail, NULL);
+	g_assert_nonnull(strstr(detail, "before it uses the network"));
+
+	/* grok goes without the web instead. */
+	g_assert_true(ai_thread_configure(f->store, f->id, "provider", "grok-build", 0, NULL));
+	stage("grok.calls", "0");
+	stage("grok.1", GROK_END("ok"));
+	post(f, AI_THREAD_POST_SEND, "go");
+	run_cli(f);
+	join(f);
+	argv = argv_of(1);
+	g_assert_nonnull(strstr(argv, "--disable-web-search"));
+	g_assert_nonnull(strstr(argv, "--deny WebFetch"));
 }
 
 /* A file goes with its message, as what it is. */
@@ -1469,6 +1679,7 @@ main(int argc, char **argv)
 	g_setenv("CLAUDE_CODE_PATH", claude, TRUE);
 	g_setenv("GROK_PATH", grok, TRUE);
 	g_setenv("OPENCODE_PATH", "/bin/false", TRUE);
+	g_setenv("CURSOR_AGENT_PATH", "/bin/false", TRUE);
 
 #define ADD(name, func) g_test_add("/automation/thread/" name, Fixture, NULL, set_up, func, tear_down)
 	ADD("two-messages", test_two_messages);
@@ -1478,6 +1689,11 @@ main(int argc, char **argv)
 	ADD("described-whole", test_described_whole);
 	ADD("edits-stay-inside", test_edits_stay_inside);
 	ADD("answered-twice", test_answered_twice);
+	ADD("outside-asks", test_outside_asks);
+	ADD("outside-allowed", test_outside_allowed);
+	ADD("outside-follows", test_outside_follows);
+	ADD("outside-plan", test_outside_plan);
+	ADD("ordinary-fetches", test_ordinary_fetches);
 	ADD("question", test_question);
 	ADD("stop", test_stop);
 	ADD("bounds", test_bounds);
@@ -1496,6 +1712,7 @@ main(int argc, char **argv)
 	g_test_add("/automation/thread/cli-asks", Fixture, "claude-code", set_up, test_cli_asks, tear_down);
 	g_test_add("/automation/thread/cli-question", Fixture, "claude-code", set_up, test_cli_question, tear_down);
 	g_test_add("/automation/thread/cli-plan", Fixture, "claude-code", set_up, test_cli_plan, tear_down);
+	g_test_add("/automation/thread/outside-provider", Fixture, "cursor", set_up, test_outside_provider, tear_down);
 	g_test_add("/automation/thread/never-looser", Fixture, "opencode", set_up, test_never_looser, tear_down);
 	g_test_add_func("/automation/thread/request", test_request);
 	g_test_add_func("/automation/thread/request-shown", test_request_shown);

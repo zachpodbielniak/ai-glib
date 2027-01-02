@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "core/ai-config.h"
+#include "agent/ai-ssh-machines.h"
 #include "core/ai-enums.h"
 #include "core/ai-error.h"
 #include "core/ai-client.h"
@@ -972,6 +973,83 @@ test_config_updates(void)
 }
 
 /* ui: the shared section, an application's over it, and what is refused. */
+/* agents.machines: an address is where a prompt goes, so every mistake in
+ * it refuses the file. */
+static void
+test_config_machines(void)
+{
+	static const gchar *const bad[] = {
+		"agents: here\n",
+		"agents:\n  machines: [buildbox]\n",
+		"agents:\n  machines: buildbox\n",
+		"agents:\n  machines:\n    buildbox: zach@buildbox\n",
+		"agents:\n  machines:\n    buildbox:\n      directory: /srv\n",
+		"agents:\n  machines:\n    buildbox:\n      host: -oProxyCommand=x\n",
+		"agents:\n  machines:\n    buildbox:\n      host: [a]\n",
+		"agents:\n  machines:\n    buildbox:\n      hots: a\n",
+		"agents:\n  machines:\n    buildbox:\n      host: a\n      directory: srv\n",
+		"agents:\n  machines:\n    \"build box\":\n      host: a\n"
+	};
+	g_autoptr(AiConfig)  config = ai_config_new_empty();
+	g_autoptr(AiBrigade) brigade = ai_brigade_new();
+	g_autoptr(GError)    error = NULL;
+	g_autofree gchar    *path = NULL;
+	g_autofree gchar    *host = NULL;
+	g_autofree gchar    *directory = NULL;
+	g_autofree gchar    *program = NULL;
+	g_auto(GStrv)        names = NULL;
+	g_auto(GStrv)        known = NULL;
+	guint                i;
+
+	names = ai_config_list_machines(config);
+	g_assert_cmpuint(g_strv_length(names), ==, 0);
+	g_clear_pointer(&names, g_strfreev);
+	path = write_temp_yaml("agents:\n"
+	                       "  machines:\n"
+	                       "    buildbox:\n"
+	                       "      host: zach@buildbox\n"
+	                       "      directory: /srv/work\n"
+	                       "      program: /home/zach/.local/bin/ai\n"
+	                       "    pi-4:\n"
+	                       "      host: 10.0.0.4\n");
+	g_assert_true(ai_config_load_from_file(config, path, &error));
+	g_assert_no_error(error);
+	g_unlink(path);
+	names = ai_config_list_machines(config);
+	g_assert_cmpuint(g_strv_length(names), ==, 2);
+	g_assert_cmpstr(names[0], ==, "buildbox");
+	g_assert_true(ai_config_get_machine(config, "buildbox", &host, &directory, &program));
+	g_assert_cmpstr(host, ==, "zach@buildbox");
+	g_assert_cmpstr(directory, ==, "/srv/work");
+	g_assert_cmpstr(program, ==, "/home/zach/.local/bin/ai");
+	g_free(directory);
+	g_assert_true(ai_config_get_machine(config, "pi-4", NULL, &directory, NULL));
+	g_assert_null(directory);
+	g_assert_false(ai_config_get_machine(config, "elsewhere", NULL, NULL, NULL));
+	g_assert_cmpint(ai_ssh_machines_add(brigade, config, &error), ==, 2);
+	g_assert_no_error(error);
+	known = ai_brigade_list_machines(brigade);
+	g_assert_cmpuint(g_strv_length(known), ==, 2);
+
+	/* It is a section to write, not a value to save. */
+	g_assert_false(ai_config_set_setting(config, NULL, "agents.machines", "buildbox", &error));
+	g_clear_error(&error);
+	g_assert_false(ai_config_set_setting_list(config, NULL, "agents.machines", (const gchar *const *)names, &error));
+	g_clear_error(&error);
+
+	for (i = 0; i < G_N_ELEMENTS(bad); i++)
+	{
+		g_autoptr(AiConfig) other = ai_config_new_empty();
+		g_autofree gchar   *wrong = write_temp_yaml(bad[i]);
+
+		g_test_message("%s", bad[i]);
+		g_assert_false(ai_config_load_from_file(other, wrong, &error));
+		g_assert_nonnull(strstr(error->message, "agents"));
+		g_clear_error(&error);
+		g_unlink(wrong);
+	}
+}
+
 static void
 test_config_ui(void)
 {
@@ -1183,6 +1261,7 @@ main(
 	g_test_add_func("/ai-glib/config/yaml-edges", test_config_yaml_edges);
 	g_test_add_func("/ai-glib/config/updates", test_config_updates);
 	g_test_add_func("/ai-glib/config/ui", test_config_ui);
+	g_test_add_func("/ai-glib/config/machines", test_config_machines);
 	g_test_add_func("/ai-glib/config/save-ui", test_config_save_ui);
 	result = g_test_run();
 	g_rmdir(sandbox);

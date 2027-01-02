@@ -105,6 +105,7 @@ struct _AiThreadRunner
 	AiApprovalStore *approvals;
 	AiAttachmentStore *files;
 	AiUsageLedger  *ledger;
+	guint           filing;
 	GError         *error;
 	GCancellable   *outer;
 	gulong          outer_id;
@@ -1235,11 +1236,6 @@ prepare_conversation(AiThreadRunner *self, GError **error)
 
 	ai_conversation_set_approval_store(self->conversation, self->approvals, project);
 
-	if (self->ledger == NULL)
-		self->ledger = ai_usage_ledger_new(NULL);
-
-	ai_conversation_set_usage_ledger(self->conversation, self->ledger, self->id, project);
-
 	if (AI_IS_CLI_CLIENT(provider))
 	{
 		ai_cli_client_set_process_timeout_ms(AI_CLI_CLIENT(provider), 0);
@@ -1355,6 +1351,47 @@ note_session_cost(AiThreadRunner *self, GObject *provider)
 	g_object_set(self->record, "session-cost-micros", total, NULL);
 }
 
+static void
+on_usage_filed(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_autoptr(AiThreadRunner) self = user_data;
+	g_autoptr(GError)         error = NULL;
+
+	self->filing--;
+
+	if (!ai_usage_ledger_add_finish(AI_USAGE_LEDGER(source), result, &error))
+		g_message("thread %s: its usage is not in the ledger: %s", self->id, error->message);
+}
+
+/*
+ * The turn in the ledger every program adds up. Not the conversation's
+ * own entry: that has no cost for a CLI that only states its session's,
+ * and ours is the difference (note_session_cost()).
+ */
+static void
+file_usage(AiThreadRunner *self, GObject *provider, AiUsage *usage)
+{
+	g_autoptr(AiUsageRecord) entry = ai_usage_record_new_for_turn(AI_PROVIDER(provider), usage, self->turn_cost,
+	                                                              g_get_real_time());
+	g_autofree gchar        *project = NULL;
+	g_autofree gchar        *name = NULL;
+
+	if (self->ledger == NULL)
+		self->ledger = ai_usage_ledger_new(NULL);
+
+	g_object_get(self->record, "project", &project, "provider", &name, NULL);
+	g_object_set(entry, "thread", self->id, "project", project, NULL);
+
+	if (name != NULL)
+		g_object_set(entry, "provider", name, NULL);
+
+	if (!AI_IS_CLI_CLIENT(provider))
+		g_object_set(entry, "requests", self->turn_usages, NULL);
+
+	self->filing++;
+	ai_usage_ledger_add_async(self->ledger, entry, NULL, on_usage_filed, g_object_ref(self));
+}
+
 /* An accepted plan leaves plan mode; the next turn is not to go back. */
 static void
 note_plan_accepted(AiThreadRunner *self)
@@ -1395,6 +1432,7 @@ finish_turn(AiThreadRunner *self, const GError *error)
 		                          (gint)MIN(self->turn_tokens[3], G_MAXINT));
 		ai_thread_add_usage(ai_thread_record_get_thread(self->record), self->turn_usages > 0 ? usage : NULL,
 		                    self->turn_cost);
+		file_usage(self, provider, self->turn_usages > 0 ? usage : NULL);
 	}
 
 	if (AI_IS_CLI_CLIENT(provider))
@@ -1485,7 +1523,7 @@ on_turn_done(GObject *source, GAsyncResult *result, gpointer user_data)
 	g_autoptr(AiThreadRunner) self = user_data;
 	g_autoptr(GError)         error = NULL;
 
-	ai_conversation_send_images_finish(AI_CONVERSATION(source), result, &error);
+	ai_conversation_send_blocks_finish(AI_CONVERSATION(source), result, &error);
 	finish_turn(self, error);
 }
 
@@ -1518,7 +1556,7 @@ typedef struct
 static void
 send_turn(AiThreadRunner *self, const gchar *text, GList *blocks)
 {
-	ai_conversation_send_images_async(self->conversation, text, text, blocks, self->turn, on_turn_done,
+	ai_conversation_send_blocks_async(self->conversation, text, text, blocks, self->turn, on_turn_done,
 	                                  g_object_ref(self));
 }
 
@@ -2261,8 +2299,9 @@ run_loop(AiThreadRunner *self, GCancellable *cancellable)
 
 	g_ptr_array_set_size(sources, 0);
 
-	/* A pulse that was still out has the record; let it land. */
-	while (self->pulsing)
+	/* A pulse that was still out has the record, and the ledger may be
+	 * waiting for another program; let them land. */
+	while (self->pulsing || self->filing > 0)
 		g_main_context_iteration(self->context, TRUE);
 
 	g_clear_object(&self->conversation);
