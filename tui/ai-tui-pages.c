@@ -23,6 +23,12 @@ static const AiTuiPageClass * const PAGES[] = {
 	&ai_tui_page_schedules,
 	&ai_tui_page_threads,
 	&ai_tui_page_loops,
+	&ai_tui_page_usage,
+	&ai_tui_page_context,
+	&ai_tui_page_servers,
+	&ai_tui_page_approvals,
+	&ai_tui_page_scripts,
+	&ai_tui_page_devservers,
 	NULL
 };
 

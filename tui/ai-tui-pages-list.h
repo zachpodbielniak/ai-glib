@@ -25,5 +25,11 @@ extern const AiTuiPageClass ai_tui_page_fanout;
 extern const AiTuiPageClass ai_tui_page_schedules;
 extern const AiTuiPageClass ai_tui_page_threads;
 extern const AiTuiPageClass ai_tui_page_loops;
+extern const AiTuiPageClass ai_tui_page_usage;
+extern const AiTuiPageClass ai_tui_page_context;
+extern const AiTuiPageClass ai_tui_page_servers;
+extern const AiTuiPageClass ai_tui_page_approvals;
+extern const AiTuiPageClass ai_tui_page_scripts;
+extern const AiTuiPageClass ai_tui_page_devservers;
 
 G_END_DECLS
