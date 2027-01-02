@@ -48,9 +48,11 @@
 #include "core/ai-client.h"
 #include "core/ai-error.h"
 #include "core/ai-event-source.h"
+#include "core/ai-interaction-private.h"
 #include "core/ai-json-util.h"
 #include "core/ai-plan-policy.h"
 #include "core/ai-steerable.h"
+#include "core/ai-visible-text-private.h"
 #include "harness/ai-work-session.h"
 #include "model/ai-message.h"
 #include "providers/ai-claude-code-client.h"
@@ -60,6 +62,7 @@
 
 #define PULSE_MS        400
 #define CLAIM_WAIT_MS   5000
+#define DESCRIBE_MAX    1000
 #define HISTORY_MAX     (64 * 1024)
 #define HEARTBEAT_US    (4 * (gint64)G_USEC_PER_SEC)
 
@@ -111,6 +114,7 @@ struct _AiThreadRunner
 
 	/* A call or question waiting for the person, inside a live turn. */
 	GMainLoop      *parked;
+	gint64          parked_us;   /* when it was asked; an answer is younger */
 	gchar          *answer;
 
 	/* What a finished CLI turn left unanswered. */
@@ -557,20 +561,32 @@ static gchar *
 describe_call(const gchar *tool, const gchar *input_json)
 {
 	static const gchar *const MEMBERS[] = { "command", "file_path", "path", "url", "query", NULL };
+	/* Whose one member says it all; another tool's "command" is one of several. */
+	static const gchar *const KNOWN[] = {
+		"bash", "read", "write", "edit", "multi_edit", "multiedit", "notebookedit", "ls", "glob", "grep",
+		"web_fetch", "webfetch", "web_search", "websearch", NULL
+	};
 	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar     *lower = g_ascii_strdown(tool, -1);
 	JsonObject           *input = NULL;
 	const gchar          *what = NULL;
+	g_autofree gchar     *valid = NULL;
+	g_autofree gchar     *shown = NULL;
 	g_autofree gchar     *line = NULL;
 	guint                 i;
 
 	if (input_json != NULL && json_parser_load_from_data(parser, input_json, -1, NULL))
 		input = ai_json_root_object(parser);
 
-	for (i = 0; what == NULL && MEMBERS[i] != NULL; i++)
+	for (i = 0; what == NULL && g_strv_contains(KNOWN, lower) && MEMBERS[i] != NULL; i++)
 		what = ai_json_get_string(input, MEMBERS[i], NULL);
 
-	line = ai_automation_clean_line(what != NULL ? what : input_json, 200);
-	return g_strdup_printf("It wants to use %s%s%s", tool, line[0] != '\0' ? ": " : "", line);
+	/* A line break is a second command, not a space. */
+	valid = g_utf8_make_valid(what != NULL ? what : input_json != NULL ? input_json : "", -1);
+	shown = ai_visible_text(g_strstrip(valid), AI_VISIBLE_LINE | AI_VISIBLE_COMMAND, NULL);
+	line = ai_automation_clean_line(shown, DESCRIBE_MAX);
+	return g_strdup_printf("It wants to use %s%s%s%s", tool, line[0] != '\0' ? ": " : "", line,
+	                       g_utf8_strlen(shown, -1) > DESCRIBE_MAX ? " [cut here, there is more]" : "");
 }
 
 /* ----------------------------------------------------------------
@@ -607,6 +623,7 @@ park(AiThreadRunner *self, const gchar *kind, const gchar *text, const gchar *to
 	ai_thread_record_set_waiting(self->record, kind, text, tool, input, g_get_real_time());
 	touch(self);
 	pulse(self);
+	self->parked_us = g_get_real_time();
 	self->parked = g_main_loop_new(self->context, FALSE);
 	g_main_loop_run(self->parked);
 	g_clear_pointer(&self->parked, g_main_loop_unref);
@@ -639,6 +656,16 @@ queue_own_prompt(AiThreadRunner *self, const gchar *text)
 	g_queue_push_head(&self->prompts, item);
 }
 
+/* Edits are accepted in the thread's directory, as they are in a window. */
+static gboolean
+stays_in_directory(AiThreadRunner *self, const gchar *path)
+{
+	g_autofree gchar *directory = NULL;
+
+	g_object_get(self->record, "directory", &directory, NULL);
+	return path != NULL && directory != NULL && ai_approval_path_is_beneath_internal(path, directory);
+}
+
 /* A tool this process is about to run for an HTTP provider. */
 static gint
 on_approval(AiConversation *conversation, AiToolUse *tool_use, gpointer user_data)
@@ -660,7 +687,8 @@ on_approval(AiConversation *conversation, AiToolUse *tool_use, gpointer user_dat
 		return AI_TOOL_APPROVAL_ALLOW;
 
 	if ((g_strcmp0(mode, "accept-edits") == 0 || g_strcmp0(mode, "auto") == 0) &&
-	    (g_strcmp0(name, "write") == 0 || g_strcmp0(name, "edit") == 0 || g_strcmp0(name, "multi_edit") == 0))
+	    (g_strcmp0(name, "write") == 0 || g_strcmp0(name, "edit") == 0 || g_strcmp0(name, "multi_edit") == 0) &&
+	    stays_in_directory(self, ai_tool_use_get_input_string(tool_use, "path")))
 		return AI_TOOL_APPROVAL_ALLOW;
 
 	input = input_text(tool_use);
@@ -1092,6 +1120,16 @@ finish_turn(AiThreadRunner *self, const GError *error)
 	else if (state == AI_THREAD_STATE_DONE && self->denied_tool != NULL)
 	{
 		g_autofree gchar *text = describe_call(self->denied_tool, self->denied_input);
+		g_autofree gchar *rule = rule_for(self->denied_tool, self->denied_input);
+
+		/* Its allow-list has no words for this call alone. */
+		if (g_strcmp0(rule, self->denied_tool) == 0)
+		{
+			gchar *whole = g_strdup_printf("%s (allowing it allows every use of %s)", text, rule);
+
+			g_free(text);
+			text = whole;
+		}
 
 		ai_thread_record_set_waiting(self->record, "approval", text, self->denied_tool, self->denied_input, now);
 	}
@@ -1409,9 +1447,19 @@ on_pulse_done(GObject *source, GAsyncResult *result, gpointer user_data)
 			break;
 		}
 		case AI_THREAD_POST_ANSWER:
-			take_answer(self, item->text);
+		{
+			/* Its name begins with when it was posted. */
+			gint64 posted_us = g_ascii_strtoll(item->name, NULL, 10);
+
+			/* A second "allow" for the last question is not a first one
+			 * for this, which whoever wrote it has not read. */
+			if (self->parked != NULL && posted_us > 0 && posted_us < self->parked_us)
+				g_debug("thread %s: dropping an answer older than the question", self->id);
+			else
+				take_answer(self, item->text);
 			take_item(self, item);
 			break;
+		}
 		case AI_THREAD_POST_STOP:
 			take_stop(self);
 			take_item(self, item);

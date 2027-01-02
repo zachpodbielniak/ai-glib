@@ -710,6 +710,7 @@ run_command(AiNotifier *self, Note *note)
 	g_autoptr(GSubprocessLauncher) launcher = NULL;
 	g_autoptr(GSubprocess)         child = NULL;
 	g_autoptr(GError)              error = NULL;
+	g_autofree gchar              *content = NULL;
 	guint                          i;
 
 	if (self->command == NULL || self->command[0] == NULL)
@@ -723,8 +724,12 @@ run_command(AiNotifier *self, Note *note)
 	g_ptr_array_add(argv, (gpointer)ai_notify_kind_to_string(note->kind));
 	g_ptr_array_add(argv, note->title);
 
+	/* Written by a model, or by whoever wrote to it: not an option. */
 	if (self->include_content && note->content != NULL)
-		g_ptr_array_add(argv, note->content);
+	{
+		content = note->content[0] == '-' ? g_strconcat(" ", note->content, NULL) : g_strdup(note->content);
+		g_ptr_array_add(argv, content);
+	}
 
 	g_ptr_array_add(argv, NULL);
 	launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);

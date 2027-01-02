@@ -9,6 +9,7 @@
  */
 
 #include <string.h>
+#include <sys/stat.h>
 
 #include <glib/gstdio.h>
 
@@ -341,6 +342,33 @@ on_search(GObject *source, GAsyncResult *result, gpointer user_data)
 		: g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "finished");
 }
 
+/* What people wrote is in all three files, whatever the umask. */
+static void
+test_private(Box *box, gconstpointer data)
+{
+	static const gchar *const suffixes[] = { "", "-wal", "-shm" };
+	g_autofree gchar *folder = g_path_get_dirname(box->database);
+	mode_t old = umask(022);
+	guint i;
+
+	(void)data;
+	/* The directory may be one another program made. */
+	g_assert_cmpint(g_mkdir(folder, 0755), ==, 0);
+	g_object_unref(add(box, "one", "A secret title", "/p", "claude-code", "body", day(2026, 1, 1)));
+	update(box);
+	FOUND("secret", "one");
+
+	for (i = 0; i < G_N_ELEMENTS(suffixes); i++)
+	{
+		g_autofree gchar *file = g_strconcat(box->database, suffixes[i], NULL);
+		GStatBuf status;
+
+		if (g_stat(file, &status) == 0)
+			g_assert_cmpuint(status.st_mode & 0077, ==, 0);
+	}
+	umask(old);
+}
+
 static void
 test_cancel(Box *box, gconstpointer data)
 {
@@ -588,6 +616,7 @@ main(int argc, char **argv)
 	BOTH("spans", test_spans);
 	BOTH("incremental", test_incremental);
 	BOTH("native", test_native);
+	BOTH("private", test_private);
 	BOTH("cancel", test_cancel);
 	BOTH("many", test_many);
 #ifdef AI_HAVE_SQLITE

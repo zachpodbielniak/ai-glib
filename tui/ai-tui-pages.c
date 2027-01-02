@@ -1,0 +1,32 @@
+/*
+ * ai-tui-pages.c - Every page ai-tui has
+ *
+ * Copyright (C) 2027
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of ai-glib.
+ */
+
+#include "ai-tui-page.h"
+
+/* This table is the registration: a page is one line here. */
+static const AiTuiPageClass * const PAGES[] = {
+	NULL
+};
+
+const AiTuiPageClass *
+ai_tui_page_find(const gchar *id)
+{
+	guint i;
+
+	for (i = 0; PAGES[i] != NULL; i++)
+		if (g_strcmp0(PAGES[i]->id, id) == 0)
+			return PAGES[i];
+	return NULL;
+}
+
+const AiTuiPageClass * const *
+ai_tui_page_list(void)
+{
+	return PAGES;
+}

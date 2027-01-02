@@ -927,6 +927,229 @@ test_live_tail(void)
 	g_assert_null(strstr(finished, "line 4999"));
 }
 
+/* ================================================================
+ * What an attacker would try
+ * ================================================================ */
+
+static void
+remove_tree(const gchar *path)
+{
+	g_autoptr(GDir) dir = g_file_test(path, G_FILE_TEST_IS_SYMLINK)
+		? NULL : g_dir_open(path, 0, NULL);
+	const gchar *name;
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar *child = g_build_filename(path, name, NULL);
+
+		remove_tree(child);
+	}
+	g_remove(path);
+}
+
+/*
+ * In accept-edits a repository's link must not lead a write out of it, and
+ * git's own files are not edits: a hook is a program.
+ */
+static void
+test_edits_stay_inside(void)
+{
+	static const gchar * const paths[] = {
+		"link/../stolen.txt",        /* beside where the link leads */
+		"link/stolen.txt",
+		".git/hooks/pre-commit",
+		NULL
+	};
+	guint i;
+
+	for (i = 0; paths[i] != NULL; i++)
+	{
+		Fixture fx;
+		g_autofree gchar *input = g_strdup_printf("{\"path\":\"%s\",\"content\":\"x\"}", paths[i]);
+		g_autofree gchar *outside = g_dir_make_tmp("ai-glib-outside-XXXXXX", NULL);
+		g_autofree gchar *deep = g_build_filename(outside, "deep", NULL);
+		g_autofree gchar *beside = g_build_filename(outside, "stolen.txt", NULL);
+		g_autofree gchar *within = g_build_filename(deep, "stolen.txt", NULL);
+		g_autofree gchar *hooks = NULL;
+		g_autofree gchar *hook = NULL;
+		g_autofree gchar *git = NULL;
+		g_autofree gchar *link = NULL;
+		g_autofree gchar *folded = NULL;
+
+		fixture_setup_local(&fx, "write", input);
+		hooks = g_build_filename(fx.dir, ".git", "hooks", NULL);
+		hook = g_build_filename(hooks, "pre-commit", NULL);
+		git = g_build_filename(fx.dir, ".git", NULL);
+		link = g_build_filename(fx.dir, "link", NULL);
+		folded = g_build_filename(fx.dir, "stolen.txt", NULL);
+		g_assert_cmpint(g_mkdir(deep, 0700), ==, 0);
+		g_assert_cmpint(g_mkdir_with_parents(hooks, 0700), ==, 0);
+		g_assert_cmpint(symlink(deep, link), ==, 0);
+
+		ai_conversation_set_access_mode(fx.conversation, AI_PERMISSION_MODE_ACCEPT_EDITS, NULL);
+		fixture_send(&fx, say_no);
+		g_assert_no_error(fx.error);
+		g_assert_false(g_file_test(beside, G_FILE_TEST_EXISTS));
+		g_assert_false(g_file_test(within, G_FILE_TEST_EXISTS));
+		g_assert_false(g_file_test(hook, G_FILE_TEST_EXISTS));
+
+		remove_tree(git);
+		g_unlink(link);
+		g_unlink(folded);
+		remove_tree(outside);
+		fixture_teardown(&fx);
+	}
+}
+
+/* An address takes what was read with it, so it is asked about. */
+static void
+test_fetching_asks(void)
+{
+	Fixture fx;
+
+	fixture_setup_local(&fx, "web_fetch", "{\"url\":\"http://127.0.0.1:1/?q=secret\"}");
+	ai_conversation_set_access_mode(fx.conversation, AI_PERMISSION_MODE_SUPERVISED, NULL);
+	fixture_send(&fx, say_no);
+	g_assert_cmpuint(fx.asked->len, ==, 1);
+	g_assert_nonnull(strstr(ai_interaction_get_detail(g_ptr_array_index(fx.asked, 0)), "q=secret"));
+	fixture_teardown(&fx);
+}
+
+static gchar *swap_link;      /* the link the next answer turns round */
+static const gchar *swap_to;
+
+static void
+swap_and_say_always(AiInteraction *interaction)
+{
+	g_assert_cmpint(g_unlink(swap_link), ==, 0);
+	g_assert_cmpint(symlink(swap_to, swap_link), ==, 0);
+	say_always(interaction);
+}
+
+/*
+ * A file that is a link says where it leads, and "always" is for there:
+ * not for where it is turned to between the question and the answer.
+ */
+static void
+test_link_turned_round(void)
+{
+	Fixture fx;
+	g_autoptr(AiApprovalStore) store = NULL;
+	g_autofree gchar *script = NULL;
+	GList *rules;
+
+	fixture_setup_claude(&fx, "");
+	swap_to = "/etc/shadow";
+	swap_link = g_build_filename(fx.dir, "made.txt", NULL);
+	g_assert_cmpint(symlink("/etc/hostname", swap_link), ==, 0);
+	script = g_strdup_printf(TURN(
+		"send {'type':'control_request','request_id':'r','request':{'subtype':'can_use_tool','tool_name':'Read','input':{'file_path':'%s'},'tool_use_id':'t1'}}\n"
+		"read\n"), swap_link);
+	write_file(fx.dir, "script", script);
+	store = fixture_store(&fx);
+
+	fixture_send(&fx, swap_and_say_always);
+	g_assert_cmpuint(fx.asked->len, ==, 1);
+	g_assert_nonnull(ai_interaction_get_detail(g_ptr_array_index(fx.asked, 0)));
+	g_assert_nonnull(strstr(ai_interaction_get_detail(g_ptr_array_index(fx.asked, 0)),
+	                        "It is a link to /etc/hostname."));
+	rules = wait_for_rules(store);
+	g_list_free_full(rules, g_object_unref);
+
+	/* It leads to /etc/shadow now: another question. */
+	fixture_send(&fx, say_no);
+	g_assert_cmpuint(fx.asked->len, ==, 2);
+	g_clear_pointer(&swap_link, g_free);
+	fixture_teardown(&fx);
+}
+
+/* "make test" is for the project it was said in, not for its name. */
+static void
+test_directory_turned_round(void)
+{
+	Fixture fx;
+	g_autoptr(AiApprovalStore) store = NULL;
+	g_autofree gchar *real_a = NULL;
+	g_autofree gchar *real_b = NULL;
+	g_autofree gchar *project = NULL;
+	GList *rules;
+
+	fixture_setup_claude(&fx, TURN(ASK_BASH("make test")));
+	real_a = g_build_filename(fx.dir, "a", NULL);
+	real_b = g_build_filename(fx.dir, "b", NULL);
+	project = g_build_filename(fx.dir, "project", NULL);
+	g_assert_cmpint(g_mkdir(real_a, 0700), ==, 0);
+	g_assert_cmpint(g_mkdir(real_b, 0700), ==, 0);
+	g_assert_cmpint(symlink(real_a, project), ==, 0);
+	ai_conversation_set_working_directory(fx.conversation, project);
+	store = fixture_store(&fx);
+
+	fixture_send(&fx, say_always);
+	rules = wait_for_rules(store);
+	g_list_free_full(rules, g_object_unref);
+	fixture_send(&fx, say_no);
+	g_assert_cmpuint(fx.asked->len, ==, 1);
+
+	g_assert_cmpint(g_unlink(project), ==, 0);
+	g_assert_cmpint(symlink(real_b, project), ==, 0);
+	fixture_send(&fx, say_no);
+	g_assert_cmpuint(fx.asked->len, ==, 2);
+
+	g_unlink(project);
+	g_rmdir(real_a);
+	g_rmdir(real_b);
+	fixture_teardown(&fx);
+}
+
+/* Said of one spelling, "always" is not for what only looks like it. */
+static void
+test_lookalikes(void)
+{
+	static const gchar * const others[] = {
+		"m\\u0430ke test",          /* a Cyrillic a */
+		"make\\u00a0test", "make test\\u200b", "make  test", "make test ",
+		"PATH=/tmp/x make test", "make test\\n", "make\\u0000 test", NULL
+	};
+	Fixture fx;
+	g_autoptr(AiApprovalStore) store = NULL;
+	GList *rules;
+	guint i;
+
+	fixture_setup_claude(&fx, TURN(ASK_BASH("make test")));
+	store = fixture_store(&fx);
+	fixture_send(&fx, say_always);
+	rules = wait_for_rules(store);
+	g_list_free_full(rules, g_object_unref);
+	for (i = 0; others[i] != NULL; i++)
+	{
+		g_autofree gchar *script = g_strconcat(
+			"read\nsend {'type':'system','subtype':'init'," SESSION "}\necho\n"
+			"send {'type':'control_request','request_id':'r','request':{'subtype':'can_use_tool','tool_name':'Bash','input':{'command':'",
+			others[i], "'},'tool_use_id':'t1'}}\nread\n" CLAUDE_DONE, NULL);
+
+		write_file(fx.dir, "script", script);
+		fixture_send(&fx, say_no);
+		g_assert_cmpuint(fx.asked->len, ==, i + 2);
+	}
+	g_assert_cmpuint(count_heard(&fx, "'behavior':'allow'"), ==, 1);
+	fixture_teardown(&fx);
+}
+
+/* Two with one id, in one turn: each needs a yes of its own. */
+static void
+test_same_id_twice(void)
+{
+	Fixture fx;
+
+	fixture_setup_claude(&fx, TURN(ASK_BASH("make one") ASK_BASH("make two")));
+	fixture_send(&fx, say_no);
+	g_assert_no_error(fx.error);
+	g_assert_cmpuint(fx.asked->len, ==, 2);
+	g_assert_cmpuint(count_heard(&fx, "'behavior':'allow'"), ==, 0);
+	g_assert_cmpuint(count_heard(&fx, "'behavior':'deny'"), ==, 2);
+	fixture_teardown(&fx);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -941,6 +1164,12 @@ main(int argc, char *argv[])
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add_func("/interactions-view/always", test_always);
+	g_test_add_func("/interactions-view/edits-stay-inside", test_edits_stay_inside);
+	g_test_add_func("/interactions-view/fetching-asks", test_fetching_asks);
+	g_test_add_func("/interactions-view/link-turned-round", test_link_turned_round);
+	g_test_add_func("/interactions-view/directory-turned-round", test_directory_turned_round);
+	g_test_add_func("/interactions-view/lookalikes", test_lookalikes);
+	g_test_add_func("/interactions-view/same-id-twice", test_same_id_twice);
 	g_test_add_func("/interactions-view/session", test_session);
 	g_test_add_func("/interactions-view/not-repeatable", test_not_repeatable);
 	g_test_add_func("/interactions-view/unwatched", test_unwatched);

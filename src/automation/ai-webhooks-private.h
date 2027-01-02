@@ -24,4 +24,8 @@ ai_webhooks_set_local(
 	gboolean    local
 );
 
+/* How long a request may take to arrive. */
+void
+ai_webhooks_set_read_ms(AiWebhooks *self, guint read_ms);
+
 G_END_DECLS
