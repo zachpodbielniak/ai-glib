@@ -380,6 +380,70 @@ page_assert_heartbeat(guint ms)
 	g_assert_cmpint(worst, <, 500 * 1000);
 }
 
+/* ---- a forge that is a script ------------------------------------------- */
+
+/* gh, glab and tea write down what they were asked and answer from a file
+ * named after the last argument; "stall" makes them hang. */
+static const gchar page_forge_stub[] G_GNUC_UNUSED =
+	"#!/bin/sh\n"
+	"n=$(ls \"$HOME/calls\" | wc -l)\n"
+	"call=\"$HOME/calls/$(printf %03d \"$n\")\"\n"
+	"{ printf '%s' \"${0##*/}\"; for a in \"$@\"; do printf ' %s' \"$a\"; last=\"$a\"; done; echo; } > \"$call\"\n"
+	"case \" $* \" in *' --input - '*|*' @- '*) cat >> \"$call\" ;; esac\n"
+	"[ -f \"$HOME/answers/stall\" ] && exec sleep 30\n"
+	"[ \"$1\" = login ] && last=login\n"
+	"name=$(printf '%s' \"$last\" | tr '/?&=%' '_____')\n"
+	"if [ -f \"$HOME/answers/$name.fail\" ]; then cat \"$HOME/answers/$name.fail\" >&2; exit 1; fi\n"
+	"if [ -f \"$HOME/answers/$name\" ]; then cat \"$HOME/answers/$name\"; else echo '{\"id\":1}'; fi\n";
+
+static inline void
+page_forge(PageFixture *f)
+{
+	static const gchar *const names[] = { "gh", "glab", "tea" };
+	g_autofree gchar *bin = g_build_filename(f->vcs.root, "bin", NULL);
+	g_autofree gchar *calls = g_build_filename(f->vcs.root, "calls", NULL);
+	const gchar *path = g_getenv("PATH");
+	gsize i;
+
+	g_mkdir_with_parents(calls, 0755);
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+		vcs_write_script(bin, names[i], page_forge_stub);
+	if (!g_str_has_prefix(path, bin))
+	{
+		g_autofree gchar *longer = g_strconcat(bin, ":", path, NULL);
+
+		g_setenv("PATH", longer, TRUE);
+	}
+}
+
+static inline void
+page_forge_answer(PageFixture *f, const gchar *name, const gchar *text)
+{
+	g_autofree gchar *dir = g_build_filename(f->vcs.root, "answers", NULL);
+
+	vcs_write(dir, name, text);
+}
+
+/* Every call so far, one under another. */
+static inline gchar *
+page_forge_calls(PageFixture *f)
+{
+	g_autofree gchar *dir = g_build_filename(f->vcs.root, "calls", NULL);
+	GString *all = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; ; i++)
+	{
+		g_autofree gchar *name = g_strdup_printf("%03u", i);
+		g_autofree gchar *text = vcs_read(dir, name);
+
+		if (text == NULL)
+			break;
+		g_string_append_printf(all, "%s\n", text);
+	}
+	return g_string_free(all, FALSE);
+}
+
 static inline void
 page_test_init(int *argc, char ***argv)
 {

@@ -358,6 +358,35 @@ ai_tui_confirm(
 	AiTuiAnswer       answer
 );
 
+/*
+ * A longer text in $EDITOR.  @help is put below a cut line and never comes
+ * back.  @answer gets what was written, also when it is empty.
+ */
+void
+ai_tui_ask_editor(
+	gpointer          page,
+	const gchar      *name,
+	const gchar      *initial,
+	const gchar      *help,
+	const AiTuiJob   *job,
+	AiTuiAnswer       answer
+);
+
+/*
+ * A text from the model that is configured for such texts, or made from
+ * @input alone when none is or it has no answer.  Only after somebody asked
+ * for it: it may cost money.
+ */
+void
+ai_tui_generate(
+	gpointer          page,
+	const gchar      *doing,
+	AiTextKind        kind,
+	const gchar      *input,
+	const AiTuiJob   *job,
+	AiTuiAnswer       answer
+);
+
 /* A candidate whose label and detail may come from outside. */
 AiCandidate *
 ai_tui_candidate(AiCandidateKind kind, const gchar *label, const gchar *detail, const gchar *value);
@@ -411,7 +440,7 @@ ai_tui_directory(gpointer page);
  * (AiLoopRunner), "quota" (AiQuota *), "dev-servers" (AiDevServers),
  * "issue-trackers" (GPtrArray of AiIssueTracker), "health"
  * (AiProviderHealthMonitor), "models" (AiModelCatalog), "ledger"
- * (AiUsageLedger), "context-meter".  A page makes its own where that is
+ * (AiUsageLedger), "text-generator" (AiTextGenerator), "context-meter".  A page makes its own where that is
  * possible and says what is missing where it is not.
  */
 void

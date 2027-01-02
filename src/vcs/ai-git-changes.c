@@ -324,10 +324,11 @@ ai_git_changes_stage(AiGitChanges *self, const gchar * const *paths, gboolean st
 			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME, "A path is inside the worktree");
 			return FALSE;
 		}
-		g_ptr_array_add(argv, g_strconcat(":(top,literal)", paths[i], NULL));
+		g_ptr_array_add(argv, g_strdup(paths[i]));
 	}
 	g_ptr_array_add(argv, NULL);
 	run.cwd = repo->root;
+	/* ai_vcs_git() makes git take every path literally */
 	return ai_vcs_git(&run, (const gchar *const *)argv->pdata, cancellable, &out, error);
 }
 
@@ -382,8 +383,8 @@ ai_git_changes_diff(AiGitChanges *self, AiGitChange *change, GCancellable *cance
 		g_ptr_array_add(argv, g_strdup("-M"));
 		g_ptr_array_add(argv, g_strdup("--"));
 		if (change->old_path != NULL)
-			g_ptr_array_add(argv, g_strconcat(":(top,literal)", change->old_path, NULL));
-		g_ptr_array_add(argv, g_strconcat(":(top,literal)", change->path, NULL));
+			g_ptr_array_add(argv, g_strdup(change->old_path));
+		g_ptr_array_add(argv, g_strdup(change->path));
 	}
 	g_ptr_array_add(argv, NULL);
 	if (!ai_vcs_git(&run, (const gchar *const *)argv->pdata, cancellable, &out, error))

@@ -11,6 +11,7 @@
 
 #include "view/ai-style-private.h"
 
+#include <glib/gstdio.h>
 #include <string.h>
 
 #define GUTTER (2)            /* the cursor's mark and a space */
@@ -1612,8 +1613,8 @@ on_work(GObject *source, GAsyncResult *result, gpointer data)
 		/* A page that was closed meanwhile still owes an answer about what it did. */
 		if (work->slot == NULL && error != NULL && !cancelled)
 			ai_tui_say(b, "%s failed: %s", work->what, error->message);
-		else if (work->slot == NULL && error == NULL)
-			ai_tui_say(b, "%s", work->did != NULL ? work->did : "Done");
+		else if (work->slot == NULL && error == NULL && (work->did == NULL || *work->did != '\0'))
+			ai_tui_say(b, "%s: done", work->did != NULL ? work->did : work->what);
 		if (!b->dead)
 			ai_tui_changed(b);
 	}
@@ -1628,7 +1629,7 @@ on_work(GObject *source, GAsyncResult *result, gpointer data)
 
 			ai_tui_set_error(b, text);
 		}
-		else if (work->did != NULL)
+		else if (work->did != NULL && *work->did != '\0')
 			ai_tui_say(b, "%s", work->did);
 		if (work->done != NULL)
 			work->done(b, &work->job, &value, error);
@@ -1823,6 +1824,213 @@ ai_tui_confirm(gpointer page, const gchar *question, const gchar *yes, const AiT
 	list = g_list_append(list, ai_tui_candidate(AI_CANDIDATE_PLAIN, yes, NULL, "yes"));
 	open_prompt(page, NULL, question, NULL, list, TRUE, TRUE, job, answer);
 	g_list_free_full(list, (GDestroyNotify)ai_candidate_free);
+}
+
+#define CUT_LINE "------------------------ >8 ------------------------"
+
+static gpointer
+write_draft(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	g_autofree gchar *name = g_strdup_printf("ai-tui-%s-XXXXXX", job->text2);
+	g_autofree gchar *text = NULL;
+	gchar *path = NULL;
+	gint fd = g_file_open_tmp(name, &path, error);
+
+	(void)cancellable;
+	if (fd < 0)
+		return NULL;
+	g_close(fd, NULL);
+	text = g_strdup_printf("%s\n\n" CUT_LINE "\n%s\nThis line and everything below it is left out.\n", job->text, job->text3);
+	if (!g_file_set_contents_full(path, text, -1, G_FILE_SET_CONTENTS_NONE, 0600, error))
+	{
+		g_unlink(path);
+		g_clear_pointer(&path, g_free);
+	}
+	return path;
+}
+
+static gpointer
+read_draft(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	gchar *text = NULL;
+	gchar *cut;
+
+	(void)cancellable;
+	if (g_file_get_contents(job->text, &text, NULL, error))
+	{
+		gchar *valid = g_utf8_make_valid(text, -1);
+
+		g_free(text);
+		text = valid;
+		cut = strstr(text, CUT_LINE);
+		if (cut != NULL)
+			*cut = '\0';
+		g_strstrip(text);
+	}
+	g_unlink(job->text);
+	return text;
+}
+
+/* What waits while the editor runs: the caller's job and where to go on. */
+typedef struct
+{
+	AiTuiJob     job;
+	AiTuiAnswer  answer;
+} Waiting;
+
+static void
+waiting_free(gpointer data)
+{
+	Waiting *waiting = data;
+
+	job_clear(&waiting->job);
+	g_free(waiting);
+}
+
+static void
+on_draft_read(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	Waiting *waiting = g_object_get_data(job->object, "waiting");
+
+	if (error == NULL)
+		waiting->answer(page, *result, &waiting->job);
+}
+
+static void
+on_draft_written(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	AiTuiJob next = { 0 };
+
+	if (error != NULL)
+		return;
+	ai_tui_edit_file(page, *result, 0);
+	next.object = job->object;
+	next.text = *result;
+	ai_tui_act(page, "Reading what was written", "", &next, read_draft, g_free, on_draft_read);
+}
+
+static gpointer
+carry(const AiTuiJob *job, AiTuiAnswer answer)
+{
+	GObject *carrier = g_object_new(G_TYPE_OBJECT, NULL);
+	Waiting *waiting = g_new0(Waiting, 1);
+
+	job_copy(&waiting->job, job);
+	waiting->answer = answer;
+	g_object_set_data_full(carrier, "waiting", waiting, waiting_free);
+	return carrier;
+}
+
+void
+ai_tui_ask_editor(gpointer page, const gchar *name, const gchar *initial, const gchar *help, const AiTuiJob *job, AiTuiAnswer answer)
+{
+	g_autoptr(GObject) carrier = carry(job, answer);
+	AiTuiJob next = { 0 };
+
+	next.object = carrier;
+	next.text = initial != NULL ? initial : "";
+	next.text2 = name;
+	next.text3 = help != NULL ? help : "";
+	ai_tui_act(page, "Opening the editor", "", &next, write_draft, g_free, on_draft_written);
+}
+
+typedef struct
+{
+	AiTuiBase  *page;
+	GObject    *carrier;
+	gchar      *input;
+	AiTextKind  kind;
+} Generating;
+
+static void
+on_generated(GObject *source, GAsyncResult *result, gpointer data)
+{
+	Generating *generating = data;
+	AiTuiBase *b = generating->page;
+	Waiting *waiting = g_object_get_data(generating->carrier, "waiting");
+	g_autoptr(GError) error = NULL;
+	gboolean from_model = FALSE;
+	g_autofree gchar *text = ai_text_generator_generate_finish(AI_TEXT_GENERATOR(source), result, &from_model, &error);
+
+	g_clear_pointer(&b->doing, g_free);
+	if (!b->dead)
+	{
+		if (text == NULL)
+			text = ai_text_generator_local(generating->kind, generating->input);
+		if (text == NULL)
+			ai_tui_set_error(b, error != NULL ? error->message : "There is nothing to write about.");
+		else
+		{
+			if (!from_model)
+				ai_tui_say(b, "%s%s", "Written from the changes alone",
+				           error != NULL ? ": the model gave no answer" : ", no model is set up for texts");
+			waiting->answer(b, text, &waiting->job);
+		}
+		ai_tui_changed(b);
+	}
+	ai_tui_unref(b);
+	g_object_unref(generating->carrier);
+	g_free(generating->input);
+	g_free(generating);
+}
+
+static void
+generate_with(AiTuiBase *b, AiTextGenerator *generator, const gchar *doing, AiTextKind kind, const gchar *input, GObject *carrier)
+{
+	Generating *generating = g_new0(Generating, 1);
+
+	generating->page = ai_tui_ref(b);
+	generating->carrier = g_object_ref(carrier);
+	generating->input = g_strdup(input);
+	generating->kind = kind;
+	b->doing = g_strdup(doing);
+	ai_text_generator_generate_async(generator, kind, input, b->cancellable, on_generated, generating);
+	ai_tui_changed(b);
+}
+
+static gpointer
+make_generator(AiTuiJob *job, GCancellable *cancellable, GError **error)
+{
+	(void)job;
+	(void)cancellable;
+	return ai_text_generator_new_from_config(NULL, error);
+}
+
+static void
+on_generator(gpointer page, AiTuiJob *job, gpointer *result, const GError *error)
+{
+	g_autoptr(AiTextGenerator) fallback = NULL;
+	AiTextGenerator *generator = *result;
+
+	if (error != NULL)
+		generator = fallback = ai_text_generator_new(NULL);
+	generate_with(page, generator, job->text2, (AiTextKind)job->number, job->text, job->object);
+}
+
+void
+ai_tui_generate(gpointer page, const gchar *doing, AiTextKind kind, const gchar *input, const AiTuiJob *job, AiTuiAnswer answer)
+{
+	AiTuiBase *b = page;
+	g_autoptr(GObject) carrier = carry(job, answer);
+	AiTextGenerator *shared = ai_tui_shared(b, "text-generator");
+	AiTuiJob next = { 0 };
+
+	if (b->doing != NULL)
+	{
+		ai_tui_say(b, "Wait: %s", b->doing);
+		return;
+	}
+	g_clear_pointer(&b->error, g_free);
+	if (shared != NULL)
+	{
+		generate_with(b, shared, doing, kind, input, carrier);
+		return;
+	}
+	next.object = carrier;
+	next.text = input;
+	next.text2 = doing;
+	next.number = kind;
+	ai_tui_act(b, doing, "", &next, make_generator, g_object_unref, on_generator);
 }
 
 AiCandidate *

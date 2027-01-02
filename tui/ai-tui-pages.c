@@ -12,6 +12,7 @@
 /* This table is the registration: a page is one line here. */
 static const AiTuiPageClass * const PAGES[] = {
 	&ai_tui_page_diff,
+	&ai_tui_page_changes,
 	NULL
 };
 
