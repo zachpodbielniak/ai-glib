@@ -469,6 +469,7 @@ ai_gui_setup_new(AiGuiWindow *window)
 
 	self->list = gtk_list_box_new();
 	gtk_widget_add_css_class(self->list, "ai-card");
+	gtk_widget_set_valign(self->list, GTK_ALIGN_START);
 	gtk_accessible_update_property(GTK_ACCESSIBLE(self->list), GTK_ACCESSIBLE_PROPERTY_LABEL, _("Choices"), -1);
 	g_signal_connect(self->list, "row-selected", G_CALLBACK(on_row_selected), self);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);

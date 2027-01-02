@@ -70,6 +70,7 @@ def main() -> int:
     for page in ('general', 'providers', 'permissions', 'keys', 'appearance', 'notifications', 'writing',
                  'worktrees', 'usage'):
         gui.run(f'preferences {page}')
+        gui.expect('open', has_dialog=True, focus=lambda name: name != '')
         shot(gui, f'preferences-{page}')
         gui.keys('ESC')
         gui.expect('closed', has_dialog=False)

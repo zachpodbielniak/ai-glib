@@ -118,8 +118,12 @@ class Gui(object):
         return done
 
     def resize(self, width: int, height: int) -> None:
-        self._smoke('Resize', GLib.Variant('(ii)', (width, height)))
-        time.sleep(0.5)
+        # the compositor may still be answering the last one
+        for _ in range(4):
+            self._smoke('Resize', GLib.Variant('(ii)', (width, height)))
+            time.sleep(0.5)
+            if (self.state() or {}).get('width') == width:
+                return
 
     def screenshot(self, path: str) -> None:
         time.sleep(0.35)

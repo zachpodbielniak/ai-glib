@@ -157,7 +157,7 @@ def shell_run() -> int:
     gui.expect('and back', dashboard=False)
 
     gui.run('preferences keys')
-    gui.expect('preferences', has_dialog=True)
+    gui.expect('preferences', has_dialog=True, focus=lambda name: name != '')
     gui.keys('ESC')
     gui.expect('closed', has_dialog=False)
 

@@ -70,6 +70,7 @@ struct _AiGuiWindow
 	GtkWidget *mode_badge;
 	GtkWidget *attention;
 	GtkWidget *side_button;
+	GtkWidget *find_button;
 	GtkWidget *quota;
 	GtkWidget *links_button;
 	GtkWidget *links_list;

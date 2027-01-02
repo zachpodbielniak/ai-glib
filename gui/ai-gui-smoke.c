@@ -138,7 +138,8 @@ audit(GtkWidget *root, GtkWidget *widget, GPtrArray *found)
 
 	/* the toolkit's own parts have the toolkit's own names */
 	if (!gtk_widget_get_mapped(widget) || GTK_IS_WINDOW_CONTROLS(widget) || GTK_IS_SPIN_BUTTON(widget) ||
-		g_str_equal(G_OBJECT_TYPE_NAME(widget), "AdwSheetControls"))
+		g_str_equal(G_OBJECT_TYPE_NAME(widget), "AdwSheetControls") ||
+		g_str_equal(G_OBJECT_TYPE_NAME(widget), "AdwBackButton"))
 		return;
 	if ((GTK_IS_BUTTON(widget) || GTK_IS_MENU_BUTTON(widget)) &&
 		gtk_widget_get_parent(widget) != NULL && !GTK_IS_MENU_BUTTON(gtk_widget_get_parent(widget)) &&

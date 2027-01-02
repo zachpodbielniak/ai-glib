@@ -284,8 +284,9 @@ build_row(AiGuiDashboard *self, AiGuiSession *session, AiWorkSession *work)
 		if (session == NULL && ai_gui_work_can_resume(work))
 			row_button(box, "media-playback-start-symbolic", _("Go on with it in a new conversation"), work,
 				G_CALLBACK(on_resume_clicked), self);
-		row_button(box, "list-add-symbolic", _("New conversation in a worktree of this checkout"), work,
-			G_CALLBACK(on_worktree_clicked), self);
+		if (session == NULL)
+			row_button(box, "list-add-symbolic", _("New conversation in a worktree of this checkout"), work,
+				G_CALLBACK(on_worktree_clicked), self);
 	}
 	if (when != NULL)
 		gtk_box_append(GTK_BOX(box), text_line(when, "when"));
@@ -371,6 +372,18 @@ compare_oldest(gconstpointer a, gconstpointer b)
 	return first < second ? -1 : first > second ? 1 : 0;
 }
 
+/* A question before a failure before an answer nobody has read; of each,
+ * whoever asked an hour ago is stuck for one. */
+static gint
+compare_urgent(gconstpointer a, gconstpointer b)
+{
+	static const gint ranks[] = { 2, 2, 0, 1 };
+	gint first = ranks[MIN((guint)ai_gui_session_get_state((AiGuiSession *)a), G_N_ELEMENTS(ranks) - 1)];
+	gint second = ranks[MIN((guint)ai_gui_session_get_state((AiGuiSession *)b), G_N_ELEMENTS(ranks) - 1)];
+
+	return first != second ? first - second : compare_oldest(a, b);
+}
+
 static gint
 compare_newest(gconstpointer a, gconstpointer b)
 {
@@ -436,12 +449,11 @@ dashboard_rebuild(AiGuiDashboard *self)
 		else
 			recent = g_list_prepend(recent, session);
 	}
-	/* whoever asked an hour ago is stuck for one */
-	needs = g_list_sort(needs, compare_oldest);
+	needs = g_list_sort(needs, compare_urgent);
 	working = g_list_sort(working, compare_newest);
 	recent = g_list_sort(recent, compare_newest);
 	{
-		g_autofree gchar *text = g_strdup_printf(_("%u waiting for you, %u working, %u in all"),
+		g_autofree gchar *text = g_strdup_printf(_("%u for you, %u working, %u in all"),
 			g_list_length(needs), g_list_length(working), n);
 
 		gtk_label_set_text(GTK_LABEL(self->summary), text);
