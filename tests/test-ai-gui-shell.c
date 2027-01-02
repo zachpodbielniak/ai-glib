@@ -253,6 +253,12 @@ on_loaded(AiGuiSessionStore *store, guint n, gpointer user_data)
 	*(gboolean *)user_data = TRUE;
 }
 
+static void
+flag_counted(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	(*(guint *)user_data)++;
+}
+
 /* Settings are written where they belong, and the end waits for it. */
 static void
 test_hub(Fixture *fixture, gconstpointer data)
@@ -263,6 +269,7 @@ test_hub(Fixture *fixture, gconstpointer data)
 	g_autofree gchar *text = NULL;
 	const gchar *setting[] = { "ui.keymap=doom", NULL };
 	gboolean done = FALSE;
+	guint finished = 0;
 
 	options->working_directory = g_strdup(fixture->home);
 	options->provider = g_strdup("ollama");
@@ -276,6 +283,26 @@ test_hub(Fixture *fixture, gconstpointer data)
 	g_assert_true(g_file_get_contents(config, &text, NULL, NULL));
 	g_assert_nonnull(strstr(text, "doom"));
 	WAIT_FOR(g_strcmp0(ai_config_get_keymap(ai_gui_hub_get_config(hub), "ai-gui"), "doom") == 0);
+	/* changed again at once: the last choice is the one that stays */
+	{
+		static const gchar *const NAMES[] = { "vim", "emacs", "doom", "none" };
+		guint round, i;
+
+		for (round = 0; round < 25; round++)
+		{
+			for (i = 0; i < G_N_ELEMENTS(NAMES); i++)
+			{
+				g_autofree gchar *one = g_strconcat("ui.keymap=", NAMES[(round + i) % 4], NULL);
+				const gchar *change[] = { one, NULL };
+
+				ai_gui_hub_save_settings_async(hub, FALSE, change, flag_counted, &finished);
+			}
+			WAIT_FOR(finished == (round + 1) * G_N_ELEMENTS(NAMES));
+			g_clear_pointer(&text, g_free);
+			g_assert_true(g_file_get_contents(config, &text, NULL, NULL));
+			g_assert_nonnull(strstr(text, NAMES[(round + 3) % 4]));
+		}
+	}
 	/* and not for ai-tui */
 	g_assert_cmpstr(ai_config_get_keymap(ai_gui_hub_get_config(hub), "ai-tui"), !=, "doom");
 

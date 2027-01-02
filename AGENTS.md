@@ -1248,6 +1248,10 @@ people's uncommitted files. `docs/vcs.org`; tests `tests/test-vcs-*.c`.
   safety checkpoint and hashes each file again before replacing it. Deleting needs
   proof that the file did not exist: a new reason for a file to be missing is
   recorded (`skipped`, `ignored`), or a restore will delete such files.
+- **Saves made on workers keep their order.** A lock is not enough: an older save
+  that runs last takes the newest change away. Either only the newest writes
+  (`is_newest()` in `ai-review.c`, `/vcs/review/overtaken`), or each waits its turn
+  (`turn_wait()` in `gui/ai-gui-hub.c`), or the next starts when the last has ended.
 - **Pruning goes through `find_prunable()`** and never takes the newest, what a
   journal in any worktree of the repository names, or the newest safety checkpoint.
   A new thing that will want a checkpoint later adds its number to `needed`. Refs of

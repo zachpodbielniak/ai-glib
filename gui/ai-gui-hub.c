@@ -287,11 +287,53 @@ ai_gui_hub_reload_config(AiGuiHub *self)
 	g_task_run_in_thread(task, config_thread);
 }
 
+/*
+ * Saves are made on workers, and two of them would finish in any order: the
+ * first of two quick choices could be the one that stays. Each takes a number
+ * on the main loop and waits for those before it. They cannot wait for one
+ * that never comes: none of these tasks is cancellable, and the pool starts
+ * them in order.
+ */
+static GMutex turn_lock;
+static GCond  turn_cond;
+static guint  turn_next;
+static guint  turn_now;
+
+static guint
+turn_take(void)
+{
+	guint turn;
+
+	g_mutex_lock(&turn_lock);
+	turn = turn_next++;
+	g_mutex_unlock(&turn_lock);
+	return turn;
+}
+
+static void
+turn_wait(guint turn)
+{
+	g_mutex_lock(&turn_lock);
+	while (turn_now != turn)
+		g_cond_wait(&turn_cond, &turn_lock);
+	g_mutex_unlock(&turn_lock);
+}
+
+static void
+turn_done(void)
+{
+	g_mutex_lock(&turn_lock);
+	turn_now++;
+	g_cond_broadcast(&turn_cond);
+	g_mutex_unlock(&turn_lock);
+}
+
 typedef struct
 {
 	gboolean  shared;
 	gchar    *name;      /* of a list, or NULL */
 	gchar   **values;
+	guint  turn;
 } SaveJob;
 
 static void
@@ -311,9 +353,13 @@ save_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellab
 	g_autoptr(AiConfig) config = ai_config_new_empty();
 	const gchar *app = job->shared ? NULL : "ai-gui";
 	GError *error = NULL;
-	gboolean ok = job->name != NULL
+	gboolean ok;
+
+	turn_wait(job->turn);
+	ok = job->name != NULL
 		? ai_config_save_setting_list(config, app, job->name, (const gchar * const *)job->values, &error)
 		: ai_config_save_settings(config, app, (const gchar * const *)job->values, &error);
+	turn_done();
 
 	if (ok)
 		g_task_return_boolean(task, TRUE);
@@ -343,6 +389,7 @@ hub_save(AiGuiHub *self, SaveJob *job, GAsyncReadyCallback callback, gpointer us
 	GTask *outer = g_task_new(self, NULL, callback, user_data);
 	g_autoptr(GTask) task = g_task_new(self, NULL, on_saved, outer);
 
+	job->turn = turn_take();
 	g_task_set_task_data(task, job, save_job_free);
 	g_task_run_in_thread(task, save_thread);
 }
@@ -390,6 +437,7 @@ typedef struct
 {
 	gchar *path;
 	gchar *text;
+	guint  turn;
 } SettingsWrite;
 
 static void
@@ -405,18 +453,16 @@ settings_write_free(gpointer data)
 static void
 settings_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
 {
-	/* one at a time, in the order they were asked for */
-	static GMutex lock;
 	SettingsWrite *job = data;
 	g_autofree gchar *parent = g_path_get_dirname(job->path);
 	GError *error = NULL;
 	gboolean ok;
 
-	g_mutex_lock(&lock);
+	turn_wait(job->turn);
 	g_mkdir_with_parents(parent, 0700);
 	ok = g_file_set_contents_full(job->path, job->text, -1,
 		G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE, 0600, &error);
-	g_mutex_unlock(&lock);
+	turn_done();
 	if (ok)
 		g_task_return_boolean(task, TRUE);
 	else
@@ -436,6 +482,7 @@ hub_write_settings(AiGuiHub *self, GAsyncReadyCallback callback, gpointer user_d
 
 	job->path = ai_gui_settings_dup_path(NULL);
 	job->text = ai_gui_settings_to_data(self->settings);
+	job->turn = turn_take();
 	g_task_set_task_data(task, job, settings_write_free);
 	g_task_run_in_thread(task, settings_thread);
 }
