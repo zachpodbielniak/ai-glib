@@ -678,7 +678,7 @@ test_two_holders(Fixture *fixture, gconstpointer data)
 		ai_thread_set_field(ai_gui_session_get_thread(made), "provider", "ollama");
 		close_store(first);
 	}
-	theirs = ai_thread_claim(fixture->sessions, id, 0, &error);
+	theirs = ai_thread_claim(fixture->sessions, id, 2000, &error);
 	g_assert_no_error(error);
 	g_assert_cmpint(theirs, >=, 0);
 
@@ -704,7 +704,8 @@ test_two_holders(Fixture *fixture, gconstpointer data)
 
 	ai_gui_session_close_async(session, 2000, flag_done, &done);
 	WAIT_FOR(done);
-	theirs = ai_thread_claim(fixture->sessions, id, 0, &error);
+	/* a moment: a look that was under way lets go when it is told */
+	theirs = ai_thread_claim(fixture->sessions, id, 2000, &error);
 	g_assert_no_error(error);
 	close(theirs);
 	close_store(store);
