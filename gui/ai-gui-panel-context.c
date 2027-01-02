@@ -23,7 +23,7 @@ typedef struct
 	GtkWidget      *scroll;
 	gboolean        compacting;
 	AiConversation *watched;
-	AiLimitRecovery *recovery;    /* of the conversation; the window's or ours */
+	AiLimitRecovery *recovery;    /* of the conversation */
 } Context;
 
 static void
@@ -53,13 +53,10 @@ conversation_of(AiGuiKit *kit)
 	return ai_gui_kit_session(kit) != NULL ? ai_gui_session_get_conversation(ai_gui_kit_session(kit)) : NULL;
 }
 
-/* Whoever follows the turns owns it and puts it on the session. */
 static AiLimitRecovery *
 recovery_of(AiGuiKit *kit)
 {
-	gpointer found = ai_gui_kit_session(kit) != NULL ? g_object_get_data(G_OBJECT(ai_gui_kit_session(kit)), "ai-limit-recovery") : NULL;
-
-	return AI_IS_LIMIT_RECOVERY(found) ? found : NULL;
+	return ai_gui_kit_session(kit) != NULL ? ai_gui_session_get_limits(ai_gui_kit_session(kit)) : NULL;
 }
 
 /* ---- compacting ------------------------------------------------------------------------- */
@@ -275,7 +272,7 @@ on_refresh(AiGuiKit *kit)
 
 	card = ai_gui_card_new(self->page, NULL);
 	child = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	gtk_widget_add_css_class(child, "ai-card-row");
+	gtk_widget_add_css_class(child, "aip-card-row");
 	used = ai_gui_format_count(tokens);
 	of = window > 0 ? ai_gui_format_count(window) : NULL;
 	caption = of != NULL ? g_strdup_printf(_("%s of %s tokens"), used, of) : g_strdup_printf(_("%s tokens"), used);
@@ -287,11 +284,11 @@ on_refresh(AiGuiKit *kit)
 
 		gtk_label_set_xalign(GTK_LABEL(big), 0.0f);
 		gtk_label_set_ellipsize(GTK_LABEL(big), PANGO_ELLIPSIZE_END);
-		gtk_widget_add_css_class(big, "ai-big");
+		gtk_widget_add_css_class(big, "aip-big");
 		if (level == AI_CONTEXT_FULL)
-			gtk_widget_add_css_class(big, "ai-tone-bad");
+			gtk_widget_add_css_class(big, "aip-tone-bad");
 		else if (level == AI_CONTEXT_NEAR)
-			gtk_widget_add_css_class(big, "ai-tone-warn");
+			gtk_widget_add_css_class(big, "aip-tone-warn");
 		gtk_box_append(GTK_BOX(child), big);
 		line = g_strdup_printf("%s%s%s", tokens < 0 ? _("Not known before the first answer")
 		                       : ai_context_meter_get_tokens_source(meter) == AI_CONTEXT_SOURCE_PROVIDER ? _("As the provider counted its last request")
@@ -299,7 +296,7 @@ on_refresh(AiGuiKit *kit)
 		note = gtk_label_new(line);
 		gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
 		gtk_label_set_wrap(GTK_LABEL(note), TRUE);
-		gtk_widget_add_css_class(note, "ai-row-subtitle");
+		gtk_widget_add_css_class(note, "aip-row-subtitle");
 		gtk_box_append(GTK_BOX(child), note);
 		if (share > 0.0)
 		{

@@ -173,7 +173,7 @@ ai_gui_window_toast(
 	va_end(args);
 
 	{
-		AdwToast *toast = adw_toast_new(NULL);
+		AdwToast *toast = adw_toast_new("");
 		g_autofree gchar *title = g_markup_escape_text(text, -1);
 
 		/* a title is markup, and this may be anybody's words */
@@ -282,7 +282,7 @@ ai_gui_window_compose(AiGuiWindow *self, const gchar *text)
 void
 ai_gui_window_offer_undo(AiGuiWindow *self, const gchar *text, GCallback undo, gpointer user_data, GClosureNotify destroy)
 {
-	AdwToast *toast = adw_toast_new(NULL);
+	AdwToast *toast = adw_toast_new("");
 	g_autofree gchar *title = g_markup_escape_text(text, -1);
 
 	g_return_if_fail(AI_GUI_IS_WINDOW(self));

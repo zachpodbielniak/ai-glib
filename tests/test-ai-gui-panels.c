@@ -17,6 +17,7 @@
 
 #ifdef AI_TEST_GTK
 
+#include "ai-gui-hub.h"
 #include "ai-gui-panel-diff-view.h"
 #include "ai-gui-panel-kit.h"
 #include "ai-gui-panel-model.h"
@@ -38,6 +39,7 @@ ai_gui_request_restart(const gchar *path)
 static AdwApplication *app;
 static AiGuiWindow *window;     /* the real one: minibuffer and actions */
 static AiGuiSession *session;
+static AiGuiHub *hub;
 static gchar *project;
 static gchar *bin;
 
@@ -1133,7 +1135,8 @@ make_session(void)
 	options->max_tokens = 1024;
 	app = ADW_APPLICATION(adw_application_new("org.copyleft.AiGlib.PanelTest", G_APPLICATION_NON_UNIQUE));
 	g_assert_true(g_application_register(G_APPLICATION(app), NULL, &error));
-	window = ai_gui_window_new(app, options);
+	hub = ai_gui_hub_new(options);
+	window = ai_gui_window_new(app, hub);
 	g_object_ref(window);
 	gtk_window_present(GTK_WINDOW(window));
 	session = ai_gui_session_new(options, "ollama", NULL, &error);
@@ -1184,6 +1187,7 @@ main(int argc, char **argv)
 	g_clear_object(&session);
 	gtk_window_destroy(GTK_WINDOW(window));
 	g_clear_object(&window);
+	g_clear_object(&hub);
 	turn(50);
 	g_clear_object(&app);
 	return status;

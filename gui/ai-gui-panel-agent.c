@@ -190,7 +190,7 @@ card_sync(Agent *self)
 	child = adw_wrap_box_new();
 	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(child), 8);
 	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(child), 8);
-	gtk_widget_add_css_class(child, "ai-card-row");
+	gtk_widget_add_css_class(child, "aip-card-row");
 	for (i = 0; i < ai_interaction_get_n_options(now); i++)
 	{
 		AiInteractionChoice choice;
@@ -200,9 +200,9 @@ card_sync(Agent *self)
 		if (!ai_interaction_get_option(now, i, &choice, &label) || choice == AI_INTERACTION_CHOICE_DENY_FEEDBACK)
 			continue;
 		button = gtk_button_new_with_label(label);
-		gtk_widget_add_css_class(button, "ai-act");
+		gtk_widget_add_css_class(button, "aip-act");
 		if (choice == AI_INTERACTION_CHOICE_DENY)
-			gtk_widget_add_css_class(button, "ai-act-danger");
+			gtk_widget_add_css_class(button, "aip-act-danger");
 		/* Reached by Tab and a press on purpose, never by a stray Enter. */
 		g_object_set_data(G_OBJECT(button), "choice", GINT_TO_POINTER((gint)choice));
 		g_signal_connect(button, "clicked", G_CALLBACK(on_answer), self);

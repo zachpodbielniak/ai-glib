@@ -1456,7 +1456,7 @@ diff_create(AiGuiWindow *window, const gchar *argument)
 	self->renderings = g_ptr_array_new_with_free_func(clear_rendering);
 
 	self->sources = adw_toggle_group_new();
-	gtk_widget_add_css_class(self->sources, "ai-segment");
+	gtk_widget_add_css_class(self->sources, "aip-segment");
 	gtk_widget_add_css_class(self->sources, "round");
 	adw_toggle_group_set_homogeneous(ADW_TOGGLE_GROUP(self->sources), FALSE);
 	for (i = 0; i < G_N_ELEMENTS(SOURCES); i++)

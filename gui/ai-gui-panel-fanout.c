@@ -121,7 +121,7 @@ column_button(const gchar *label, AiAgent *agent, GCallback clicked, Fanout *sel
 {
 	GtkWidget *button = gtk_button_new_with_label(label);
 
-	gtk_widget_add_css_class(button, "ai-act");
+	gtk_widget_add_css_class(button, "aip-act");
 	g_object_set_data_full(G_OBJECT(button), "agent", g_object_ref(agent), g_object_unref);
 	g_signal_connect(button, "clicked", clicked, self);
 	return button;
@@ -142,10 +142,10 @@ column_new(Fanout *self, AiAgentGroup *group, AiAgent *agent, gboolean marked)
 	const gchar *result = ai_agent_get_result(agent);
 
 	gtk_widget_add_css_class(column, "card");
-	gtk_widget_add_css_class(column, "ai-column");
+	gtk_widget_add_css_class(column, "aip-column");
 	if (marked)
-		gtk_widget_add_css_class(column, "ai-column-marked");
-	gtk_widget_add_css_class(head, "ai-card-row");
+		gtk_widget_add_css_class(column, "aip-column-marked");
+	gtk_widget_add_css_class(head, "aip-card-row");
 	label = gtk_label_new(plain_target);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
@@ -159,7 +159,7 @@ column_new(Fanout *self, AiAgentGroup *group, AiAgent *agent, gboolean marked)
 	label = gtk_label_new(line);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
-	gtk_widget_add_css_class(label, "ai-row-subtitle");
+	gtk_widget_add_css_class(label, "aip-row-subtitle");
 	gtk_widget_set_margin_start(label, 12);
 	gtk_widget_set_margin_end(label, 12);
 	gtk_widget_set_margin_bottom(label, 6);
@@ -181,7 +181,7 @@ column_new(Fanout *self, AiAgentGroup *group, AiAgent *agent, gboolean marked)
 
 	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(buttons), 6);
 	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(buttons), 6);
-	gtk_widget_add_css_class(buttons, "ai-card-row");
+	gtk_widget_add_css_class(buttons, "aip-card-row");
 	if (ai_agent_group_get_kept(group) == NULL && ai_agent_group_is_settled(group) && state == AI_AGENT_STATE_DONE)
 		adw_wrap_box_append(ADW_WRAP_BOX(buttons), column_button(_("Keep"), agent, G_CALLBACK(on_column_keep), self));
 	if (ai_agent_get_isolated(agent))
@@ -410,7 +410,7 @@ compose(Fanout *self)
 	ai_gui_card_button(card, self->targets->len > 0 ? _("Choose others") : _("Choose them"), "list-add-symbolic", G_CALLBACK(on_choose_clicked), self);
 	card = ai_gui_card_new(page, _("Where they work"));
 	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-	gtk_widget_add_css_class(row, "ai-card-row");
+	gtk_widget_add_css_class(row, "aip-card-row");
 	{
 		GtkWidget *label = gtk_label_new(_("A worktree for each, which keeping one of them needs"));
 		GtkWidget *toggle = gtk_switch_new();

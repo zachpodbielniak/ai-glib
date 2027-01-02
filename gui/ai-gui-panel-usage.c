@@ -144,7 +144,7 @@ limit_row(GtkWidget *card, const gchar *label, gdouble remaining, const gchar *r
 	g_autofree gchar *percent = ai_quota_format_percent(remaining);
 	g_autofree gchar *plain = ai_gui_plain_line(label);
 
-	gtk_widget_add_css_class(row, "ai-card-row");
+	gtk_widget_add_css_class(row, "aip-card-row");
 	text = gtk_label_new(plain);
 	gtk_label_set_xalign(GTK_LABEL(text), 0.0f);
 	gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
@@ -158,11 +158,11 @@ limit_row(GtkWidget *card, const gchar *label, gdouble remaining, const gchar *r
 	}
 	else
 		text = gtk_label_new(_("unknown"));
-	gtk_widget_add_css_class(text, "ai-row-meta");
+	gtk_widget_add_css_class(text, "aip-row-meta");
 	if (percent != NULL && remaining <= 10.0)
-		gtk_widget_add_css_class(text, "ai-tone-bad");
+		gtk_widget_add_css_class(text, "aip-tone-bad");
 	else if (percent != NULL && remaining <= 25.0)
-		gtk_widget_add_css_class(text, "ai-tone-warn");
+		gtk_widget_add_css_class(text, "aip-tone-warn");
 	gtk_box_append(GTK_BOX(head), text);
 	gtk_box_append(GTK_BOX(row), head);
 	if (percent != NULL)
@@ -170,11 +170,11 @@ limit_row(GtkWidget *card, const gchar *label, gdouble remaining, const gchar *r
 		GtkWidget *bar = gtk_progress_bar_new();
 
 		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), CLAMP(remaining / 100.0, 0.0, 1.0));
-		gtk_widget_add_css_class(bar, "ai-limit");
+		gtk_widget_add_css_class(bar, "aip-limit");
 		if (remaining <= 10.0)
-			gtk_widget_add_css_class(bar, "ai-limit-bad");
+			gtk_widget_add_css_class(bar, "aip-limit-bad");
 		else if (remaining <= 25.0)
-			gtk_widget_add_css_class(bar, "ai-limit-warn");
+			gtk_widget_add_css_class(bar, "aip-limit-warn");
 		gtk_box_append(GTK_BOX(row), bar);
 	}
 	if (reset != NULL)
@@ -183,7 +183,7 @@ limit_row(GtkWidget *card, const gchar *label, gdouble remaining, const gchar *r
 
 		text = gtk_label_new(line);
 		gtk_label_set_xalign(GTK_LABEL(text), 0.0f);
-		gtk_widget_add_css_class(text, "ai-row-subtitle");
+		gtk_widget_add_css_class(text, "aip-row-subtitle");
 		gtk_box_append(GTK_BOX(row), text);
 	}
 	ai_gui_card_append(card, row);
@@ -325,21 +325,21 @@ tile(GtkWidget *grid, gint column, const gchar *label, const gchar *value, const
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2), *text;
 
 	gtk_widget_add_css_class(box, "card");
-	gtk_widget_add_css_class(box, "ai-tile");
+	gtk_widget_add_css_class(box, "aip-tile");
 	text = gtk_label_new(label);
 	gtk_label_set_xalign(GTK_LABEL(text), 0.0f);
 	gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(text, "ai-row-subtitle");
+	gtk_widget_add_css_class(text, "aip-row-subtitle");
 	gtk_box_append(GTK_BOX(box), text);
 	text = gtk_label_new(value);
 	gtk_label_set_xalign(GTK_LABEL(text), 0.0f);
 	gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(text, "ai-big");
+	gtk_widget_add_css_class(text, "aip-big");
 	gtk_box_append(GTK_BOX(box), text);
 	text = gtk_label_new(note);
 	gtk_label_set_xalign(GTK_LABEL(text), 0.0f);
 	gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(text, "ai-row-subtitle");
+	gtk_widget_add_css_class(text, "aip-row-subtitle");
 	gtk_box_append(GTK_BOX(box), text);
 	gtk_widget_set_hexpand(box, TRUE);
 	gtk_grid_attach(GTK_GRID(grid), box, column, 0, 1, 1);
@@ -394,7 +394,7 @@ table_card(GtkWidget *page, const gchar *title, GList *sums, AiUsageGroup group)
 	GList *l;
 
 	gtk_widget_add_css_class(card, "card");
-	gtk_widget_add_css_class(card, "ai-card");
+	gtk_widget_add_css_class(card, "aip-card");
 	gtk_widget_set_margin_top(card, 6);
 	for (l = sums; l != NULL; l = l->next)
 	{
@@ -411,7 +411,7 @@ table_card(GtkWidget *page, const gchar *title, GList *sums, AiUsageGroup group)
 		}
 	}
 	gtk_expander_set_child(GTK_EXPANDER(expander), card);
-	gtk_widget_add_css_class(expander, "ai-table");
+	gtk_widget_add_css_class(expander, "aip-table");
 	gtk_box_append(GTK_BOX(page), expander);
 }
 

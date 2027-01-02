@@ -451,8 +451,8 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 	gtk_text_view_set_right_margin(GTK_TEXT_VIEW(view), 12);
 	gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view), 8);
 	gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(view), 8);
-	gtk_widget_add_css_class(view, "ai-editor");
-	gtk_widget_add_css_class(view, "ai-clear");
+	gtk_widget_add_css_class(view, "aip-editor");
+	gtk_widget_add_css_class(view, "aip-clear");
 	scroll = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);

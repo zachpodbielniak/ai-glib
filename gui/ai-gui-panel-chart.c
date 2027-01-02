@@ -79,7 +79,8 @@ draw_text(GtkWidget *widget, cairo_t *cr, const gchar *text, gdouble x, gdouble 
 	pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
 	pango_layout_set_width(layout, MAX(width, 8) * PANGO_SCALE);
 	pango_layout_get_pixel_size(layout, &w, &h);
-	cairo_move_to(cr, align == LEFT ? x : align == RIGHT ? x - w : x - w / 2.0, y - h / 2.0);
+	/* Never cut by the edge: the first and the last day stand there. */
+	cairo_move_to(cr, align == LEFT ? x : align == RIGHT ? x - w : CLAMP(x - w / 2.0, 0.0, MAX(gtk_widget_get_width(widget) - w, 0)), y - h / 2.0);
 	pango_cairo_show_layout(cr, layout);
 }
 
@@ -358,12 +359,12 @@ key_entry(const gchar *name, const gchar *value, guint index, gboolean other)
 	gtk_box_append(GTK_BOX(box), dot);
 	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
 	gtk_label_set_max_width_chars(GTK_LABEL(label), 24);
-	gtk_widget_add_css_class(label, "ai-row-subtitle");
+	gtk_widget_add_css_class(label, "aip-row-subtitle");
 	gtk_box_append(GTK_BOX(box), label);
 	if (value != NULL)
 	{
 		label = gtk_label_new(value);
-		gtk_widget_add_css_class(label, "ai-row-meta");
+		gtk_widget_add_css_class(label, "aip-row-meta");
 		gtk_box_append(GTK_BOX(box), label);
 	}
 	return box;
@@ -395,7 +396,7 @@ ai_gui_chart_new(AiGuiChartData *data, gboolean rows, const gchar *title)
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(chart->area), on_draw, chart, chart_free);
 	gtk_accessible_update_property(GTK_ACCESSIBLE(chart->area), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
 	ai_gui_style_add_changed(on_restyled, chart->area);
-	gtk_widget_add_css_class(box, "ai-chart");
+	gtk_widget_add_css_class(box, "aip-chart");
 	gtk_box_append(GTK_BOX(box), chart->area);
 	if (rows)
 		return box;
@@ -410,7 +411,7 @@ ai_gui_chart_new(AiGuiChartData *data, gboolean rows, const gchar *title)
 		gtk_label_set_wrap(GTK_LABEL(chart->words), TRUE);
 		gtk_label_set_lines(GTK_LABEL(chart->words), 3);
 		gtk_label_set_ellipsize(GTK_LABEL(chart->words), PANGO_ELLIPSIZE_END);
-		gtk_widget_add_css_class(chart->words, "ai-row-subtitle");
+		gtk_widget_add_css_class(chart->words, "aip-row-subtitle");
 		g_signal_connect(motion, "motion", G_CALLBACK(on_motion), chart);
 		g_signal_connect(motion, "leave", G_CALLBACK(on_leave), chart);
 		gtk_widget_add_controller(chart->area, motion);
@@ -495,7 +496,7 @@ ai_gui_chart_new_parts(GArray *parts, gint64 whole)
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(self->area), on_draw_parts, self, parts_free);
 	gtk_widget_set_hexpand(self->area, TRUE);
 	ai_gui_style_add_changed(on_restyled, self->area);
-	gtk_widget_add_css_class(box, "ai-chart");
+	gtk_widget_add_css_class(box, "aip-chart");
 	gtk_box_append(GTK_BOX(box), self->area);
 	for (i = 0; i < parts->len; i++)
 	{

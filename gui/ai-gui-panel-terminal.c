@@ -309,7 +309,7 @@ terminal_create(AiGuiWindow *window, const gchar *argument)
 	vte_terminal_set_audible_bell(VTE_TERMINAL(self->terminal), FALSE);
 	vte_terminal_set_allow_hyperlink(VTE_TERMINAL(self->terminal), FALSE);
 	vte_terminal_set_bold_is_bright(VTE_TERMINAL(self->terminal), FALSE);
-	gtk_widget_add_css_class(self->terminal, "ai-terminal");
+	gtk_widget_add_css_class(self->terminal, "aip-terminal");
 	/* Keys go to the program, not to the window's sequences. */
 	g_object_set_data(G_OBJECT(self->terminal), "ai-gui-typing", GINT_TO_POINTER(TRUE));
 	g_signal_connect(self->terminal, "child-exited", G_CALLBACK(on_exited), self);

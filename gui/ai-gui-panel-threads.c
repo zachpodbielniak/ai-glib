@@ -233,13 +233,27 @@ on_detail(AiGuiKit *kit, AiGuiRow *row)
 {
 	AiThreadRecord *record = row->data;
 	GtkWidget *page = ai_gui_card_page(), *card = ai_gui_card_new(page, NULL);
-	g_autofree gchar *details = ai_thread_record_dup_details(record);
 	g_autoptr(AiInteraction) asked = ai_thread_record_dup_interaction(record);
 	gboolean outside = FALSE;
 	guint n = ai_thread_record_get_n_messages(record), i;
 
 	gtk_widget_add_css_class(ai_gui_card_text(card, row->title, FALSE, FALSE), "heading");
-	ai_gui_card_details(card, details);
+	{
+		static const struct { const gchar *name; const gchar *label; } facts[] = {
+			{ "provider", N_("Provider") }, { "model", N_("Model") }, { "permission", N_("Permission mode") }, { "directory", N_("Folder") },
+			{ "branch", N_("Branch") }, { "detail", N_("Why it ended") }, { "schedule-id", N_("Schedule") }
+		};
+		g_autofree gchar *status = ai_thread_record_dup_status(record);
+
+		ai_gui_card_fact(card, _("Status"), status, tone_of(ai_thread_record_get_state(record)));
+		for (i = 0; i < G_N_ELEMENTS(facts); i++)
+		{
+			g_autofree gchar *value = NULL;
+
+			g_object_get(record, facts[i].name, &value, NULL);
+			ai_gui_card_fact(card, _(facts[i].label), value, AI_GUI_TONE_NONE);
+		}
+	}
 	g_object_get(record, "external-input", &outside, NULL);
 	ai_gui_card_fact(card, _("Open in"), g_object_get_data(G_OBJECT(record), "holder"), AI_GUI_TONE_WARN);
 	if (outside)

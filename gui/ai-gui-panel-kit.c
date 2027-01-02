@@ -112,13 +112,13 @@ tone_class(AiGuiTone tone)
 {
 	switch (tone)
 	{
-		case AI_GUI_TONE_OK:   return "ai-tone-ok";
-		case AI_GUI_TONE_WARN: return "ai-tone-warn";
-		case AI_GUI_TONE_BAD:  return "ai-tone-bad";
-		case AI_GUI_TONE_WORK: return "ai-tone-work";
-		case AI_GUI_TONE_DIM:  return "ai-tone-dim";
+		case AI_GUI_TONE_OK:   return "aip-tone-ok";
+		case AI_GUI_TONE_WARN: return "aip-tone-warn";
+		case AI_GUI_TONE_BAD:  return "aip-tone-bad";
+		case AI_GUI_TONE_WORK: return "aip-tone-work";
+		case AI_GUI_TONE_DIM:  return "aip-tone-dim";
 		case AI_GUI_TONE_NONE:
-		default:               return "ai-tone-none";
+		default:               return "aip-tone-none";
 	}
 }
 
@@ -159,7 +159,8 @@ struct _AiGuiKit
 {
 	GtkWidget        parent_instance;
 	AiGuiWindow     *window;       /* weak */
-	AiGuiSession    *session;
+	AiGuiSession    *given;        /* open or not */
+	AiGuiSession    *session;      /* @given once it is open */
 	const AiGuiAct  *acts;
 	gpointer         state;
 	GDestroyNotify   state_free;
@@ -967,7 +968,7 @@ on_row_setup(GtkSignalListItemFactory *factory, GObject *object, gpointer user_d
 	GtkWidget *first = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
 
 	w->box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	gtk_widget_add_css_class(w->box, "ai-row");
+	gtk_widget_add_css_class(w->box, "aip-row");
 	w->icon = gtk_image_new();
 	gtk_widget_set_valign(w->icon, GTK_ALIGN_CENTER);
 	gtk_box_append(GTK_BOX(w->box), w->icon);
@@ -975,18 +976,18 @@ on_row_setup(GtkSignalListItemFactory *factory, GObject *object, gpointer user_d
 	gtk_widget_set_hexpand(lines, TRUE);
 	gtk_box_append(GTK_BOX(w->box), lines);
 
-	w->title = row_label("ai-row-title");
+	w->title = row_label("aip-row-title");
 	gtk_widget_set_hexpand(w->title, TRUE);
 	gtk_box_append(GTK_BOX(first), w->title);
 	w->meta = gtk_label_new(NULL);
-	gtk_widget_add_css_class(w->meta, "ai-row-meta");
+	gtk_widget_add_css_class(w->meta, "aip-row-meta");
 	gtk_box_append(GTK_BOX(first), w->meta);
 	w->first_badge = ai_gui_badge_new("", AI_GUI_TONE_NONE);
 	gtk_box_append(GTK_BOX(first), w->first_badge);
 	gtk_box_append(GTK_BOX(lines), first);
 
 	w->second = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	w->subtitle = row_label("ai-row-subtitle");
+	w->subtitle = row_label("aip-row-subtitle");
 	gtk_widget_set_hexpand(w->subtitle, TRUE);
 	gtk_box_append(GTK_BOX(w->second), w->subtitle);
 	w->second_badge = ai_gui_badge_new("", AI_GUI_TONE_NONE);
@@ -1024,9 +1025,9 @@ on_row_bind(GtkSignalListItemFactory *factory, GObject *object, gpointer user_da
 	set_tone(w->icon, row->tone);
 	gtk_widget_set_margin_start(w->box, (gint)row->depth * 16);
 	if (heading)
-		gtk_widget_add_css_class(w->box, "ai-row-heading");
+		gtk_widget_add_css_class(w->box, "aip-row-heading");
 	else
-		gtk_widget_remove_css_class(w->box, "ai-row-heading");
+		gtk_widget_remove_css_class(w->box, "aip-row-heading");
 	if (row->mono)
 		gtk_widget_add_css_class(w->title, "monospace");
 	else
@@ -1181,10 +1182,10 @@ act_button(AiGuiKit *self, const AiGuiAct *act, gboolean icon_only, const gchar 
 	{
 		gtk_button_set_label(GTK_BUTTON(button), _(act->label));
 		gtk_button_set_can_shrink(GTK_BUTTON(button), TRUE);
-		gtk_widget_add_css_class(button, "ai-act");
+		gtk_widget_add_css_class(button, "aip-act");
 	}
 	if (act->flags & AI_GUI_ACT_DANGER)
-		gtk_widget_add_css_class(button, "ai-act-danger");
+		gtk_widget_add_css_class(button, "aip-act-danger");
 	gtk_widget_set_tooltip_text(button, tip);
 	gtk_widget_set_sensitive(button, why == NULL);
 	g_object_set_data(G_OBJECT(button), "act", (gpointer)act);
@@ -1224,13 +1225,13 @@ menu_fill(GtkMenuButton *button, gpointer user_data)
 		{
 			GtkWidget *key = gtk_label_new(act->key);
 
-			gtk_widget_add_css_class(key, "ai-key");
+			gtk_widget_add_css_class(key, "aip-key");
 			gtk_box_append(GTK_BOX(line), key);
 		}
 		gtk_button_set_child(GTK_BUTTON(item), line);
-		gtk_widget_remove_css_class(item, "ai-act");
+		gtk_widget_remove_css_class(item, "aip-act");
 		gtk_widget_add_css_class(item, "flat");
-		gtk_widget_add_css_class(item, "ai-menu-item");
+		gtk_widget_add_css_class(item, "aip-menu-item");
 		gtk_box_append(GTK_BOX(box), item);
 	}
 	gtk_popover_set_child(GTK_POPOVER(popover), box);
@@ -1301,7 +1302,8 @@ ai_gui_kit_update_acts(AiGuiKit *self)
 		gtk_box_append(GTK_BOX(self->bar), space);
 		gtk_box_append(GTK_BOX(self->bar), menu_button_new(self, _("More about this row (.)")));
 	}
-	gtk_widget_set_visible(self->bar, buttons + rest > 0);
+	/* While a question or the keys are on screen it is about neither. */
+	gtk_widget_set_visible(self->bar, buttons + rest > 0 && self->question == NULL && !self->helping);
 }
 
 void
@@ -1428,6 +1430,7 @@ question_end(AiGuiKit *self, const gchar *verb)
 	kit_show(self, self->before != NULL ? self->before : "page");
 	self->before = NULL;
 	box_clear(self->sheet);
+	ai_gui_kit_update_acts(self);
 	if (answer != NULL && !g_cancellable_is_cancelled(self->life))
 		question->func(self, answer, question->data);
 	if (question->data_free != NULL && question->data != NULL)
@@ -1492,6 +1495,7 @@ help_end(AiGuiKit *self)
 	self->helping = FALSE;
 	self->before = NULL;
 	kit_show(self, page != NULL ? page : "page");
+	ai_gui_kit_update_acts(self);
 }
 
 static void
@@ -1544,6 +1548,7 @@ question_buttons(AiGuiKit *self, gboolean danger)
 	adw_wrap_box_append(ADW_WRAP_BOX(flow), yes);
 	gtk_box_append(GTK_BOX(self->sheet), flow);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->stack), "sheet");
+	gtk_widget_set_visible(self->bar, FALSE);
 	/* Never on the button that does it. */
 	gtk_widget_grab_focus(cancel);
 }
@@ -1623,7 +1628,7 @@ ai_gui_kit_write(AiGuiKit *self, const gchar *title, const gchar *hint, const gc
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_widget_add_css_class(scroll, "card");
-	gtk_widget_add_css_class(scroll, "ai-write");
+	gtk_widget_add_css_class(scroll, "aip-write");
 	gtk_widget_set_size_request(scroll, -1, 130);
 	gtk_widget_set_vexpand(scroll, TRUE);
 	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 360);
@@ -1631,13 +1636,33 @@ ai_gui_kit_write(AiGuiKit *self, const gchar *title, const gchar *hint, const gc
 	label = gtk_label_new(hint);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
-	gtk_widget_add_css_class(label, "ai-row-subtitle");
+	gtk_widget_add_css_class(label, "aip-row-subtitle");
 	gtk_box_append(GTK_BOX(self->sheet), label);
 	question_buttons(self, FALSE);
 	gtk_widget_grab_focus(view);
 }
 
 /* ---- keys ------------------------------------------------------------------- */
+
+static void
+card_key(GtkWidget *card, const gchar *key, const gchar *what)
+{
+	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	GtkWidget *left = gtk_label_new(key), *right = gtk_label_new(what);
+
+	gtk_widget_add_css_class(row, "aip-card-row");
+	gtk_label_set_xalign(GTK_LABEL(left), 0.0f);
+	gtk_label_set_width_chars(GTK_LABEL(left), 9);
+	gtk_label_set_wrap(GTK_LABEL(left), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(left), 9);
+	gtk_widget_add_css_class(left, "aip-key");
+	gtk_label_set_xalign(GTK_LABEL(right), 0.0f);
+	gtk_label_set_wrap(GTK_LABEL(right), TRUE);
+	gtk_widget_set_hexpand(right, TRUE);
+	gtk_box_append(GTK_BOX(row), left);
+	gtk_box_append(GTK_BOX(row), right);
+	gtk_box_append(GTK_BOX(card), row);
+}
 
 static void
 help_show(AiGuiKit *self)
@@ -1650,24 +1675,25 @@ help_show(AiGuiKit *self)
 	card = ai_gui_card_new(page, _("Keys of this panel"));
 	for (act = self->acts; act != NULL && act->label != NULL; act++)
 		if (act->key != NULL)
-			ai_gui_card_fact(card, act->key, _(act->label), AI_GUI_TONE_NONE);
+			card_key(card, act->key, _(act->label));
 	for (i = 0; i < self->key_help->len; i++)
 	{
 		KeyHelp *help = g_ptr_array_index(self->key_help, i);
 
-		ai_gui_card_fact(card, help->key, help->what, AI_GUI_TONE_NONE);
+		card_key(card, help->key, help->what);
 	}
 	card = ai_gui_card_new(page, _("Every panel"));
 	if (self->content == NULL)
-		ai_gui_card_fact(card, "j k  g G", _("next and previous, first and last"), AI_GUI_TONE_NONE);
+		card_key(card, "j k  g G", _("next and previous, first and last"));
 	if (g_object_get_data(G_OBJECT(self->filter), "on") != NULL)
-		ai_gui_card_fact(card, "/", _("filter; ESC empties it"), AI_GUI_TONE_NONE);
-	ai_gui_card_fact(card, ".", _("choose an action in the minibuffer"), AI_GUI_TONE_NONE);
-	ai_gui_card_fact(card, "F5", _("read again"), AI_GUI_TONE_NONE);
-	ai_gui_card_fact(card, "ESC", _("back"), AI_GUI_TONE_NONE);
+		card_key(card, "/", _("filter; ESC empties it"));
+	card_key(card, ".", _("choose an action in the minibuffer"));
+	card_key(card, "F5", _("read again"));
+	card_key(card, "ESC", _("back"));
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->help), page);
 	self->before = gtk_stack_get_visible_child_name(GTK_STACK(self->stack));
 	self->helping = TRUE;
+	gtk_widget_set_visible(self->bar, FALSE);
 	kit_show(self, "help");
 }
 
@@ -1895,13 +1921,13 @@ ai_gui_kit_set_interval(AiGuiKit *self, guint seconds)
 	tick_sync(self);
 }
 
-void
-ai_gui_kit_set_session(GtkWidget *panel, AiGuiSession *session)
+/* What the panel is about: the conversation once it is open.  A row that
+ * was never looked at has no provider and nothing to show yet. */
+static void
+session_apply(AiGuiKit *self)
 {
-	AiGuiKit *self = AI_GUI_KIT(panel);
+	AiGuiSession *session = self->given != NULL && ai_gui_session_get_open(self->given) ? self->given : NULL;
 
-	if (self->session == session)
-		return;
 	g_set_object(&self->session, session);
 	if (self->question != NULL)
 		question_end(self, NULL);   /* it was about the other one */
@@ -1915,10 +1941,34 @@ ai_gui_kit_set_session(GtkWidget *panel, AiGuiSession *session)
 	ai_gui_kit_refresh(self);
 }
 
+static void
+on_session_open(AiGuiSession *session, GParamSpec *pspec, gpointer user_data)
+{
+	AiGuiKit *self = user_data;
+
+	if ((self->session != NULL) != ai_gui_session_get_open(session))
+		session_apply(self);
+}
+
+void
+ai_gui_kit_set_session(GtkWidget *panel, AiGuiSession *session)
+{
+	AiGuiKit *self = AI_GUI_KIT(panel);
+
+	if (self->given == session)
+		return;
+	if (self->given != NULL)
+		g_signal_handlers_disconnect_by_data(self->given, self);
+	g_set_object(&self->given, session);
+	if (session != NULL)
+		g_signal_connect(session, "notify::open", G_CALLBACK(on_session_open), self);
+	session_apply(self);
+}
+
 void
 ai_gui_kit_set_go(AiGuiKit *self, const gchar *id, AiGuiGoFunc go)
 {
-	g_autofree gchar *key = g_strconcat("ai-panel-", id, NULL);
+	g_autofree gchar *key = g_strconcat("aip-panel-", id, NULL);
 	GWeakRef *ref;
 
 	self->go = go;
@@ -1937,7 +1987,7 @@ ai_gui_kit_set_go(AiGuiKit *self, const gchar *id, AiGuiGoFunc go)
 gboolean
 ai_gui_panel_go(AiGuiWindow *window, const gchar *id, const gchar *argument)
 {
-	g_autofree gchar *key = g_strconcat("ai-panel-", id, NULL);
+	g_autofree gchar *key = g_strconcat("aip-panel-", id, NULL);
 	GWeakRef *ref = g_object_get_data(G_OBJECT(window), key);
 	g_autoptr(AiGuiKit) self = ref != NULL ? g_weak_ref_get(ref) : NULL;
 
@@ -2062,7 +2112,7 @@ ai_gui_kit_pill_new(AiGuiKit *self, const gchar *hint, const gchar *verb, AiGuiA
 	g_signal_connect(pill->button, "clicked", G_CALLBACK(on_pill_send), pill);
 	gtk_box_append(GTK_BOX(box), pill->button);
 	g_signal_connect(pill->buffer, "changed", G_CALLBACK(on_pill_changed), pill);
-	gtk_widget_add_css_class(box, "ai-pill");
+	gtk_widget_add_css_class(box, "aip-pill");
 	g_object_set_data_full(G_OBJECT(box), "pill", pill, g_free);
 	return box;
 }
@@ -2092,7 +2142,7 @@ ai_gui_row_list_new(GtkSelectionModel *model)
 	g_signal_connect(factory, "setup", G_CALLBACK(on_row_setup), NULL);
 	g_signal_connect(factory, "bind", G_CALLBACK(on_row_bind), NULL);
 	list = gtk_list_view_new(model, factory);
-	gtk_widget_add_css_class(list, "ai-panel-list");
+	gtk_widget_add_css_class(list, "aip-panel-list");
 	return list;
 }
 
@@ -2253,6 +2303,9 @@ ai_gui_kit_dispose(GObject *object)
 	if (self->state_free != NULL && self->state != NULL)
 		self->state_free(self->state);
 	self->state = NULL;
+	if (self->given != NULL)
+		g_signal_handlers_disconnect_by_data(self->given, self);
+	g_clear_object(&self->given);
 	g_clear_object(&self->session);
 	g_clear_weak_pointer(&self->window);
 	G_OBJECT_CLASS(ai_gui_kit_parent_class)->dispose(object);
@@ -2345,12 +2398,12 @@ ai_gui_kit_init(AiGuiKit *self)
 	gtk_single_selection_set_can_unselect(self->selection, TRUE);
 
 	self->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_widget_add_css_class(self->root, "ai-panel");
+	gtk_widget_add_css_class(self->root, "aip-panel");
 	gtk_widget_set_parent(self->root, GTK_WIDGET(self));
 
 	self->head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-	gtk_widget_add_css_class(self->head, "ai-panel-head");
-	self->caption = row_label("ai-panel-caption");
+	gtk_widget_add_css_class(self->head, "aip-panel-head");
+	self->caption = row_label("aip-panel-caption");
 	gtk_widget_set_hexpand(self->caption, TRUE);
 	gtk_box_append(GTK_BOX(self->head), self->caption);
 	self->spinner = adw_spinner_new();
@@ -2368,11 +2421,11 @@ ai_gui_kit_init(AiGuiKit *self)
 	gtk_box_append(GTK_BOX(self->head), self->head_menu);
 	gtk_box_append(GTK_BOX(self->root), self->head);
 
-	self->strip = strip_new("ai-panel-strip", &self->strip_text, &self->strip_button, _("Try again"), G_CALLBACK(on_strip_retry), self, FALSE);
+	self->strip = strip_new("aip-panel-strip", &self->strip_text, &self->strip_button, _("Try again"), G_CALLBACK(on_strip_retry), self, FALSE);
 	gtk_box_append(GTK_BOX(self->root), self->strip);
 
 	self->filter = gtk_search_entry_new();
-	gtk_widget_add_css_class(self->filter, "ai-panel-filter");
+	gtk_widget_add_css_class(self->filter, "aip-panel-filter");
 	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->filter), _("Filter (/)"));
 	gtk_widget_set_visible(self->filter, FALSE);
 	g_signal_connect(self->filter, "search-changed", G_CALLBACK(on_filter_changed), self);
@@ -2399,7 +2452,7 @@ ai_gui_kit_init(AiGuiKit *self)
 	g_signal_connect(factory, "setup", G_CALLBACK(on_row_setup), NULL);
 	g_signal_connect(factory, "bind", G_CALLBACK(on_row_bind), NULL);
 	self->list = gtk_list_view_new(GTK_SELECTION_MODEL(g_object_ref(self->selection)), factory);
-	gtk_widget_add_css_class(self->list, "ai-panel-list");
+	gtk_widget_add_css_class(self->list, "aip-panel-list");
 	g_signal_connect(self->list, "activate", G_CALLBACK(on_activate), self);
 	g_signal_connect(self->selection, "notify::selected-item", G_CALLBACK(on_selected), self);
 	self->list_scroll = gtk_scrolled_window_new();
@@ -2421,7 +2474,7 @@ ai_gui_kit_init(AiGuiKit *self)
 	gtk_stack_add_named(GTK_STACK(self->stack), self->paned, "list");
 
 	self->sheet = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-	gtk_widget_add_css_class(self->sheet, "ai-sheet");
+	gtk_widget_add_css_class(self->sheet, "aip-sheet");
 	gtk_stack_add_named(GTK_STACK(self->stack), self->sheet, "sheet");
 	self->help = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->help), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -2430,10 +2483,10 @@ ai_gui_kit_init(AiGuiKit *self)
 	self->bottom = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_set_visible(self->bottom, FALSE);
 	gtk_box_append(GTK_BOX(self->root), self->bottom);
-	self->doing = strip_new("ai-panel-doing", &self->doing_text, NULL, _("Stop"), G_CALLBACK(on_stop_acting), self, TRUE);
+	self->doing = strip_new("aip-panel-doing", &self->doing_text, NULL, _("Stop"), G_CALLBACK(on_stop_acting), self, TRUE);
 	gtk_box_append(GTK_BOX(self->root), self->doing);
 	self->bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	gtk_widget_add_css_class(self->bar, "ai-panel-bar");
+	gtk_widget_add_css_class(self->bar, "aip-panel-bar");
 	gtk_widget_set_visible(self->bar, FALSE);
 	gtk_box_append(GTK_BOX(self->root), self->bar);
 }
@@ -2461,7 +2514,7 @@ ai_gui_badge_new(const gchar *text, AiGuiTone tone)
 {
 	GtkWidget *label = gtk_label_new(text);
 
-	gtk_widget_add_css_class(label, "ai-badge");
+	gtk_widget_add_css_class(label, "aip-badge");
 	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 	gtk_label_set_max_width_chars(GTK_LABEL(label), 18);
 	gtk_label_set_single_line_mode(GTK_LABEL(label), TRUE);
@@ -2486,7 +2539,7 @@ ai_gui_card_page(void)
 GtkWidget *
 ai_gui_card_heading(const gchar *title)
 {
-	GtkWidget *label = row_label("ai-card-title");
+	GtkWidget *label = row_label("aip-card-title");
 
 	gtk_label_set_text(GTK_LABEL(label), title);
 	return label;
@@ -2500,7 +2553,7 @@ ai_gui_card_new(GtkWidget *page, const gchar *title)
 	if (title != NULL)
 		gtk_box_append(GTK_BOX(page), ai_gui_card_heading(title));
 	gtk_widget_add_css_class(card, "card");
-	gtk_widget_add_css_class(card, "ai-card");
+	gtk_widget_add_css_class(card, "aip-card");
 	gtk_box_append(GTK_BOX(page), card);
 	return card;
 }
@@ -2521,11 +2574,11 @@ ai_gui_card_fact(GtkWidget *card, const gchar *label, const gchar *value, AiGuiT
 		return;
 	text = ai_gui_plain_line(value);
 	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-	gtk_widget_add_css_class(row, "ai-card-row");
+	gtk_widget_add_css_class(row, "aip-card-row");
 	left = gtk_label_new(label);
 	gtk_label_set_xalign(GTK_LABEL(left), 0.0f);
 	gtk_widget_set_valign(left, GTK_ALIGN_START);
-	gtk_widget_add_css_class(left, "ai-card-label");
+	gtk_widget_add_css_class(left, "aip-card-label");
 	right = gtk_label_new(text);
 	gtk_label_set_xalign(GTK_LABEL(right), 1.0f);
 	gtk_label_set_wrap(GTK_LABEL(right), TRUE);
@@ -2552,7 +2605,7 @@ ai_gui_card_text(GtkWidget *card, const gchar *text, gboolean mono, gboolean dim
 	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
 	gtk_widget_set_can_focus(label, FALSE);
-	gtk_widget_add_css_class(label, "ai-card-text");
+	gtk_widget_add_css_class(label, "aip-card-text");
 	if (mono)
 		gtk_widget_add_css_class(label, "monospace");
 	if (dim)
@@ -2591,7 +2644,7 @@ ai_gui_card_button(GtkWidget *card, const gchar *label, const gchar *icon, GCall
 {
 	GtkWidget *button = gtk_button_new();
 	GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	GtkWidget *text = row_label("ai-row-title");
+	GtkWidget *text = row_label("aip-row-title");
 
 	gtk_label_set_text(GTK_LABEL(text), label);
 	if (icon != NULL)
@@ -2599,7 +2652,7 @@ ai_gui_card_button(GtkWidget *card, const gchar *label, const gchar *icon, GCall
 	gtk_box_append(GTK_BOX(line), text);
 	gtk_button_set_child(GTK_BUTTON(button), line);
 	gtk_widget_add_css_class(button, "flat");
-	gtk_widget_add_css_class(button, "ai-card-button");
+	gtk_widget_add_css_class(button, "aip-card-button");
 	g_signal_connect(button, "clicked", clicked, data);
 	gtk_box_append(GTK_BOX(card), button);
 	return button;
@@ -2652,6 +2705,11 @@ ai_gui_kit_need_session(AiGuiKit *self)
 	if (self->session != NULL)
 		return TRUE;
 	ai_gui_kit_set_caption(self, "");
+	if (self->given != NULL)
+	{
+		ai_gui_kit_show_loading(self, _("Opening the conversation\xe2\x80\xa6"));
+		return FALSE;
+	}
 	ai_gui_kit_show_empty(self, "chat-message-new-symbolic", _("No conversation"),
 	                      _("Open or start a conversation; this panel shows what belongs to it."));
 	return FALSE;

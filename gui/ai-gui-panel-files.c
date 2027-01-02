@@ -579,7 +579,7 @@ text_view_new(Doc *doc, const gchar *text, gsize length)
 	gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view), 6);
 	gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(view), 40);
 	gtk_text_view_set_editable(GTK_TEXT_VIEW(view), !doc->document->read_only);
-	gtk_widget_add_css_class(view, "ai-editor");
+	gtk_widget_add_css_class(view, "aip-editor");
 	return view;
 }
 
@@ -670,7 +670,7 @@ doc_build(Files *self, Doc *doc)
 
 		gtk_label_set_wrap(GTK_LABEL(note), TRUE);
 		gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
-		gtk_widget_add_css_class(note, "ai-note");
+		gtk_widget_add_css_class(note, "aip-note");
 		gtk_box_append(GTK_BOX(doc->child), note);
 	}
 	if (doc->document->kind == AI_GUI_DOCUMENT_IMAGE)
@@ -694,7 +694,7 @@ doc_build(Files *self, Doc *doc)
 		gtk_box_append(GTK_BOX(doc->child), picture);
 		size = g_strdup_printf(_("%d \xc3\x97 %d"), gdk_texture_get_width(texture), gdk_texture_get_height(texture));
 		label = gtk_label_new(size);
-		gtk_widget_add_css_class(label, "ai-row-subtitle");
+		gtk_widget_add_css_class(label, "aip-row-subtitle");
 		gtk_widget_set_margin_bottom(label, 12);
 		gtk_box_append(GTK_BOX(doc->child), label);
 		return;
@@ -1398,14 +1398,14 @@ files_create(AiGuiWindow *window, const gchar *argument)
 
 	self->filter = gtk_search_entry_new();
 	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->filter), _("Find a file (/)"));
-	gtk_widget_add_css_class(self->filter, "ai-panel-filter");
+	gtk_widget_add_css_class(self->filter, "aip-panel-filter");
 	g_signal_connect(self->filter, "search-changed", G_CALLBACK(on_filter), self);
 	keys = gtk_event_controller_key_new();
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_filter_key), self);
 	gtk_widget_add_controller(self->filter, keys);
 	self->list = ai_gui_row_list_new(GTK_SELECTION_MODEL(g_object_ref(self->selection)));
-	gtk_widget_add_css_class(self->list, "ai-tree");
+	gtk_widget_add_css_class(self->list, "aip-tree");
 	gtk_list_view_set_single_click_activate(GTK_LIST_VIEW(self->list), TRUE);
 	g_signal_connect(self->list, "activate", G_CALLBACK(on_activate), self);
 	self->tree = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
