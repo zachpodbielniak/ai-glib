@@ -219,8 +219,15 @@ ai_tui_composer_key(AiTuiComposer *self, const gchar *key)
 		case 'r': self->cursor = step(self, self->cursor, 1); break;
 		case 'b': self->cursor = word(self, self->cursor, -1); break;
 		case 'f': self->cursor = word(self, self->cursor, 1); break;
-		case 'a': self->cursor = line_start(self, self->cursor); break;
-		case 'e': self->cursor = line_end(self, self->cursor); break;
+		/* To the end of the line; from there, to the end of the draft. */
+		case 'a':
+			at = line_start(self, self->cursor);
+			self->cursor = at == self->cursor ? 0 : at;
+			break;
+		case 'e':
+			at = line_end(self, self->cursor);
+			self->cursor = at == self->cursor ? (guint)self->text->len : at;
+			break;
 		case 'A': self->cursor = 0; break;
 		case 'E': self->cursor = (guint)self->text->len; break;
 		case 'k':

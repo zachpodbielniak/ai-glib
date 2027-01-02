@@ -238,21 +238,20 @@ check_options(void)
 	return -1;
 }
 
-/* The command line wins, then AI_TUI_THEME, then the setting; NO_COLOR is
- * for whoever asked for no theme. */
+/* The command line wins, then AI_TUI_THEME, then the setting.  NO_COLOR
+ * takes the colours out of any but the one the command line names. */
 static gint
 choose_theme(App *app)
 {
 	const gchar *name = opt_theme != NULL ? opt_theme : g_getenv("AI_TUI_THEME");
 
 	app->theme = ai_theme_get(0);
+	theme_off = opt_theme == NULL && g_getenv("NO_COLOR") != NULL;
 	if (name == NULL || *name == '\0')
 	{
 		name = ai_config_get_theme(app->config, "ai-tui");
 		if (name != NULL && ai_theme_find(name, NULL) != NULL)
 			app->theme = ai_theme_find(name, NULL);
-		else if (g_getenv("NO_COLOR") != NULL)
-			app->theme = ai_theme_find("monochrome", NULL);
 		return -1;
 	}
 	if (ai_theme_find(name, NULL) == NULL)
@@ -717,6 +716,7 @@ run_terminal(App *app, Begin *begin, const gchar *prompt)
 		ai_tui_input_set_erase(app->input, keys.c_cc[VERASE]);
 	term_keys_raw();
 	term_modes(TRUE);
+	term_catch_stderr();
 	graphics_init(app);
 
 	app->running = TRUE;
@@ -799,6 +799,7 @@ run_terminal(App *app, Begin *begin, const gchar *prompt)
 		fputs(AI_TUI_KITTY_HIDE_ALL, stdout);
 	term_modes(FALSE);
 	endwin();
+	term_release_stderr();
 	g_main_loop_unref(app->loop);
 	app->loop = NULL;
 	return 0;

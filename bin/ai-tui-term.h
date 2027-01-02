@@ -70,6 +70,54 @@ term_keys_raw(void)
 	tcsetattr(STDIN_FILENO, TCSANOW, &keys);
 }
 
+/*
+ * A warning on stderr would be written across the screen, and scroll it
+ * away from what ncurses believes is there.  While the screen is up stderr
+ * is a file; what it caught is printed when the terminal is back.
+ */
+static gint term_stderr = -1;
+static gint term_caught = -1;
+
+static void
+term_catch_stderr(void)
+{
+	gchar path[] = "/tmp/ai-tui-stderr-XXXXXX";
+
+	if (!isatty(STDERR_FILENO))
+		return;
+	term_caught = g_mkstemp(path);
+	if (term_caught < 0)
+		return;
+	g_unlink(path);
+	fflush(stderr);
+	term_stderr = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+	dup2(term_caught, STDERR_FILENO);
+}
+
+static void
+term_release_stderr(void)
+{
+	gchar bytes[4096];
+	gssize n;
+	gsize total = 0;
+
+	if (term_stderr < 0)
+		return;
+	fflush(stderr);
+	dup2(term_stderr, STDERR_FILENO);
+	close(term_stderr);
+	term_stderr = -1;
+	lseek(term_caught, 0, SEEK_SET);
+	while (total < 65536 && (n = read(term_caught, bytes, sizeof bytes)) > 0)
+	{
+		if (write(STDERR_FILENO, bytes, (gsize)n) < 0)
+			break;
+		total += (gsize)n;
+	}
+	close(term_caught);
+	term_caught = -1;
+}
+
 static void
 term_leave(App *app)
 {
@@ -78,6 +126,7 @@ term_leave(App *app)
 	term_modes(FALSE);
 	curs_set(1);
 	endwin();
+	term_release_stderr();
 }
 
 static void
@@ -93,6 +142,7 @@ term_sync_size(void)
 static void
 term_return(App *app)
 {
+	term_catch_stderr();
 	reset_prog_mode();
 	term_keys_raw();
 	term_modes(TRUE);
@@ -176,7 +226,7 @@ init_colours(App *app)
 	gboolean native;
 	gint i;
 
-	theme_colour = has_colors() && !ai_theme_is_monochrome(theme);
+	theme_colour = !theme_off && has_colors() && !ai_theme_is_monochrome(theme);
 	theme_has_surface = FALSE;
 	if (!theme_colour)
 		return;

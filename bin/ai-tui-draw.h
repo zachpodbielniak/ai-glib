@@ -1214,8 +1214,14 @@ app_redraw(App *app)
 	curs_set(cursor_y >= 0 ? 1 : 0);
 	if (cursor_y >= 0)
 		move(cursor_y, cursor_x);
+	/* A frame at once, where the terminal can: 2026 is "hold what I write
+	 * until I say so", and nothing to one that does not know it. */
+	fputs("\033[?2026h", stdout);
+	fflush(stdout);
 	refresh();
 	graphics_end(app);
+	fputs("\033[?2026l", stdout);
+	fflush(stdout);
 	sync_spinner(app);
 }
 

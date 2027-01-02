@@ -498,6 +498,7 @@ apply_theme(App *app, const AiTheme *theme)
 	if (theme == NULL || app->theme == theme)
 		return;
 	app->theme = theme;
+	theme_off = FALSE;
 	init_colours(app);
 	clearok(curscr, TRUE);
 	/* A span's colour is looked up as it is drawn; nothing else is old. */

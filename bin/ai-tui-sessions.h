@@ -1384,7 +1384,7 @@ session_reset(Session *s)
 
 	s->thread_blocks = s->thread_messages = 0;
 	ai_thread_truncate(s->thread, 0, 0);
-	ai_thread_set_title(s->thread, NULL, AI_THREAD_TITLE_NONE);
+	ai_thread_set_title(s->thread, NULL, AI_THREAD_TITLE_PROMPT);
 	g_object_set(s->work, "title", "", NULL);
 	g_set_object(&s->conversation, fresh);
 	session_connect(s);

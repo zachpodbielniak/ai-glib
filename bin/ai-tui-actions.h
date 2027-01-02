@@ -869,7 +869,7 @@ on_new_title(const gchar *value, const AiCandidate *candidate, gpointer user_dat
 	if (value == NULL)
 		return;
 	ai_thread_set_title(app->s->thread, *value != '\0' ? value : NULL,
-		*value != '\0' ? AI_THREAD_TITLE_PERSON : AI_THREAD_TITLE_NONE);
+		*value != '\0' ? AI_THREAD_TITLE_PERSON : AI_THREAD_TITLE_PROMPT);
 	g_object_set(app->s->work, "title", value, NULL);
 	session_save(app->s);
 	work_publish(app->s);

@@ -10,6 +10,7 @@
 #include "core/ai-theme.h"
 
 static gboolean theme_colour;
+static gboolean theme_off;             /* NO_COLOR, until somebody chooses a theme */
 static gboolean theme_has_surface;     /* enough pairs for text on panels */
 
 #define PAIR_SURFACE (AI_STYLE_N_TAGS + 1)
