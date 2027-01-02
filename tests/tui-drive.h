@@ -181,7 +181,7 @@ drive_begin(void)
 		"for ((i = 0; i < 1500; i++)); do [[ -f $s.hold ]] || break; sleep 0.02; done\n"
 		"cat \"$s.reply\"\n", drive_stub);
 	drive_write(drive_stub, script, 0700);
-	drive_says("ok");
+	drive_says("very well");
 	g_setenv("GROK_PATH", drive_stub, TRUE);
 	g_setenv("GIT_CONFIG_GLOBAL", "/dev/null", TRUE);
 	g_setenv("GIT_CONFIG_NOSYSTEM", "1", TRUE);
@@ -223,6 +223,14 @@ drive_wait_(const gchar *name, const gchar *text, gboolean there, gint line)
 	} while (g_get_monotonic_time() < deadline);
 	g_test_message("line %d: %s \"%s\" on %s:\n%s", line, there ? "missing" : "still there", text, name,
 		screen != NULL ? screen : "(no screen)");
+	{
+		g_autofree gchar *errors = g_strdup_printf("%s.%s.err", drive_stub, name);
+		g_autofree gchar *said = NULL;
+
+		g_file_get_contents(errors, &said, NULL, NULL);
+		if (said != NULL && *said != '\0')
+			g_test_message("stderr: %s", said);
+	}
 	return FALSE;
 }
 
@@ -255,10 +263,12 @@ drive_start_sized(const gchar *name, guint columns, guint rows, const gchar *arg
 	g_autofree gchar *x = g_strdup_printf("%u", columns);
 	g_autofree gchar *y = g_strdup_printf("%u", rows);
 	g_autofree gchar *errors = g_strdup_printf("%s.%s.err", drive_stub, name);
-	g_autofree gchar *command = g_strdup_printf("env TERM=${DRIVE_TERM:-xterm-256color} LC_ALL=C.UTF-8 EDITOR=true '%s' -p grok-build --no-setup "
+	g_autofree gchar *command = g_strdup_printf("env TERM=${DRIVE_TERM:-xterm-256color} LC_ALL=C.UTF-8 EDITOR=${VISUAL:-true} '%s' -p grok-build --no-setup "
 		"--no-animation %s 2>'%s'; echo \"LEFT $?\"; exec sleep 600", drive_binary, arguments != NULL ? arguments : "", errors);
 
 	g_free(drive_tmux("new-session", "-d", "-s", name, "-x", x, "-y", y, "-c", drive_dir, "bash", "--norc", "-c", command, NULL));
+	/* So that what ai-tui copies can be read back. */
+	g_free(drive_tmux("set-option", "-s", "set-clipboard", "on", NULL));
 	if (!drive_wait_(name, "╭", TRUE, __LINE__))
 	{
 		g_autofree gchar *said = drive_read(errors);

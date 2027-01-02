@@ -195,7 +195,7 @@ on_index_updated(GObject *source, GAsyncResult *result, gpointer user_data)
 }
 
 static void
-on_minibuffer_input(AiMinibuffer *minibuffer, gpointer user_data)
+on_minibuffer_input(AiMinibuffer *minibuffer, const gchar *text, gpointer user_data)
 {
 	App *app = user_data;
 

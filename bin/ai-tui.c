@@ -660,6 +660,8 @@ app_clear(App *app)
 	g_clear_pointer(&app->input, ai_tui_input_free);
 	preview_clear(app);
 	g_clear_pointer(&app->voice, g_free);
+	g_clear_pointer(&app->pages, g_ptr_array_unref);
+	g_free(app->config_path);
 	g_free(app->search);
 	g_free(app->dropped);
 	g_free(app->feedback);

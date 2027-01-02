@@ -68,7 +68,7 @@ test_emacs(void)
 	drive_gone("a", "C-c-");
 	drive_type("a", "sent by C-c C-c");
 	drive_keys("a", "C-c C-c");
-	drive_see("a", "ok");
+	drive_see("a", "very well");
 	drive_keys("a", "M-x");
 	drive_see("a", "M-x");
 	drive_type("a", "tog panel");
@@ -91,7 +91,7 @@ test_doom(void)
 	drive_begin();
 	start_profile("doom", NULL);
 	drive_send("a", "first");
-	drive_see("a", "ok");
+	drive_see("a", "very well");
 	drive_type("a", "j is a letter here");
 	drive_see("a", "j is a letter here");
 	drive_keys("a", "M-Space");
@@ -133,7 +133,7 @@ test_vim(void)
 	start_profile("vim", NULL);
 	check_stop("C-c", "^C to stop");
 	drive_send("a", "first");
-	drive_see("a", "ok");
+	drive_see("a", "very well");
 	drive_keys("a", "Escape");
 	drive_see("a", "NORMAL");
 	drive_keys("a", "g g");

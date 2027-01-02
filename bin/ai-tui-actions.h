@@ -739,8 +739,37 @@ ACTION(act_retry)
 		app_message(app, "There is nothing to send again");
 		return;
 	}
-	app->s->selected = -1;
-	session_send_text(app->s, ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)), FALSE);
+	{
+		Session *s = app->s;
+		AiTranscript *transcript = ai_conversation_get_transcript(s->conversation);
+		g_autofree gchar *text = g_strdup(ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)));
+		gint turn = shown_transcript(app) == transcript ? ai_conversation_find_turn(s->conversation, block) : -1;
+		guint keep = session_thread_position(s, (guint)index), i;
+		GList *blocks = NULL;
+		gboolean last = TRUE;
+
+		for (i = (guint)index + 1; i < ai_transcript_get_n_blocks(transcript); i++)
+			last = last && ai_view_block_get_kind(ai_transcript_get_block(transcript, i)) != AI_VIEW_BLOCK_TURN;
+		/* What came with it goes with it again. */
+		if (turn >= 0)
+		{
+			AiMessage *message = NULL;
+			GList *l;
+
+			if (ai_conversation_get_turn(s->conversation, (guint)turn, NULL, &message) && message != NULL)
+				for (l = ai_message_get_content_blocks(message); l != NULL; l = l->next)
+					if (!AI_IS_TEXT_CONTENT(l->data))
+						blocks = g_list_append(blocks, g_object_ref(l->data));
+		}
+		/* The last one in place of its answer.  An earlier one is asked
+		 * again at the end: what followed it is not thrown away unasked,
+		 * which is what edit-from-here is for. */
+		if (turn >= 0 && last && ai_conversation_rewind_to_turn(s->conversation, (guint)turn, NULL, NULL, NULL))
+			session_rewrite_thread(s, keep);
+		s->selected = -1;
+		s->follow = TRUE;
+		session_begin(s, text, blocks, FALSE);
+	}
 }
 
 ACTION(act_fork)

@@ -83,11 +83,11 @@ test_lifecycle(void)
 	drive_begin();
 	drive_start("a", NULL);
 	drive_send("a", "one");
-	drive_see("a", "ok");
+	drive_see("a", "very well");
 	drive_keys("a", "C-x n");
 	drive_see("a", "MAKE SOMETHING");
 	drive_send("a", "two");
-	drive_see("a", "ok");
+	drive_see("a", "very well");
 	drive_run("a", "rename-session");
 	drive_see("a", "Title:");
 	drive_keys("a", "C-u");
