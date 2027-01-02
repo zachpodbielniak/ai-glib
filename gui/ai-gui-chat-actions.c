@@ -894,7 +894,7 @@ sign_in_ask(AiGuiWindow *window, AiAcpClient *client, guint which)
 		/* ours, for finding what an agent started: no part of a sign-in */
 		for (from = 0; job->env[from] != NULL; from++)
 		{
-			if (g_str_has_prefix(job->env[from], "AI_GLIB_"))
+			if (g_str_has_prefix(job->env[from], "AI_GLIB_SESSION="))
 				g_free(job->env[from]);
 			else
 				job->env[to++] = job->env[from];
