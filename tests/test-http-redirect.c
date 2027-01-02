@@ -102,12 +102,18 @@ check_redirect (const RedirectProvider *provider, gboolean same_origin, gboolean
     }
     else if (same_origin)
     {
-        /* Nothing to leak: a same-origin hop is still followed. */
-        g_assert_no_error (chat.error);
-        g_assert_nonnull (chat.response);
-        g_assert_cmpuint (tserver_hits (target), ==, 2);
-        auth = tserver_dup_header (target, provider->header);
-        g_assert_cmpstr (auth, ==, provider->credential);
+        /*
+         * Chat providers do not follow a redirect, key or not.  libsoup
+         * before 3.8 reads a redirect body it is about to follow, and no
+         * provider API is reached by hopping.  The error names the status
+         * and not the query string.
+         */
+        g_assert_null (chat.response);
+        g_assert_error (chat.error, AI_ERROR, AI_ERROR_NETWORK_ERROR);
+        g_assert_nonnull (strstr (chat.error->message, "HTTP"));
+        g_assert_null (strstr (chat.error->message, "?"));
+        g_assert_cmpuint (tserver_hits (origin), ==, 1);
+        g_assert_cmpuint (tserver_hits (target), ==, 1);
     }
     else
     {

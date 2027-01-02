@@ -17,6 +17,7 @@
 #include "providers/ai-openai-shared.h"
 #include "core/ai-error.h"
 #include "core/ai-http-error.h"
+#include "core/ai-http-body-private.h"
 #include "core/ai-event.h"
 #include "core/ai-event-source.h"
 #include "model/ai-text-content.h"
@@ -535,8 +536,7 @@ on_ollama_chat_response(
 
     (void)source;
 
-    response_bytes = soup_session_send_and_read_finish(
-        ai_client_get_soup_session(AI_CLIENT(data->client)), result, &error);
+    response_bytes = ai_http_read_bounded_finish(result, &error);
 
     if (response_bytes == NULL)
     {
@@ -661,10 +661,10 @@ ai_ollama_client_chat_async(
     data->task = task;
     data->msg = g_object_ref(msg);
 
-    soup_session_send_and_read_async(
+    ai_http_read_bounded_async(
         ai_client_get_soup_session(AI_CLIENT(self)),
         msg,
-        G_PRIORITY_DEFAULT,
+        ai_client_get_max_response_bytes(AI_CLIENT(self)),
         cancellable,
         on_ollama_chat_response,
         data);
@@ -715,8 +715,7 @@ on_ollama_list_models_response(
 
     (void)source;
 
-    response_bytes = soup_session_send_and_read_finish(
-        ai_client_get_soup_session(AI_CLIENT(data->client)), result, &error);
+    response_bytes = ai_http_read_bounded_finish(result, &error);
 
     if (response_bytes == NULL)
     {
@@ -814,10 +813,10 @@ ai_ollama_client_list_models_async(
     data->task = task;
     data->msg = g_object_ref(msg);
 
-    soup_session_send_and_read_async(
+    ai_http_read_bounded_async(
         ai_client_get_soup_session(AI_CLIENT(self)),
         msg,
-        G_PRIORITY_DEFAULT,
+        ai_client_get_max_response_bytes(AI_CLIENT(self)),
         cancellable,
         on_ollama_list_models_response,
         data);
@@ -1174,6 +1173,15 @@ on_ollama_line_read(
             return;
         }
         ollama_process_stream_chunk(data, line);
+        if (!ai_http_collected_ok(AI_CLIENT(data->client),
+                                  data->current_text != NULL
+                                  ? data->current_text->len : 0,
+                                  &error))
+        {
+            g_task_return_error(data->task, g_steal_pointer(&error));
+            ollama_stream_data_free(data);
+            return;
+        }
     }
 
     ollama_read_next_line(data);
@@ -1221,7 +1229,15 @@ on_ollama_stream_ready(
         return;
     }
 
-    data->data_stream = g_data_input_stream_new(data->input_stream);
+    {
+        GInputStream *limited;
+
+        limited = ai_http_limit_stream_new(
+            data->input_stream,
+            ai_client_get_max_response_bytes(AI_CLIENT(data->client)));
+        data->data_stream = g_data_input_stream_new(limited);
+        g_object_unref(limited);
+    }
     g_data_input_stream_set_newline_type(data->data_stream, G_DATA_STREAM_NEWLINE_TYPE_ANY);
 
     ollama_read_next_line(data);
@@ -1365,6 +1381,7 @@ ai_ollama_client_chat_stream_async(
     data->cancellable = cancellable != NULL ? g_object_ref(cancellable) : NULL;
     data->stream_started = FALSE;
 
+    ai_http_message_hold(msg);
     soup_session_send_async(
         ai_client_get_soup_session(AI_CLIENT(self)),
         msg,

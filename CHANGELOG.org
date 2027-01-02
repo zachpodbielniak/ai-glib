@@ -4,6 +4,11 @@ All notable changes to ai-glib. The format follows [[https://keepachangelog.com/
 and the project uses [[https://semver.org/][semantic versioning]]. Until 1.0.0, a minor
 release may change the API.
 
+* Unreleased
+
+** Added
+- =AiClient:max-response-bytes= (default 64 MiB, 0 for no cap) bounds one chat-provider HTTP body after decompression.  Past the cap the call fails with =AI_ERROR_RESPONSE_TOO_LARGE=.  Streaming counts the body, each line or event, and the collected text the same way.  Chat requests are not redirected, and a 401 is not read by libsoup's auth manager, so an oversized redirect or challenge body is not buffered.  Since 0.32.0; this tree's version number is unchanged.
+
 * 0.31.5 - 2026-12-31
 
 ** Fixed

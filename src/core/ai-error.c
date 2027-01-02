@@ -70,6 +70,7 @@ ai_error_get_type(void)
             { AI_ERROR_UNKNOWN, "AI_ERROR_UNKNOWN", "unknown" },
             { AI_ERROR_SESSION_LIMIT, "AI_ERROR_SESSION_LIMIT", "session-limit" },
             { AI_ERROR_SESSION_NOT_FOUND, "AI_ERROR_SESSION_NOT_FOUND", "session-not-found" },
+            { AI_ERROR_RESPONSE_TOO_LARGE, "AI_ERROR_RESPONSE_TOO_LARGE", "response-too-large" },
             { 0, NULL, NULL }
         };
 

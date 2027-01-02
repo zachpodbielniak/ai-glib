@@ -90,6 +90,15 @@ ai_client_set_max_tokens(
     gint      max_tokens
 );
 
+guint64
+ai_client_get_max_response_bytes(AiClient *self);
+
+void
+ai_client_set_max_response_bytes(
+    AiClient *self,
+    guint64   max_response_bytes
+);
+
 gdouble
 ai_client_get_temperature(AiClient *self);
 

@@ -60,6 +60,8 @@ G_BEGIN_DECLS
  *   with the same session id will be refused; clear the id
  *   (ai_cli_client_set_session_id()) and run again to start a new one.
  *   Since 0.27.0
+ * @AI_ERROR_RESPONSE_TOO_LARGE: One HTTP response, counted after
+ *   decompression, exceeded #AiClient:max-response-bytes.  Since 0.32.0
  *
  * Error codes for ai-glib operations.
  */
@@ -94,7 +96,9 @@ typedef enum
      * a GEnum whose nicks appear in logs and configuration.
      */
     AI_ERROR_SESSION_LIMIT,
-    AI_ERROR_SESSION_NOT_FOUND
+    AI_ERROR_SESSION_NOT_FOUND,
+    /* Appended: these values are a registered GEnum.  Do not insert. */
+    AI_ERROR_RESPONSE_TOO_LARGE
 } AiError;
 
 GQuark
