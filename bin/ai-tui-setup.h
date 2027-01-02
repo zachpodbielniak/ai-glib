@@ -74,6 +74,30 @@ on_setup_saved(GObject *source, GAsyncResult *result, gpointer user_data)
 	setup_free(setup);
 }
 
+/* Whoever left the questions is not asked again at the next start. */
+static gchar *
+setup_dup_mark(void)
+{
+	return g_build_filename(g_get_user_state_dir(), "ai-glib", "ai-tui-setup-seen", NULL);
+}
+
+static void
+on_setup_marked(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	g_file_replace_contents_finish(G_FILE(source), result, NULL, NULL);
+	((App *)user_data)->busy_work--;
+}
+
+static void
+setup_mark_seen(App *app)
+{
+	g_autofree gchar *path = setup_dup_mark();
+	g_autoptr(GFile) file = g_file_new_for_path(path);
+
+	app->busy_work++;
+	g_file_replace_contents_async(file, "", 0, NULL, FALSE, G_FILE_CREATE_NONE, NULL, on_setup_marked, app);
+}
+
 static void
 on_setup_answer(const gchar *value, const AiCandidate *candidate, gpointer user_data)
 {
@@ -84,6 +108,7 @@ on_setup_answer(const gchar *value, const AiCandidate *candidate, gpointer user_
 
 	if (value == NULL)
 	{
+		setup_mark_seen(app);
 		app_message(app, "Setup left; M-x setup comes back to it");
 		setup_free(setup);
 		return;

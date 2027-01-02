@@ -389,6 +389,9 @@ draw_rendered(gint y, gint x, gint width, AiRenderedText *rendered, guint start,
 		/* A control in somebody's output is data, never a movement. */
 		else if (g_unichar_iscntrl(ch))
 			mvaddch(y, x + column, ' ');
+		/* Nor one that turns the line around it: seen, not obeyed. */
+		else if (ai_tui_char_is_unsafe(ch))
+			mvaddstr(y, x + column, "�");
 		else
 		{
 			memcpy(cell, p, (gsize)(next - p));

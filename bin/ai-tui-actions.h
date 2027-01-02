@@ -958,6 +958,9 @@ on_new_title(const gchar *value, const AiCandidate *candidate, gpointer user_dat
 	app_list_changed(app);
 }
 
+static void setup_begin(App *app);
+
+ACTION(act_setup) { setup_begin(user_data); }
 ACTION(act_take_over) { session_take_over(((App *)user_data)->s, NULL); }
 
 ACTION(act_rename)
@@ -2356,6 +2359,8 @@ actions_init(App *app)
 		act_undo_session, app, NULL);
 	ai_actions_register(app->actions, "undo-compaction", "Bring the compacted history back", "Context",
 		act_undo_compaction, app, NULL);
+	ai_actions_register(app->actions, "setup", "Answer the first questions again: provider, model, access, keys, theme", "Window",
+		act_setup, app, NULL);
 	ai_actions_register(app->actions, "take-over-session", "Stop the background process of this session and go on here", "Sessions",
 		act_take_over, app, NULL);
 	for (page = ai_tui_page_list(); *page != NULL; page++)

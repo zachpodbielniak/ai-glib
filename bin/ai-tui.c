@@ -706,7 +706,6 @@ app_init(App *app)
 static gint
 run_terminal(App *app, Begin *begin, const gchar *prompt)
 {
-	GObject *provider = ai_conversation_get_provider(app->s->conversation);
 	AiThemeRegistry *themes = ai_theme_registry_get_default();
 	struct termios keys;
 	gboolean first_run = FALSE;
@@ -784,13 +783,15 @@ run_terminal(App *app, Begin *begin, const gchar *prompt)
 		g_idle_add(on_startup_send, app);
 	else if (begin->thread == NULL && !opt_no_setup && opt_provider == NULL && g_getenv("AI_PROVIDER") == NULL)
 	{
-		g_autofree gchar *saved = ai_config_dup_app_provider_name(app->config, "ai-tui");
+		/* No file of anybody's: an image that ships one has chosen. */
+		g_autofree gchar *seen = setup_dup_mark();
 
-		first_run = saved == NULL && !g_file_test(app->config_path, G_FILE_TEST_EXISTS);
+		first_run = !g_file_test(app->config_path, G_FILE_TEST_EXISTS) && !g_file_test(seen, G_FILE_TEST_EXISTS) &&
+			!g_file_test(AI_CONFIG_ADMIN_DIR "/" AI_CONFIG_FILENAME, G_FILE_TEST_EXISTS) &&
+			!g_file_test(AI_CONFIG_SYSTEM_DIR "/" AI_CONFIG_FILENAME, G_FILE_TEST_EXISTS);
 	}
 	if (first_run)
 		setup_begin(app);
-	(void)provider;
 	tui_update_start(app);
 	g_main_loop_run(app->loop);
 

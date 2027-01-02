@@ -18,6 +18,10 @@
 G_BEGIN_DECLS
 
 /* Columns of one character: 0, 1 or 2. */
+/* A control, or a mark that turns the text around it. */
+gboolean
+ai_tui_char_is_unsafe(gunichar ch);
+
 gint
 ai_tui_char_columns(gunichar ch);
 

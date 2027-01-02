@@ -352,6 +352,33 @@ test_large_paste(void)
 	fixture_clear(&f);
 }
 
+/* A suggested prompt is taken by Right or Tab and by nothing else, and is
+ * never sent by that. */
+static void
+test_suggestion(void)
+{
+	static const gchar * const TAKE[] = { "\033[C", "\t" };
+	g_autoptr(AiMockProvider) mock = ai_mock_provider_new();
+	Fixture f;
+	guint i;
+
+	fixture_init(&f, G_OBJECT(mock));
+	for (i = 0; i < G_N_ELEMENTS(TAKE); i++)
+	{
+		f.s->draft.suggestion = g_strdup("run the tests");
+		press(&f, "\r");
+		g_assert_cmpuint(f.s->draft.text->len, ==, 0);
+		g_assert_false(app_is_busy(f.s));
+		press(&f, TAKE[i]);
+		g_assert_cmpstr(f.s->draft.text->str, ==, "run the tests");
+		g_assert_null(f.s->draft.suggestion);
+		g_assert_false(app_is_busy(f.s));
+		ai_tui_composer_set(&f.s->draft, NULL);
+	}
+	g_assert_null(ai_conversation_get_messages(f.s->conversation));
+	fixture_clear(&f);
+}
+
 /* Two idle interrupts leave, each encoding of Ctrl+C being one. */
 static void
 test_idle_double_interrupt_quits(gconstpointer data)
@@ -695,6 +722,7 @@ main(int argc, char **argv)
 	g_test_add_data_func("/tui-images/draft-keeps-attachments", GINT_TO_POINTER(0), test_draft_keeps_attachments);
 	g_test_add_data_func("/tui-images/queued-command", GINT_TO_POINTER(1), test_draft_keeps_attachments);
 	g_test_add_func("/tui-images/large-paste", test_large_paste);
+	g_test_add_func("/tui-images/suggestion", test_suggestion);
 	g_test_add_func("/tui-images/codex-files", test_codex_files);
 	g_test_add_data_func("/tui-images/claude-event", GINT_TO_POINTER(1), test_cli_event);
 	g_test_add_data_func("/tui-images/agy-event", GINT_TO_POINTER(2), test_cli_event);

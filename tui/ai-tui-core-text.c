@@ -11,25 +11,27 @@
 
 #include <string.h>
 
-gint
-ai_tui_char_columns(gunichar ch)
-{
-	if (g_unichar_iszerowidth(ch))
-		return 0;
-	return g_unichar_iswide(ch) ? 2 : 1;
-}
-
 /*
  * Bidirectional overrides and isolates are format characters, not controls:
  * they let a name read as something it is not ("gpj.exe" shown backwards),
  * so they go with the controls.
  */
-static gboolean
-is_unsafe(gunichar ch)
+gboolean
+ai_tui_char_is_unsafe(gunichar ch)
 {
 	return g_unichar_iscntrl(ch) ||
 		(ch >= 0x202a && ch <= 0x202e) || (ch >= 0x2066 && ch <= 0x2069) ||
 		ch == 0x2028 || ch == 0x2029;
+}
+
+gint
+ai_tui_char_columns(gunichar ch)
+{
+	if (ai_tui_char_is_unsafe(ch))
+		return 1;
+	if (g_unichar_iszerowidth(ch))
+		return 0;
+	return g_unichar_iswide(ch) ? 2 : 1;
 }
 
 static gchar *
@@ -45,7 +47,7 @@ clean(const gchar *text, gboolean keep_lines)
 
 		if (keep_lines && (ch == '\n' || ch == '\t'))
 			g_string_append_c(out, (gchar)ch);
-		else if (!is_unsafe(ch))
+		else if (!ai_tui_char_is_unsafe(ch))
 			g_string_append_len(out, p, g_utf8_next_char(p) - p);
 		else if (!keep_lines)
 			g_string_append_c(out, ' ');
