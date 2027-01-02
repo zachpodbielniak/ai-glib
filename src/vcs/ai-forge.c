@@ -2241,7 +2241,7 @@ read_issue(const Place *place, JsonObject *object)
  * @cancellable: (nullable): cancellation
  * @error: return location for an error
  *
- * The issues kept beside the code. For Jira, Linear and Bitbucket see
+ * The issues kept beside the code. For Jira and Linear see
  * #AiIssueTracker. Blocks.
  *
  * Returns: (transfer full) (element-type AiIssue) (nullable): the newest

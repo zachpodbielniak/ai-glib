@@ -175,8 +175,6 @@ issues_start(gpointer page, const gchar *argument)
 		add_source(self, "Jira", ai_jira_tracker_new(NULL, NULL, NULL));
 	if (is_set("LINEAR_API_KEY"))
 		add_source(self, "Linear", ai_linear_tracker_new(NULL, NULL));
-	if (is_set("BITBUCKET_REPOSITORY"))
-		add_source(self, "Bitbucket", ai_bitbucket_tracker_new(NULL, NULL, NULL, NULL));
 }
 
 static void
@@ -339,7 +337,7 @@ issues_build(gpointer page)
 	for (i = 0; i < self->sources->len; i++)
 		build_source(self, i);
 	if (self->sources->len == 1)
-		ai_tui_note(self, AI_STYLE_DIM, "JIRA_URL, LINEAR_API_KEY or BITBUCKET_REPOSITORY in the environment bring a tracker in.");
+		ai_tui_note(self, AI_STYLE_DIM, "JIRA_URL or LINEAR_API_KEY in the environment bring a tracker in.");
 }
 
 /* ---- acting ---------------------------------------------------------------------------- */

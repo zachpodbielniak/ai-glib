@@ -690,6 +690,8 @@ diff_build(gpointer page)
 	if (self->context != 3)
 		g_string_append_printf(settings, ", %u lines around", self->context);
 	ai_tui_note(self, AI_STYLE_DIM, "%s  (%s)", summary, settings->str);
+	if (self->request != NULL)
+		ai_tui_note(self, AI_STYLE_DIM, "At commit %.10s", ai_forge_request_get_head_commit(self->request));
 	if (ai_diff_get_is_truncated(self->diff))
 		ai_tui_note(self, AI_STYLE_STATUS, "There is more than is shown.");
 	if (self->mark != NULL)
@@ -972,13 +974,35 @@ do_send(gpointer page)
 
 /* ---- a review on the forge --------------------------------------------------------- */
 
+gboolean
+ai_tui_post_review(
+	const gchar         *directory,
+	AiForgeRequest      *shown,
+	AiForgeReviewEvent   event,
+	AiReview            *review,
+	GCancellable        *cancellable,
+	GError             **error
+){
+	g_autoptr(AiForge) forge = ai_forge_new(directory);
+	g_autoptr(AiForgeRequest) now = ai_forge_get_request(forge, ai_forge_request_get_number(shown), cancellable, error);
+
+	if (now == NULL)
+		return FALSE;
+	if (g_strcmp0(ai_forge_request_get_head_commit(now), ai_forge_request_get_head_commit(shown)) != 0)
+	{
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
+		            "New commits arrived: it is at %.10s now and you looked at %.10s. Nothing was posted; read it again with g.",
+		            ai_forge_request_get_head_commit(now), ai_forge_request_get_head_commit(shown));
+		return FALSE;
+	}
+	return ai_forge_review(forge, ai_forge_request_get_number(shown), event, review, cancellable, error);
+}
+
 static gpointer
 post_review(AiTuiJob *job, GCancellable *cancellable, GError **error)
 {
-	g_autoptr(AiForge) forge = ai_forge_new(job->directory);
-
-	return GINT_TO_POINTER(ai_forge_review(forge, (guint)job->number, (AiForgeReviewEvent)job->number2, job->object,
-	                                       cancellable, error));
+	return GINT_TO_POINTER(ai_tui_post_review(job->directory, AI_FORGE_REQUEST(job->other), (AiForgeReviewEvent)job->number2,
+	                                          job->object, cancellable, error));
 }
 
 static void
@@ -1016,7 +1040,8 @@ on_post_summary(gpointer page, const gchar *value, AiTuiJob *job)
 
 	ai_review_set_summary(review, value);
 	next.object = review;
-	question = g_strdup_printf("Publicly %s #%d with %s?", verbs[job->number2], (gint)job->number, count);
+	question = g_strdup_printf("Publicly %s #%d at commit %.10s, with %s?", verbs[job->number2], (gint)job->number,
+	                           ai_forge_request_get_head_commit(job->other), count);
 	yes = g_strdup_printf("Yes, %s #%d", verbs[job->number2], (gint)job->number);
 	ai_tui_confirm(self, question, yes, &next, on_post_confirmed);
 }
@@ -1045,6 +1070,7 @@ do_post(gpointer page)
 		return;
 	}
 	job.number = self->turn;
+	job.other = self->request;
 	job.directory = self->directory;
 	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Comment", "say something, decide nothing", EVENTS[0]));
 	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Approve", NULL, EVENTS[1]));

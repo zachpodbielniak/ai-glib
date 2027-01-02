@@ -238,7 +238,18 @@ build_plan(CheckpointsPage *self, AiCheckpointPlan *plan, const gchar *key, cons
 		ai_tui_row(self, row, ROW_LINE, NULL, NULL, FALSE);
 		ai_tui_cell(self, AI_TUI_CELL_LEFT, actions[MIN(action, 3)].tag, actions[MIN(action, 3)].word);
 		ai_tui_cell(self, AI_TUI_CELL_FLEX | AI_TUI_CELL_PATH, AI_STYLE_TOOL_TARGET, shown);
-		ai_tui_cell(self, AI_TUI_CELL_FLEX | AI_TUI_CELL_DROP_1, AI_STYLE_DIM, detail);
+		/* why a file is left alone is never left out, however narrow */
+		if (action != AI_CHECKPOINT_ACTION_KEEP)
+			ai_tui_cell(self, AI_TUI_CELL_FLEX | AI_TUI_CELL_DROP_1, AI_STYLE_DIM, detail);
+		else if (detail != NULL)
+		{
+			guint table = self->base.table;
+
+			ai_tui_details(self);
+			ai_tui_note(self, AI_STYLE_DIM, "%s", detail);
+			ai_tui_details_end(self);
+			self->base.table = table;
+		}
 	}
 	ai_tui_section_end(self);
 }

@@ -14,7 +14,7 @@
  * A watch outlives the page: it belongs to the conversation.
  */
 
-#include "ai-tui-page-util.h"
+#include "ai-tui-page-diff.h"
 #include "ai-tui-pages-list.h"
 
 #include <string.h>
@@ -450,6 +450,7 @@ build_one(PrPage *self)
 	ai_tui_field(self, "State", state_tag(request), ai_forge_request_get_is_draft(request) ? "draft" : ai_forge_request_get_state(request));
 	ai_tui_field(self, "Author", AI_STYLE_MENTION, ai_forge_request_get_author(request));
 	ai_tui_field(self, "Branches", AI_STYLE_DEFAULT, branches);
+	ai_tui_field(self, "Commit", AI_STYLE_DIM, ai_forge_request_get_head_commit(request));
 	ai_tui_field(self, "Address", AI_STYLE_LINK, ai_forge_request_get_url(request));
 	watched = g_hash_table_lookup(watches(self), ai_forge_request_get_url(request));
 	if (watched != NULL)
@@ -601,9 +602,8 @@ static void do_comment_editor(gpointer page) { ask_comment(page, TRUE); }
 static gpointer
 post_review(AiTuiJob *job, GCancellable *cancellable, GError **error)
 {
-	g_autoptr(AiForge) forge = ai_forge_new(job->directory);
-
-	if (!ai_forge_review(forge, (guint)job->number, (AiForgeReviewEvent)job->number2, job->object, cancellable, error))
+	if (!ai_tui_post_review(job->directory, AI_FORGE_REQUEST(job->other), (AiForgeReviewEvent)job->number2, job->object,
+	                        cancellable, error))
 		return NULL;
 	/* what was posted is not waiting any more */
 	ai_review_clear(job->object);
@@ -639,7 +639,8 @@ on_review_summary(gpointer page, const gchar *value, AiTuiJob *job)
 	}
 	ai_review_set_summary(review, value);
 	next.object = review;
-	question = g_strdup_printf("%s #%d, publicly, with %s?\n\"%s\"", VERBS[job->number2], (gint)job->number, count, value);
+	question = g_strdup_printf("%s #%d, publicly, at commit %.10s?\nWith %s. \"%s\"", VERBS[job->number2], (gint)job->number,
+	                           ai_forge_request_get_head_commit(job->other), count, value);
 	yes = g_strdup_printf("Yes: %s #%d", VERBS[job->number2], (gint)job->number);
 	ai_tui_confirm(self, question, yes, &next, on_review_confirmed);
 }
@@ -665,6 +666,7 @@ do_review(gpointer page)
 	}
 	job.directory = self->directory;
 	job.number = self->number;
+	job.other = self->one->request;
 	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Comment", "decides nothing", "0"));
 	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Approve", NULL, "1"));
 	list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, "Request changes", NULL, "2"));

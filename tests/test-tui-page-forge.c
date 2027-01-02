@@ -116,12 +116,28 @@ test_merge_and_review(PageFixture *f, gconstpointer data)
 	page_answer(f, "Approve");
 	page_expect_prompt(f, "What to say");
 	page_answer(f, "good");
-	page_confirm(f, "Approve #7, publicly");
+	page_confirm(f, "Approve #7, publicly, at commit 1234567890?");
 	page_until(f, g_strcmp0(f->message, "The review is posted") == 0);
 	{
 		g_autofree gchar *after = page_forge_calls(f);
 
 		g_assert_nonnull(strstr(after, "APPROVE"));
+	}
+	/* somebody pushed after the page was read: nothing is approved */
+	page_wait(f, "Comments (1)");
+	page_until(f, ((AiTuiBase *)f->page)->n_loading == 0);
+	page_forge_answer(f, "repos_o_r_pulls_7",
+		"{\"number\":7,\"title\":\"T\",\"state\":\"open\",\"html_url\":\"https://github.com/o/r/pull/7\",\"user\":{\"login\":\"mona\"},"
+		"\"head\":{\"ref\":\"topic\",\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"base\":{\"ref\":\"main\"}}");
+	page_press(f, "v");
+	page_answer(f, "Approve");
+	page_answer(f, "again");
+	page_confirm(f, "Approve #7");
+	page_wait(f, "New commits arrived");
+	{
+		g_autofree gchar *after = page_forge_calls(f);
+
+		g_assert_null(strstr(after, "again"));
 	}
 	/* an empty comment review says nothing */
 	page_press(f, "v");

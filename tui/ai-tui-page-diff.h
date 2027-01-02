@@ -42,4 +42,18 @@ ai_tui_diff_letter(AiDiffFile *file, AiStyleTag *tag);
 void
 ai_tui_diff_files(gpointer page, AiDiff *diff, AiTuiLayout layout, const gchar *key, gint file_kind, gint line_kind);
 
+/*
+ * Posts a review of the pull request as it was @shown; blocks. New commits
+ * since then are %G_IO_ERROR_WRONG_ETAG and nothing is posted.
+ */
+gboolean
+ai_tui_post_review(
+	const gchar         *directory,
+	AiForgeRequest      *shown,
+	AiForgeReviewEvent   event,
+	AiReview            *review,
+	GCancellable        *cancellable,
+	GError             **error
+);
+
 G_END_DECLS
