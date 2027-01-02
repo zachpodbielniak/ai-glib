@@ -14,6 +14,8 @@
 #include "core/ai-cli-client.h"
 #include "core/ai-client.h"
 #include "core/ai-error.h"
+#include "core/ai-session-limit.h"
+#include "harness/ai-limit-recovery.h"
 #include "core/ai-event-source.h"
 
 #include <string.h>
@@ -1491,4 +1493,42 @@ gboolean
 ai_agent_get_unpriced_internal (AiAgent *self)
 {
     return self->unpriced;
+}
+
+/**
+ * ai_agent_get_limit:
+ * @self: an #AiAgent
+ * @out_reset_us: (out) (optional): when it is over, in real time
+ *   microseconds, or 0 when nobody said
+ *
+ * Whether the agent stopped because its account's usage limit was reached,
+ * which is neither its failure nor something to try again at once. The
+ * model that started it is told so, with the time.
+ *
+ * Returns: %TRUE when it did
+ *
+ * Since: 0.32.0
+ */
+gboolean
+ai_agent_get_limit (
+    AiAgent *self,
+    gint64  *out_reset_us
+){
+    const GError *error;
+    gint64        reset = 0;
+
+    g_return_val_if_fail (AI_IS_AGENT (self), FALSE);
+
+    if (out_reset_us != NULL) *out_reset_us = 0;
+
+    error = ai_agent_get_error (self);
+    if (error == NULL || ai_agent_get_state (self) != AI_AGENT_STATE_FAILED)
+        return FALSE;
+    if (ai_limit_read_error (error, g_get_real_time (), out_reset_us))
+        return TRUE;
+
+    /* One read back from disk has the words and not the code. */
+    if (!ai_session_limit_notice_parse (error->message, &reset)) return FALSE;
+    if (out_reset_us != NULL) *out_reset_us = reset * G_USEC_PER_SEC;
+    return TRUE;
 }

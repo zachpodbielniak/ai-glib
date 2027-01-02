@@ -2143,6 +2143,8 @@ typedef struct
 	gint64      cost_micros;       /* summed per response; see codex_cost_micros() */
 	gboolean    cost_unknown;      /* a response could not be priced */
 	gint64      output_tokens;
+	gint64      context_tokens;	/* the last response's, cached included */
+	gint64      context_window;
 	gboolean    have_usage;
 
 	gboolean    asks;              /* put requests to a person */
@@ -3789,6 +3791,8 @@ codex_rpc_usage(CodexRpc *rpc, AiResponse *response)
 		(gint)CLAMP(rpc->input_tokens, 0, G_MAXINT),
 		(gint)CLAMP(rpc->output_tokens, 0, G_MAXINT));
 
+	if (rpc->context_tokens > 0)
+		ai_usage_set_context(usage, rpc->context_tokens, rpc->context_window);
 	ai_response_set_usage(response, usage);
 	ai_response_set_cost_micros(response, rpc->cost_unknown ? -1 : rpc->cost_micros);
 }
@@ -4009,6 +4013,11 @@ codex_handle_notification(AiCodexCliClient *self, AiCliSteerChannel *channel,
 			                                (gint)input, (gint)cached, (gint)output, TRUE);
 
 			rpc->have_usage = TRUE;
+			/* One response's own counts, so what the context holds now.
+			 * ThreadTokenUsage, codex-rs/app-server-protocol. */
+			rpc->context_tokens = input + output;
+			rpc->context_window = ai_json_get_int(
+				ai_json_get_object(params, "tokenUsage"), "modelContextWindow", 0);
 			rpc->input_tokens += input;
 			rpc->output_tokens += output;
 			if (cost < 0)
