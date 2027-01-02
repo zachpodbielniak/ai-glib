@@ -81,6 +81,7 @@ struct _AiGuiComposer
 	GList        *blocks;       /* ready to be taken */
 	gchar        *blocks_text;
 	gboolean      preparing;
+	gboolean      interrupt;     /* what is being sent ends the turn */
 	AiAttachmentStore *store;
 	GCancellable *cancellable;  /* for what is this widget's alone */
 
@@ -132,7 +133,7 @@ enum
 };
 
 static guint signals[N_SIGNALS];
-static gboolean composer_prefer_steer;
+static const gchar *composer_while_busy = "queue";
 
 static void composer_update_completion(AiGuiComposer *self);
 static void composer_rebuild_chips(AiGuiComposer *self);
@@ -165,15 +166,20 @@ composer_notice(
 }
 
 void
-ai_gui_composer_set_prefer_steer(gboolean prefer)
+ai_gui_composer_set_while_busy(const gchar *word)
 {
-	composer_prefer_steer = prefer;
+	composer_while_busy = g_intern_string(word != NULL ? word : "queue");
 }
 
 gboolean
-ai_gui_composer_get_prefer_steer(void)
+ai_gui_composer_take_interrupt(AiGuiComposer *self)
 {
-	return composer_prefer_steer;
+	gboolean interrupt;
+
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), FALSE);
+	interrupt = self->interrupt;
+	self->interrupt = FALSE;
+	return interrupt;
 }
 
 /* ================================================================
@@ -1094,7 +1100,8 @@ ai_gui_composer_pop_stash(AiGuiComposer *self)
 static AiGuiDraftAction
 composer_action(
 	AiGuiComposer *self,
-	gboolean       alternate
+	gboolean       alternate,
+	const gchar   *while_busy
 ){
 	g_autofree gchar *text = ai_gui_composer_get_text(self);
 	AiPromptQueue *queue = self->session != NULL ? ai_gui_session_get_queue(self->session) : NULL;
@@ -1106,7 +1113,7 @@ composer_action(
 	state.has_content = *text != '\0' || state.has_files;
 	state.is_command = *text == '/';
 	state.can_steer = self->busy && ai_gui_session_can_steer(self->session);
-	state.prefer_steer = composer_prefer_steer;
+	state.while_busy = while_busy;
 	state.alternate = alternate;
 	state.queued = queue != NULL ? ai_prompt_queue_get_length(queue) : 0;
 	state.queue_paused = queue != NULL && ai_prompt_queue_get_paused(queue);
@@ -1116,7 +1123,7 @@ composer_action(
 static void
 composer_sync_button(AiGuiComposer *self)
 {
-	AiGuiDraftAction action = composer_action(self, FALSE);
+	AiGuiDraftAction action = composer_action(self, FALSE, composer_while_busy);
 	g_autofree gchar *words = NULL;
 	const gchar *label = NULL;
 
@@ -1125,13 +1132,15 @@ composer_sync_button(AiGuiComposer *self)
 		label = "Steer";
 	else if (action == AI_GUI_DRAFT_QUEUE)
 		label = "Queue";
+	else if (action == AI_GUI_DRAFT_INTERRUPT)
+		label = "Interrupt";
 	else if (action == AI_GUI_DRAFT_RESUME)
 		label = "Resume";
 	gtk_label_set_text(GTK_LABEL(self->send_label), label != NULL ? label : "");
 	gtk_widget_set_visible(self->send_label, label != NULL);
-	if (action == AI_GUI_DRAFT_STEER || action == AI_GUI_DRAFT_QUEUE)
+	if (action == AI_GUI_DRAFT_STEER || action == AI_GUI_DRAFT_QUEUE || action == AI_GUI_DRAFT_INTERRUPT)
 	{
-		AiGuiDraftAction other = composer_action(self, TRUE);
+		AiGuiDraftAction other = composer_action(self, TRUE, composer_while_busy);
 
 		words = other != action
 			? g_strdup_printf("%s (Enter). Alt+Enter: %s", ai_gui_draft_action_label(action), ai_gui_draft_action_label(other))
@@ -1251,6 +1260,7 @@ composer_perform(
 		case AI_GUI_DRAFT_SEND:
 		case AI_GUI_DRAFT_QUEUE:
 		case AI_GUI_DRAFT_STEER:
+		case AI_GUI_DRAFT_INTERRUPT:
 		default:
 			break;
 	}
@@ -1267,6 +1277,7 @@ composer_perform(
 		ai_gui_composer_steer(self, text);
 		return;
 	}
+	self->interrupt = action == AI_GUI_DRAFT_INTERRUPT;
 	composer_submit(self);
 }
 
@@ -1278,10 +1289,21 @@ ai_gui_composer_send(
 	AiGuiDraftAction action;
 
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
-	action = composer_action(self, alternate);
+	action = composer_action(self, alternate, composer_while_busy);
 
 	/* Enter in an empty box does not stop anything: only the button and
 	 * the key for it do. */
+	if (action != AI_GUI_DRAFT_STOP)
+		composer_perform(self, action);
+}
+
+void
+ai_gui_composer_send_into_turn(AiGuiComposer *self)
+{
+	AiGuiDraftAction action;
+
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+	action = composer_action(self, FALSE, "steer");
 	if (action != AI_GUI_DRAFT_STOP)
 		composer_perform(self, action);
 }
@@ -1292,8 +1314,8 @@ ai_gui_composer_queue(AiGuiComposer *self)
 	AiGuiDraftAction action;
 
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
-	action = composer_action(self, FALSE);
-	if (action == AI_GUI_DRAFT_STEER)
+	action = composer_action(self, FALSE, composer_while_busy);
+	if (action == AI_GUI_DRAFT_STEER || action == AI_GUI_DRAFT_INTERRUPT)
 		action = AI_GUI_DRAFT_QUEUE;
 	if (action != AI_GUI_DRAFT_STOP)
 		composer_perform(self, action);
@@ -1304,7 +1326,7 @@ on_send_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
-	composer_perform(user_data, composer_action(user_data, FALSE));
+	composer_perform(user_data, composer_action(user_data, FALSE, composer_while_busy));
 }
 
 /* ================================================================

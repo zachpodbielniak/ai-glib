@@ -438,8 +438,8 @@ ACTION(act_steer)
 	if (argument != NULL)
 		ai_gui_composer_steer(composer, argument);
 	else
-		/* Into this turn, whatever Enter does. */
-		ai_gui_composer_send(composer, !ai_gui_composer_get_prefer_steer());
+		/* Into this turn where somebody takes words, whatever Enter does. */
+		ai_gui_composer_send_into_turn(composer);
 }
 
 ACTION(act_stash)

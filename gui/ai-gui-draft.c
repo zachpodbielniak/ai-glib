@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "ai-gui-draft.h"
+#include "ai-gui-i18n.h"
 
 #define HISTORY_MAX (200)
 
@@ -21,7 +22,7 @@
 AiGuiDraftAction
 ai_gui_draft_decide(const AiGuiDraftState *state)
 {
-	gboolean steer;
+	const gchar *what;
 
 	g_return_val_if_fail(state != NULL, AI_GUI_DRAFT_NOTHING);
 
@@ -37,14 +38,20 @@ ai_gui_draft_decide(const AiGuiDraftState *state)
 		return AI_GUI_DRAFT_SEND;
 
 	/*
+	 * As ai-tui has it: the other key queues, and where Enter queues it
+	 * goes into the turn, or stops it where nobody takes words.
+	 *
 	 * A running turn takes words.  A command is for the turn after it
-	 * and a file has no way in, so both wait whatever is preferred; so
-	 * does everything when nobody can be steered.
+	 * and a file has no way in, so both wait whatever is preferred.
 	 */
-	if (state->is_command || state->has_files || !state->can_steer)
-		return AI_GUI_DRAFT_QUEUE;
-	steer = state->prefer_steer != state->alternate;
-	return steer ? AI_GUI_DRAFT_STEER : AI_GUI_DRAFT_QUEUE;
+	what = state->while_busy != NULL ? state->while_busy : "queue";
+	if (state->alternate)
+		what = !g_str_equal(what, "queue") ? "queue" : state->can_steer ? "steer" : "interrupt";
+	if (g_str_equal(what, "interrupt"))
+		return AI_GUI_DRAFT_INTERRUPT;
+	if (g_str_equal(what, "steer") && state->can_steer && !state->is_command && !state->has_files)
+		return AI_GUI_DRAFT_STEER;
+	return AI_GUI_DRAFT_QUEUE;
 }
 
 const gchar *
@@ -52,13 +59,14 @@ ai_gui_draft_action_label(AiGuiDraftAction action)
 {
 	switch (action)
 	{
-		case AI_GUI_DRAFT_SEND:   return "Send";
-		case AI_GUI_DRAFT_STEER:  return "Tell it now, in this turn";
-		case AI_GUI_DRAFT_QUEUE:  return "Queue for after this turn";
-		case AI_GUI_DRAFT_STOP:   return "Stop this turn";
-		case AI_GUI_DRAFT_RESUME: return "Send what is queued";
+		case AI_GUI_DRAFT_SEND:      return _("Send");
+		case AI_GUI_DRAFT_STEER:     return _("Tell it now, in this turn");
+		case AI_GUI_DRAFT_QUEUE:     return _("Queue for after this turn");
+		case AI_GUI_DRAFT_INTERRUPT: return _("Stop this turn and send");
+		case AI_GUI_DRAFT_STOP:      return _("Stop this turn");
+		case AI_GUI_DRAFT_RESUME:    return _("Send what is queued");
 		case AI_GUI_DRAFT_NOTHING:
-		default:                  return "Write something to send";
+		default:                     return _("Write something to send");
 	}
 }
 
@@ -69,6 +77,7 @@ ai_gui_draft_action_icon(AiGuiDraftAction action)
 	{
 		case AI_GUI_DRAFT_STEER:  return "go-next-symbolic";
 		case AI_GUI_DRAFT_QUEUE:  return "list-add-symbolic";
+		case AI_GUI_DRAFT_INTERRUPT: return "media-skip-forward-symbolic";
 		case AI_GUI_DRAFT_STOP:   return "media-playback-stop-symbolic";
 		case AI_GUI_DRAFT_RESUME: return "media-playback-start-symbolic";
 		case AI_GUI_DRAFT_SEND:

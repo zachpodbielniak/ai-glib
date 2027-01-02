@@ -84,6 +84,143 @@ test_lsp_retags_a_fence(void)
 	g_rmdir(dir);
 }
 
+static AiStyleTag
+tag_of(AiRenderedText *rendered, const gchar *word)
+{
+	const gchar *text = ai_rendered_text_get_text(rendered);
+
+	g_assert_nonnull(strstr(text, word));
+	return ai_rendered_text_get_tag_at(rendered, (guint)(strstr(text, word) - text));
+}
+
+/* A part of an answer, for a frontend with widgets: nothing is asked before
+ * the answer is complete, what the server does not name keeps the lexer's
+ * colour, and the switch takes the colours away again. */
+static void
+test_part(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("ai-glib-lsp-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "stub", NULL);
+	g_autofree gchar *spec = g_strdup_printf("c=%s", path);
+	g_autoptr(AiViewBlock) block = ai_view_text_block_new();
+	g_autoptr(AiMarkupDoc) doc = ai_markup_doc_new("Look:\n\n```c\nzzzz = \"text\";\nreturn 1;\n```\n");
+	g_autoptr(AiMarkupDoc) other = ai_markup_doc_new("Loop:\n\n```c\nzzzz = \"text\";\nreturn 1;\n```\n");
+	g_autoptr(AiRenderedText) rendered = NULL;
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+	g_assert_true(g_file_set_contents(path, STUB, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	g_setenv("AI_LSP", spec, TRUE);
+	g_assert_true(ai_lsp_language_is_configured("c"));
+	g_assert_false(ai_lsp_language_is_configured("python"));
+	ai_view_text_block_set_semantic_highlight(TRUE);
+	ai_view_text_block_append(AI_VIEW_TEXT_BLOCK(block), ai_markup_doc_get_source(doc));
+
+	rendered = ai_view_text_block_render_part(AI_VIEW_TEXT_BLOCK(block), doc, 1);
+	g_assert_cmpint(tag_of(rendered, "zzzz"), ==, AI_STYLE_DEFAULT);
+	g_usleep(50 * 1000);
+	while (g_main_context_iteration(NULL, FALSE));
+	g_assert_cmpuint(ai_view_text_block_get_colours(AI_VIEW_TEXT_BLOCK(block)), ==, 0);
+
+	ai_view_block_set_complete(block, TRUE);
+	while (ai_view_text_block_get_colours(AI_VIEW_TEXT_BLOCK(block)) == 0 && g_get_monotonic_time() < deadline)
+	{
+		g_clear_pointer(&rendered, ai_rendered_text_unref);
+		rendered = ai_view_text_block_render_part(AI_VIEW_TEXT_BLOCK(block), doc, 1);
+		g_main_context_iteration(NULL, FALSE);
+	}
+	g_clear_pointer(&rendered, ai_rendered_text_unref);
+	rendered = ai_view_text_block_render_part(AI_VIEW_TEXT_BLOCK(block), doc, 1);
+	g_assert_cmpint(tag_of(rendered, "zzzz"), ==, AI_STYLE_SYNTAX_KEYWORD);
+	g_assert_cmpint(tag_of(rendered, "\"text"), ==, AI_STYLE_SYNTAX_STRING);
+	g_assert_cmpint(tag_of(rendered, "return"), ==, AI_STYLE_SYNTAX_KEYWORD);
+	g_assert_cmpint(tag_of(rendered, "1;"), ==, AI_STYLE_SYNTAX_NUMBER);
+
+	/* not the places of another text */
+	g_clear_pointer(&rendered, ai_rendered_text_unref);
+	rendered = ai_view_text_block_render_part(AI_VIEW_TEXT_BLOCK(block), other, 1);
+	g_assert_cmpint(tag_of(rendered, "zzzz"), ==, AI_STYLE_DEFAULT);
+	g_assert_null(ai_view_text_block_render_part(AI_VIEW_TEXT_BLOCK(block), doc, 7));
+
+	ai_view_text_block_set_semantic_highlight(FALSE);
+	g_clear_pointer(&rendered, ai_rendered_text_unref);
+	rendered = ai_view_text_block_render_part(AI_VIEW_TEXT_BLOCK(block), doc, 1);
+	g_assert_cmpint(tag_of(rendered, "zzzz"), ==, AI_STYLE_DEFAULT);
+	g_assert_cmpuint(ai_view_text_block_get_colours(AI_VIEW_TEXT_BLOCK(block)), ==, 0);
+	g_unsetenv("AI_LSP");
+	g_unlink(path);
+	g_rmdir(dir);
+}
+
+static void
+on_other_work(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
+{
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_other_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	(*(guint *)user_data)++;
+}
+
+static gboolean
+on_beat(gpointer user_data)
+{
+	(*(guint *)user_data)++;
+	return G_SOURCE_CONTINUE;
+}
+
+/* A conversation with many answers, and a server that never says a word:
+ * neither the loop nor the threads of everything else wait for it. */
+static void
+test_silent_server(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("ai-glib-lsp-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "silent", NULL);
+	g_autofree gchar *spec = g_strdup_printf("c=%s", path);
+	AiViewBlock *blocks[24];
+	guint done = 0;
+	guint beats = 0;
+	guint beat;
+	guint i;
+	gint64 start;
+
+	g_assert_true(g_file_set_contents(path, "#!/bin/bash\nsleep 30\n", -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	g_setenv("AI_LSP", spec, TRUE);
+	ai_view_text_block_set_semantic_highlight(TRUE);
+	beat = g_timeout_add(5, on_beat, &beats);
+	for (i = 0; i < G_N_ELEMENTS(blocks); i++)
+	{
+		blocks[i] = ai_view_text_block_new();
+		ai_view_text_block_append(AI_VIEW_TEXT_BLOCK(blocks[i]), "```c\nint x;\n```\n");
+		ai_view_block_set_complete(blocks[i], TRUE);
+		ai_rendered_text_unref(ai_view_block_render(blocks[i], 0));
+	}
+	start = g_get_monotonic_time();
+	for (i = 0; i < 12; i++)
+	{
+		g_autoptr(GTask) task = g_task_new(NULL, NULL, on_other_done, &done);
+
+		g_task_run_in_thread(task, on_other_work);
+	}
+	while (done < 12 || beats < 20)
+		g_main_context_iteration(NULL, TRUE);
+	/* one server is waited for three seconds */
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 2 * G_USEC_PER_SEC);
+	g_source_remove(beat);
+	for (i = 0; i < G_N_ELEMENTS(blocks); i++)
+		g_object_unref(blocks[i]);
+	/* the two that run see that nobody waits any more */
+	g_usleep(300 * 1000);
+	while (g_main_context_iteration(NULL, FALSE));
+	ai_view_text_block_set_semantic_highlight(FALSE);
+	g_unsetenv("AI_LSP");
+	g_unlink(path);
+	g_rmdir(dir);
+}
+
 /* A server that has exited, and been reaped, before its output ends: a job
  * it left holds the pipe a little longer. */
 static void
@@ -167,6 +304,8 @@ main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/ai-glib/lsp/fence", test_lsp_retags_a_fence);
+	g_test_add_func("/ai-glib/lsp/part", test_part);
+	g_test_add_func("/ai-glib/lsp/silent", test_silent_server);
 	g_test_add_func("/ai-glib/lsp/already-gone", test_server_already_gone);
 	g_test_add_func("/ai-glib/lsp/reap", test_cancelled_server_is_reaped);
 	return g_test_run();

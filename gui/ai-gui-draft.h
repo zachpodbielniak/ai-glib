@@ -23,6 +23,7 @@ typedef enum
 	AI_GUI_DRAFT_SEND,
 	AI_GUI_DRAFT_STEER,
 	AI_GUI_DRAFT_QUEUE,
+	AI_GUI_DRAFT_INTERRUPT,
 	AI_GUI_DRAFT_STOP,
 	AI_GUI_DRAFT_RESUME
 } AiGuiDraftAction;
@@ -34,7 +35,7 @@ typedef struct
 	gboolean is_command;     /* starts with '/': never put into a turn */
 	gboolean has_files;      /* a turn takes words only */
 	gboolean can_steer;      /* somebody takes words in a running turn */
-	gboolean prefer_steer;   /* the setting */
+	const gchar *while_busy; /* ui.while-busy: queue, steer or interrupt */
 	gboolean alternate;      /* the other key was pressed */
 	gboolean queue_paused;
 	guint    queued;

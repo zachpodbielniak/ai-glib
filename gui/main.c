@@ -419,6 +419,12 @@ main(
 		return 0;
 	}
 
+	/* A language server colours the code of answers, as in ai-tui.  Here,
+	 * while there is no other thread; AI_LSP=off and the preferences turn
+	 * it off. */
+	if (g_getenv("AI_LSP") == NULL)
+		g_setenv("AI_LSP", "auto", FALSE);
+
 	/* Before anything asks for a theme by name. */
 	ai_theme_registry_load(ai_theme_registry_get_default());
 

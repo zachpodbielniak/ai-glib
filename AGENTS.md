@@ -1483,6 +1483,9 @@ terminal is in `tui/`: `ai-tui-core-*` and the pages. `docs/tui.org`, `docs/tui-
   mode. `/ai-gui/uri/*`. Full access is chosen, never reached by pressing a key again.
 - **A page has no network** without a yes (`ai_gui_html_without_network()`).
   `/ai-gui/conversation/page`, `page-walls`.
+- **The code of an answer is drawn by its block** (`ai_view_text_block_render_part()`),
+  which has the language server's colours; servers have threads of their own, two at most.
+  `/ai-glib/lsp/silent`, `/ai-gui/conversation/colours`.
 - **A document is written against what was read** (`ai_gui_document_write()`): a digest
   decides, a link is not followed, a file outside is refused. `/gui/panel-model/document`.
 - **An attachment is a content block, never a bare `AiImage`**, and an image is known by

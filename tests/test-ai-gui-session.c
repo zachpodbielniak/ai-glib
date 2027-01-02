@@ -538,6 +538,76 @@ test_steer_falls_back(Fixture *fixture, gconstpointer data)
 	g_assert_nonnull(strstr(notice, "queued"));
 }
 
+/* A wrapped program stays between turns unless the preferences or the
+ * command line say otherwise, and a change reaches one that is open. */
+static void
+test_keep_process(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiOptions) options = fixture_options(fixture);
+	g_autoptr(AiGuiSession) kept = NULL;
+	g_autoptr(AiGuiSession) told = NULL;
+	g_autoptr(AiGuiSession) later = NULL;
+	g_autoptr(AiGuiSession) whole = NULL;
+	g_autoptr(GError) error = NULL;
+	gchar *sets[] = { "keep-process=false", NULL };
+	gboolean keep = FALSE;
+	guint idle = 0;
+
+	kept = ai_gui_session_new(options, "claude-code", NULL, &error);
+	g_assert_no_error(error);
+	g_object_get(ai_gui_session_get_provider(kept), "keep-process", &keep, "keep-process-idle-ms", &idle, NULL);
+	g_assert_true(keep);
+	g_assert_cmpuint(idle, ==, 300000);
+
+	options->sets = g_strdupv(sets);
+	told = ai_gui_session_new(options, "claude-code", NULL, &error);
+	g_assert_no_error(error);
+	ai_gui_session_set_keep_process(told, TRUE);
+	g_object_get(ai_gui_session_get_provider(told), "keep-process", &keep, NULL);
+	g_assert_false(keep);
+	g_clear_pointer(&options->sets, g_strfreev);
+
+	ai_gui_session_set_keep_process(NULL, FALSE);
+	ai_gui_session_set_keep_process(kept, FALSE);
+	g_object_get(ai_gui_session_get_provider(kept), "keep-process", &keep, NULL);
+	g_assert_false(keep);
+	later = ai_gui_session_new(options, "claude-code", NULL, &error);
+	g_assert_no_error(error);
+	g_object_get(ai_gui_session_get_provider(later), "keep-process", &keep, NULL);
+	g_assert_false(keep);
+	ai_gui_session_set_keep_process(NULL, TRUE);
+
+	/* only a turn that is streamed can be kept */
+	options->stream = FALSE;
+	whole = ai_gui_session_new(options, "claude-code", NULL, &error);
+	g_assert_no_error(error);
+	g_object_get(ai_gui_session_get_provider(whole), "keep-process", &keep, NULL);
+	g_assert_false(keep);
+}
+
+/* What shall not wait ends the turn and is sent, although the queue was
+ * stopped before. */
+static void
+test_interrupt(Fixture *fixture, gconstpointer data)
+{
+	AiMockProvider *mock = NULL;
+	g_autoptr(AiGuiSession) session = mock_session(fixture, &mock);
+	g_autoptr(GError) error = NULL;
+
+	ai_mock_provider_set_delay_ms(mock, 60000);
+	g_assert_true(ai_gui_session_send(session, "first", NULL, &error));
+	g_assert_true(ai_gui_session_get_busy(session));
+	g_assert_true(ai_gui_session_send(session, "instead", NULL, &error));
+	g_assert_cmpuint(ai_gui_session_get_queued(session), ==, 1);
+	ai_prompt_queue_set_paused(ai_gui_session_get_queue(session), TRUE);
+	WAIT_FOR(ai_conversation_get_busy(ai_gui_session_get_conversation(session)));
+	ai_mock_provider_set_delay_ms(mock, 0);
+	ai_gui_session_interrupt(session);
+	WAIT_FOR(ai_gui_session_get_queued(session) == 0 && !ai_gui_session_get_busy(session));
+	g_assert_cmpstr(ai_gui_session_get_field(session, "status"), ==, "DONE");
+	g_object_unref(mock);
+}
+
 /* ---- Interactions ---- */
 
 typedef struct
@@ -1250,6 +1320,8 @@ main(
 	ADD("session/no-checkpoints", test_no_checkpoints);
 	ADD("session/fork", test_fork);
 	ADD("session/steer-falls-back", test_steer_falls_back);
+	ADD("session/keep-process", test_keep_process);
+	ADD("session/interrupt", test_interrupt);
 	ADD("session/interaction", test_interaction);
 	ADD("session/two-holders", test_two_holders);
 	ADD("session/claimed-before-the-first-turn", test_claimed_before_the_first_turn);

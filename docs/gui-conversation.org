@@ -29,7 +29,7 @@ Only the rows on screen exist as widgets. The view follows the newest line for a
 ** Markdown
 Text from a model is never Pango markup. =AiMarkupDoc= parses it and each part becomes a widget:
 
-- *Code* has its language, highlighting, a copy button and a wrap button. A long block is cut short until asked for.
+- *Code* has its language, highlighting, a copy button and a wrap button. A long block is cut short until asked for. Once an answer is complete, a language server colours types and calls as well where one is installed, as in [[file:tui.org::*How an answer is drawn][ai-tui]]; =AI_LSP=off= or /Colours from a language server/ in the preferences turns it off.
 - *Tables* scroll sideways when they are wide and can be copied as TSV or Markdown.
 - *Links* are underlined. A click shows the whole address and asks before anything is opened.
 - *Pictures* are buttons. A file on this machine is shown after a click; one on the web is named and never loaded, because loading it would tell its server that you read the message.

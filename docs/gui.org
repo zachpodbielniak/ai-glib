@@ -104,7 +104,7 @@ Fonts, text size, zoom, compact rows, reduced motion and plain surfaces are on t
 [[file:screenshots/gui-latte.png]]
 
 ** Preferences
-=Ctrl+,=, or =M-x preferences= with a page: =general=, =providers=, =permissions=, =keys=, =appearance=, =notifications=, =writing=, =worktrees=, =usage=. The field at the top searches all of them. What belongs to ai-glib is written to =config.yaml=, one key at a time with everything else in the file kept, for ai-gui alone or for every program as each page says; see [[file:configuration.org][configuration]]. What belongs to the window is in =$XDG_DATA_HOME/ai-glib/gui/settings.json=. The provider page lists every writable property of the provider in use, for as long as the conversation is open.
+=Ctrl+,=, or =M-x preferences= with a page: =general=, =providers=, =permissions=, =keys=, =appearance=, =notifications=, =writing=, =worktrees=, =usage=. The field at the top searches all of them. What belongs to ai-glib is written to =config.yaml=, one key at a time with everything else in the file kept, for ai-gui alone or for every program as each page says; see [[file:configuration.org][configuration]]. What belongs to the window is in =$XDG_DATA_HOME/ai-glib/gui/settings.json=. The provider page lists every writable property of the provider in use, for as long as the conversation is open. /Keep the program running/ on the same page is for all conversations: Claude Code, Codex and ACP agents stay between turns, so that the next one starts at once, and are ended after five minutes without one. The microphone and the loudspeaker are chosen by name; one that is not connected stays chosen and is marked.
 
 ** Without a mouse, without a screen
 [[file:screenshots/gui-narrow.png]]

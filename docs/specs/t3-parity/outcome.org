@@ -37,7 +37,7 @@
 ** Providers
 | Gap | State | Where | Tested by |
 |-----+-------+-------+-----------|
-| 13 process reuse | partly: ai-tui turns =keep-process= on, ai-gui does not (=--set keep-process=true= does) | =src/core/ai-cli-kept.c= | =test-cli-kept=, =test-codex-app-server=, =test-acp-client= |
+| 13 process reuse | done; both clients turn =keep-process= on, ai-gui with a switch in its preferences | =src/core/ai-cli-kept.c= | =test-cli-kept=, =/ai-gui/session/keep-process=, =test-codex-app-server=, =test-acp-client= |
 | 14 fuller ACP | partly: =terminal= sign-in is not offered; version 2 is an opt-in preview | =src/providers/ai-acp-client.c= | =test-acp-client=; scripted agent |
 | 15 provider health | done | =src/core/ai-provider-health.c= | =test-provider-health=; version and sign-in of six installed programs were read for real |
 | 16 model catalog | done | =src/core/ai-model-catalog.c=, =data/models.yaml= | =test-model-catalog= |
@@ -108,7 +108,7 @@
 | 58 drafts kept | done | =ai_thread_set_draft()= | =/ai-gui/session/round-trip= |
 | 59 files and an editor | partly: no comments on a file, only on a diff; marked lines can be quoted | =gui/ai-gui-panel-files.c= | =/gui/panels/editing=, =/gui/panel-model/document= |
 | 60 first run | done, in ai-tui too | =src/core/ai-setup-plan.c= | =test-setup-plan=, =/tui/screens/first-run= |
-| 61 semantic code colours | *not done*: answers keep the simple highlighter; only the file editor has GtkSourceView's colours | | |
+| 61 semantic code colours | done, by a language server that is installed; the file editor has GtkSourceView's colours | =src/view/ai-lsp.c=, =gui/ai-gui-markdown.c= | =test-ai-lsp=, =/ai-gui/conversation/colours=; a stand-in server |
 | 62 terminal | done | =gui/ai-gui-panel-terminal.c= | =/gui/panels/every-panel= |
 | 63 window capture and markup | done | =gui/ai-gui-capture.c=, =ai-gui-annotate.c= | =/ai-gui/conversation/capture=, =annotate=; a stand-in portal |
 | 64 prompt links | done | =gui/ai-gui-uri.c= | =/ai-gui/uri/parse-and-format=, =hidden= |
@@ -196,11 +196,10 @@ Each once, with the real program. What was read from a protocol's documentation 
 
 ** ai-gui
 - A conversation that ai-tui has can be read and not taken over.
-- Enter during a turn is a switch of the preferences; =ui.while-busy= is ai-tui's.
 - A file named in an answer is a link only where the library tags it. =#= completes pull requests, not issues.
 - Completion reads directories on the main loop at each letter; a slow network folder will be felt.
 - The preview while going through =switch-session= shows only what is open already.
-- Voice devices are typed by name. A signal that ends ai-gui does not ask about unsaved files.
+- A signal that ends ai-gui does not ask about unsaved files.
 - The tree looks at the folder every five seconds. The chart of usage is by day.
 - =gui/ai-gui-approval.c= is not called by anything any more.
 

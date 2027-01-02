@@ -97,17 +97,24 @@ ai_gui_composer_steer(
 	const gchar   *text
 );
 
+/* The draft into the running turn where somebody takes words, whatever
+ * Enter does. */
+void
+ai_gui_composer_send_into_turn(AiGuiComposer *self);
+
 /* Queues the draft whatever Enter does. */
 void
 ai_gui_composer_queue(AiGuiComposer *self);
 
-/* Whether Enter during a turn steers it, rather than queue.  For every
- * composer; the preferences set it. */
+/* What Enter does during a turn, for every composer: a word of
+ * ai_config_get_while_busy(). */
 void
-ai_gui_composer_set_prefer_steer(gboolean prefer);
+ai_gui_composer_set_while_busy(const gchar *word);
 
+/* Whether what ::submit is about shall not wait for the end of the turn:
+ * once, for whoever sends it. */
 gboolean
-ai_gui_composer_get_prefer_steer(void);
+ai_gui_composer_take_interrupt(AiGuiComposer *self);
 
 /* ---- the draft ---- */
 

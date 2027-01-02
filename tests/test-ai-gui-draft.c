@@ -35,10 +35,22 @@ test_decide(void)
 	g_assert_cmpint(ai_gui_draft_decide(&s), ==, AI_GUI_DRAFT_QUEUE);
 	s.alternate = TRUE;
 	g_assert_cmpint(ai_gui_draft_decide(&s), ==, AI_GUI_DRAFT_STEER);
-	s.prefer_steer = TRUE;
+	s.while_busy = "steer";
 	g_assert_cmpint(ai_gui_draft_decide(&s), ==, AI_GUI_DRAFT_QUEUE);
 	s.alternate = FALSE;
 	g_assert_cmpint(ai_gui_draft_decide(&s), ==, AI_GUI_DRAFT_STEER);
+
+	s.while_busy = "interrupt";
+	g_assert_cmpint(ai_gui_draft_decide(&s), ==, AI_GUI_DRAFT_INTERRUPT);
+	s.alternate = TRUE;
+	g_assert_cmpint(ai_gui_draft_decide(&s), ==, AI_GUI_DRAFT_QUEUE);
+	/* nobody takes words: the other key of "queue" stops it, as in ai-tui */
+	s.while_busy = "queue";
+	s.can_steer = FALSE;
+	g_assert_cmpint(ai_gui_draft_decide(&s), ==, AI_GUI_DRAFT_INTERRUPT);
+	s.alternate = FALSE;
+	s.can_steer = TRUE;
+	s.while_busy = "steer";
 
 	/* a turn takes words: no command, no file */
 	s.is_command = TRUE;

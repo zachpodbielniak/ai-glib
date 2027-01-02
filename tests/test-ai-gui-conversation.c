@@ -351,6 +351,98 @@ permission(const gchar *command)
 }
 
 /* ================================================================
+ * Colours by a language server
+ * ================================================================ */
+
+static const gchar *LANGUAGE_SERVER =
+	"#!/usr/bin/env python3\n"
+	"import json, sys, time\n"
+	"def read():\n"
+	"    n = 0\n"
+	"    while True:\n"
+	"        line = sys.stdin.buffer.readline()\n"
+	"        if line.strip() == b'': break\n"
+	"        if line.lower().startswith(b'content-length:'): n = int(line.split(b':')[1])\n"
+	"    return json.loads(sys.stdin.buffer.read(n) or b'null')\n"
+	"def write(id, result):\n"
+	"    data = json.dumps({'jsonrpc': '2.0', 'id': id, 'result': result}).encode()\n"
+	"    sys.stdout.buffer.write(b'Content-Length: %d\\r\\n\\r\\n' % len(data) + data)\n"
+	"    sys.stdout.buffer.flush()\n"
+	"while True:\n"
+	"    m = read()\n"
+	"    if not m or m.get('method') == 'exit': break\n"
+	"    if m['method'] == 'initialize':\n"
+	"        time.sleep(0.2)\n"
+	"        write(m['id'], {'capabilities': {'semanticTokensProvider': {'legend': {'tokenTypes': ['function', 'type'], 'tokenModifiers': []}, 'full': True}}})\n"
+	"    elif m['method'].endswith('/full'):\n"
+	"        write(m['id'], {'data': [0, 0, 8, 1, 0, 1, 9, 5, 0, 0]})\n";
+
+/* The label that has @text, and what colour @word has in it. */
+static guint
+colour_of(GtkWidget *widget, const gchar *text, const gchar *word)
+{
+	GtkWidget *child;
+	guint found = 0;
+
+	if (GTK_IS_LABEL(widget) && gtk_widget_get_mapped(widget) && strstr(gtk_label_get_text(GTK_LABEL(widget)), text) != NULL)
+	{
+		gint at = (gint)(strstr(gtk_label_get_text(GTK_LABEL(widget)), word) - gtk_label_get_text(GTK_LABEL(widget)));
+		PangoAttrIterator *iter = pango_attr_list_get_iterator(gtk_label_get_attributes(GTK_LABEL(widget)));
+
+		do
+		{
+			gint start;
+			gint end;
+			PangoAttribute *colour = pango_attr_iterator_get(iter, PANGO_ATTR_FOREGROUND);
+
+			pango_attr_iterator_range(iter, &start, &end);
+			if (start <= at && at < end && colour != NULL)
+			{
+				PangoColor *c = &((PangoAttrColor *)colour)->color;
+
+				found = ((guint)(c->red >> 8) << 16) | ((guint)(c->green >> 8) << 8) | (guint)(c->blue >> 8);
+			}
+		} while (pango_attr_iterator_next(iter));
+		pango_attr_iterator_destroy(iter);
+		return found;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == 0; child = gtk_widget_get_next_sibling(child))
+		found = colour_of(child, text, word);
+	return found;
+}
+
+static void
+test_colours(Fixture *f, gconstpointer data)
+{
+	g_autofree gchar *path = g_build_filename(g_get_home_dir(), "language-server", NULL);
+	g_autofree gchar *spec = g_strdup_printf("c=%s", path);
+	AiGuiSettings *settings = ai_gui_hub_get_settings(f->hub);
+	guint before;
+
+	ai_gui_style_set_theme("catppuccin-mocha");
+	g_assert_true(g_file_set_contents(path, LANGUAGE_SERVER, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	g_setenv("AI_LSP", spec, TRUE);
+	add(f, prose("The type and the call are known to the server only:\n\n"
+		"```c\nquota_t *q = NULL;\nresult = check(q);\nreturn 0;\n```\n"), 1, 2);
+	UNTIL(label_has(GTK_WIDGET(f->chat), "quota_t"));
+	before = colour_of(GTK_WIDGET(f->chat), "quota_t *q", "quota_t");
+	UNTIL(colour_of(GTK_WIDGET(f->chat), "quota_t *q", "quota_t") != before);
+	g_assert_cmpuint(colour_of(GTK_WIDGET(f->chat), "quota_t *q", "return"), !=, 0);
+	picture(f->window, "semantic-colours");
+
+	/* off in the preferences: what is on screen goes back */
+	settings->semantic_colours = FALSE;
+	ai_gui_hub_settings_changed(f->hub);
+	UNTIL(colour_of(GTK_WIDGET(f->chat), "quota_t *q", "quota_t") == before);
+	settings->semantic_colours = TRUE;
+	ai_gui_hub_settings_changed(f->hub);
+	UNTIL(colour_of(GTK_WIDGET(f->chat), "quota_t *q", "quota_t") != before);
+	g_unsetenv("AI_LSP");
+	ai_gui_style_set_theme("terminal");
+}
+
+/* ================================================================
  * Pictures of all of it
  * ================================================================ */
 
@@ -1672,6 +1764,7 @@ main(int argc, char **argv)
 	g_test_add("/ai-gui/conversation/" path, Fixture, NULL, set_up, func, tear_down)
 		TEST("look", test_look);
 		TEST("look-more", test_look_more);
+		TEST("colours", test_colours);
 		TEST("hostile", test_hostile);
 		TEST("five-thousand", test_five_thousand);
 		TEST("cursor", test_cursor);

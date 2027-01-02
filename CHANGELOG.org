@@ -56,7 +56,7 @@ Nothing else a turn does changes until you ask for it.
 *** ai-tui and ai-gui: answering an agent
 - Permissions, questions, plans and forms come as cards, one queue for all sessions and agents, with the whole command, the files and the difference.  A key or click that was meant for something else does not answer, and nothing is allowed by default.
 - The access mode is always in sight, and =Shift-Tab= changes it.
-- Enter during a turn queues, steers, or in ai-tui interrupts (=ui.while-busy=); the queue is edited and sorted.
+- Enter during a turn queues, steers or interrupts (=ui.while-busy=); the queue is edited and sorted.
 
 *** ai-tui and ai-gui: the conversation
 - Retry, edit from an earlier prompt, fork there, and put the files back, with the plan shown first.

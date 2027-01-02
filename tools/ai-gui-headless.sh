@@ -66,6 +66,7 @@ main () {
 		"${scratch}/home/.cache" "${scratch}/project"
 
 	# a key or a path of the person's is not for a test
+	# and a language server of the person's is no part of one
 	while IFS='=' read -r name _
 	do
 		case "${name}" in
@@ -81,7 +82,7 @@ main () {
 		XDG_DATA_HOME="${scratch}/home/.local/share" XDG_STATE_HOME="${scratch}/home/.local/state" \
 		XDG_CACHE_HOME="${scratch}/home/.cache" \
 		XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome DESKTOP_SESSION=gnome \
-		AI_GUI_HEADLESS=1 AI_GUI_SCRATCH="${scratch}" AI_GLIB_NO_UPDATE_CHECK=1 \
+		AI_LSP="${AI_GUI_LSP:-off}" AI_GUI_HEADLESS=1 AI_GUI_SCRATCH="${scratch}" AI_GLIB_NO_UPDATE_CHECK=1 \
 		AI_GLIB_SOURCE_DIR="${scratch}/no-such-checkout" GIT_ALLOW_PROTOCOL=file \
 		GIT_CONFIG_GLOBAL="${scratch}/home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 \
 		timeout --kill-after=5 "${AI_GUI_TIMEOUT:-240}" \
