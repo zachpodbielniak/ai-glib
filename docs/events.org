@@ -216,7 +216,7 @@ my_client_parse_stream_events (AiCliClient  *client,
                                GPtrArray    *out_events,
                                GError      **error)
 {
-    /* ... parse one line, g_ptr_array_add() zero or more AiEvents ... */
+    /* ... parse one line, g_ptr_array_add() zero or more AiEvent ... */
     return TRUE;   /* FALSE + error only when the CLI reported a failure */
 }
 #+end_src

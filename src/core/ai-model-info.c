@@ -11,6 +11,11 @@
 
 #include "core/ai-model-info-private.h"
 
+/**
+ * AiModelInfo:
+ *
+ * One model.
+ */
 G_DEFINE_BOXED_TYPE(AiModelInfo, ai_model_info, ai_model_info_ref,
                     ai_model_info_unref)
 

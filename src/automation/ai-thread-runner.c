@@ -166,6 +166,12 @@ enum
 
 static GParamSpec *properties[N_PROPS];
 
+/**
+ * AiThreadRunner:
+ *
+ * Works through a thread's inbox, in the process that ai_thread_launch()
+ * starts.
+ */
 G_DEFINE_FINAL_TYPE(AiThreadRunner, ai_thread_runner, G_TYPE_OBJECT)
 
 static void

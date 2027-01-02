@@ -34,6 +34,7 @@ streaming mode.
 | =executable-path=     | string  | NULL    | Explicit binary path. Overrides both the provider's environment variable and =$PATH= |
 | =working-directory=   | string  | NULL    | The child's working directory                                   |
 | =session-id=          | string  | NULL    | Captured from responses, replayed to resume                     |
+| =access-mode=         | AiPermissionMode | default | How much is asked about, in the same words for every CLI; =ai_cli_client_set_access_mode()= says why one is refused. See [[file:ai-interaction.org][access modes]] |
 | =session-persistence= | boolean | TRUE    | Whether to capture and resume sessions at all                   |
 | =effort-level=        | string  | "medium" | Reasoning effort; spelled differently by each CLI (see below)   |
 | =process-timeout-ms=  | int     | 0       | Bounds synchronous and shared streaming calls. 0 disables the bound             |

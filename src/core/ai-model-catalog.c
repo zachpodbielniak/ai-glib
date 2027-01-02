@@ -74,6 +74,11 @@ struct _AiModelCatalog
 	GHashTable *index;
 };
 
+/**
+ * AiModelCatalog:
+ *
+ * The models of every provider.
+ */
 G_DEFINE_TYPE(AiModelCatalog, ai_model_catalog, G_TYPE_OBJECT)
 
 enum

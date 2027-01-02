@@ -34,7 +34,7 @@ reply = client.chat_sync([msg], None)
 print(reply.get_text())
 #+end_src
 
-=client.props.model = "..."= works because the C library exposes =model= as a GObject property (see [[../api-reference/ai-client.org#properties][AiClient]]). The =chat_sync()= method is the synchronous version of =ai_provider_chat_async()= / =ai_provider_chat_finish()=.
+=client.props.model = "..."= works because the C library exposes =model= as a GObject property (see [[../api-reference/ai-client.org][AiClient]]). The =chat_sync()= method is the synchronous version of =ai_provider_chat_async()= / =ai_provider_chat_finish()=.
 
 ** Tool calling end-to-end
 #+begin_src python

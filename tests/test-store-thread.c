@@ -16,6 +16,7 @@
 #include <glib/gstdio.h>
 
 #include "ai-glib.h"
+#include "test-last-ref.h"
 
 static const gchar *self_path;
 
@@ -40,7 +41,7 @@ tear_down(Box *box, gconstpointer data)
 {
 	gchar *argv[] = { (gchar *)"rm", (gchar *)"-rf", box->root, NULL };
 
-	g_assert_finalize_object(box->store);
+	test_finalize_object(box->store);
 	g_assert_true(g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
 	                           NULL, NULL, NULL, NULL));
 	g_free(box->root);

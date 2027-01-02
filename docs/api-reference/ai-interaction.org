@@ -1,0 +1,125 @@
+* Interactions, access modes and approvals
+What an agent asks of a person in the middle of a turn, and what was allowed for good. Only an explicit yes is a yes: everything else, a closed dialog and a dead process included, is a refusal. See [[file:../interactions.org][Interactions]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiInteraction= | One request an agent makes of a person, and the one answer it gets |
+| =AiInteractive= | Interface of what can ask: every CLI client and =AiConversation= |
+| =AiApprovalStore= | The rules somebody said "always" to, in a file or in memory |
+| =AiApprovalRule= | One thing that is allowed without asking again (boxed) |
+| =AiPlan= | A plan as data: its words and its steps (boxed) |
+| =AiViewPlanBlock= | The transcript's block for a plan |
+
+** Example
+#+begin_src c
+static gboolean
+on_interaction(AiInteractive *source, AiInteraction *interaction, gpointer user_data)
+{
+	GPtrArray *waiting = (GPtrArray *)user_data;
+
+	/* keep it, show it, return at once; TRUE means "mine" */
+	g_print("%s\n", ai_interaction_get_title(interaction));
+	g_ptr_array_add(waiting, g_object_ref(interaction));
+	return TRUE;
+}
+
+static void
+on_denied(AiInteraction *interaction)
+{
+	g_autoptr(GError) error = NULL;
+
+	if (!ai_interaction_deny(interaction, "use the Makefile instead", &error))
+		g_printerr("%s\n", error->message);   /* it was answered already */
+}
+
+ai_conversation_set_access_mode(conversation, AI_PERMISSION_MODE_ACCEPT_EDITS, NULL);
+g_signal_connect(conversation, "interaction", G_CALLBACK(on_interaction), waiting);
+#+end_src
+
+** AiPermissionMode
+| Value | Word | |
+|-------+------+-|
+| =AI_PERMISSION_MODE_DEFAULT= | =default= | what the provider does by itself |
+| =AI_PERMISSION_MODE_SUPERVISED= | =supervised= | ask before commands, edits and the network |
+| =AI_PERMISSION_MODE_ACCEPT_EDITS= | =accept-edits= | edits in the working directory go unasked |
+| =AI_PERMISSION_MODE_AUTO= | =auto= | the provider's own judgement |
+| =AI_PERMISSION_MODE_FULL_ACCESS= | =full-access= | nothing is asked |
+| =AI_PERMISSION_MODE_PLAN= | =plan= | read and propose, change nothing |
+
+=ai_permission_mode_to_string()=, =ai_permission_mode_from_string()=, =ai_permission_mode_get_label()= and =ai_permission_mode_get_description()= give the words. The property is =access-mode= on =AiCliClient= and =AiConversation=; =ai_conversation_supports_access_mode()= says whether the provider enforces a mode, and why not.
+
+** AiInteraction
+- Properties: =id= (read), =kind= (read), =state= (read), =title= (read)
+- Signals: =resolved=
+- Read with =ai_interaction_get_agent()=, =ai_interaction_get_choice()=, =ai_interaction_get_command()=, =ai_interaction_get_cwd()=, =ai_interaction_get_diff()=, =ai_interaction_get_feedback()=, =ai_interaction_get_id()=, =ai_interaction_get_kind()=, =ai_interaction_get_n_options()=, =ai_interaction_get_n_questions()=, =ai_interaction_get_plan()=, =ai_interaction_get_source()=, =ai_interaction_get_state()=, =ai_interaction_get_target()=, =ai_interaction_get_tool()=, =ai_interaction_get_tool_use_id()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_interaction_allow()= | =choice= | Says yes. =choice= has to be one this interaction lists: a frontend cannot grant more than the engine and ai-glib put on offer |
+| =ai_interaction_cancel()= |  | Closes it without answering |
+| =ai_interaction_deny()= | =feedback= | Says no. =feedback= reaches the agent when the interaction offers =AI_INTERACTION_CHOICE_DENY_FEEDBACK=; otherwise it is kept on the interaction and goes no further |
+| =ai_interaction_dismiss()= |  | Nobody is here to answer: refuse it and let the agent go on |
+| =ai_interaction_dup_schema()= |  | The form an elicitation wants filled in: a flat JSON Schema object whose members are strings, numbers, booleans and lists of values |
+| =ai_interaction_get_detail()= |  | What the engine said about why it asks, or about anything the request grants beyond the command or file shown |
+| =ai_interaction_get_n_question_choices()= | =index= | how many choices it lists |
+| =ai_interaction_get_option()= | =index=, =choice=, =label= | whether there is such an option |
+| =ai_interaction_get_question()= | =index=, =header=, =text=, =multiple=, =free_text=, =secret= | whether there is such a question |
+| =ai_interaction_get_question_choice()= | =index=, =choice=, =label=, =description= | whether there is such a choice |
+| =ai_interaction_get_title()= |  | What is asked, in one line |
+| =ai_interaction_get_url()= |  | The page an elicitation wants opened |
+| =ai_interaction_has_option()= | =choice= | whether =choice= is on offer |
+| =ai_interaction_set_answer()= | =index=, =values= | Sets the answer to one question without sending anything |
+| =ai_interaction_submit()= |  | Sends the answers |
+| =ai_interaction_submit_form()= | =json= | Sends the form, checked against the schema: required members are there and each has the type and, where the schema lists them, one of the values it asks for |
+
+** AiInteractive
+- Signals: =interaction=
+- Read with =ai_interactive_get_refusal()=, =ai_interactive_has_handler()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_interactive_can_ask()= | =kind= | Whether a turn started now would put a question of =kind= to a handler of =AiInteractive::interaction= |
+| =ai_interactive_offer()= | =interaction= | Emits =AiInteractive::interaction= |
+
+** AiApprovalStore
+- Read with =ai_approval_store_get_path()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_approval_store_new()= | =path= | Opens a store on a file |
+| =ai_approval_store_new_in_memory()= |  | A store that lasts as long as the object: what "for this session" answers go in |
+| =ai_approval_store_add()= (=_async=) | =rule= | Remembers =rule= |
+| =ai_approval_store_clear()= | =project= | Takes every approval back |
+| =ai_approval_store_list()= | =project= | What is allowed for good, oldest first |
+| =ai_approval_store_match()= (=_async=) | =interaction=, =project= | Whether =interaction= was allowed for good |
+| =ai_approval_store_revoke()= | =id= | Takes one approval back |
+
+** AiApprovalRule
+- Read with =ai_approval_rule_get_created_at()=, =ai_approval_rule_get_cwd()=, =ai_approval_rule_get_id()=, =ai_approval_rule_get_kind()=, =ai_approval_rule_get_project()=, =ai_approval_rule_get_provider()=, =ai_approval_rule_get_tool()=, =ai_approval_rule_get_value()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_approval_rule_new_for_interaction()= | =interaction=, =project= | The narrowest rule that would have answered =interaction=: what an "always" on it may remember |
+| =ai_approval_rule_dup_description()= |  | What it allows, as the end of a sentence: "=make test= in /src/app" |
+
+** AiPlan
+- Read with =ai_plan_get_id()=, =ai_plan_get_n_steps()=, =ai_plan_get_proposal()=, =ai_plan_get_text()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_plan_new()= | =id=, =text=, =proposal= | Creates a plan with no steps |
+| =ai_plan_add_step()= | =text=, =status= | Adds a step at the end |
+| =ai_plan_get_step()= | =index=, =text=, =status= | whether there is such a step |
+| =ai_plan_to_markdown()= |  | The plan as text: its own words, then a task list of its steps |
+
+** AiViewPlanBlock
+- Read with =ai_view_plan_block_get_plan()=, =ai_view_plan_block_get_state()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_view_plan_block_new()= | =plan= | Creates a block for an agent's plan: its text, its steps and how many are done |
+| =ai_view_plan_block_set_plan()= | =plan= | Replaces the plan in place: an agent sends its checklist again each time a step moves on |
+| =ai_view_plan_block_set_state()= | =state= | Says what became of the plan, and draws it again |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

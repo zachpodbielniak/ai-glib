@@ -36,6 +36,7 @@
 #include "providers/ai-higgsfield-client.h"
 #include "core/ai-error.h"
 #include "core/ai-http-redirect-private.h"
+#include "core/ai-json-util.h"
 
 /* What a 4xx/5xx body is quoted to, at most, when it is not JSON. */
 #define HF_ERROR_EXCERPT (400)
@@ -406,7 +407,7 @@ hf_error_detail(GBytes *body)
 					continue;
 				}
 				object = json_node_get_object(item);
-				msg = json_object_get_string_member_with_default(object, "msg", NULL);
+				msg = ai_json_get_string(object, "msg", NULL);
 				if (msg == NULL)
 				{
 					continue;
@@ -812,7 +813,7 @@ hf_submit_reply(
 		return;
 	}
 
-	request_id = json_object_get_string_member_with_default(object, "request_id", NULL);
+	request_id = ai_json_get_string(object, "request_id", NULL);
 	if (!hf_job_id_is_valid(request_id))
 	{
 		g_task_return_error(task,
@@ -951,7 +952,7 @@ hf_collect_urls(
 		{
 			continue;
 		}
-		url = json_object_get_string_member_with_default(json_node_get_object(item), "url", NULL);
+		url = ai_json_get_string(json_node_get_object(item), "url", NULL);
 		/* `audio` and `audios` can name the same file; list it once. */
 		if (url != NULL && g_hash_table_add(seen, g_strdup(url)))
 		{
@@ -1023,7 +1024,7 @@ hf_poll_reply(
 		return;
 	}
 
-	status_word = json_object_get_string_member_with_default(object, "status", NULL);
+	status_word = ai_json_get_string(object, "status", NULL);
 	if (!hf_state_from_status(status_word, &state))
 	{
 		g_task_return_error(task,
@@ -1035,13 +1036,13 @@ hf_poll_reply(
 		return;
 	}
 
-	request_id = json_object_get_string_member_with_default(object, "request_id", op->job_id);
+	request_id = ai_json_get_string(object, "request_id", op->job_id);
 	job = ai_media_job_new(request_id, state);
 	ai_media_job_set_provider_status(job, status_word);
 	ai_media_job_set_expires_at(job,
-	                            json_object_get_string_member_with_default(object, "expires_at", NULL));
+	                            ai_json_get_string(object, "expires_at", NULL));
 
-	message = json_object_get_string_member_with_default(object, "error", NULL);
+	message = ai_json_get_string(object, "error", NULL);
 	if (message == NULL && g_strcmp0(status_word, "nsfw") == 0)
 	{
 		message = "Rejected by content moderation (nsfw)";
@@ -1443,8 +1444,8 @@ hf_upload_url_reply(
 		return;
 	}
 
-	public_url = json_object_get_string_member_with_default(object, "public_url", NULL);
-	upload_url = json_object_get_string_member_with_default(object, "upload_url", NULL);
+	public_url = ai_json_get_string(object, "public_url", NULL);
+	upload_url = ai_json_get_string(object, "upload_url", NULL);
 	upload_uri = hf_parse_http_uri(upload_url);
 	if (public_url == NULL || upload_uri == NULL)
 	{
@@ -1471,7 +1472,7 @@ hf_upload_url_reply(
 		for (iter = names; iter != NULL; iter = iter->next)
 		{
 			const gchar *name = iter->data;
-			const gchar *value = json_object_get_string_member_with_default(extra, name, NULL);
+			const gchar *value = ai_json_get_string(extra, name, NULL);
 
 			/* Storage has no business with our credential, whatever it asks. */
 			if (!hf_header_value_is_valid(value) || !hf_header_value_is_valid(name) ||

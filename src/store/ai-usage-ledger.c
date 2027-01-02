@@ -74,6 +74,11 @@ struct _AiUsageRecord
 	gchar  *key;            /* imports: what makes it the same turn */
 };
 
+/**
+ * AiUsageRecord:
+ *
+ * What one turn or one request used.
+ */
 G_DEFINE_FINAL_TYPE(AiUsageRecord, ai_usage_record, G_TYPE_OBJECT)
 
 enum
@@ -363,6 +368,11 @@ struct _AiUsageSummary
 	gint64   estimated_micros;
 };
 
+/**
+ * AiUsageSummary:
+ *
+ * One sum.
+ */
 G_DEFINE_FINAL_TYPE(AiUsageSummary, ai_usage_summary, G_TYPE_OBJECT)
 
 static void
@@ -662,6 +672,11 @@ struct _AiUsageLedger
 	gchar *directory;
 };
 
+/**
+ * AiUsageLedger:
+ *
+ * Every turn that was counted, and sums of them.
+ */
 G_DEFINE_FINAL_TYPE(AiUsageLedger, ai_usage_ledger, G_TYPE_OBJECT)
 
 static void

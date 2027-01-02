@@ -40,9 +40,9 @@ Fable is the most capable tier, above Opus.
 | =AI_CLAUDE_MODEL_OPUS_5_6=   | claude-opus-5-6   | Current Opus; agentic coding    |
 | =AI_CLAUDE_MODEL_OPUS_5_5=   | claude-opus-5-5   | Earlier Opus                    |
 | =AI_CLAUDE_MODEL_OPUS_5=     | claude-opus-5     | Earlier Opus                    |
-| =AI_CLAUDE_MODEL_SONNET_5_6= | claude-sonnet-5-6 | Current Sonnet                  |
+| =AI_CLAUDE_MODEL_SONNET_5_6= | claude-sonnet-5-6 | Current Sonnet (default)        |
 | =AI_CLAUDE_MODEL_SONNET_5_5= | claude-sonnet-5-5 | Earlier Sonnet                  |
-| =AI_CLAUDE_MODEL_SONNET_5=   | claude-sonnet-5   | Balanced (default)              |
+| =AI_CLAUDE_MODEL_SONNET_5=   | claude-sonnet-5   | Earlier Sonnet                  |
 | =AI_CLAUDE_MODEL_HAIKU_5_5=  | claude-haiku-5-5  | Current Haiku; fast and cheap   |
 
 There is no Haiku 5: Haiku went from 4.5 to 5.5.
@@ -191,7 +191,7 @@ int main(void)
 - *System Prompts*: Full support
 
 ** Tool Calling
-Anthropic's =tool_use= / =tool_result= content blocks are the canonical in-memory representation used throughout ai-glib (see [[../api-reference/ai-message.org#ai_message_to_json][=ai_message_to_json=]]). The Claude provider serializes them directly with no conversion; the other HTTP providers re-emit them in their own wire formats.
+Anthropic's =tool_use= / =tool_result= content blocks are the canonical in-memory representation used throughout ai-glib (see [[../api-reference/ai-message.org::*ai_message_to_json][=ai_message_to_json=]]). The Claude provider serializes them directly with no conversion; the other HTTP providers re-emit them in their own wire formats.
 
 ** Rate Limits
 Claude API has rate limits based on your plan tier. The library will return =AI_ERROR_RATE_LIMITED= when limits are exceeded.

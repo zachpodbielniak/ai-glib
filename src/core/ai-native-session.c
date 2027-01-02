@@ -1907,6 +1907,11 @@ struct _AiNativeSessionInfo
 	gboolean  hidden;      /* a subagent's own file: not a conversation */
 };
 
+/**
+ * AiNativeSessionInfo:
+ *
+ * A session another program keeps, as it is listed before it is read.
+ */
 G_DEFINE_FINAL_TYPE(AiNativeSessionInfo, ai_native_session_info, G_TYPE_OBJECT)
 
 static void

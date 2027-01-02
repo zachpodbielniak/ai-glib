@@ -91,8 +91,7 @@ ai_tool_add_enum_parameter(
     AiTool       *self,
     const gchar  *name,
     const gchar  *description,
-    const gchar **values,
-    gsize         n_values,
+    const gchar **enum_values,
     gboolean      required
 );
 #+end_src
@@ -104,16 +103,15 @@ Adds an enum parameter with allowed values.
 - =self=: an AiTool
 - =name=: parameter name
 - =description=: parameter description
-- =values=: array of allowed string values
-- =n_values=: number of values
+- =enum_values=: the allowed values, ending with =NULL=
 - =required=: whether the parameter is required
 
 --------------
 
-*** ai_tool_get_parameters
+*** ai_tool_get_parameters_json
 #+begin_src C
 JsonNode *
-ai_tool_get_parameters(AiTool *self);
+ai_tool_get_parameters_json(AiTool *self);
 #+end_src
 
 Gets the parameter schema as JSON.
@@ -161,10 +159,10 @@ ai_tool_add_parameter(get_weather, "unit", "string",
                       FALSE);  /* optional */
 
 /* Or use enum for constrained values */
-const gchar *units[] = { "celsius", "fahrenheit" };
+const gchar *units[] = { "celsius", "fahrenheit", NULL };
 ai_tool_add_enum_parameter(get_weather, "unit",
                            "Temperature unit",
-                           units, 2, FALSE);
+                           units, FALSE);
 
 /* Create a list of tools */
 GList *tools = NULL;
@@ -261,6 +259,6 @@ ai_tool_result_get_tool_name(AiToolResult *self);
 Returns =NULL= if the result was constructed without a name.
 
 ** See Also
-- [[file:ai-tool-use.org][AiToolUse]] - Tool use content block
-- [[file:ai-tool-result.org][AiToolResult]] - Tool result content block
-- [[../examples/tool-use.org][Tool Use Example]] - Complete tool use example
+- [[file:index.org::*Content Block Classes][AiToolUse]] - Tool use content block
+- [[file:index.org::*Content Block Classes][AiToolResult]] - Tool result content block
+- [[file:../examples/tool-use.org][Tool Use Example]] - Complete tool use example

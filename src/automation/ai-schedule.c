@@ -161,6 +161,11 @@ struct _AiSchedule
 
 static GParamSpec *properties[N_PROPS];
 
+/**
+ * AiSchedule:
+ *
+ * When a prompt runs, what it may do and spend, and its runs so far.
+ */
 G_DEFINE_FINAL_TYPE(AiSchedule, ai_schedule, G_TYPE_OBJECT)
 
 /* ----------------------------------------------------------------

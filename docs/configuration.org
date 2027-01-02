@@ -144,7 +144,7 @@ Decision clients read their own variables. They are not =AiConfig= provider keys
 | Ollama   | =OLLAMA_HOST=, =OLLAMA_API_KEY= (optional), shared with chat              |
 
 **** CLI Wrapper Providers
-CLI providers (=AiClaudeCodeClient=, =AiClaudeTmuxClient=, =AiOpenCodeClient=, =AiGrokBuildClient=) do not use API keys directly --- they delegate authentication to their respective CLI tools. Optional environment variables:
+CLI providers do not use API keys directly --- they delegate authentication to their respective CLI tools. Optional environment variables:
 
 | Provider           | Environment Variable | Description                              |
 |--------------------+----------------------+------------------------------------------|
@@ -162,7 +162,7 @@ CLI providers (=AiClaudeCodeClient=, =AiClaudeTmuxClient=, =AiOpenCodeClient=, =
 | Pi                 | =PI_PATH=            | Override path to =pi= executable         |
 | ACP agent          | =AI_ACP_COMMAND=     | The agent's command line                 |
 
-Recording and tracing ([[file:tracing.org][tracing.org]]) are environment variables too: =AI_GLIB_WIRE_LOG= (a directory for redacted recordings), =AI_GLIB_TRACE= (=1= or a file) and =AI_GLIB_OTLP_ENDPOINT=.
+The rest are under [[*Other environment variables][Other environment variables]].
 
 Files beside =config.yaml=: =models.yaml= ([[file:models.org][models.org]]) and =mcp.json= ([[file:mcp.org][mcp.org]]).
 
@@ -258,6 +258,46 @@ export AI_GLIB_DEFAULT_MODEL=qwen2.5:7b
 
 These are read at runtime by =ai_config_get_default_provider()= and =ai_config_get_default_model()=. See [[#configuration-priority][Configuration Priority]] for the full precedence chain.
 
+** Other environment variables
+Everything else =src/=, =bin/= and =gui/= read. =tests/check-docs.bash= fails when one is missing from this page or [[file:voice.org][voice.org]], which has the =AI_VOICE_*= and =AI_CALL_*= ones.
+
+*** Of ai-glib
+| Variable | Effect |
+|----------+--------|
+| =AI_PROVIDER= | The provider of =ai_provider_factory_resolve_name()= given no name; =ai= and =ai-tui= do not use it |
+| =AI_TUI_THEME=, =AI_GUI_THEME= | The theme of ai-tui and ai-gui; =--theme= wins |
+| =AI_LSP= | Semantic colours in code: =auto=, or =LANGUAGE=SERVER= pairs with commas between; unset and =off= are off, and ai-tui sets =auto= |
+| =AI_LOOP_DISABLE= | No loop, goal or schedule runs |
+| =AI_GLIB_PRICES= | The price file to read in place of the shipped one; yours in =prices.yaml= still goes over it. See [[file:store.org][The store]] |
+| =AI_GLIB_WIRE_LOG= | A directory: every client is recorded there, redacted; see [[file:tracing.org][tracing]] |
+| =AI_GLIB_TRACE= | =1= or a file: spans are written there |
+| =AI_GLIB_OTLP_ENDPOINT= | Spans are also sent there, as OTLP over HTTP |
+| =AI_GLIB_SOURCE_DIR=, =AI_GLIB_UPDATE_MAKE=, =AI_GLIB_NO_UPDATE_CHECK= | See [[*Updates][Updates]] |
+| =AI_GLIB_SESSION= | Set for the programs of a session, by its id, so that its dev servers are found |
+| =AI_GLIB_WORKTREE= | Set for a project's script: the worktree it runs in |
+| =AI_GLIB_MOUNTINFO= | For the tests: another table of mounts than =/proc/self/mountinfo= |
+| =AI_SHERPA_LIBRARY=, =AI_ESPEAK_LIBRARY= | Where the local speech libraries are; see [[file:voice.org][voice]] |
+
+*** Of services
+| Variable | For |
+|----------+-----|
+| =BRAVE_API_KEY=, =BING_API_KEY= | =web_search=; Brave first, DuckDuckGo with neither |
+| =LIBRESEARCH_URL=, =LIBRESEARCH_TOKEN= | =web_search= through your own libresearch, before the others |
+| =JIRA_URL=, =JIRA_EMAIL=, =JIRA_API_TOKEN= | =AiJiraTracker= |
+| =LINEAR_API_KEY=, =LINEAR_API_URL= | =AiLinearTracker= |
+
+*** Of other programs and the system
+| Variable | Read for |
+|----------+----------|
+| =CLAUDE_CONFIG_DIR=, =CODEX_HOME=, =GROK_HOME= | Where a CLI keeps its login, settings and sessions. For a client ask =ai_cli_client_lookup_env()=: it may have another account's |
+| =OPENCODE_CONFIG=, =OPENCODE_CONFIG_DIR=, =OPENCODE_CONFIG_CONTENT= | opencode's own settings, kept when a run adds to them |
+| =HOME=, =XDG_CONFIG_HOME=, =XDG_STATE_HOME=, =XDG_DATA_HOME=, =XDG_RUNTIME_DIR= | Files. =XDG_RUNTIME_DIR= holds the secrets of =AiSecretVault= |
+| =VISUAL=, =EDITOR= | ai-tui's =C-g= |
+| =NO_COLOR= | No colours, unless a theme was named |
+| =TMUX=, =TMUX_PANE=, =WAYLAND_DISPLAY= | ai-tui: the dashboard, the clipboard |
+| =HERDR_ENV=, =HERDR_PANE_ID=, =HERDR_SOCKET_PATH= | ai-tui: [[file:herdr.org][herdr]] |
+| =GIT_CONFIG_COUNT= and its pairs, =GIT_DIR= | claude-tmux: which of them the pane's claude is given |
+
 ** Base URLs
 Default base URLs are set for each provider:
 
@@ -282,7 +322,7 @@ ai_config_set_base_url(config, AI_PROVIDER_OLLAMA,
                        "http://localhost:12345");
 #+end_src
 
-Or via environment variable (OpenAI only):
+Or with =OPENAI_BASE_URL=, =ANTHROPIC_BASE_URL=, =GEMINI_BASE_URL=, =XAI_BASE_URL= or, for Ollama, =OLLAMA_HOST=:
 
 #+begin_src sh
 export OPENAI_BASE_URL="https://your-api.example.com"
@@ -367,7 +407,7 @@ AiConfig *config = ai_config_get_default();
 ai_config_set_timeout(config, 30);
 #+end_src
 
-All clients created with =ai_xxx_client_new()= share this configuration.
+All clients made with their plain =_new()= constructor share this configuration.
 
 ** Model Selection
 Set the model on the client:

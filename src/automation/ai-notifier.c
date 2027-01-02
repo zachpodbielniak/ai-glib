@@ -94,6 +94,11 @@ enum
 static GParamSpec *properties[N_PROPS];
 static guint       signals[N_SIGNALS];
 
+/**
+ * AiNotifier:
+ *
+ * Tells a person who is looking elsewhere.
+ */
 G_DEFINE_FINAL_TYPE(AiNotifier, ai_notifier, G_TYPE_OBJECT)
 
 static const GEnumValue kind_values[] = {

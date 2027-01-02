@@ -1,0 +1,113 @@
+* AiMcpTools
+MCP servers as tools of an =AiToolExecutor=, for providers that do not run their own. A server a project brings starts only after its exact definition was approved. See [[file:../mcp.org][MCP]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiMcpTools= | Starts the configured servers and keeps their tools registered on an executor |
+| =AiMcpServer= | A snapshot of one configured server (boxed) |
+| =AiMcpItem= | One prompt or resource a server offers (boxed) |
+| =AiMcpApp= | The user interface a tool brings with it, and the messages it exchanges |
+| =AiHtmlRender= | A page an agent published with =render_html=, with its text alternative (boxed) |
+
+** Example
+#+begin_src c
+static void
+on_started(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+	AiMcpTools *mcp = AI_MCP_TOOLS(source);
+	g_autoptr(GError) error = NULL;
+	GList *pending, *l;
+
+	if (!ai_mcp_tools_start_finish(mcp, result, &error))
+		g_printerr("%s\n", error->message);
+
+	pending = ai_mcp_tools_list_pending(mcp);
+	for (l = pending; l != NULL; l = l->next)
+	{
+		AiMcpServer *server = (AiMcpServer *)l->data;
+
+		/* show it and ask; then ai_mcp_tools_approve() or _deny() */
+		g_print("%s: %s\n", ai_mcp_server_get_name(server), ai_mcp_server_get_summary(server));
+	}
+	g_list_free_full(pending, (GDestroyNotify)ai_mcp_server_unref);
+}
+
+g_autoptr(AiToolExecutor) executor = ai_tool_executor_new();
+AiMcpTools *mcp = ai_mcp_tools_new(directory);
+
+ai_mcp_tools_set_executor(mcp, executor);
+ai_mcp_tools_start_async(mcp, NULL, on_started, NULL);
+#+end_src
+
+** AiMcpHints
+What a server claims about a tool, filled in by =ai_mcp_tools_lookup_tool()=. A claim: never decide by it.
+
+** AiMcpTools
+- Properties: =call-timeout-ms=, =enable-apps=, =project-directory=, =search-threshold=, =start-timeout-ms=
+- Signals: =app-ready=, =servers-changed=, =tools-changed=
+- Read with =ai_mcp_tools_get_searching()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_mcp_tools_new()= | =project_dir= | Reads, lowest first: =ai-glib/mcp.json= in the user's configuration directory, files given to =ai_mcp_tools_add_file()=, the project's =.mcp.json=, and the =projects= entry for this directory in the first two |
+| =ai_mcp_tools_add_file()= | =path=, =trusted= | Adds a configuration file, such as the person's =~/.claude.json= |
+| =ai_mcp_tools_approve()= | =server= | Allows a project's server, this exact definition of it, in this project |
+| =ai_mcp_tools_deny()= | =server= | Refuses a project's server, or takes an approval back; a running one is stopped |
+| =ai_mcp_tools_dup_hint_text()= | =tool_name= | One line for the permission question: whose tool it is and what the server claims about it, marked as a claim |
+| =ai_mcp_tools_dup_instructions()= |  | What the running servers say about how to use them, for the system prompt |
+| =ai_mcp_tools_dup_server_map()= |  | The servers that may run -- merged, switched on, approved, variables expanded -- as the map =ai_mcp_config_endpoint_for()= takes, so a wrapped CLI gets the same servers an HTTP provider does |
+| =ai_mcp_tools_get_prompt_async()= | =prompt=, =arguments= | Asks the server to fill in a prompt |
+| =ai_mcp_tools_list_pending()= |  | The servers a project asks for that nobody has decided about |
+| =ai_mcp_tools_list_prompts()= |  | The prompts the servers offer, for the command list: each has the name of a command, a description and arguments |
+| =ai_mcp_tools_list_resources()= |  | the resources the servers offer |
+| =ai_mcp_tools_list_servers()= |  | Every configured server with its state |
+| =ai_mcp_tools_load()= (=_async=) |  | =ai_mcp_tools_load_async()= for a program without a main loop |
+| =ai_mcp_tools_lookup_tool()= | =tool_name=, =out_server=, =out_tool=, =out_hints= | Says what a tool name stands for |
+| =ai_mcp_tools_read_resource_async()= | =resource= | Reads a resource |
+| =ai_mcp_tools_restart_server()= | =name= | Stops a running server and starts it again, or tries a failed one again at once |
+| =ai_mcp_tools_set_environ()= | =environ= | The environment =${VARIABLES}= are read from and the servers start with |
+| =ai_mcp_tools_set_executor()= | =executor= | Registers the servers' tools on =executor= and keeps them in step from then on |
+| =ai_mcp_tools_set_server_enabled()= | =name=, =enabled= | Switches a server on or off for this project, whatever its file says, and remembers it |
+| =ai_mcp_tools_shutdown_async()= |  | Takes the tools off the executor and stops the servers: their stdin is closed, and a moment later whatever is left of each process tree is sent SIGTERM and then SIGKILL. =self= cannot be started again |
+| =ai_mcp_tools_start()= (=_async=) |  | =ai_mcp_tools_start_async()= for a program without a main loop |
+| =ai_mcp_tools_take_images()= | =tool_use_id= | The pictures a call returned |
+
+** AiMcpServer
+- Read with =ai_mcp_server_get_fingerprint()=, =ai_mcp_server_get_n_skipped_tools()=, =ai_mcp_server_get_n_tools()=, =ai_mcp_server_get_name()=, =ai_mcp_server_get_source()=, =ai_mcp_server_get_state()=, =ai_mcp_server_get_summary()=, =ai_mcp_server_get_trusted()=, =ai_mcp_server_get_version()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_mcp_server_state_to_string()= | =state= | The one wording for a state, so two frontends do not invent two |
+| =ai_mcp_server_get_definition()= |  | The definition as it stands in the file, =${VARIABLES}= not expanded, indented JSON |
+| =ai_mcp_server_get_error()= |  | Why it failed or was skipped |
+
+** AiMcpItem
+- Read with =ai_mcp_item_get_description()=, =ai_mcp_item_get_kind()=, =ai_mcp_item_get_mime_type()=, =ai_mcp_item_get_n_arguments()=, =ai_mcp_item_get_name()=, =ai_mcp_item_get_server()=, =ai_mcp_item_get_title()=, =ai_mcp_item_get_uri()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_mcp_item_get_argument()= | =index=, =out_name=, =out_description=, =out_required= | =FALSE= when there is no such argument |
+| =ai_mcp_item_get_command()= |  | The name a harness lists the prompt under after the slash: =mcp__SERVER__PROMPT=, cleaned the way tool names are |
+
+** AiMcpApp
+- Signals: =allow-request=, =model-context=, =open-link=, =send-message=, =size-changed=, =user-message=
+- Read with =ai_mcp_app_get_csp()=, =ai_mcp_app_get_input_json()=, =ai_mcp_app_get_permissions()=, =ai_mcp_app_get_prefers_border()=, =ai_mcp_app_get_result_json()=, =ai_mcp_app_get_server()=, =ai_mcp_app_get_tool()=, =ai_mcp_app_get_tool_use_id()=, =ai_mcp_app_get_uri()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_mcp_app_close()= | =reason= | Tells the page it is about to go and drops whatever it was waiting for |
+| =ai_mcp_app_get_html()= |  | The document |
+| =ai_mcp_app_receive()= | =json= | Hands a message from the page to the app |
+| =ai_mcp_app_set_host_context()= | =json= | Tells the page about the place it is shown in |
+
+** AiHtmlRender
+- Read with =ai_html_render_get_csp()=, =ai_html_render_get_text()=, =ai_html_render_get_title()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_html_render_new()= | =title=, =html=, =text= | the page, or =NULL= with =error= set when it is empty or too large, is not UTF-8, or has no text alternative |
+| =ai_html_render_register()= | =executor=, =func=, =user_data_free= | Offers the model =render_html=, if =AI_TOOL_FEATURE_HTML= is set on =executor= |
+| =ai_html_render_get_html()= |  | The document as the agent wrote it |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

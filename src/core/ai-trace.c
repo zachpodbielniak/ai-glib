@@ -128,6 +128,11 @@ struct _AiTrace
 	guint        next_watch;
 };
 
+/**
+ * AiTrace:
+ *
+ * Spans for turns, requests, tools and stalls; never their content.
+ */
 G_DEFINE_TYPE(AiTrace, ai_trace, G_TYPE_OBJECT)
 
 enum

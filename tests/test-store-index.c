@@ -14,6 +14,7 @@
 #include <glib/gstdio.h>
 
 #include "ai-glib.h"
+#include "test-last-ref.h"
 
 #ifdef AI_HAVE_SQLITE
 #include <sqlite3.h>
@@ -57,8 +58,8 @@ tear_down(Box *box, gconstpointer data)
 {
 	gchar *argv[] = { (gchar *)"rm", (gchar *)"-rf", box->root, NULL };
 
-	g_assert_finalize_object(box->index);
-	g_assert_finalize_object(box->store);
+	test_finalize_object(box->index);
+	test_finalize_object(box->store);
 	g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL,
 	             NULL, NULL);
 	g_free(box->root);
@@ -410,7 +411,7 @@ test_damaged(Box *box, gconstpointer data)
 
 	fill(box);
 	update(box);
-	g_assert_finalize_object(box->index);
+	test_finalize_object(box->index);
 	g_assert_true(g_file_get_contents(box->database, &contents, &length, NULL));
 
 	/* Cut short, scribbled over, gone: it is made again. */

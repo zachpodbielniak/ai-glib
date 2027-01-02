@@ -22,6 +22,11 @@ struct _AiViewPlanBlock
 	AiViewPlanState  state;
 };
 
+/**
+ * AiViewPlanBlock:
+ *
+ * The transcript's block for a plan.
+ */
 G_DEFINE_TYPE(AiViewPlanBlock, ai_view_plan_block, AI_TYPE_VIEW_BLOCK)
 
 /* Adds @more, spans and all, to the end of @out. */
@@ -194,6 +199,8 @@ ai_view_plan_block_get_plan(AiViewPlanBlock *self)
  * ai_view_plan_block_set_state:
  * @self: an #AiViewPlanBlock
  * @state: what became of it
+ *
+ * Says what became of the plan, and draws it again.
  *
  * Since: 0.32.0
  */

@@ -185,6 +185,11 @@ static const struct
 	  "OPENAI_COMPATIBLE_API_KEY" }
 };
 
+/**
+ * AiProviderHealth:
+ *
+ * One answer.
+ */
 G_DEFINE_BOXED_TYPE(AiProviderHealth, ai_provider_health, ai_provider_health_ref,
                     ai_provider_health_unref)
 
@@ -1562,6 +1567,11 @@ struct _AiProviderHealthMonitor
 	guint       running;
 };
 
+/**
+ * AiProviderHealthMonitor:
+ *
+ * Checks the providers and keeps the last answer of each.
+ */
 G_DEFINE_TYPE(AiProviderHealthMonitor, ai_provider_health_monitor, G_TYPE_OBJECT)
 
 enum

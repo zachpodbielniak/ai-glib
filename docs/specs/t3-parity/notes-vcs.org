@@ -125,9 +125,9 @@ have a test in `tests/test-vcs-*.c`:
 - The dev servers a session started, and stopping one (=AiDevServers=)
 
 * For docs/index.org
-- =[[file:vcs.org][Version control]]= - Checkpoints, diffs, reviews, worktrees, several repositories, dev servers
-- =[[file:vcs-project-file.org][The project file]]= - =.ai-glib.yaml=
-- =[[file:vcs-forge.org][Forges and issue trackers]]= - Commit, push, pull requests; Jira and Linear
+- =[[file:../../vcs.org][Version control]]= - Checkpoints, diffs, reviews, worktrees, several repositories, dev servers
+- =[[file:../../vcs-project-file.org][The project file]]= - =.ai-glib.yaml=
+- =[[file:../../vcs-forge.org][Forges and issue trackers]]= - Commit, push, pull requests; Jira and Linear
 
 * Not done, and why
 - An agent's commits are not merged as commits when its work is kept: their contents are, and the branch stays.

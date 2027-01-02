@@ -1,0 +1,121 @@
+* AiThread, AiThreadStore and AiThreadIndex
+One record for each conversation, shared by every frontend and =ai thread=, and one search over them. Two programs can have a thread open; both keep what they wrote. See [[file:../store.org][The store]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiThread= | One conversation: messages, what is shown, the draft, links, usage and where it is in its life |
+| =AiThreadStore= | The directory the threads are in |
+| =AiThreadIndex= | Search by title, branch, project, link and text |
+| =AiThreadHit= | One result, with what matched |
+
+** Example
+#+begin_src c
+g_autoptr(AiThreadStore) store = ai_thread_store_new(NULL);   /* NULL: the one everybody uses */
+g_autoptr(AiThreadIndex) index = ai_thread_index_new(store, NULL);
+g_autoptr(AiThread) thread = ai_thread_new(NULL);
+g_autoptr(AiMessage) message = ai_message_new_user("Why does make relink everything?");
+g_autoptr(GError) error = NULL;
+GList *hits, *l;
+
+g_object_set(thread, "directory", directory, "provider", "claude-code", NULL);
+ai_thread_append_message(thread, message, g_get_real_time());
+
+/* on a worker thread: these block */
+if (!ai_thread_store_save(store, thread, NULL, &error))
+	return;
+if (ai_thread_index_update(index, NULL, &error) < 0)
+	return;
+hits = ai_thread_index_search(index, "relink", 20, NULL, &error);
+for (l = hits; l != NULL; l = l->next)
+	g_print("%s\n", ai_thread_hit_get_snippet((AiThreadHit *)l->data));
+g_list_free_full(hits, g_object_unref);
+#+end_src
+
+** AiThread
+- Properties: =account=, =branch=, =directory=, =effort=, =id= (read), =model=, =native-session-id=, =parent=, =permission-mode=, =preview=, =project=, =provider=, =status=, =title=
+- Read with =ai_thread_get_created()=, =ai_thread_get_dirty()=, =ai_thread_get_id()=, =ai_thread_get_n_blocks()=, =ai_thread_get_n_checkpoints()=, =ai_thread_get_n_links()=, =ai_thread_get_n_messages()=, =ai_thread_get_n_stashes()=, =ai_thread_get_title_source()=, =ai_thread_get_unread()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_thread_new()= | =id= | A thread with nothing in it, and nothing on disk until it is saved |
+| =ai_thread_new_from_native_session()= | =session=, =directory=, =title= | A thread made from another program's session: what was said as messages and blocks, the tool calls as blocks, and the CLI's own session id, so continuing it with that CLI resumes the original |
+| =ai_thread_add_checkpoint()= | =checkpoint=, =label=, =n_messages=, =n_blocks=, =time_us= | Ties a saved state of the files to a place in the conversation, so that going back can take both back: the counts are what =ai_thread_truncate()= takes |
+| =ai_thread_add_link()= | =url=, =relationship=, =title=, =state= | Links something to the thread |
+| =ai_thread_add_stash()= | =name=, =text=, =images=, =now_us= | Puts a draft aside under a name |
+| =ai_thread_add_usage()= | =usage=, =cost_micros= | Adds one turn to the thread's totals |
+| =ai_thread_append_block()= | =block=, =time_us= | Adds to what is shown when the thread is opened again |
+| =ai_thread_append_message()= | =message=, =time_us= | Adds to what a model is sent when the thread is continued |
+| =ai_thread_append_text_block()= | =kind=, =text=, =time_us= | Adds to what is shown. =ai_thread_append_block()= takes a view block and is what a frontend wants; this is for a script with words of its own |
+| =ai_thread_can_settle()= | =idle_us=, =now_us= | Whether a host's own rule may settle it: active, quiet for =idle_us=, with nothing running, nothing waiting for a person and nothing queued or half written |
+| =ai_thread_can_undo_lifecycle()= |  | whether =ai_thread_undo_lifecycle()= would do anything |
+| =ai_thread_compare()= | =b=, =now_us= | The order of the list: by group in the order of =AiThreadLifecycle=, the latest activity first, and the id so that the order is total |
+| =ai_thread_dup_view_block()= | =index= | The block as a view block, complete, ready for an =AiTranscript= |
+| =ai_thread_fork()= | =n_messages=, =n_blocks= | A new thread that starts where this one was |
+| =ai_thread_get_block()= | =index=, =out_kind=, =out_text=, =out_time_us= | =TRUE= if there is a block at =index_= |
+| =ai_thread_get_checkpoint()= | =index=, =out_checkpoint=, =out_label=, =out_n_messages=, =out_n_blocks=, =out_time_us= | =TRUE= if there is a checkpoint at =index_= |
+| =ai_thread_get_complete()= |  | Whether the conversation is here, or only the record about it |
+| =ai_thread_get_damaged()= |  | How much of the file could not be read: lines of the conversation that a crash cut short or something else spoiled, and the record itself |
+| =ai_thread_get_draft()= | =out_cursor=, =out_images= | the draft's text, or =NULL= if there is none |
+| =ai_thread_get_field()= | =field= | its value, valid until it is set again or the thread is saved |
+| =ai_thread_get_lifecycle()= | =now_us= | Where the thread is now |
+| =ai_thread_get_lifecycle_details()= | =out_since_us=, =out_until_us=, =out_who= | What was last decided, without asking whether a snooze has ended; that is =ai_thread_get_lifecycle()= |
+| =ai_thread_get_link()= | =index=, =out_url=, =out_relationship=, =out_title=, =out_state= | =TRUE= if there is a link at =index_= |
+| =ai_thread_get_messages()= |  | The portable history, for =AiConversation= or a provider |
+| =ai_thread_get_stash()= | =index=, =out_name=, =out_text=, =out_images=, =out_time_us= | =TRUE= if there is a stash at =index_= |
+| =ai_thread_get_updated()= |  | When something last happened in the conversation |
+| =ai_thread_get_usage()= | =out_input=, =out_output=, =out_cache_read=, =out_cache_write=, =out_cost_micros=, =out_unpriced= | how many turns were counted |
+| =ai_thread_load_queue()= | =queue= | Adds what was waiting to =queue= and pauses it; see =ai_prompt_queue_load_json()= for why |
+| =ai_thread_mark_seen()= | =now_us= | Somebody is looking at it |
+| =ai_thread_mark_unread()= |  | Marks it unread until =ai_thread_mark_seen()=, whatever was seen before |
+| =ai_thread_record_activity()= | =now_us= | Something happened that a person may want to see: a turn ended, a question was asked, a message arrived |
+| =ai_thread_remove_link()= | =url= | whether it was linked |
+| =ai_thread_remove_stash()= | =name= | whether there was one |
+| =ai_thread_set_draft()= | =text=, =cursor=, =images=, =now_us= | Records what has been typed and not sent |
+| =ai_thread_set_field()= | =field=, =value= | Sets a string member. =provider= takes the canonical name the factory takes, never =ai_provider_get_name()=: that is a display name, and a thread that stored one would reopen on the default provider. =ai_thread_set_provider()= gets it right |
+| =ai_thread_set_lifecycle()= | =lifecycle=, =until_us=, =who=, =now_us= | Moves the thread, and remembers where it was so that one =ai_thread_undo_lifecycle()= takes it back |
+| =ai_thread_set_messages()= | =messages=, =time_us= | Replaces the portable history and leaves what is shown alone: what a compaction does |
+| =ai_thread_set_provider()= | =provider= | Records what it takes to open the thread again on the same provider: the canonical name, the model, and for a wrapped CLI its effort, its account directory and its own session id |
+| =ai_thread_set_queue()= | =queue= | Records the prompts that have not been sent |
+| =ai_thread_set_title()= | =title=, =source= | Names the thread, unless it already has a better name: a model's title replaces one cut from the prompt, and only a person replaces a person's |
+| =ai_thread_truncate()= | =n_messages=, =n_blocks= | Takes the end of the conversation back, for a rewind to a checkpoint or for editing an earlier prompt |
+| =ai_thread_undo_lifecycle()= |  | Takes back the last =ai_thread_set_lifecycle()=, including when and by whom the thread was put where it was before |
+
+** AiThreadStore
+- Signals: =thread-changed=, =thread-split=
+- Read with =ai_thread_store_get_directory()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_thread_store_new()= | =directory= | The store |
+| =ai_thread_store_default_directory()= |  | =$XDG_STATE_HOME/ai-glib/threads= |
+| =ai_thread_store_import_gui_sessions()= (=_async=) | =directory= | Makes a thread of every session ai-gui saved before there was a store, under the same id |
+| =ai_thread_store_list()= (=_async=) |  | Every thread, in the order of =ai_thread_compare()=, without their conversations |
+| =ai_thread_store_load()= (=_async=) | =id= | Reads a thread with its conversation |
+| =ai_thread_store_prune()= | =older_than_us= | Empties the trash of threads removed before =older_than_us=, for good, and deletes images no thread names any more |
+| =ai_thread_store_remove()= (=_async=) | =id= | Moves a thread to the store's trash, from where =ai_thread_store_restore()= brings it back until =ai_thread_store_prune()= empties it |
+| =ai_thread_store_restore()= | =id= | Takes a thread back out of the trash |
+| =ai_thread_store_save()= (=_async=) | =thread= | Writes what has changed |
+| =ai_thread_store_watch()= |  | Starts emitting =AiThreadStore::thread-changed= when a thread is written or removed, by this process or another |
+
+** AiThreadIndex
+- Properties: =full-text=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_thread_index_new()= | =store=, =path= | A search over =store= |
+| =ai_thread_index_add_native_client()= | =client= | =ai_thread_index_add_native_root()= for the sessions =client='s CLI keeps, with the account and environment that client has |
+| =ai_thread_index_add_native_root()= | =provider=, =root= | Also searches the sessions another program keeps, read-only |
+| =ai_thread_index_get_full_text()= |  | Whether searches use SQLite's full-text index. =FALSE= in a build without sqlite3, when the SQLite there has no FTS5, when the cache cannot be written, and when =AiThreadIndex:full-text= was turned off |
+| =ai_thread_index_search()= (=_async=) | =query=, =limit= | Finds threads by title, branch, project, links and what was said, best first |
+| =ai_thread_index_update()= (=_async=) |  | Takes in what has changed since the last update: new threads, threads with more in them, and threads that are gone |
+
+** AiThreadHit
+- Read with =ai_thread_hit_get_branch()=, =ai_thread_hit_get_id()=, =ai_thread_hit_get_n_snippet_spans()=, =ai_thread_hit_get_n_title_spans()=, =ai_thread_hit_get_path()=, =ai_thread_hit_get_project()=, =ai_thread_hit_get_provider()=, =ai_thread_hit_get_snippet()=, =ai_thread_hit_get_source()=, =ai_thread_hit_get_title()=, =ai_thread_hit_get_updated()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_thread_hit_get_snippet_span()= | =index=, =out_start=, =out_length= | =TRUE= if there is a span at =index_= |
+| =ai_thread_hit_get_title_span()= | =index=, =out_start=, =out_length= | =TRUE= if there is a span at =index_= |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

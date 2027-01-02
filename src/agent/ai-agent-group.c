@@ -24,6 +24,11 @@ struct _AiAgentGroup
 	GPtrArray *agents;          /* AiAgent, owned, in the order given */
 };
 
+/**
+ * AiAgentGroup:
+ *
+ * One prompt given to several agents, and which of them was kept.
+ */
 G_DEFINE_TYPE(AiAgentGroup, ai_agent_group, G_TYPE_OBJECT)
 
 static void

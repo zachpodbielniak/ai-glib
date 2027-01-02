@@ -202,6 +202,8 @@ ai thread export ID [--format org|markdown|text|json] [-o FILE]
 
 They are the threads of ai-tui and ai-gui too. =PROMPT=, =TEXT= and an answer can be =-= for standard input. Exit status: 0 done, 1 failed, 2 waiting for you, 3 =--timeout= ran out, 64 wrong arguments.
 
+=ai thread configure= takes back =--resume-at-reset= with =--no-resume-at-reset=, and =--store DIR= works on another thread store than the one ai-tui and ai-gui use.
+
 ** Schedules (=ai schedule=)
 
 Prompts that run at a time or on an event with no session open. The full account is [[file:automation.org][Automation]].
@@ -216,6 +218,14 @@ ai schedule units [--timers] [--install]
 #+end_example
 
 =WHEN= is =once 2027-01-05 09:00=, =in 30m=, =every 2h=, =daily 09:00=, =weekdays 09:00=, =weekly mon,thu 09:00=, =cron 0 9 * * 1-5= or =event=. =ai loop= and =ai goal= are something else: they belong to an open session.
+
+| Option | For |
+|--------+-----|
+| =--when=, =--prompt=, =--name= | =edit= changes the time and the prompt; =--name= is a short label |
+| =--no-resume-at-reset=, =--no-allow-network=, =--no-worktree= | =edit=: take the setting of that name back |
+| =--secret-file FILE= | =hook ID enable=: read the signing secret there, =-= for stdin; one is made otherwise |
+| =--unsigned= | =hook ID enable=: accept the address alone, on loopback only |
+| =--directory DIR= | another schedule store |
 
 ** Checkpoints (=ai checkpoint=)
 

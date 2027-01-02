@@ -120,6 +120,11 @@ static const AcpPresetEntry AI_ACP_PRESETS[] = {
 	}
 };
 
+/**
+ * AiAcpPreset:
+ *
+ * One agent: its command line, how to install it and how to sign in.
+ */
 G_DEFINE_BOXED_TYPE(AiAcpPreset, ai_acp_preset, ai_acp_preset_ref,
                     ai_acp_preset_unref)
 

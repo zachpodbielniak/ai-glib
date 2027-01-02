@@ -1,0 +1,72 @@
+* AiCheckpointStore
+Snapshots of a git worktree around each turn, and going back to one. The user's index, branches and stash are never written. Every function that does I/O blocks; use its =_async= form on a main loop. See [[file:../vcs.org][Version control]].
+
+** Types
+| Type | What it is |
+|---+---|
+| =AiCheckpointStore= | Takes, lists, prunes and restores the checkpoints of one session in one worktree |
+| =AiCheckpoint= | One snapshot, and what could not be stored in it |
+| =AiCheckpointPlan= | What a restore would do, or what it did |
+
+** Example
+#+begin_src c
+g_autoptr(AiCheckpointStore) store = ai_checkpoint_store_new(directory, session_id);
+g_autoptr(AiCheckpoint) before = NULL;
+g_autoptr(AiCheckpointPlan) plan = NULL;
+g_autoptr(AiCheckpointPlan) done = NULL;
+g_autoptr(GError) error = NULL;
+g_autofree gchar *summary = NULL;
+
+/* on a worker thread: these block */
+before = ai_checkpoint_store_capture(store, AI_CHECKPOINT_BEFORE_TURN, 1, NULL, NULL, &error);
+if (before == NULL)
+	return;
+plan = ai_checkpoint_store_plan_restore(store, before, NULL, &error);   /* changes nothing */
+if (plan == NULL)
+	return;
+summary = ai_checkpoint_plan_dup_summary(plan);
+g_print("%s\n", summary);
+/* the person says yes */
+done = ai_checkpoint_store_restore(store, plan, AI_CHECKPOINT_RESTORE_NONE, NULL, &error);
+#+end_src
+
+** AiCheckpointStore
+- Properties: =directory=, =max-age-days=, =max-count=, =max-file-size=, =max-untracked-files=, =max-untracked-size=, =registry=, =session=
+- Read with =ai_checkpoint_store_get_directory()=, =ai_checkpoint_store_get_session()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_checkpoint_store_new()= | =directory=, =session= | Creates a store |
+| =ai_checkpoint_store_capture()= (=_async=) | =phase=, =turn=, =label= | Stores every tracked and untracked file that is not ignored |
+| =ai_checkpoint_store_clear_interrupted()= |  | The person has dealt with an interrupted restore |
+| =ai_checkpoint_store_delete_all()= (=_async=) |  | For a deleted session: removes all of its checkpoints |
+| =ai_checkpoint_store_forget_turns_after()= | =turn= | For a conversation that was rewound: later turns no longer exist, and their numbers will be used again |
+| =ai_checkpoint_store_get()= | =number= | Blocks |
+| =ai_checkpoint_store_get_for_turn()= | =turn=, =phase= | Blocks |
+| =ai_checkpoint_store_get_interrupted()= |  | A restore that never finished -- the process was killed, the machine went down -- left files of two moments |
+| =ai_checkpoint_store_get_last_turn()= |  | Blocks |
+| =ai_checkpoint_store_list()= (=_async=) |  | Blocks |
+| =ai_checkpoint_store_plan_restore()= (=_async=) | =target= | Works out exactly what =ai_checkpoint_store_restore()= would do, and does none of it: show this before asking |
+| =ai_checkpoint_store_prune()= (=_async=) |  | Removes the session's checkpoints past =AiCheckpointStore:max-count= and =AiCheckpointStore:max-age-days= |
+| =ai_checkpoint_store_restore()= (=_async=) | =plan=, =flags= | Takes a safety checkpoint of what is there, then puts the files back |
+
+** AiCheckpoint
+- Read with =ai_checkpoint_get_branch()=, =ai_checkpoint_get_commit()=, =ai_checkpoint_get_head()=, =ai_checkpoint_get_is_new()=, =ai_checkpoint_get_label()=, =ai_checkpoint_get_n_skipped()=, =ai_checkpoint_get_n_submodules()=, =ai_checkpoint_get_number()=, =ai_checkpoint_get_phase()=, =ai_checkpoint_get_session()=, =ai_checkpoint_get_time()=, =ai_checkpoint_get_turn()=, =ai_checkpoint_get_worktree()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_checkpoint_get_skipped()= | =index=, =path=, =reason=, =size= | A skipped file is in no later restore either: it is neither written, replaced nor deleted |
+| =ai_checkpoint_get_submodule()= | =index=, =path=, =commit=, =dirty= | A submodule is noted, never stored or restored |
+| =ai_checkpoint_get_tree()= |  | The tree to compare with a commit or with another checkpoint |
+
+** AiCheckpointPlan
+- Read with =ai_checkpoint_plan_get_n_changes()=, =ai_checkpoint_plan_get_n_failed()=, =ai_checkpoint_plan_get_safety()=, =ai_checkpoint_plan_get_target()=
+
+| Function | Takes | What it does |
+|---+---+---|
+| =ai_checkpoint_plan_count()= | =action= | how many paths have it |
+| =ai_checkpoint_plan_dup_other_sessions()= |  | Live sessions that work in the same worktree |
+| =ai_checkpoint_plan_dup_summary()= |  | one sentence, the same in every frontend |
+| =ai_checkpoint_plan_get_change()= | =index=, =path=, =action=, =detail=, =done= | =FALSE= when =index_= is out of range |
+
+A function marked =_async= blocks as it is; the =_async= form takes a =GCancellable=, a callback and its data, does the work on another thread and is ended with =_finish()=.

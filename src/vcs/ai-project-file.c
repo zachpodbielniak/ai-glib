@@ -70,6 +70,11 @@ struct _AiProjectScript
 	gboolean   approved;
 	gchar     *hash;       /* of what was read, which is what is shown */
 };
+/**
+ * AiProjectScript:
+ *
+ * One script in it.
+ */
 G_DEFINE_TYPE(AiProjectScript, ai_project_script, G_TYPE_OBJECT)
 
 static void
@@ -240,6 +245,11 @@ struct _AiProjectFile
 	gchar       *mode;
 	gchar       *url;
 };
+/**
+ * AiProjectFile:
+ *
+ * A parsed `.ai-glib.yaml`.
+ */
 G_DEFINE_TYPE(AiProjectFile, ai_project_file, G_TYPE_OBJECT)
 
 static void

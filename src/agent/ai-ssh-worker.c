@@ -64,6 +64,11 @@ typedef struct
 static void ssh_worker_iface_init(AiAgentWorkerInterface *iface);
 static void run_read(Run *run, GInputStream *stream);
 
+/**
+ * AiSshWorker:
+ *
+ * Runs agents on another machine, over ssh, with the `ai` there.
+ */
 G_DEFINE_TYPE_WITH_CODE(AiSshWorker, ai_ssh_worker, G_TYPE_OBJECT,
                         G_IMPLEMENT_INTERFACE(AI_TYPE_AGENT_WORKER,
                                               ssh_worker_iface_init))

@@ -62,6 +62,12 @@ struct _AiActions
 	gboolean             describing;    /* the next keys are only described */
 };
 
+/**
+ * AiActions:
+ *
+ * Named things a frontend can do, run by a key, by M-x, by a slash command
+ * or by name.
+ */
 G_DEFINE_FINAL_TYPE(AiActions, ai_actions, G_TYPE_OBJECT)
 
 enum
@@ -319,6 +325,8 @@ say(
  *   it out
  * @user_data: for @func
  * @destroy: frees @user_data
+ *
+ * Adds an action, or replaces the handler of one that is there.
  *
  * Since: 0.32.0
  */
@@ -1275,6 +1283,8 @@ ai_actions_dup_recent(AiActions *self)
  * @self: an #AiActions
  * @names: (nullable) (array zero-terminated=1): from
  *   ai_actions_dup_recent(); what is no action's name is left out
+ *
+ * Puts back what ai_actions_dup_recent() gave, so M-x lists them first.
  *
  * Since: 0.32.0
  */

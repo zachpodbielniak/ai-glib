@@ -30,6 +30,9 @@ void     ai_transcript_clear        (AiTranscript *self);
 /* The whole thing as plain text, one blank line between blocks. */
 gchar   *ai_transcript_to_text      (AiTranscript *self, guint width);
 
+/* Removes the blocks from position n_blocks to the end, for a rewind. */
+void     ai_transcript_truncate     (AiTranscript *self, guint n_blocks);
+
 /* The whole thing as a document: text, markdown or org. */
 gchar   *ai_transcript_export       (AiTranscript *self, AiExportFormat format);
 

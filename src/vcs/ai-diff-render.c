@@ -45,6 +45,11 @@ struct _AiDiffRendering
 	GArray          *rows;
 	GArray          *emphasis;
 };
+/**
+ * AiDiffRendering:
+ *
+ * A diff as text and styled spans, with what each row stands for.
+ */
 G_DEFINE_TYPE(AiDiffRendering, ai_diff_rendering, G_TYPE_OBJECT)
 
 static void
