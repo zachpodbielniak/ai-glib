@@ -13,6 +13,7 @@
 
 #include "providers/ai-media-shared.h"
 #include "core/ai-error.h"
+#include "core/ai-json-util.h"
 
 /* ---------------------------------------------------------------------- */
 /* Secrets                                                                */
@@ -205,7 +206,7 @@ flatten_detail_list(JsonArray *items)
 			continue;
 		}
 		object = json_node_get_object(item);
-		msg = json_object_get_string_member_with_default(object, "msg", NULL);
+		msg = ai_json_get_string(object, "msg", NULL);
 		if (msg == NULL)
 		{
 			continue;
@@ -305,7 +306,7 @@ ai_media_shared_error_detail(GBytes *body)
 			if (JSON_NODE_HOLDS_OBJECT(detail) &&
 			    json_object_has_member(json_node_get_object(detail), "message"))
 			{
-				const gchar *message = json_object_get_string_member_with_default(
+				const gchar *message = ai_json_get_string(
 					json_node_get_object(detail), "message", NULL);
 
 				if (message != NULL)

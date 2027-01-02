@@ -2202,7 +2202,7 @@ codex_rpc_resolve_image(gpointer rpc, const gchar *word, const gchar *path)
 		JsonObject *item = json_array_get_object_element(input, i);
 
 		if (item != NULL &&
-		    g_strcmp0(json_object_get_string_member_with_default(item, "path", NULL),
+		    g_strcmp0(ai_json_get_string(item, "path", NULL),
 		              word) == 0)
 			json_object_set_string_member(item, "path", path);
 	}

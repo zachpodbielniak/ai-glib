@@ -33,6 +33,7 @@
 #define JOB_STUCK   "55555555-2222-3333-4444-555555555555"
 #define JOB_QUEUED  "66666666-2222-3333-4444-555555555555"
 #define JOB_UNKNOWN "77777777-2222-3333-4444-555555555555"
+#define JOB_ODD     "0dd00000-0000-0000-0000-000000000000"
 
 /* Every log line the process wrote, so the last test can search it. */
 static GMutex   log_lock;
@@ -121,6 +122,12 @@ mock_status(
 	else if (g_strcmp0(job_id, JOB_UNKNOWN) == 0)
 	{
 		body = g_strdup_printf("{\"status\":\"teleporting\",\"request_id\":\"%s\"}", job_id);
+	}
+	else if (g_strcmp0(job_id, JOB_ODD) == 0)
+	{
+		/* Every string is something else. */
+		body = g_strdup("{\"status\":\"completed\",\"request_id\":7,\"error\":{},"
+		                "\"expires_at\":[],\"images\":[{\"url\":{}},{\"url\":3},9]}");
 	}
 	else
 	{
@@ -214,6 +221,16 @@ mock_handler(
 	{
 		mock_reply(msg, 422, "{\"detail\":[{\"loc\":[\"body\",\"prompt\"],"
 		                     "\"msg\":\"Field required\",\"type\":\"missing\"}]}");
+		return;
+	}
+	if (g_strcmp0(path, "/vendor/odd-detail") == 0)
+	{
+		mock_reply(msg, 422, "{\"detail\":[{\"loc\":{},\"msg\":{}},{\"loc\":[7],\"msg\":[]}]}");
+		return;
+	}
+	if (g_strcmp0(path, "/vendor/odd-submit") == 0)
+	{
+		mock_reply(msg, 200, "{\"status\":{},\"request_id\":{}}");
 		return;
 	}
 	if (g_strcmp0(path, "/vendor/broke") == 0)
@@ -957,6 +974,35 @@ test_upload(void)
 	g_assert_cmpmem(put_body, 9, "\x89PNG-fake", 9);
 }
 
+/*
+ * Members of the wrong type are absent: no critical, which would end a
+ * program that runs with fatal warnings, and no NULL where an id belongs.
+ */
+static void
+test_malformed(void)
+{
+	g_autoptr(AiHiggsfieldClient) client = new_client();
+	g_autoptr(AiMediaRequest) request = ai_media_request_new("vendor/odd-detail", NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = NULL;
+	g_autoptr(AiMediaJob) job = NULL;
+
+	job = poll_once(client, JOB_ODD, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(ai_media_job_get_id(job), ==, JOB_ODD);
+	g_assert_cmpint(ai_media_job_get_state(job), ==, AI_MEDIA_JOB_STATE_DONE);
+
+	id = submit(client, request, &error);
+	g_assert_null(id);
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_REQUEST);
+	g_clear_error(&error);
+
+	ai_media_request_set_model(request, "vendor/odd-submit");
+	id = submit(client, request, &error);
+	g_assert_null(id);
+	g_assert_error(error, AI_ERROR, AI_ERROR_INVALID_RESPONSE);
+}
+
 static void
 test_error_envelopes(void)
 {
@@ -1183,6 +1229,7 @@ main(
 	g_test_add_func("/higgsfield/wait-cancelled", test_wait_cancelled);
 	g_test_add_func("/higgsfield/wait-private-context", test_wait_private_context);
 	g_test_add_func("/higgsfield/unknown-status", test_unknown_status);
+	g_test_add_func("/higgsfield/malformed", test_malformed);
 	g_test_add_func("/higgsfield/estimate", test_estimate);
 	g_test_add_func("/higgsfield/cancel", test_cancel);
 	g_test_add_func("/higgsfield/download", test_download);
