@@ -1,0 +1,50 @@
+#+title: Notes: stream guichat
+#+description: The seams of the conversation in ai-gui, edits outside its files, what other streams still have to call, what is missing, and lines for the changelog and AGENTS.md
+#+authors: ai-glib contributors
+#+categories: ai-glib specs
+#+created: 2027-01-01T00:00:00-05:00
+#+updated: 2027-01-01T00:00:00-05:00
+#+version: 1
+
+Gaps 1, 18, 36--39, 41, 43, 44, 46, 47, 49, 50, 56 and 63. What it does is in [[file:../../gui-conversation.org][docs/gui-conversation.org]].
+
+* Seams
+- Actions: =ai_gui_chat_register(AiGuiWindow *)=, found through =gui/ai-gui-hooks.h=. Two are not in the library's table: =sign-in= and =fork-from-here=.
+- =gui/ai-gui-conversation.h=: =ai_gui_conversation_dup_refusal()= and =ai_gui_conversation_quit()=, called by guishell. The hooks =_register_actions=, =_attach= and =_css= it declares are not used and can go.
+- The queue of requests is =ai_gui_waiting_get_default()=; the hub watches every session that opens.
+- A transcript without a session (an agent's): =ai_gui_chat_view_set_transcript(view, transcript, directory)=. Its rows' buttons come as =::action=.
+
+* Edits outside my files
+| File | What |
+|------+------|
+| =gui/ai-gui-panels.c= | =#include "ai-gui-sidechat.h"= and the row =&ai_gui_panel_side,=. guipanels rewrote this file: add both lines to theirs when merging |
+| =gui/ai-gui-session.c= | the weak =ai_gui_html_watch_servers()= between =ai_mcp_tools_new()= and =_start_async()= |
+| =config.mk= | =HAVE_WEBKIT=, optional |
+| =Makefile= | two model sources, two test rules, =gui-conversation= |
+
+* Still to be called by others
+- guishell, preferences: =ai_gui_composer_set_prefer_steer()= (Enter during a turn steers), =ai_gui_voice_set_devices()=, and =AiConversation:suggest-prompts=. Until then Enter queues, devices last for one run, and nothing is suggested. Suggestions cost a model call for each turn, so they stay off by default.
+- guipanels: =ai_gui_panels_get_mcp()= can make servers of its own; call =ai_gui_html_watch_servers()= on them before they start, or their apps are not shown.
+
+* Missing
+- =#= completes pull requests only, not issues.
+- The library's completion query reads directories on the main loop at each letter, as it did before. It needs an asynchronous form; a slow network folder will be felt.
+- Maths and Mermaid are text. Neither has a graphical layout.
+- Most words of these files are not passed through =_()= yet, so a translation would leave them in English.
+- =ui/update-model-context= of MCP Apps is refused.
+- "Put files back" opens the checkpoints; it does not choose the one of that turn.
+- Not tried with a real microphone, a real portal, a real MCP App or a real agent: all of these are stand-ins in the tests.
+
+* Changelog
+- ai-gui: the conversation is new. Markdown as widgets, tool cards with diffs and live output, a cursor for the keyboard, a toolbar and menu on each row, times and durations, and marks beside the scroll bar.
+- ai-gui: requests, questions, forms and plans are cards above the message box, for every session and agent. The approval dialog is gone.
+- ai-gui: the message box holds its controls. Steering and queueing, stashes, any file as an attachment, and a search for secrets in what is pasted.
+- ai-gui: side questions, window capture and markup, dictation and reading aloud, and pages of agents and MCP Apps (=webkitgtk-6.0=, optional).
+
+* AGENTS.md
+- *Model text is never markup.* No =gtk_label_set_markup()= on anything from a model, a tool or a server; =/ai-gui/conversation/hostile= looks for it.
+- *A line that may be long goes through =ai_gui_fold()=* before it is in a label. Pango takes the square of a line's length: a 160 KB line stopped the window for minutes.
+- *A request is answered from =AiGuiWaiting= only*, which holds the 400 ms guard and refuses a request whose asker is gone. No card has a default button.
+- *Nothing a command has in it is hidden.* Output may lose escape sequences; a command has every invisible character spelled out.
+- *A page gets its network only from =ai_gui_html_without_network()= and a yes.* =/ai-gui/conversation/page= has a server that counts what reaches it.
+- *Nothing the desktop or the person made is deleted*, a screenshot included.

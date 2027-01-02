@@ -494,6 +494,8 @@ endif
 GUI_MODEL_SOURCES = \
 	$(GUIDIR)/ai-gui-claim.c \
 	$(GUIDIR)/ai-gui-content.c \
+	$(GUIDIR)/ai-gui-draft.c \
+	$(GUIDIR)/ai-gui-waiting.c \
 	$(GUIDIR)/ai-gui-settings.c \
 	$(GUIDIR)/ai-gui-session.c \
 	$(GUIDIR)/ai-gui-session-store.c \
@@ -757,6 +759,12 @@ $(OUTDIR)/tests/test-ai-gui-update: $(TESTDIR)/test-ai-gui-update.c $(GUIDIR)/ai
 		$(TESTDIR)/test-ai-gui-update.c $(GUIDIR)/ai-gui-update.c -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 
+# The conversation's halves that decide without drawing.
+$(OUTDIR)/tests/test-ai-gui-draft: $(TESTDIR)/test-ai-gui-draft.c $(GUIDIR)/ai-gui-draft.c $(GUIDIR)/ai-gui-waiting.c $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-draft.c $(GUIDIR)/ai-gui-draft.c $(GUIDIR)/ai-gui-waiting.c -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
 ifeq ($(HAVE_GTK),1)
 $(OUTDIR)/tests/test-ai-gui-panels: $(TESTDIR)/test-ai-gui-panels.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
@@ -766,6 +774,11 @@ $(OUTDIR)/tests/test-ai-gui-panels: $(TESTDIR)/test-ai-gui-panels.c $(filter-out
 $(OUTDIR)/tests/test-ai-gui-workspace-ui: $(TESTDIR)/test-ai-gui-workspace-ui.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
 		$(TESTDIR)/test-ai-gui-workspace-ui.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \
+		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(GTK_LIBS) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
+
+$(OUTDIR)/tests/test-ai-gui-conversation: $(TESTDIR)/test-ai-gui-conversation.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) $(GUI_HEADERS) $(LIB_SHARED) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) -DAI_TEST_GTK $(DEPFLAGS) -MF $@.d -I$(SRCDIR) -I$(GUIDIR) \
+		$(TESTDIR)/test-ai-gui-conversation.c $(filter-out $(OBJDIR)/gui/main.o,$(GUI_OBJECTS)) -o $@ \
 		-L$(OUTDIR) -l$(PROJECT_NAME)-1.0 $(GTK_LIBS) $(LDFLAGS) -Wl,-rpath,'$$ORIGIN/..'
 endif
 
@@ -1001,6 +1014,14 @@ gui-smoke: $(GUI_BINARY) $(GUI_SEED)
 	@status=0; \
 	tools/ai-gui-headless.sh --size 1600x1000 python3 -I -B $(TESTDIR)/gui/smoke.py $(abspath $(GUI_BINARY)) $(abspath $(GUI_SEED)) || status=$$?; \
 	if [ $$status -eq 77 ]; then echo "gui-smoke: skipped"; else exit $$status; fi
+
+# The conversation with real keys and a real pointer, against the scripted
+# ACP agent of tests/fixtures: no model and no network.
+.PHONY: gui-conversation
+gui-conversation: $(GUI_BINARY)
+	@status=0; \
+	tools/ai-gui-headless.sh python3 -I $(TESTDIR)/gui/conversation.py $(abspath $(OUTDIR)) || status=$$?; \
+	if [ $$status -eq 77 ]; then echo "gui-conversation: skipped"; else exit $$status; fi
 
 .PHONY: gui-shots
 gui-shots: $(GUI_BINARY) $(GUI_SEED)

@@ -716,7 +716,13 @@ ai_gui_keys_is_typing(AiGuiKeys *self)
 		return FALSE;
 	if (GTK_IS_TEXT_VIEW(focus))
 		return gtk_text_view_get_editable(GTK_TEXT_VIEW(focus));
-	return GTK_IS_TEXT(focus) || GTK_IS_EDITABLE(focus);
+	if (GTK_IS_TEXT(focus) || GTK_IS_EDITABLE(focus))
+		return TRUE;
+	/* something that takes letters in its own way, such as a shell */
+	for (; focus != NULL; focus = gtk_widget_get_parent(focus))
+		if (g_object_get_data(G_OBJECT(focus), "ai-gui-typing") != NULL)
+			return TRUE;
+	return FALSE;
 }
 
 static void

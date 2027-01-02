@@ -1,61 +1,122 @@
 /*
- * ai-gui-composer.c - The input area: text, attachments and completion
+ * ai-gui-composer.c - The message box
  *
  * Copyright (C) 2026
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This file is part of ai-glib.
+ *
+ * From the top: what waits for an answer, what is queued, a bar when a
+ * secret was pasted, and the pill with the message in it and its controls
+ * inside.  What is decided about the text is in gui/ai-gui-draft.c.
  */
 
 #include <string.h>
 
+#include "ai-gui-capture.h"
 #include "ai-gui-composer.h"
 #include "ai-gui-content.h"
+#include "ai-gui-controls.h"
+#include "ai-gui-draft.h"
+#include "ai-gui-html.h"
+#include "ai-gui-interaction.h"
+#include "ai-gui-markdown.h"
 #include "ai-gui-preview.h"
+#include "ai-gui-queue.h"
 #include "ai-gui-style.h"
+#include "ai-gui-voice.h"
 
-#define COMPOSER_MAX_CANDIDATES 40
+#define COMPLETION_MAX   (40)
+#define ATTACHMENTS_MAX  (40)
+#define HIGHLIGHT_MAX    (64 * 1024)
+#define SECRET_TTL       (24 * 60 * 60)
 
+/* One line of the completion list, wherever it comes from. */
 typedef struct
 {
-	gchar          *path;
-	AiImageContent *image;
-} AiGuiAttachment;
+	const gchar *category;
+	const gchar *icon;
+	gchar       *label;
+	gchar       *detail;
+	gchar       *origin;
+	gchar       *insert;       /* what takes the place of the word */
+	gchar       *thread;       /* a conversation: attached, not inserted */
+	guint        start;        /* of the word, as its source counts it */
+	gboolean     is_directory;
+} Completion;
 
 struct _AiGuiComposer
 {
 	GtkWidget parent_instance;
 
-	GtkWidget *box;
-	GtkWidget *attachments;
-	GtkWidget *attachment_box;
+	GtkWidget *clamp;
+	GtkWidget *dock;
+	GtkWidget *strip;
+	GtkWidget *secret_bar;
+	GtkWidget *secret_label;
+	GtkWidget *pill;
+	GtkWidget *chips;
 	GtkWidget *scroller;
 	GtkWidget *view;
-	GtkWidget *toolbar;
-	GtkWidget *attach_button;
+	GtkWidget *ghost;           /* the placeholder, or a next prompt */
+	GtkWidget *dictation;
+	GtkWidget *mode_button;
+	GtkWidget *model_button;
+	GtkWidget *model_label;
 	GtkWidget *provider_drop;
 	GtkWidget *model_drop;
+	GtkWidget *effort_box;
+	GtkWidget *meter;
 	GtkWidget *send_button;
-	GtkWidget *hint_label;
+	GtkWidget *send_icon;
+	GtkWidget *send_label;
 
 	GtkWidget *popover;
 	GtkWidget *popover_list;
 	GtkWidget *popover_scroller;
 
 	AiGuiSession *session;
-	GPtrArray    *files;
-	GPtrArray    *history;
-	gint          history_position;
-	gchar        *history_draft;
+	GPtrArray    *attachments;  /* AiAttachment */
+	guint         loading;      /* files on their way in */
+	GList        *blocks;       /* ready to be taken */
+	gchar        *blocks_text;
+	gboolean      preparing;
+	AiAttachmentStore *store;
+	GCancellable *cancellable;  /* for what is this widget's alone */
 
-	AiCompletionResult *completion;
-	GtkStringList      *providers;
-	GtkStringList      *models;
-	GCancellable       *models_cancellable;
-	gchar              *pending_model;
-	gboolean            busy;
-	gboolean            updating;
-	gboolean            syncing;
+	AiGuiHistory *history;
+	gchar        *secret_passed; /* the text somebody said may go as it is */
+	gchar        *long_paste;    /* pasted and not attached: the bar asks */
+	gchar        *long_redacted;
+	gboolean      pasting;       /* one is being looked through */
+
+	GPtrArray    *completions;  /* Completion */
+	guint         completion_start;
+	guint         completion_end;
+	guint         completion_serial;
+	GList        *threads;      /* AiThread rows, for '@' */
+	gint64        threads_at;
+	gboolean      threads_asked;
+	GList        *requests;     /* AiForgeRequest, for '#' */
+	gchar        *requests_directory;
+	gint64        requests_at;
+	gboolean      requests_asked;
+
+	GtkStringList *providers;
+	GtkStringList *models;
+	GCancellable  *models_cancellable;
+	gchar         *pending_model;
+
+	gchar   *preedit;
+	gulong   busy_id;
+	gulong   queue_id;
+	gulong   suggest_id;
+	guint    highlight_id;
+	gboolean ghost_is_prompt;
+	gboolean ghost_dismissed;
+	gboolean busy;
+	gboolean updating;
+	gboolean syncing;
 };
 
 G_DEFINE_FINAL_TYPE(AiGuiComposer, ai_gui_composer, GTK_TYPE_WIDGET)
@@ -65,262 +126,368 @@ enum
 	SIGNAL_SUBMIT,
 	SIGNAL_STOP,
 	SIGNAL_NOTICE,
+	SIGNAL_DRAFT_CHANGED,
+	SIGNAL_STASHES_CHANGED,
 	N_SIGNALS
 };
 
 static guint signals[N_SIGNALS];
+static gboolean composer_prefer_steer;
 
 static void composer_update_completion(AiGuiComposer *self);
-static void composer_rebuild_attachments(AiGuiComposer *self);
+static void composer_rebuild_chips(AiGuiComposer *self);
 static void composer_load_models(AiGuiComposer *self);
 static void composer_choose_files(AiGuiComposer *self);
+static void composer_sync_button(AiGuiComposer *self);
+static void composer_sync_ghost(AiGuiComposer *self);
+static gboolean composer_check_secrets(AiGuiComposer *self);
+
+static void
+composer_notice(
+	AiGuiComposer *self,
+	const gchar   *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static void
+composer_notice(
+	AiGuiComposer *self,
+	const gchar   *format,
+	...
+){
+	g_autofree gchar *text = NULL;
+	va_list args;
+
+	va_start(args, format);
+	text = g_strdup_vprintf(format, args);
+	va_end(args);
+	g_signal_emit(self, signals[SIGNAL_NOTICE], 0, text);
+}
+
+void
+ai_gui_composer_set_prefer_steer(gboolean prefer)
+{
+	composer_prefer_steer = prefer;
+}
+
+gboolean
+ai_gui_composer_get_prefer_steer(void)
+{
+	return composer_prefer_steer;
+}
 
 /* ================================================================
  * Attachments
  * ================================================================ */
 
 static void
-attachment_free(gpointer data)
-{
-	AiGuiAttachment *attachment = data;
-
-	g_free(attachment->path);
-	g_clear_object(&attachment->image);
-	g_free(attachment);
-}
-
-static void
-on_attachment_removed(
+on_chip_removed(
 	GtkButton *button,
 	gpointer   user_data
 ){
 	AiGuiComposer *self = user_data;
-	gpointer entry = g_object_get_data(G_OBJECT(button), "ai-attachment");
 
-	g_ptr_array_remove(self->files, entry);
-	composer_rebuild_attachments(self);
+	g_ptr_array_remove(self->attachments, g_object_get_data(G_OBJECT(button), "ai-attachment"));
+	composer_rebuild_chips(self);
+	gtk_widget_grab_focus(self->view);
 }
 
-/*
- * The hint line says what is about to be sent.
- *
- * With four images attached and a full message box, "Enter sends" is
- * true and useless: what somebody needs to know at that moment is that
- * the pictures go too, and how many.
- */
 static void
-composer_sync_hint(AiGuiComposer *self)
-{
-	if (self->hint_label == NULL)
-		return;
+on_chip_opened(
+	GtkButton *button,
+	gpointer   user_data
+){
+	AiGuiComposer *self = user_data;
+	AiAttachment *attachment = g_object_get_data(G_OBJECT(button), "ai-attachment");
+	GBytes *bytes = ai_attachment_get_bytes(attachment);
 
-	if (self->files->len > 0)
+	if (ai_attachment_get_kind(attachment) == AI_ATTACHMENT_IMAGE && bytes != NULL)
 	{
-		g_autofree gchar *text = g_strdup_printf(
-			"%u image%s attached · Enter sends them with your message",
-			self->files->len, self->files->len == 1 ? "" : "s");
+		g_autoptr(AiImageContent) image = ai_gui_content_image_from_bytes(bytes, NULL);
 
-		gtk_label_set_text(GTK_LABEL(self->hint_label), text);
+		if (image != NULL)
+			ai_gui_preview_present_image(GTK_WIDGET(self), image, ai_attachment_get_name(attachment));
 		return;
 	}
+	if (ai_attachment_get_kind(attachment) == AI_ATTACHMENT_TEXT && bytes != NULL)
+	{
+		g_autofree gchar *text = g_strndup(g_bytes_get_data(bytes, NULL), g_bytes_get_size(bytes));
 
-	gtk_label_set_text(GTK_LABEL(self->hint_label), self->busy
-		? "Working — Enter queues a follow-up, Esc stops"
-		: "Enter sends · Shift+Enter newline · Tab completes · Ctrl+O attaches");
+		ai_gui_preview_present_text(GTK_WIDGET(self), ai_attachment_get_name(attachment), text);
+		return;
+	}
+	if (ai_attachment_get_path(attachment) != NULL)
+		ai_gui_preview_present_file(GTK_WIDGET(self), ai_attachment_get_path(attachment));
+}
+
+static const gchar *
+attachment_icon(AiAttachmentKind kind)
+{
+	switch (kind)
+	{
+		case AI_ATTACHMENT_IMAGE: return "image-x-generic-symbolic";
+		case AI_ATTACHMENT_PDF:   return "x-office-document-symbolic";
+		case AI_ATTACHMENT_TEXT:  return "text-x-generic-symbolic";
+		case AI_ATTACHMENT_OTHER:
+		default:                  return "package-x-generic-symbolic";
+	}
 }
 
 static void
-composer_rebuild_attachments(AiGuiComposer *self)
+composer_rebuild_chips(AiGuiComposer *self)
 {
 	GtkWidget *child;
 	guint i;
 
-	while ((child = gtk_widget_get_first_child(self->attachment_box)) != NULL)
-		gtk_box_remove(GTK_BOX(self->attachment_box), child);
-
-	for (i = 0; i < self->files->len; i++)
+	while ((child = gtk_widget_get_first_child(self->chips)) != NULL)
+		adw_wrap_box_remove(ADW_WRAP_BOX(self->chips), child);
+	for (i = 0; i < self->attachments->len; i++)
 	{
-		AiGuiAttachment *attachment = g_ptr_array_index(self->files, i);
-		g_autofree gchar *name = g_path_get_basename(attachment->path);
-		GtkWidget *chip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-		GtkWidget *icon;
+		AiAttachment *attachment = g_ptr_array_index(self->attachments, i);
+		g_autofree gchar *description = ai_attachment_dup_description(attachment);
+		GtkWidget *chip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+		GtkWidget *open = gtk_button_new();
+		GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+		GtkWidget *face = NULL;
 		GtkWidget *label;
 		GtkWidget *remove;
 
-		gtk_widget_add_css_class(chip, "card");
-		gtk_widget_add_css_class(chip, "ai-attachment");
+		gtk_widget_add_css_class(chip, "ai-chip");
 
-		/*
-		 * The picture itself rather than a generic icon. Four chips
-		 * that all say "image" are four chips nobody can tell apart at
-		 * the moment it matters -- just before sending them.
-		 */
-		icon = attachment->image != NULL
-			? ai_gui_preview_thumbnail(attachment->image, 28) : NULL;
-
-		if (icon == NULL)
+		/* The picture itself: four chips that say "image" are four chips
+		 * nobody can tell apart. */
+		if (ai_attachment_get_kind(attachment) == AI_ATTACHMENT_IMAGE && ai_attachment_get_bytes(attachment) != NULL)
 		{
-			icon = gtk_image_new_from_icon_name(attachment->image != NULL
-				? "image-x-generic-symbolic" : "text-x-generic-symbolic");
+			g_autoptr(AiImageContent) image = ai_gui_content_image_from_bytes(ai_attachment_get_bytes(attachment), NULL);
+
+			face = image != NULL ? ai_gui_preview_thumbnail(image, 26) : NULL;
 		}
-
-		gtk_box_append(GTK_BOX(chip), icon);
-
-		label = gtk_label_new(name);
+		if (face == NULL)
+			face = gtk_image_new_from_icon_name(attachment_icon(ai_attachment_get_kind(attachment)));
+		gtk_box_append(GTK_BOX(line), face);
+		label = gtk_label_new(ai_attachment_get_name(attachment));
 		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
-		gtk_label_set_max_width_chars(GTK_LABEL(label), 24);
-		gtk_widget_set_tooltip_text(label, attachment->path);
-		gtk_box_append(GTK_BOX(chip), label);
+		gtk_label_set_max_width_chars(GTK_LABEL(label), 22);
+		gtk_box_append(GTK_BOX(line), label);
+		gtk_button_set_child(GTK_BUTTON(open), line);
+		gtk_widget_add_css_class(open, "flat");
+		gtk_widget_set_tooltip_text(open, description);
+		g_object_set_data(G_OBJECT(open), "ai-attachment", attachment);
+		g_signal_connect(open, "clicked", G_CALLBACK(on_chip_opened), self);
+		gtk_box_append(GTK_BOX(chip), open);
 
 		remove = gtk_button_new_from_icon_name("window-close-symbolic");
 		gtk_widget_add_css_class(remove, "flat");
-		gtk_widget_add_css_class(remove, "circular");
+		gtk_widget_add_css_class(remove, "ai-small-button");
+		gtk_widget_set_tooltip_text(remove, "Do not attach this");
 		g_object_set_data(G_OBJECT(remove), "ai-attachment", attachment);
-		g_signal_connect(remove, "clicked",
-		                 G_CALLBACK(on_attachment_removed), self);
+		g_signal_connect(remove, "clicked", G_CALLBACK(on_chip_removed), self);
 		gtk_box_append(GTK_BOX(chip), remove);
-
-		gtk_box_append(GTK_BOX(self->attachment_box), chip);
+		adw_wrap_box_append(ADW_WRAP_BOX(self->chips), chip);
 	}
+	if (self->loading > 0)
+	{
+		GtkWidget *spinner = gtk_spinner_new();
 
-	gtk_widget_set_visible(self->attachments, self->files->len > 0);
-	composer_sync_hint(self);
+		gtk_spinner_start(GTK_SPINNER(spinner));
+		adw_wrap_box_append(ADW_WRAP_BOX(self->chips), spinner);
+	}
+	gtk_widget_set_visible(self->chips, self->attachments->len > 0 || self->loading > 0);
+	composer_sync_button(self);
 }
 
-/*
- * An image becomes an attachment; anything else becomes an `@path`.
- *
- * That split is not a simplification -- it is the library's own. Only
- * images have a wire format of their own; a text file reaches the model
- * because the harness layer expands the mention, which also means the
- * model sees the path it was given rather than an anonymous blob.
- */
-/*
- * An image becomes an attachment; anything else becomes an `@path`.
- *
- * That split is the library's, not a simplification: only images have a
- * wire format of their own, and a text file reaches the model because
- * the harness layer expands the mention -- which also means the model
- * sees the path it was given rather than an anonymous blob.
- */
+guint
+ai_gui_composer_get_n_attachments(AiGuiComposer *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), 0);
+	return self->attachments->len;
+}
+
+static gboolean
+composer_may_attach(AiGuiComposer *self)
+{
+	if (self->attachments->len + self->loading < ATTACHMENTS_MAX)
+		return TRUE;
+	composer_notice(self, "%d files is the most for one message. Send these first.", ATTACHMENTS_MAX);
+	return FALSE;
+}
+
+static void
+composer_take_attachment(
+	AiGuiComposer *self,
+	AiAttachment  *attachment
+){
+	g_ptr_array_add(self->attachments, attachment);
+	composer_rebuild_chips(self);
+}
+
+void
+ai_gui_composer_attach_bytes(
+	AiGuiComposer *self,
+	GBytes        *bytes,
+	const gchar   *name
+){
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+	g_return_if_fail(bytes != NULL);
+
+	if (composer_may_attach(self))
+		composer_take_attachment(self, ai_attachment_new_from_bytes(bytes, name));
+}
+
+void
+ai_gui_composer_attach_blocks(
+	AiGuiComposer *self,
+	GList         *blocks
+){
+	guint n = 1;
+
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+
+	for (; blocks != NULL; blocks = blocks->next, n++)
+	{
+		if (AI_IS_IMAGE_CONTENT(blocks->data))
+		{
+			AiImage *image = ai_image_content_get_image(blocks->data);
+			g_autofree gchar *name = g_strdup_printf("attachment-%u.png", n);
+
+			if (image != NULL && ai_image_get_bytes(image) != NULL)
+				ai_gui_composer_attach_bytes(self, ai_image_get_bytes(image), name);
+		}
+		else if (AI_IS_DOCUMENT_CONTENT(blocks->data))
+		{
+			GBytes *bytes = ai_document_content_get_bytes(blocks->data);
+
+			if (bytes != NULL)
+				ai_gui_composer_attach_bytes(self, bytes, ai_document_content_get_name(blocks->data));
+		}
+	}
+}
+
+static void
+on_attachment_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GError) error = NULL;
+	AiAttachment *attachment = ai_attachment_load_finish(result, &error);
+
+	self->loading--;
+	if (attachment == NULL)
+	{
+		/* Said, not logged: a silent refusal looks like a drag that
+		 * missed the window. */
+		composer_notice(self, "%s", error->message);
+		composer_rebuild_chips(self);
+		return;
+	}
+	composer_take_attachment(self, attachment);
+}
+
+static void
+on_kind_known(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GFileInfo) info = g_file_query_info_finish(G_FILE(source), result, NULL);
+	g_autofree gchar *path = g_file_get_path(G_FILE(source));
+
+	/* A folder is named and not read: what is in it is the agent's to
+	 * look at. */
+	if (info != NULL && g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY)
+	{
+		g_autofree gchar *mention = strchr(path, ' ') != NULL
+			? g_strdup_printf("@\"%s/\"", path) : g_strdup_printf("@%s/", path);
+
+		self->loading--;
+		composer_rebuild_chips(self);
+		ai_gui_composer_insert(self, mention);
+		return;
+	}
+	ai_attachment_load_async(path, self->cancellable, on_attachment_loaded, g_object_ref(self));
+}
+
 void
 ai_gui_composer_attach_file(
 	AiGuiComposer *self,
 	GFile         *file
 ){
 	g_autofree gchar *path = NULL;
-	g_autoptr(GError) error = NULL;
-	AiGuiAttachment *attachment;
-	AiImageContent *image;
 
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
 	g_return_if_fail(G_IS_FILE(file));
 
 	path = g_file_get_path(file);
-
 	if (path == NULL)
 	{
-		g_signal_emit(self, signals[SIGNAL_NOTICE], 0,
-		              "That location is not a local file.");
+		composer_notice(self, "That is not a file on this machine.");
 		return;
 	}
-
-	if (ai_gui_content_classify(path, NULL) != AI_GUI_CONTENT_IMAGE)
-	{
-		g_autofree gchar *quoted = strchr(path, ' ') != NULL
-			? g_strdup_printf("@\"%s\"", path)
-			: g_strdup_printf("@%s", path);
-
-		ai_gui_composer_insert(self, quoted);
+	if (!composer_may_attach(self))
 		return;
-	}
-
-	/*
-	 * The cap is enforced before the bytes are read. Reading four
-	 * mebibytes to then refuse them is work nobody asked for, and the
-	 * message has to name the limit or it is just a refusal.
-	 */
-	if (self->files->len >= AI_GUI_CONTENT_MAX_IMAGES)
-	{
-		g_signal_emit(self, signals[SIGNAL_NOTICE], 0,
-			"Four images is the limit for one message. Send these first.");
-		return;
-	}
-
-	image = ai_gui_content_image_from_file(path, &error);
-
-	if (image == NULL)
-	{
-		/*
-		 * Said out loud rather than logged. A silent refusal is
-		 * indistinguishable from a drag that missed the window.
-		 */
-		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, error->message);
-		return;
-	}
-
-	attachment = g_new0(AiGuiAttachment, 1);
-	attachment->path = g_steal_pointer(&path);
-	attachment->image = image;
-
-	g_ptr_array_add(self->files, attachment);
-	composer_rebuild_attachments(self);
+	self->loading++;
+	composer_rebuild_chips(self);
+	g_file_query_info_async(file, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT,
+		self->cancellable, on_kind_known, g_object_ref(self));
 }
 
-/*
- * The clipboard, for a screenshot that was never a file.
- *
- * Read as a #GdkTexture and re-encoded to PNG rather than asked for as
- * image/png: a screenshot tool publishes a texture, and asking for the
- * MIME type would get an offer nobody has to honour.
- */
+/* ================================================================
+ * Pasting
+ * ================================================================ */
+
+typedef struct
+{
+	GdkTexture *texture;
+} Encode;
+
+static void
+encode_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	g_task_return_pointer(task, gdk_texture_save_to_png_bytes(data), (GDestroyNotify)g_bytes_unref);
+}
+
+static void
+on_paste_encoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AiGuiComposer *self = AI_GUI_COMPOSER(source);
+	g_autoptr(GBytes) png = g_task_propagate_pointer(G_TASK(result), NULL);
+
+	self->loading--;
+	composer_rebuild_chips(self);
+	if (png != NULL)
+		ai_gui_composer_attach_bytes(self, png, "pasted.png");
+}
+
 static void
 on_clipboard_texture(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	AiGuiComposer *self = user_data;
-	g_autoptr(GdkTexture) texture = NULL;
-	g_autoptr(GBytes) bytes = NULL;
-	g_autoptr(GError) error = NULL;
-	AiImageContent *image;
-	AiGuiAttachment *attachment;
-
-	texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), result,
-	                                            &error);
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GdkTexture) texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), result, NULL);
+	g_autoptr(GTask) task = NULL;
 
 	if (texture == NULL)
 	{
-		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-		{
-			g_signal_emit(self, signals[SIGNAL_NOTICE], 0,
-			              "The clipboard has no image in it.");
-		}
-
-		g_object_unref(self);
+		composer_notice(self, "There is no picture on the clipboard.");
 		return;
 	}
-
-	bytes = gdk_texture_save_to_png_bytes(texture);
-	image = bytes != NULL ? ai_gui_content_image_from_bytes(bytes, &error)
-	                      : NULL;
-
-	if (image == NULL)
-	{
-		g_signal_emit(self, signals[SIGNAL_NOTICE], 0, error != NULL
-			? error->message : "Could not encode the pasted image.");
-		g_object_unref(self);
-		return;
-	}
-
-	attachment = g_new0(AiGuiAttachment, 1);
-	attachment->path = g_strdup("Pasted image");
-	attachment->image = image;
-
-	g_ptr_array_add(self->files, attachment);
-	composer_rebuild_attachments(self);
-	g_object_unref(self);
+	self->loading++;
+	composer_rebuild_chips(self);
+	task = g_task_new(self, NULL, on_paste_encoded, NULL);
+	g_task_set_task_data(task, g_steal_pointer(&texture), g_object_unref);
+	g_task_run_in_thread(task, encode_thread);
 }
 
 void
@@ -328,57 +495,375 @@ ai_gui_composer_paste_image(AiGuiComposer *self)
 {
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
 
-	if (self->files->len >= AI_GUI_CONTENT_MAX_IMAGES)
-	{
-		g_signal_emit(self, signals[SIGNAL_NOTICE], 0,
-			"Four images is the limit for one message. Send these first.");
-		return;
-	}
-
-	gdk_clipboard_read_texture_async(
-		gtk_widget_get_clipboard(GTK_WIDGET(self)), NULL,
-		on_clipboard_texture, g_object_ref(self));
+	if (composer_may_attach(self))
+		gdk_clipboard_read_texture_async(gtk_widget_get_clipboard(GTK_WIDGET(self)), NULL,
+			on_clipboard_texture, g_object_ref(self));
 }
 
-GList *
-ai_gui_composer_take_images(AiGuiComposer *self)
+static void
+on_clipboard_files(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	const GValue *value = gdk_clipboard_read_value_finish(GDK_CLIPBOARD(source), result, NULL);
+	GSList *files;
+
+	if (value == NULL)
+		return;
+	for (files = g_value_get_boxed(value); files != NULL; files = files->next)
+		ai_gui_composer_attach_file(self, files->data);
+}
+
+/* A long text on its way to being a file.  It is looked through first: a
+ * log or an .env is where a key is most likely to be, and nobody reads one
+ * before pasting it. */
+typedef struct
 {
-	GList *images = NULL;
-	guint i;
+	gchar *text;
+	gchar *redacted;
+	guint  n_secrets;
+} LongPaste;
 
-	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), NULL);
+static void
+long_paste_free(gpointer data)
+{
+	LongPaste *paste = data;
 
-	for (i = 0; i < self->files->len; i++)
+	ai_secret_wipe(paste->text);
+	g_free(paste->redacted);
+	g_free(paste);
+}
+
+static void
+long_paste_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	LongPaste *paste = task_data;
+	GList *found = ai_secret_scan(paste->text);
+
+	paste->n_secrets = g_list_length(found);
+	if (found != NULL)
+		paste->redacted = ai_secret_redact(paste->text);
+	g_list_free_full(found, (GDestroyNotify)ai_secret_match_free);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+composer_attach_long(
+	AiGuiComposer *self,
+	const gchar   *text
+){
+	composer_take_attachment(self, ai_attachment_new_from_text(text, "pasted.txt"));
+	composer_notice(self, "That was long, so it is attached as a file.");
+}
+
+static void
+composer_drop_long(AiGuiComposer *self)
+{
+	g_clear_pointer(&self->long_paste, ai_secret_wipe);
+	g_clear_pointer(&self->long_redacted, g_free);
+	gtk_widget_set_visible(self->secret_bar, FALSE);
+}
+
+static void
+on_long_paste_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AiGuiComposer *self = AI_GUI_COMPOSER(source);
+	LongPaste *paste = g_task_get_task_data(G_TASK(result));
+
+	self->pasting = FALSE;
+	/* pasted into one conversation, and another is shown by now */
+	if (self->session == NULL || self->session != user_data)
+		return;
+	if (paste->n_secrets == 0)
 	{
-		AiGuiAttachment *attachment = g_ptr_array_index(self->files, i);
-
-		if (attachment->image != NULL)
-			images = g_list_append(images, g_object_ref(attachment->image));
+		composer_attach_long(self, paste->text);
+		return;
 	}
+	self->long_paste = g_steal_pointer(&paste->text);
+	self->long_redacted = g_steal_pointer(&paste->redacted);
+	{
+		g_autofree gchar *words = paste->n_secrets == 1
+			? g_strdup("The long text has something like a secret in it, and is not attached yet")
+			: g_strdup_printf("The long text has %u things like secrets in it, and is not attached yet", paste->n_secrets);
 
-	g_ptr_array_set_size(self->files, 0);
-	composer_rebuild_attachments(self);
+		gtk_label_set_text(GTK_LABEL(self->secret_label), words);
+	}
+	gtk_widget_set_visible(self->secret_bar, TRUE);
+}
 
-	return images;
+static void
+composer_take_long_paste(
+	AiGuiComposer *self,
+	const gchar   *text
+){
+	LongPaste *paste;
+	g_autoptr(GTask) task = NULL;
+
+	if (self->pasting || self->long_paste != NULL)
+	{
+		composer_notice(self, "%s", "Say first what to do with the long text that was pasted before.");
+		return;
+	}
+	if (!composer_may_attach(self))
+		return;
+	paste = g_new0(LongPaste, 1);
+	paste->text = g_strdup(text);
+	self->pasting = TRUE;
+	/* The session is only compared, never used through this pointer. */
+	task = g_task_new(self, NULL, on_long_paste_read, self->session);
+	g_task_set_task_data(task, paste, long_paste_free);
+	g_task_run_in_thread(task, long_paste_thread);
+}
+
+static void
+on_clipboard_text(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autofree gchar *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
+	GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->view));
+
+	if (text == NULL || *text == '\0')
+		return;
+	if (strlen(text) > AI_ATTACHMENT_PASTE_LIMIT)
+	{
+		/* A log in the message box is a message box nobody can use. */
+		composer_take_long_paste(self, text);
+		return;
+	}
+	gtk_text_buffer_begin_user_action(buffer);
+	gtk_text_buffer_delete_selection(buffer, TRUE, TRUE);
+	gtk_text_buffer_insert_at_cursor(buffer, text, -1);
+	gtk_text_buffer_end_user_action(buffer);
+	gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(self->view), gtk_text_buffer_get_insert(buffer));
+	composer_check_secrets(self);
+}
+
+/* Every way of pasting comes through here: the key, the menu, the middle
+ * of a keymap. */
+static void
+on_paste_clipboard(
+	GtkTextView *view,
+	gpointer     user_data
+){
+	AiGuiComposer *self = user_data;
+	GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(view));
+	GdkContentFormats *formats = gdk_clipboard_get_formats(clipboard);
+
+	g_signal_stop_emission_by_name(view, "paste-clipboard");
+	if (gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST))
+		gdk_clipboard_read_value_async(clipboard, GDK_TYPE_FILE_LIST, G_PRIORITY_DEFAULT, NULL,
+			on_clipboard_files, g_object_ref(self));
+	else if (gdk_content_formats_contain_gtype(formats, G_TYPE_STRING))
+		gdk_clipboard_read_text_async(clipboard, NULL, on_clipboard_text, g_object_ref(self));
+	else if (gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE))
+		ai_gui_composer_paste_image(self);
 }
 
 /* ================================================================
- * Text
+ * A secret in it
  * ================================================================ */
+
+/* %TRUE when there is none, or when it may go as it is. */
+static gboolean
+composer_check_secrets(AiGuiComposer *self)
+{
+	g_autofree gchar *text = ai_gui_composer_get_text(self);
+	GList *found = NULL;
+	gboolean clear;
+
+	/* The bar is asking about a long text: that answer comes first. */
+	if (self->long_paste != NULL)
+		return FALSE;
+	if (self->secret_passed == NULL || strcmp(self->secret_passed, text) != 0)
+		found = ai_secret_scan(text);
+	clear = found == NULL;
+	if (!clear)
+	{
+		guint n = g_list_length(found);
+		g_autofree gchar *words = n == 1
+			? g_strdup_printf("This looks like a secret: %s", ai_secret_match_get_name(found->data))
+			: g_strdup_printf("%u things in here look like secrets", n);
+
+		gtk_label_set_text(GTK_LABEL(self->secret_label), words);
+	}
+	gtk_widget_set_visible(self->secret_bar, !clear);
+	g_list_free_full(found, (GDestroyNotify)ai_secret_match_free);
+	return clear;
+}
+
+static void
+on_secured(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = ai_secret_vault_protect_finish(AI_SECRET_VAULT(source), result, &error);
+
+	gtk_widget_set_sensitive(self->secret_bar, TRUE);
+	if (text == NULL)
+	{
+		composer_notice(self, "%s", error->message);
+		return;
+	}
+	if (self->long_paste != NULL)
+	{
+		composer_drop_long(self);
+		composer_attach_long(self, text);
+		return;
+	}
+	ai_gui_composer_set_text(self, text);
+	g_set_str(&self->secret_passed, text);
+	gtk_widget_set_visible(self->secret_bar, FALSE);
+	composer_notice(self, "It is in a file only you can read, and the message names the file.");
+	gtk_widget_grab_focus(self->view);
+}
+
+static void
+on_secret_secure(
+	GtkButton *button,
+	gpointer   user_data
+){
+	AiGuiComposer *self = user_data;
+	g_autoptr(AiSecretVault) vault = ai_secret_vault_new(NULL);
+	g_autofree gchar *text = self->long_paste != NULL
+		? g_strdup(self->long_paste) : ai_gui_composer_get_text(self);
+
+	gtk_widget_set_sensitive(self->secret_bar, FALSE);
+	ai_secret_vault_protect_async(vault, text, SECRET_TTL, self->cancellable, on_secured, g_object_ref(self));
+}
+
+static void
+on_secret_redact(
+	GtkButton *button,
+	gpointer   user_data
+){
+	AiGuiComposer *self = user_data;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *redacted = NULL;
+
+	if (self->long_paste != NULL)
+	{
+		redacted = g_steal_pointer(&self->long_redacted);
+		composer_drop_long(self);
+		composer_attach_long(self, redacted);
+		return;
+	}
+	text = ai_gui_composer_get_text(self);
+	redacted = ai_secret_redact(text);
+	ai_gui_composer_set_text(self, redacted);
+	gtk_widget_set_visible(self->secret_bar, FALSE);
+	gtk_widget_grab_focus(self->view);
+}
+
+static void
+on_secret_keep(
+	GtkButton *button,
+	gpointer   user_data
+){
+	AiGuiComposer *self = user_data;
+
+	if (self->long_paste != NULL)
+	{
+		g_autofree gchar *text = g_steal_pointer(&self->long_paste);
+
+		composer_drop_long(self);
+		composer_attach_long(self, text);
+		return;
+	}
+	g_free(self->secret_passed);
+	self->secret_passed = ai_gui_composer_get_text(self);
+	gtk_widget_set_visible(self->secret_bar, FALSE);
+	gtk_widget_grab_focus(self->view);
+}
+
+/* ================================================================
+ * The text
+ * ================================================================ */
+
+static GtkTextBuffer *
+composer_buffer(AiGuiComposer *self)
+{
+	return gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->view));
+}
 
 gchar *
 ai_gui_composer_get_text(AiGuiComposer *self)
 {
-	GtkTextBuffer *buffer;
 	GtkTextIter start;
 	GtkTextIter end;
 
 	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), NULL);
 
-	buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->view));
-	gtk_text_buffer_get_bounds(buffer, &start, &end);
+	gtk_text_buffer_get_bounds(composer_buffer(self), &start, &end);
+	return gtk_text_buffer_get_text(composer_buffer(self), &start, &end, FALSE);
+}
 
-	return gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+/* Mentions, the command, code: recoloured once for each change. */
+static gboolean
+on_highlight(
+	GtkWidget     *widget,
+	GdkFrameClock *clock,
+	gpointer       user_data
+){
+	AiGuiComposer *self = AI_GUI_COMPOSER(widget);
+	GtkTextBuffer *buffer = composer_buffer(self);
+	g_autofree gchar *text = ai_gui_composer_get_text(self);
+	g_autoptr(AiRenderedText) shown = NULL;
+	GtkTextIter start;
+	GtkTextIter end;
+	guint i;
+
+	self->highlight_id = 0;
+	gtk_text_buffer_get_bounds(buffer, &start, &end);
+	gtk_text_buffer_remove_all_tags(buffer, &start, &end);
+	if (strlen(text) > HIGHLIGHT_MAX)
+		return G_SOURCE_REMOVE;
+	shown = ai_gui_draft_highlight(text);
+	for (i = 0; i < ai_rendered_text_get_n_spans(shown); i++)
+	{
+		guint at = 0;
+		guint len = 0;
+		AiStyleTag tag = AI_STYLE_DEFAULT;
+		GtkTextTag *mark;
+		const gchar *name;
+		GdkRGBA colour;
+
+		if (!ai_rendered_text_get_span(shown, i, &at, &len, &tag) || tag == AI_STYLE_DEFAULT)
+			continue;
+		name = ai_style_tag_to_string(tag);
+		mark = gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(buffer), name);
+		if (mark == NULL)
+			mark = gtk_text_buffer_create_tag(buffer, name, NULL);
+		if (ai_gui_style_tag_colour(tag, &colour))
+			g_object_set(mark, "foreground-rgba", &colour, NULL);
+		if (tag == AI_STYLE_CODE || tag == AI_STYLE_DIM)
+			g_object_set(mark, "family", "monospace", NULL);
+		gtk_text_buffer_get_iter_at_offset(buffer, &start, (gint)g_utf8_pointer_to_offset(text, text + at));
+		gtk_text_buffer_get_iter_at_offset(buffer, &end, (gint)g_utf8_pointer_to_offset(text, text + at + len));
+		gtk_text_buffer_apply_tag(buffer, mark, &start, &end);
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static void
+composer_queue_highlight(AiGuiComposer *self)
+{
+	if (self->highlight_id == 0)
+		self->highlight_id = gtk_widget_add_tick_callback(GTK_WIDGET(self), on_highlight, NULL, NULL);
 }
 
 void
@@ -386,13 +871,14 @@ ai_gui_composer_set_text(
 	AiGuiComposer *self,
 	const gchar   *text
 ){
-	GtkTextBuffer *buffer;
+	GtkTextIter end;
 
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
 
-	buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->view));
 	self->updating = TRUE;
-	gtk_text_buffer_set_text(buffer, text != NULL ? text : "", -1);
+	gtk_text_buffer_set_text(composer_buffer(self), text != NULL ? text : "", -1);
+	gtk_text_buffer_get_end_iter(composer_buffer(self), &end);
+	gtk_text_buffer_place_cursor(composer_buffer(self), &end);
 	self->updating = FALSE;
 }
 
@@ -404,16 +890,33 @@ ai_gui_composer_take_text(AiGuiComposer *self)
 	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), NULL);
 
 	text = ai_gui_composer_get_text(self);
+	ai_gui_history_add(self->history, text);
 	ai_gui_composer_set_text(self, "");
-
-	if (text != NULL && *text != '\0')
+	g_clear_pointer(&self->secret_passed, g_free);
+	gtk_widget_set_visible(self->secret_bar, FALSE);
+	if (self->blocks_text != NULL && *self->blocks_text != '\0')
 	{
-		g_ptr_array_add(self->history, g_strdup(text));
-		self->history_position = -1;
-		g_clear_pointer(&self->history_draft, g_free);
-	}
+		gchar *both = *text != '\0' ? g_strdup_printf("%s\n\n%s", text, self->blocks_text)
+		                            : g_strdup(self->blocks_text);
 
+		g_free(text);
+		text = both;
+	}
+	g_clear_pointer(&self->blocks_text, g_free);
 	return text;
+}
+
+GList *
+ai_gui_composer_take_images(AiGuiComposer *self)
+{
+	GList *blocks;
+
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), NULL);
+
+	blocks = g_steal_pointer(&self->blocks);
+	g_ptr_array_set_size(self->attachments, 0);
+	composer_rebuild_chips(self);
+	return blocks;
 }
 
 void
@@ -423,24 +926,49 @@ ai_gui_composer_insert(
 ){
 	GtkTextBuffer *buffer;
 	GtkTextIter iter;
+	GtkTextIter before;
 	g_autofree gchar *padded = NULL;
+	gboolean space = FALSE;
 
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
 
 	if (text == NULL || *text == '\0')
 		return;
+	buffer = composer_buffer(self);
+	gtk_text_buffer_get_iter_at_mark(buffer, &iter, gtk_text_buffer_get_insert(buffer));
+	before = iter;
+	if (gtk_text_iter_backward_char(&before))
+		space = !g_unichar_isspace(gtk_text_iter_get_char(&before));
 
-	buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->view));
-	gtk_text_buffer_get_iter_at_mark(buffer, &iter,
-	                                 gtk_text_buffer_get_insert(buffer));
-
-	/* A mention run into the previous word is a different word. */
-	padded = gtk_text_iter_starts_line(&iter) || gtk_text_iter_is_start(&iter)
-		? g_strdup_printf("%s ", text)
-		: g_strdup_printf(" %s ", text);
-
+	/* A mention run into the word before it is another word. */
+	padded = g_strdup_printf("%s%s%s", space ? " " : "", text, g_str_has_suffix(text, "\n") ? "" : " ");
 	gtk_text_buffer_insert(buffer, &iter, padded, -1);
 	gtk_widget_grab_focus(self->view);
+}
+
+void
+ai_gui_composer_quote(
+	AiGuiComposer *self,
+	AiQuote       *quote
+){
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *draft = NULL;
+	g_autofree gchar *all = NULL;
+
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+	g_return_if_fail(quote != NULL);
+
+	text = ai_quote_format(quote, AI_EXPORT_FORMAT_MARKDOWN);
+	g_strchomp(text);
+	draft = ai_gui_composer_get_text(self);
+
+	/* Under what is written, with an empty line for the comment: several
+	 * quotations make a list of remarks. */
+	g_strchomp(draft);
+	all = g_strdup_printf("%s%s%s\n\n", draft, *draft != '\0' ? "\n\n" : "", text);
+	ai_gui_composer_set_text(self, all);
+	gtk_widget_grab_focus(self->view);
+	gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(self->view), gtk_text_buffer_get_insert(composer_buffer(self)));
 }
 
 void
@@ -451,41 +979,366 @@ ai_gui_composer_focus(AiGuiComposer *self)
 }
 
 /* ================================================================
+ * Stashes: in the conversation's record, attachments and all
+ * ================================================================ */
+
+static void
+composer_record_changed(AiGuiComposer *self)
+{
+	g_signal_emit_by_name(self->session, "save");
+	g_signal_emit(self, signals[SIGNAL_STASHES_CHANGED], 0);
+}
+
+/* What is attached, as the record keeps it. */
+static GList *
+composer_dup_blocks(AiGuiComposer *self)
+{
+	GList *blocks = NULL;
+	guint i;
+
+	for (i = 0; i < self->attachments->len; i++)
+	{
+		AiAttachment *attachment = g_ptr_array_index(self->attachments, i);
+		AiContentBlock *block = ai_attachment_to_content(attachment,
+			ai_attachment_get_kind(attachment) == AI_ATTACHMENT_IMAGE ? AI_ATTACHMENT_AS_IMAGE : AI_ATTACHMENT_AS_DOCUMENT);
+
+		if (block != NULL)
+			blocks = g_list_append(blocks, block);
+	}
+	return blocks;
+}
+
+GList *
+ai_gui_composer_list_stashes(AiGuiSession *session)
+{
+	AiThread *thread = session != NULL ? ai_gui_session_get_thread(session) : NULL;
+	GList *list = NULL;
+	guint i;
+
+	for (i = 0; thread != NULL && i < ai_thread_get_n_stashes(thread); i++)
+	{
+		const gchar *text = NULL;
+
+		if (ai_thread_get_stash(thread, i, NULL, &text, NULL, NULL))
+			list = g_list_prepend(list, (gpointer)text);
+	}
+	return list;
+}
+
+gboolean
+ai_gui_composer_stash(AiGuiComposer *self)
+{
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *name = NULL;
+	GList *blocks;
+
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), FALSE);
+
+	text = ai_gui_composer_get_text(self);
+	g_strstrip(text);
+	if (self->session == NULL || (*text == '\0' && self->attachments->len == 0))
+		return FALSE;
+	blocks = composer_dup_blocks(self);
+	name = ai_thread_add_stash(ai_gui_session_get_thread(self->session), NULL, text, blocks, g_get_real_time());
+	g_list_free_full(blocks, g_object_unref);
+	g_ptr_array_set_size(self->attachments, 0);
+	composer_rebuild_chips(self);
+	ai_gui_composer_set_text(self, "");
+	composer_record_changed(self);
+	return TRUE;
+}
+
+gboolean
+ai_gui_composer_take_stash(
+	AiGuiComposer *self,
+	guint          index
+){
+	AiThread *thread;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar *kept_name = NULL;
+	const gchar *kept_text = NULL;
+	GList *blocks = NULL;
+	guint n;
+
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), FALSE);
+
+	thread = self->session != NULL ? ai_gui_session_get_thread(self->session) : NULL;
+	n = thread != NULL ? ai_thread_get_n_stashes(thread) : 0;
+	if (index >= n || !ai_thread_get_stash(thread, n - 1 - index, &kept_name, &kept_text, &blocks, NULL))
+		return FALSE;
+	name = g_strdup(kept_name);
+	text = g_strdup(kept_text);
+
+	/* What is being written changes places with it, and is not lost. */
+	ai_gui_composer_stash(self);
+	ai_thread_remove_stash(thread, name);
+	ai_gui_composer_set_text(self, text);
+	ai_gui_composer_attach_blocks(self, blocks);
+	g_list_free_full(blocks, g_object_unref);
+	gtk_widget_grab_focus(self->view);
+	composer_record_changed(self);
+	return TRUE;
+}
+
+gboolean
+ai_gui_composer_pop_stash(AiGuiComposer *self)
+{
+	return ai_gui_composer_take_stash(self, 0);
+}
+
+/* ================================================================
+ * Sending
+ * ================================================================ */
+
+static AiGuiDraftAction
+composer_action(
+	AiGuiComposer *self,
+	gboolean       alternate
+){
+	g_autofree gchar *text = ai_gui_composer_get_text(self);
+	AiPromptQueue *queue = self->session != NULL ? ai_gui_session_get_queue(self->session) : NULL;
+	AiGuiDraftState state = { 0 };
+
+	g_strstrip(text);
+	state.busy = self->busy;
+	state.has_files = self->attachments->len > 0 || self->loading > 0;
+	state.has_content = *text != '\0' || state.has_files;
+	state.is_command = *text == '/';
+	state.can_steer = self->busy && ai_gui_session_can_steer(self->session);
+	state.prefer_steer = composer_prefer_steer;
+	state.alternate = alternate;
+	state.queued = queue != NULL ? ai_prompt_queue_get_length(queue) : 0;
+	state.queue_paused = queue != NULL && ai_prompt_queue_get_paused(queue);
+	return ai_gui_draft_decide(&state);
+}
+
+static void
+composer_sync_button(AiGuiComposer *self)
+{
+	AiGuiDraftAction action = composer_action(self, FALSE);
+	g_autofree gchar *words = NULL;
+	const gchar *label = NULL;
+
+	gtk_image_set_from_icon_name(GTK_IMAGE(self->send_icon), ai_gui_draft_action_icon(action));
+	if (action == AI_GUI_DRAFT_STEER)
+		label = "Steer";
+	else if (action == AI_GUI_DRAFT_QUEUE)
+		label = "Queue";
+	else if (action == AI_GUI_DRAFT_RESUME)
+		label = "Resume";
+	gtk_label_set_text(GTK_LABEL(self->send_label), label != NULL ? label : "");
+	gtk_widget_set_visible(self->send_label, label != NULL);
+	if (action == AI_GUI_DRAFT_STEER || action == AI_GUI_DRAFT_QUEUE)
+	{
+		AiGuiDraftAction other = composer_action(self, TRUE);
+
+		words = other != action
+			? g_strdup_printf("%s (Enter). Alt+Enter: %s", ai_gui_draft_action_label(action), ai_gui_draft_action_label(other))
+			: g_strdup_printf("%s (Enter)", ai_gui_draft_action_label(action));
+	}
+	else
+	{
+		words = g_strdup(ai_gui_draft_action_label(action));
+	}
+	gtk_widget_set_tooltip_text(self->send_button, words);
+	gtk_widget_set_sensitive(self->send_button, action != AI_GUI_DRAFT_NOTHING && !self->preparing);
+	if (action == AI_GUI_DRAFT_STOP)
+		gtk_widget_add_css_class(self->send_button, "ai-send-stop");
+	else
+		gtk_widget_remove_css_class(self->send_button, "ai-send-stop");
+}
+
+static void
+on_blocks_ready(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GError) error = NULL;
+	GList *blocks = NULL;
+	gchar *text = NULL;
+
+	self->preparing = FALSE;
+	gtk_widget_set_sensitive(self->view, TRUE);
+	if (!ai_attachment_store_prepare_finish(AI_ATTACHMENT_STORE(source), result, &blocks, &text, &error))
+	{
+		composer_sync_button(self);
+		composer_notice(self, "%s", error->message);
+		return;
+	}
+	g_list_free_full(self->blocks, g_object_unref);
+	self->blocks = blocks;
+	g_free(self->blocks_text);
+	self->blocks_text = text;
+	g_signal_emit(self, signals[SIGNAL_SUBMIT], 0);
+	gtk_widget_grab_focus(self->view);
+}
+
+/* To the window, which sends it or puts it in the queue.  What is
+ * attached is made ready first: copied out of the way of an edit, and in
+ * the form this provider takes. */
+static void
+composer_submit(AiGuiComposer *self)
+{
+	GList *files = NULL;
+	guint i;
+
+	if (self->attachments->len == 0)
+	{
+		g_signal_emit(self, signals[SIGNAL_SUBMIT], 0);
+		return;
+	}
+	if (self->store == NULL)
+		self->store = ai_attachment_store_new(NULL);
+	for (i = self->attachments->len; i > 0; i--)
+		files = g_list_prepend(files, g_ptr_array_index(self->attachments, i - 1));
+	self->preparing = TRUE;
+	gtk_widget_set_sensitive(self->view, FALSE);
+	composer_sync_button(self);
+	ai_attachment_store_prepare_async(self->store, files,
+		self->session != NULL && AI_IS_PROVIDER(ai_gui_session_get_provider(self->session))
+			? AI_PROVIDER(ai_gui_session_get_provider(self->session)) : NULL,
+		self->session != NULL ? ai_gui_session_get_working_directory(self->session) : NULL,
+		self->cancellable, on_blocks_ready, g_object_ref(self));
+	g_list_free(files);
+}
+
+void
+ai_gui_composer_steer(
+	AiGuiComposer *self,
+	const gchar   *text
+){
+	g_autoptr(GError) error = NULL;
+
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+	g_return_if_fail(text != NULL);
+
+	if (self->session == NULL || *text == '\0')
+		return;
+	/* A refusal is queued by the session, and nothing else is: an answer
+	 * that did not come is not a no. */
+	if (self->busy && *text != '/')
+		ai_gui_session_steer(self->session, text);
+	else if (!ai_gui_session_send(self->session, text, NULL, &error))
+		composer_notice(self, "%s", error != NULL ? error->message : "It could not be queued.");
+}
+
+static void
+composer_perform(
+	AiGuiComposer    *self,
+	AiGuiDraftAction  action
+){
+	if (self->preparing)
+		return;
+	if (self->loading > 0 || self->pasting)
+	{
+		composer_notice(self, "A file is still being read.");
+		return;
+	}
+	switch (action)
+	{
+		case AI_GUI_DRAFT_STOP:
+			g_signal_emit(self, signals[SIGNAL_STOP], 0);
+			return;
+		case AI_GUI_DRAFT_RESUME:
+			ai_gui_session_resume_queue(self->session);
+			composer_sync_button(self);
+			return;
+		case AI_GUI_DRAFT_NOTHING:
+			return;
+		case AI_GUI_DRAFT_SEND:
+		case AI_GUI_DRAFT_QUEUE:
+		case AI_GUI_DRAFT_STEER:
+		default:
+			break;
+	}
+	if (!composer_check_secrets(self))
+	{
+		gtk_widget_add_css_class(self->secret_bar, "ai-secret-held");
+		return;
+	}
+	gtk_widget_remove_css_class(self->secret_bar, "ai-secret-held");
+	if (action == AI_GUI_DRAFT_STEER)
+	{
+		g_autofree gchar *text = ai_gui_composer_take_text(self);
+
+		ai_gui_composer_steer(self, text);
+		return;
+	}
+	composer_submit(self);
+}
+
+void
+ai_gui_composer_send(
+	AiGuiComposer *self,
+	gboolean       alternate
+){
+	AiGuiDraftAction action;
+
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+	action = composer_action(self, alternate);
+
+	/* Enter in an empty box does not stop anything: only the button and
+	 * the key for it do. */
+	if (action != AI_GUI_DRAFT_STOP)
+		composer_perform(self, action);
+}
+
+void
+ai_gui_composer_queue(AiGuiComposer *self)
+{
+	AiGuiDraftAction action;
+
+	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
+	action = composer_action(self, FALSE);
+	if (action == AI_GUI_DRAFT_STEER)
+		action = AI_GUI_DRAFT_QUEUE;
+	if (action != AI_GUI_DRAFT_STOP)
+		composer_perform(self, action);
+}
+
+static void
+on_send_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	composer_perform(user_data, composer_action(user_data, FALSE));
+}
+
+/* ================================================================
  * Completion
  * ================================================================ */
 
-/*
- * Byte offsets, like every other offset this library hands out.
- *
- * #GtkTextIter counts characters, so the two conversions live here and
- * nowhere else -- a completion range applied at the wrong offset chops a
- * multi-byte character in half and leaves the buffer holding text no
- * provider will accept.
- */
+static void
+completion_free(gpointer data)
+{
+	Completion *item = data;
+
+	g_free(item->label);
+	g_free(item->detail);
+	g_free(item->origin);
+	g_free(item->insert);
+	g_free(item->thread);
+	g_free(item);
+}
+
+/* GtkTextIter counts characters and everything else here counts bytes:
+ * the two conversions live in these two functions. */
 static guint
 composer_cursor_bytes(
 	AiGuiComposer  *self,
 	gchar         **out_text
 ){
-	GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->view));
-	GtkTextIter start;
-	GtkTextIter end;
 	GtkTextIter cursor;
-	g_autofree gchar *text = NULL;
-	const gchar *pointer;
+	gchar *text = ai_gui_composer_get_text(self);
 	guint offset;
 
-	gtk_text_buffer_get_bounds(buffer, &start, &end);
-	text = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
-	gtk_text_buffer_get_iter_at_mark(buffer, &cursor,
-	                                 gtk_text_buffer_get_insert(buffer));
-
-	pointer = g_utf8_offset_to_pointer(text, gtk_text_iter_get_offset(&cursor));
-	offset = (guint)(pointer - text);
-
-	if (out_text != NULL)
-		*out_text = g_steal_pointer(&text);
-
+	gtk_text_buffer_get_iter_at_mark(composer_buffer(self), &cursor,
+		gtk_text_buffer_get_insert(composer_buffer(self)));
+	offset = (guint)(g_utf8_offset_to_pointer(text, gtk_text_iter_get_offset(&cursor)) - text);
+	*out_text = text;
 	return offset;
 }
 
@@ -493,33 +1346,74 @@ static void
 composer_replace_bytes(
 	AiGuiComposer *self,
 	const gchar   *text,
-	guint          start_bytes,
-	guint          end_bytes,
+	guint          from,
+	guint          to,
 	const gchar   *replacement
 ){
-	GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->view));
+	GtkTextBuffer *buffer = composer_buffer(self);
 	GtkTextIter start;
 	GtkTextIter end;
-	glong start_chars;
-	glong end_chars;
 
-	start_chars = g_utf8_pointer_to_offset(text, text + start_bytes);
-	end_chars = g_utf8_pointer_to_offset(text, text + end_bytes);
-
-	gtk_text_buffer_get_iter_at_offset(buffer, &start, (gint)start_chars);
-	gtk_text_buffer_get_iter_at_offset(buffer, &end, (gint)end_chars);
-
+	gtk_text_buffer_get_iter_at_offset(buffer, &start, (gint)g_utf8_pointer_to_offset(text, text + from));
+	gtk_text_buffer_get_iter_at_offset(buffer, &end, (gint)g_utf8_pointer_to_offset(text, text + to));
 	self->updating = TRUE;
+	gtk_text_buffer_begin_user_action(buffer);
 	gtk_text_buffer_delete(buffer, &start, &end);
 	gtk_text_buffer_insert(buffer, &start, replacement, -1);
+	gtk_text_buffer_end_user_action(buffer);
 	self->updating = FALSE;
 }
 
 static void
 composer_hide_completion(AiGuiComposer *self)
 {
-	g_clear_object(&self->completion);
+	g_ptr_array_set_size(self->completions, 0);
 	gtk_popover_popdown(GTK_POPOVER(self->popover));
+}
+
+static gboolean
+composer_completion_visible(AiGuiComposer *self)
+{
+	return self->completions->len > 0 && gtk_widget_get_visible(self->popover);
+}
+
+/* ---- another conversation, as a file ---- */
+
+static void
+on_thread_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiThread) thread = ai_thread_store_load_finish(AI_THREAD_STORE(source), result, &error);
+	g_autoptr(AiTranscript) transcript = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *title = NULL;
+	guint i;
+
+	self->loading--;
+	composer_rebuild_chips(self);
+	if (thread == NULL)
+	{
+		composer_notice(self, "%s", error->message);
+		return;
+	}
+	transcript = ai_transcript_new();
+	for (i = 0; i < ai_thread_get_n_blocks(thread); i++)
+	{
+		g_autoptr(AiViewBlock) block = ai_thread_dup_view_block(thread, i);
+
+		if (block != NULL)
+			ai_transcript_append(transcript, block);
+	}
+	text = ai_transcript_export(transcript, AI_EXPORT_FORMAT_MARKDOWN);
+	g_object_get(thread, "title", &title, NULL);
+	name = g_strdup_printf("%s.md", title != NULL && *title != '\0' ? title : "conversation");
+	g_strdelimit(name, "/\\", '-');
+	composer_take_attachment(self, ai_attachment_new_from_text(text, name));
 }
 
 static void
@@ -528,39 +1422,32 @@ composer_accept_completion(
 	guint          index
 ){
 	g_autofree gchar *text = NULL;
-	const gchar *replacement = NULL;
-	gboolean is_directory = FALSE;
-	guint start;
-	guint end;
+	g_autofree gchar *insert = NULL;
+	g_autofree gchar *thread = NULL;
+	Completion *item;
+	gboolean again;
 
-	if (self->completion == NULL)
+	if (index >= self->completions->len)
 		return;
-
-	if (!ai_completion_result_get_item_fields(self->completion, index,
-		&replacement, NULL, NULL, NULL, &is_directory))
-	{
-		return;
-	}
-
-	start = ai_completion_result_get_start(self->completion);
-	end = ai_completion_result_get_end(self->completion);
-
+	item = g_ptr_array_index(self->completions, index);
 	composer_cursor_bytes(self, &text);
 
-	{
-		/* A directory is a step, not an answer: leave the cursor inside it
-		 * so the next keystroke keeps completing rather than starting a
-		 * word that will never match anything. */
-		g_autofree gchar *final = is_directory
-			? g_strdup(replacement)
-			: g_strdup_printf("%s ", replacement);
-
-		composer_replace_bytes(self, text, start, end, final);
-	}
-
+	/* A folder is a step and not an answer: the cursor stays in it. */
+	insert = item->is_directory ? g_strdup(item->insert) : g_strdup_printf("%s ", item->insert);
+	again = item->is_directory;
+	thread = g_strdup(item->thread);
+	composer_replace_bytes(self, text, item->start,
+		MIN(self->completion_end, (guint)strlen(text)), insert);
 	composer_hide_completion(self);
+	if (thread != NULL && composer_may_attach(self))
+	{
+		g_autoptr(AiThreadStore) store = ai_thread_store_new(NULL);
 
-	if (is_directory)
+		self->loading++;
+		composer_rebuild_chips(self);
+		ai_thread_store_load_async(store, thread, self->cancellable, on_thread_loaded, g_object_ref(self));
+	}
+	if (again)
 		composer_update_completion(self);
 }
 
@@ -570,130 +1457,326 @@ on_candidate_activated(
 	GtkListBoxRow *row,
 	gpointer       user_data
 ){
-	composer_accept_completion(user_data,
-		(guint)gtk_list_box_row_get_index(row));
+	composer_accept_completion(user_data, (guint)gtk_list_box_row_get_index(row));
+}
+
+/* The first of each kind has its kind above it. */
+static void
+on_completion_header(
+	GtkListBoxRow *row,
+	GtkListBoxRow *before,
+	gpointer       user_data
+){
+	const gchar *category = g_object_get_data(G_OBJECT(row), "ai-category");
+	GtkWidget *label;
+
+	if (before != NULL && g_strcmp0(category, g_object_get_data(G_OBJECT(before), "ai-category")) == 0)
+	{
+		gtk_list_box_row_set_header(row, NULL);
+		return;
+	}
+	label = gtk_label_new(category);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_widget_add_css_class(label, "ai-completion-category");
+	gtk_list_box_row_set_header(row, label);
+}
+
+static void
+composer_show_completions(AiGuiComposer *self)
+{
+	GtkWidget *child;
+	guint i;
+	GtkTextIter at;
+	GdkRectangle where;
+	gint x = 0;
+	gint y = 0;
+	graphene_point_t point;
+
+	while ((child = gtk_widget_get_first_child(self->popover_list)) != NULL)
+		gtk_list_box_remove(GTK_LIST_BOX(self->popover_list), child);
+	if (self->completions->len == 0)
+	{
+		composer_hide_completion(self);
+		return;
+	}
+	for (i = 0; i < self->completions->len; i++)
+	{
+		Completion *item = g_ptr_array_index(self->completions, i);
+		GtkWidget *row = gtk_list_box_row_new();
+		GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+		GtkWidget *icon = gtk_image_new_from_icon_name(item->icon);
+		GtkWidget *label = gtk_label_new(item->label);
+
+		gtk_widget_add_css_class(icon, "ai-dim");
+		gtk_box_append(GTK_BOX(line), icon);
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+		gtk_box_append(GTK_BOX(line), label);
+		if (item->detail != NULL && *item->detail != '\0')
+		{
+			label = gtk_label_new(item->detail);
+			gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+			gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+			gtk_widget_set_hexpand(label, TRUE);
+			gtk_widget_add_css_class(label, "ai-caption");
+			gtk_box_append(GTK_BOX(line), label);
+		}
+		if (item->origin != NULL && *item->origin != '\0')
+		{
+			/* Beside the description, not in it: with the two joined, the
+			 * part that tells two commands of one name apart is the first
+			 * to be cut off. */
+			label = gtk_label_new(item->origin);
+			gtk_widget_add_css_class(label, "ai-caption");
+			gtk_box_append(GTK_BOX(line), label);
+		}
+		gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), line);
+		g_object_set_data(G_OBJECT(row), "ai-category", (gpointer)item->category);
+		gtk_list_box_append(GTK_LIST_BOX(self->popover_list), row);
+	}
+	gtk_list_box_select_row(GTK_LIST_BOX(self->popover_list),
+		gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->popover_list), 0));
+
+	/* By the word, and as wide as the window lets it be. */
+	gtk_text_buffer_get_iter_at_mark(composer_buffer(self), &at, gtk_text_buffer_get_insert(composer_buffer(self)));
+	gtk_text_view_get_iter_location(GTK_TEXT_VIEW(self->view), &at, &where);
+	gtk_text_view_buffer_to_window_coords(GTK_TEXT_VIEW(self->view), GTK_TEXT_WINDOW_WIDGET, where.x, where.y, &x, &y);
+	point = GRAPHENE_POINT_INIT((gfloat)x, (gfloat)y);
+	if (gtk_widget_compute_point(self->view, GTK_WIDGET(self), &point, &point))
+	{
+		where.x = (gint)point.x;
+		where.y = (gint)point.y;
+		where.width = 1;
+		gtk_popover_set_pointing_to(GTK_POPOVER(self->popover), &where);
+	}
+	gtk_widget_set_size_request(self->popover_scroller, CLAMP(gtk_widget_get_width(GTK_WIDGET(self)) - 60, 240, 460), -1);
+	gtk_popover_popup(GTK_POPOVER(self->popover));
+}
+
+static Completion *
+completion_add(
+	AiGuiComposer *self,
+	const gchar   *category,
+	const gchar   *icon,
+	const gchar   *label,
+	const gchar   *detail,
+	const gchar   *insert
+){
+	Completion *item;
+
+	if (self->completions->len >= COMPLETION_MAX)
+		return NULL;
+	item = g_new0(Completion, 1);
+	item->category = category;
+	item->icon = icon;
+	item->label = g_strdup(label);
+	item->detail = g_strdup(detail);
+	item->insert = g_strdup(insert);
+	item->start = self->completion_start;
+	g_ptr_array_add(self->completions, item);
+	return item;
+}
+
+static gboolean
+matches(
+	const gchar *query,
+	const gchar *a,
+	const gchar *b
+){
+	g_autofree gchar *needle = g_utf8_casefold(query, -1);
+	g_autofree gchar *first = g_utf8_casefold(a != NULL ? a : "", -1);
+	g_autofree gchar *second = g_utf8_casefold(b != NULL ? b : "", -1);
+
+	return *needle == '\0' || strstr(first, needle) != NULL || strstr(second, needle) != NULL;
+}
+
+/* ---- what comes from elsewhere, asked for once and kept a while ---- */
+
+static void
+on_threads_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	GList *list = ai_thread_store_list_finish(AI_THREAD_STORE(source), result, NULL);
+
+	g_list_free_full(self->threads, g_object_unref);
+	self->threads = list;
+	self->threads_at = g_get_monotonic_time();
+	self->threads_asked = FALSE;
+	if (gtk_widget_get_mapped(GTK_WIDGET(self)))
+		composer_update_completion(self);
+}
+
+static void
+composer_want_threads(AiGuiComposer *self)
+{
+	g_autoptr(AiThreadStore) store = NULL;
+
+	if (self->threads_asked ||
+	    (self->threads_at > 0 && g_get_monotonic_time() - self->threads_at < 60 * G_USEC_PER_SEC))
+		return;
+	self->threads_asked = TRUE;
+	store = ai_thread_store_new(NULL);
+	ai_thread_store_list_async(store, self->cancellable, on_threads_listed, g_object_ref(self));
+}
+
+static void
+on_requests_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GError) error = NULL;
+	GList *list = ai_forge_list_requests_finish(AI_FORGE(source), result, &error);
+
+	if (error != NULL)
+		g_debug("ai-gui: no requests to offer: %s", error->message);
+	g_list_free_full(self->requests, g_object_unref);
+	self->requests = list;
+	self->requests_at = g_get_monotonic_time();
+	self->requests_asked = FALSE;
+	if (gtk_widget_get_mapped(GTK_WIDGET(self)))
+		composer_update_completion(self);
+}
+
+/* A process and the network: only once '#' was typed, and not again for
+ * five minutes. */
+static void
+composer_want_requests(AiGuiComposer *self)
+{
+	const gchar *directory = self->session != NULL ? ai_gui_session_get_working_directory(self->session) : NULL;
+	g_autoptr(AiForge) forge = NULL;
+
+	if (directory == NULL || self->requests_asked)
+		return;
+	if (g_strcmp0(directory, self->requests_directory) == 0 && self->requests_at > 0 &&
+	    g_get_monotonic_time() - self->requests_at < 300 * G_USEC_PER_SEC)
+		return;
+	if (g_strcmp0(directory, self->requests_directory) != 0)
+	{
+		g_list_free_full(self->requests, g_object_unref);
+		self->requests = NULL;
+	}
+	g_set_str(&self->requests_directory, directory);
+	self->requests_asked = TRUE;
+	forge = ai_forge_new(directory);
+	ai_forge_list_requests_async(forge, "open", self->cancellable, on_requests_listed, g_object_ref(self));
 }
 
 static void
 composer_update_completion(AiGuiComposer *self)
 {
 	g_autofree gchar *text = NULL;
+	g_autofree gchar *query = NULL;
+	g_autoptr(AiCompletionResult) library = NULL;
 	AiCompletionContext *context;
-	GtkWidget *child;
 	guint cursor;
-	guint n_items;
-	guint i;
+	guint start = 0;
+	gchar trigger;
+	GList *at;
 
 	if (self->session == NULL || self->updating)
 		return;
+	g_ptr_array_set_size(self->completions, 0);
+	cursor = composer_cursor_bytes(self, &text);
+	trigger = ai_gui_draft_trigger(text, cursor, &start, &query);
+	self->completion_start = start;
+	self->completion_end = cursor;
+
+	if (trigger == '#')
+	{
+		composer_want_requests(self);
+		for (at = self->requests; at != NULL; at = at->next)
+		{
+			AiForgeRequest *request = at->data;
+			g_autofree gchar *number = g_strdup_printf("#%u", ai_forge_request_get_number(request));
+			g_autofree gchar *insert = g_strdup_printf("%s (%s)", number, ai_forge_request_get_url(request));
+
+			if (matches(query, number + 1, ai_forge_request_get_title(request)))
+				completion_add(self, "Pull requests", "emblem-shared-symbolic", number,
+					ai_forge_request_get_title(request), insert);
+		}
+		composer_show_completions(self);
+		return;
+	}
 
 	context = ai_gui_session_get_completion(self->session);
-
-	if (context == NULL)
-		return;
-
-	cursor = composer_cursor_bytes(self, &text);
-
-	g_clear_object(&self->completion);
-	self->completion = ai_completion_context_query(context, text, cursor);
-
-	if (self->completion == NULL ||
-	    ai_completion_result_get_kind(self->completion) == AI_COMPLETION_NONE ||
-	    ai_completion_result_get_n_items(self->completion) == 0)
+	if (context != NULL)
+		library = ai_completion_context_query(context, text, cursor);
+	if (library != NULL && ai_completion_result_get_kind(library) != AI_COMPLETION_NONE)
 	{
-		composer_hide_completion(self);
-		return;
+		gboolean command = ai_completion_result_get_kind(library) == AI_COMPLETION_COMMAND;
+		guint n = MIN(ai_completion_result_get_n_items(library), COMPLETION_MAX - 10);
+		guint i;
+
+		self->completion_start = ai_completion_result_get_start(library);
+		self->completion_end = ai_completion_result_get_end(library);
+		for (i = 0; i < n; i++)
+		{
+			const gchar *insert = NULL;
+			const gchar *display = NULL;
+			const gchar *detail = NULL;
+			const gchar *origin = NULL;
+			gboolean directory = FALSE;
+			Completion *item;
+
+			if (!ai_completion_result_get_item_fields(library, i, &insert, &display, &detail, &origin, &directory))
+				continue;
+			item = completion_add(self, command ? "Commands" : "Files",
+				command ? "utilities-terminal-symbolic" : directory ? "folder-symbolic" : "text-x-generic-symbolic",
+				display, detail, insert);
+			if (item != NULL)
+			{
+				item->origin = g_strdup(origin);
+				item->is_directory = directory;
+			}
+		}
 	}
-
-	while ((child = gtk_widget_get_first_child(self->popover_list)) != NULL)
-		gtk_list_box_remove(GTK_LIST_BOX(self->popover_list), child);
-
-	n_items = ai_completion_result_get_n_items(self->completion);
-
-	if (n_items > COMPOSER_MAX_CANDIDATES)
-		n_items = COMPOSER_MAX_CANDIDATES;
-
-	for (i = 0; i < n_items; i++)
+	if (trigger == '@' && strchr(query, '/') == NULL)
 	{
-		const gchar *display = NULL;
-		const gchar *description = NULL;
-		const gchar *origin = NULL;
-		gboolean is_directory = FALSE;
-		GtkWidget *row;
-		GtkWidget *column;
-		GtkWidget *title;
+		AiBrigade *brigade = ai_conversation_get_brigade(ai_gui_session_get_conversation(self->session));
+		guint n = 0;
 
-		if (!ai_completion_result_get_item_fields(self->completion, i, NULL,
-			&display, &description, &origin, &is_directory))
+		self->completion_start = start;
+		self->completion_end = cursor;
+		if (brigade != NULL)
 		{
-			continue;
+			g_autoptr(GList) agents = ai_brigade_list(brigade);
+
+			for (at = agents; at != NULL; at = at->next)
+			{
+				const gchar *id = ai_agent_get_id(at->data);
+
+				if (matches(query, id, ai_agent_get_description(at->data)))
+					completion_add(self, "Agents", "system-users-symbolic", id,
+						ai_agent_get_description(at->data), id);
+			}
 		}
-
-		row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-		gtk_widget_set_margin_start(row, 6);
-		gtk_widget_set_margin_end(row, 6);
-		gtk_widget_set_margin_top(row, 3);
-		gtk_widget_set_margin_bottom(row, 3);
-
-		gtk_box_append(GTK_BOX(row),
-			gtk_image_new_from_icon_name(is_directory
-				? "folder-symbolic" : "text-x-generic-symbolic"));
-
-		column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-		gtk_widget_set_hexpand(column, TRUE);
-
-		title = gtk_label_new(display);
-		gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
-		gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_MIDDLE);
-		gtk_box_append(GTK_BOX(column), title);
-
-		if (description != NULL && *description != '\0')
+		composer_want_threads(self);
+		for (at = self->threads; at != NULL && n < 8; at = at->next)
 		{
-			GtkWidget *subtitle = gtk_label_new(description);
+			AiThread *thread = at->data;
+			g_autofree gchar *title = NULL;
+			g_autofree gchar *when = NULL;
+			g_autofree gchar *insert = NULL;
+			Completion *item;
 
-			gtk_label_set_xalign(GTK_LABEL(subtitle), 0.0f);
-			gtk_label_set_ellipsize(GTK_LABEL(subtitle),
-			                        PANGO_ELLIPSIZE_END);
-			gtk_widget_add_css_class(subtitle, "dim-label");
-			gtk_widget_add_css_class(subtitle, "ai-session-subtitle");
-			gtk_box_append(GTK_BOX(column), subtitle);
+			g_object_get(thread, "title", &title, NULL);
+			if (title == NULL || *title == '\0' || !matches(query, title, NULL) ||
+			    g_strcmp0(ai_thread_get_id(thread), ai_gui_session_get_id(self->session)) == 0)
+				continue;
+			when = ai_view_format_time(ai_thread_get_updated(thread), 0);
+			insert = g_strdup_printf("the conversation \"%s\" (attached)", title);
+			item = completion_add(self, "Conversations", "chat-message-new-symbolic", title, when, insert);
+			if (item != NULL)
+				item->thread = g_strdup(ai_thread_get_id(thread));
+			n++;
 		}
-
-		gtk_box_append(GTK_BOX(row), column);
-
-		/*
-		 * Origin beside the description rather than folded into it: a
-		 * menu truncates, and with them joined the one piece that tells
-		 * two same-named commands apart is the first thing to fall off.
-		 */
-		if (origin != NULL && *origin != '\0')
-		{
-			GtkWidget *badge = gtk_label_new(origin);
-
-			gtk_widget_add_css_class(badge, "dim-label");
-			gtk_widget_add_css_class(badge, "ai-session-subtitle");
-			gtk_box_append(GTK_BOX(row), badge);
-		}
-
-		gtk_list_box_append(GTK_LIST_BOX(self->popover_list), row);
 	}
-
-	{
-		GtkListBoxRow *first =
-			gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->popover_list), 0);
-
-		if (first != NULL)
-			gtk_list_box_select_row(GTK_LIST_BOX(self->popover_list), first);
-	}
-
-	gtk_popover_popup(GTK_POPOVER(self->popover));
-}
-
-static gboolean
-composer_completion_visible(AiGuiComposer *self)
-{
-	return self->completion != NULL &&
-		gtk_widget_get_visible(self->popover);
+	composer_show_completions(self);
 }
 
 static void
@@ -703,48 +1786,67 @@ composer_move_selection(
 ){
 	GtkListBox *list = GTK_LIST_BOX(self->popover_list);
 	GtkListBoxRow *selected = gtk_list_box_get_selected_row(list);
-	GtkListBoxRow *next;
+	gint n = (gint)self->completions->len;
 	gint index = selected != NULL ? gtk_list_box_row_get_index(selected) : 0;
-
-	next = gtk_list_box_get_row_at_index(list, index + delta);
+	GtkListBoxRow *next = gtk_list_box_get_row_at_index(list, (index + delta + n) % n);
+	GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->popover_scroller));
+	graphene_rect_t bounds;
 
 	if (next == NULL)
 		return;
-
 	gtk_list_box_select_row(list, next);
 
-	/*
-	 * Keep it on screen without taking focus.
-	 *
-	 * The text view still owns the caret -- a popover that grabbed focus
-	 * would send the next keystroke somewhere nobody is looking -- and a
-	 * #GtkListBox only scrolls for the focus it does not have, so the
-	 * adjustment is moved by hand.
-	 */
-	{
-		GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment(
-			GTK_SCROLLED_WINDOW(self->popover_scroller));
-		graphene_rect_t bounds;
-
-		if (adjustment != NULL &&
-		    gtk_widget_compute_bounds(GTK_WIDGET(next), self->popover_list,
-		                              &bounds))
-		{
-			gdouble value = gtk_adjustment_get_value(adjustment);
-			gdouble page = gtk_adjustment_get_page_size(adjustment);
-			gdouble top = (gdouble)bounds.origin.y;
-			gdouble bottom = top + (gdouble)bounds.size.height;
-
-			if (top < value)
-				gtk_adjustment_set_value(adjustment, top);
-			else if (bottom > value + page)
-				gtk_adjustment_set_value(adjustment, bottom - page);
-		}
-	}
+	/* Kept on screen by hand: a list only scrolls for a focus that it
+	 * does not have, since the caret stays in the message. */
+	if (gtk_widget_compute_bounds(GTK_WIDGET(next), self->popover_list, &bounds))
+		gtk_adjustment_clamp_page(adjustment, bounds.origin.y - 24.0, bounds.origin.y + bounds.size.height);
 }
 
 /* ================================================================
- * Input history
+ * The ghost: what could be said next
+ * ================================================================ */
+
+static void
+composer_sync_ghost(AiGuiComposer *self)
+{
+	const gchar *next = NULL;
+	gboolean empty = gtk_text_buffer_get_char_count(composer_buffer(self)) == 0 &&
+		(self->preedit == NULL || *self->preedit == '\0');
+
+	if (self->session != NULL && !self->busy && !self->ghost_dismissed)
+		next = ai_conversation_get_suggested_prompt(ai_gui_session_get_conversation(self->session));
+	self->ghost_is_prompt = next != NULL && *next != '\0';
+	if (self->ghost_is_prompt)
+	{
+		g_autofree gchar *line = g_strdup_printf("%s   (Tab)", next);
+
+		g_strdelimit(line, "\r\n", ' ');
+		gtk_label_set_text(GTK_LABEL(self->ghost), line);
+	}
+	else
+	{
+		gtk_label_set_text(GTK_LABEL(self->ghost), self->busy ? "Add to this turn, or queue what comes next"
+			: "Message, @ for context, / for commands");
+	}
+	gtk_widget_set_visible(self->ghost, empty);
+}
+
+static gboolean
+composer_take_ghost(AiGuiComposer *self)
+{
+	const gchar *next;
+
+	if (!self->ghost_is_prompt || !gtk_widget_get_visible(self->ghost))
+		return FALSE;
+	next = ai_conversation_get_suggested_prompt(ai_gui_session_get_conversation(self->session));
+	if (next == NULL)
+		return FALSE;
+	ai_gui_composer_set_text(self, next);
+	return TRUE;
+}
+
+/* ================================================================
+ * Keys
  * ================================================================ */
 
 static void
@@ -752,43 +1854,64 @@ composer_history_step(
 	AiGuiComposer *self,
 	gint           delta
 ){
-	gint position;
+	g_autofree gchar *draft = ai_gui_composer_get_text(self);
+	g_autofree gchar *text = g_strdup(ai_gui_history_step(self->history, delta, draft));
 
-	if (self->history->len == 0)
-		return;
+	if (text != NULL)
+		ai_gui_composer_set_text(self, text);
+}
 
-	if (self->history_position < 0)
+/* A new line that goes on with what the last one was. */
+static void
+composer_new_line(AiGuiComposer *self)
+{
+	GtkTextBuffer *buffer = composer_buffer(self);
+	GtkTextIter start;
+	GtkTextIter cursor;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *next = NULL;
+	guint remove = 0;
+	guint offset = composer_cursor_bytes(self, &all);
+
+	gtk_text_buffer_get_iter_at_mark(buffer, &cursor, gtk_text_buffer_get_insert(buffer));
+	gtk_text_buffer_begin_user_action(buffer);
+	if (gtk_text_iter_ends_line(&cursor) && !gtk_text_buffer_get_has_selection(buffer) &&
+	    !ai_gui_draft_in_fence(all, offset))
 	{
-		if (delta > 0)
-			return;
-
-		g_clear_pointer(&self->history_draft, g_free);
-		self->history_draft = ai_gui_composer_get_text(self);
-		position = (gint)self->history->len - 1;
+		start = cursor;
+		gtk_text_iter_set_line_offset(&start, 0);
+		line = gtk_text_buffer_get_text(buffer, &start, &cursor, FALSE);
+		next = ai_gui_draft_continue_line(line, &remove);
+	}
+	if (remove > 0)
+	{
+		start = cursor;
+		gtk_text_iter_backward_chars(&start, (gint)g_utf8_strlen(line, remove));
+		gtk_text_buffer_delete(buffer, &start, &cursor);
 	}
 	else
 	{
-		position = self->history_position + delta;
+		gtk_text_buffer_delete_selection(buffer, TRUE, TRUE);
+		gtk_text_buffer_insert_at_cursor(buffer, "\n", 1);
+		if (next != NULL)
+			gtk_text_buffer_insert_at_cursor(buffer, next, -1);
 	}
-
-	if (position < 0)
-		position = 0;
-
-	if (position >= (gint)self->history->len)
-	{
-		self->history_position = -1;
-		ai_gui_composer_set_text(self, self->history_draft);
-		return;
-	}
-
-	self->history_position = position;
-	ai_gui_composer_set_text(self,
-		g_ptr_array_index(self->history, (guint)position));
+	gtk_text_buffer_end_user_action(buffer);
+	gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(self->view), gtk_text_buffer_get_insert(buffer));
 }
 
-/* ================================================================
- * Keys
- * ================================================================ */
+static void
+on_preedit_changed(
+	GtkTextView *view,
+	const gchar *preedit,
+	gpointer     user_data
+){
+	AiGuiComposer *self = user_data;
+
+	g_set_str(&self->preedit, preedit);
+	composer_sync_ghost(self);
+}
 
 static gboolean
 on_key_pressed(
@@ -801,6 +1924,13 @@ on_key_pressed(
 	AiGuiComposer *self = user_data;
 	gboolean shift = (state & GDK_SHIFT_MASK) != 0;
 	gboolean control = (state & GDK_CONTROL_MASK) != 0;
+	gboolean alt = (state & GDK_ALT_MASK) != 0;
+	gboolean empty = gtk_text_buffer_get_char_count(composer_buffer(self)) == 0;
+	GtkTextIter cursor;
+
+	/* A half-written character belongs to the input method. */
+	if (self->preedit != NULL && *self->preedit != '\0')
+		return GDK_EVENT_PROPAGATE;
 
 	if (composer_completion_visible(self))
 	{
@@ -808,119 +1938,117 @@ on_key_pressed(
 		{
 			case GDK_KEY_Escape:
 				composer_hide_completion(self);
-				return TRUE;
+				return GDK_EVENT_STOP;
 			case GDK_KEY_Down:
 				composer_move_selection(self, 1);
-				return TRUE;
+				return GDK_EVENT_STOP;
 			case GDK_KEY_Up:
 				composer_move_selection(self, -1);
-				return TRUE;
+				return GDK_EVENT_STOP;
 			case GDK_KEY_Tab:
 			case GDK_KEY_Return:
 			case GDK_KEY_KP_Enter:
 			{
-				GtkListBoxRow *selected = gtk_list_box_get_selected_row(
-					GTK_LIST_BOX(self->popover_list));
+				GtkListBoxRow *selected = gtk_list_box_get_selected_row(GTK_LIST_BOX(self->popover_list));
 
-				composer_accept_completion(self, selected != NULL
-					? (guint)gtk_list_box_row_get_index(selected) : 0);
-				return TRUE;
+				if (shift || control || alt)
+					break;
+				composer_accept_completion(self, selected != NULL ? (guint)gtk_list_box_row_get_index(selected) : 0);
+				return GDK_EVENT_STOP;
 			}
 			default:
 				break;
 		}
 	}
-
-	if (keyval == GDK_KEY_Tab && !shift && !control)
+	switch (keyval)
 	{
-		composer_update_completion(self);
-		return composer_completion_visible(self);
-	}
-
-	if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter)
-	{
-		/*
-		 * Enter sends, Shift+Enter makes a line.
-		 *
-		 * The opposite of a text editor and the same as every chat
-		 * client, which is what this is. Ctrl+Enter sends too, because
-		 * somebody coming from the other convention will try it.
-		 */
-		if (shift)
-			return FALSE;
-
-		g_signal_emit(self, signals[SIGNAL_SUBMIT], 0);
-		return TRUE;
-	}
-
-	/*
-	 * Ctrl+backslash, forwarded rather than left to the window.
-	 *
-	 * #GtkTextView binds it to delete-from-cursor(WHITESPACE) and
-	 * consumes it, so the window's own binding never sees the key while
-	 * the composer has focus -- which is every time somebody would press
-	 * it. ai-tui uses this key for the dashboard and one habit should
-	 * cover both front-ends.
-	 */
-	/*
-	 * Ctrl+V, intercepted only when the clipboard holds an image.
-	 *
-	 * A text paste must still be a text paste, so the decision is the
-	 * clipboard's formats rather than the key: asking for a texture
-	 * unconditionally would swallow every ordinary paste while the read
-	 * was in flight.
-	 */
-	if (keyval == GDK_KEY_q && (state & GDK_ALT_MASK) && !control && !shift) {
-		gtk_widget_activate_action(GTK_WIDGET(self), "win.queue", NULL); return TRUE;
-	}
-	if (control && !shift && keyval == GDK_KEY_v)
-	{
-		GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(self));
-		GdkContentFormats *formats = gdk_clipboard_get_formats(clipboard);
-
-		if (formats != NULL &&
-		    gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE))
+		case GDK_KEY_Tab:
+			if (shift || control || alt)
+				return GDK_EVENT_PROPAGATE;
+			if (empty && composer_take_ghost(self))
+				return GDK_EVENT_STOP;
+			composer_update_completion(self);
+			return composer_completion_visible(self);
+		case GDK_KEY_Right:
+			return empty && !shift && !control && !alt && composer_take_ghost(self);
+		case GDK_KEY_Return:
+		case GDK_KEY_KP_Enter:
 		{
-			ai_gui_composer_paste_image(self);
-			return TRUE;
+			g_autofree gchar *text = NULL;
+			guint offset;
+
+			if (control)
+			{
+				ai_gui_composer_send(self, FALSE);
+				return GDK_EVENT_STOP;
+			}
+			if (alt)
+			{
+				ai_gui_composer_send(self, TRUE);
+				return GDK_EVENT_STOP;
+			}
+			offset = composer_cursor_bytes(self, &text);
+
+			/* In a fence that is open, a line is what is meant. */
+			if (shift || ai_gui_draft_in_fence(text, offset))
+				composer_new_line(self);
+			else
+				ai_gui_composer_send(self, FALSE);
+			return GDK_EVENT_STOP;
 		}
-
-		return FALSE;
+		case GDK_KEY_Up:
+		case GDK_KEY_Down:
+			gtk_text_buffer_get_iter_at_mark(composer_buffer(self), &cursor,
+				gtk_text_buffer_get_insert(composer_buffer(self)));
+			/* The newest in the queue first: it was the last thing said. */
+			if (keyval == GDK_KEY_Up && empty && !control && !shift && !alt && self->session != NULL &&
+			    ai_prompt_queue_get_length(ai_gui_session_get_queue(self->session)) > 0)
+			{
+				g_signal_emit_by_name(self->strip, "edit",
+					ai_prompt_queue_get_length(ai_gui_session_get_queue(self->session)) - 1);
+				return GDK_EVENT_STOP;
+			}
+			if (control || (!shift && !alt && ((keyval == GDK_KEY_Up && empty) ||
+				(ai_gui_history_step(self->history, 0, NULL) != NULL &&
+				 (keyval == GDK_KEY_Up ? gtk_text_iter_get_line(&cursor) == 0 : gtk_text_iter_is_end(&cursor))))))
+			{
+				composer_history_step(self, keyval == GDK_KEY_Up ? -1 : 1);
+				return GDK_EVENT_STOP;
+			}
+			return GDK_EVENT_PROPAGATE;
+		case GDK_KEY_Escape:
+			if (ai_gui_composer_quit(self))
+				return GDK_EVENT_STOP;
+			return GDK_EVENT_PROPAGATE;
+		default:
+			return GDK_EVENT_PROPAGATE;
 	}
+}
 
-	/* Ctrl+O for the file chooser, Ctrl+Shift+V to force an image paste
-	 * when the clipboard holds both text and a picture. */
-	if (control && !shift && keyval == GDK_KEY_o)
+gboolean
+ai_gui_composer_quit(AiGuiComposer *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), FALSE);
+
+	if (ai_gui_dictation_cancel(AI_GUI_DICTATION(self->dictation)))
+		return TRUE;
+	if (composer_completion_visible(self))
 	{
-		composer_choose_files(self);
+		composer_hide_completion(self);
 		return TRUE;
 	}
-
-	if (control && shift && (keyval == GDK_KEY_v || keyval == GDK_KEY_V))
+	if (self->long_paste != NULL)
 	{
-		ai_gui_composer_paste_image(self);
+		composer_drop_long(self);
+		composer_notice(self, "%s", "The long text was not attached.");
 		return TRUE;
 	}
-
-	if (control && !shift &&
-	    (keyval == GDK_KEY_backslash || keyval == GDK_KEY_bar))
+	if (self->ghost_is_prompt && gtk_widget_get_visible(self->ghost))
 	{
-		gtk_widget_activate_action(GTK_WIDGET(self), "win.dashboard", NULL);
+		self->ghost_dismissed = TRUE;
+		composer_sync_ghost(self);
 		return TRUE;
 	}
-
-	if (control && (keyval == GDK_KEY_Up || keyval == GDK_KEY_Down))
-	{
-		composer_history_step(self, keyval == GDK_KEY_Up ? -1 : 1);
-		return TRUE;
-	}
-
-	if (keyval == GDK_KEY_Escape && self->busy)
-	{
-		g_signal_emit(self, signals[SIGNAL_STOP], 0);
-		return TRUE;
-	}
-
 	return FALSE;
 }
 
@@ -929,11 +2057,23 @@ on_buffer_changed(
 	GtkTextBuffer *buffer,
 	gpointer       user_data
 ){
-	composer_update_completion(user_data);
+	AiGuiComposer *self = user_data;
+
+	composer_sync_ghost(self);
+	composer_queue_highlight(self);
+	composer_sync_button(self);
+	if (gtk_widget_get_visible(self->secret_bar))
+		composer_check_secrets(self);
+	if (!self->updating)
+	{
+		ai_gui_history_reset(self->history);
+		composer_update_completion(self);
+	}
+	g_signal_emit(self, signals[SIGNAL_DRAFT_CHANGED], 0);
 }
 
 /* ================================================================
- * Toolbar
+ * Files: choosing and dropping
  * ================================================================ */
 
 static void
@@ -942,26 +2082,11 @@ on_files_chosen(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	AiGuiComposer *self = user_data;
-	g_autoptr(GListModel) files = NULL;
-	g_autoptr(GError) error = NULL;
+	g_autoptr(AiGuiComposer) self = user_data;
+	g_autoptr(GListModel) files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source), result, NULL);
 	guint i;
-	guint n;
 
-	files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source),
-	                                             result, &error);
-
-	if (files == NULL)
-	{
-		/* Dismissing a file chooser is not a failure to report. */
-		g_debug("ai-gui: no files chosen: %s",
-		        error != NULL ? error->message : "dismissed");
-		return;
-	}
-
-	n = g_list_model_get_n_items(files);
-
-	for (i = 0; i < n; i++)
+	for (i = 0; files != NULL && i < g_list_model_get_n_items(files); i++)
 	{
 		g_autoptr(GFile) file = g_list_model_get_item(files, i);
 
@@ -976,40 +2101,48 @@ composer_choose_files(AiGuiComposer *self)
 	GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(self));
 
 	gtk_file_dialog_set_title(dialog, "Attach files");
-
 	if (self->session != NULL)
 	{
-		g_autoptr(GFile) directory = g_file_new_for_path(
-			ai_gui_session_get_working_directory(self->session));
+		g_autoptr(GFile) directory = g_file_new_for_path(ai_gui_session_get_working_directory(self->session));
 
 		gtk_file_dialog_set_initial_folder(dialog, directory);
 	}
-
-	gtk_file_dialog_open_multiple(dialog, GTK_IS_WINDOW(root)
-		? GTK_WINDOW(root) : NULL, NULL, on_files_chosen, self);
+	gtk_file_dialog_open_multiple(dialog, GTK_IS_WINDOW(root) ? GTK_WINDOW(root) : NULL, NULL,
+		on_files_chosen, g_object_ref(self));
 }
 
 static void
-on_attach_clicked(
-	GtkButton *button,
-	gpointer   user_data
+on_captured(
+	GBytes       *png,
+	const GError *error,
+	gpointer      user_data
 ){
-	composer_choose_files(user_data);
+	g_autoptr(AiGuiComposer) self = user_data;
+
+	if (png != NULL)
+		ai_gui_composer_attach_bytes(self, png, "window.png");
+	else if (error != NULL)
+		composer_notice(self, "%s", error->message);
 }
 
 static void
-on_send_clicked(
+on_attach_row(
 	GtkButton *button,
 	gpointer   user_data
 ){
 	AiGuiComposer *self = user_data;
+	const gchar *what = g_object_get_data(G_OBJECT(button), "ai-what");
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(self));
 
-	g_signal_emit(self, signals[self->busy ? SIGNAL_STOP : SIGNAL_SUBMIT], 0);
+	gtk_popover_popdown(GTK_POPOVER(popover));
+	if (g_strcmp0(what, "files") == 0)
+		composer_choose_files(self);
+	else if (g_strcmp0(what, "clipboard") == 0)
+		ai_gui_composer_paste_image(self);
+	else
+		ai_gui_capture_window(GTK_IS_WINDOW(root) ? GTK_WINDOW(root) : NULL, on_captured, g_object_ref(self));
 }
-
-/* ================================================================
- * Drag and drop
- * ================================================================ */
 
 static gboolean
 on_drop(
@@ -1023,27 +2156,35 @@ on_drop(
 
 	if (G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST))
 	{
-		GSList *files = g_value_get_boxed(value);
-		GSList *iter;
+		GSList *files;
 
-		for (iter = files; iter != NULL; iter = iter->next)
-			ai_gui_composer_attach_file(self, iter->data);
-
+		for (files = g_value_get_boxed(value); files != NULL; files = files->next)
+			ai_gui_composer_attach_file(self, files->data);
 		return TRUE;
 	}
-
 	if (G_VALUE_HOLDS(value, G_TYPE_FILE))
 	{
 		ai_gui_composer_attach_file(self, g_value_get_object(value));
 		return TRUE;
 	}
+	if (G_VALUE_HOLDS(value, GDK_TYPE_TEXTURE))
+	{
+		g_autoptr(GTask) task = g_task_new(self, NULL, on_paste_encoded, NULL);
 
+		if (!composer_may_attach(self))
+			return FALSE;
+		self->loading++;
+		composer_rebuild_chips(self);
+		g_task_set_task_data(task, g_value_dup_object(value), g_object_unref);
+		g_task_run_in_thread(task, encode_thread);
+		return TRUE;
+	}
 	if (G_VALUE_HOLDS(value, G_TYPE_STRING))
 	{
 		ai_gui_composer_insert(self, g_value_get_string(value));
+		composer_check_secrets(self);
 		return TRUE;
 	}
-
 	return FALSE;
 }
 
@@ -1275,9 +2416,181 @@ ai_gui_composer_sync_model(AiGuiComposer *self)
 	composer_load_models(self);
 }
 
+/* What the button says: the model, and the provider when it is another
+ * than the session's. */
+static void
+composer_sync_model_label(AiGuiComposer *self)
+{
+	const gchar *provider = ai_gui_composer_get_selected_provider(self);
+	const gchar *model = ai_gui_composer_get_selected_model(self);
+	g_autofree gchar *tip = NULL;
+	const gchar *effort = self->session != NULL ? ai_gui_session_get_effort(self->session) : NULL;
+
+	gtk_label_set_text(GTK_LABEL(self->model_label),
+		model != NULL && *model != '\0' ? model : provider != NULL ? provider : "Model");
+	tip = g_strdup_printf("%s%s%s%s%s", provider != NULL ? provider : "",
+		model != NULL ? " \xc2\xb7 " : "", model != NULL ? model : "",
+		effort != NULL ? " \xc2\xb7 effort " : "", effort != NULL ? effort : "");
+	gtk_widget_set_tooltip_text(self->model_button, tip);
+}
+
+static void
+on_model_selected(
+	GObject    *drop,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	composer_sync_model_label(user_data);
+}
+
+static void
+on_effort_toggled(
+	GtkToggleButton *button,
+	gpointer         user_data
+){
+	AiGuiComposer *self = user_data;
+
+	if (self->syncing || self->session == NULL || !gtk_toggle_button_get_active(button))
+		return;
+	{
+		g_autoptr(GError) error = NULL;
+
+		if (!ai_gui_session_set_effort(self->session, gtk_button_get_label(GTK_BUTTON(button)), &error))
+			composer_notice(self, "%s", error != NULL ? error->message : "This provider does not take that effort.");
+	}
+	composer_sync_model_label(self);
+}
+
+static void
+on_model_open(
+	GtkWidget *popover,
+	gpointer   user_data
+){
+	AiGuiComposer *self = user_data;
+	const gchar *effort = self->session != NULL ? ai_gui_session_get_effort(self->session) : NULL;
+	GtkWidget *child;
+
+	self->syncing = TRUE;
+	for (child = gtk_widget_get_first_child(self->effort_box); child != NULL; child = gtk_widget_get_next_sibling(child))
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(child),
+			g_strcmp0(gtk_button_get_label(GTK_BUTTON(child)), effort) == 0);
+	self->syncing = FALSE;
+}
+
+/* ================================================================
+ * The queue above the box
+ * ================================================================ */
+
+static void
+on_queue_edit(
+	AiGuiQueueStrip *strip,
+	guint            index,
+	gpointer         user_data
+){
+	AiGuiComposer *self = user_data;
+	AiPromptQueue *queue = ai_gui_session_get_queue(self->session);
+	GList *images = NULL;
+	g_autofree gchar *text = g_strdup(ai_prompt_queue_get(queue, index, &images));
+
+	if (text == NULL)
+		return;
+	if (ai_gui_composer_stash(self))
+		composer_notice(self, "Your draft is put aside: it comes back with the stash.");
+	ai_gui_composer_attach_blocks(self, images);
+	ai_prompt_queue_remove(queue, index);
+	composer_rebuild_chips(self);
+	ai_gui_composer_set_text(self, text);
+	gtk_widget_grab_focus(self->view);
+}
+
+static void
+on_queue_send_now(
+	AiGuiQueueStrip *strip,
+	guint            index,
+	gpointer         user_data
+){
+	AiGuiComposer *self = user_data;
+	AiPromptQueue *queue = ai_gui_session_get_queue(self->session);
+	GList *images = NULL;
+	g_autofree gchar *text = g_strdup(ai_prompt_queue_get(queue, index, &images));
+
+	if (text == NULL)
+		return;
+	if (self->busy && images == NULL && *text != '/' && ai_gui_session_can_steer(self->session))
+	{
+		ai_prompt_queue_remove(queue, index);
+		ai_gui_composer_steer(self, text);
+		return;
+	}
+	/* It cannot go into this turn: then it is the next one. */
+	ai_gui_queue_move(queue, index, 0);
+	if (self->busy)
+		composer_notice(self, "It is next: this turn cannot take it.");
+	else
+		ai_gui_session_resume_queue(self->session);
+}
+
 /* ================================================================
  * Session binding
  * ================================================================ */
+
+static void
+on_busy_notify(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	ai_gui_composer_set_busy(user_data, ai_gui_session_get_busy(AI_GUI_SESSION(object)));
+}
+
+static void
+on_suggestion(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	AiGuiComposer *self = user_data;
+
+	self->ghost_dismissed = FALSE;
+	composer_sync_ghost(self);
+}
+
+/* The prompts of the conversation, so the arrow works after a restart. */
+static void
+composer_fill_history(AiGuiComposer *self)
+{
+	AiTranscript *transcript = ai_gui_session_get_transcript(self->session);
+	guint i;
+
+	g_clear_pointer(&self->history, ai_gui_history_free);
+	self->history = ai_gui_history_new();
+	for (i = 0; i < ai_transcript_get_n_blocks(transcript); i++)
+	{
+		AiViewBlock *block = ai_transcript_get_block(transcript, i);
+
+		if (AI_IS_VIEW_TURN_BLOCK(block))
+			ai_gui_history_add(self->history, ai_view_turn_block_get_text(AI_VIEW_TURN_BLOCK(block)));
+	}
+}
+
+static void
+composer_unbind(AiGuiComposer *self)
+{
+	AiConversation *conversation;
+
+	if (self->session == NULL)
+		return;
+	conversation = ai_gui_session_get_conversation(self->session);
+	g_clear_signal_handler(&self->busy_id, self->session);
+	g_clear_signal_handler(&self->queue_id, ai_gui_session_get_queue(self->session));
+	g_clear_signal_handler(&self->suggest_id, conversation);
+}
+
+static void
+attachments_free(gpointer data)
+{
+	g_ptr_array_unref(data);
+}
 
 void
 ai_gui_composer_set_session(
@@ -1289,30 +2602,55 @@ ai_gui_composer_set_session(
 	if (self->session == session)
 		return;
 
-	/* The draft belongs to the conversation it was aimed at. */
+	/* The draft and its files belong to the conversation they were meant
+	 * for. */
 	if (self->session != NULL)
 	{
-		g_autofree gchar *draft = ai_gui_composer_get_text(self);
-
-		g_object_set_data_full(G_OBJECT(self->session), "ai-gui-draft",
-		                       g_steal_pointer(&draft), g_free);
+		composer_unbind(self);
+		g_object_set_data_full(G_OBJECT(self->session), "ai-gui-draft", ai_gui_composer_get_text(self), g_free);
+		g_object_set_data_full(G_OBJECT(self->session), "ai-gui-draft-files",
+			g_steal_pointer(&self->attachments), attachments_free);
+		self->attachments = g_ptr_array_new_with_free_func(g_object_unref);
 	}
-
 	composer_hide_completion(self);
+	composer_drop_long(self);
 	g_set_object(&self->session, session);
-
+	self->ghost_dismissed = FALSE;
 	if (session != NULL)
 	{
-		ai_gui_composer_set_text(self,
-			g_object_get_data(G_OBJECT(session), "ai-gui-draft"));
+		g_autofree gchar *draft = g_strdup(g_object_get_data(G_OBJECT(session), "ai-gui-draft"));
+		GPtrArray *files = g_object_steal_data(G_OBJECT(session), "ai-gui-draft-files");
+
+		if (files != NULL)
+		{
+			g_ptr_array_unref(self->attachments);
+			self->attachments = files;
+		}
+		ai_gui_waiting_watch_session(ai_gui_waiting_get_default(), session);
+		if (ai_conversation_get_executor(ai_gui_session_get_conversation(session)) != NULL)
+			ai_gui_html_watch(ai_conversation_get_executor(ai_gui_session_get_conversation(session)));
+		composer_fill_history(self);
+		ai_gui_composer_set_text(self, draft);
+		self->busy_id = g_signal_connect(session, "notify::busy", G_CALLBACK(on_busy_notify), self);
+		self->queue_id = g_signal_connect_swapped(ai_gui_session_get_queue(session), "notify",
+			G_CALLBACK(composer_sync_button), self);
+		if (g_object_class_find_property(G_OBJECT_GET_CLASS(ai_gui_session_get_conversation(session)), "suggested-prompt") != NULL)
+			self->suggest_id = g_signal_connect(ai_gui_session_get_conversation(session), "notify::suggested-prompt",
+				G_CALLBACK(on_suggestion), self);
+		ai_gui_composer_set_busy(self, ai_gui_session_get_busy(session));
 	}
 	else
 	{
 		ai_gui_composer_set_text(self, "");
+		ai_gui_composer_set_busy(self, FALSE);
 	}
-
+	ai_gui_interaction_dock_set_owner(AI_GUI_INTERACTION_DOCK(self->dock), (GObject *)session);
+	ai_gui_queue_strip_set_session(AI_GUI_QUEUE_STRIP(self->strip), session);
+	ai_gui_control_set_session(self->mode_button, session);
+	ai_gui_control_set_session(self->meter, session);
+	composer_rebuild_chips(self);
 	ai_gui_composer_sync_model(self);
-	self->history_position = -1;
+	composer_sync_model_label(self);
 }
 
 AiGuiSession *
@@ -1330,23 +2668,86 @@ ai_gui_composer_set_busy(
 	g_return_if_fail(AI_GUI_IS_COMPOSER(self));
 
 	self->busy = busy;
+	composer_sync_button(self);
+	composer_sync_ghost(self);
+}
 
-	gtk_button_set_icon_name(GTK_BUTTON(self->send_button),
-		busy ? "process-stop-symbolic" : "document-send-symbolic");
-	gtk_widget_set_tooltip_text(self->send_button,
-		busy ? "Stop this turn (Esc)" : "Send (Enter)");
+GtkWidget *
+ai_gui_composer_get_dock(AiGuiComposer *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), NULL);
+	return self->dock;
+}
 
-	if (busy)
-		gtk_widget_add_css_class(self->send_button, "destructive-action");
-	else
-		gtk_widget_remove_css_class(self->send_button, "destructive-action");
+GtkWidget *
+ai_gui_composer_get_dictation(AiGuiComposer *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_COMPOSER(self), NULL);
+	return self->dictation;
+}
 
-	composer_sync_hint(self);
+static void
+on_child_notice(
+	GtkWidget   *child,
+	const gchar *text,
+	gpointer     user_data
+){
+	g_signal_emit(user_data, signals[SIGNAL_NOTICE], 0, text);
+}
+
+static void
+on_dictated(
+	AiGuiDictation *dictation,
+	const gchar    *text,
+	gpointer        user_data
+){
+	ai_gui_composer_insert(user_data, text);
 }
 
 /* ================================================================
- * GObject boilerplate
+ * GObject
  * ================================================================ */
+
+const gchar *
+ai_gui_composer_css(void)
+{
+	return
+	".ai-composer { padding: 0 2px 4px 2px; }\n"
+	".ai-pill { background-color: @card_bg_color; color: @card_fg_color; border: 1px solid alpha(@window_fg_color, 0.12);"
+	" border-radius: 22px; padding: 4px; box-shadow: 0 1px 3px alpha(black, 0.08); transition: border-color 150ms; }\n"
+	".ai-pill:focus-within { border-color: alpha(@accent_bg_color, 0.65); }\n"
+	".ai-pill:drop(active) { border-color: @accent_bg_color; box-shadow: inset 0 0 0 1px @accent_bg_color; }\n"
+	".ai-pill textview, .ai-pill textview > text { background: none; }\n"
+	".ai-ghost { color: alpha(@window_fg_color, 0.5); padding: 9px 14px 0 14px; }\n"
+	".ai-control { min-height: 28px; padding: 0; }\n"
+	".ai-control > button { min-height: 28px; min-width: 20px; padding: 0 8px; border-radius: 999px; font-weight: normal;"
+	" color: alpha(@window_fg_color, 0.75); }\n"
+	".ai-control-label { font-size: 0.88em; }\n"
+	".ai-control-loose > button { color: @error_color; font-weight: bold;"
+	"  box-shadow: inset 0 0 0 1px alpha(@error_color, 0.65); background: alpha(@error_color, 0.12); }\n"
+	".ai-control-near > button { color: @warning_color; }\n"
+	".ai-control-plan > button { color: @accent_color; }\n"
+	".ai-control-details { font-size: 0.92em; padding: 2px 4px 6px 4px; }\n"
+	".ai-menu-row { font-weight: normal; padding: 6px 8px; }\n"
+	".ai-send { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 999px; min-width: 16px;"
+	" min-height: 34px; padding: 0 9px; margin: 1px; }\n"
+	".ai-send label { font-size: 0.92em; margin-left: 4px; margin-right: 3px; }\n"
+	".ai-send:disabled { background-color: alpha(@window_fg_color, 0.10); color: alpha(@window_fg_color, 0.5); }\n"
+	".ai-send-stop { background-color: alpha(@window_fg_color, 0.14); color: @window_fg_color; }\n"
+	".ai-chips { padding: 4px 6px 0 6px; }\n"
+	".ai-chip { background-color: alpha(@window_fg_color, 0.06); border: 1px solid alpha(@window_fg_color, 0.08);"
+	" border-radius: 10px; }\n"
+	".ai-chip button { padding: 2px 6px; min-height: 28px; font-weight: normal; font-size: 0.92em; border-radius: 9px; }\n"
+	".ai-thumbnail { border-radius: 6px; }\n"
+	".ai-thumbnail-button { padding: 0; border-radius: 10px; }\n"
+	".ai-secret { background-color: alpha(@warning_bg_color, 0.16); border: 1px solid alpha(@warning_bg_color, 0.5);"
+	" border-radius: 14px; padding: 6px 8px 6px 14px; margin-bottom: 6px; }\n"
+	".ai-secret-held { border-color: @warning_bg_color; box-shadow: 0 0 0 2px alpha(@warning_bg_color, 0.35); }\n"
+	".ai-completion-category { font-size: 0.78em; font-weight: bold; color: alpha(@window_fg_color, 0.55); padding: 6px 8px 2px 8px; }\n"
+	".ai-completion list, .ai-completion row { background: none; }\n"
+	".ai-completion row { border-radius: 8px; padding: 5px 8px; }\n"
+	".ai-completion row:selected { background-color: alpha(@accent_bg_color, 0.26); color: @window_fg_color; }\n";
+}
 
 GtkWidget *
 ai_gui_composer_new(void)
@@ -1359,15 +2760,19 @@ ai_gui_composer_dispose(GObject *object)
 {
 	AiGuiComposer *self = AI_GUI_COMPOSER(object);
 
+	composer_unbind(self);
+	g_cancellable_cancel(self->cancellable);
 	g_cancellable_cancel(self->models_cancellable);
 	g_clear_object(&self->models_cancellable);
+	if (self->highlight_id != 0)
+		gtk_widget_remove_tick_callback(GTK_WIDGET(self), self->highlight_id);
+	self->highlight_id = 0;
+	g_clear_pointer(&self->popover, gtk_widget_unparent);
+	g_clear_pointer(&self->clamp, gtk_widget_unparent);
 	g_clear_object(&self->providers);
 	g_clear_object(&self->models);
-	g_clear_object(&self->completion);
 	g_clear_object(&self->session);
-	g_clear_pointer(&self->popover, gtk_widget_unparent);
-	g_clear_pointer(&self->box, gtk_widget_unparent);
-
+	g_clear_object(&self->store);
 	G_OBJECT_CLASS(ai_gui_composer_parent_class)->dispose(object);
 }
 
@@ -1376,11 +2781,20 @@ ai_gui_composer_finalize(GObject *object)
 {
 	AiGuiComposer *self = AI_GUI_COMPOSER(object);
 
-	g_clear_pointer(&self->files, g_ptr_array_unref);
-	g_clear_pointer(&self->history, g_ptr_array_unref);
-	g_free(self->history_draft);
+	g_clear_object(&self->cancellable);
+	g_ptr_array_unref(self->attachments);
+	g_ptr_array_unref(self->completions);
+	g_list_free_full(self->blocks, g_object_unref);
+	g_list_free_full(self->threads, g_object_unref);
+	g_list_free_full(self->requests, g_object_unref);
+	ai_gui_history_free(self->history);
+	g_free(self->blocks_text);
+	g_free(self->secret_passed);
+	g_clear_pointer(&self->long_paste, ai_secret_wipe);
+	g_free(self->long_redacted);
+	g_free(self->requests_directory);
 	g_free(self->pending_model);
-
+	g_free(self->preedit);
 	G_OBJECT_CLASS(ai_gui_composer_parent_class)->finalize(object);
 }
 
@@ -1392,214 +2806,323 @@ ai_gui_composer_class_init(AiGuiComposerClass *klass)
 
 	object_class->dispose = ai_gui_composer_dispose;
 	object_class->finalize = ai_gui_composer_finalize;
-
-	gtk_widget_class_set_layout_manager_type(widget_class,
-	                                         GTK_TYPE_BIN_LAYOUT);
+	gtk_widget_class_set_layout_manager_type(widget_class, GTK_TYPE_BIN_LAYOUT);
 	gtk_widget_class_set_css_name(widget_class, "aicomposer");
 
-	/**
-	 * AiGuiComposer::submit:
-	 *
-	 * The person asked for what they typed to be sent.
-	 *
-	 * Carries nothing: the window pulls the text and the attachments with
-	 * ai_gui_composer_take_text() and ai_gui_composer_take_images().
-	 * A signal carrying a #GList of boxed images would need a marshaller
-	 * and a copy rule for something the receiver is about to consume.
-	 */
+	/* ::submit: send what is here. The window takes it with
+	 * ai_gui_composer_take_text() and _take_images(). */
 	signals[SIGNAL_SUBMIT] = g_signal_new("submit", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 
-	/**
-	 * AiGuiComposer::stop:
-	 *
-	 * The person asked for the turn in flight to be cancelled.
-	 */
+	/* ::stop: end the turn that runs. */
 	signals[SIGNAL_STOP] = g_signal_new("stop", G_TYPE_FROM_CLASS(klass),
 		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 
-	/**
-	 * AiGuiComposer::notice:
-	 * @self: the composer
-	 * @message: what went wrong
-	 *
-	 * Something the person did could not be done.
-	 *
-	 * A refused attachment used to go to g_debug, where it is
-	 * indistinguishable from a drag that missed the window. The window
-	 * turns this into a toast.
-	 */
+	/* ::notice (text): something the person should be told. */
 	signals[SIGNAL_NOTICE] = g_signal_new("notice", G_TYPE_FROM_CLASS(klass),
-		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
-		G_TYPE_STRING);
+		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/* ::draft-changed: for whoever keeps the draft. */
+	signals[SIGNAL_DRAFT_CHANGED] = g_signal_new("draft-changed", G_TYPE_FROM_CLASS(klass),
+		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+
+	/* ::stashes-changed: the same for what was put aside. */
+	signals[SIGNAL_STASHES_CHANGED] = g_signal_new("stashes-changed", G_TYPE_FROM_CLASS(klass),
+		G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+}
+
+static GtkWidget *
+caption_new(const gchar *words)
+{
+	GtkWidget *label = gtk_label_new(words);
+
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_widget_add_css_class(label, "ai-caption");
+	return label;
+}
+
+static GtkWidget *
+attach_menu_new(AiGuiComposer *self)
+{
+	static const struct { const gchar *what; const gchar *icon; const gchar *words; } ROWS[] = {
+		{ "files",     "mail-attachment-symbolic",  "Files" },
+		{ "clipboard", "edit-paste-symbolic",       "The picture on the clipboard" },
+		{ "window",    "camera-photo-symbolic",     "A picture of a window" }
+	};
+	GtkWidget *button = gtk_menu_button_new();
+	GtkWidget *popover = gtk_popover_new();
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(ROWS); i++)
+	{
+		GtkWidget *row = gtk_button_new();
+		GtkWidget *content = adw_button_content_new();
+
+		adw_button_content_set_icon_name(ADW_BUTTON_CONTENT(content), ROWS[i].icon);
+		adw_button_content_set_label(ADW_BUTTON_CONTENT(content), ROWS[i].words);
+		gtk_widget_set_halign(content, GTK_ALIGN_START);
+		gtk_button_set_child(GTK_BUTTON(row), content);
+		gtk_widget_add_css_class(row, "flat");
+		gtk_widget_add_css_class(row, "ai-menu-row");
+		g_object_set_data(G_OBJECT(row), "ai-what", (gpointer)ROWS[i].what);
+		g_signal_connect(row, "clicked", G_CALLBACK(on_attach_row), self);
+		gtk_box_append(GTK_BOX(box), row);
+	}
+	gtk_popover_set_child(GTK_POPOVER(popover), box);
+	gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), popover);
+	gtk_menu_button_set_direction(GTK_MENU_BUTTON(button), GTK_ARROW_UP);
+	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), "list-add-symbolic");
+	gtk_widget_add_css_class(button, "flat");
+	gtk_widget_add_css_class(button, "ai-control");
+	gtk_widget_set_tooltip_text(button, "Attach something");
+	return button;
+}
+
+static GtkWidget *
+model_button_new(AiGuiComposer *self)
+{
+	static const gchar *const EFFORTS[] = { "low", "medium", "high", "xhigh", "max" };
+	GtkWidget *popover = gtk_popover_new();
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	GtkWidget *first = NULL;
+	guint i;
+
+	self->model_button = gtk_menu_button_new();
+	self->model_label = gtk_label_new("Model");
+	gtk_label_set_ellipsize(GTK_LABEL(self->model_label), PANGO_ELLIPSIZE_MIDDLE);
+	gtk_label_set_max_width_chars(GTK_LABEL(self->model_label), 22);
+	gtk_widget_add_css_class(self->model_label, "ai-control-label");
+	gtk_menu_button_set_child(GTK_MENU_BUTTON(self->model_button), self->model_label);
+	gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->model_button), popover);
+	gtk_menu_button_set_direction(GTK_MENU_BUTTON(self->model_button), GTK_ARROW_UP);
+	gtk_widget_add_css_class(self->model_button, "flat");
+	gtk_widget_add_css_class(self->model_button, "ai-control");
+	g_signal_connect(popover, "show", G_CALLBACK(on_model_open), self);
+
+	{
+		/* Off the enumeration, so a provider the library gains is here
+		 * without an edit. */
+		GEnumClass *klass = g_type_class_ref(AI_TYPE_PROVIDER_TYPE);
+
+		self->providers = gtk_string_list_new(NULL);
+		for (i = 0; i < klass->n_values; i++)
+			gtk_string_list_append(self->providers, klass->values[i].value_nick);
+		g_type_class_unref(klass);
+	}
+	self->models = gtk_string_list_new(NULL);
+
+	gtk_box_append(GTK_BOX(box), caption_new("Provider of the next message"));
+	self->provider_drop = gtk_drop_down_new(G_LIST_MODEL(g_object_ref(self->providers)), NULL);
+	{
+		g_autoptr(GtkExpression) words = gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string");
+
+		gtk_drop_down_set_expression(GTK_DROP_DOWN(self->provider_drop), words);
+	}
+	gtk_drop_down_set_enable_search(GTK_DROP_DOWN(self->provider_drop), TRUE);
+	g_signal_connect(self->provider_drop, "notify::selected", G_CALLBACK(on_provider_selected), self);
+	g_signal_connect(self->provider_drop, "notify::selected", G_CALLBACK(on_model_selected), self);
+	gtk_box_append(GTK_BOX(box), self->provider_drop);
+
+	gtk_box_append(GTK_BOX(box), caption_new("Model"));
+	self->model_drop = gtk_drop_down_new(G_LIST_MODEL(g_object_ref(self->models)), NULL);
+	{
+		g_autoptr(GtkExpression) words = gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string");
+
+		gtk_drop_down_set_expression(GTK_DROP_DOWN(self->model_drop), words);
+	}
+	gtk_drop_down_set_enable_search(GTK_DROP_DOWN(self->model_drop), TRUE);
+	gtk_widget_set_sensitive(self->model_drop, FALSE);
+	g_signal_connect(self->model_drop, "notify::selected", G_CALLBACK(on_model_selected), self);
+	gtk_box_append(GTK_BOX(box), self->model_drop);
+
+	gtk_box_append(GTK_BOX(box), caption_new("Effort"));
+	self->effort_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(self->effort_box, "linked");
+	for (i = 0; i < G_N_ELEMENTS(EFFORTS); i++)
+	{
+		GtkWidget *button = gtk_toggle_button_new_with_label(EFFORTS[i]);
+
+		if (first == NULL)
+			first = button;
+		else
+			gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(button), GTK_TOGGLE_BUTTON(first));
+		gtk_widget_add_css_class(button, "ai-row-button");
+		g_signal_connect(button, "toggled", G_CALLBACK(on_effort_toggled), self);
+		gtk_box_append(GTK_BOX(self->effort_box), button);
+	}
+	gtk_box_append(GTK_BOX(box), self->effort_box);
+	gtk_popover_set_child(GTK_POPOVER(popover), box);
+	return self->model_button;
+}
+
+static GtkWidget *
+secret_bar_new(AiGuiComposer *self)
+{
+	static const struct { const gchar *words; const gchar *tip; GCallback clicked; } BUTTONS[] = {
+		{ "Secure", "Put it in a file only you can read, and name the file instead", G_CALLBACK(on_secret_secure) },
+		{ "Redact", "Take it out of the message", G_CALLBACK(on_secret_redact) },
+		{ "Keep as it is", "Send it with the message", G_CALLBACK(on_secret_keep) }
+	};
+	GtkWidget *bar = adw_wrap_box_new();
+	guint i;
+
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(bar), 6);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(bar), 4);
+	gtk_widget_add_css_class(bar, "ai-secret");
+	gtk_accessible_update_property(GTK_ACCESSIBLE(bar), GTK_ACCESSIBLE_PROPERTY_LABEL, "A secret in the message", -1);
+	adw_wrap_box_append(ADW_WRAP_BOX(bar), gtk_image_new_from_icon_name("dialog-password-symbolic"));
+	self->secret_label = gtk_label_new(NULL);
+	gtk_label_set_ellipsize(GTK_LABEL(self->secret_label), PANGO_ELLIPSIZE_END);
+	gtk_label_set_xalign(GTK_LABEL(self->secret_label), 0.0f);
+	adw_wrap_box_append(ADW_WRAP_BOX(bar), self->secret_label);
+	for (i = 0; i < G_N_ELEMENTS(BUTTONS); i++)
+	{
+		GtkWidget *button = gtk_button_new_with_label(BUTTONS[i].words);
+
+		gtk_widget_set_tooltip_text(button, BUTTONS[i].tip);
+		gtk_widget_add_css_class(button, "ai-row-button");
+		g_signal_connect(button, "clicked", BUTTONS[i].clicked, self);
+		adw_wrap_box_append(ADW_WRAP_BOX(bar), button);
+	}
+	gtk_widget_set_visible(bar, FALSE);
+	return bar;
 }
 
 static void
 ai_gui_composer_init(AiGuiComposer *self)
 {
-	GtkEventController *keys;
-	GtkDropTarget *drop;
-	GtkTextBuffer *buffer;
-	GType drop_types[3];
+	GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	GtkWidget *overlay = gtk_overlay_new();
+	GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+	GtkWidget *space = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	GtkEventController *keys = gtk_event_controller_key_new();
+	GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_INVALID, GDK_ACTION_COPY);
+	GType types[4];
 
-	self->files = g_ptr_array_new_with_free_func(attachment_free);
-	self->history = g_ptr_array_new_with_free_func(g_free);
-	self->history_position = -1;
+	self->cancellable = g_cancellable_new();
+	self->attachments = g_ptr_array_new_with_free_func(g_object_unref);
+	self->completions = g_ptr_array_new_with_free_func(completion_free);
+	self->history = ai_gui_history_new();
 
-	self->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-	gtk_widget_add_css_class(self->box, "ai-composer");
-	gtk_widget_add_css_class(self->box, "card");
-	gtk_widget_set_parent(self->box, GTK_WIDGET(self));
+	self->clamp = adw_clamp_new();
+	adw_clamp_set_maximum_size(ADW_CLAMP(self->clamp), 860);
+	adw_clamp_set_tightening_threshold(ADW_CLAMP(self->clamp), 760);
+	gtk_widget_set_parent(self->clamp, GTK_WIDGET(self));
+	gtk_widget_add_css_class(column, "ai-composer");
+	adw_clamp_set_child(ADW_CLAMP(self->clamp), column);
 
-	/* ---- attachments ---- */
+	self->dock = ai_gui_interaction_dock_new(ai_gui_waiting_get_default());
+	g_signal_connect(self->dock, "notice", G_CALLBACK(on_child_notice), self);
+	gtk_box_append(GTK_BOX(column), self->dock);
 
-	self->attachments = gtk_scrolled_window_new();
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->attachments),
-	                               GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-	gtk_widget_set_visible(self->attachments, FALSE);
+	self->strip = ai_gui_queue_strip_new();
+	g_signal_connect(self->strip, "edit", G_CALLBACK(on_queue_edit), self);
+	g_signal_connect(self->strip, "send-now", G_CALLBACK(on_queue_send_now), self);
+	gtk_box_append(GTK_BOX(column), self->strip);
 
-	self->attachment_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->attachments),
-	                              self->attachment_box);
-	gtk_box_append(GTK_BOX(self->box), self->attachments);
+	self->secret_bar = secret_bar_new(self);
+	gtk_box_append(GTK_BOX(column), self->secret_bar);
 
-	/* ---- text ---- */
+	self->dictation = ai_gui_dictation_new();
+	g_signal_connect(self->dictation, "text", G_CALLBACK(on_dictated), self);
+	g_signal_connect(self->dictation, "notice", G_CALLBACK(on_child_notice), self);
+	gtk_box_append(GTK_BOX(column), ai_gui_dictation_get_bar(AI_GUI_DICTATION(self->dictation)));
 
-	self->scroller = gtk_scrolled_window_new();
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->scroller),
-	                               GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_max_content_height(
-		GTK_SCROLLED_WINDOW(self->scroller), 260);
-	gtk_scrolled_window_set_propagate_natural_height(
-		GTK_SCROLLED_WINDOW(self->scroller), TRUE);
+	/* ---- the pill ---- */
+	self->pill = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(self->pill, "ai-pill");
+	gtk_box_append(GTK_BOX(column), self->pill);
+
+	self->chips = adw_wrap_box_new();
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(self->chips), 6);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(self->chips), 6);
+	gtk_widget_add_css_class(self->chips, "ai-chips");
+	gtk_widget_set_visible(self->chips, FALSE);
+	gtk_box_append(GTK_BOX(self->pill), self->chips);
 
 	self->view = gtk_text_view_new();
 	gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(self->view), GTK_WRAP_WORD_CHAR);
-	gtk_text_view_set_top_margin(GTK_TEXT_VIEW(self->view), 6);
+	gtk_text_view_set_top_margin(GTK_TEXT_VIEW(self->view), 9);
 	gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(self->view), 6);
-	gtk_text_view_set_left_margin(GTK_TEXT_VIEW(self->view), 8);
-	gtk_text_view_set_right_margin(GTK_TEXT_VIEW(self->view), 8);
+	gtk_text_view_set_left_margin(GTK_TEXT_VIEW(self->view), 14);
+	gtk_text_view_set_right_margin(GTK_TEXT_VIEW(self->view), 14);
 	gtk_text_view_set_accepts_tab(GTK_TEXT_VIEW(self->view), FALSE);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->scroller),
-	                              self->view);
-	gtk_box_append(GTK_BOX(self->box), self->scroller);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(self->view), GTK_ACCESSIBLE_PROPERTY_LABEL, "Message", -1);
+	g_signal_connect(self->view, "paste-clipboard", G_CALLBACK(on_paste_clipboard), self);
+	g_signal_connect(self->view, "preedit-changed", G_CALLBACK(on_preedit_changed), self);
+	g_signal_connect(composer_buffer(self), "changed", G_CALLBACK(on_buffer_changed), self);
+	self->scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(self->scroller), 260);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(self->scroller), TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->scroller), self->view);
+	gtk_overlay_set_child(GTK_OVERLAY(overlay), self->scroller);
+	self->ghost = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(self->ghost), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(self->ghost), PANGO_ELLIPSIZE_END);
+	gtk_widget_set_valign(self->ghost, GTK_ALIGN_START);
+	gtk_widget_set_can_target(self->ghost, FALSE);
+	gtk_widget_add_css_class(self->ghost, "ai-ghost");
+	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), self->ghost);
+	gtk_box_append(GTK_BOX(self->pill), overlay);
 
-	buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->view));
-	g_signal_connect(buffer, "changed", G_CALLBACK(on_buffer_changed), self);
-
-	keys = gtk_event_controller_key_new();
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), self);
 	gtk_widget_add_controller(self->view, keys);
 
-	drop = gtk_drop_target_new(G_TYPE_INVALID, GDK_ACTION_COPY);
-	drop_types[0] = GDK_TYPE_FILE_LIST;
-	drop_types[1] = G_TYPE_FILE;
-	drop_types[2] = G_TYPE_STRING;
-	gtk_drop_target_set_gtypes(drop, drop_types, G_N_ELEMENTS(drop_types));
+	types[0] = GDK_TYPE_FILE_LIST;
+	types[1] = G_TYPE_FILE;
+	types[2] = GDK_TYPE_TEXTURE;
+	types[3] = G_TYPE_STRING;
+	gtk_drop_target_set_gtypes(drop, types, G_N_ELEMENTS(types));
 	g_signal_connect(drop, "drop", G_CALLBACK(on_drop), self);
-	gtk_widget_add_controller(self->box, GTK_EVENT_CONTROLLER(drop));
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drop), GTK_PHASE_CAPTURE);
+	gtk_widget_add_controller(self->pill, GTK_EVENT_CONTROLLER(drop));
 
-	/* ---- toolbar ---- */
+	/* ---- its controls ---- */
+	gtk_box_append(GTK_BOX(toolbar), attach_menu_new(self));
+	self->mode_button = ai_gui_mode_button_new();
+	gtk_box_append(GTK_BOX(toolbar), self->mode_button);
+	gtk_box_append(GTK_BOX(toolbar), model_button_new(self));
+	gtk_widget_set_hexpand(space, TRUE);
+	gtk_box_append(GTK_BOX(toolbar), space);
+	self->meter = ai_gui_meter_new();
+	gtk_box_append(GTK_BOX(toolbar), self->meter);
+	gtk_box_append(GTK_BOX(toolbar), self->dictation);
 
-	self->toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	gtk_widget_set_margin_start(self->toolbar, 4);
-	gtk_widget_set_margin_end(self->toolbar, 4);
-	gtk_widget_set_margin_bottom(self->toolbar, 4);
+	self->send_icon = gtk_image_new();
+	self->send_label = gtk_label_new(NULL);
+	gtk_box_append(GTK_BOX(line), self->send_icon);
+	gtk_box_append(GTK_BOX(line), self->send_label);
+	gtk_widget_set_halign(line, GTK_ALIGN_CENTER);
+	self->send_button = gtk_button_new();
+	gtk_button_set_child(GTK_BUTTON(self->send_button), line);
+	gtk_widget_add_css_class(self->send_button, "ai-send");
+	g_signal_connect(self->send_button, "clicked", G_CALLBACK(on_send_clicked), self);
+	gtk_box_append(GTK_BOX(toolbar), self->send_button);
+	gtk_box_append(GTK_BOX(self->pill), toolbar);
 
-	self->attach_button =
-		gtk_button_new_from_icon_name("mail-attachment-symbolic");
-	gtk_widget_add_css_class(self->attach_button, "flat");
-	gtk_widget_set_tooltip_text(self->attach_button,
-	                            "Attach files (images are sent, others mentioned)");
-	g_signal_connect(self->attach_button, "clicked",
-	                 G_CALLBACK(on_attach_clicked), self);
-	gtk_box_append(GTK_BOX(self->toolbar), self->attach_button);
-
-	/* ---- provider and model, for the next question ---- */
-
-	{
-		GEnumClass *klass = g_type_class_ref(AI_TYPE_PROVIDER_TYPE);
-		guint i;
-
-		self->providers = gtk_string_list_new(NULL);
-
-		/*
-		 * Straight off the enum, so a provider added to the library
-		 * appears here without anybody remembering to come back --
-		 * the same reason the preferences dialog reads it.
-		 */
-		for (i = 0; i < klass->n_values; i++)
-			gtk_string_list_append(self->providers, klass->values[i].value_nick);
-
-		g_type_class_unref(klass);
-	}
-
-	self->models = gtk_string_list_new(NULL);
-
-	self->provider_drop = gtk_drop_down_new(
-		G_LIST_MODEL(g_object_ref(self->providers)), NULL);
-	gtk_widget_add_css_class(self->provider_drop, "flat");
-	gtk_widget_set_tooltip_text(self->provider_drop,
-	                            "Provider for the next question");
-	g_signal_connect(self->provider_drop, "notify::selected",
-	                 G_CALLBACK(on_provider_selected), self);
-	gtk_box_append(GTK_BOX(self->toolbar), self->provider_drop);
-
-	self->model_drop = gtk_drop_down_new(
-		G_LIST_MODEL(g_object_ref(self->models)), NULL);
-	gtk_widget_add_css_class(self->model_drop, "flat");
-	gtk_widget_set_tooltip_text(self->model_drop,
-	                            "Model for the next question");
-	/*
-	 * Searchable, because a provider can advertise a hundred models and
-	 * a scroll through all of them is not a choice anybody makes twice.
-	 * The expression is what a #GtkDropDown searches against.
-	 */
-	gtk_drop_down_set_expression(GTK_DROP_DOWN(self->model_drop),
-		gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string"));
-	gtk_drop_down_set_enable_search(GTK_DROP_DOWN(self->model_drop), TRUE);
-	gtk_widget_set_sensitive(self->model_drop, FALSE);
-	gtk_box_append(GTK_BOX(self->toolbar), self->model_drop);
-
-	self->hint_label = gtk_label_new(NULL);
-	gtk_widget_add_css_class(self->hint_label, "dim-label");
-	gtk_widget_add_css_class(self->hint_label, "ai-session-subtitle");
-	gtk_label_set_ellipsize(GTK_LABEL(self->hint_label), PANGO_ELLIPSIZE_END);
-	gtk_label_set_xalign(GTK_LABEL(self->hint_label), 0.0f);
-	gtk_widget_set_hexpand(self->hint_label, TRUE);
-	gtk_box_append(GTK_BOX(self->toolbar), self->hint_label);
-
-	self->send_button =
-		gtk_button_new_from_icon_name("document-send-symbolic");
-	gtk_widget_add_css_class(self->send_button, "suggested-action");
-	gtk_widget_add_css_class(self->send_button, "circular");
-	g_signal_connect(self->send_button, "clicked",
-	                 G_CALLBACK(on_send_clicked), self);
-	gtk_box_append(GTK_BOX(self->toolbar), self->send_button);
-
-	gtk_box_append(GTK_BOX(self->box), self->toolbar);
-
-	/* ---- completion popover ---- */
-
+	/* ---- completion ---- */
 	self->popover = gtk_popover_new();
 	gtk_popover_set_autohide(GTK_POPOVER(self->popover), FALSE);
+	gtk_popover_set_has_arrow(GTK_POPOVER(self->popover), FALSE);
 	gtk_popover_set_position(GTK_POPOVER(self->popover), GTK_POS_TOP);
+	gtk_widget_set_halign(self->popover, GTK_ALIGN_START);
+	gtk_widget_add_css_class(self->popover, "ai-completion");
 	gtk_widget_set_parent(self->popover, GTK_WIDGET(self));
-
 	self->popover_scroller = gtk_scrolled_window_new();
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->popover_scroller),
-	                               GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_widget_set_size_request(self->popover_scroller, 420, 240);
-
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->popover_scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(self->popover_scroller), TRUE);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(self->popover_scroller), 320);
 	self->popover_list = gtk_list_box_new();
-	gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->popover_list),
-	                                GTK_SELECTION_SINGLE);
-	g_signal_connect(self->popover_list, "row-activated",
-	                 G_CALLBACK(on_candidate_activated), self);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->popover_scroller),
-	                              self->popover_list);
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->popover_list), GTK_SELECTION_SINGLE);
+	gtk_list_box_set_header_func(GTK_LIST_BOX(self->popover_list), on_completion_header, NULL, NULL);
+	g_signal_connect(self->popover_list, "row-activated", G_CALLBACK(on_candidate_activated), self);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->popover_scroller), self->popover_list);
 	gtk_popover_set_child(GTK_POPOVER(self->popover), self->popover_scroller);
 
-	ai_gui_composer_set_busy(self, FALSE);
+	composer_sync_button(self);
+	composer_sync_ghost(self);
 }

@@ -748,6 +748,44 @@ on_child_gone(GtkWidget *child, gpointer user_data)
 		g_hash_table_replace(kept, doc_full_path(doc), doc_dup_text(doc));
 }
 
+static void
+collect_unsaved(GtkWidget *widget, GPtrArray *found)
+{
+	GtkWidget *child;
+
+	if (g_object_get_data(G_OBJECT(widget), "ai-file-doc") != NULL)
+	{
+		Doc *doc = g_object_get_data(G_OBJECT(widget), "doc");
+
+		if (doc_is_modified(doc))
+			g_ptr_array_add(found, doc_full_path(doc));
+		return;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		collect_unsaved(child, found);
+}
+
+gchar **
+ai_gui_files_dup_unsaved(GtkWidget *below)
+{
+	GPtrArray *found = g_ptr_array_new();
+	GHashTable *kept = g_object_get_data(G_OBJECT(below), "ai-file-drafts");
+
+	collect_unsaved(below, found);
+	if (kept != NULL)
+	{
+		GHashTableIter iter;
+		gpointer path;
+
+		g_hash_table_iter_init(&iter, kept);
+		while (g_hash_table_iter_next(&iter, &path, NULL))
+			if (!g_ptr_array_find_with_equal_func(found, path, g_str_equal, NULL))
+				g_ptr_array_add(found, g_strdup(path));
+	}
+	g_ptr_array_add(found, NULL);
+	return (gchar **)g_ptr_array_free(found, FALSE);
+}
+
 typedef struct
 {
 	gchar *root;
@@ -833,6 +871,7 @@ on_read(AiGuiKit *kit, gpointer result, const GError *error)
 		doc = g_new0(Doc, 1);
 		doc->child = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 		g_object_set_data_full(G_OBJECT(doc->child), "doc", doc, doc_free);
+		g_object_set_data(G_OBJECT(doc->child), "ai-file-doc", GINT_TO_POINTER(TRUE));
 		drafts(self);
 		if (ai_gui_kit_window(kit) != NULL)
 			g_signal_connect_object(doc->child, "destroy", G_CALLBACK(on_child_gone), ai_gui_kit_window(kit), 0);

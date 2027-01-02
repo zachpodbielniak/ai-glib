@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This file is part of ai-glib.
+ *
+ * Nothing here opens by itself: each is what a click did.
  */
 
 #pragma once
@@ -13,33 +15,24 @@
 
 G_BEGIN_DECLS
 
-/**
- * ai_gui_preview_present_file:
- * @parent: the widget to present over
- * @path: an existing file
- *
- * Shows a file without leaving the conversation.
- *
- * Images are drawn, text is shown in a monospace view, and anything
- * else offers to hand the file to the desktop. Deciding by the bytes
- * rather than by the extension matters here more than anywhere: a
- * transcript talks about files somebody else named.
- */
+/* Shows a file: an image, or up to a megabyte of text.  Read off the main
+ * loop; the dialog is there at once. */
 void
 ai_gui_preview_present_file(
 	GtkWidget   *parent,
 	const gchar *path
 );
 
-/**
- * ai_gui_preview_present_image:
- * @parent: the widget to present over
- * @image: (transfer none): the attachment
- * @name: (nullable): what to call it
- *
- * Shows an image that has no file behind it — one pasted from the
- * clipboard, or one read back out of a message.
- */
+/* The same, at a line (1 is the first; 0 is the beginning). */
+void
+ai_gui_preview_present_file_at(
+	GtkWidget   *parent,
+	const gchar *path,
+	guint        line
+);
+
+/* An attachment: zoomed with Ctrl+wheel, moved by dragging, copied,
+ * saved, marked up. */
 void
 ai_gui_preview_present_image(
 	GtkWidget      *parent,
@@ -47,14 +40,15 @@ ai_gui_preview_present_image(
 	const gchar    *name
 );
 
-/**
- * ai_gui_preview_thumbnail:
- * @image: (transfer none): the attachment
- * @size: the longest edge, in pixels
- *
- * Returns: (transfer full) (nullable): a widget showing @image, or %NULL
- *   if the bytes will not decode
- */
+/* Text that is not a file. */
+void
+ai_gui_preview_present_text(
+	GtkWidget   *parent,
+	const gchar *title,
+	const gchar *text
+);
+
+/* A small picture of an attachment, or %NULL when GDK cannot read it. */
 GtkWidget *
 ai_gui_preview_thumbnail(
 	AiImageContent *image,

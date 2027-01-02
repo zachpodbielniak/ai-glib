@@ -685,7 +685,10 @@ do_snooze_session(AiActions *actions, const gchar *argument, gpointer user_data)
 	{
 		g_autoptr(GDateTime) then = g_date_time_new_from_unix_local(
 			ai_gui_snooze_until(times[i][0], g_get_real_time()) / G_USEC_PER_SEC);
-		g_autofree gchar *when = then != NULL ? g_date_time_format(then, "%a %-d %b, %H:%M") : NULL;
+		g_autofree gchar *weekday = then != NULL ? g_date_time_format(then, "%a") : NULL;
+		g_autofree gchar *day = then != NULL ? ai_gui_format_day(then) : NULL;
+		g_autofree gchar *clock = then != NULL ? ai_gui_format_clock(then) : NULL;
+		g_autofree gchar *when = then != NULL ? g_strdup_printf("%s %s, %s", weekday, day, clock) : NULL;
 
 		list = g_list_append(list, ai_candidate_new(AI_CANDIDATE_PLAIN, _(times[i][1]), when, times[i][0]));
 	}
@@ -1020,9 +1023,9 @@ model_candidates(AiGuiWindow *self, const gchar *provider)
 			detail_add(detail, name);
 		if (window > 0)
 		{
-			g_autofree gchar *size = window >= 1000000
-				? g_strdup_printf(_("%.3gM context"), (gdouble)window / 1e6)
-				: g_strdup_printf(_("%" G_GINT64_FORMAT "k context"), window / 1000);
+			g_autofree gchar *amount = window >= 1000000 ? g_strdup_printf("%.3gM", (gdouble)window / 1e6)
+				: g_strdup_printf("%" G_GINT64_FORMAT "k", window / 1000);
+			g_autofree gchar *size = g_strdup_printf(_("%s context"), amount);
 
 			detail_add(detail, size);
 		}
@@ -1714,7 +1717,14 @@ export_to(AiGuiWindow *self, GFile *file, AiExportFormat format)
 	if (session == NULL)
 		return;
 	text = ai_gui_session_export(session, format);
-	bytes = text != NULL ? g_bytes_new_take(text, strlen(text)) : g_bytes_new_static("", 0);
+	/* never nothing at all: GIO's asynchronous write refuses an empty one,
+	 * and then never answers */
+	if (text == NULL || *text == '\0')
+	{
+		g_free(text);
+		text = g_strdup("\n");
+	}
+	bytes = g_bytes_new_take(text, strlen(text));
 	g_file_replace_contents_bytes_async(file, bytes, NULL, FALSE, G_FILE_CREATE_NONE, NULL, on_exported,
 		g_object_ref(self));
 }

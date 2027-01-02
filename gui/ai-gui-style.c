@@ -103,6 +103,8 @@ static const gchar *APP_CSS =
 	"  color: @warning_color; background: alpha(@warning_color, 0.16);\n"
 	"}\n"
 	".ai-attention:hover { background: alpha(@warning_color, 0.26); }\n"
+	/* above the message box, which somebody goes on using */
+	"toast { margin-bottom: 128px; }\n"
 	".ai-on { color: @accent_color; }\n"
 	".ai-pane-strip { padding: 2px 4px 2px 12px; font-size: 0.86em; opacity: 0.65; min-height: 26px; }\n"
 	"ai-pane.current > box > .ai-pane-strip { opacity: 1; box-shadow: inset 0 -2px 0 alpha(@accent_color, 0.7); }\n"

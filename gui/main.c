@@ -274,9 +274,9 @@ on_signal(gpointer user_data)
 	GList *iter;
 
 	for (iter = gtk_application_get_windows(GTK_APPLICATION(app)); iter != NULL; iter = iter->next)
-		if (AI_GUI_IS_WINDOW(iter->data) && gtk_widget_get_visible(iter->data))
+		if (AI_GUI_IS_WINDOW(iter->data) && ai_gui_window_get_is_main(iter->data))
 		{
-			ai_actions_run(ai_gui_window_get_actions(iter->data), "quit");
+			ai_gui_window_leave(iter->data);
 			return G_SOURCE_REMOVE;
 		}
 	g_application_quit(app);

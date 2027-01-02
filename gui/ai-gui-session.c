@@ -13,6 +13,7 @@
 
 #include "ai-gui-claim.h"
 #include "ai-gui-content.h"
+#include "ai-gui-i18n.h"
 #include "ai-gui-session.h"
 #include "ai-gui-work.h"
 
@@ -105,10 +106,18 @@ struct _AiGuiSession
 
 	AiLimitRecovery   *limits;    /* going on when a usage limit resets */
 
+	/* What this turn has used: input, output, cache read, cache write. */
+	gint64   used[4];
+	gint64   used_cost;       /* -1: nobody said */
+	gboolean used_any;
+	GObject *used_source;     /* weak */
+	gulong   used_id;
+
 	/* One program at a time runs the turns: ai_thread_claim(). */
 	AiThreadStore *threads;       /* NULL: nobody else knows of it */
 	gint           claim;         /* ours while it is >= 0 */
 	gchar         *read_only;     /* why it can only be read */
+	gchar         *access_note;   /* why the mode is not the one that was asked for */
 	gboolean       background;    /* run by a process that can be stopped */
 	gboolean       following;     /* it is being read again */
 	gboolean       follow_again;
@@ -177,8 +186,10 @@ static void session_connect_context(AiGuiSession *self);
 static void session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GError *error);
 static void session_follow_begin(AiGuiSession *self);
 static void session_follow_end(AiGuiSession *self);
+void ai_gui_html_watch_servers(AiMcpTools *tools) __attribute__((weak));
 static void session_release_claim(AiGuiSession *self);
 static void session_offer_asked(AiGuiSession *self);
+static void session_count_end(AiGuiSession *self);
 static gboolean mode_too_loose(AiPermissionMode mode);
 
 /* ================================================================
@@ -1300,6 +1311,46 @@ on_mcp_started(GObject *source, GAsyncResult *result, gpointer user_data)
 	}
 }
 
+/* The person's own words, then what the servers say about themselves,
+ * which is labelled as theirs. */
+static void
+session_sync_system(AiGuiSession *self)
+{
+	g_autofree gchar *servers = self->mcp != NULL ? ai_mcp_tools_dup_instructions(self->mcp) : NULL;
+	g_autofree gchar *whole = NULL;
+
+	if (self->conversation == NULL)
+		return;
+	if (servers == NULL || *servers == '\0')
+		whole = g_strdup(self->base_system);
+	else
+		whole = self->base_system != NULL ? g_strdup_printf("%s\n\n%s", self->base_system, servers) : g_strdup(servers);
+	if (g_strcmp0(whole, ai_conversation_get_system_prompt(self->conversation)) != 0)
+		ai_conversation_set_system_prompt(self->conversation, whole);
+}
+
+const gchar *
+ai_gui_session_get_system(AiGuiSession *self)
+{
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
+	return self->base_system;
+}
+
+void
+ai_gui_session_set_system(AiGuiSession *self, const gchar *text)
+{
+	g_return_if_fail(AI_GUI_IS_SESSION(self));
+	g_set_str(&self->base_system, text != NULL && *text != '\0' ? text : NULL);
+	g_set_str(&self->options->system, self->base_system);
+	session_sync_system(self);
+}
+
+static void
+on_mcp_tools_changed(AiMcpTools *mcp, gpointer user_data)
+{
+	session_sync_system(user_data);
+}
+
 /* Servers as tools, where the tools run here. A wrapped CLI runs its own. */
 static void
 session_start_mcp(AiGuiSession *self)
@@ -1310,7 +1361,11 @@ session_start_mcp(AiGuiSession *self)
 		!ai_conversation_get_local_tools(self->conversation))
 		return;
 	self->mcp = ai_mcp_tools_new(self->working_directory);
+	g_signal_connect_object(self->mcp, "tools-changed", G_CALLBACK(on_mcp_tools_changed), self, 0);
 	ai_mcp_tools_set_executor(self->mcp, ai_conversation_get_executor(self->conversation));
+	/* gui/ai-gui-html.c, where there is one: pages a server may show */
+	if (ai_gui_html_watch_servers != NULL)
+		ai_gui_html_watch_servers(self->mcp);
 	ai_mcp_tools_start_async(self->mcp, self->open_cancellable, on_mcp_started, g_object_ref(self));
 }
 
@@ -1394,6 +1449,7 @@ session_start_mode(AiGuiSession *self)
 	if (mode == AI_PERMISSION_MODE_DEFAULT)
 		return;
 	ai_conversation_set_access_mode(self->conversation, mode, &reason);
+	g_set_str(&self->access_note, reason);
 	if (reason != NULL)
 		session_note(self, AI_VIEW_STATUS_INFO, reason, FALSE);
 }
@@ -2066,6 +2122,7 @@ session_drop_live(AiGuiSession *self)
 	if (!self->open)
 		return;
 	session_follow_end(self);
+	session_count_end(self);
 	ai_gui_session_sync_thread(self);
 	self->open = FALSE;
 	self->sending = FALSE;
@@ -2448,6 +2505,64 @@ ai_gui_session_set_thread_store(AiGuiSession *self, AiThreadStore *threads)
 static void
 session_capture_after(AiGuiSession *self);
 
+static void
+on_turn_event(AiEventSource *source, AiEvent *event, gpointer user_data)
+{
+	AiGuiSession *self = user_data;
+	AiUsage *usage;
+
+	if (ai_event_get_kind(event) != AI_EVENT_USAGE)
+		return;
+	usage = ai_event_get_usage(event);
+	if (usage != NULL)
+	{
+		self->used_any = TRUE;
+		self->used[0] += MAX(ai_usage_get_input_tokens(usage), 0);
+		self->used[1] += MAX(ai_usage_get_output_tokens(usage), 0);
+		self->used[2] += MAX(ai_usage_get_cache_read_tokens(usage), 0);
+		self->used[3] += MAX(ai_usage_get_cache_write_tokens(usage), 0);
+	}
+	if (ai_event_get_cost_micros(event) >= 0)
+		self->used_cost = MAX(self->used_cost, 0) + ai_event_get_cost_micros(event);
+}
+
+/* The one that answers this turn: the executor says again what the
+ * provider behind it does, and both would count everything twice. */
+static void
+session_count_begin(AiGuiSession *self)
+{
+	GObject *source = ai_conversation_get_local_tools(self->conversation)
+		? G_OBJECT(ai_conversation_get_executor(self->conversation)) : ai_conversation_get_provider(self->conversation);
+
+	memset(self->used, 0, sizeof self->used);
+	self->used_cost = -1;
+	self->used_any = FALSE;
+	if (source == NULL || !AI_IS_EVENT_SOURCE(source))
+		return;
+	g_set_weak_pointer(&self->used_source, source);
+	self->used_id = g_signal_connect(source, "event", G_CALLBACK(on_turn_event), self);
+}
+
+/* Into the record: a row's card and the usage of a session read it. The
+ * ledger is the conversation's. */
+static void
+session_count_end(AiGuiSession *self)
+{
+	if (self->used_source != NULL)
+		g_clear_signal_handler(&self->used_id, self->used_source);
+	self->used_id = 0;
+	g_clear_weak_pointer(&self->used_source);
+	if (self->used_any || self->used_cost >= 0)
+	{
+		g_autoptr(AiUsage) usage = ai_usage_new((gint)MIN(self->used[0], G_MAXINT), (gint)MIN(self->used[1], G_MAXINT));
+
+		ai_usage_set_cache_tokens(usage, (gint)MIN(self->used[2], G_MAXINT), (gint)MIN(self->used[3], G_MAXINT));
+		ai_thread_add_usage(self->thread, self->used_any ? usage : NULL, self->used_cost);
+	}
+	self->used_any = FALSE;
+	self->used_cost = -1;
+}
+
 /* A turn is over, however it ended. */
 static void
 session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GError *error)
@@ -2464,6 +2579,7 @@ session_turn_done(AiGuiSession *self, gboolean ok, AiCommandResult *command, GEr
 	 * symptom is a stop button that stays red after the answer arrives.
 	 */
 	self->sending = FALSE;
+	session_count_end(self);
 
 	/*
 	 * DONE means this turn finished, never that the task is finished.
@@ -2706,6 +2822,7 @@ session_send_now(Dispatch *dispatch)
 	transcript = ai_conversation_get_transcript(self->conversation);
 	before = ai_transcript_get_n_blocks(transcript);
 	session_connect_interactions(self);
+	session_count_begin(self);
 
 	if (self->options->expand && dispatch->expand)
 		ai_conversation_send_input_blocks_async(self->conversation, dispatch->text,
@@ -3222,6 +3339,43 @@ ai_gui_session_get_access_mode(AiGuiSession *self)
 	return mode;
 }
 
+/* What applies where no mode was chosen, or the provider has none. */
+gchar *
+ai_gui_session_dup_access(AiGuiSession *self, AiPermissionMode *out_mode, gchar **out_detail)
+{
+	AiPermissionMode mode;
+	const gchar *label;
+	const gchar *detail;
+	GObject *provider;
+
+	g_return_val_if_fail(AI_GUI_IS_SESSION(self), NULL);
+
+	mode = ai_gui_session_get_access_mode(self);
+	label = ai_permission_mode_get_label(mode);
+	detail = ai_permission_mode_get_description(mode);
+	provider = self->conversation != NULL ? ai_conversation_get_provider(self->conversation) : NULL;
+	if (mode == AI_PERMISSION_MODE_DEFAULT && (self->approve_all || self->options->skip_permissions))
+	{
+		mode = AI_PERMISSION_MODE_FULL_ACCESS;
+		label = ai_permission_mode_get_label(mode);
+		detail = ai_permission_mode_get_description(mode);
+	}
+	else if (mode == AI_PERMISSION_MODE_DEFAULT && provider != NULL && !AI_IS_CLI_CLIENT(provider))
+	{
+		gboolean tools = ai_conversation_get_local_tools(self->conversation);
+
+		label = tools ? _("Asks first") : _("No tools");
+		detail = tools ? _("Every tool asks before it runs") : _("It only answers: no tool runs in this conversation");
+	}
+	else if (mode == AI_PERMISSION_MODE_DEFAULT)
+		label = _("Provider's own");
+	if (out_mode != NULL)
+		*out_mode = mode;
+	if (out_detail != NULL)
+		*out_detail = self->access_note != NULL ? g_strdup_printf("%s\n%s", detail, self->access_note) : g_strdup(detail);
+	return g_strdup(label);
+}
+
 /* The modes in which a command runs without a question: what somebody else
  * wrote could ask for one. The same bound a thread without a window has. */
 static gboolean
@@ -3294,7 +3448,13 @@ ai_gui_session_set_access_mode(AiGuiSession *self, AiPermissionMode mode, gchar 
 	 * the newer word. */
 	self->approve_all = FALSE;
 	self->options->skip_permissions = FALSE;
-	return ai_conversation_set_access_mode(self->conversation, mode, reason);
+	g_clear_pointer(&self->access_note, g_free);
+	mode = ai_conversation_set_access_mode(self->conversation, mode, &self->access_note);
+	if (reason != NULL)
+		*reason = g_strdup(self->access_note);
+	/* the same mode with another reason is news as well */
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ACCESS_MODE]);
+	return mode;
 }
 
 AiMcpTools *
@@ -3765,6 +3925,7 @@ ai_gui_session_set_approve_all(
 ){
 	g_return_if_fail(AI_GUI_IS_SESSION(self));
 	self->approve_all = approve_all && !ai_gui_session_get_external(self);
+	g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_ACCESS_MODE]);
 }
 
 AiGuiOptions *
@@ -3939,6 +4100,7 @@ ai_gui_session_finalize(GObject *object)
 	g_free(self->work_outcome);
 	g_free(self->loop_summary);
 	g_free(self->read_only);
+	g_free(self->access_note);
 
 	G_OBJECT_CLASS(ai_gui_session_parent_class)->finalize(object);
 }
@@ -4106,6 +4268,7 @@ ai_gui_session_init(AiGuiSession *self)
 {
 	self->work_lock = -1;
 	self->claim = -1;
+	self->used_cost = -1;
 	self->work_directory = ai_work_session_default_directory();
 }
 

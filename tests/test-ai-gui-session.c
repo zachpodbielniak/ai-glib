@@ -678,7 +678,7 @@ test_two_holders(Fixture *fixture, gconstpointer data)
 		ai_thread_set_field(ai_gui_session_get_thread(made), "provider", "ollama");
 		close_store(first);
 	}
-	theirs = ai_thread_claim(fixture->sessions, id, 0, &error);
+	theirs = ai_thread_claim(fixture->sessions, id, 2000, &error);
 	g_assert_no_error(error);
 	g_assert_cmpint(theirs, >=, 0);
 
@@ -704,7 +704,8 @@ test_two_holders(Fixture *fixture, gconstpointer data)
 
 	ai_gui_session_close_async(session, 2000, flag_done, &done);
 	WAIT_FOR(done);
-	theirs = ai_thread_claim(fixture->sessions, id, 0, &error);
+	/* a moment: a look that was under way lets go when it is told */
+	theirs = ai_thread_claim(fixture->sessions, id, 2000, &error);
 	g_assert_no_error(error);
 	close(theirs);
 	close_store(store);
@@ -826,6 +827,56 @@ test_take_over(Fixture *fixture, gconstpointer data)
 	g_assert_cmpint(ai_gui_session_get_access_mode(session), !=, AI_PERMISSION_MODE_FULL_ACCESS);
 	g_assert_cmpint(ai_gui_session_get_access_mode(session), !=, AI_PERMISSION_MODE_AUTO);
 	close_store(store);
+}
+
+static void
+on_mock_delta(AiMockProvider *mock, const gchar *text, gpointer user_data)
+{
+	g_autoptr(AiUsage) usage = ai_usage_new(1200, 40);
+	g_autoptr(AiEvent) event = ai_event_new_usage(usage, 9000);
+
+	ai_event_source_emit(AI_EVENT_SOURCE(mock), event);
+}
+
+/* What a turn used is in the record once, whoever answers it: the
+ * executor says again what the provider behind it does. */
+static void
+test_usage_is_counted_once(Fixture *fixture, gconstpointer data)
+{
+	gint local;
+
+	for (local = 0; local < 2; local++)
+	{
+		g_autoptr(AiMockProvider) mock = NULL;
+		g_autoptr(AiGuiSession) session = mock_session(fixture, &mock);
+		gint64 input = 0;
+		gint64 output = 0;
+		gint64 cost = 0;
+
+		ai_conversation_set_local_tools(ai_gui_session_get_conversation(session), local != 0);
+		g_signal_connect(mock, "delta", G_CALLBACK(on_mock_delta), NULL);
+		ai_mock_provider_push_text(mock, "one");
+		ai_mock_provider_push_text(mock, "two");
+		say(session, "first");
+		say(session, "second");
+		ai_thread_get_usage(ai_gui_session_get_thread(session), &input, &output, NULL, NULL, &cost, NULL);
+		g_assert_cmpint(cost, ==, 18000);
+		g_assert_cmpint(input, ==, 2400);
+		g_assert_cmpint(output, ==, 80);
+	}
+}
+
+/* The person's words stay theirs whatever servers add after them. */
+static void
+test_system_prompt(Fixture *fixture, gconstpointer data)
+{
+	g_autoptr(AiGuiSession) session = mock_session(fixture, NULL);
+
+	ai_gui_session_set_system(session, "Be brief.");
+	g_assert_cmpstr(ai_gui_session_get_system(session), ==, "Be brief.");
+	g_assert_cmpstr(ai_conversation_get_system_prompt(ai_gui_session_get_conversation(session)), ==, "Be brief.");
+	ai_gui_session_set_system(session, "");
+	g_assert_null(ai_gui_session_get_system(session));
 }
 
 /* ---- The loop ---- */
@@ -1176,6 +1227,8 @@ main(
 	ADD("session/claimed-before-the-first-turn", test_claimed_before_the_first_turn);
 	ADD("session/headless-asks", test_headless_asks);
 	ADD("session/take-over", test_take_over);
+	ADD("session/usage-is-counted-once", test_usage_is_counted_once);
+	ADD("session/system-prompt", test_system_prompt);
 	ADD("session/paused-send-stays-queued", test_paused_send_stays_queued);
 	ADD("session/linked-work-round-trip", test_linked_work_round_trip);
 	ADD("session/approval-needs-a-window", test_session_approval_needs_a_window);
